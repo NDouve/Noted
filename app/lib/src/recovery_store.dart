@@ -428,8 +428,10 @@ class FolderReservations {
     Set<String> folders,
     Set<String> unavailable,
     Map<String, String> hashes,
+    this._files,
     this.revision,
-    this._unresolved,
+    this.newer,
+    this.unresolved,
     List<String> names,
   ) : folders = Set.unmodifiable(folders),
       unavailable = Set.unmodifiable(unavailable),
@@ -452,14 +454,30 @@ class FolderReservations {
   /// The store's [RecoveryStore.revision] when this was taken.
   final int revision;
 
-  final bool _unresolved;
+  /// A recovery file from a newer version of Noted, by path: where it goes is
+  /// unknown until Noted is updated. Null: none.
+  final String? newer;
+
+  /// A recovery file whose folder can't be told, or something else under a
+  /// recovery file's name, by path: it stays so until the file is moved. Null: none.
+  final String? unresolved;
+
   final List<String> _names;
 
+  // The paths of the files that name a folder, by its reservation key.
+  final Map<String, Set<String>> _files;
+
   /// Whether a recovery file may replay into a folder this can't name.
-  bool get unknown => unavailable.isNotEmpty || _unresolved;
+  bool get unknown => unavailable.isNotEmpty || newer != null || unresolved != null;
 
   /// Whether a recovery file may replay into [folder] or a folder inside it.
   bool reserves(String folder) => folders.contains(reservationKey(folder));
+
+  /// The paths of the recovery files that may replay into [folder] or a folder inside it.
+  Set<String> filesFor(String folder) => {
+    for (final f in _files.entries)
+      if (within(f.key, folder)) ...f.value,
+  };
 
   /// Whether [entryFolder] is [folder] or inside it, compared as [reserves] does.
   static bool within(String entryFolder, String folder) {
@@ -749,20 +767,24 @@ class RecoveryStore {
     final folders = <String>{};
     final unavailable = <String>{};
     final hashes = <String, String>{};
-    var unresolved = false;
+    final files = <String, Set<String>>{};
+    String? newer;
+    String? unresolved;
+    var at = ''; // the file being read
     List<String> names;
     try {
       names = await _inventory();
     } on FileSystemException {
-      return FolderReservations._(this, const {}, {directory.path}, const {}, rev, false, const []);
+      return FolderReservations._(this, const {}, {directory.path}, const {}, const {}, rev, null, null, const []);
     }
     void reserve(String folder) {
       final r = resolveStoredPath(folder, windows: windows);
       if (isDocumentsForm(r) || !_absolutePath(r)) {
-        unresolved = true;
+        unresolved ??= at;
         return;
       }
       var k = reservationKey(r);
+      (files[k] ??= {}).add(at);
       while (true) {
         folders.add(k);
         final cut = k.lastIndexOf('/');
@@ -789,8 +811,10 @@ class RecoveryStore {
       // can't be known now.
       if (stubOf != null || !isFile) {
         unavailable.add(path);
+        if (stubOf == null) unresolved ??= path;
         continue;
       }
+      at = path;
       final read = await readStored(path);
       if (read is! StoredBytes) {
         unavailable.add(path);
@@ -809,7 +833,7 @@ class RecoveryStore {
           case 'entry' || 'rekey':
             final meta = jsonDecode(text);
             if (meta is Map && meta['format'] is int && (meta['format'] as int) > 2) {
-              unresolved = true; // a newer build's entry: where it goes is unknown
+              newer ??= at; // a newer build's entry: where it goes is unknown
               continue;
             }
             final env = _parse(text);
@@ -829,7 +853,7 @@ class RecoveryStore {
             if (kind.stem == _legacyName(m.folder, m.id)) reserve(m.folder);
         }
       } on UnsupportedPageFormatException {
-        unresolved = true; // a newer build's page or base: whose it is is unknown
+        newer ??= at; // a newer build's page or base: whose it is is unknown
       } on Object {
         // Malformed or not this entry's: never replayed, left as it is.
       }
@@ -842,13 +866,14 @@ class RecoveryStore {
       try {
         f();
       } on UnsupportedPageFormatException {
-        unresolved = true; // a newer build's page or base: whose it is is unknown
+        newer ??= at; // a newer build's page or base: whose it is is unknown
       } on Object {
         // Malformed: contributes nothing.
       }
     }
 
     for (final stem in {...metas.keys, ...metaAsides.keys}) {
+      at = '${directory.path}$sep$stem.json';
       final pageTexts = pages.contains(stem)
           ? [?canvases[stem]] // none: a page that is not UTF-8, the pair is malformed
           : canvasAsides[stem] ?? const <String>[];
@@ -875,7 +900,7 @@ class RecoveryStore {
       unavailable.add(directory.path);
     }
     if (tx.abandoned) throw const RecoveryTimeout();
-    return FolderReservations._(this, folders, unavailable, hashes, rev, unresolved, names);
+    return FolderReservations._(this, folders, unavailable, hashes, files, rev, newer, unresolved, names);
   }
 
   static bool _sameNames(List<String> a, List<String> b) {
@@ -2635,6 +2660,10 @@ class RecoveryStore {
     }
   }
 
+  /// Entries that go before what is in another one's file, by that file's path: it is their copy, and
+  /// a stop between the two must never leave the old one alone, to be replayed again.
+  final Map<String, RecoveryEntry> goesFirst = {};
+
   Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx, bool guarded = false]) async {
     // An outcome is kept only for a generation that a caller guarded (and will
     // take); an unguarded delete leaves none behind.
@@ -2681,6 +2710,10 @@ class RecoveryStore {
         return held;
       }
 
+      if (goesFirst[f.path] case final old? when guardsHold()) {
+        await _deleteNow(old, tx);
+        goesFirst.remove(f.path);
+      }
       // An entry is never unlinked while a legacy `.canvas` still holds its
       // exact text: the next migration would publish that page again and replay
       // it. It is marked done instead and goes once no `.canvas` holds it.

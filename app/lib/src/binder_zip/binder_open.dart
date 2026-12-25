@@ -16,6 +16,7 @@ import 'package:flutter/foundation.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../attachment_copy.dart' show removeFolderCoordinated;
+import '../binder_folder_name.dart';
 import '../export/export_targets.dart';
 import '../notebook.dart';
 import 'binder_set.dart';
@@ -33,6 +34,11 @@ Future<MoveOutcome> _move(String from, String to, {void Function()? beforeOsCall
 
 class _ReadBackFailed implements Exception {
   const _ReadBackFailed();
+}
+
+// The claim on the name no longer holds: the attempt is refused with its message.
+class _ClaimLost implements Exception {
+  const _ClaimLost();
 }
 
 /// How an open ended: the notice, and the binder's folder when it was added.
@@ -148,7 +154,12 @@ class BinderZipOpen {
     bytes = binderBytesWithoutProposals(bytes) ?? (throw zipRefused("its binder file can't be read"));
 
     final zipStem = _stem(zip);
-    final name = binderZipFolderName([?plan.top, zipStem, binderFolderName(plan.title)]);
+    // Each candidate through the folder-name rule, with room for " (99)" in the
+    // 64 characters; a dotted one is still skipped.
+    final name = binderZipFolderName([
+      for (final c in [?plan.top, zipStem, plan.title])
+        if (!c.trim().startsWith('.')) ?binderFolderNameForTitle(c, maxUnits: 64 - 5),
+    ]);
     final parentPath = Directory(parent).absolute.path;
     final stagingPrefix = '.$name.noted-open-';
     final estimate = '$parentPath$_sep$stagingPrefix${'x' * createTempSuffixLength}';
@@ -166,7 +177,7 @@ class BinderZipOpen {
     }
     final made = ZipExtraction()..folders.add(staging.path);
     String? why;
-    final String folder;
+    final FolderClaim claim;
     try {
       if (longestOpenPath(plan, stagingPath: staging.path, parent: parentPath, name: name) > maxOpenPath) {
         why = 'a path in it is too long';
@@ -187,7 +198,9 @@ class BinderZipOpen {
       if (!await _readBack(staging.path, made.binderIdentity!, plan.binderId)) {
         throw zipRefused('its binder file changed while it was opened');
       }
-      folder = await _rename(staging.path, parentPath, name, made.binderIdentity!, plan.binderId);
+      claim = await notebook.inNamingTurn(
+        () => _rename(staging.path, parentPath, name, made.binderIdentity!, plan.binderId),
+      );
     } on BinderZipException {
       // Step 8: nothing was renamed, so everything this open made is still
       // below the staging folder.
@@ -199,7 +212,11 @@ class BinderZipOpen {
       if (await _rollback(made)) throw BinderZipException('Not opened. Part of it is left in ${staging.path}.');
       throw folderNotMade("it couldn't be finished");
     }
-    return _add(folder, plan, patched, List.of(made.leftOut));
+    try {
+      return await _add(claim, plan, patched, List.of(made.leftOut));
+    } finally {
+      claim.release();
+    }
   }
 
   static String _stem(String path) {
@@ -234,77 +251,101 @@ class BinderZipOpen {
   // Step 6: renamed to `<parent>/<name>`, or the first of " (2)" … " (99)"
   // free; a busy rename is tried again for [busyFor]. Just before the OS call
   // the binder file is read back once more (Z1; on Apple after the move's walk).
-  Future<String> _rename(String staging, String parent, String name, ContentIdentity written, String id) async {
-    void check() {
-      if (!_readBackSync(staging, written, id)) throw const _ReadBackFailed();
+  // The name is claimed before the move and the claim, asked for again just
+  // before the OS call, is returned: nothing else lists what lands there.
+  Future<FolderClaim> _rename(String staging, String parent, String name, ContentIdentity written, String id) async {
+    final FolderNames names;
+    try {
+      names = await notebook.folderNamesIn(parent);
+    } on NotebookException catch (e) {
+      throw BinderZipException(e.message); // a full sentence of its own
     }
-
     for (var n = 1; n <= 99; n++) {
-      final to = '$parent$_sep${n == 1 ? name : '$name ($n)'}';
-      final clock = Stopwatch()..start();
-      while (true) {
-        final MoveOutcome r;
-        try {
-          r = await mover(staging, to, beforeOsCall: check);
-        } on _ReadBackFailed {
-          throw zipRefused('its binder file changed while it was opened');
-        } on FileSystemException catch (e) {
-          debugPrint('Renaming the staging folder failed: $e');
-          throw folderNotMade("it couldn't be renamed");
+      final claim = names.claim(n == 1 ? name : '$name ($n)');
+      if (claim == null) continue;
+      // A native move may wrap what the check throws: the flags say which it was.
+      var readBackFailed = false;
+      NotebookException? lost;
+      void check() {
+        if (!_readBackSync(staging, written, id)) {
+          readBackFailed = true;
+          throw const _ReadBackFailed();
         }
-        switch (r) {
-          case MoveOutcome.moved:
-            return to;
-          case MoveOutcome.targetExists:
-            break;
-          case MoveOutcome.busy:
-            if (clock.elapsed < busyFor) {
-              await Future<void>.delayed(busyStep);
-              continue;
-            }
-            throw folderNotMade('the folder is busy');
-          case MoveOutcome.cannotRename:
-            throw folderNotMade("the folder can't be renamed there");
+        if ((lost = claim.problem()) != null) throw const _ClaimLost();
+      }
+
+      var moved = false;
+      try {
+        final clock = Stopwatch()..start();
+        while (true) {
+          final MoveOutcome r;
+          try {
+            r = await mover(staging, claim.path, beforeOsCall: check);
+          } on Object catch (e) {
+            if (readBackFailed) throw zipRefused('its binder file changed while it was opened');
+            final l = lost;
+            if (l != null) throw BinderZipException(l.message);
+            if (e is! FileSystemException) rethrow;
+            debugPrint('Renaming the staging folder failed: $e');
+            throw folderNotMade("it couldn't be renamed");
+          }
+          switch (r) {
+            case MoveOutcome.moved:
+              moved = true;
+              return claim;
+            case MoveOutcome.targetExists:
+              break;
+            case MoveOutcome.busy:
+              if (clock.elapsed < busyFor) {
+                await Future<void>.delayed(busyStep);
+                continue;
+              }
+              throw folderNotMade('the folder is busy');
+            case MoveOutcome.cannotRename:
+              throw folderNotMade("the folder can't be renamed there");
+          }
+          break;
         }
-        break;
+      } finally {
+        if (!moved) claim.release();
       }
     }
-    throw folderNotMade('every name for it is taken');
+    throw folderNotMade('every name for it is taken. Choose another folder, then try again');
   }
 
   // Step 7: the add, with the Guarded backstop.
-  Future<BinderZipOpened> _add(String folder, BinderZipPlan plan, bool patched, List<String> leftOut) async {
+  Future<BinderZipOpened> _add(FolderClaim claim, BinderZipPlan plan, bool patched, List<String> leftOut) async {
+    final folder = claim.path;
     await afterRename?.call(folder);
     await notebook.binderZipFolderMade(folder);
     await beforeAdd?.call(folder);
     final BinderSection section;
-    final bool added;
+    final bool added, wasRemoved;
     try {
-      final r = await notebook.addBinderChecked(folder);
+      final r = await notebook.addClaimed(claim, binderId: plan.binderId);
       section = r.section;
       added = r.added;
+      wasRemoved = r.wasRemoved;
     } on NotebookException catch (e) {
-      throw BinderZipException("The binder is in $folder, but Noted couldn't open it: ${_plain(e.message)}.");
+      throw _notOpened(folder, e.message);
     }
     if (!section.available) {
-      throw BinderZipException(
-        "The binder is in $folder, but Noted couldn't open it: ${_plain(section.reason ?? "it can't be read")}.",
-      );
+      if (added) await _takeOut(section.path, recordRemoved: wasRemoved);
+      throw _notOpened(folder, section.reason ?? "It can't be read.");
     }
     // Backstop: another writer changed the file after the rename.
     if ((section.binder?.aiAccess ?? defaultAiAccess) != AiAccess.guarded) {
-      await notebook.setBinderAiAccess(section.path, AiAccess.guarded);
-      await notebook.flush();
+      try {
+        await notebook.setBinderAiAccess(section.path, AiAccess.guarded);
+        await notebook.flush();
+      } on NotebookException catch (e) {
+        debugPrint('Setting the opened binder to Guarded failed: $e');
+      }
       final now = notebook.binders.where((b) => b.path == section.path).firstOrNull;
       final ok = now != null && now.pending.isEmpty && (now.saved?.aiAccess ?? defaultAiAccess) == AiAccess.guarded;
       if (!ok) {
-        if (added) {
-          try {
-            await notebook.removeBinder(section.path);
-          } on NotebookException catch (e) {
-            debugPrint('Taking the opened binder out again failed: $e');
-          }
-        }
+        // Remembered as removed, or discovery would list it without Guarded.
+        if (added) await _takeOut(section.path, recordRemoved: true);
         throw BinderZipException(
           "Noted couldn't set AI access to Guarded, so the binder wasn't opened. It is in $folder.",
         );
@@ -324,7 +365,24 @@ class BinderZipOpen {
     return BinderZipOpened(parts.join(' '), path: section.path);
   }
 
-  static String _plain(String message) => message.endsWith('.') ? message.substring(0, message.length - 1) : message;
+  // Takes a binder this open listed out of the sidebar again. An open that fails
+  // leaves an earlier removal by the user as it was (VR-5).
+  Future<void> _takeOut(String path, {required bool recordRemoved}) async {
+    try {
+      await notebook.removeBinder(path, recordRemoved: recordRemoved);
+    } on NotebookException catch (e) {
+      debugPrint('Taking the opened binder out again failed: $e');
+    }
+  }
+
+  // Why the binder in [folder] wasn't opened: [why] may be a sentence of its own, and
+  // may name the folder itself.
+  static BinderZipException _notOpened(String folder, String why) {
+    if (why.contains(folder)) return BinderZipException(why);
+    final sentence = why.startsWith(RegExp('[A-Z"]'));
+    final end = why.endsWith('.') || why.endsWith('…') ? '' : '.';
+    return BinderZipException("The binder is in $folder, but Noted couldn't open it${sentence ? '.' : ':'} $why$end");
+  }
 
   // Step 8: every created file through deleteFileIfMatches(identity:), then
   // the folders, deepest first, only while empty. True when anything stays.

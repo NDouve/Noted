@@ -146,7 +146,7 @@ void foldersBindersSuite() {
       await withSession(t, 'binder', (s) async {
         await _pagesMenu(s, 'New binder');
         await s.until(() => s.nb.binders.length == 1, what: 'binder');
-        final b = s.nb.binders.single;
+        BinderSection b() => s.nb.binders.single;
         expect(find.text('Binder cover'), findsOneWidget);
         expect(s.picks, 0);
         // 023: edit the cover fields.
@@ -160,10 +160,12 @@ void foldersBindersSuite() {
         await t.tap(find.byKey(ValueKey('cover-color-$hex')));
         await s.pump(600);
         await s.flush();
-        final saved = (await BinderStore(Directory(b.path)).read() as BinderFound).binder;
+        // The folder is named after the binder (0280).
+        await s.until(() => b().path.endsWith('${_sep}Projects'), what: 'the folder named');
+        final saved = (await BinderStore(Directory(b().path)).read() as BinderFound).binder;
         expect([saved.title, saved.owner, saved.description, saved.color], ['Projects', 'Sam', 'All my work', hex]);
         expect(find.descendant(of: find.byType(PageTreeView), matching: find.text('Projects')), findsOneWidget);
-        final stripeFinder = find.byKey(ValueKey('binder-stripe-${b.path}'));
+        final stripeFinder = find.byKey(ValueKey('binder-stripe-${b().path}'));
         final shown = Theme.of(t.element(stripeFinder));
         final roles = SidebarRoles.compute(
           SidebarPalette.of(shown.brightness),
@@ -174,20 +176,21 @@ void foldersBindersSuite() {
         // 025: last edited is shown.
         expect(find.byKey(const ValueKey('cover-last-edited')), findsOneWidget);
         // 026: New page in the binder menu, no dialog.
-        await s.tapKey('binder-menu-${b.path}', settle: 500);
+        await s.tapKey('binder-menu-${b().path}', settle: 500);
         await s.tapText('New page', settle: 700);
-        await s.until(() => s.canvasFiles(Directory(b.path)).length == 1, what: 'binder page');
+        await s.until(() => s.canvasFiles(Directory(b().path)).length == 1, what: 'binder page');
         expect(find.byType(AlertDialog), findsNothing);
         // 029: Remove from sidebar asks, keeps the files.
-        await s.tapKey('binder-menu-${b.path}', settle: 500);
+        final path = b().path;
+        await s.tapKey('binder-menu-$path', settle: 500);
         await s.tapText('Remove from sidebar', settle: 600);
         expect(find.text('Remove binder from sidebar?'), findsOneWidget);
         await s.tapText('Remove', settle: 700);
         expect(s.nb.binders, isEmpty);
-        expect(File('${b.path}$_sep$binderFileName').existsSync(), isTrue);
-        expect(s.canvasFiles(Directory(b.path)), hasLength(1));
+        expect(File('$path$_sep$binderFileName').existsSync(), isTrue);
+        expect(s.canvasFiles(Directory(path)), hasLength(1));
         // 030: choosing that folder again reopens the binder unchanged.
-        s.pickAnswer = b.path;
+        s.pickAnswer = path;
         await _pagesMenu(s, 'New binder in another folder…');
         await s.until(() => s.nb.binders.length == 1, what: 'binder again');
         expect(s.nb.binders.single.title, 'Projects');
@@ -337,7 +340,8 @@ void foldersBindersSuite() {
           await s.pump(300);
           await putNote(s, 'keep me');
           await s.flush();
-          final away = Directory('${folder.path}-away');
+          // Not beside its old place: there it would be found again by its id (0280).
+          final away = Directory('${s.env.folder('Moved away').path}${_sep}Work');
           folder.renameSync(away.path);
           await s.until(() => binder().status == BinderStatus.unavailable, what: 'binder unavailable');
           await s.until(() => s.nb.current!.readOnly, what: 'read-only');

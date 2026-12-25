@@ -4,10 +4,11 @@
 
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
-import 'package:noted_core/src/storage/file_stamp.dart' show lstatSymbolFor;
+import 'package:noted_core/src/storage/file_stamp.dart' show debugStatInfoFromBytes, lstatSymbolFor;
 import 'support/page_save.dart';
 
 void main() {
@@ -94,10 +95,57 @@ void main() {
         Abi.linuxRiscv64,
         Abi.androidX64,
         Abi.androidArm64,
+        Abi.androidArm,
+        Abi.androidIA32,
       ]) {
         expect(lstatSymbolFor(abi), 'lstat', reason: '$abi');
       }
     });
+
+    // A `struct stat` as bionic lays it out on 32-bit Android (the header's
+    // __STAT64_BODY): ARM aligns its 64-bit fields to 8 bytes, x86 to 4. Every
+    // field holds its own value, the cut 32-bit `__st_ino` at 12 included, so a
+    // wrong offset reads a wrong number.
+    Uint8List bionic32({required bool arm}) {
+      final b = ByteData(128);
+      void u64(int at, int v) => b.setUint64(at, v, Endian.little);
+      void u32(int at, int v) => b.setUint32(at, v, Endian.little);
+      u64(0, 0x0000000000b30011); // st_dev
+      u32(12, 0x0badcafe); // __st_ino (cut)
+      u32(16, 0x41ed); // st_mode: a directory, 0755
+      u32(20, 2); // st_nlink
+      u32(24, 10123); // st_uid
+      u32(28, 10123); // st_gid
+      u64(32, 0x77); // st_rdev
+      // x86 aligns a 64-bit field to 4, not 8: no padding before st_size
+      // (4 bytes earlier) nor before st_blocks (8 bytes earlier from there on).
+      final o = arm ? 0 : -4;
+      final o2 = arm ? 0 : -8;
+      u64(48 + o, 4096); // st_size
+      u32(56 + o, 512); // st_blksize
+      u64(64 + o2, 8); // st_blocks
+      u32(72 + o2, 1700000001); // st_atim
+      u32(76 + o2, 11);
+      u32(80 + o2, 1700000002); // st_mtim
+      u32(84 + o2, 222222222);
+      u32(88 + o2, 1700000003); // st_ctim
+      u32(92 + o2, 33);
+      u64(96 + o2, 0x123456789abc); // st_ino (64-bit)
+      return b.buffer.asUint8List();
+    }
+
+    for (final arm in [true, false]) {
+      test('32-bit Android ${arm ? 'ARM' : 'x86'}: a recorded stat buffer gives the volume, inode, size, time and type', () {
+        final info = debugStatInfoFromBytes(arm ? Abi.androidArm : Abi.androidIA32, bionic32(arm: arm))!;
+        expect(
+          info.stamp,
+          const FileStamp(volume: 0xb30011, fileId: '123456789abc', size: 4096, modifiedNs: 1700000002 * 1000000000 + 222222222),
+        );
+        expect(info.isDirectory, isTrue);
+        expect(info.isLink, isFalse);
+        expect(info.placeholder, isFalse);
+      });
+    }
 
     test(
       'an ABI the stat layouts do not cover has no symbol (a null stamp)',

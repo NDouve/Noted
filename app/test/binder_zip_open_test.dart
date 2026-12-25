@@ -5,6 +5,7 @@
 // Opening a binder from a .zip (design t6 §4, §9 "Open", build rules Z1 and
 // Z2), on the real file system and with no injected opener.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -311,6 +312,250 @@ void main() {
   });
 
   group('the rename', () {
+    Future<FolderClaim?> claimOf(Notebook nb, String name) async => (await nb.folderNamesIn(parent.path)).claim(name);
+
+    test('DR R-3: an entry kept under an absent folder reserves its name: the open lands in " (2)", and a restart replays nothing into it', () async {
+      final nb = await started();
+      final absent = '${parent.path}${sep}Shared';
+      final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+      await nb.recoveryStoreForTest!.write(folder: absent, page: stray, baseText: null, time: DateTime.now());
+      await nb.recoverNowForTest();
+      final r = await opener(nb, standardZip()).run();
+      expect(r.path, '${parent.path}${sep}Shared (2)');
+      expect(Directory(absent).existsSync(), isFalse, reason: 'the reserved name is not made');
+      await nb.flush();
+      nb.dispose();
+      opened.remove(nb);
+      final again = await started();
+      await again.recoverNowForTest();
+      expect(Directory(absent).existsSync(), isFalse, reason: 'nothing replays into the absent folder');
+      expect(again.binders.map((b) => b.path), contains('${parent.path}${sep}Shared (2)'));
+    });
+
+    test('R-8: an entry that is damaged for the moment, under an absent folder, reserves its name by its file name', () async {
+      final nb = await started();
+      final absent = '${parent.path}${sep}Shared';
+      final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+      final rec = nb.recoveryStoreForTest!;
+      final e = await rec.write(folder: absent, page: stray, baseText: null, time: DateTime.now());
+      final good = e.file.readAsStringSync();
+      e.file.writeAsStringSync('{ not an entry');
+      final r = await opener(nb, standardZip()).run();
+      expect(r.path, '${parent.path}${sep}Shared (2)');
+      e.file.writeAsStringSync(good);
+      await nb.recoverNowForTest();
+      expect(Directory(absent).existsSync(), isFalse, reason: 'nothing lands in the absent folder');
+      expect(e.file.existsSync(), isTrue, reason: 'the kept entry stays');
+    });
+
+    test('R-11: a name an edit is kept for from inside the native move on is refused: nothing is made, and the next open takes " (2)"', () async {
+      final nb = await started();
+      final first = '${parent.path}${sep}Shared';
+      var done = false;
+      BinderZipOpen open() => opener(
+        nb,
+        standardZip(),
+        mover: (from, to, {beforeOsCall}) async {
+          if (!done) {
+            done = true;
+            // Reserved after the opener's own check: an entry kept under the absent folder.
+            final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+            await nb.recoveryStoreForTest!.write(folder: first, page: stray, baseText: null, time: DateTime.now());
+            await nb.recoverNowForTest();
+          }
+          return moveExclusive(from, to, beforeOsCall: beforeOsCall);
+        },
+      );
+      await expectLater(
+        open().run(),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'message', allOf(startsWith("Kept edits can't be checked"), isNot(contains("Couldn't make"))))),
+      );
+      expect(parent.listSync(), isEmpty, reason: 'rolled back');
+      final r = await open().run();
+      expect(r.path, '$first (2)');
+      expect(Directory(first).existsSync(), isFalse);
+    });
+
+    test('every name for the folder is taken: the refusal says what to do, and nothing is left', () async {
+      final nb = await started();
+      nb.folderSeams.list = (d) => Stream.fromIterable([
+        for (var n = 1; n <= 99; n++) Directory('${d.path}$sep${n == 1 ? 'Shared' : 'Shared ($n)'}'),
+      ]);
+      await expectLater(
+        opener(nb, standardZip()).run(),
+        throwsA(
+          isA<BinderZipException>().having(
+            (e) => e.message,
+            'message',
+            "Couldn't make the binder's folder: every name for it is taken. Choose another folder, then try again.",
+          ),
+        ),
+      );
+      expect(parent.listSync(), isEmpty);
+    });
+
+    // Run 2026-12-19-02, task 1 (run-diff-11 R-5): claims have owners.
+    test('R-5: a name another owner claims is taken: the open lands in " (2)", and the other claim outlives it', () async {
+      final nb = await started();
+      final first = '${parent.path}${sep}Shared';
+      final other = (await claimOf(nb, 'Shared'))!; // New binder, or another open, holds it
+      final r = await opener(nb, standardZip()).run();
+      expect(r.path, '$first (2)');
+      expect(Directory(first).existsSync(), isFalse, reason: 'nothing moved into the claimed name');
+      expect(await claimOf(nb, 'Shared'), isNull, reason: 'the other owner still holds it');
+      expect(nb.claimsForTest, 1, reason: 'the open released its own claim');
+      other.release();
+      final after = await claimOf(nb, 'Shared');
+      expect(after, isNotNull);
+      after!.release();
+    });
+
+    test('R-5: a rename that fails releases only the open\'s own claim', () async {
+      final nb = await started();
+      final other = (await claimOf(nb, 'Shared'))!;
+      await expectLater(
+        opener(nb, standardZip(), mover: (from, to, {beforeOsCall}) async => throw const FileSystemException('rename failed')).run(),
+        throwsA(anything),
+      );
+      expect(await claimOf(nb, 'Shared'), isNull, reason: 'the other owner still holds it');
+      final own = await claimOf(nb, 'Shared (2)');
+      expect(own, isNotNull, reason: 'the open\'s claim on " (2)" was released');
+      own!.release();
+      other.release();
+    });
+
+    // R-5 with overlapping owners: a failure at extraction, at the rename or at
+    // the registration releases only the open's own claim, and a file a rollback
+    // keeps (another writer changed it) keeps its bytes.
+    test('R-5 overlap: an extraction failure beside another owner\'s claim keeps the changed file and the other claim', () async {
+      final nb = await started();
+      final other = (await claimOf(nb, 'Shared'))!;
+      String? staged;
+      await expectLater(
+        opener(nb, standardZip(), afterExtract: (s) async {
+          staged = s;
+          File('$s$sep$_pageA.assets${sep}abc.bin').writeAsStringSync('theirs');
+          throw const FileSystemException('injected extraction failure');
+        }).run(),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains('Part of it is left'))),
+      );
+      expect(File('$staged$sep$_pageA.assets${sep}abc.bin').readAsStringSync(), 'theirs', reason: 'the changed file is kept');
+      expect(nb.claimsForTest, 1, reason: 'only the other owner\'s claim is held');
+      expect(await claimOf(nb, 'Shared'), isNull, reason: 'the other owner still holds it');
+      other.release();
+      expect(nb.claimsForTest, 0);
+    });
+
+    test('R-5 overlap: a rename failure releases only its own claim and the rollback keeps the changed file', () async {
+      final nb = await started();
+      final other = (await claimOf(nb, 'Shared'))!;
+      String? kept;
+      await expectLater(
+        opener(
+          nb,
+          standardZip(),
+          mover: (from, to, {beforeOsCall}) async => throw const FileSystemException('rename failed'),
+          beforeRollback: (made) async {
+            kept = made.files.firstWhere((f) => f.path.endsWith('abc.bin')).path;
+            File(kept!).writeAsStringSync('theirs');
+          },
+        ).run(),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains('Part of it is left'))),
+      );
+      expect(File(kept!).readAsStringSync(), 'theirs', reason: 'the changed file is kept');
+      expect(nb.claimsForTest, 1, reason: 'the open\'s claim on " (2)" is released, the other\'s is not');
+      other.release();
+      expect(nb.claimsForTest, 0);
+    });
+
+    test('R-5 overlap: two opens at once take two names; a registration failure of one leaves its folder and releases only its claim', () async {
+      final nb = await started();
+      final first = '${parent.path}${sep}Shared';
+      final paused = Completer<void>();
+      final resume = Completer<void>();
+      final a = opener(nb, standardZip(), afterRename: (folder) async {
+        expect(folder, first);
+        paused.complete();
+        await resume.future;
+        // Another writer replaces the binder file: the add refuses it.
+        File('$folder$sep$binderFileName').writeAsStringSync(binderJson(id: 'fedcba9876543210', title: 'Theirs'));
+      }).run();
+      await paused.future;
+      expect(nb.claimsForTest, 1, reason: 'open A holds its name through the add');
+      final b = await opener(nb, standardZip()).run();
+      expect(b.path, '$first (2)', reason: 'A\'s claim makes the first name taken');
+      expect(nb.claimsForTest, 1, reason: 'B released its own claim; A\'s is held');
+      resume.complete();
+      await expectLater(a, throwsA(isA<BinderZipException>().having((e) => e.message, 'message', allOf(contains(first), isNot(matches(RegExp(r': [A-Z][a-z]')))))));
+      expect(nb.claimsForTest, 0, reason: 'A released its own claim');
+      expect(File('$first$sep$binderFileName').readAsStringSync(), contains('fedcba9876543210'), reason: 'the other writer\'s bytes are kept');
+      expect(File('$first$sep$_pageA.canvas').existsSync(), isTrue, reason: 'A\'s folder is left as it is');
+      expect(nb.binders.map((s) => s.path), ['$first (2)'], reason: 'only B is listed');
+    });
+
+    test('a title with a device name, _vti_ or .assets (the zip\'s own name is dotted, so skipped) is made usable by the name rules', () async {
+      final nb = await started();
+      var n = 0;
+      for (final (title, want) in [('CON', 'CON_'), ('a_vti_b', 'a_vti-b'), ('x.assets', 'x_assets')]) {
+        final id = (++n).toRadixString(16).padLeft(16, '0');
+        final zip = zipOf([
+          CraftedEntry('noted-binder.json', binderJson(id: id, title: title)),
+          CraftedEntry('$_pageA.canvas', pageText(_pageA, title: 'First', ai: AiAccess.open)),
+        ], name: '.skipped$n.zip');
+        final r = await opener(nb, zip).run();
+        expect(r.path, '${parent.path}$sep$want', reason: title);
+      }
+    });
+
+    test('B2a. a binder file of another id put in place between the rename and the add is refused, and nothing is listed', () async {
+      final nb = await started();
+      final folder = '${parent.path}${sep}Shared';
+      final foreign = binderJson(id: 'ffffffffffffffff', title: 'Foreign');
+      final e = await opener(
+        nb,
+        standardZip(),
+        afterRename: (f) async => File('$f$sep$binderFileName').writeAsStringSync(foreign),
+      ).run().then<Object>((_) => fail('opened'), onError: (Object e) => e);
+      expect((e as BinderZipException).message, contains('left in'));
+      expect(nb.binders, isEmpty);
+      expect(File('$folder$sep$binderFileName').readAsStringSync(), foreign, reason: 'the foreign file is left');
+    });
+
+    test('B2b. a binder file deleted between the rename and the add is not made again with a new id', () async {
+      final nb = await started();
+      final folder = '${parent.path}${sep}Shared';
+      final e = await opener(
+        nb,
+        standardZip(),
+        afterRename: (f) async => File('$f$sep$binderFileName').deleteSync(),
+      ).run().then<Object>((_) => fail('opened'), onError: (Object e) => e);
+      expect(e, isA<BinderZipException>());
+      expect(nb.binders, isEmpty);
+      expect(File('$folder$sep$binderFileName').existsSync(), isFalse, reason: 'no new binder file');
+    });
+
+    test('R-3. a different binder that discovery lists while the move is still returning is not taken for the opened one', () async {
+      final nb = await started();
+      final def = Directory(nb.defaultBinderFolderPath)..createSync(recursive: true);
+      final foreign = binderJson(id: 'ffffffffffffffff', title: 'Foreign');
+      final e = await opener(
+        nb,
+        standardZip(),
+        into: def.path,
+        mover: (from, to, {beforeOsCall}) async {
+          final o = await moveExclusive(from, to, beforeOsCall: beforeOsCall);
+          if (o == MoveOutcome.moved) {
+            File('$to$sep$binderFileName').writeAsStringSync(foreign);
+            await nb.discoverBinders();
+          }
+          return o;
+        },
+      ).run().then<Object>((_) => fail('opened'), onError: (Object e) => e);
+      expect(e, isA<BinderZipException>());
+      expect(nb.binders, isEmpty, reason: 'the replacement was not listed');
+      expect(File('${def.path}${sep}Shared$sep$binderFileName').readAsStringSync(), foreign);
+    });
+
     test('taken names give " (2)", then " (3)"', () async {
       final nb = await started();
       Directory('${parent.path}${sep}Shared').createSync();
@@ -546,6 +791,22 @@ void main() {
       expect(nb.binderAiAccess(folder), AiAccess.guarded);
     });
 
+    // Codex discovery 3 (D-6): a binder file replaced after the add's scan.
+    for (final point in ['opened', 'listed']) {
+      test('D-6: a binder file replaced at $point is refused, and nothing stays listed', () async {
+        final nb = await started();
+        final theirs = binderJson(id: 'fedcba9876543210', title: 'Theirs');
+        nb.binderHook = (p, path) async {
+          if (p == point && path.endsWith('${sep}Shared')) File('$path$sep$binderFileName').writeAsStringSync(theirs);
+        };
+        await expectLater(opener(nb, standardZip()).run(), throwsA(isA<BinderZipException>()));
+        nb.binderHook = null;
+        final folder = '${parent.path}${sep}Shared';
+        expect(nb.binders.where((b) => b.path == folder), isEmpty);
+        expect(File('$folder$sep$binderFileName').readAsStringSync(), theirs, reason: 'the other binder file is kept');
+      });
+    }
+
     test('the backstop: when Guarded can\'t be written, the binder is taken out again and its files kept', () async {
       final nb = await started();
       final folder = '${parent.path}${sep}Shared';
@@ -573,6 +834,68 @@ void main() {
       } else {
         Process.runSync('chmod', ['644', f.path]);
       }
+    });
+  });
+
+  // VR-5: the user took this binder out of the sidebar before. An open that
+  // fails after the binder was listed must leave that as it was, or discovery
+  // lists it again behind the user's back.
+  group('a failed open keeps an earlier removal from the sidebar (VR-5)', () {
+    List<Object?> removedOnDisk() =>
+        (jsonDecode(File('${app.path}${sep}binders.json').readAsStringSync()) as Map)['removedBinders'] as List? ?? const [];
+
+    // A notebook that has listed and removed the binder the zip holds.
+    Future<(Notebook, String)> removedBefore() async {
+      final nb = await started();
+      final text = binderJson(ai: 'guarded');
+      final id = Binder.parse(text).id;
+      final old = Directory('${root.path}${sep}Old')..createSync();
+      File('${old.path}$sep$binderFileName').writeAsStringSync(text);
+      await nb.addBinder(old.path);
+      await nb.removeBinder(old.path);
+      expect(removedOnDisk(), [id]);
+      return (nb, id);
+    }
+
+    for (final (what, spoil) in <(String, void Function(File))>[
+      ('another binder\'s file', (f) => f.writeAsStringSync(Binder.create(title: 'Theirs', color: binderPalette.first).write())),
+      ('no binder file', (f) => f.deleteSync()),
+      ('a damaged binder file', (f) => f.writeAsStringSync('{ damaged')),
+    ]) {
+      test('the folder holds $what right after the binder was listed', () async {
+        final (nb, id) = await removedBefore();
+        final folder = '${parent.path}${sep}Shared';
+        nb.binderHook = (point, path) async {
+          if (point == 'listed') spoil(File('$folder$sep$binderFileName'));
+        };
+        await expectLater(opener(nb, standardZip(ai: 'guarded')).run(), throwsA(isA<BinderZipException>()));
+        nb.binderHook = null;
+        await nb.flush();
+        expect(nb.binders.map((b) => b.path), isNot(contains(folder)), reason: 'a failed open lists nothing');
+        expect(removedOnDisk(), [id]);
+        final again = await started();
+        expect(again.binders, isEmpty);
+        await again.flush();
+        expect(removedOnDisk(), [id], reason: 'also after a restart');
+        expect(File('$folder$sep$_pageA.canvas').existsSync(), isTrue, reason: 'what was unpacked stays');
+      });
+    }
+
+    test('Guarded can\'t be written', () async {
+      final (nb, id) = await removedBefore();
+      final folder = '${parent.path}${sep}Shared';
+      final f = File('$folder$sep$binderFileName');
+      await expectLater(
+        opener(nb, standardZip(ai: 'guarded'), afterRename: (_) async {
+          f.writeAsStringSync(binderJson(ai: 'open'));
+          Platform.isWindows ? Process.runSync('attrib', ['+r', f.path]) : Process.runSync('chmod', ['444', f.path]);
+        }).run(),
+        throwsA(isA<BinderZipException>()),
+      );
+      Platform.isWindows ? Process.runSync('attrib', ['-r', f.path]) : Process.runSync('chmod', ['644', f.path]);
+      await nb.flush();
+      expect(nb.binders, isEmpty);
+      expect(removedOnDisk(), [id]);
     });
   });
 }

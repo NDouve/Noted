@@ -47,6 +47,13 @@ Future<String?> saveBinderZip(
   BinderSection b, {
   required List<String> Function() roots,
   required ExportWriter writer,
+}) => nb.holdingFolderNames(() => _saveBinderZip(nb, b, roots: roots, writer: writer)); // its folder keeps its name until then
+
+Future<String?> _saveBinderZip(
+  Notebook nb,
+  BinderSection b, {
+  required List<String> Function() roots,
+  required ExportWriter writer,
 }) async {
   assert(Notebook.binderZipJobKind == null, 'a share started inside a binder .zip job');
   nb.binderZipRefuseWhileHeld();

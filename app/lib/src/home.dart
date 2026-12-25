@@ -743,7 +743,7 @@ class _HomeState extends State<Home> {
 
   // Closes the drawer once a page (or the cover) has been chosen in it.
   void _closeDrawerOnChoice() {
-    final choice = notebook.cover != null ? 'cover-${notebook.coverPath}' : notebook.currentId;
+    final choice = notebook.cover != null ? 'cover-${notebook.binderKeyOf(notebook.coverPath!)}' : notebook.currentId;
     if (choice == _lastChoice) return;
     _lastChoice = choice;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -940,7 +940,7 @@ class _HomeState extends State<Home> {
                       narrow,
                       m,
                       BinderCover(
-                        key: ValueKey('cover-${notebook.coverPath}'),
+                        key: ValueKey('cover-${notebook.binderKeyOf(notebook.coverPath!)}'),
                         notebook: notebook,
                         path: notebook.coverPath!,
                       ))

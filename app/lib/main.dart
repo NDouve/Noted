@@ -791,6 +791,7 @@ class _NotedAppState extends State<NotedApp> {
       onResume: () {
         unawaited(widget.notebook.retrySettings());
         widget.notebook.retryCovers();
+        widget.notebook.lookForMissingBinders();
       },
     );
   }

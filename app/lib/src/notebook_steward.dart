@@ -991,6 +991,7 @@ extension NotebookSteward on Notebook {
   /// owed).
   Future<StewardView?> prepareStewardSettings(String binderPath) =>
       _track('steward settings of $binderPath', () async {
+        binderPath = _whereNow(binderPath);
         await migrateSteward(binderPath);
         return stewardView(binderPath);
       }());
@@ -1909,7 +1910,7 @@ extension NotebookSteward on Notebook {
     String entryId, {
     String? page,
     String? box,
-  }) async {
+  }) => holdingFolderNames(() async {
     final view = await stewardView(binderPath, settle: false);
     final entry = view?.inbox?.data.findEntry(entryId);
     if (entry == null) {
@@ -2074,7 +2075,7 @@ extension NotebookSteward on Notebook {
           ? null
           : d.finishFiled(entryId, t.page, t.box),
     );
-  }
+  });
 
   /// "Keep this one" with two inboxes: the other's entries, as one saved
   /// snapshot of it, are carried in by the inbox merge; the other box is then
@@ -2403,7 +2404,7 @@ extension NotebookSteward on Notebook {
 
   /// "Assign to the steward" on box [boxId] of the open page. Throws a
   /// [NotebookException] saying why when it could not be assigned.
-  Future<void> assignStewardOrphan(String boxId) async {
+  Future<void> assignStewardOrphan(String boxId) => holdingFolderNames(() async {
     final c = _current;
     final path = c == null ? null : binderOfPage(c.page.id);
     if (c == null || path == null) {
@@ -2417,14 +2418,14 @@ extension NotebookSteward on Notebook {
             : "Couldn't assign it: ${r.skipped.first.reason}.",
       );
     }
-  }
+  });
 
   /// Assigns every orphaned box of page [pageId] (null: of binder
   /// [binderPath]) to the steward; the text to show for what it did.
   Future<String> assignStewardOrphansIn(
     String binderPath, {
     String? pageId,
-  }) async {
+  }) => holdingFolderNames(() async {
     final r = await reassignStewardOrphans(binderPath, page: pageId);
     if (r.assigned == 0 && r.skipped.isEmpty) {
       return 'No box was waiting for the steward.';
@@ -2433,7 +2434,7 @@ extension NotebookSteward on Notebook {
     return left == 0
         ? 'Assigned ${r.assigned} to the steward.'
         : 'Assigned ${r.assigned} to the steward. $left skipped: ${r.skipped.map((k) => k.reason).toSet().join('; ')}.';
-  }
+  });
 
   /// The warning before revoking [codeId] of binder [binderPath]: how many
   /// note, flow and AI boxes resolve to the steward ([atLeast] when a page
@@ -2614,7 +2615,7 @@ extension NotebookSteward on Notebook {
   /// flow box of the binder that stores no level for a live code (never AI,
   /// drawing, image or file boxes); confirmed on this machine. Returns how
   /// many boxes changed.
-  Future<int> applyStewardDefaultLevel(String binderPath) async {
+  Future<int> applyStewardDefaultLevel(String binderPath) => holdingFolderNames(() async {
     final s = _stewardWritable(binderPath);
     final st = s.saved?.steward;
     if (st == null) return 0;
@@ -2674,7 +2675,7 @@ extension NotebookSteward on Notebook {
       }
     }
     return changed;
-  }
+  });
 
   // The link (N7, B6) ---------------------------------------------------------------
 

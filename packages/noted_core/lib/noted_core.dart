@@ -45,6 +45,7 @@ export 'src/format/code_box_text.dart';
 export 'src/format/export_links.dart';
 export 'src/format/inbox_file.dart';
 export 'src/format/inbox_state.dart';
+export 'src/format/inbox_tidy.dart';
 export 'src/format/noted_link.dart';
 export 'src/format/note_blocks_build.dart';
 export 'src/format/note_html.dart';
@@ -94,6 +95,9 @@ export 'src/storage/dataless.dart'
         sfDataless;
 export 'src/storage/exclusive_move.dart'
     hide
+        createFolderExclusiveUncoordinated,
+        debugNoFolderIdentity,
+        debugCreateFolderErrno,
         debugMoveStrategy,
         debugMoveVolumeOf,
         debugNoReplaceErrno,

@@ -279,6 +279,18 @@ const List<Site> deleteSites = [
     _emptyDir,
   ),
   (
+    'packages/noted_core/lib/src/storage/exclusive_move.dart',
+    'Directory(made.path).deleteSync();',
+    1,
+    'removeMadeFolderIfIntact: a folder this app made, still plain, empty and the same one (its identity), checked in the same synchronous call inside the removal grant; a non-recursive delete refuses a non-empty folder',
+  ),
+  (
+    'packages/noted_core/lib/src/storage/exclusive_move.dart',
+    'Directory(path).deleteSync();',
+    1,
+    'removeEmptyFolder: a plain, empty folder, checked in the same synchronous call inside the removal grant; a non-recursive delete refuses a non-empty folder',
+  ),
+  (
     'app/lib/src/webdav_sync.dart',
     'await store.delete(conn.passwordKey);',
     1,
@@ -355,7 +367,7 @@ final List<Site> renameSites = [
   ),
   (
     'app/lib/src/page_title_field.dart',
-    'await _nb.rename(widget.pageId, t);',
+    'await nb.rename(id, t);',
     1,
     _rename,
   ),
@@ -509,13 +521,13 @@ const List<Site> writeSites = [
     'app/lib/src/notebook_inbox.dart',
     'candidate.createSync(exclusive: true);',
     1,
-    "$_tempMark: Create Inbox.md's temp, a random name made exclusively (up to five draws), published by publishExclusive or removed by deleteFileIfMatches",
+    '$_tempMark: the temp of Create Inbox.md and of tidy, a random name made exclusively (up to five draws), published by publishExclusive or removed by deleteFileIfMatches',
   ),
   (
     'app/lib/src/notebook_inbox.dart',
     'await tmp.writeAsBytes(bytes, flush: true);',
     1,
-    "$_tempMark: Create Inbox.md's temp, the header only, published by publishExclusive or removed by deleteFileIfMatches",
+    '$_tempMark: the temp of Create Inbox.md (the header only) or of tidy (the new text), published by publishExclusive or replaceIfUnchanged, or removed by deleteFileIfMatches',
   ),
   (
     'app/lib/src/export/export_write.dart',
@@ -563,12 +575,6 @@ const List<Site> writeSites = [
     _appState,
   ),
   ('app/lib/src/notebook.dart', 'await tmp.writeAsString(text, flush: true);', 2, _freshTemp),
-  (
-    'app/lib/src/notebook.dart',
-    'Directory(path).createSync();',
-    1,
-    '$_coordinatedMark: New binder\'s folder on mobile, one write on the parent, made only while its recovery reservations hold',
-  ),
   (
     'app/lib/src/notebook.dart',
     "await tmp.writeAsString('\${_settings.toRaw().text}\\n', flush: true);",
@@ -906,6 +912,7 @@ void main() {
       'app/lib/src/working_copies.dart',
       'packages/noted_core/lib/src/template/template.dart',
       'app/lib/src/notebook.dart',
+      'app/lib/src/notebook_folders.dart',
       'app/lib/src/export/export_write.dart',
       'app/lib/src/recovery_store.dart',
     ]) {

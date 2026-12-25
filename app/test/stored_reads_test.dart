@@ -105,7 +105,8 @@ const Map<String, _Allowed> _allowed = {
   // The in-app pull's private folder (nothing evicts there).
   'packages/noted_sync/lib/src/pull_engine.dart::PullEngine._quick::openRead': (count: 1, reason: _pullPrivate),
   'packages/noted_sync/lib/src/pull_engine.dart::PullEngine._confirmMoving::copy': (count: 1, reason: _pullPrivate),
-  'packages/noted_sync/lib/src/pull_engine.dart::PullEngine._repath::copy': (count: 2, reason: _pullPrivate),
+  // Two of the three copy a journal record in memory, not a file.
+  'packages/noted_sync/lib/src/pull_engine.dart::PullEngine._repath::copy': (count: 3, reason: _pullPrivate),
 
   // The MCP server (its own guarded funnel, behind isDataless).
   'packages/noted_mcp/lib/src/running_probe.dart::LockIdentity.readBytes::readAsBytes': (count: 1, reason: _mcp),
@@ -161,6 +162,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/export/exclusive_create.dart::_openWindows::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::_moveWindows::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::syncRootOf::open': (count: 1, reason: _notFile),
+  'packages/noted_core/lib/src/storage/exclusive_move.dart::_mkdirOs::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_publish.dart::_moveWindows::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_publish.dart::_stampWindows::open': (count: 1, reason: _notFile),
   // The `open()` callbacks (is the client still waiting), not files.

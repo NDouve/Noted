@@ -991,11 +991,11 @@ void main() {
       File('${folder.path}/$b.canvas').writeAsStringSync(text); // the page is back
       nb.dispose();
       opened.remove(nb);
-      folder.renameSync('${root.path}/Work-away');
+      folder.renameSync(awayFrom(folder.path));
       final again = make();
       await again.load(); // the location is away: the scan can't put it back, and says it has more to do
       expect(Directory('${root.path}/Work-away/${assetsFolderName(b)}').existsSync(), isFalse);
-      Directory('${root.path}/Work-away').renameSync(folder.path);
+      Directory(awayFrom(folder.path)).renameSync(folder.path);
       await again.checkFolders();
       await until(() => live(b, 1, folder).existsSync(), what: 'the put-back once the location is back');
     });
@@ -1010,10 +1010,10 @@ void main() {
       final batch = Directory('${trashDir().path}/other')..createSync(recursive: true);
       final aside = Directory('${batch.path}/${assetsFolderName(b)}')..createSync();
       File('${aside.path}/${hashName(3)}').writeAsBytesSync(bytesOf(3));
-      folder.renameSync('${root.path}/Work-away');
+      folder.renameSync(awayFrom(folder.path));
       await nb.checkFolders(); // the location is away; its page is still listed
       expect(File('${aside.path}/${hashName(3)}').existsSync(), isTrue, reason: 'nothing was put back');
-      Directory('${root.path}/Work-away').renameSync(folder.path);
+      Directory(awayFrom(folder.path)).renameSync(folder.path);
       await nb.checkFolders();
       await until(() => live(b, 3, folder).existsSync(), what: 'the put-back once the location is back');
     });
