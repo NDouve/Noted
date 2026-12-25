@@ -14,9 +14,7 @@ import 'package:noted_box_model/model_model.dart';
 import 'package:noted_box_model/src/ui/model_picture_maker.dart';
 import 'package:noted_box_model/src/ui/model_words_ui.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart';
 
-import 'model_files.dart';
 import 'model_ui_support.dart';
 
 /// Plates on top of each other, and after them in the file a block beside them:
@@ -88,7 +86,7 @@ const String _notDrawn = 'The picture couldn\'t be drawn. Nothing was exported.'
 void main() {
   testWidgets('an export has the whole of a model that is more work than a view gets', (t) async {
     final folder = ModelFolder();
-    final w = ModelWorld(t, folder: folder, isReal: true, data: modelData(folder, _stack(100), more: _fromAbove));
+    final w = ModelWorld(t, folder: folder, isReal: true, data: modelData(folder, _stack(300), more: _fromAbove));
     await w.pump();
     w.module.exports
       ..setSide(4096)
