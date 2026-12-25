@@ -216,6 +216,7 @@ void main() {
     expect(w.notice, _recordGone);
   });
 
+  // Fails when a menu refuses too much, not when it refuses too little.
   testWidgets('what else changes does not keep a menu from what it was opened for', (t) async {
     await open(t);
     await w.click('r2', 'number');
