@@ -391,7 +391,7 @@ const ToolbarLayout mapTools = [
 /// there is one.
 const ToolbarLayout modelTools = [
   ['noted.model.zoomOut', 'noted.model.zoomIn', 'noted.model.fit', 'noted.model.views'],
-  ['noted.model.keepView', 'noted.model.fitOnPage', 'noted.model.showAll'],
+  ['noted.model.keepView', 'noted.model.fitOnPage', 'noted.model.showAll', 'noted.model.measure'],
   ['noted.model.addFile', 'noted.model.units', 'noted.model.panel'],
 ];
 

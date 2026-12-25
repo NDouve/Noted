@@ -15,6 +15,7 @@ import '../../model_model.dart';
 import '../render/model_renderer.dart';
 import 'model_edits.dart';
 import 'model_loader.dart';
+import 'model_measure.dart';
 import 'model_module.dart';
 import 'model_picture_maker.dart';
 import 'model_viewport.dart';
@@ -46,6 +47,13 @@ final class ModelControl extends ChangeNotifier {
       maker: module.renderer,
       isBrowser: module.isBrowser,
     )..addListener(_tell);
+    measure = ModelMeasure(
+      pick: (at, within) => viewport.pickAt(at, snapWithin: within),
+      file: () => loader.isReady ? loader.hash : null,
+      add: _addMeasurement,
+      onToggled: _tell,
+    );
+    loader.addListener(measure.fileChanged);
     loader.share.isWaiting = () => edits?.isWaiting ?? false;
     if (canvas case final canvas?) {
       edits = ModelEdits(
@@ -71,6 +79,7 @@ final class ModelControl extends ChangeNotifier {
 
   late final ModelViewport viewport;
   late final ModelLoader loader;
+  late final ModelMeasure measure;
   ModelEdits? edits;
 
   bool isInFocusView = false;
@@ -141,6 +150,16 @@ final class ModelControl extends ChangeNotifier {
   void setBackground(ModelBackground? background) => _edit((c, _) => c.setBackground(background));
   void removeProblem(ModelProblem problem) => _edit((c, _) => c.removeProblem(problem));
   void removeUnwritable() => _edit((c, _) => c.removeUnwritable());
+
+  // A measurement placed on one file isn't added to another.
+  void _addMeasurement(ModelPoint a, ModelPoint b, String file) {
+    if (!canEdit) return;
+    notice = null;
+    edits!.add((c, _) => c.addMeasurement(a, b), file: file);
+    _tell();
+  }
+
+  void removeMeasurement(String id) => _edit((c, _) => c.removeMeasurement(id));
 
   /// Makes what is seen what the page shows.
   void keepView() {
@@ -257,6 +276,7 @@ final class ModelControl extends ChangeNotifier {
     _isDisposed = true;
     edits?.dispose();
     loader.dispose();
+    measure.dispose();
     viewport.dispose();
     super.dispose();
   }

@@ -41,6 +41,9 @@ final class ModelViewport extends ChangeNotifier {
   /// The camera that is shown now; null without a model.
   ModelCamera? camera;
 
+  /// The camera of [image].
+  ModelCamera? shown;
+
   bool isIncomplete = false;
   bool isMoving = false;
 
@@ -134,6 +137,7 @@ final class ModelViewport extends ChangeNotifier {
       if (_isDisposed || !identical(renderer, _renderer)) return next.dispose();
       image?.dispose();
       image = next;
+      shown = frame.camera;
       // Said of a frame at rest only.
       isIncomplete = !frame.moving && !frame.isComplete;
       notifyListeners();
@@ -149,6 +153,7 @@ final class ModelViewport extends ChangeNotifier {
     image?.dispose();
     image = null;
     camera = null;
+    shown = null;
     isIncomplete = false;
     _rest?.cancel();
     isMoving = false;
@@ -278,18 +283,28 @@ final class ModelViewport extends ChangeNotifier {
     settle();
   }
 
-  /// Puts what is at [at] in the middle.
-  Future<void> centerOn(Offset at) async {
+  /// What is at [at] of the view, a corner within [snapWithin] before it; null
+  /// for nothing.
+  Future<ModelHit?> pickAt(Offset at, {double? snapWithin}) async {
     final now = camera, renderer = _renderer;
-    if (now == null || renderer == null) return;
+    if (now == null || renderer == null) return null;
     try {
-      final hit = await renderer.pick(ModelPickRequest(camera: now, x: at.dx, y: at.dy, hidden: _hidden));
-      if (hit == null || _isDisposed || !identical(renderer, _renderer) || camera == null) return;
-      _move(camera!.turn, hit.point, camera!.span, resting: false, fitted: false);
-      settle();
+      final hit = await renderer.pick(
+        ModelPickRequest(camera: now, x: at.dx, y: at.dy, snapWithin: snapWithin, hidden: _hidden),
+      );
+      return _isDisposed || !identical(renderer, _renderer) ? null : hit;
     } on ModelStopped catch (e) {
       if (e.hasFailed) onFailed?.call(renderer);
+      return null;
     }
+  }
+
+  /// Puts what is at [at] in the middle.
+  Future<void> centerOn(Offset at) async {
+    final hit = await pickAt(at);
+    if (hit == null || camera == null) return;
+    _move(camera!.turn, hit.point, camera!.span, resting: false, fitted: false);
+    settle();
   }
 
   @override

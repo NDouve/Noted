@@ -12,6 +12,7 @@ import '../../model_model.dart';
 import 'model_control.dart';
 import 'model_controls.dart';
 import 'model_loader.dart';
+import 'model_measure_painter.dart';
 import 'model_navigation.dart';
 import 'model_words_ui.dart';
 import 'on_screen.dart';
@@ -102,7 +103,7 @@ class ModelDrawing extends StatelessWidget {
           navigation
             ..canTurn = isLive && viewport.camera != null
             ..isFocus = control.isInFocusView;
-          return _picture(context, back);
+          return _picture(context, back, _inkOf(context, own));
         },
       ),
     );
@@ -111,6 +112,7 @@ class ModelDrawing extends StatelessWidget {
     drawing = Listener(
       key: modelSurfaceKey,
       behavior: HitTestBehavior.opaque,
+      onPointerHover: navigation.hover,
       onPointerDown: (event) {
         if (control.isInFocusView) surfaceFocus.requestFocus();
         navigation.down(event);
@@ -132,7 +134,18 @@ class ModelDrawing extends StatelessWidget {
               (_) {},
             ),
         },
-        child: MouseRegion(cursor: turns ? SystemMouseCursors.grab : MouseCursor.defer, child: drawing),
+        child: ListenableBuilder(
+          listenable: control.measure,
+          builder: (context, child) => MouseRegion(
+            cursor: control.measure.isOn
+                ? SystemMouseCursors.precise
+                : turns
+                ? SystemMouseCursors.grab
+                : MouseCursor.defer,
+            child: child,
+          ),
+          child: drawing,
+        ),
       ),
     );
     return Stack(
@@ -149,7 +162,14 @@ class ModelDrawing extends StatelessWidget {
           child: Focus(
             focusNode: surfaceFocus,
             onKeyEvent: (node, event) => control.isInFocusView
-                ? modelKey(viewport, event, undo: () => control.canvas?.undo(), redo: () => control.canvas?.redo())
+                ? modelKey(
+                    viewport,
+                    control.measure,
+                    event,
+                    undo: () => control.canvas?.undo(),
+                    redo: () => control.canvas?.redo(),
+                    onMeasure: control.canEdit && control.hasModel ? control.measure.toggle : null,
+                  )
                 : KeyEventResult.ignored,
             child: drawing,
           ),
@@ -165,11 +185,40 @@ class ModelDrawing extends StatelessWidget {
     );
   }
 
-  Widget _picture(BuildContext context, Color back) {
+  ModelInk _inkOf(BuildContext context, DesignColors? own) {
+    final theme = Theme.of(context).colorScheme;
+    return (
+      line: own?.accent ?? theme.primary,
+      around: own?.surface ?? theme.surface,
+      words: own?.text ?? theme.onSurface,
+      text: NotedTypography.of(context).small,
+    );
+  }
+
+  Widget _picture(BuildContext context, Color back, ModelInk ink) {
     final data = control.data, viewport = control.viewport;
     final Widget? shown;
     if (viewport.image case final image?) {
-      shown = CustomPaint(key: modelFrameKey, size: Size.infinite, painter: _FramePainter(image));
+      final frame = CustomPaint(key: modelFrameKey, size: Size.infinite, painter: _FramePainter(image));
+      final camera = viewport.shown;
+      // Over the drawing while the box is selected or open; the saved picture
+      // has none.
+      shown = !isLive || camera == null
+          ? frame
+          : ListenableBuilder(
+              listenable: control.measure,
+              builder: (context, child) => CustomPaint(
+                foregroundPainter: _MeasurePainter(
+                  camera: camera,
+                  data: data,
+                  ink: ink,
+                  first: control.measure.first,
+                  hover: control.measure.hover,
+                ),
+                child: child,
+              ),
+              child: frame,
+            );
     } else if (data.pictureBytes case final bytes?) {
       shown = Image.memory(
         bytes,
@@ -362,4 +411,22 @@ class _FramePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_FramePainter old) => !identical(old.image, image);
+}
+
+final class _MeasurePainter extends CustomPainter {
+  const _MeasurePainter({required this.camera, required this.data, required this.ink, this.first, this.hover});
+
+  final ModelCamera camera;
+  final ModelData data;
+  final ModelInk ink;
+  final ModelPoint? first;
+  final ModelHit? hover;
+
+  @override
+  void paint(Canvas canvas, Size size) =>
+      paintModelMeasurements(canvas, camera, data, ink, first: first, hover: hover);
+
+  @override
+  bool shouldRepaint(_MeasurePainter old) =>
+      old.camera != camera || old.data != data || old.ink != ink || old.first != first || old.hover != hover;
 }

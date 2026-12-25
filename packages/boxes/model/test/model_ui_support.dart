@@ -215,7 +215,10 @@ class FakeWorker implements ModelWorker {
   @override
   Future<ModelHit?> pick(ModelPickRequest request) {
     picked.add(request);
-    return Future.value(all.hit);
+    if (!all.holdsPicking) return Future.value(all.hit);
+    final pick = Completer<ModelHit?>();
+    all.picks.add(pick);
+    return pick.future;
   }
 
   @override
@@ -239,6 +242,8 @@ class FakeWorker implements ModelWorker {
 class FakeRenderers {
   final List<FakeWorker> made = [];
   bool holdsReading = false;
+  bool holdsPicking = false;
+  final List<Completer<ModelHit?>> picks = [];
   bool holdsDrawing = false;
   bool holdsPictures = false;
   bool failsDrawing = false;

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
@@ -11,15 +12,19 @@ import 'package:flutter/widgets.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
 import '../../model_model.dart';
+import 'model_measure.dart';
 import 'model_viewport.dart';
 
 /// Turns pointer events into turns, pans and zooms. In Focus view a left drag
 /// turns, the middle button or Shift pans, the wheel zooms, and two fingers pan
 /// and pinch. On the page a drag only turns: the rest stays the canvas's.
 final class ModelNavigation {
-  ModelNavigation(this.view, {required this.onDoubleClick});
+  ModelNavigation(this.view, {required this.measure, required this.onDoubleClick});
 
   final ModelViewport view;
+
+  /// While it is on, a click places a point.
+  final ModelMeasure measure;
 
   /// A double click or double tap at a place of the drawing.
   final void Function(Offset at) onDoubleClick;
@@ -53,6 +58,12 @@ final class ModelNavigation {
     _start = event.localPosition;
     _isDragging = false;
     _isPan = event.buttons & kMiddleMouseButton != 0 || HardwareKeyboard.instance.isShiftPressed;
+    // A finger has no hover: what it would take shows as it touches.
+    if (measure.isOn) unawaited(measure.hoverAt(event.localPosition, event.kind));
+  }
+
+  void hover(PointerHoverEvent event) {
+    if (measure.isOn) unawaited(measure.hoverAt(event.localPosition, event.kind));
   }
 
   void move(PointerMoveEvent event) {
@@ -92,6 +103,11 @@ final class ModelNavigation {
     _pressed = null;
     if (_isDragging) return view.settle();
     if (event is! PointerUpEvent || event.buttons & kMiddleMouseButton != 0) return;
+    if (measure.isOn) {
+      _lastClick = null;
+      unawaited(measure.place(event.localPosition, event.kind));
+      return;
+    }
     final last = _lastClick;
     if (last != null &&
         event.timeStamp - last.$1 <= kDoubleTapTimeout &&
@@ -177,7 +193,14 @@ final Map<LogicalKeyboardKey, Offset> _arrows = {
 
 /// A key of the drawing while it has the keyboard, in Focus view. What it
 /// doesn't use, Tab and Escape among it, goes on.
-KeyEventResult modelKey(ModelViewport view, KeyEvent event, {required VoidCallback undo, required VoidCallback redo}) {
+KeyEventResult modelKey(
+  ModelViewport view,
+  ModelMeasure measure,
+  KeyEvent event, {
+  required VoidCallback undo,
+  required VoidCallback redo,
+  required VoidCallback? onMeasure,
+}) {
   if (event is KeyUpEvent) return KeyEventResult.ignored;
   final key = event.logicalKey, keys = HardwareKeyboard.instance, shift = keys.isShiftPressed;
   final isMac = defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
@@ -192,16 +215,28 @@ KeyEventResult modelKey(ModelViewport view, KeyEvent event, {required VoidCallba
     return KeyEventResult.handled;
   }
   if (keys.isControlPressed || keys.isMetaPressed || keys.isAltPressed) return KeyEventResult.ignored;
+  if (key == LogicalKeyboardKey.keyM && onMeasure != null) {
+    onMeasure();
+    return KeyEventResult.handled;
+  }
+  if (key == LogicalKeyboardKey.escape) return measure.escape() ? KeyEventResult.handled : KeyEventResult.ignored;
+  // Measuring by keyboard: the middle of the view is the place.
+  final camera = view.camera;
+  Offset middle(ModelCamera camera) => Offset(camera.width / 2, camera.height / 2);
+  if ((key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) && measure.isOn && camera != null) {
+    unawaited(measure.place(middle(camera), PointerDeviceKind.mouse));
+    return KeyEventResult.handled;
+  }
   if (_arrows[key] case final direction?) {
     if (shift) {
       view.panBy(direction * modelArrowPan);
     } else {
       view.turnBy(direction.dx * modelArrowTurn, direction.dy * modelArrowTurn);
     }
-    return KeyEventResult.handled;
   }
   final side = int.tryParse(event.character ?? '');
-  if (side != null && side >= 1 && side <= modelSides.length) {
+  if (_arrows.containsKey(key)) {
+  } else if (side != null && side >= 1 && side <= modelSides.length) {
     view.fit(modelSides[side - 1].$3);
   } else if (event.character == '+' || event.character == '=') {
     view.zoomBy(1.25);
@@ -213,5 +248,6 @@ KeyEventResult modelKey(ModelViewport view, KeyEvent event, {required VoidCallba
     // Delete among them: in Focus view the canvas keeps the box.
     return KeyEventResult.ignored;
   }
+  if (measure.isOn && view.camera != null) unawaited(measure.hoverAt(middle(view.camera!), PointerDeviceKind.mouse));
   return KeyEventResult.handled;
 }

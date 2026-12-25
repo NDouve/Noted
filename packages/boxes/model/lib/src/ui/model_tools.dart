@@ -26,6 +26,7 @@ abstract final class ModelCommandIds {
   static const String zoomOut = '$_prefix.zoomOut';
   static const String zoomIn = '$_prefix.zoomIn';
   static const String showAll = '$_prefix.showAll';
+  static const String measure = '$_prefix.measure';
   static const String panel = '$_prefix.panel';
 
   /// The menu of the sides, and what is in it.
@@ -40,7 +41,7 @@ abstract final class ModelCommandIds {
   /// groups.
   static final List<List<String>> toolbar = [
     [zoomOut, zoomIn, fit, views],
-    [keepView, fitOnPage, showAll],
+    [keepView, fitOnPage, showAll, measure],
     [addFile, units, panel],
   ];
 }
@@ -144,6 +145,14 @@ List<Command> modelCommands(ModelModule module, CommandHost host) {
       Icons.settings_overscan_rounded,
       (control) => control.fitOnPage(),
       when: (control) => control.canEdit && control.hasModel && control.data.view != null,
+    ),
+    command(
+      ModelCommandIds.measure,
+      'Measure',
+      Icons.straighten_rounded,
+      (control) => control.measure.toggle(),
+      when: (control) => control.canEdit && control.hasModel,
+      checked: (control) => control.measure.isOn,
     ),
     command(
       ModelCommandIds.showAll,

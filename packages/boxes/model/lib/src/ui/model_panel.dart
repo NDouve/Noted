@@ -9,6 +9,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import '../../model_model.dart';
 import 'model_control.dart';
 import 'model_controls.dart';
+import 'model_measure_painter.dart';
 import 'model_title_field.dart';
 import 'model_unit_dialog.dart';
 import 'model_words_ui.dart';
@@ -134,6 +135,20 @@ class ModelPanel extends StatelessWidget {
         },
         onSelected: control.canEdit ? control.setBackground : null,
       ),
+      if (data.shownMeasurements.isNotEmpty) ...[
+        heading('Measurements'),
+        for (final (index, measurement) in data.shownMeasurements.indexed)
+          Row(
+            children: [
+              Expanded(child: Text(modelLength(data, measurement.a, measurement.b), style: text.body)),
+              ModelIconButton(
+                label: 'Remove measurement ${index + 1}',
+                icon: Icons.delete_outline_rounded,
+                onPressed: control.canEdit ? () => control.removeMeasurement(measurement.id) : null,
+              ),
+            ],
+          ),
+      ],
       if (data.problems.isNotEmpty) ...[
         heading('Needs repair'),
         for (final problem in data.problems)

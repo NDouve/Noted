@@ -90,8 +90,9 @@ final class ModelEdits extends ChangeNotifier {
   }
 
   /// Asks for [change]. With [picture] it shows in the box's picture.
-  /// An edit with a picture is for the file [file], by its content hash, or for
-  /// a box that has none, and is dropped if the box has another by then.
+  /// An edit with a [file], by its content hash, is for that file, and one with
+  /// only a [picture] for a box that has none: it is dropped if the box has
+  /// another by then.
   void add(ModelChange change, {ModelPictureMaker? picture, String? file, void Function(bool written)? done}) {
     if (_isDisposed) return done?.call(false);
     _queue.add(_Waiting(change, picture, done, file));
@@ -118,7 +119,7 @@ final class ModelEdits extends ChangeNotifier {
     final data = current;
     if (data == null) {
       notify(ModelText.dropped);
-    } else if (next.picture != null && data.fileHash != next.file) {
+    } else if ((next.picture != null || next.file != null) && data.fileHash != next.file) {
       notify(ModelText.replaced);
     } else {
       switch (next.change(ModelCommands(data), picture)) {
