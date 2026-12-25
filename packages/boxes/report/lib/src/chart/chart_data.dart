@@ -12,7 +12,7 @@ import '../data/data_value.dart';
 import '../data/query.dart';
 import '../data/query_result.dart';
 import '../data/report_limits.dart';
-import '../model/shown_value.dart' show groupText;
+import '../model/shown_value.dart' show groupText, groupTitle;
 import 'chart_format.dart';
 import 'chart_look.dart';
 import 'date_ticks.dart';
@@ -503,7 +503,7 @@ final class ChartData {
     };
     final what = kind == ChartKind.scatter
         ? '$valueTitle by $xTitle'
-        : '${query.measures.length == 1 ? valueTitle : [for (final measure in query.measures) words.nameOf(measure, fieldOf(query, measure.field))].join(', ')} by ${dimension?.name ?? ''}';
+        : '${query.measures.length == 1 ? valueTitle : [for (final measure in query.measures) words.nameOf(measure, fieldOf(query, measure.field))].join(', ')} by ${groupTitle(dimension?.name ?? '', query.bucket)}';
     _summary = shortened(
       [
         '$name, $what',

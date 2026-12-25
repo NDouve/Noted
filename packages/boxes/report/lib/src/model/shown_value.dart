@@ -37,6 +37,13 @@ String groupText(Object? value, [DateBucket? bucket]) => switch (value) {
   _ => shownValue(value),
 };
 
+/// What the groups themselves are called, the same wherever they are named: the
+/// field, with the [bucket] when its name doesn't say it. `Date (month)`.
+String groupTitle(String field, DateBucket? bucket) =>
+    bucket == null || RegExp('\\b${bucket.name}(s|ly)?\\b', caseSensitive: false).hasMatch(field)
+    ? field
+    : '$field (${bucket.name})';
+
 const List<String> monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /// `1,234.5`: at most two decimals from 100 up, four from 1 up, and six digits
@@ -79,21 +86,20 @@ final class ResultColumn {
 /// The columns of a [result] of [data], in order.
 List<ResultColumn> resultColumns(VisualData data, QueryResult result) {
   final chart = data.chart;
-  ResultColumn ofField(String key, String? id, [String more = '']) {
+  ResultColumn ofField(String key, String? id, {String more = '', DateBucket? bucket}) {
     final field = data.field(id);
-    return ResultColumn(key, '${field?.name ?? ''}$more', field?.unit);
+    return ResultColumn(key, '${groupTitle(field?.name ?? '', bucket)}$more', field?.unit);
   }
 
-  final bucket = bucketOf(data);
   return [
     for (final key in result.keys)
       switch (key) {
-        'dimension' => ofField(key, chart.dimension, bucket == null ? '' : ' by ${bucket.name}'),
+        'dimension' => ofField(key, chart.dimension, bucket: bucketOf(data)),
         'series' => ofField(key, chart.series),
         'x' => ofField(key, chart.x),
         'y' => ofField(key, chart.y),
-        'lower' => ofField(key, chart.x, ' from'),
-        'upper' => ofField(key, chart.x, ' to'),
+        'lower' => ofField(key, chart.x, more: ' from'),
+        'upper' => ofField(key, chart.x, more: ' to'),
         'count' => ResultColumn(key, 'Rows'),
         _ => switch (chart.measures.where((measure) => measure.id == key).firstOrNull) {
           null => ofField(key, key),

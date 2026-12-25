@@ -343,7 +343,18 @@ void main() {
       for (final column in resultColumns(data, await answer(chartQuery(data, bins: [0, 5]).toQuery(), table)))
         column.header,
     ];
-    expect(await headers(data), ['Day by month', 'Region', 'Sum of A (kg)', 'How many']);
+    expect(await headers(data), ['Day (month)', 'Region', 'Sum of A (kg)', 'How many']);
+    expect(
+      [
+        for (final name in ['Date', 'Month', 'birth month', 'Months', 'Monthly', 'Amonth', ''])
+          groupTitle(name, DateBucket.month),
+      ],
+      ['Date (month)', 'Month', 'birth month', 'Months', 'Monthly', 'Amonth (month)', ' (month)'],
+    );
+    expect(groupTitle('Date', null), 'Date');
+    final query = chartQuery(data), result = await answer(query.toQuery(), table);
+    expect(ChartTableData(query, result).columns.first.title, 'Day (month)');
+    expect(ChartData.of(query, result).summary, contains(' by Day (month)'));
     expect(await headers(VisualCommands.setKind(data, ChartKind.scatter)), ['A (kg)', 'B', 'Region']);
     expect(await headers(VisualCommands.setKind(data, ChartKind.histogram)), ['A from (kg)', 'A to (kg)', 'Rows']);
     final rows = VisualCommands.setColumns(VisualCommands.setKind(data, ChartKind.table), [idOf(data, 'A')]);

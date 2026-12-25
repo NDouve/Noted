@@ -687,7 +687,14 @@ void main() {
       expect(level.map((label) => (label.painter.plainText, label.isTurned)), [
         for (var i = 0; i < 4; i++) ('Name $i', false),
       ]);
-      final short = named(await columns(4, 'A name that is far too long '));
+      final short = named(
+        plotOf<AxisPlot>(
+          await ask(ChartKind.column, [
+            for (final name in ['First', 'Second', 'Third', 'Fourth']) ['$name of the names that are too long', 'x', 1],
+          ]),
+          size: const Size(480, 300),
+        ),
+      );
       expect(short.map((label) => (label.painter.didExceedMaxLines, label.isTurned)), everyElement((true, false)));
       expect(short, hasLength(4));
       final turned = named(await columns(12, 'Category name '));
@@ -695,6 +702,76 @@ void main() {
       expect(turned.map((label) => label.isTurned), everyElement(isTrue));
       final some = named(await columns(150, 'Category '));
       expect(some.length, inInclusiveRange(8, 30));
+    });
+
+    /// What the axis shows of each of [names], which are in the order of text.
+    Future<(List<String>, ChartData)> shown(
+      List<String> names, {
+      ChartKind kind = ChartKind.column,
+      Size size = const Size(480, 300),
+    }) async {
+      final asked = await ask(kind, [
+        for (final (i, name) in names.indexed) [name, 'x', i + 1],
+      ]);
+      final plot = plotOf<AxisPlot>(asked, size: size);
+      final labels = [
+        for (final label in plot.labels)
+          if (kind == ChartKind.bar ? label.rect.right < plot.plot.left : label.at.dy > plot.plot.bottom)
+            // What is seen: a text that is cut shows its start only.
+            label.painter.didExceedMaxLines
+                ? label.painter.plainText.substring(
+                    0,
+                    label.painter.getPositionForOffset(Offset(label.painter.width, 4)).offset - 1,
+                  )
+                : label.painter.plainText,
+      ];
+      return (labels, dataOf(asked));
+    }
+
+    test('names that would be cut to the same text show where they differ', () async {
+      const start = 'Extremely long name of a region in the ';
+      for (final (kind, size) in [
+        (ChartKind.column, const Size(480, 300)),
+        (ChartKind.bar, const Size(300, 300)),
+        // Turned.
+        (ChartKind.column, const Size(240, 400)),
+      ]) {
+        const ends = ['east', 'north', 'south', 'west'];
+        final names = [for (final end in ends) '$start$end'];
+        final (labels, data) = await shown(names, kind: kind, size: size);
+        expect(labels.toSet(), hasLength(4), reason: '$kind $size: $labels');
+        for (final (i, end) in ends.indexed) {
+          expect(labels[i], allOf(startsWith('…'), endsWith(end)));
+          expect(data.detailsOf(i).title, names[i]);
+          expect(data.spokenRow(i), contains(names[i]));
+        }
+      }
+    });
+
+    test('names of two groups stay apart, a name alone keeps its start', () async {
+      final (labels, _) = await shown(
+        [
+          'Another name that is too long',
+          for (final group in ['east', 'west'])
+            for (final n in [1, 2]) 'Extremely long name of the region $group, which has a long part $n',
+        ],
+        kind: ChartKind.bar,
+        size: const Size(300, 300),
+      );
+      expect(labels.first, startsWith('Another'));
+      expect([for (final label in labels.skip(1)) label.substring(0, 5)], ['…east', '…east', '…west', '…west']);
+      final (short, _) = await shown(['North', 'South']);
+      expect(short, ['North', 'South']);
+    });
+
+    test('names of other letters are dropped by whole characters', () async {
+      final (labels, _) = await shown([
+        for (final end in ['a', 'b', 'c']) '${'👩‍👩‍👧' * 30}$end',
+      ]);
+      for (final label in labels) {
+        expect(label.replaceAll('…', ''), matches(RegExp('^(👩‍👩‍👧)*[abc]\$', unicode: true)));
+      }
+      expect(labels.toSet(), hasLength(3));
     });
 
     test('dates have the year below the first one and where it changes', () async {

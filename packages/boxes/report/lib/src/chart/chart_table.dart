@@ -16,6 +16,7 @@ import '../data/data_field.dart';
 import '../data/query.dart' show DateBucket;
 import '../data/query_result.dart';
 import '../data/report_limits.dart';
+import '../model/shown_value.dart' show groupTitle;
 import 'chart_card.dart';
 import 'chart_data.dart';
 import 'chart_format.dart';
@@ -45,7 +46,7 @@ final class ChartTableData {
     TableColumnData column(String? id, [DateBucket? bucket]) {
       final field = ChartData.fieldOf(query, id);
       return (
-        title: withUnitTitle(field?.name ?? '', field?.unit),
+        title: withUnitTitle(groupTitle(field?.name ?? '', bucket), field?.unit),
         field: field,
         unit: field?.unit,
         bucket: bucket,
