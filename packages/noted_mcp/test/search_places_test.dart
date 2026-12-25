@@ -17,8 +17,8 @@ import 'fixture.dart';
 const _page = 'f0000000000000f1';
 
 const _tooLarge = 'it is too large for this search';
-const _noRoom = 'this search had no room for the rest of it';
-const _bySnapshot = 'only its first rows and columns were searched';
+const _noRoom = 'this search had no room for it';
+const _bySnapshot = 'the whole sheet was not searched, only its stored snapshot';
 
 BoxRecord _box(String id, String type, Object? data, {int row = 0, String snapshot = ''}) =>
     box(id, type, data, Bounds(0, 100.0 * row, 100, 40), snapshot: snapshot);
