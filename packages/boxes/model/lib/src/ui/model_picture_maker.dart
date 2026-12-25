@@ -1,0 +1,64 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+
+import '../../model_model.dart';
+import '../render/model_renderer.dart';
+import 'model_viewport.dart';
+
+/// The saved picture of [data] in a box of [size], or null when none can be
+/// made. Where the renderer makes none (the browser) or fails at it, a frame is
+/// drawn and made a PNG, smaller until the box takes it.
+Future<ModelPicture?> makeBoxPicture(
+  ModelRenderer renderer,
+  ModelDescription description,
+  ModelData data,
+  ui.Size size, {
+  bool isBrowser = kIsWeb,
+}) async {
+  if (size.isEmpty) return null;
+  final camera = modelCamera(description, data, size);
+  try {
+    if (!isBrowser) {
+      return await renderer.picture(ModelPictureRequest(camera: camera, hidden: data.hidden));
+    }
+  } on ModelStopped {
+    return null;
+  } on Object catch (e) {
+    debugPrint('Noted: making a model\'s picture failed: ${e.runtimeType}');
+  }
+  try {
+    return await _fromFrames(renderer, ModelDrawRequest(camera: camera, pixelRatio: 1, hidden: data.hidden));
+  } on Object catch (e) {
+    debugPrint('Noted: drawing a model\'s picture failed: ${e.runtimeType}');
+    return null;
+  }
+}
+
+Future<ModelPicture?> _fromFrames(ModelRenderer renderer, ModelDrawRequest view) async {
+  final longer = math.max(view.camera.width, view.camera.height);
+  var side = 480.0;
+  // A frame another replaces is asked for again.
+  for (var attempt = 0; attempt < 16 && side >= 16; attempt++) {
+    final frame = await renderer.draw(
+      ModelDrawRequest(camera: view.camera, pixelRatio: side / longer, hidden: view.hidden),
+    );
+    if (frame == null) continue;
+    final done = Completer<ui.Image>();
+    ui.decodeImageFromPixels(frame.rgba, frame.width, frame.height, ui.PixelFormat.rgba8888, done.complete);
+    final image = await done.future;
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    if (png == null) return null;
+    final picture = ModelPicture.tryOf(png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes));
+    if (picture != null) return picture;
+    side *= 0.7;
+  }
+  return null;
+}

@@ -1,0 +1,262 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:io' show FileSystemException;
+import 'dart:ui' show Size;
+
+import 'package:flutter/foundation.dart';
+import 'package:noted_box_attachments/noted_box_attachments.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/foreign_files.dart' show ImportException;
+
+import '../../model_model.dart';
+import '../render/model_renderer.dart';
+import 'model_edits.dart';
+import 'model_loader.dart';
+import 'model_module.dart';
+import 'model_picture_maker.dart';
+import 'model_viewport.dart';
+import 'model_words_ui.dart';
+
+/// Asks which unit the numbers of an STL are in; null adds nothing.
+typedef AskModelUnit = Future<ModelFileUnit?> Function(String fileName);
+
+/// One box's model and everything the user can do with it. A key, a button and
+/// the panel call the same method.
+final class ModelControl extends ChangeNotifier {
+  ModelControl({
+    required this.module,
+    required this.boxId,
+    required this.canvas,
+    required ModelData Function() data,
+    required AttachmentStore? Function() store,
+    required this.askUnit,
+  }) : _data = data,
+       _store = store {
+    viewport = ModelViewport(
+      onMoved: (place) {
+        if (isInFocusView) module.keepPlace(boxId, place);
+      },
+      onFailed: (renderer) => loader.failed(renderer),
+    );
+    loader = ModelLoader(
+      budget: module.budget,
+      limits: module.limits,
+      maker: module.renderer,
+      isBrowser: module.isBrowser,
+    )..addListener(_tell);
+    if (canvas case final canvas?) {
+      edits = ModelEdits(canvas: canvas, boxId: boxId, codec: module.codec, say: say, notify: _notify)
+        ..addListener(_tell);
+    }
+  }
+
+  final ModelModule module;
+  final String boxId;
+
+  /// Null in a preview, where nothing is edited.
+  final CanvasController? canvas;
+
+  final AskModelUnit askUnit;
+  final ModelData Function() _data;
+  final AttachmentStore? Function() _store;
+
+  late final ModelViewport viewport;
+  late final ModelLoader loader;
+  ModelEdits? edits;
+
+  bool isInFocusView = false;
+  bool isReadOnly = false;
+  bool isAdding = false;
+  bool _isDisposed = false;
+
+  /// A line for the user over the model.
+  String? notice;
+
+  ModelData get data => _data();
+
+  bool get canEdit => !isReadOnly && edits != null;
+
+  /// Whether what needs the triangles can be done.
+  bool get hasModel => loader.isReady;
+
+  void _tell() {
+    if (!_isDisposed) notifyListeners();
+  }
+
+  void say(String words) {
+    notice = words;
+    _tell();
+  }
+
+  void closeNotice() {
+    notice = null;
+    _tell();
+  }
+
+  void _notify(String words) {
+    _store()?.notify(words);
+    say(words);
+  }
+
+  // Edits --------------------------------------------------------------------
+
+  void _edit(ModelChange change) {
+    if (!canEdit) return;
+    notice = null;
+    edits!.add(change);
+    _tell();
+  }
+
+  /// An edit that changes the picture: it needs the model.
+  void _editLook(ModelChange change) {
+    final renderer = loader.renderer, description = loader.description;
+    if (!canEdit || renderer == null || description == null) return;
+    notice = null;
+    edits!.add(change, picture: (after) => _picture(renderer, description, after));
+    _tell();
+  }
+
+  Future<ModelPicture?> _picture(ModelRenderer renderer, ModelDescription description, ModelData after) {
+    final bounds = canvas?.page.node(boxId)?.bounds;
+    if (bounds == null) return Future.value();
+    return makeBoxPicture(renderer, description, after, Size(bounds.width, bounds.height), isBrowser: module.isBrowser);
+  }
+
+  void setTitle(String title) => _edit((c, _) => c.setTitle(title));
+  void setUnits(ModelUnits units) => _edit((c, _) => c.setUnits(units));
+  void setFileUnit(ModelFileUnit unit) => _edit((c, _) => c.setFileUnit(unit));
+  void setBackground(ModelBackground? background) => _edit((c, _) => c.setBackground(background));
+  void removeProblem(ModelProblem problem) => _edit((c, _) => c.removeProblem(problem));
+  void removeUnwritable() => _edit((c, _) => c.removeUnwritable());
+
+  /// Makes what is seen what the page shows.
+  void keepView() {
+    final camera = viewport.camera;
+    if (camera == null) return;
+    final view = ModelView.tryOf(turn: camera.turn, center: camera.center, span: camera.span);
+    if (view != null) _editLook((c, picture) => c.keepView(view, picture: picture));
+  }
+
+  void fitOnPage() => _editLook((c, picture) => c.forgetView(picture: picture));
+
+  void setHidden(Iterable<String> keys, {required bool hidden}) {
+    final parts = keys.toList();
+    _editLook((c, picture) => c.setHidden(parts, hidden: hidden, picture: picture));
+  }
+
+  void showAll() => setHidden(data.hidden, hidden: false);
+
+  /// Shows the part [key] and hides every other, as one undo step.
+  void onlyThis(String key) {
+    final others = [
+      for (final part in loader.description?.parts ?? const <ModelPartDescription>[])
+        if (part.key != key) part.key,
+    ];
+    _editLook((c, picture) {
+      final hidden = c.setHidden(others, hidden: true, picture: picture);
+      final between = switch (hidden) {
+        ModelChanged(:final data) => data,
+        ModelUnchanged() => c.data,
+        ModelRefused() => null,
+      };
+      if (between == null) return hidden;
+      return switch (ModelCommands(between).setHidden([key], hidden: false, picture: picture)) {
+        ModelChanged(:final data) => ModelChanged(data, ModelSwap(before: c.data, after: data)),
+        ModelUnchanged() => hidden,
+        final ModelRefused refused => refused,
+      };
+    });
+  }
+
+  // Adding a file ------------------------------------------------------------
+
+  /// Asks for a file and puts it in the box. A file that is refused says why
+  /// and changes nothing.
+  Future<void> addFile() async {
+    final pick = module.pickFile;
+    if (pick == null || isAdding || !canEdit || data.file != null) return;
+    notice = null;
+    isAdding = true;
+    _tell();
+    ModelRenderer? made;
+    var isHandedOn = false;
+    try {
+      final offered = await pick();
+      if (offered == null || _isDisposed) return;
+      final name = shownName(offered.name).isEmpty ? 'The file' : shownName(offered.name);
+      final format = switch (offered.name.toLowerCase().split('.').last) {
+        'stl' => ModelFormat.stl,
+        '3mf' => ModelFormat.threeMf,
+        _ => null,
+      };
+      if (format == null) return say('$name isn\'t an STL or 3MF file.');
+      if (module.isBrowser && format == ModelFormat.threeMf) return say('${ModelText.browser3mf}.');
+      final cap = format == ModelFormat.stl ? module.limits.stlBytes : module.limits.threeMfBytes;
+      final Uint8List bytes;
+      final ModelDescription description;
+      try {
+        checkFileLength(offered.length, cap);
+        bytes = await offered.read();
+        checkFileLength(bytes.length, cap);
+        if (_isDisposed) return;
+        made = module.renderer();
+        description = await made.load(bytes, format, module.limits);
+      } on ImportException catch (e) {
+        return say('$name ${e.reason}.');
+      } on FileSystemException {
+        return say('$name can\'t be read.');
+      } on ModelStopped {
+        return say('${ModelText.stopped}.');
+      }
+      if (_isDisposed) return;
+      final unit = format == ModelFormat.stl ? await askUnit(name) : description.fileUnit ?? ModelFileUnit.mm;
+      final store = _store();
+      if (unit == null || _isDisposed || store == null) return;
+      if (edits!.current == null) return _notify(ModelText.dropped);
+      final ref = await storeIncomingOrNotify(IncomingFile(offered.name, bytes), store);
+      if (ref == null || _isDisposed) return;
+      final file = NewModelFile(file: ref.toJson(), format: format, unit: unit, summary: modelSummaryOf(description));
+      final renderer = made;
+      isHandedOn = true;
+      edits!.add(
+        (c, picture) => c.addFile(file, picture: picture),
+        picture: (after) => _picture(renderer, description, after),
+        done: (written) {
+          if (written && !_isDisposed) {
+            loader.adopt(ref.hash, renderer, description);
+          } else {
+            unawaited(renderer.dispose());
+          }
+        },
+      );
+    } on Object catch (e) {
+      debugPrint('Noted: adding a model failed: ${e.runtimeType}');
+      say('The file couldn\'t be added.');
+    } finally {
+      if (!isHandedOn && made != null) unawaited(made.dispose());
+      isAdding = false;
+      _tell();
+    }
+  }
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    edits?.dispose();
+    loader.dispose();
+    viewport.dispose();
+    super.dispose();
+  }
+}
+
+/// What the box keeps of a model as read.
+ModelSummary modelSummaryOf(ModelDescription description) => ModelSummary(
+  bounds: (min: description.bounds.min, max: description.bounds.max),
+  triangles: description.triangles,
+  skipped: description.skipped,
+  parts: [for (final part in description.parts) (key: part.key, name: part.name, triangles: part.triangles)],
+  notes: description.notes,
+);
