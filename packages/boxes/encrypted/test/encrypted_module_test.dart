@@ -718,13 +718,13 @@ void main() {
       expect(editorOf(t).selection, at(2));
     });
 
-    testWidgets('a lock leaves nothing to come back to', (t) async {
+    testWidgets('a lock leaves nothing to come back to: unlocked again, the caret is at the end', (t) async {
       await open(t);
       access.lockAllNow();
       await frames(t);
       await unlock(t, passphrase: _p1);
       await frames(t);
-      expect(find.byType(AppFlowyEditor), findsNothing, reason: 'nobody is in it');
+      expect(editorOf(t).selection, at(4), reason: 'not at 2, where it was');
     });
   });
 

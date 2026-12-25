@@ -332,3 +332,15 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: it is sent when the selection changes. Noted's page then pans to show the
   caret, and the window of an input method stayed where the line had been.
 - Test: `packages/boxes/note/test/note_page_follow_test.dart`.
+
+## 25. An editor that goes tells its `/` menu nothing
+
+- Files: `desktop_selection_service.dart`, `mobile_selection_service.dart`
+  (`dispose`).
+- What: the selection service clears what it drew without changing
+  `currentSelection`, which is disposed there anyway.
+- Why: an open `/` menu listens to it and asked the services of the editor that
+  was going: a type error when an encrypted box locked under the menu.
+- Test: "released after lock all: slash menu open" in
+  `packages/boxes/encrypted/test/editor_released_test.dart`, now that an unlocked
+  box has its caret.

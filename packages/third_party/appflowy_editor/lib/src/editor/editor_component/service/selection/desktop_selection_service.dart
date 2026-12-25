@@ -106,7 +106,10 @@ class _DesktopSelectionServiceWidgetState
 
   @override
   void dispose() {
-    clearSelection();
+    // Noted patch: no word to the listeners, as from [clearSelection]: the `/`
+    // menu asked the editor that is going, and threw.
+    _resetPanState();
+    _clearSelection();
     _dropTargetEntry?.dispose();
     _dropTargetEntry = null;
     WidgetsBinding.instance.removeObserver(this);
