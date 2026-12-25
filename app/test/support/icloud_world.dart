@@ -146,11 +146,26 @@ class IcloudWorld {
     for (final f in folders) {
       f.dispose();
     }
-    // A disposed folder access leaves its root ended (t2c): none outlives the test.
-    debugResetCoordination([root.path]);
-    await deleteTestFolder(root);
+    try {
+      await _landingsEnded();
+    } finally {
+      // A disposed folder access leaves its root ended (t2c): none outlives the test.
+      debugResetCoordination([root.path]);
+      await deleteTestFolder(root);
+    }
     // t3c: no version was resolved without its temp holding the bytes.
     expect(channel.resolveViolations, isEmpty);
+  }
+
+  // The end of the landing under way. A refused save, move or delete starts one
+  // nothing waits for, and a disposed folder access lets it finish: it still
+  // writes its temp, under the lock of its folder. No other starts by now.
+  Future<void> _landingsEnded() async {
+    if (!drive.existsSync()) return;
+    final dirs = [drive, ...drive.listSync(recursive: true, followLinks: false).whereType<Directory>()];
+    for (final d in dirs) {
+      await locks.run(d, () async {});
+    }
   }
 }
 
