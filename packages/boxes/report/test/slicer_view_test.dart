@@ -1281,6 +1281,17 @@ void main() {
       expect(world.storedPick(), between(2, 4));
     }, variant: platforms);
 
+    testWidgets('stays when its chart gets another source, which is said above it', (t) async {
+      final world = await openRange(t, between(2, 3), [sheet(_rows, id: 'other')]);
+      await world.type('slicer-to', '4');
+      await world.replace(visual('v', sumJson(source: {...mainSheet, 'box': 'other'})));
+      expect(world.text('No chart on this page uses this data.'), findsOneWidget);
+      expect(typed(world, 'slicer-to'), '4');
+      expect(_field(world, 'slicer-to').focusNode!.hasFocus, isTrue);
+      await drafts(world);
+      expect(world.storedPick(), between(2, 4));
+    }, variant: platforms);
+
     testWidgets('is not written for a source that changed in the same frame', (t) async {
       final world = await openRange(t, between(2, 3), [sheet(_rows, id: 'other')]);
       await world.type('slicer-to', '4');
