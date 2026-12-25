@@ -296,6 +296,128 @@ void main() {
       });
     }
 
+    // Folder names Part A, R-6: a root that becomes untested after New binder
+    // made its folder gets no binder file, and the folder isn't swept either.
+    for (final fromTemplate in [false, true]) {
+      test('R-6. a root untested after the folder was made: no binder file is published and the folder is left${fromTemplate ? ' (from a template)' : ''}', () async {
+        binders.parent.createSync(recursive: true);
+        recordEntry();
+        final f = make();
+        final settings = AppSettings(File('${root.path}/app/settings.json'))..defaultBinderFolder = drive.path;
+        final nb = Notebook(PageStore(pages), buildModules(), bindersFile: binders, settings: settings, icloud: f);
+        notebooks.add(nb);
+        await nb.loadChecked();
+        expect(f.checkOf(drive.path), CloudRootCheck.passed);
+        NotedTemplate? template;
+        if (fromTemplate) {
+          final src = await nb.addBinder((await Directory('${root.path}/Src').create()).path);
+          await nb.createPage(binderPath: src.path);
+          template = await nb.saveBinderAsTemplate(src.path, name: 'Tpl');
+          await nb.removeBinder(src.path);
+        }
+        String? made;
+        var published = false; // the binder file was published (and maybe rolled back)
+        nb.binderHook = (point, path) async {
+          if (point == 'claimed') published = true;
+          if (point != 'made') return;
+          made = path;
+          // A re-test of the root fails now (the platform's answer, as IcloudFolders reports it).
+          f.onRootWritable!(drive.resolveSymbolicLinksSync(), false);
+        };
+        await expectLater(
+          template == null ? nb.createBinder() : nb.createBinderFromTemplateInDefault(template),
+          throwsA(isA<NotebookException>()),
+        );
+        final dir = Directory(made!);
+        expect(published, isFalse, reason: 'nothing published in an untested root');
+        expect(File('${dir.path}/$binderFileName').existsSync(), isFalse, reason: 'nothing published in an untested root');
+        expect(dir.existsSync(), isTrue, reason: 'not swept while untested');
+        expect(dir.listSync(), isEmpty, reason: 'no page written either');
+        expect(nb.binders, isEmpty);
+      });
+    }
+
+    // Codex discovery 3 (D-7): a root untested after the template's pages were
+    // written: no template file is copied, and the rollback deletes nothing.
+    test('D-7. a root untested after the pages were written: no attachment is made, the rollback keeps every file and says so', () async {
+      binders.parent.createSync(recursive: true);
+      recordEntry();
+      final f = make();
+      final settings = AppSettings(File('${root.path}/app/settings.json'))..defaultBinderFolder = drive.path;
+      final nb = Notebook(PageStore(pages), buildModules(), bindersFile: binders, settings: settings, icloud: f);
+      notebooks.add(nb);
+      await nb.loadChecked();
+      final src = await nb.addBinder((await Directory('${root.path}/Src').create()).path);
+      await nb.createPage(binderPath: src.path);
+      final template = await nb.saveBinderAsTemplate(src.path, name: 'Tpl');
+      await nb.removeBinder(src.path);
+      final assets = Directory('${nb.appTemplatesDirectory!.path}/${template.id}.assets/${template.pages.first.id}')..createSync(recursive: true);
+      File('${assets.path}/a.bin').writeAsBytesSync([1, 2, 3]);
+      String? made;
+      nb.binderHook = (point, path) async {
+        if (point != 'pages-written') return;
+        made = path;
+        f.onRootWritable!(drive.resolveSymbolicLinksSync(), false);
+      };
+      await expectLater(
+        nb.createBinderFromTemplateInDefault(template),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('left in its folder'))),
+      );
+      final dir = Directory(made!);
+      final names = [for (final e in dir.listSync(recursive: true)) e.path.substring(dir.path.length + 1).replaceAll('\\', '/')];
+      expect(names.where((n) => n.contains('.assets')), isEmpty, reason: 'no attachment folder or file made');
+      expect(names, contains(binderFileName), reason: 'the rollback deleted nothing in an untested root');
+      expect(names.where((n) => n.endsWith('.canvas')), hasLength(1));
+      expect(nb.binders, isEmpty);
+    });
+
+    // R-6 at the publishing OS call itself: the access is lost once the binder
+    // file's temp is in the new folder, after every earlier check passed.
+    for (final fromTemplate in [false, true]) {
+      test('R-6. access lost at the publish itself: no binder file is published and the folder is left${fromTemplate ? ' (from a template)' : ''}', () async {
+        binders.parent.createSync(recursive: true);
+        recordEntry();
+        final f = _LostAtPublish(
+          channel: channel,
+          file: access,
+          platform: CloudPlatform.macos,
+          coordinationTimeout: const Duration(seconds: 5),
+          now: () => clock,
+          publishProbe: (t, p) => publishExclusive(t, p),
+        );
+        folders.add(f);
+        final settings = AppSettings(File('${root.path}/app/settings.json'))..defaultBinderFolder = drive.path;
+        final nb = Notebook(PageStore(pages), buildModules(), bindersFile: binders, settings: settings, icloud: f);
+        notebooks.add(nb);
+        await nb.loadChecked();
+        expect(f.checkOf(drive.path), CloudRootCheck.passed);
+        NotedTemplate? template;
+        if (fromTemplate) {
+          final src = await nb.addBinder((await Directory('${root.path}/Src').create()).path);
+          await nb.createPage(binderPath: src.path);
+          template = await nb.saveBinderAsTemplate(src.path, name: 'Tpl');
+          await nb.removeBinder(src.path);
+        }
+        String? made;
+        var published = false;
+        nb.binderHook = (point, path) async {
+          if (point == 'claimed') published = true;
+          if (point == 'made') f.watched = made = path;
+        };
+        await expectLater(
+          template == null ? nb.createBinder() : nb.createBinderFromTemplateInDefault(template),
+          throwsA(isA<NotebookException>()),
+        );
+        expect(f.lost, isTrue, reason: 'the loss came at the publish');
+        final dir = Directory(made!);
+        expect(published, isFalse, reason: 'nothing published once the access is lost');
+        expect(File('${dir.path}/$binderFileName').existsSync(), isFalse);
+        expect(dir.existsSync(), isTrue, reason: 'not removed while the access is lost');
+        expect(dir.listSync(), isEmpty, reason: 'the temp is gone and no page was written');
+        expect(nb.binders, isEmpty);
+      });
+    }
+
     test('the iOS configuration (no folder watching): a busy root is retried by its own timer and becomes writable', () async {
       final bdir = Directory('${drive.path}/Work')..createSync();
       binders.parent.createSync(recursive: true);
@@ -396,4 +518,33 @@ void main() {
       await expectLater(nb.createPage(binderPath: bdir.path), throwsA(isA<NotebookException>()));
     });
   });
+}
+
+// An iCloud folder whose access is lost from the moment the [watched] folder
+// holds anything (the binder file's publish temp), and stays lost.
+class _LostAtPublish extends IcloudFolders {
+  _LostAtPublish({
+    required super.channel,
+    required super.file,
+    required super.platform,
+    required super.coordinationTimeout,
+    required super.now,
+    required super.publishProbe,
+  });
+
+  String? watched;
+  bool lost = false;
+
+  @override
+  bool accessLost(String path) {
+    final w = watched;
+    if (!lost && w != null) {
+      try {
+        lost = Directory(w).listSync().isNotEmpty;
+      } on FileSystemException {
+        // Not listable: not lost by this rule.
+      }
+    }
+    return lost || super.accessLost(path);
+  }
 }

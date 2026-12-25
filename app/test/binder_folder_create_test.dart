@@ -22,9 +22,10 @@ import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, de
 
 import 'support/notebook_folder.dart';
 
-// Folder-claim split (i): on a phone or tablet New binder takes no name a
+// New binder takes no name a
 // recovery entry may replay into, and refuses while a recovery file can't be
-// read (verification-3 R-1 and R-6, D-8). Desktop is unchanged.
+// read (verification-3 R-1 and R-6, D-8): on a phone here, on a desktop at the end
+// and in binder_folder_claims_test.dart.
 void main() {
   late Directory root;
   final opened = <Notebook>[];
@@ -612,7 +613,10 @@ void main() {
       final nb = await ready();
       late File late;
       coordinator.beforeMake = () async => late = await keep(nb, inBinders(nb, 'Late'));
+      final made = <String>[];
+      nb.binderHook = (point, path) async => point == 'made' ? made.add(path) : null;
       await expectLater(nb.createBinder(name: 'Plain'), refusal);
+      expect(made, isEmpty, reason: 'refused before the make');
       expect(Directory(inBinders(nb, 'Plain')).existsSync(), isFalse);
       expect(late.existsSync(), isTrue);
       expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain');
@@ -665,7 +669,7 @@ void main() {
       late File late;
       var once = true;
       nb.binderHook = (point, path) async {
-        if (point == 'recheck' && once) {
+        if (point == 'made' && once) {
           once = false;
           late = await keep(nb, inBinders(nb, 'Late'));
         }
@@ -707,37 +711,40 @@ void main() {
       return File('${dir.path}$sep$binderFileName')..writeAsStringSync(Binder.create(title: 'Theirs', color: 'blue').write());
     }
 
-    for (final point in ['recheck', 'opened']) {
-      test('R-1. another binder\'s file arrives, and a recovery write for the folder lands at "$point": refused, the file and the entry stay, nothing is replayed into it', () async {
-        final nb = await ready();
-        late File late, theirs;
-        nb.binderHook = (p, path) async {
-          if (p == 'recheck') theirs = await arrives(nb, 'Plain');
-          if (p == point) late = await keep(nb, inBinders(nb, 'Plain'));
-        };
-        await expectLater(nb.createBinder(name: 'Plain'), refusal);
-        nb.binderHook = null;
-        expect(nb.binders, isEmpty);
-        final bytes = theirs.readAsBytesSync();
-        await nb.recoverNowForTest();
-        expect(files(theirs.parent), [binderFileName], reason: 'the old page is not written into it');
-        expect(late.existsSync(), isTrue);
-        expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain 2');
-        expect(files(theirs.parent), [binderFileName]);
-        expect(theirs.readAsBytesSync(), bytes);
-        expect(late.existsSync(), isTrue);
-      });
-    }
+    test('R-1. another binder\'s file arrives, and a recovery write for the folder lands before this device publishes: refused, the file and the entry stay, nothing is replayed into it', () async {
+      final nb = await ready();
+      late File late, theirs;
+      nb.binderHook = (p, path) async {
+        if (p != 'made') return;
+        theirs = await arrives(nb, 'Plain');
+        late = await keep(nb, inBinders(nb, 'Plain'));
+      };
+      await expectLater(nb.createBinder(name: 'Plain'), refusal);
+      nb.binderHook = null;
+      expect(nb.binders, isEmpty);
+      final bytes = theirs.readAsBytesSync();
+      await nb.recoverNowForTest();
+      expect(files(theirs.parent), [binderFileName], reason: 'the old page is not written into it');
+      expect(late.existsSync(), isTrue);
+      expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain 2');
+      expect(files(theirs.parent), [binderFileName]);
+      expect(theirs.readAsBytesSync(), bytes);
+      expect(late.existsSync(), isTrue);
+    });
 
-    test('R-1. another binder\'s file arrives and the recovery files are as they were: it is opened', () async {
+    test('R-1. another binder\'s file arrives and the recovery files are as they were: refused, and the file is left', () async {
       final nb = await ready();
       await keep(nb, inBinders(nb, 'Other'));
+      late File theirs;
       nb.binderHook = (p, path) async {
-        if (p == 'recheck') await arrives(nb, 'Plain');
+        if (p == 'made') theirs = await arrives(nb, 'Plain');
       };
-      final s = await nb.createBinder(name: 'Plain');
-      expect(last(s.path), 'Plain');
-      expect(s.title, 'Theirs');
+      await expectLater(
+        nb.createBinder(name: 'Plain'),
+        throwsA(isA<NotebookException>().having((x) => x.message, 'message', contains('left in'))),
+      );
+      expect(nb.binders, isEmpty);
+      expect(files(theirs.parent), [binderFileName]);
     });
   });
 
@@ -788,7 +795,7 @@ void main() {
     });
   }
 
-  test('desktop is unchanged: a recovery file that can\'t be read refuses nothing', () async {
+  test('on a desktop a recovery file that can\'t be read refuses New binder too', () async {
     final nb = Notebook(
       PageStore(Directory('${root.path}${sep}pages')),
       buildModules(),
@@ -803,7 +810,8 @@ void main() {
     final e = await keep(nb, inBinders(nb, 'Other'));
     debugMarkDataless(e.path);
     try {
-      expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain');
+      await expectLater(nb.createBinder(name: 'Plain'), refusal);
+      expect(Directory(inBinders(nb, 'Plain')).existsSync(), isFalse);
     } finally {
       debugUnmarkDataless(e.path);
     }

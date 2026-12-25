@@ -47,7 +47,7 @@ const Map<String, (int, String)> _userPaths = {
   '_queued|_binderStore.read': (1, 'binders.json read in a user command'),
   '_savePageAsTemplateNow|_loadPage': (1, 'user saves a template'),
   'saveBinderAsTemplate|_loadPage': (1, 'user saves a template'),
-  '_instantiateBinder|sweepLeftovers': (1, 'user creates a binder'),
+  '_publishBinderFile|sweepLeftovers': (1, 'user creates a binder'),
   '_openBinder|sweepLeftovers': (2, 'user opens a binder'),
   '_listCopiesLockedInner|sweepLeftovers': (1, 'user lists binder copies'),
   'putBackBinderCopy|readAsBytes': (1, 'user restores a binder copy'),
@@ -282,8 +282,9 @@ class A {
   test('notebook.dart: an unguarded read is only in a listed user-path member', () {
     final seen = <String, int>{};
     final problems = <String>[];
+    // With the binder folders part (its creations, for the user).
     for (final (name, line, member) in unguardedReads(
-      File('lib/src/notebook.dart').readAsStringSync(),
+      File('lib/src/notebook.dart').readAsStringSync() + File('lib/src/notebook_folders.dart').readAsStringSync(),
     )) {
       final key = '$member|$name';
       seen[key] = (seen[key] ?? 0) + 1;
