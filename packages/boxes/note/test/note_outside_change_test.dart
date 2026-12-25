@@ -158,6 +158,34 @@ void main() {
     );
   });
 
+  testWidgets('a line that arrives inside a selection is not typed over', (
+    t,
+  ) async {
+    await open(
+      t,
+      ['alpha', 'omega'],
+      Selection(
+        start: Position(path: [0], offset: 0),
+        end: Position(path: [1], offset: 5),
+      ),
+    );
+    outside(['alpha', 'THEIRS', 'omega']);
+    await frames(t);
+    expect(ed(t).selection, caret(2, 5));
+    await key(t, 'X');
+    expect(box().snapshotText, 'alpha\nTHEIRS\nomegaX');
+  });
+
+  testWidgets('a line that arrives above a blank one being written in is not extended', (
+    t,
+  ) async {
+    await open(t, ['a', '', 'b'], caret(1, 0));
+    outside(['a', 'x', '', 'b2']);
+    await frames(t);
+    await key(t, 'X');
+    expect(box().snapshotText, 'a\nx\nX\nb2');
+  });
+
   testWidgets('an outside change back to an earlier state is shown at once', (
     t,
   ) async {

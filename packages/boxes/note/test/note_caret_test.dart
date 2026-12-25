@@ -8,22 +8,31 @@ import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_note/src/note_caret.dart';
 
-// A note of one paragraph per line; `|` marks the caret.
+// A note of one paragraph per line. `|` marks the caret, or the end the user was
+// moving of a selection that starts at `<`.
 (Node, Selection?) _read(String text) {
-  Selection? at;
+  Position? start;
+  Position? end;
   final lines = text.split('\n');
   final nodes = <Node>[];
   for (final (i, line) in lines.indexed) {
-    final p = line.indexOf('|');
-    if (p >= 0) at = Selection.collapsed(Position(path: [i], offset: p));
-    nodes.add(paragraphNode(text: line.replaceFirst('|', '')));
+    final p = line.replaceFirst('<', '').indexOf('|');
+    if (p >= 0) end = Position(path: [i], offset: p);
+    final q = line.replaceFirst('|', '').indexOf('<');
+    if (q >= 0) start = Position(path: [i], offset: q);
+    nodes.add(paragraphNode(text: line.replaceAll(RegExp('[<|]'), '')));
   }
-  return (pageNode(children: nodes), at);
+  return (
+    pageNode(children: nodes),
+    end == null ? null : Selection(start: start ?? end, end: end),
+  );
 }
 
 void main() {
+  // Those marked (guard) hold for the old selection too: they pin that it is not
+  // moved needlessly.
   for (final (name, before, after) in [
-    ('unchanged', 'one\nt|wo', 'one\nt|wo'),
+    ('unchanged (guard)', 'one\nt|wo', 'one\nt|wo'),
     (
       'lines added above and below',
       'one\nt|wo\nthree',
@@ -32,16 +41,23 @@ void main() {
     ('lines removed above', 'a\nb\nt|wo', 't|wo'),
     ('its line moved', 'one\nt|wo\nthree', 'three\none\nt|wo'),
     ('words added on both sides', 'mi|ne', 'now mi|ne too'),
-    ('text added at the caret', 'one|', 'one| THERE'),
+    ('text added at the caret (guard)', 'one|', 'one| THERE'),
     ('text added before it in the line', 'one tw|o', 'zero one tw|o'),
     ('its word replaced', 'one two| three four', 'one TWICE| three four'),
     ('its words deleted', 'zero one two| three four', 'zero |four'),
     ('its line deleted', 'one\nt|wo\nthree', 'one|\nthree'),
-    ('the first line deleted', '|one\ntwo', '|two'),
+    ('its line replaced', 'one\nt|wo\nthree', 'one|\nXYZ\nthree'),
+    ('its line replaced, the first', 't|wo\nthree', 'XYZ\n|three'),
+    ('the first line deleted (guard)', '|one\ntwo', '|two'),
     ('its line changed and one added above it', 'one\ntw|o', 'one\nnew\ntw|o!'),
     ('everything deleted', 'on|e', '|'),
-    ('a line split in two after it', 'on|e two', 'on|e\ntwo'),
-    ('never inside a character', 'a\u{1F600}| b', 'a\u{1F601}| b'),
+    ('a line split in two after it (guard)', 'on|e two', 'on|e\ntwo'),
+    ('never inside a character', '\u{1F600}|', 'a\u{1F601}|'),
+    ('on a blank line, a line above it and the next changed', 'a\n|\nb', 'a\nx\n|\nb2'),
+    ('on a blank line, both neighbours changed', 'a\n|\nb', 'a2\nx\n|\nb2'),
+    ('on a blank line with another above', 'a\n\nb\n|\nc', 'b\n|\nc'),
+    ('on a blank line that went', 'a\n|\nb', 'a|\nx\nb'),
+    ('on a blank line that went, the first', '|\nb', 'x\n|b'),
   ]) {
     test('the caret, $name', () {
       final (old, at) = _read(before);
@@ -49,6 +65,45 @@ void main() {
       expect(CarriedSelection(old, at!).into(now), want);
     });
   }
+
+  for (final (name, before, after) in [
+    ('kept over lines added around it', 'a\n<one\ntwo|\nb', 'new\na\n<one\ntwo|\nb'),
+    ('kept backward', 'a\n|one\ntwo<\nb', 'new\na\n|one\ntwo<\nb'),
+    ('kept over text added beside it', 'a <one| b', 'new a <one| b too'),
+    ('kept over a line gone from it', '<a\nb\nc|', '<a\nc|'),
+    ('collapsed over a line that arrived in it', '<alpha\nomega|', 'alpha\nTHEIRS\nomega|'),
+    ('collapsed, backward', '|alpha\nomega<', '|alpha\nTHEIRS\nomega'),
+    ('collapsed over a blank line that arrived', '<alpha\nomega|', 'alpha\n\nomega|'),
+    ('collapsed over text that arrived in one line', 'a <one two| b', 'a one THEIRS two| b'),
+    ('collapsed over text added to a line inside', '<a\nbeta\nc|', 'a\nbeta more\nc|'),
+    ('collapsed over a line replaced by letters it had', '<a\nthese things are here\nc|', 'a\nthe hare\nc|'),
+  ]) {
+    test('a selection, $name', () {
+      final (old, at) = _read(before);
+      final (now, want) = _read(after);
+      expect(CarriedSelection(old, at!).into(now), want);
+    });
+  }
+
+  test('a selection collapses over an image or a formula that changed inside it', () {
+    Node image(String url) => Node(type: 'image', attributes: {'url': url});
+    Node formula(String source) => paragraphNode(
+      delta: Delta()
+        ..insert('is ')
+        ..insert(r'$', attributes: {'formula': source}),
+    );
+    final at = Selection(
+      start: Position(path: [0], offset: 1),
+      end: Position(path: [2], offset: 1),
+    );
+    for (final (a, b) in [(image('a'), image('b')), (formula('a'), formula('b'))]) {
+      Node note(Node inside) => pageNode(
+        children: [paragraphNode(text: 'one'), inside, paragraphNode(text: 'two')],
+      );
+      expect(CarriedSelection(note(a), at).into(note(a.copyWith())), at);
+      expect(CarriedSelection(note(a), at).into(note(b)), Selection.collapsed(at.end));
+    }
+  });
 
   test(
     'the caret in a table cell stays in its cell when a row is added above it',
