@@ -11958,8 +11958,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _pathId[_key(e.path)] = e.meta.id;
         _recordStamp(_key(e.path), e.stamp);
         if (e.conflicted) _conflicts.add(e.meta.id);
-        final m = await File(e.path).lastModified();
-        if (m.isAfter(latest)) latest = m;
+        try {
+          final m = await File(e.path).lastModified();
+          if (m.isAfter(latest)) latest = m;
+        } on FileSystemException {
+          // Moved aside by a save under way: only the last-edited time misses it.
+        }
       }
       section.lastEdited = latest;
       return section;
