@@ -86,12 +86,25 @@ final class Node extends ChangeNotifier with LinkedListEntry<Node> {
   final LinkedList<Node> _children;
 
   List<Node> get children {
-    _cacheChildren ??= _children.toList(growable: false);
+    final cached = _cacheChildren;
+    if (cached != null) {
+      return cached;
+    }
 
-    return _cacheChildren!;
+    // Noted patch: each child remembers its place in the list, for its path.
+    final children = _cacheChildren = _children.toList(growable: false);
+    for (var i = 0; i < children.length; i++) {
+      children[i]._indexInParent = i;
+    }
+
+    return children;
   }
 
   List<Node>? _cacheChildren;
+
+  /// Noted patch: the place this node had when its parent last made its list of
+  /// children; checked before it is used.
+  int _indexInParent = 0;
 
   /// Noted patch: drops the node's children and attributes (its text) and its
   /// parent. Only for a document that is being disposed; unlike [unlink] it
@@ -320,7 +333,13 @@ final class Node extends ChangeNotifier with LinkedListEntry<Node> {
     if (parent == null) {
       return previous;
     }
-    final index = parent.children.indexOf(this);
+    // Noted patch: looked up, not searched for: a table asks the path of each
+    // cell, and has many.
+    final siblings = parent.children;
+    final index = _indexInParent < siblings.length &&
+            identical(siblings[_indexInParent], this)
+        ? _indexInParent
+        : siblings.indexOf(this);
 
     return parent._computePath([index, ...previous]);
   }

@@ -23,7 +23,8 @@ abstract class CanvasTool {
   IconData get icon;
 
   /// Selects the tool when pressed while no box is selected or being edited: a
-  /// letter typed at a selected box is meant for the box.
+  /// letter typed at a selected box is meant for the box. While another tool is
+  /// active it always switches to this one.
   LogicalKeyboardKey? get shortcut => null;
 
   MouseCursor get cursor => SystemMouseCursors.precise;

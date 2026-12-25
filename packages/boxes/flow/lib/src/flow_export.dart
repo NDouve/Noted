@@ -17,6 +17,18 @@ const ExportFormat flowCsvExportFormat = ExportFormat(
   'csv',
 );
 
+/// The flows whose picture leaves some of them out.
+final Expando<bool> _cut = Expando('flow picture cut');
+
+/// Told by each view while it is drawn for a picture: whether some of the flow
+/// is outside it. The views pan by themselves, so the host can't see it.
+void noteFlowPicture(BoxContext<FlowData> box, bool Function() isCut) {
+  if (box.offscreen) _cut[box.data] = isCut();
+}
+
+/// Said of a picture that doesn't hold the whole flow.
+const String flowPictureCut = 'The picture shows only the part of the flow that is in view.';
+
 /// Makes a flow box's export: `png` is the host's raster of the read view,
 /// `text` the snapshot, `csv` the lossy table ([flowToCsv]) and `json` the
 /// faithful flow file ([encodeFlowFile]). Null for any other format.
@@ -29,8 +41,9 @@ Future<ExportedFile?> exportFlow(FlowData data, ExportFormat format, ExportConte
     case 'json':
       return ExportedFile('', encodeFlowFile(data));
     case 'png':
+      _cut[data] = null;
       final png = await context.renderView();
-      return png == null ? null : ExportedFile('', png);
+      return png == null ? null : ExportedFile('', png, notice: _cut[data] == true ? flowPictureCut : null);
   }
   return null;
 }

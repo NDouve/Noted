@@ -9,12 +9,12 @@ import 'package:noted_canvas/noted_canvas.dart' show IncomingFile;
 import 'package:noted_core/noted_core.dart';
 
 import 'csv.dart';
+import 'csv_delimiter.dart';
 import 'import_limits.dart';
+import 'import_text.dart';
 
 /// How much of a CSV is read for its header before the dialog.
 const int csvHeaderReadBytes = 64 * 1024;
-
-String _delimiter(String name) => name.toLowerCase().endsWith('.tsv') ? '\t' : ',';
 
 /// [platform] with a flow's row limit: 2,000 items and the header.
 ImportLimits flowCsvLimits(ImportLimits platform) => ImportLimits(
@@ -46,7 +46,8 @@ bool csvFitsFlow(String name, Uint8List bytes, ImportLimits platform) {
       rows: 1,
       columns: limits.columns,
     ),
-    _delimiter(name),
+    // From the whole file, as [csvToFlowFile] does.
+    csvDelimiters(name, bytes).first.character,
   );
   return sheet.rows.isNotEmpty && flowCsvHeaderFits(sheet.rows.first);
 }
@@ -68,13 +69,19 @@ final class CsvFlow {
 /// over as an in-memory `<stem>.noted-flow.json`. Nothing is written.
 CsvFlow csvToFlowFile(String name, Uint8List bytes, ImportLimits platform) {
   try {
-    final sheet = csvSheet(utf8.decode(bytes, allowMalformed: true), flowCsvLimits(platform), _delimiter(name));
+    final (:text, :malformed) = decodeImportText(bytes);
+    final delimiter = csvDelimiters(name, bytes).first;
+    final sheet = csvSheet(text, flowCsvLimits(platform), delimiter.character);
     final r = flowFromCsvRows(sheet.rows, rowsCut: sheet.rowsCut);
     final data = r.data;
     if (data == null) return CsvFlow(error: r.error ?? 'can’t be read');
     final dot = name.lastIndexOf('.');
     final stem = dot > 0 ? name.substring(0, dot) : name;
-    return CsvFlow(file: IncomingFile('$stem$flowFileSuffix', encodeFlowFile(data)), notice: r.notice(name));
+    final notices = [?r.notice(name), ?delimiterNotice(name, bytes), if (malformed) notUtf8Notice(name)];
+    return CsvFlow(
+      file: IncomingFile('$stem$flowFileSuffix', encodeFlowFile(data)),
+      notice: notices.isEmpty ? null : notices.join(' '),
+    );
   } on Object {
     return const CsvFlow(error: 'can’t be read');
   }

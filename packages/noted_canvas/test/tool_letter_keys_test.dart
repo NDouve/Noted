@@ -45,13 +45,22 @@ class _Tool extends CanvasTool {
   ToolSession? start(ToolContext context, ToolPointer pointer) => null;
 }
 
+class _OtherTool extends _Tool {
+  @override
+  String get id => 'test.other';
+  @override
+  String get label => 'Other';
+  @override
+  LogicalKeyboardKey? get shortcut => LogicalKeyboardKey.keyO;
+}
+
 class _Module extends BoxModule<String> {
-  _Module(this.tool);
-  final CanvasTool tool;
+  _Module(this.tool, this.other);
+  final CanvasTool tool, other;
   @override
   BoxCodec<String> get codec => const _Codec();
   @override
-  List<CanvasTool> get tools => [tool];
+  List<CanvasTool> get tools => [tool, other];
   @override
   Widget buildEditor(BuildContext context, BoxContext<String> box) => Text(box.data);
   @override
@@ -86,13 +95,14 @@ const _contextual = ContextualToolbarLayout(
 );
 
 void main() {
-  late _Tool tool;
+  late _Tool tool, other;
   late CanvasToolSelection selection;
   late ModuleRegistry modules;
 
   setUp(() {
     tool = _Tool();
-    modules = ModuleRegistry()..register(_Module(tool), isDefault: true);
+    other = _OtherTool();
+    modules = ModuleRegistry()..register(_Module(tool, other), isDefault: true);
     selection = CanvasToolSelection();
     addTearDown(selection.dispose);
   });
@@ -172,11 +182,40 @@ void main() {
     testWidgets('V puts a tool away with a box selected', (t) async {
       final c = page('p');
       await pump(t, c);
-      c.select('b');
       selection.select(tool);
+      c.select('b');
       await t.pump();
       await press(t, LogicalKeyboardKey.keyV);
       expect(selection.active, isNull);
+    });
+
+    testWidgets('works after a tool was picked in the toolbar at a selected box', (t) async {
+      final c = page('p');
+      await pump(t, c);
+      c.select('b');
+      await t.pump();
+      await t.tap(find.byTooltip('Record (R)'));
+      await t.pump();
+      expect(selection.active, tool);
+      expect(c.selectedId, isNull);
+      await press(t, LogicalKeyboardKey.keyO);
+      expect(selection.active, other);
+      await press(t, LogicalKeyboardKey.keyR);
+      expect(selection.active, tool);
+      await press(t, LogicalKeyboardKey.keyV);
+      expect(selection.active, isNull);
+      await press(t, LogicalKeyboardKey.keyO);
+      expect(selection.active, other);
+    });
+
+    testWidgets('switches the active tool, also at a box selected since', (t) async {
+      final c = page('p');
+      await pump(t, c);
+      selection.select(tool);
+      c.select('b');
+      await t.pump();
+      await press(t, LogicalKeyboardKey.keyO);
+      expect(selection.active, other);
     });
 
     testWidgets("picks the shown box's own tool in Focus view", (t) async {

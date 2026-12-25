@@ -10,11 +10,13 @@ import 'package:noted_canvas/noted_canvas.dart' show IncomingFile;
 import 'package:noted_core/noted_core.dart';
 
 import 'csv.dart';
+import 'csv_delimiter.dart';
 import 'docx.dart';
 import 'import_format.dart';
 import 'import_limits.dart';
 import 'import_result.dart';
-import 'sheet_blocks.dart' show SheetData;
+import 'import_text.dart';
+import 'sheet_blocks.dart' show SheetData, plainFormatsNotice;
 import 'txt.dart';
 import 'xlsx.dart';
 
@@ -41,22 +43,25 @@ ConvertedNotes convertToNotesNow(ImportFormat format, String name, Uint8List byt
     final BlocksResult result;
     switch (format) {
       case ImportFormat.text:
-        result = txtToBlocks(bytes);
+        result = txtToBlocks(bytes, name);
       case ImportFormat.markdown:
-        final blocks = markdownToNoteBlocks(utf8.decode(bytes, allowMalformed: true));
+        final (:text, :malformed) = decodeImportText(bytes);
+        final MarkdownFileBlocks(:blocks, :left) = markdownFileToNoteBlocks(text);
         if (blocks.isEmpty) throw const ImportException('has no text to import');
         // A table over the note limits is cut by rows, header repeated (0191).
         result = BlocksResult([
           for (final b in blocks)
             ...splitNoteTable(b, maxCells: limits.noteCells, maxBytes: limits.noteBytes),
+        ], [
+          if (left.isNotEmpty) '"$name": left out ${left.join('; ')}.',
+          if (malformed) notUtf8Notice(name),
         ]);
       case ImportFormat.word:
         result = docxToBlocks(bytes, limits, name);
       case ImportFormat.sheet:
         result = xlsxToBlocks(bytes, limits, name);
       case ImportFormat.csv:
-        final tab = name.toLowerCase().endsWith('.tsv');
-        result = csvToBlocks(bytes, limits, name, delimiter: tab ? '\t' : ',');
+        result = csvToBlocks(bytes, limits, name, delimiter: csvDelimiters(name, bytes).first);
       case ImportFormat.pdf || ImportFormat.slides || ImportFormat.image || ImportFormat.flow:
         throw const ImportException('can’t be imported as text');
     }
@@ -112,12 +117,17 @@ Future<ConvertedSheets> convertToSheets(
 ConvertedSheets convertToSheetsNow(ImportFormat format, String name, Uint8List bytes, ImportLimits limits) {
   try {
     final List<SheetData> all;
+    var malformed = false;
+    String? split;
     switch (format) {
       case ImportFormat.sheet:
-        all = xlsxSheets(bytes, limits);
+        all = xlsxSheets(bytes, limits, allFormats: true);
       case ImportFormat.csv:
-        final tab = name.toLowerCase().endsWith('.tsv');
-        all = [csvSheet(utf8.decode(bytes, allowMalformed: true), limits, tab ? '\t' : ',')];
+        final decoded = decodeImportText(bytes);
+        malformed = decoded.malformed;
+        final delimiter = csvDelimiters(name, bytes).first;
+        split = delimiterNotice(name, bytes);
+        all = [csvSheet(decoded.text, limits, delimiter.character)];
       default:
         throw const ImportException('can’t be imported as an image');
     }
@@ -152,7 +162,13 @@ ConvertedSheets convertToSheetsNow(ImportFormat format, String name, Uint8List b
     if (sheets.isEmpty) throw const ImportException('has nothing to import');
     return ConvertedSheets(
       sheets: sheets,
-      notices: [if (parts.isNotEmpty) '"$name": left out ${parts.join('; ')}.', if (long) '"$name": long cells were shortened.'],
+      notices: [
+        if (parts.isNotEmpty) '"$name": left out ${parts.join('; ')}.',
+        if (long) '"$name": long cells were shortened.',
+        ?plainFormatsNotice(name, all),
+        ?split,
+        if (malformed) notUtf8Notice(name),
+      ],
     );
   } on ImportException catch (e) {
     return ConvertedSheets(error: e.reason);

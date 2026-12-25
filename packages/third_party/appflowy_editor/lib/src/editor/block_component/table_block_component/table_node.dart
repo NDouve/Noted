@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/block_component/table_block_component/table_config.dart';
+import 'package:appflowy_editor/src/editor/block_component/table_block_component/util.dart';
 
 class TableNode {
   TableNode({
@@ -47,16 +48,12 @@ class TableNode {
       }
     }
 
+    // Noted patch: one pass over the cells, not one for each cell.
+    final cells = cellNodesByPosition(node);
     for (var i = 0; i < colsLen; i++) {
       _cells.add([]);
       for (var j = 0; j < rowsLen; j++) {
-        final cell = node.children
-            .where(
-              (n) =>
-                  n.attributes[TableCellBlockKeys.colPosition] == i &&
-                  n.attributes[TableCellBlockKeys.rowPosition] == j,
-            )
-            .firstOrNull;
+        final cell = cells[(i, j)]?.first;
 
         if (cell == null) {
           AppFlowyEditorLog.editor.debug('TableNode: cell is empty');
@@ -227,6 +224,84 @@ class TableNode {
       } else {
         node.updateAttributes({TableBlockKeys.colsHeight: colsHeight});
       }
+    }
+  }
+
+  /// Noted patch: the rows whose height is measured after this frame.
+  final Set<int> _rowsToMeasure = {};
+
+  void measureRowAfterFrame(int row) => _rowsToMeasure.add(row);
+
+  /// Noted patch: measures the rows that wait for it and applies what changed
+  /// as one transaction, so a table that opens is one change of its document,
+  /// not one for each row.
+  void measureRows(EditorState editorState) {
+    final rows = _rowsToMeasure.where((row) => row < rowsLen).toList();
+    _rowsToMeasure.clear();
+    if (rows.isEmpty) {
+      return;
+    }
+
+    final transaction = editorState.transaction;
+    final tablePath = node.path;
+    final index = {for (final (i, n) in node.children.indexed) n: i};
+
+    void update(Node n, Path path, Attributes attributes) {
+      transaction.add(
+        UpdateOperation(
+          path,
+          attributes,
+          invertAttributes(n.attributes, attributes),
+        ),
+        // Updates move no paths.
+        transform: false,
+      );
+    }
+
+    final heights = <int, double>{};
+    for (final row in rows) {
+      // The extra 8 is because of paragraph padding
+      final maxHeight = _cells
+          .map<double>((c) => c[row].children.first.rect.height + 8)
+          .reduce(max);
+      if (maxHeight.isNaN ||
+          _cells[0][row].attributes[TableCellBlockKeys.height] == maxHeight) {
+        continue;
+      }
+      heights[row] = maxHeight;
+      for (final col in _cells) {
+        final i = index[col[row]];
+        if (i != null &&
+            col[row].attributes[TableCellBlockKeys.height] != maxHeight) {
+          update(
+            col[row],
+            [...tablePath, i],
+            {TableCellBlockKeys.height: maxHeight},
+          );
+        }
+      }
+    }
+
+    // An editor that can't be edited drops the transaction: its cells keep
+    // their stored heights, and the table's height goes on the node itself.
+    final editable = editorState.editable;
+    var colsHeight = _config.borderWidth;
+    for (var row = 0; row < rowsLen; row++) {
+      final height = editable ? heights[row] : null;
+      colsHeight += (height ?? getRowHeight(row)) + _config.borderWidth;
+    }
+    if (!colsHeight.isNaN &&
+        node.attributes[TableBlockKeys.colsHeight] != colsHeight) {
+      if (editable) {
+        update(node, tablePath, {TableBlockKeys.colsHeight: colsHeight});
+      } else {
+        node.updateAttributes({TableBlockKeys.colsHeight: colsHeight});
+      }
+    }
+
+    if (transaction.operations.isNotEmpty) {
+      transaction.afterSelection = transaction.beforeSelection;
+      editorState.apply(transaction);
     }
   }
 }

@@ -370,6 +370,45 @@ void main() {
     }
   });
 
+  // A pen or a finger may never get to the last pixel next to the bezel, but it
+  // does where the toolbar or a panel lies beyond the canvas.
+  for (final (kind, outer, sidebar) in [
+    (PointerDeviceKind.mouse, 1.0, 0.0),
+    (PointerDeviceKind.stylus, autoPanTouchBand, 0.0),
+    (PointerDeviceKind.invertedStylus, autoPanTouchBand, 0.0),
+    (PointerDeviceKind.touch, autoPanTouchBand, 0.0),
+    (PointerDeviceKind.stylus, autoPanTouchBand, 260.0),
+    (PointerDeviceKind.touch, autoPanTouchBand, 260.0),
+  ]) {
+    testWidgets('with nothing further a ${kind.name} pans in the outer $outer px at the window, '
+        'with $sidebar px beside the canvas', (t) async {
+      await pump(t, sidebar: sidebar);
+      selection.select(tool);
+      await t.pump();
+      for (final (side, edge, inward, band) in [
+        ('top', const Offset(600, 0), const Offset(0, 1), 1.0),
+        ('left', Offset(sidebar, 300), const Offset(1, 0), sidebar > 0 ? 1.0 : outer),
+        ('right', const Offset(1200, 300), const Offset(-1, 0), outer),
+        ('bottom', Offset(600, 800 - bar.dy), const Offset(0, -1), outer),
+      ]) {
+        final g = await t.startGesture(const Offset(600, 400), kind: kind);
+        Future<bool> pans(double depth) async {
+          final v = canvas(t).view!;
+          await g.moveTo(edge + inward * depth + bar);
+          for (var i = 0; i < 4; i++) {
+            await t.pump(const Duration(milliseconds: 50));
+          }
+          return canvas(t).view != v;
+        }
+
+        expect(await pans(band + 2), isFalse, reason: side);
+        expect(await pans(band - 0.5), isTrue, reason: side);
+        await g.up();
+        await t.pump();
+      }
+    });
+  }
+
   testWidgets('near an edge with a box further on the canvas pans toward it, and stops past it', (t) async {
     await pump(t);
     c.insertBox(createBox(const _Codec(), const Bounds(1300, 0, 200, 100)));

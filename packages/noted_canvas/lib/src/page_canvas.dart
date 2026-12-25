@@ -45,6 +45,11 @@ import 'toolbar_placeholders.dart';
 /// Auto-pan during a tool session: the edge zone, in screen pixels.
 const double autoPanEdge = 40;
 
+/// The outer part of [autoPanEdge] in which a pen or a finger pans also toward
+/// a side where the page has nothing further, if the canvas meets the edge of
+/// the window there.
+const double autoPanTouchBand = 16;
+
 /// Auto-pan speed (screen pixels per second) at the very edge, and the cap
 /// once the pointer is far past it.
 const double autoPanSpeedAtEdge = 600;
@@ -351,7 +356,7 @@ class PageCanvasState extends State<PageCanvas>
     if (given == null || !_placesFreely || _c.isInteracting) return at;
     // Modules round the corner to whole units.
     if ((at.rect.center - given).distance > 1) return at;
-    final free = freePlaceFor(_c.page, at);
+    final free = freePlaceFor(_c.page, at, view: _seenSize);
     if (free != at) _panTo(box.id);
     return free;
   }
@@ -362,7 +367,7 @@ class PageCanvasState extends State<PageCanvas>
     final centre = _viewCentre;
     if (centre == null || _readOnly) return;
     final at = Bounds(centre.dx - newBoxWidth / 2, centre.dy - newBoxHeight / 2, newBoxWidth, newBoxHeight);
-    final free = _placesFreely ? freePlaceFor(_c.page, at) : at;
+    final free = _placesFreely ? freePlaceFor(_c.page, at, view: _seenSize) : at;
     final box = _c.createBoxAt(free);
     if (free != at) _panTo(box.id);
   }
@@ -376,6 +381,12 @@ class PageCanvasState extends State<PageCanvas>
     final view = Offset.zero & g.viewport;
     final fits = screen.width <= view.width && screen.height <= view.height;
     if (fits || !screen.overlaps(view)) _panTo(id);
+  }
+
+  // How much of the page the view shows, in page units.
+  Size get _seenSize {
+    final v = _view, g = _geometry;
+    return v == null || g == null ? Size.zero : g.viewport / v.scale;
   }
 
   /// After the next frame, pans by the least that shows box [id] (its start, if
@@ -436,7 +447,7 @@ class PageCanvasState extends State<PageCanvas>
       size.width,
       size.height,
     );
-    final free = freePlaceFor(t.controller.page, at);
+    final free = freePlaceFor(t.controller.page, at, view: _seenSize);
     if (first && free != at) _panTo(box.id);
     return box.withBounds(free);
   }
@@ -1232,10 +1243,11 @@ class PageCanvasState extends State<PageCanvas>
       return;
     }
     _cancelSession();
-    // Picking a tool ends text editing.
+    // Picking a tool ends text editing and drops the selection: the tool gets
+    // every pointer, and the letters are the tools' (see [_typedAtBox]).
     if (_tools.active != null) {
       _focus.requestFocus();
-      _c.clearMulti();
+      _c.select(null);
     }
     setState(() {});
   }
@@ -1381,7 +1393,7 @@ class PageCanvasState extends State<PageCanvas>
         g != null &&
         view != null &&
         !_filled &&
-        _autoPanVelocity(e.localPosition, g.viewport, view) != Offset.zero;
+        _autoPanVelocity(e, g.viewport, view) != Offset.zero;
     final ticker = _autoPan ??= createTicker(_autoPanTick);
     if (moving && !ticker.isActive) {
       _lastTick = Duration.zero;
@@ -1393,13 +1405,25 @@ class PageCanvasState extends State<PageCanvas>
 
   /// Screen pixels per second to pan, per axis, toward the edges [local]
   /// is near or past.
-  Offset _autoPanVelocity(Offset local, Size viewport, CanvasView view) {
-    // [before] and [after]: the page goes on past that end of the view. The
-    // last pixel counts as the edge: a pointer can't pass the screen's.
-    double axis(double p, double extent, bool before, bool after) {
-      if (p < autoPanEdge) return before || p < 1 ? -_autoPanSpeed(autoPanEdge - p) : 0;
+  Offset _autoPanVelocity(PointerEvent e, Size viewport, CanvasView view) {
+    final local = e.localPosition;
+    // What counts as the edge itself. A mouse gets to the last pixel, but can't
+    // pass the screen's; a pen or a finger may never get that near the bezel,
+    // where the canvas meets the edge of the window.
+    final canReach = switch (e.kind) {
+      PointerDeviceKind.touch || PointerDeviceKind.stylus || PointerDeviceKind.invertedStylus => false,
+      _ => true,
+    };
+    double band(double gap) => canReach || gap > 1 ? 1 : autoPanTouchBand;
+    final window = View.of(context);
+    final windowSize = window.physicalSize / window.devicePixelRatio;
+    final origin = e.position - local;
+    // [before] and [after]: the page goes on past that end of the view. [start]
+    // is where the canvas begins in the window, [whole] the window's extent.
+    double axis(double p, double extent, bool before, bool after, double start, double whole) {
+      if (p < autoPanEdge) return before || p < band(start) ? -_autoPanSpeed(autoPanEdge - p) : 0;
       if (p > extent - autoPanEdge) {
-        return after || p >= extent - 1 ? _autoPanSpeed(p - (extent - autoPanEdge)) : 0;
+        return after || p >= extent - band(whole - start - extent) ? _autoPanSpeed(p - (extent - autoPanEdge)) : 0;
       }
       return 0;
     }
@@ -1413,12 +1437,16 @@ class PageCanvasState extends State<PageCanvas>
         viewport.width,
         page != null && page.left < seen.left - 0.5,
         page != null && page.right > seen.right + 0.5,
+        origin.dx,
+        windowSize.width,
       ),
       axis(
         local.dy,
         viewport.height,
         page != null && page.top < seen.top - 0.5,
         page != null && page.bottom > seen.bottom + 0.5,
+        origin.dy,
+        windowSize.height,
       ),
     );
   }
@@ -1450,7 +1478,7 @@ class PageCanvasState extends State<PageCanvas>
     }
     final dt = elapsed - _lastTick;
     _lastTick = elapsed;
-    final v = _autoPanVelocity(e.localPosition, g.viewport, view);
+    final v = _autoPanVelocity(e, g.viewport, view);
     if (v == Offset.zero) {
       _autoPan?.stop();
       return;
@@ -2294,10 +2322,13 @@ class PageCanvasState extends State<PageCanvas>
 
   // Whether [command] picks a tool (its key is a plain letter) while a box is
   // selected: the letter was typed at the box, and a tool picked unseen makes
-  // the next click ink or erase. V always works: it only puts a tool away. In
-  // Focus view the tools left are the shown box's own, so their keys work.
+  // the next click ink or erase. V always works: it only puts a tool away. While
+  // a tool is active the letters switch tools, also with a box selected since
+  // (one just inserted). In Focus view the tools left are the shown box's own,
+  // so their keys work.
   bool _typedAtBox(Command command) {
-    if (_focusOn || _c.selectedId == null && _c.multiSelection.isEmpty) return false;
+    if (_tools.active != null || _focusOn) return false;
+    if (_c.selectedId == null && _c.multiSelection.isEmpty) return false;
     return _c.modules.tools.any((t) => t.id == command.id);
   }
 

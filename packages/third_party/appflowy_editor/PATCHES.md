@@ -134,3 +134,20 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   put the image bytes (as a `MemoryImage` key) in the shared `ImageCache` and
   fetch a URL on their own. An encrypted box must show an existing image
   without either (invariant 3, decisions 0009 and 0267).
+
+## 10. The work of a table grows with its cells
+
+- Files: `lib/src/core/document/node.dart` and, in
+  `lib/src/editor/block_component/table_block_component/`, `util.dart`,
+  `table_node.dart`, `table_col.dart`, `table_block_component.dart`,
+  `table_action_handler.dart` and `table_cell_block_component.dart`.
+- What: `TableNode` and the builder's `validate` find the cells in one pass
+  (`cellNodesByPosition`), and `getCellNode` looks where the cell is stored
+  before it searches. A node remembers its place among its siblings, so `path`
+  doesn't search either. `TableNode.measureRows` measures the rows that wait
+  for it once a frame, in one transaction, where each cell measured its row in
+  a transaction of its own. `TableActionHandler.transform` is a function,
+  called only while the handle is seen.
+- Why: each cell searched all cells (when the table was checked, built,
+  measured and asked for its path) and each row that was measured committed
+  the whole document. Adding an imported table of 100 by 20 cells took seconds.

@@ -375,6 +375,10 @@ class _NoteEditorState extends State<_NoteEditor>
   // The page's data before the first of the undos the editor could still redo.
   RawJson? _undoneFrom;
 
+  // In a session that began with an empty note, the longest data it had: what a
+  // note filled and emptied in one go held. Null: none, or it began filled.
+  RawJson? _fullest;
+
   bool get _sessionOpen => _sessionStart != null;
 
   RawJson? _pageData() => switch (_canvas?.page.node(widget.box.boxId)) {
@@ -402,12 +406,17 @@ class _NoteEditorState extends State<_NoteEditor>
     if (source == TransactionSource.none) return;
     if (source == TransactionSource.userEdit) _undoneFrom = null;
     if (source == TransactionSource.undo) _undoneFrom ??= before;
+    if (_fullest case final f? when now.text.length > f.text.length) _fullest = now;
     if (_sessionOpen) return;
     _sessionStart = before;
+    if (_emptyNote(before)) _fullest = now;
     _canvas?.addEditorCommit(_endSession, boxId: widget.box.boxId);
     // Changed without its editor (a to-do ticked in the light view).
     if (!_focus.hasFocus) _scheduleDemote();
   }
+
+  static bool _emptyNote(RawJson data) =>
+      const NoteCodec().isEmpty(NoteData(data.decode()! as Map<String, Object?>));
 
   void _clearHistory(EditorState editor) {
     editor.undoManager.undoStack.clear();
@@ -436,14 +445,16 @@ class _NoteEditorState extends State<_NoteEditor>
   // Forgets the session with no undo step.
   void _dropSession() {
     if (!_sessionOpen) return;
-    _sessionStart = _undoneFrom = null;
+    _sessionStart = _undoneFrom = _fullest = null;
     _canvas?.removeEditorCommit(_endSession);
   }
 
   // Ends the session: one page undo step if the note differs from what it was,
-  // and one page redo step for what the editor could still redo.
+  // and one page redo step for what the editor could still redo. A new note
+  // filled and emptied again is two steps, so its text stays in undo.
   void _endSession() {
     final start = _sessionStart;
+    final fullest = _fullest;
     final undone = _undoneFrom;
     final canvas = _canvas;
     final how = widget.options.pageUndo;
@@ -453,10 +464,14 @@ class _NoteEditorState extends State<_NoteEditor>
     // A record that changed under the session: no step (0285).
     if (_pageData() == _own) {
       final id = widget.box.boxId;
-      if (!sameNoteDocument(start, _shown)) canvas.recordContentStep(id, NoteDocumentEdit(how, start));
-      if (undone != null && editor.undoManager.redoStack.isNonEmpty) {
-        canvas.recordContentStep(id, NoteDocumentEdit(how, undone), undone: true);
+      final redoable = undone != null && editor.undoManager.redoStack.isNonEmpty;
+      if (fullest != null && !redoable && const NoteCodec().isEmpty(_shown) && !_emptyNote(fullest)) {
+        canvas.recordContentStep(id, NoteDocumentEdit(how, start));
+        canvas.recordContentStep(id, NoteDocumentEdit(how, fullest));
+      } else if (!sameNoteDocument(start, _shown)) {
+        canvas.recordContentStep(id, NoteDocumentEdit(how, start));
       }
+      if (redoable) canvas.recordContentStep(id, NoteDocumentEdit(how, undone), undone: true);
     }
     _clearHistory(editor);
   }

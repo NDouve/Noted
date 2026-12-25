@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'table_view.dart';
+import 'util.dart';
 
 class TableBlockKeys {
   const TableBlockKeys._();
@@ -154,13 +155,11 @@ class TableBlockComponentBuilder extends BlockComponentBuilder {
         }
 
         // all children should contain rowPosition and colPosition
+        // Noted patch: one pass over the cells, not one for each cell.
+        final cells = cellNodesByPosition(node);
         for (var i = 0; i < colsLen; i++) {
           for (var j = 0; j < rowsLen; j++) {
-            final child = children.where(
-              (n) =>
-                  n.attributes[TableCellBlockKeys.colPosition] == i &&
-                  n.attributes[TableCellBlockKeys.rowPosition] == j,
-            );
+            final child = cells[(i, j)] ?? const <Node>[];
             if (child.isEmpty) {
               AppFlowyEditorLog.editor.debug(
                 'TableBlockComponentBuilder: child($i, $j) is empty',

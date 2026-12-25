@@ -65,6 +65,23 @@ class _Module extends BoxModule<String> {
   Widget buildView(BuildContext context, BoxContext<String> box) => Text(box.data);
 }
 
+class _InkCodec extends _Codec {
+  const _InkCodec();
+  @override
+  String get typeId => 'noted.drawing';
+}
+
+/// Stands in for the Drawing module.
+class _InkModule extends BoxModule<String> {
+  const _InkModule();
+  @override
+  BoxCodec<String> get codec => const _InkCodec();
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<String> box) => const SizedBox.expand();
+  @override
+  Widget buildView(BuildContext context, BoxContext<String> box) => const SizedBox.expand();
+}
+
 class _Store implements AttachmentStore {
   @override
   void notify(String message) {}
@@ -96,7 +113,7 @@ void main() {
 
   group('freePlaceFor', () {
     const at = Bounds(100, 100, 200, 100);
-    Bounds place(List<Bounds> boxes) => freePlaceFor(pageOf(boxes), at);
+    Bounds place(List<Bounds> boxes) => freePlaceFor(pageOf(boxes), at, view: const Size(1000, 700));
 
     test('keeps a free place, also right against another box', () {
       expect(place([]), at);
@@ -125,7 +142,9 @@ void main() {
     final store = _Store();
     c = CanvasController(
       pageOf(boxes, managed: managed),
-      ModuleRegistry()..register(const _Module(), isDefault: true),
+      ModuleRegistry()
+        ..register(const _Module(), isDefault: true)
+        ..register(const _InkModule()),
     );
     addTearDown(c.dispose);
     await t.pumpWidget(MaterialApp(home: Scaffold(body: PageCanvas(controller: c, attachments: store))));
@@ -227,6 +246,48 @@ void main() {
     expect(rect(1), rect(0));
     await s.insertFiles([_file('a')]);
     expect((rect(2).topLeft - at).distance, lessThan(0.1), reason: 'its corner is in the middle');
+  });
+
+  BoxRecord ink(Rect at) => BoxRecord.create(
+    id: 'ink',
+    typeId: 'noted.drawing',
+    dataVersion: 1,
+    bounds: at.bounds,
+    data: RawJson.encode('ink'),
+    snapshotText: 'ink',
+    rev: 'r',
+  );
+
+  for (final size in [const Size(80, 60), const Size(900, 200), const Size(200, 600)]) {
+    testWidgets('a new box goes clear of a drawing of $size', (t) async {
+      final s = await pump(t);
+      final sketch = Rect.fromCenter(center: centre(s), width: size.width, height: size.height);
+      // Not the centre itself, which is where a command's own box is placed.
+      c.insertBox(ink(sketch.translate(10, 10)));
+      await t.pump();
+      await s.commands.invoke('test.insert');
+      await t.pump();
+      await t.pump();
+      expect(c.page.nodes, hasLength(2));
+      clear();
+      expect(inView(s, rect(1)), isTrue);
+    });
+  }
+
+  testWidgets('on an inked page a new box stays in the view, clear of the other boxes', (t) async {
+    final s = await pump(t);
+    c.insertBox(ink(const Rect.fromLTWH(-1000, -1000, 5000, 5000)));
+    await t.pump();
+    final (view, at) = (s.view, centre(s));
+    await s.commands.invoke('test.insert');
+    await t.pump();
+    await t.pump();
+    expect(rect(1).center, within(distance: 1, from: at));
+    expect(s.view, view);
+    await s.commands.invoke('test.insert');
+    await t.pump();
+    expect(rect(2).overlaps(rect(1)), isFalse);
+    expect(rect(2).top, rect(1).bottom + newBoxGap);
   });
 }
 

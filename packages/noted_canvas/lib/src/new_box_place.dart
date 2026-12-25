@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:math' as math;
-import 'dart:ui' show Rect;
+import 'dart:ui' show Rect, Size;
 
 import 'package:noted_core/noted_core.dart';
 
@@ -12,11 +12,23 @@ import 'geometry.dart';
 /// Space left between a new box and the box it was moved clear of.
 const double newBoxGap = 16;
 
+// The Drawing module's type id. The canvas can't import the module.
+const String _drawingType = 'noted.drawing';
+
 /// Where a new box meant for [at] goes on [page]: there if it would lie on no
 /// other box, else straight below or straight right of what is in the way,
 /// whichever is nearer (below when they are equal).
-Bounds freePlaceFor(NotedPage page, Bounds at) {
-  final taken = [for (final n in page.nodes) ?n.bounds?.rect];
+///
+/// A drawing box both wider and higher than half of [view], the size the view
+/// shows of the page, doesn't count: it can span the whole page with little ink
+/// in it, and the new box would go beyond all of it.
+Bounds freePlaceFor(NotedPage page, Bounds at, {required Size view}) {
+  bool counts(CanvasNode n, Bounds b) =>
+      n is! BoxRecord || n.typeId != _drawingType || b.width <= view.width / 2 || b.height <= view.height / 2;
+  final taken = [
+    for (final n in page.nodes)
+      if (n.bounds case final b? when counts(n, b)) b.rect,
+  ];
   final start = at.rect;
   // Each step clears at least one box for good, so this ends.
   double step(double Function(Rect hit) edge, Rect Function(double by) moved) {
