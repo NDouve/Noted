@@ -10,11 +10,20 @@ import '../data/data_field.dart';
 import '../data/data_value.dart';
 import '../model/shown_value.dart';
 
+/// What the box can do with the draft of its [SlicerRange].
+final class RangeDraft {
+  /// Gives up what was typed; null while there are no fields.
+  VoidCallback? drop;
+
+  /// Whether the box's menu has the focus: the draft waits for what is chosen.
+  bool isHeld = false;
+}
+
 /// The From and To of a range of numbers or dates.
 ///
 /// What is typed is one edit, made when the field is left, on Enter, and when
 /// the page asks for open drafts. A text that is no bound, and a From above To,
-/// are refused in place: the last good pick stays.
+/// are refused in place: the last good pick stays, and the draft stays open.
 class SlicerRange extends StatefulWidget {
   const SlicerRange({
     super.key,
@@ -26,6 +35,7 @@ class SlicerRange extends StatefulWidget {
     required this.enabled,
     required this.canvas,
     required this.boxId,
+    required this.draft,
     required this.onPick,
   });
 
@@ -42,6 +52,7 @@ class SlicerRange extends StatefulWidget {
   final bool enabled;
   final CanvasController? canvas;
   final String boxId;
+  final RangeDraft draft;
   final void Function(Object? min, Object? max) onPick;
 
   @override
@@ -72,24 +83,26 @@ class _SlicerRangeState extends State<SlicerRange> {
     _show(_to, widget.max);
     for (final bound in [_from, _to]) {
       bound.focus.addListener(() {
-        if (!bound.focus.hasFocus && mounted) _commit();
+        if (!bound.focus.hasFocus && mounted && !widget.draft.isHeld) _commit();
       });
     }
+    widget.draft.drop = _drop;
   }
 
   @override
   void didUpdateWidget(SlicerRange oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.min == widget.min && oldWidget.max == widget.max) return;
-    // The pick changed elsewhere, or by these fields.
-    _show(_from, widget.min);
-    _show(_to, widget.max);
-    _refusal = null;
-    widget.canvas?.removeEditorCommit(_commit);
+    // The pick changed elsewhere, or by these fields. A bound being typed
+    // keeps its text.
+    if (!_from.isDirty) _show(_from, widget.min);
+    if (!_to.isDirty) _show(_to, widget.max);
+    if (!_isDirty) _refusal = null;
   }
 
   @override
   void dispose() {
+    if (widget.draft.drop == _drop) widget.draft.drop = null;
     widget.canvas?.removeEditorCommit(_commit);
     for (final bound in [_from, _to]) {
       bound.text.dispose();
@@ -116,17 +129,28 @@ class _SlicerRangeState extends State<SlicerRange> {
     _ => shownValue(value),
   };
 
+  bool get _isDirty => _from.isDirty || _to.isDirty;
+
+  // Registered again each time: a refused draft must still be asked for.
   void _typed(_Bound bound) {
-    if (!bound.isDirty) widget.canvas?.addEditorCommit(_commit, boxId: widget.boxId);
+    widget.canvas?.addEditorCommit(_commit, boxId: widget.boxId);
     setState(() {
       bound.isDirty = true;
       _refusal = null;
     });
   }
 
-  void _commit() {
-    if (!widget.enabled || !(_from.isDirty || _to.isDirty)) return;
+  void _drop() {
     widget.canvas?.removeEditorCommit(_commit);
+    setState(() {
+      _show(_from, widget.min);
+      _show(_to, widget.max);
+      _refusal = null;
+    });
+  }
+
+  void _commit() {
+    if (!widget.enabled || !_isDirty) return;
     final type = _isDate ? FieldType.date : FieldType.number;
     final bounds = <Object?>[];
     for (final (bound, stored) in [(_from, widget.min), (_to, widget.max)]) {
@@ -147,19 +171,15 @@ class _SlicerRangeState extends State<SlicerRange> {
       return;
     }
     _from.isDirty = _to.isDirty = false;
+    widget.canvas?.removeEditorCommit(_commit);
     widget.onPick(min, max);
   }
 
   // Escape gives up what was typed.
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
-    if (!_from.isDirty && !_to.isDirty) return KeyEventResult.ignored;
-    widget.canvas?.removeEditorCommit(_commit);
-    setState(() {
-      _show(_from, widget.min);
-      _show(_to, widget.max);
-      _refusal = null;
-    });
+    if (!_isDirty) return KeyEventResult.ignored;
+    _drop();
     return KeyEventResult.handled;
   }
 
@@ -177,7 +197,7 @@ class _SlicerRangeState extends State<SlicerRange> {
     final picked = await showDatePicker(context: context, initialDate: initial, firstDate: first, lastDate: last);
     if (picked == null || !mounted || !widget.enabled) return;
     bound.text.text = '${DataDate.of(picked.year, picked.month, picked.day)}';
-    bound.isDirty = true;
+    _typed(bound);
     _commit();
   }
 
@@ -215,6 +235,10 @@ class _SlicerRangeState extends State<SlicerRange> {
                       decoration: InputDecoration(isDense: true, hintText: _hint(value)),
                       onChanged: (_) => _typed(bound),
                       onEditingComplete: _commit,
+                      // A click on Clear or on the toolbar must not write the
+                      // draft before the command runs. Whatever takes the
+                      // focus still does.
+                      onTapOutside: (_) {},
                     ),
                   ),
                 ),

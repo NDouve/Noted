@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/noted_box_report.dart';
-import 'package:noted_box_report/src/slicer/slicer_module.dart';
 import 'package:noted_box_report/src/slicer/slicer_view.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
 import 'package:noted_canvas/noted_canvas.dart';

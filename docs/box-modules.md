@@ -116,6 +116,10 @@ picture is drawn. The CSV has every row of the result, also those the chart
 leaves out. The slicers that filter it are in the notice. Without a chart it
 throws an `ExportRefused` that says why.
 
+The slicer box, "Chart filter" on the screen, lists no export format of its
+own. An empty one is kept (its codec has no `isEmpty`), so it can ask for a
+chart and still be there when the chart is added.
+
 A codec takes a steward's writes through `stewardWrite` (Box API 0.19): a
 `StewardWrite` with markdown `content` for a note box, or with `ops` (the flow
 wire ops, Box API 0.20) for a flow box. Return null for a write the type

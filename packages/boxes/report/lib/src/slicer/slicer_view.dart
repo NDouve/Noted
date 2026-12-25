@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -62,6 +64,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   final TextEditingController _search = TextEditingController(), _title = TextEditingController();
   final ScrollController _scroll = ScrollController();
   final GlobalKey _view = GlobalKey();
+  final RangeDraft _range = RangeDraft();
 
   /// The step asked for in the menu; null is what the data calls for.
   _Step? _step;
@@ -96,7 +99,15 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   bool get canClear => _canEdit && _data.isFiltering;
 
   @override
-  void clear() => _change(SlicerCommands.pickAll);
+  void clear() {
+    _range.drop?.call();
+    _commitDrafts();
+    _change(SlicerCommands.pickAll);
+  }
+
+  // What was typed before an edit here is written before it, so that undo
+  // takes the steps back in the order the user made them.
+  void _commitDrafts() => _canvas?.commitOpenEditors();
 
   // Life -------------------------------------------------------------------
 
@@ -120,7 +131,10 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     if (canvas == null) return;
     canvas.boxes.changes.addListener(_changed);
     canvas.editorFocusHeld.addListener(_focusHeld);
-    _reader = SlicerReader(PageReport.of(canvas.boxes))..addListener(_changed);
+    _reader = SlicerReader(
+      PageReport.of(canvas.boxes),
+      isConflicted: (id) => canvas.conflictedBoxes.any((box) => box.id == id),
+    )..addListener(_changed);
     _show();
     _schedule();
   }
@@ -325,11 +339,27 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     _go(null);
   }
 
-  void _toggle(Object? value) => _change((data) {
-    final picked = _picked(data);
-    if (!picked.remove(value)) picked.add(value);
-    return SlicerCommands.pickValues(data, picked);
-  });
+  void _toggle(Object? value) {
+    _commitDrafts();
+    _change((data) {
+      final picked = _picked(data);
+      if (!picked.remove(value)) picked.add(value);
+      return SlicerCommands.pickValues(data, picked);
+    });
+  }
+
+  void _chooseFromMenu(_MenuAction action) {
+    _range.isHeld = false;
+    switch (action) {
+      case _MenuAction.rename:
+        // The title takes the focus from the range, which writes its draft.
+        _rename();
+      case _MenuAction.field || _MenuAction.source:
+        // What is typed was for the range that is being replaced.
+        _range.drop?.call();
+        _go(action == _MenuAction.field ? _Step.field : _Step.source);
+    }
+  }
 
   // The picked values as values of the field's type.
   static List<Object?> _picked(SlicerData data) {
@@ -456,7 +486,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   Widget _header(BuildContext context, SlicerData data) {
     final metrics = NotedMetrics.of(context);
     final type = NotedTypography.of(context);
-    final name = data.field?.name ?? 'Slicer';
+    final name = data.field?.name ?? 'Chart filter';
     final canChange = _canEdit && data.source != null;
     return ConstrainedBox(
       constraints: BoxConstraints(minHeight: metrics.controlSize + metrics.space1),
@@ -500,13 +530,11 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
             PopupMenuButton<_MenuAction>(
               key: const ValueKey('slicer-menu'),
               iconSize: metrics.icon,
-              tooltip: 'Slicer options',
+              tooltip: 'Chart filter options',
               icon: const Icon(Icons.more_vert_rounded),
-              onSelected: (action) => switch (action) {
-                _MenuAction.rename => _rename(),
-                _MenuAction.field => _go(_Step.field),
-                _MenuAction.source => _go(_Step.source),
-              },
+              onOpened: () => _range.isHeld = true,
+              onCanceled: () => _range.isHeld = false,
+              onSelected: _chooseFromMenu,
               itemBuilder: (context) => const [
                 NotedMenuItem(value: _MenuAction.rename, label: 'Rename'),
                 NotedMenuItem(value: _MenuAction.field, label: 'Change field'),
@@ -558,7 +586,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     switch (choosing.step) {
       case _Step.source:
         if (offers.isEmpty) {
-          say('A slicer filters the charts on this page. Add a chart first.');
+          say('This filters the charts on this page. Add a chart first.');
         } else {
           say('Filter the charts that read');
           slivers.add(
@@ -615,7 +643,8 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
       slivers.add(
         SliverToBoxAdapter(
           child: SlicerRange(
-            key: ValueKey((field.name, field.nth, field.of, field.type)),
+            // A draft is for one column of one source.
+            key: ValueKey((jsonEncode(data.json['source']), field.name, field.nth, field.of, field.type)),
             type: field.type,
             min: pick is PickRange ? pick.min : null,
             max: pick is PickRange ? pick.max : null,
@@ -624,6 +653,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
             enabled: _canEdit,
             canvas: _canvas,
             boxId: _id,
+            draft: _range,
             onPick: (min, max) => _change((data) => SlicerCommands.pickRange(data, min, max)),
           ),
         ),
@@ -700,7 +730,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   }
 
   static String _why(VisualState why) =>
-      why is CannotDraw && why.isNewer ? 'A newer version of Noted made this slicer.' : why.text ?? '';
+      why is CannotDraw && why.isNewer ? 'A newer version of Noted made this chart filter.' : why.text ?? '';
 
   // Without a page: what is stored, and no value of the source.
   static String _summary(SlicerData data) => switch (data.pick) {

@@ -331,6 +331,8 @@ void main() {
         'noted.plan.insert',
         'noted.visual.insert',
         'noted.visual.setup',
+        'noted.slicer.insert',
+        'noted.slicer.clear',
         'noted.ai.insertDecisionLog',
         'noted.steward.insert',
         'noted.encrypted.insert',

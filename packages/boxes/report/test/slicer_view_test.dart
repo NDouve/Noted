@@ -4,14 +4,14 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/noted_box_report.dart';
 import 'package:noted_box_report/src/slicer/slicer_list.dart';
-import 'package:noted_box_report/src/slicer/slicer_module.dart';
-import 'package:noted_box_report/src/slicer/slicer_tools.dart';
 import 'package:noted_box_sheet/sheet_model.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -153,7 +153,7 @@ void main() {
   group('empty', () {
     testWidgets('says that a chart is needed first', (t) async {
       final world = await open(t, [_sheet, _slicer(_empty)]);
-      expect(world.text('A slicer filters the charts on this page. Add a chart first.'), findsOneWidget);
+      expect(world.text('This filters the charts on this page. Add a chart first.'), findsOneWidget);
       expect(world.key('slicer-menu'), findsNothing);
     });
 
@@ -289,7 +289,7 @@ void main() {
       expect(_isChecked(world, 'South'), isFalse);
       await world.pick('South');
       expect(world.chart(), 'sum 6');
-      expect(world.snapshot(), 'Slicer\nRegion: North, South');
+      expect(world.snapshot(), 'Chart filter (slicer)\nRegion: North, South');
       await world.undo();
       expect(world.chart(), 'sum 4');
       expect(_isChecked(world, 'South'), isFalse);
@@ -689,6 +689,19 @@ void main() {
       expect(world.storedPick(), values(['North']));
     });
 
+    testWidgets('perhaps there, in the other version of a chart: the pick stays', (t) async {
+      final rows = _records(['North', 'South']);
+      final owner = _fileVisual(rows);
+      final world = await open(t, [
+        boxOf('w', VisualCodec.id, 'secret', isEncrypted: true),
+        visual('v', sumJson()).withConflicts([BoxConflict.other(node: owner.toRaw(), at: 5)]),
+        _sheet,
+        _slicer(_fileSlicer(rows, pick: values(['North']))),
+      ]);
+      expect(world.storedPick(), values(['North']));
+      expect(world.c.canUndo, isFalse);
+    });
+
     testWidgets('encrypted, for a sealed box: nothing is written', (t) async {
       final world = await open(t, [
         boxOf('s', SheetCodec.id, 'secret', isEncrypted: true),
@@ -807,7 +820,7 @@ void main() {
         _visual,
         _slicer(_on('Region', pick: {'mode': 'like'})),
       ]);
-      expectOnly(world, 'A newer version of Noted made this slicer.');
+      expectOnly(world, 'A newer version of Noted made this chart filter.');
       expect(world.key('slicer-menu'), findsNothing);
     });
 
@@ -962,6 +975,198 @@ void main() {
         }
       });
     }
+  });
+
+  group('what is typed in a range', () {
+    // Touch keeps a text field focused on a tap elsewhere, a desktop doesn't
+    // unless told to.
+    final platforms = TargetPlatformVariant({TargetPlatform.android, TargetPlatform.windows});
+    bool isMouse() => defaultTargetPlatform == TargetPlatform.windows;
+
+    Map<String, Object?> between(num min, num max) => {'mode': 'range', 'min': min, 'max': max};
+    Map<String, Object?> amount([Map<String, Object?> pick = const {'mode': 'all'}]) =>
+        _on('Amount', type: 'number', pick: pick);
+
+    Future<SlicerWorld> openRange(WidgetTester t, Map<String, Object?> pick, [List<BoxRecord> more = const []]) =>
+        open(t, [_sheet, _visual, _slicer(amount(pick)), ...more], touch: !isMouse());
+
+    Future<void> click(SlicerWorld world, Finder finder) async {
+      await world.t.tap(finder, kind: isMouse() ? PointerDeviceKind.mouse : PointerDeviceKind.touch);
+      await world.settle();
+    }
+
+    Future<void> drafts(SlicerWorld world) async {
+      world.c.commitOpenEditors();
+      await world.settle();
+    }
+
+    testWidgets('is still asked for after a refusal', (t) async {
+      final world = await openRange(t, const {'mode': 'all'});
+      await world.type('slicer-from', 'two');
+      await world.enter();
+      expect(world.c.hasOpenEditorCommits, isTrue);
+      await world.type('slicer-from', '2');
+      await drafts(world);
+      expect(world.storedPick(), {'mode': 'range', 'min': 2});
+      expect(world.c.hasOpenEditorCommits, isFalse);
+    }, variant: platforms);
+
+    testWidgets('is still asked for after From above To', (t) async {
+      final world = await openRange(t, const {'mode': 'all'});
+      await world.type('slicer-from', '3');
+      await world.enter();
+      await world.type('slicer-to', '2');
+      await world.enter();
+      await world.type('slicer-to', '4');
+      await drafts(world);
+      expect(world.storedPick(), between(3, 4));
+    }, variant: platforms);
+
+    testWidgets('is what undo takes back first, also after a refusal', (t) async {
+      final world = await openRange(t, const {'mode': 'all'});
+      await world.type('slicer-from', '2');
+      await world.enter();
+      await world.type('slicer-to', 'x');
+      await world.enter();
+      await world.type('slicer-to', '3');
+      await world.undo();
+      expect(world.storedPick(), {'mode': 'range', 'min': 2});
+    }, variant: platforms);
+
+    testWidgets('is asked for after a date is picked beside a refused bound', (t) async {
+      final world = await open(t, [_sheet, _visual, _slicer(_on('Day', type: 'date'))], touch: !isMouse());
+      await world.type('slicer-to', 'x');
+      await world.enter();
+      await click(world, world.within(find.byTooltip('Pick the “From” date')));
+      await click(world, find.text('17'));
+      await click(world, find.text('OK'));
+      await world.type('slicer-to', '2024-03-01');
+      await drafts(world);
+      expect(world.storedPick(), {'mode': 'range', 'min': '2024-01-17', 'max': '2024-03-01'});
+    }, variant: platforms);
+
+    testWidgets('is written on a click on another box', (t) async {
+      final world = await openRange(t, const {'mode': 'all'});
+      await world.type('slicer-from', '2');
+      await click(world, find.byKey(const ValueKey('chart-v')));
+      expect(world.storedPick(), {'mode': 'range', 'min': 2});
+    }, variant: platforms);
+
+    testWidgets('is given up by the header\'s Clear; undo brings the pick back', (t) async {
+      final world = await openRange(t, between(2, 3));
+      await world.type('slicer-to', '4');
+      await click(world, world.key('slicer-clear'));
+      expect(world.storedPick(), {'mode': 'all'});
+      expect((typed(world, 'slicer-from'), typed(world, 'slicer-to')), ('', ''));
+      await drafts(world);
+      expect(world.storedPick(), {'mode': 'all'});
+      await world.undo();
+      expect(world.storedPick(), between(2, 3));
+      expect(world.c.canUndo, isFalse);
+    }, variant: platforms);
+
+    testWidgets('is given up by the Clear command', (t) async {
+      final world = await openRange(t, between(2, 3));
+      await world.type('slicer-to', '4');
+      await world.canvas.currentState!.commands[SlicerCommandIds.clear]!.run();
+      await world.settle();
+      expect(world.storedPick(), {'mode': 'all'});
+      expect(typed(world, 'slicer-to'), '');
+      await world.undo();
+      expect(world.storedPick(), between(2, 3));
+      expect(world.c.canUndo, isFalse);
+    }, variant: platforms);
+
+    testWidgets('is given up by Change field', (t) async {
+      final world = await openRange(t, between(2, 3));
+      await world.type('slicer-to', '4');
+      await click(world, world.key('slicer-menu'));
+      await click(world, find.text('Change field'));
+      await click(world, world.within(find.widgetWithText(TextButton, 'Region')));
+      expect(world.slicerData().field!.name, 'Region');
+      await world.undo();
+      expect(world.storedPick(), between(2, 3));
+      expect(world.c.canUndo, isFalse);
+    }, variant: platforms);
+
+    testWidgets('is given up by Change source', (t) async {
+      final world = await openRange(t, between(2, 3));
+      await world.type('slicer-to', '4');
+      await click(world, world.key('slicer-menu'));
+      await click(world, find.text('Change source'));
+      await click(world, world.within(find.widgetWithText(TextButton, 'Cancel')));
+      expect(world.storedPick(), between(2, 3));
+      expect(typed(world, 'slicer-to'), '3');
+      expect(world.c.canUndo, isFalse);
+    }, variant: platforms);
+
+    testWidgets('stays when the menu is closed again', (t) async {
+      final world = await openRange(t, between(2, 3));
+      await world.type('slicer-to', '4');
+      await click(world, world.key('slicer-menu'));
+      await t.tapAt(const Offset(5, 890), kind: isMouse() ? PointerDeviceKind.mouse : PointerDeviceKind.touch);
+      await world.settle();
+      expect(world.storedPick(), between(2, 3));
+      expect(typed(world, 'slicer-to'), '4');
+      await drafts(world);
+      expect(world.storedPick(), between(2, 4));
+    }, variant: platforms);
+
+    testWidgets('is written before a rename', (t) async {
+      final world = await openRange(t, between(2, 3));
+      await world.type('slicer-to', '4');
+      await click(world, world.key('slicer-menu'));
+      await click(world, find.text('Rename'));
+      expect(world.storedPick(), between(2, 4));
+      await t.enterText(world.key('slicer-title'), 'Where');
+      await world.enter();
+      await world.undo();
+      expect(world.slicerData().title, '');
+      expect(world.storedPick(), between(2, 4));
+    }, variant: platforms);
+
+    testWidgets('of another box is written before a pick from a list', (t) async {
+      final world = await openRange(t, const {'mode': 'all'}, [
+        placed(slicer('g', _on('Region')), 580, 340, 220, 280),
+      ]);
+      await world.type('slicer-from', '2');
+      await click(world, world.text('South', 'g'));
+      expect(world.storedPick('g'), values(['South']));
+      await world.undo();
+      expect(world.storedPick(), {'mode': 'range', 'min': 2});
+      expect(world.storedPick('g'), {'mode': 'all'});
+    }, variant: platforms);
+
+    testWidgets('as a title is written before a pick from the list', (t) async {
+      final world = await open(t, [_sheet, _visual, _slicer()], touch: !isMouse());
+      await click(world, world.key('slicer-menu'));
+      await click(world, find.text('Rename'));
+      await t.enterText(world.key('slicer-title'), 'Where');
+      await click(world, world.text('South'));
+      await world.undo();
+      expect(world.slicerData().title, 'Where');
+      expect(world.storedPick(), {'mode': 'all'});
+    }, variant: platforms);
+
+    testWidgets('outlasts a pick that comes by sync, which gives the other bound', (t) async {
+      final world = await openRange(t, between(2, 3));
+      await world.type('slicer-to', '4');
+      await world.replace(_slicer(amount(between(1, 2))));
+      expect((typed(world, 'slicer-from'), typed(world, 'slicer-to')), ('1', '4'));
+      await drafts(world);
+      expect(world.storedPick(), between(1, 4));
+    }, variant: platforms);
+
+    testWidgets('is never written against another source', (t) async {
+      final world = await openRange(t, between(2, 3), [sheet(_rows, id: 'other')]);
+      await world.type('slicer-to', '4');
+      await world.replace(
+        _slicer(regionSlicer(between(1, 2), field: 'Amount', type: 'number', source: {...mainSheet, 'box': 'other'})),
+      );
+      expect(typed(world, 'slicer-to'), '2');
+      await drafts(world);
+      expect(world.storedPick(), between(1, 2));
+    }, variant: platforms);
   });
 }
 

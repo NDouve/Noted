@@ -25,12 +25,12 @@ void main() {
     expect(_slicer.aiExposure(slicerOf(slicerJson())), isA<AiPlaceholder>());
   });
 
-  test('only a Slicer as created is empty; a Visual never is', () {
+  test('neither box is removed as empty', () {
     expect(_visual.encode(_visual.create()), {'v': 1});
     // It would go when the file picker takes the focus from it.
     expect(_visual.isEmpty(_visual.create()), isFalse);
-    expect(_slicer.isEmpty(_slicer.create()), isTrue);
-    expect(_slicer.isEmpty(slicerOf({'v': 1, 'title': 'T'})), isFalse);
+    // It would go when the user leaves it to add the chart it asks for.
+    expect(_slicer.isEmpty(_slicer.create()), isFalse);
     expect(VisualCommands.setTitle(VisualCommands.setTitle(_visual.create(), 'T'), ''), _visual.create());
   });
 

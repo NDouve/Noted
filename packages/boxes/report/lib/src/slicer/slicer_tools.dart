@@ -63,16 +63,16 @@ List<Command> slicerCommands(SlicerModule module, CommandHost host) {
   return [
     Command(
       id: SlicerCommandIds.insert,
-      label: 'Slicer',
+      label: 'Chart filter',
       icon: Icons.filter_alt_outlined,
-      text: () => 'Slicer',
+      text: () => 'Chart filter',
       enabled: () => !canvas.readOnly,
       listenable: canvas,
       invoke: () => insertSlicerBox(canvas, host.viewCentre),
     ),
     Command(
       id: SlicerCommandIds.clear,
-      label: 'Clear slicer',
+      label: 'Clear chart filter',
       icon: Icons.filter_alt_off_rounded,
       whileEditing: true,
       enabled: () => target()?.canClear ?? false,
