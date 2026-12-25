@@ -9,9 +9,9 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/widgets.dart' show FlutterError;
 import 'package:flutter_test/flutter_test.dart';
 
-/// Goldens here are made on Linux and checked on Windows and Linux CI, where
-/// anti-aliasing differs by a few pixels: up to this share of pixels may
-/// differ.
+/// Goldens here are made and checked on Linux only; the golden test skips other
+/// platforms. Anti-aliasing can differ by a few pixels from one machine to
+/// another: up to this share of pixels may differ.
 const double goldenTolerance = 0.005;
 
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
