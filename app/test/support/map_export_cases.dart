@@ -17,7 +17,7 @@ import 'package:noted_box_map/map_model.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
-import 'support/shell_world.dart';
+import 'shell_world.dart';
 
 /// Fails every client: a picture for export asks nothing of the network.
 final class _NoNetwork extends HttpOverrides {
@@ -34,7 +34,9 @@ Uint8List _kml() => utf8.encode(
   '</LinearRing></outerBoundaryIs></Polygon></Placemark></Document></kml>',
 );
 
-void main() {
+/// Run by `map_registration_test.dart`: a test file of its own would shift the
+/// app's CI slices, and the two slowest files would land in one.
+void mapExportTests() {
   late Directory out;
   late List<String> notices;
   var format = ExportFormat.png;

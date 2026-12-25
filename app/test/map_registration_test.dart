@@ -27,6 +27,7 @@ import 'package:noted_box_map/src/ui/map_panel_pins.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/map_export_cases.dart';
 import 'support/notebook_folder.dart';
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
@@ -126,6 +127,8 @@ void main() {
   });
 
   tearDown(() => HttpOverrides.global = before);
+
+  group('export', mapExportTests);
 
   /// What the system's file dialog answers, with what it was asked in [asked].
   void answerPicker(List<String> paths, [List<Object?>? asked]) {
