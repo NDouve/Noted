@@ -1360,11 +1360,18 @@ class PageCanvasState extends State<PageCanvas>
     final last = _lastEditing;
     _lastEditing = _c.editingId;
     if (last == null || _c.page.node(last) != null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    _takeIdleFocus();
+  }
+
+  // After the next frame, takes the keyboard if nothing has it: the focus is on
+  // a scope above the canvas, where no key reaches the page or the app.
+  void _takeIdleFocus() {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final now = FocusManager.instance.primaryFocus;
       if (now == null || (now is FocusScopeNode && _focus.ancestors.contains(now))) _focus.requestFocus();
     });
+    SchedulerBinding.instance.scheduleFrame();
   }
 
   /// Page bounds follow the content, except during a drag or resize: they
@@ -2187,11 +2194,16 @@ class PageCanvasState extends State<PageCanvas>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          CommandToolbar(
-            registry: _commands,
-            layout: widget.toolbar,
-            readOnly: _readOnly,
-            activeTool: _readOnly ? null : _tools.active?.id,
+          // The toolbar takes no focus, but a click on it ends a text field
+          // outside the page's boxes (the host's page title).
+          Listener(
+            onPointerDown: (_) => _takeIdleFocus(),
+            child: CommandToolbar(
+              registry: _commands,
+              layout: widget.toolbar,
+              readOnly: _readOnly,
+              activeTool: _readOnly ? null : _tools.active?.id,
+            ),
           ),
           Expanded(
             child: Stack(

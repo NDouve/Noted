@@ -113,6 +113,18 @@ void main() {
     await closesOnEscape(t);
   });
 
+  testWidgets('a choice in More leaves the focus in the box', (t) async {
+    const l = contextualToolbarLayout;
+    final ids = [...l.leading, for (final s in l.sections) ...s.groups, ...l.trailing].expand((g) => g);
+    await pump(t, standIns(ids), l);
+    await t.tap(find.byTooltip('More'));
+    await t.pumpAndSettle();
+    await t.tap(find.byType(NotedMenuItem<String>).last);
+    await t.pumpAndSettle();
+    expect(entries, findsNothing);
+    expect(editor.hasPrimaryFocus, isTrue);
+  });
+
   testWidgets('a menu closed by a click leaves Escape to the box', (t) async {
     const l = contextualToolbarLayout;
     final ids = [...l.leading, for (final s in l.sections) ...s.groups, ...l.trailing].expand((g) => g);
