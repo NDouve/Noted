@@ -354,49 +354,52 @@ void main() {
     },
   );
 
-  group('with nothing the page does not hold it is removed:', () {
-    final moved = _more
-        .replaceFirst(RegExp(r'"order"\s*:\s*0'), '"order": 7')
-        .replaceFirst(
-          RegExp(r'"parentId"\s*:\s*null'),
-          '"parentId": "aaaaaaaaaaaaaaaa"',
-        )
-        .replaceFirst(RegExp(r'"x"\s*:\s*40'), '"x": 90');
+  group(
+    'with nothing the page does not hold it is not listed, and it stays:',
+    () {
+      final moved = _more
+          .replaceFirst(RegExp(r'"order"\s*:\s*0'), '"order": 7')
+          .replaceFirst(
+            RegExp(r'"parentId"\s*:\s*null'),
+            '"parentId": "aaaaaaaaaaaaaaaa"',
+          )
+          .replaceFirst(RegExp(r'"x"\s*:\s*40'), '"x": 90');
 
-    test('only the places differ', () async {
-      expect(readPage(moved).meta.order, 7);
-      expect(readPage(moved).meta.parentId, isNotNull);
-      page().writeAsStringSync(_more);
-      temp().writeAsStringSync(moved);
-      final nb = await start();
-      expect(nb.unfinishedSaves, isEmpty);
-      expect(temp().existsSync(), isFalse);
-      expect(page().readAsStringSync(), _more);
-    });
+      test('only the places differ', () async {
+        expect(readPage(moved).meta.order, 7);
+        expect(readPage(moved).meta.parentId, isNotNull);
+        page().writeAsStringSync(_more);
+        temp().writeAsStringSync(moved);
+        final nb = await start();
+        expect(nb.unfinishedSaves, isEmpty);
+        expect(temp().readAsStringSync(), moved);
+        expect(page().readAsStringSync(), _more);
+      });
 
-    test('the page went on, and holds all of it', () async {
-      page().writeAsStringSync(_more);
-      temp().writeAsStringSync(_old);
-      final nb = await start();
-      expect(nb.unfinishedSaves, isEmpty);
-      expect(temp().existsSync(), isFalse);
-    });
+      test('the page went on, and holds all of it', () async {
+        page().writeAsStringSync(_more);
+        temp().writeAsStringSync(_old);
+        final nb = await start();
+        expect(nb.unfinishedSaves, isEmpty);
+        expect(temp().readAsStringSync(), _old);
+      });
 
-    test('a title, a line or a word the page has not is listed', () async {
-      page().writeAsStringSync(_more);
-      temp().writeAsStringSync(moved.replaceFirst('"Plan"', '"Plan B"'));
-      temp(at: _begun + 1)
-          .writeAsStringSync(moved.replaceFirst('"first"', '"first word"'));
-      temp(at: _begun + 2).writeAsStringSync(
-        moved.replaceFirst(
-          RegExp(r'"edges"\s*:\s*\[\s*\]'),
-          '"edges": [{"id":"e1","fromNode":"00000000000000a1","toNode":"00000000000000b1","label":"why"}]',
-        ),
-      );
-      final nb = await start();
-      expect(nb.unfinishedSaves, hasLength(3));
-    });
-  });
+      test('a title, a line or a word the page has not is listed', () async {
+        page().writeAsStringSync(_more);
+        temp().writeAsStringSync(moved.replaceFirst('"Plan"', '"Plan B"'));
+        temp(at: _begun + 1)
+            .writeAsStringSync(moved.replaceFirst('"first"', '"first word"'));
+        temp(at: _begun + 2).writeAsStringSync(
+          moved.replaceFirst(
+            RegExp(r'"edges"\s*:\s*\[\s*\]'),
+            '"edges": [{"id":"e1","fromNode":"00000000000000a1","toNode":"00000000000000b1","label":"why"}]',
+          ),
+        );
+        final nb = await start();
+        expect(nb.unfinishedSaves, hasLength(3));
+      });
+    },
+  );
 
   group('one dated ahead of the clock', () {
     int inAnHour() =>
@@ -658,25 +661,28 @@ void main() {
       },
     );
 
-    test('an entry Keep both did not write lands, and a save the page then holds goes', () async {
-      page().writeAsStringSync(_since);
-      var nb = await start();
-      await nb.recoveryStoreForTest!.transaction(
-        (tx) => tx.write(
-          folder: w.pages.absolute.path,
-          page: readPage(_more),
-          baseText: null,
-          time: DateTime.now(),
-          freshSlot: true,
-        ),
-      );
-      temp().writeAsStringSync(_more);
-      nb = await restart(nb);
-      expect((boxes('00000000000000b1'), boxes('00000000000000c1')), (1, 1));
-      expect(w.recFiles(), isEmpty);
-      expect(nb.unfinishedSaves, isEmpty);
-      expect(temp().existsSync(), isFalse);
-    });
+    test(
+      'an entry Keep both did not write lands, and a save with its text stays',
+      () async {
+        page().writeAsStringSync(_since);
+        var nb = await start();
+        await nb.recoveryStoreForTest!.transaction(
+          (tx) => tx.write(
+            folder: w.pages.absolute.path,
+            page: readPage(_more),
+            baseText: null,
+            time: DateTime.now(),
+            freshSlot: true,
+          ),
+        );
+        temp().writeAsStringSync(_more);
+        nb = await restart(nb);
+        expect((boxes('00000000000000b1'), boxes('00000000000000c1')), (1, 1));
+        expect(w.recFiles(), isEmpty);
+        expect(temp().readAsStringSync(), _more);
+        expect(nb.unfinishedSaves, isEmpty); // the page holds its text
+      },
+    );
 
     for (final stamps in [true, false]) {
       test(

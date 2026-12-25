@@ -10,9 +10,9 @@ part of 'notebook.dart';
 // or deletes it. Nothing here can tell whether that text was published, thrown
 // away or deleted since, so it never lands by itself and is never called newer.
 //
-// Only one whose whole text is in the page file is removed unasked (where a box
-// or the page itself was placed is no text), and the one the user chose Keep both
-// for.
+// Only one that holds the text of the page file is removed unasked, and the one
+// the user chose Keep both for. One whose whole text is in the page file (where a
+// box or the page itself was placed is no text) is not listed, and it stays.
 
 /// A page save that was never finished, listed under "Can't open".
 class UnfinishedSave {
@@ -507,8 +507,8 @@ extension NotebookUnfinishedSaves on Notebook {
     return _unfinishedRuns[loc] = run;
   }
 
-  // One whose text its page file holds is removed, one whose text a copy of
-  // the page or recovery holds is not listed.
+  // One that holds what its page file holds is removed, one whose text the page,
+  // a copy of it or recovery holds is not listed.
   Future<void> _refreshNow(String loc) async {
     final listed = <_Unfinished>[];
     for (final path in _pageTemps.toList()..sort()) {
@@ -561,19 +561,22 @@ extension NotebookUnfinishedSaves on Notebook {
     }
     for (final file in files) {
       final seen = await _seePage(file);
-      final mine = (await _seePage(u.path)).parts;
-      if (seen.pageId == id &&
-          mine != null &&
-          (seen.parts?.containsAll(mine) ?? false)) {
+      if (seen.identity == u.identity) {
         if (_mayActOnUnfinished(u) &&
             _lockProblem() == null &&
             !_isBusy(id) &&
             !_deleteHolds(id)) {
           await _deleteTemp(
             u,
-            stillRedundant: () => _fileHoldsParts(file, id, mine),
+            stillRedundant: () => _fileHolds(file, u.identity),
           );
         }
+        return true;
+      }
+      final mine = (await _seePage(u.path)).parts;
+      if (seen.pageId == id &&
+          mine != null &&
+          (seen.parts?.containsAll(mine) ?? false)) {
         return true;
       }
     }
@@ -593,19 +596,6 @@ extension NotebookUnfinishedSaves on Notebook {
   bool _fileHolds(String path, ContentIdentity identity) {
     final r = _readSync(path);
     return r is StoredBytes && ContentIdentity.ofBytes(r.bytes) == identity;
-  }
-
-  // Whether the file at [path] is page [id] with all of [parts], read now.
-  bool _fileHoldsParts(String path, String id, Set<String> parts) {
-    if (_readSync(path) case final StoredBytes r) {
-      try {
-        final page = readPage(r.pageText);
-        return page.id == id && _partsOf(page).containsAll(parts);
-      } on Object {
-        return false; // damaged since
-      }
-    }
-    return false;
   }
 
   // Deletes the temp of [u] while it holds what was read. False: it is still
