@@ -14,7 +14,7 @@ import 'package:noted/src/app_commands.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/page_tree_view.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
-import 'package:noted_canvas/noted_canvas.dart' show NotedMenuItem, notedThemeData;
+import 'package:noted_canvas/noted_canvas.dart' show NotedMenuItem, NotedMessenger, notedThemeData, showTypedTextNotice;
 import 'package:noted_core/noted_core.dart';
 import 'support/busy_retry.dart';
 import 'support/real_io.dart';
@@ -244,6 +244,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: theme,
+        builder: (_, child) => NotedMessenger(child: child!),
         home: Scaffold(
           body: SizedBox(
             width: 260,
@@ -422,6 +423,28 @@ void main() {
     await until(tester, () => rootIds().length == 3 && File('${dir.path}/$b.canvas').existsSync());
     expect(rootIds(), [a, b, c]);
     expect(File('${dir.path}/$b.canvas').existsSync(), isTrue);
+    await finish(tester);
+  });
+
+  testWidgets('a delete keeps a notice about typed text that waits behind another', (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await start(tester);
+    final messenger = ScaffoldMessenger.of(tester.element(find.byType(PageTreeView)));
+    messenger.showSnackBar(const SnackBar(content: Text('Ordinary'), persist: true));
+    messenger.showSnackBar(const SnackBar(content: Text('Ordinary, waiting')));
+    showTypedTextNotice(messenger, message: 'Not saved.', text: 'typed');
+    await rightClick(tester, b);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await settle(tester);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Delete'));
+    await tester.pump();
+    await until(tester, () => find.text('Undo').evaluate().isNotEmpty);
+    await tester.pump(const Duration(seconds: 11)); // the Deleted bar ends
+    await until(tester, () => find.text('typed').evaluate().isNotEmpty);
+    expect(find.textContaining('Ordinary'), findsNothing);
     await finish(tester);
   });
 

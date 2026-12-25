@@ -7,7 +7,7 @@ import 'dart:async' show unawaited;
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
-import 'package:noted_canvas/noted_canvas.dart' show CanvasController, DesignType, NotedMetrics;
+import 'package:noted_canvas/noted_canvas.dart' show CanvasController, DesignType, DialogBodyWithNotice, NotedMetrics, showTypedTextNotice;
 import 'package:noted_core/noted_core.dart' show BoxRecord, LiveBox;
 import 'package:flutter_math_fork/flutter_math.dart';
 
@@ -179,6 +179,10 @@ class _MathDialogState extends State<_MathDialog> {
   late String _stored = widget.hold.initial.trim();
   bool _closed = false;
 
+  // The formula typed last, for the notice of [_takeBack]: the field is empty by
+  // then. Kept only with a draft, so never in an encrypted box.
+  String _typed = '';
+
   // For Cancel, once a draft was stored: the formula from before, and the box
   // from before the first one and after the last.
   String? _first;
@@ -208,6 +212,7 @@ class _MathDialogState extends State<_MathDialog> {
   void _register() {
     final canvas = widget.draft!.canvas;
     final text = _controller.text.trim();
+    if (text.isNotEmpty) _typed = text;
     if (_closed || canvas.isDisposed || text.isEmpty || text == _stored) return canvas.removeEditorCommit(_commitDraft);
     canvas.addEditorCommit(_commitDraft, boxId: widget.draft!.boxId);
   }
@@ -251,10 +256,13 @@ class _MathDialogState extends State<_MathDialog> {
     if (!canvas.readOnly && (widget.draft!.store(first) || _putBoxBack(canvas))) return;
     // Said to be in the note only while the box holds just what the drafts made.
     final isLocked = canvas.readOnly && !canvas.isDisposed && _box != null && _box?.data == _after?.data;
-    final text = isLocked
-        ? 'This page is locked, so the equation you cancelled is still in the note: $_stored'
-        : 'This note was changed elsewhere, so cancelling left it as it is now.';
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
+    showTypedTextNotice(
+      ScaffoldMessenger.maybeOf(context),
+      message: isLocked
+          ? 'This page is locked, so the equation you cancelled is still in the note:'
+          : 'This note was changed elsewhere, so cancelling left it as it is now. You typed:',
+      text: isLocked ? _stored : _typed,
+    );
   }
 
   // The note's editor is gone (its page was locked meanwhile): the box goes back
@@ -306,50 +314,51 @@ class _MathDialogState extends State<_MathDialog> {
       title: Text(widget.block ? 'Equation' : 'Inline equation'),
       content: SizedBox(
         width: 420,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TextField(
-              key: const ValueKey('math-source'),
-              autofillHints: null,
-              controller: _controller,
-              autofocus: true,
-              minLines: 1,
-              maxLines: widget.block ? 5 : 2,
-              // In an encrypted box the keyboard learns and suggests nothing
-              // from it.
-              enableIMEPersonalizedLearning: widget.hold.copyHandler == null,
-              enableSuggestions: widget.hold.copyHandler == null,
-              autocorrect: widget.hold.copyHandler == null,
-              contextMenuBuilder: SecureFieldScope.menuBuilder(
-                widget.hold.copyHandler != null,
-              ),
-              decoration: const InputDecoration(
-                labelText: 'LaTeX',
-                hintText: r'x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}',
-              ),
-            ),
-            if (_refused)
-              Text(
-                "${_locked ? 'This page was locked while you typed' : 'This note was changed elsewhere'}, so the equation can't go in the note. "
-                'Copy it before you close this.',
-                key: const ValueKey('math-refused'),
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            SizedBox(height: NotedMetrics.of(context).space4),
-            ListenableBuilder(
-              listenable: _controller,
-              builder: (_, _) => SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: MathView(
-                  formula: _controller.text,
-                  display: widget.block,
-                  style: style,
+        child: DialogBodyWithNotice(
+          notice: _refused
+              ? "${_locked ? 'This page was locked while you typed' : 'This note was changed elsewhere'}, so the equation can't go in the note. "
+                    'Copy it before you close this.'
+              : null,
+          noticeKey: const ValueKey('math-refused'),
+          noticeStyle: TextStyle(color: Theme.of(context).colorScheme.error),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                key: const ValueKey('math-source'),
+                autofillHints: null,
+                controller: _controller,
+                autofocus: true,
+                minLines: 1,
+                maxLines: widget.block ? 5 : 2,
+                // In an encrypted box the keyboard learns and suggests nothing
+                // from it.
+                enableIMEPersonalizedLearning: widget.hold.copyHandler == null,
+                enableSuggestions: widget.hold.copyHandler == null,
+                autocorrect: widget.hold.copyHandler == null,
+                contextMenuBuilder: SecureFieldScope.menuBuilder(
+                  widget.hold.copyHandler != null,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'LaTeX',
+                  hintText: r'x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}',
                 ),
               ),
-            ),
-          ],
+              SizedBox(height: NotedMetrics.of(context).space4),
+              ListenableBuilder(
+                listenable: _controller,
+                builder: (_, _) => SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: MathView(
+                    formula: _controller.text,
+                    display: widget.block,
+                    style: style,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
       actions: [

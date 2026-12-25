@@ -462,8 +462,34 @@ void main() {
         await pump(t, c, unlock: damagedGate());
         await choose(t, 'conflict-keep-mine');
         expect(c.hasConflicts, isTrue);
-        expect(t.widget<Text>(key('conflict-keep-note')).data, 'This version is damaged. Both versions are kept.');
+        expect(
+          t.widget<Text>(key('conflict-keep-note')).data,
+          'This version is damaged. Both versions are kept. If you need neither, delete the box from the page.',
+        );
+        expect(
+          t.widget<Text>(key('issue-explanation')).data,
+          'This box was changed on both sides. The other version isn’t a Noted box, so it can’t be shown, merged or placed here.',
+        );
       });
+
+      for (final (keyboard, text) in [(0.0, 1.0), (0.0, 2.0)]) {
+        testWidgets('on a phone the damaged note is in sight without scrolling (keyboard $keyboard, text $text)', (t) async {
+          final long = 'a line of the saved preview\n' * 20;
+          final c = controllerOf([_conflicted('a', long, long, type: 'test.encrypted')]);
+          await pump(t, c, unlock: damagedGate());
+          t.view.physicalSize = const Size(390, 844);
+          t.view.viewInsets = FakeViewPadding(bottom: keyboard);
+          t.platformDispatcher.textScaleFactorTestValue = text;
+          addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+          await t.pumpAndSettle();
+          await t.ensureVisible(key('conflict-keep-mine'));
+          await t.pumpAndSettle();
+          await choose(t, 'conflict-keep-mine');
+          expect(key('conflict-keep-note').hitTestable(at: const Alignment(-0.95, -0.95)), findsOneWidget);
+          expect(t.getRect(key('conflict-keep-note')).top, lessThan(t.getRect(key('issues-silence')).top));
+          expect(t.takeException(), isNull);
+        });
+      }
 
       testWidgets('the damaged note goes when another version replaces the box', (t) async {
         final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);

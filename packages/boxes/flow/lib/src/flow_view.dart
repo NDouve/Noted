@@ -434,12 +434,13 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
 
   // Committing -----------------------------------------------------------
 
-  /// Applies [ops] as one undo step. False (with a notice) when refused.
-  bool apply(List<FlowOp> ops) {
-    if (!widget.editable || ops.isEmpty) return false;
+  /// Applies [ops] as one undo step. False (with a notice) when refused; [typed] is
+  /// the text of the editor they are from, which the notice then keeps.
+  bool apply(List<FlowOp> ops, {String typed = ''}) {
+    if (ops.isEmpty || !widget.editable && typed.isEmpty) return false;
     final why = _commit(ops);
     if (why != null) {
-      _notice(why);
+      showFlowRefusal(ScaffoldMessenger.maybeOf(context), why, typed: typed);
       return false;
     }
     return true;
@@ -1015,7 +1016,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       final op = cellEditOp(was, cell, text);
       return op == null ? null : FlowPutBack.item(was, _data, cell.itemId, op, text);
     } on FlowOpError catch (e) {
-      return FlowPutBack.refused(text, e.message);
+      return FlowPutBack.refused(was.itemsById[cell.itemId]!, text, e.message);
     }
   }
 
@@ -1096,20 +1097,16 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       final data = _data;
       final box = widget.box;
       final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+      final messenger = ScaffoldMessenger.maybeOf(context);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) return; // reactivated
         try {
           final op = cellEditOp(data, cell, text);
           if (op == null) return;
-          final r = applyFlowOps(data, [op]);
-          if (r is! FlowOpsApplied || flowTrackerUserRefusal(data, r.data) != null) return;
-          if (canvas != null) {
-            canvas.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse));
-          } else {
-            box.commit(r.data);
-          }
-        } on FlowOpError {
-          // A value the column can't take is dropped with the view.
+          final r = _commitOps(canvas, box.boxId, data, [op], orElse: box.commit);
+          if (r is FlowOpError) throw r;
+        } on FlowOpError catch (e) {
+          showFlowRefusal(messenger, e.message, typed: text);
         }
       });
     }
@@ -1122,9 +1119,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (commit) {
       try {
         final op = cellEditOp(_data, cell, _editor.text);
-        if (op != null) apply([op]);
+        if (op != null) apply([op], typed: _editor.text);
       } on FlowOpError catch (e) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(e.message)));
+        showFlowRefusal(ScaffoldMessenger.maybeOf(context), e.message, typed: _editor.text);
       }
     }
     setState(() => _editing = null);
@@ -1562,7 +1559,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (commit && item != null && item.title != _fcEditor.text) {
       apply([
         FlowWireOp.updateItem(id, {'title': _fcEditor.text}),
-      ]);
+      ], typed: _fcEditor.text);
     }
     if (refocus) _focus.requestFocus();
   }

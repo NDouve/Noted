@@ -9,7 +9,7 @@ import 'dart:async';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart' show LogicalKeyboardKey, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_note/src/math_blocks.dart';
@@ -270,6 +270,53 @@ void main() {
       await t.pumpAndSettle();
     }
 
+    // The notice says [message], stays, and copies all of [text].
+    Future<void> expectNotice(WidgetTester t, String message, String text) async {
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+        return null;
+      });
+      await t.pump(const Duration(minutes: 5));
+      await t.pumpAndSettle();
+      expect(find.text(message), findsOneWidget);
+      await t.tap(find.text('Copy'));
+      await t.pumpAndSettle();
+      expect((copied, find.byType(SnackBar).evaluate().length), (text, 0));
+    }
+
+    testWidgets('a long equation is shortened in the notice, never in the copy', (t) async {
+      final long = [for (var i = 0; i < 120; i++) 'x_{$i}'].join(' + ');
+      await block(t, long);
+      c.commitOpenEditors();
+      final gone = commitBox(live(), const NoteCodec(), const NoteCodec().create());
+      c.applyExternal(c.page.replaceNode(gone), save: false);
+      await t.pumpAndSettle();
+      t.view.physicalSize = const Size(390, 844);
+      await press(t, 'Cancel');
+      expect(t.getRect(find.byType(SnackBar)).height, lessThan(400));
+      await expectNotice(t, 'This note was changed elsewhere, so cancelling left it as it is now. You typed:', long);
+    });
+
+    for (final (how, keyboard, text) in [('plain', 0.0, 1.0), ('keyboard and large text', 336.0, 2.0)]) {
+      testWidgets('on a phone what Done refuses is in sight, above the buttons ($how)', (t) async {
+        final long = [for (var i = 0; i < 60; i++) 'x_{$i}'].join(' + ');
+        await block(t, long);
+        outside(['theirs']);
+        t.view.physicalSize = const Size(390, 844);
+        t.view.viewInsets = FakeViewPadding(bottom: keyboard);
+        t.platformDispatcher.textScaleFactorTestValue = text;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        await t.pumpAndSettle();
+        t.takeException(); // a red run overflows here already
+        await press(t, 'Done');
+        final refused = find.byKey(const ValueKey('math-refused'));
+        expect(refused.hitTestable(at: const Alignment(-0.95, -0.95)), findsOneWidget);
+        expect(t.getRect(refused).top, lessThan(t.getRect(find.text('Done')).top));
+        expect(t.takeException(), isNull);
+      });
+    }
+
     String? formula() => ((live().data!.decode()! as Map)['document'] as Map)['children'][1]['data']['formula'] as String?;
 
     testWidgets('the page turns read-only: it is in the note', (t) async {
@@ -356,7 +403,7 @@ void main() {
       await t.pumpAndSettle();
       await press(t, 'Cancel');
       expect((live().rev, live().data), (theirs.rev, theirs.data));
-      expect(find.text('This note was changed elsewhere, so cancelling left it as it is now.'), findsOneWidget);
+      await expectNotice(t, 'This note was changed elsewhere, so cancelling left it as it is now. You typed:', 'x^2');
     });
 
     testWidgets('Cancel after the equation was deleted elsewhere, also on a locked page, never says it is still there', (t) async {
@@ -370,7 +417,7 @@ void main() {
         await press(t, 'Cancel');
         expect(live().data, gone.data);
         expect(find.textContaining('still in the note'), findsNothing);
-        expect(find.text('This note was changed elsewhere, so cancelling left it as it is now.'), findsOneWidget);
+        expect(find.text('This note was changed elsewhere, so cancelling left it as it is now. You typed:'), findsOneWidget);
         await t.pumpWidget(const SizedBox());
       }
     });
@@ -385,7 +432,7 @@ void main() {
       expect(t.widget<TextField>(source).controller!.text, 'x^3');
       await press(t, 'Cancel');
       expect(formula(), 'x^2');
-      expect(find.text('This page is locked, so the equation you cancelled is still in the note: x^2'), findsOneWidget);
+      await expectNotice(t, 'This page is locked, so the equation you cancelled is still in the note:', 'x^2');
     });
 
     String? inline() {
