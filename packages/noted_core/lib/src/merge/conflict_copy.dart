@@ -67,6 +67,9 @@ final Random _nameRandom = Random.secure();
 ///   so the copy's box is taken.
 /// - the original's `baseRev` is the copy's `rev`: the original is newer and
 ///   kept.
+/// - only the saved text differs, with what is written with it
+///   ([differOnlyInSavedText]): one is kept, the same on every device
+///   ([laterSavedText]).
 /// - otherwise both changed: without a base the box codec can't merge, so the
 ///   original is kept and the copy's version is recorded in the box's
 ///   `conflicts` (at [copyTime], ms since the epoch).
@@ -191,6 +194,8 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
     // the original is newer
   } else if (!bothRev && sameBoxContent(o, c)) {
     // No revisions to go by, but the content is the same.
+  } else if (differOnlyInSavedText(o, c)) {
+    r = laterSavedText(o, c); // nobody edited it: no conflict
   } else {
     // Also two versions that name each other as base: neither is newer.
     isConflict = true;
@@ -524,8 +529,9 @@ bool sameBoxContent(BoxRecord x, BoxRecord y) =>
 /// Checks, on the page read back from disk, that the merge of [copy] into
 /// [original] lost nothing: every node of both sides is there, each matched to
 /// its own node on disk, and for each box both sides have, the saved content is
-/// one side's version and the other is either its ancestor (by revision) or
-/// recorded in the box's `conflicts`. The box that holds a version also holds
+/// one side's version and the other is either its ancestor (by revision),
+/// different only in the saved text ([differOnlyInSavedText]) or recorded in
+/// the box's `conflicts`. The box that holds a version also holds
 /// its recorded `conflicts`, as written ([holdsConflictRecords]).
 ///
 /// A node Noted doesn't own is matched by its raw text, since its id may be
@@ -637,7 +643,8 @@ String? verifyConflictCopyMerge(
     bool covered(BoxRecord x) =>
         isVersion(x) ||
         d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
-        directlyDescends(d, x);
+        directlyDescends(d, x) ||
+        differOnlyInSavedText(d, x, asVersion: true);
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
@@ -700,7 +707,7 @@ String? consumedCopyHeld(
     final end = d.id == c.id ? ownEnds[c.id] : null;
     final derived = directlyDescends(d, c) || (end != null && d.rev == end.rev && sameBoxContent(d, end));
     final recorded = d.conflicts.any((k) => k.node == _recordedForm(c, false) || k.node == _recordedForm(c, true));
-    if (!same && !derived && !recorded) return 'box ${c.id} holds an older version';
+    if (!same && !derived && !recorded && !differOnlyInSavedText(d, c, asVersion: true)) return 'box ${c.id} holds an older version';
     if (!holdsConflictRecords(d, c)) return 'a recorded version of box ${c.id} is missing';
     if (c.landed != null && d.landed == null) return 'the landed marker of box ${c.id} is missing';
     return null;
