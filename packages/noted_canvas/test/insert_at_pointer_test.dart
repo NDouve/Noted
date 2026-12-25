@@ -76,8 +76,8 @@ void main() {
     await run;
     await t.pump();
     final made = files(w.c).single;
-    expect(made.bounds.x, closeTo(centre.dx, 0.001));
-    expect(made.bounds.y, closeTo(centre.dy, 0.001));
+    expect(made.bounds.x + made.bounds.width / 2, closeTo(centre.dx, 0.001));
+    expect(made.bounds.y + made.bounds.height / 2, closeTo(centre.dy, 0.001));
   });
 
   testWidgets('invocation is null after the first await, and for a later toolbar run', (t) async {
@@ -114,8 +114,8 @@ void main() {
     await run;
     await t.pump();
     final made = files(w.c).single;
-    expect(made.bounds.x, closeTo(centre.dx, 0.001));
-    expect(made.bounds.y, closeTo(centre.dy, 0.001));
+    expect(made.bounds.x + made.bounds.width / 2, closeTo(centre.dx, 0.001));
+    expect(made.bounds.y + made.bounds.height / 2, closeTo(centre.dy, 0.001));
   });
 
   testWidgets('another page opened while the picker is open: nothing on either page', (t) async {

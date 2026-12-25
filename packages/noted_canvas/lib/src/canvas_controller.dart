@@ -711,6 +711,10 @@ class CanvasController extends ChangeNotifier {
     }
   }
 
+  /// Host only. Where [insertBox] puts a box: the canvas showing this page moves
+  /// one that a command centred in the view to a free place.
+  Bounds Function(BoxRecord box)? placeInserted;
+
   /// Adds a box a tool built, with its content, on top. Recorded for undo.
   /// With [autofocus] the box is selected and its editor takes the keyboard
   /// focus, as a new note does, which ends Focus view. Without it Focus view
@@ -718,6 +722,7 @@ class CanvasController extends ChangeNotifier {
   /// insert selects its box next.
   void insertBox(BoxRecord box, {bool autofocus = false}) {
     if (_readOnly || _disallowed.contains(box.typeId)) return;
+    if (placeInserted?.call(box) case final at?) box = box.withBounds(at);
     _history.record(PageChange.added(box.id));
     // A box a writer sized by estimate may measure shorter the first time.
     _mayShrink.add(box.id);

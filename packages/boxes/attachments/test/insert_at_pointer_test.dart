@@ -92,8 +92,8 @@ void main() {
       await t.runAsync(() => key.currentState!.commands.invoke(id));
       await t.pump();
       final made = boxes(c).single;
-      expect(made.bounds.x, closeTo(centre.dx, 0.001));
-      expect(made.bounds.y, closeTo(centre.dy, 0.001));
+      expect(made.bounds.x + made.bounds.width / 2, closeTo(centre.dx, 0.001));
+      expect(made.bounds.y + made.bounds.height / 2, closeTo(centre.dy, 0.001));
     });
 
     testWidgets('$id: a page opened while the picker is open adds nothing', (t) async {

@@ -1232,15 +1232,31 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     (back ? controls.last : controls.first).requestFocus();
   }
 
-  // Delete and Backspace in a tracker never reach the page canvas, which would
-  // remove the box: what no control of the box takes stops here. A text field
-  // in the box needs both: Flutter's editing shortcuts sit above this handler.
+  // What no view or control of the box took. The canvas leaves Undo and Redo to
+  // the box that has the keyboard: they run its commands. Delete and Backspace
+  // in a tracker never reach the page canvas, which would remove the box. A text
+  // field in the box needs all of them: Flutter's editing shortcuts sit above
+  // this handler.
   KeyEventResult _boxKey(FocusNode node, KeyEvent e) {
-    if (!_showsTrackerRow || !widget.editable) return KeyEventResult.ignored;
+    if (!widget.editable) return KeyEventResult.ignored;
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     if (FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null) return KeyEventResult.ignored;
+    if (_undoKey(e)) return KeyEventResult.handled;
+    if (!_showsTrackerRow) return KeyEventResult.ignored;
     final k = e.logicalKey;
     return k == LogicalKeyboardKey.delete || k == LogicalKeyboardKey.backspace ? KeyEventResult.handled : KeyEventResult.ignored;
+  }
+
+  bool _undoKey(KeyEvent e) {
+    final commands = context.findAncestorStateOfType<PageCanvasState>()?.commands;
+    for (final id in const [CanvasCommands.undo, CanvasCommands.redo]) {
+      final command = commands?[id];
+      if (command != null && command.matches(e)) {
+        command.run();
+        return true;
+      }
+    }
+    return false;
   }
 
   static final Map<LogicalKeyboardKey, int> _digits = {

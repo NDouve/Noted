@@ -22,7 +22,9 @@ abstract class CanvasTool {
   String get label;
   IconData get icon;
 
-  /// Selects the tool when pressed while no box is being edited.
+  /// Selects the tool when pressed while no box is selected or being edited: a
+  /// letter typed at a selected box is meant for the box. While another tool is
+  /// active it always switches to this one.
   LogicalKeyboardKey? get shortcut => null;
 
   MouseCursor get cursor => SystemMouseCursors.precise;
@@ -100,7 +102,8 @@ abstract interface class ToolContext {
 }
 
 /// Which tool is active. Shared across pages, so the choice survives a page
-/// switch. Null is the built-in select/type tool.
+/// switch (inking goes on from page to page; the toolbar always shows the tool).
+/// Null is the built-in select/type tool.
 class CanvasToolSelection extends ChangeNotifier {
   CanvasTool? _active;
 

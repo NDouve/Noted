@@ -30,6 +30,7 @@ import 'find_bar.dart';
 import 'commands.dart';
 import 'geometry.dart';
 import 'import_target.dart';
+import 'new_box_place.dart';
 import 'noted_colors.dart';
 import 'noted_theme.dart';
 import 'page_background.dart';
@@ -43,6 +44,11 @@ import 'toolbar_placeholders.dart';
 
 /// Auto-pan during a tool session: the edge zone, in screen pixels.
 const double autoPanEdge = 40;
+
+/// The outer part of [autoPanEdge] in which a pen or a finger pans also toward
+/// a side where the page has nothing further, if the canvas meets the edge of
+/// the window there.
+const double autoPanTouchBand = 16;
 
 /// Auto-pan speed (screen pixels per second) at the very edge, and the cap
 /// once the pointer is far past it.
@@ -320,17 +326,64 @@ class PageCanvasState extends State<PageCanvas>
   @override
   AttachmentStore? get attachments => widget.attachments;
 
-  /// Gap between boxes made for several files at once, in page units.
-  static const double _fileGap = 16;
-
   /// The page point in the middle of the view. In Focus view, of the page's
   /// view that comes back: what is inserted there is seen.
-  @override
-  Offset? get viewCentre {
+  Offset? get _viewCentre {
     final v = _pageView ?? _view;
     final g = _geometry;
     if (v == null || g == null) return null;
     return v.toWorld(g.viewport.center(Offset.zero));
+  }
+
+  /// The middle of the view, for a module's insert command. It is remembered: a
+  /// box centred on it was meant for the view, not for a point the user chose,
+  /// so [_placeInserted] finds it a free place.
+  @override
+  Offset? get viewCentre => _centreGiven = _viewCentre;
+
+  Offset? _centreGiven;
+
+  // New boxes are moved clear of the ones there, but not on a managed page: its
+  // layout does the placing (0276).
+  bool get _placesFreely => !_c.page.meta.isManaged;
+
+  // [CanvasController.placeInserted]: a box a command centred in the view goes
+  // to a free place, and the view follows it there.
+  Bounds _placeInserted(BoxRecord box) {
+    final at = box.bounds;
+    final given = _centreGiven;
+    // A tool's box is where its strokes are.
+    if (given == null || !_placesFreely || _c.isInteracting) return at;
+    // Modules round the corner to whole units.
+    if ((at.rect.center - given).distance > 1) return at;
+    final free = freePlaceFor(_c.page, at, view: _seenSize);
+    if (free != at) _panTo(box.id);
+    return free;
+  }
+
+  // How much of the page the view shows, in page units.
+  Size get _seenSize {
+    final v = _view, g = _geometry;
+    return v == null || g == null ? Size.zero : g.viewport / v.scale;
+  }
+
+  /// After the next frame, pans by the least that shows box [id] (its start, if
+  /// it is larger than the view). The zoom stays.
+  void _panTo(String id) {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      final rect = mounted ? _c.page.node(id)?.bounds?.rect.inflate(canvasChromePadding) : null;
+      if (rect == null || _focusOn) return;
+      double axis(double start, double end, double extent) {
+        if (start < 0 || end - start > extent) return -start;
+        return end > extent ? extent - end : 0;
+      }
+
+      _setView((g, v) {
+        final a = v.toScreen(rect.topLeft), b = v.toScreen(rect.bottomRight);
+        return g.pan(v, Offset(axis(a.dx, b.dx, g.viewport.width), axis(a.dy, b.dy, g.viewport.height)));
+      });
+    });
+    SchedulerBinding.instance.scheduleFrame();
   }
 
   @override
@@ -347,7 +400,34 @@ class PageCanvasState extends State<PageCanvas>
   _PasteTarget? _pasteTarget(Offset? at) {
     final store = widget.attachments;
     if (store == null || _readOnly) return null;
-    return _PasteTarget(_c, _c.page.id, store, at ?? viewCentre ?? Offset.zero, _off);
+    final centre = _viewCentre;
+    return _PasteTarget(
+      _c,
+      _c.page.id,
+      store,
+      at ?? centre ?? Offset.zero,
+      _off,
+      inView: at == null && centre != null && _placesFreely,
+    );
+  }
+
+  // Where [box], made of a file, goes: its corner at [point], if the user chose
+  // one. In the middle of the view the first box is centred on [point], and
+  // each goes to a free place; the view follows the first one there.
+  BoxRecord _placeFile(_PasteTarget t, Offset point, BoxRecord box) {
+    final size = box.bounds;
+    if (!t.inView) return box;
+    final first = !t.placed;
+    t.placed = true;
+    final at = Bounds(
+      first ? point.dx - size.width / 2 : point.dx,
+      first ? point.dy - size.height / 2 : point.dy,
+      size.width,
+      size.height,
+    );
+    final free = freePlaceFor(t.controller.page, at, view: _seenSize);
+    if (first && free != at) _panTo(box.id);
+    return box.withBounds(free);
   }
 
   bool _pasteHolds(_PasteTarget t) =>
@@ -401,19 +481,23 @@ class PageCanvasState extends State<PageCanvas>
       }
       final (data, size) = made;
       final codec = module.codec;
-      final box = commitBox(
-        createBox(
+      final box = _placeFile(
+        target,
+        point,
+        commitBox(
+          createBox(
+            codec,
+            Bounds(point.dx, point.dy, size.width, size.height),
+            device: _c.deviceName,
+          ),
           codec,
-          Bounds(point.dx, point.dy, size.width, size.height),
+          data,
           device: _c.deviceName,
-        ),
-        codec,
-        data,
-        device: _c.deviceName,
-      ).withFixedHeight(true);
+        ).withFixedHeight(true),
+      );
       _c.insertBox(box);
       last = box.id;
-      point = point.translate(0, size.height + _fileGap);
+      point = Offset(box.bounds.x, box.bounds.y + size.height + newBoxGap);
     }
     if (stopped) {
       store.notify(
@@ -537,10 +621,12 @@ class PageCanvasState extends State<PageCanvas>
         device: _c.deviceName,
       );
       if (!grows) box = box.withFixedHeight(true);
+      box = _placeFile(paste, point, box);
       _c.insertBox(box);
       added++;
       last = box.id;
-      point = grows ? Offset(point.dx + size.width + _importGap, point.dy) : point.translate(0, size.height + _fileGap);
+      final at = Offset(box.bounds.x, box.bounds.y);
+      point = grows ? at.translate(size.width + _importGap, 0) : at.translate(0, size.height + newBoxGap);
     }
     target.point = point;
     if (stopped) store.notify(stopNotice);
@@ -557,7 +643,7 @@ class PageCanvasState extends State<PageCanvas>
     unawaited(
       insertFiles(
         files,
-        at: b == null ? null : Offset(b.x + b.width + _fileGap * 1.5, b.y),
+        at: b == null ? null : Offset(b.x + b.width + newBoxGap * 1.5, b.y),
       ),
     );
   }
@@ -827,6 +913,7 @@ class PageCanvasState extends State<PageCanvas>
   void initState() {
     super.initState();
     _c.addListener(_changed);
+    _c.placeInserted = _placeInserted;
     _tools.addListener(_toolChanged);
     _find = _makeFind();
     _buildCommands();
@@ -902,7 +989,12 @@ class PageCanvasState extends State<PageCanvas>
       _showIssuesOnOpen();
       _cancelSession(on: oldWidget.controller);
       oldWidget.controller.removeListener(_changed);
+      if (oldWidget.controller.placeInserted == _placeInserted) oldWidget.controller.placeInserted = null;
       widget.controller.addListener(_changed);
+      widget.controller.placeInserted = _placeInserted;
+      _centreGiven = null;
+      _emptied = null;
+      _hadContent = false;
       _view = null;
       _pageView = null;
       _focusShown = _c.focusViewId;
@@ -971,6 +1063,7 @@ class PageCanvasState extends State<PageCanvas>
     // Listeners first: ending a session notifies the controller, and a
     // canvas being disposed must not rebuild.
     _c.removeListener(_changed);
+    if (_c.placeInserted == _placeInserted) _c.placeInserted = null;
     _tools.removeListener(_toolChanged);
     _cancelSession();
     _autoPan?.dispose();
@@ -1120,10 +1213,11 @@ class PageCanvasState extends State<PageCanvas>
       return;
     }
     _cancelSession();
-    // Picking a tool ends text editing.
+    // Picking a tool ends text editing and drops the selection: the tool gets
+    // every pointer, and the letters are the tools' (see [_typedAtBox]).
     if (_tools.active != null) {
       _focus.requestFocus();
-      _c.clearMulti();
+      _c.select(null);
     }
     setState(() {});
   }
@@ -1256,16 +1350,20 @@ class PageCanvasState extends State<PageCanvas>
   /// Auto-scroll while a tool is in use, like a text selection in a document:
   /// with the pointer within [autoPanEdge] of the canvas edge, or past it,
   /// the canvas pans toward that edge, faster the further out the pointer
-  /// is. Each tick also gives the session a sample at the pointer's screen
-  /// position, so a stroke keeps following the pointer while it scrolls.
+  /// is. Toward a side where the page has nothing further it pans only once
+  /// the pointer is at the edge or past it, so a line that ends near the edge
+  /// stays as drawn. Each tick also gives the session a sample at the pointer's
+  /// screen position, so a stroke keeps following the pointer while it scrolls.
   void _updateAutoPan() {
     final e = _lastToolEvent;
     final g = _geometry;
+    final view = _view;
     final moving =
         e != null &&
         g != null &&
+        view != null &&
         !_filled &&
-        _autoPanVelocity(e.localPosition, g.viewport) != Offset.zero;
+        _autoPanVelocity(e, g.viewport, view) != Offset.zero;
     final ticker = _autoPan ??= createTicker(_autoPanTick);
     if (moving && !ticker.isActive) {
       _lastTick = Duration.zero;
@@ -1277,19 +1375,59 @@ class PageCanvasState extends State<PageCanvas>
 
   /// Screen pixels per second to pan, per axis, toward the edges [local]
   /// is near or past.
-  static Offset _autoPanVelocity(Offset local, Size viewport) {
-    double axis(double p, double extent) {
-      if (p < autoPanEdge) return -_autoPanSpeed(autoPanEdge - p);
+  Offset _autoPanVelocity(PointerEvent e, Size viewport, CanvasView view) {
+    final local = e.localPosition;
+    // What counts as the edge itself. A mouse gets to the last pixel, but can't
+    // pass the screen's; a pen or a finger may never get that near the bezel,
+    // where the canvas meets the edge of the window.
+    final canReach = switch (e.kind) {
+      PointerDeviceKind.touch || PointerDeviceKind.stylus || PointerDeviceKind.invertedStylus => false,
+      _ => true,
+    };
+    double band(double gap) => canReach || gap > 1 ? 1 : autoPanTouchBand;
+    final window = View.of(context);
+    final windowSize = window.physicalSize / window.devicePixelRatio;
+    final origin = e.position - local;
+    // [before] and [after]: the page goes on past that end of the view. [start]
+    // is where the canvas begins in the window, [whole] the window's extent.
+    double axis(double p, double extent, bool before, bool after, double start, double whole) {
+      if (p < autoPanEdge) return before || p < band(start) ? -_autoPanSpeed(autoPanEdge - p) : 0;
       if (p > extent - autoPanEdge) {
-        return _autoPanSpeed(p - (extent - autoPanEdge));
+        return after || p >= extent - band(whole - start - extent) ? _autoPanSpeed(p - (extent - autoPanEdge)) : 0;
       }
       return 0;
     }
 
+    final seen = view.visible(viewport);
+    final page = _toolExtent;
+    // Half a unit: a box that ends at the edge isn't further.
     return Offset(
-      axis(local.dx, viewport.width),
-      axis(local.dy, viewport.height),
+      axis(
+        local.dx,
+        viewport.width,
+        page != null && page.left < seen.left - 0.5,
+        page != null && page.right > seen.right + 0.5,
+        origin.dx,
+        windowSize.width,
+      ),
+      axis(
+        local.dy,
+        viewport.height,
+        page != null && page.top < seen.top - 0.5,
+        page != null && page.bottom > seen.bottom + 0.5,
+        origin.dy,
+        windowSize.height,
+      ),
     );
+  }
+
+  // What the page holds for a running session: its boxes (in Focus view the one
+  // shown) and everything the view has shown since the session began.
+  Rect? get _toolExtent {
+    final focus = _c.focusViewId;
+    final boxes = focus == null ? _content : _c.page.node(focus)?.bounds?.rect;
+    final area = _sessionArea;
+    return area == null ? boxes : boxes?.expandToInclude(area) ?? area;
   }
 
   /// Speed for a pointer [depth] pixels into the edge zone (more than
@@ -1310,7 +1448,7 @@ class PageCanvasState extends State<PageCanvas>
     }
     final dt = elapsed - _lastTick;
     _lastTick = elapsed;
-    final v = _autoPanVelocity(e.localPosition, g.viewport);
+    final v = _autoPanVelocity(e, g.viewport, view);
     if (v == Offset.zero) {
       _autoPan?.stop();
       return;
@@ -1360,11 +1498,18 @@ class PageCanvasState extends State<PageCanvas>
     final last = _lastEditing;
     _lastEditing = _c.editingId;
     if (last == null || _c.page.node(last) != null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    _takeIdleFocus();
+  }
+
+  // After the next frame, takes the keyboard if nothing has it: the focus is on
+  // a scope above the canvas, where no key reaches the page or the app.
+  void _takeIdleFocus() {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final now = FocusManager.instance.primaryFocus;
       if (now == null || (now is FocusScopeNode && _focus.ancestors.contains(now))) _focus.requestFocus();
     });
+    SchedulerBinding.instance.scheduleFrame();
   }
 
   /// Page bounds follow the content, except during a drag or resize: they
@@ -1381,8 +1526,31 @@ class PageCanvasState extends State<PageCanvas>
     setState(() => _view = f(g, v));
   }
 
+  /// What the view showed when the page's last box went away. The pan bounds
+  /// surround it while the page stays empty, instead of the page's origin, so
+  /// the view doesn't move and undo shows the box where it was.
+  Rect? _emptied;
+  bool _hadContent = false;
+
+  void _trackEmptied(Rect? page, Size viewport) {
+    if (page != null) {
+      _emptied = null;
+    } else if (_hadContent) {
+      _emptied = _view?.visible(viewport);
+    }
+    _hadContent = page != null;
+  }
+
   @override
   void fitAll() {
+    // An emptied page goes back to its origin, where an empty page opens.
+    if (_emptied != null && _content == null) {
+      setState(() {
+        _emptied = null;
+        _view = CanvasView.identity;
+      });
+      return;
+    }
     // In Focus view the box is all there is.
     final box = _focusOn ? _c.page.node(_c.focusViewId!)?.bounds?.rect : null;
     _setView((g, _) => box == null ? g.fitAll(_content) : _fitted(g, box));
@@ -2122,6 +2290,18 @@ class PageCanvasState extends State<PageCanvas>
     return area.localToGlobal(local);
   }
 
+  // Whether [command] picks a tool (its key is a plain letter) while a box is
+  // selected: the letter was typed at the box, and a tool picked unseen makes
+  // the next click ink or erase. V always works: it only puts a tool away. While
+  // a tool is active the letters switch tools, also with a box selected since
+  // (one just inserted). In Focus view the tools left are the shown box's own,
+  // so their keys work.
+  bool _typedAtBox(Command command) {
+    if (_tools.active != null || _focusOn) return false;
+    if (_c.selectedId == null && _c.multiSelection.isEmpty) return false;
+    return _c.modules.tools.any((t) => t.id == command.id);
+  }
+
   /// Keys are looked up in the command registry. Keys bubble up from a
   /// focused editor: only the commands that work while editing (zoom,
   /// Escape) answer them, the rest is left to the editor. A read-only page
@@ -2152,6 +2332,7 @@ class PageCanvasState extends State<PageCanvas>
       return KeyEventResult.ignored;
     }
     if (command == null) return KeyEventResult.ignored;
+    if (_typedAtBox(command)) return KeyEventResult.ignored;
     // In Focus view a key never removes the box shown: Delete there is meant for
     // something in the box. The menus and the toolbar still delete it.
     if (_focusOn && command.id == CanvasCommands.delete) return KeyEventResult.handled;
@@ -2177,10 +2358,16 @@ class PageCanvasState extends State<PageCanvas>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          CommandToolbar(
-            registry: _commands,
-            layout: widget.toolbar,
-            readOnly: _readOnly,
+          // The toolbar takes no focus, but a click on it ends a text field
+          // outside the page's boxes (the host's page title).
+          Listener(
+            onPointerDown: (_) => _takeIdleFocus(),
+            child: CommandToolbar(
+              registry: _commands,
+              layout: widget.toolbar,
+              readOnly: _readOnly,
+              activeTool: _readOnly ? null : _tools.active?.id,
+            ),
           ),
           Expanded(
             child: Stack(
@@ -2352,6 +2539,7 @@ class PageCanvasState extends State<PageCanvas>
         builder: (context, constraints) {
           final size = constraints.biggest;
           final page = _contentRect();
+          _trackEmptied(page, size);
           final focusId = _c.focusViewId;
           final shown = focusId == null ? null : _c.page.node(focusId)?.bounds;
           final fill = shown != null && _filled ? Size(math.max(1, size.width), math.max(1, size.height)) : null;
@@ -2360,7 +2548,7 @@ class PageCanvasState extends State<PageCanvas>
           // padding), so a click anywhere in it reaches the box.
           final content = fill != null
               ? (Offset(shown!.x, shown.y) & fill).deflate(canvasChromePadding)
-              : shown?.rect ?? page;
+              : shown?.rect ?? page ?? _emptied;
           final area = _sessionArea;
           final g = CanvasGeometry.compute(
             content: area == null
@@ -2830,7 +3018,7 @@ class _PickClaim extends OneSequenceGestureRecognizer {
 /// What a paste or drop keeps from its start: the controller object, its
 /// page, the store and the point (the context menus' paste target).
 class _PasteTarget {
-  _PasteTarget(this.controller, this.pageId, this.store, this.point, this.off);
+  _PasteTarget(this.controller, this.pageId, this.store, this.point, this.off, {required this.inView});
 
   final CanvasController controller;
   final String pageId;
@@ -2839,6 +3027,13 @@ class _PasteTarget {
 
   /// The box types the page disallowed when the paste started.
   final Set<String> off;
+
+  /// [point] is the middle of the view, not a point the user chose: the boxes
+  /// go to free places around it.
+  final bool inView;
+
+  /// A box was placed for this target already.
+  bool placed = false;
 }
 
 /// What the open context menu was made for: the canvas objects, the page, the

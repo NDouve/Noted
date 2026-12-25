@@ -158,7 +158,10 @@ class _ToolbarOverflowRowState extends State<ToolbarOverflowRow> {
             await widget.registry.invoke(id);
             widget.onClosed?.call();
           },
-          itemBuilder: (_) => _items(),
+          itemBuilder: (_) => switch (_items()) {
+            [] => const [],
+            final items => [...items, const NotedMenuEscape()],
+          },
         ),
       ),
       children: [for (final u in widget.units) u.widget],

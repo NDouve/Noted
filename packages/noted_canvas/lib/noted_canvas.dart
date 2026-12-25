@@ -44,7 +44,7 @@ export 'src/display_color.dart';
 export 'src/editor_focus_hold.dart';
 export 'src/editor_history.dart';
 export 'src/noted_colors.dart';
-export 'src/noted_menu.dart';
+export 'src/noted_menu.dart' hide NotedMenuEscape;
 export 'src/noted_theme.dart';
 export 'src/page_background.dart';
 export 'src/find_bar.dart' show FindBar;
