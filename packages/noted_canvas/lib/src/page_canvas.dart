@@ -86,6 +86,7 @@ class PageCanvas extends StatefulWidget {
     this.sidePanel,
     this.overlayPanel,
     this.header,
+    this.notices = const [],
     this.footer,
     this.contextMenuStyle = ContextMenuStyle.list,
     this.onExportBox,
@@ -114,9 +115,14 @@ class PageCanvas extends StatefulWidget {
   final Widget Function(BuildContext context, CommandRegistry registry)? sidePanel;
 
   /// Host only. A band between the toolbar and the canvas viewport, in the
-  /// canvas column (left of [sidePanel]): the host's page title and notices.
-  /// Null shows none.
+  /// canvas column (left of [sidePanel]): the host's page title. Offstage in
+  /// Focus view. Null shows none.
   final Widget? header;
+
+  /// Host only. Full-width bands under [header] that say something is wrong
+  /// with the page. They stay in Focus view, and one that comes or goes never
+  /// moves the canvas in the tree.
+  final List<Widget> notices;
 
   /// Host only. A strip under the canvas, in the canvas column (left of
   /// [sidePanel]): the host's status. Null shows none.
@@ -190,6 +196,9 @@ class PageCanvas extends StatefulWidget {
   /// The clipped overlay above every box that outlines the box the pick list
   /// points at (dimming the rest) and a selected box that another covers.
   static const Key pickOverlayKey = ValueKey('PageCanvas.pickOverlay');
+
+  /// The strip above a box in Focus view.
+  static const Key focusStripKey = ValueKey('PageCanvas.focusStrip');
 
   /// The active tool, shared across pages. If null the canvas keeps its own.
   final CanvasToolSelection? tools;
@@ -314,10 +323,11 @@ class PageCanvasState extends State<PageCanvas>
   /// Gap between boxes made for several files at once, in page units.
   static const double _fileGap = 16;
 
-  /// The page point in the middle of the view.
+  /// The page point in the middle of the view. In Focus view, of the page's
+  /// view that comes back: what is inserted there is seen.
   @override
   Offset? get viewCentre {
-    final v = _view;
+    final v = _pageView ?? _view;
     final g = _geometry;
     if (v == null || g == null) return null;
     return v.toWorld(g.viewport.center(Offset.zero));
@@ -555,7 +565,7 @@ class PageCanvasState extends State<PageCanvas>
   @override
   Future<bool> pasteFiles() {
     final h = _hover;
-    return pasteFilesAt(h == null ? null : _view?.toWorld(h));
+    return pasteFilesAt(h == null || _focusOn ? null : _view?.toWorld(h));
   }
 
   /// Host only. Pastes the clipboard's files at the page point [at] (the
@@ -633,6 +643,9 @@ class PageCanvasState extends State<PageCanvas>
   /// floor is [CanvasGeometry.lowestScale], so a box wider than ten screens
   /// is shown whole.
   void _revealBox(String id) {
+    // Focus view already shows its box; another one is on the page.
+    if (_c.focusViewId == id) return;
+    if (_focusOn) _c.leaveFocusView();
     final g = _geometry;
     final v = _view;
     final rect = _c.page.node(id)?.bounds?.rect;
@@ -771,19 +784,18 @@ class PageCanvasState extends State<PageCanvas>
   }
 
   // A tool that is active but not allowed here (the selection is shared by
-  // pages) goes back to Select and type.
+  // pages), or not by the box in Focus view, goes back to Select and type.
   void _dropDisallowedTool() {
     final active = _tools.active;
+    if (active == null) return;
     final off = _off;
-    if (active == null || off.isEmpty) return;
-    for (final m in _c.modules.enabled) {
-      if (off.contains(m.codec.typeId) && m.tools.any((t) => identical(t, active))) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && identical(_tools.active, active)) _tools.select(null);
-        });
-        return;
-      }
+    if (toolAllowedNow(_c, active) &&
+        !_c.modules.enabled.any((m) => off.contains(m.codec.typeId) && m.tools.any((t) => identical(t, active)))) {
+      return;
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(_tools.active, active)) _tools.select(null);
+    });
   }
 
   /// The current view, for tests and the app shell.
@@ -818,6 +830,7 @@ class PageCanvasState extends State<PageCanvas>
     _tools.addListener(_toolChanged);
     _find = _makeFind();
     _buildCommands();
+    _focusShown = _c.focusViewId;
     _dropDisallowedTool();
     widget.findRequests?.addListener(_takeFindRequest);
     _takeFindRequest();
@@ -860,6 +873,8 @@ class PageCanvasState extends State<PageCanvas>
       unlockToKeep: widget.unlockToKeep,
       onlyBox: onlyBox,
       onPlace: (id) {
+        // Placed on the page, so not from Focus view.
+        _c.leaveFocusView();
         _c.select(id);
         _revealBox(id);
         _focus.requestFocus();
@@ -887,6 +902,9 @@ class PageCanvasState extends State<PageCanvas>
       oldWidget.controller.removeListener(_changed);
       widget.controller.addListener(_changed);
       _view = null;
+      _pageView = null;
+      _focusShown = _c.focusViewId;
+      _fitKey = null;
       _find.dispose();
       _find = _makeFind();
     }
@@ -974,7 +992,131 @@ class PageCanvasState extends State<PageCanvas>
     super.dispose();
   }
 
+  // Focus view ---------------------------------------------------------------
+
+  bool get _focusOn => _c.focusViewId != null;
+
+  /// Whether the box in Focus view fills the area, so the view can't move.
+  bool get _filled => focusViewFills(_c);
+
+  /// The box this canvas last laid out in Focus view, to see a change.
+  String? _focusShown;
+
+  /// The page's view while Focus view is on: put back when it ends. Null
+  /// while it is off.
+  CanvasView? _pageView;
+
+  /// What the view was last fitted to (a box that keeps its own size).
+  (String, Size, Bounds)? _fitKey;
+
+  /// The view should be fitted again, but a tool or a pointer is at work: it
+  /// waits until that ends, so nothing moves under a stroke.
+  bool _fitWaits = false;
+
+  bool get _handsBusy => _session != null || _c.isInteracting || _touches.isNotEmpty || _middlePointer != null;
+
+  // Lays the canvas out again once the hands are off it, if a fit waits.
+  void _fitAfter() {
+    if (_fitWaits && !_handsBusy && mounted) setState(() {});
+  }
+
+  // Follows [CanvasController.focusViewId]: keeps the page's view and puts it
+  // back, and drops what belongs to the other layout.
+  void _syncFocusView() {
+    final now = _c.focusViewId;
+    final before = _focusShown;
+    if (now == before) return;
+    _focusShown = now;
+    // A stroke under way was drawn in the view that goes: it ends here, so its
+    // ink is kept.
+    _finishSession();
+    _endPinch();
+    _middlePointer = null;
+    _fitKey = null;
+    // Measured again by the next layout.
+    _geometry = null;
+    if (before == null) {
+      _pageView = _view;
+    } else if (now == null) {
+      _view = _pageView;
+      _pageView = null;
+    }
+    final active = _tools.active;
+    if (active != null && !toolAllowedNow(_c, active)) _tools.select(null);
+  }
+
+  // The view that shows [box] as large as the area allows, up to the maximum
+  // zoom. The margin keeps a pen at the box's edge out of the auto-pan zone.
+  static CanvasView _fitted(CanvasGeometry g, Rect box) {
+    final v = g.viewport;
+    final s = math.min(
+      math.max(1, v.width - 2 * autoPanEdge) / math.max(1, box.width),
+      math.max(1, v.height - 2 * autoPanEdge) / math.max(1, box.height),
+    ).clamp(g.lowestScale, g.maxScale).toDouble();
+    return g.clamp(CanvasView(s, v.center(Offset.zero) - box.center * s));
+  }
+
+  // The strip above a box in Focus view: its type and the way back. A click on
+  // it takes no focus and is no click outside a text field, so a draft stays
+  // open.
+  Widget _focusStrip(ColorScheme scheme) {
+    final id = _c.focusViewId;
+    final box = id == null ? null : _c.page.node(id);
+    if (box is! BoxRecord) return const SizedBox.shrink();
+    final m = NotedMetrics.of(context);
+    final type = NotedTypography.of(context);
+    return TextFieldTapRegion(
+      child: ExcludeFocus(
+        child: DecoratedBox(
+          key: PageCanvas.focusStripKey,
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            border: Border(bottom: BorderSide(color: scheme.outline)),
+          ),
+          child: Padding(
+            // The name lines up with the text of a box that fills the area.
+            padding: EdgeInsets.symmetric(horizontal: m.space2, vertical: m.space1),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.boxTypeName?.call(box.typeId) ?? 'Box',
+                    style: type.body.copyWith(color: scheme.onSurfaceVariant),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('leave-focus-view'),
+                  onPressed: _c.leaveFocusView,
+                  style: TextButton.styleFrom(
+                    minimumSize: Size(m.controlSize, m.controlSize),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    textStyle: type.bodyStrong,
+                  ),
+                  icon: Icon(Icons.fullscreen_exit_rounded, size: m.icon),
+                  label: const Text(leaveFocusViewLabel),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // The host's header, footer or panel: offstage in Focus view, its state kept.
+  Widget _aside(Widget child) => Offstage(
+    offstage: _focusOn,
+    child: ExcludeFocus(excluding: _focusOn, child: child),
+  );
+
   void _toolChanged() {
+    // A tool that acts on another box than the one in Focus view.
+    if (_tools.active case final t? when !toolAllowedNow(_c, t)) {
+      _tools.select(null);
+      return;
+    }
     _cancelSession();
     // Picking a tool ends text editing.
     if (_tools.active != null) {
@@ -1015,7 +1157,7 @@ class PageCanvasState extends State<PageCanvas>
     for (final m in _c.modules.enabled) {
       if (off.contains(m.codec.typeId)) continue;
       for (final t in m.tools) {
-        if (t.stylusRole == role) return t;
+        if (t.stylusRole == role && toolAllowedNow(_c, t)) return t;
       }
     }
     return active;
@@ -1034,7 +1176,7 @@ class PageCanvasState extends State<PageCanvas>
 
   void _toolDown(PointerDownEvent e) {
     final tool = _stylusTool(e.kind);
-    if (_readOnly || tool == null || _session != null || _view == null) return;
+    if (_readOnly || tool == null || _session != null || _view == null || _geometry == null) return;
     final usable = e.kind == PointerDeviceKind.mouse
         ? e.buttons & kPrimaryButton != 0
         : e.buttons & kMiddleMouseButton == 0;
@@ -1069,8 +1211,12 @@ class PageCanvasState extends State<PageCanvas>
   }
 
   void _toolUp(PointerUpEvent e) {
-    if (e.pointer != _sessionPointer) return;
-    final session = _session!;
+    if (e.pointer == _sessionPointer) _finishSession();
+  }
+
+  void _finishSession() {
+    final session = _session;
+    if (session == null) return;
     _endSession();
     // The session commits and the overlay clears in the same frame, so the
     // finished stroke never disappears for a frame.
@@ -1116,6 +1262,7 @@ class PageCanvasState extends State<PageCanvas>
     final moving =
         e != null &&
         g != null &&
+        !_filled &&
         _autoPanVelocity(e.localPosition, g.viewport) != Offset.zero;
     final ticker = _autoPan ??= createTicker(_autoPanTick);
     if (moving && !ticker.isActive) {
@@ -1191,6 +1338,7 @@ class PageCanvasState extends State<PageCanvas>
       _cancelSession();
       _pickClose.value = true;
     }
+    _syncFocusView();
     _checkContextTarget();
     // Once the page has no issues left, a later one is shown again.
     if (_silence.isSilenced(_c.page.id) && _issues.isEmpty) _silence.clear(_c.page.id);
@@ -1214,7 +1362,11 @@ class PageCanvasState extends State<PageCanvas>
   }
 
   @override
-  void fitAll() => _setView((g, _) => g.fitAll(_content));
+  void fitAll() {
+    // In Focus view the box is all there is.
+    final box = _focusOn ? _c.page.node(_c.focusViewId!)?.bounds?.rect : null;
+    _setView((g, _) => box == null ? g.fitAll(_content) : _fitted(g, box));
+  }
 
   /// Zooms around the mouse if it is over the canvas, else around the
   /// centre of the view.
@@ -1362,7 +1514,7 @@ class PageCanvasState extends State<PageCanvas>
   /// changed, boxes under the point, and no link under it in the topmost one.
   bool _mousePicks(PointerDownEvent e) {
     if (e.kind != PointerDeviceKind.mouse || e.buttons != kPrimaryButton) return false;
-    if (_readOnly || _tools.active != null || !pickModifierHeld(HardwareKeyboard.instance)) {
+    if (_readOnly || _focusOn || _tools.active != null || !pickModifierHeld(HardwareKeyboard.instance)) {
       return false;
     }
     final world = pageAtGlobal(e.position);
@@ -1384,7 +1536,7 @@ class PageCanvasState extends State<PageCanvas>
   /// changed and boxes under the finger. On a desktop platform a finger in
   /// the box being edited is the editor's (it moves the caret at once).
   bool _touchJoins(PointerDownEvent e) {
-    if (e.kind != PointerDeviceKind.touch || _readOnly || _tools.active != null) return false;
+    if (e.kind != PointerDeviceKind.touch || _readOnly || _focusOn || _tools.active != null) return false;
     final world = pageAtGlobal(e.position);
     if (world == null || nodesAtPoint(_c.page, world).isEmpty) return false;
     final editing = _c.editingId;
@@ -1408,7 +1560,7 @@ class PageCanvasState extends State<PageCanvas>
   );
 
   void _openPickList(Offset global) {
-    if (!mounted || _readOnly || _pickOpen || _contextOpen.value) return;
+    if (!mounted || _readOnly || _focusOn || _pickOpen || _contextOpen.value) return;
     final world = pageAtGlobal(global);
     final area = _areaKey.currentContext?.findRenderObject();
     if (world == null || area is! RenderBox || !area.hasSize) return;
@@ -1456,7 +1608,7 @@ class PageCanvasState extends State<PageCanvas>
     // A tap with two fingers never gets here: the gesture arena (the
     // InteractiveViewer's scale recognizer) suppresses it; the "pinch then
     // lift" test guards that.
-    if (v == null || _readOnly || _tools.active != null) return;
+    if (v == null || _readOnly || _focusOn || _tools.active != null) return;
     if (d.kind == PointerDeviceKind.touch && _upWasPalm) return;
     // An Alt click that picks among boxes (or finds none) makes no box.
     if (d.kind == PointerDeviceKind.mouse && pickModifierHeld(HardwareKeyboard.instance)) return;
@@ -1569,7 +1721,8 @@ class PageCanvasState extends State<PageCanvas>
     final world = pageAtGlobal(global);
     final area = _areaKey.currentContext?.findRenderObject();
     if (world == null || area is! RenderBox || !area.hasSize) return;
-    String? id = boxId;
+    // In Focus view the box shown is the target wherever the press is.
+    String? id = _c.focusViewId ?? boxId;
     if (id == null && !forceCanvas) {
       final rows = nodesAtPoint(_c.page, world);
       if (rows.isNotEmpty) id = rows.first;
@@ -1605,7 +1758,7 @@ class PageCanvasState extends State<PageCanvas>
       // Select tool, a writable page, no link under the point and at least two
       // boxes there (§6).
       enabled: () {
-        if (_readOnly || _tools.active != null) return false;
+        if (_readOnly || _focusOn || _tools.active != null) return false;
         final rows = nodesAtPoint(c.page, world);
         return rows.length >= 2 && !_linkAt(rows.first, global);
       },
@@ -1626,6 +1779,9 @@ class PageCanvasState extends State<PageCanvas>
             readOnly: _readOnly,
             hidden: _placeholderIds,
             notAllowed: _notAllowedIds,
+            listenable: c,
+            focusView: node == null || target.off ? null : () => _c.canFocusView(id!),
+            inFocusView: _focusOn,
           )
         : boxContextSpec(
             registry: _commands,
@@ -1634,6 +1790,10 @@ class PageCanvasState extends State<PageCanvas>
             listenable: c,
             enabledFor: (commandId) => _boxEntryOn(id!, commandId),
             managed: c.page.meta.isManaged,
+            inFocusView: _focusOn,
+            // They act on the box that is worked in, so another box's menu
+            // doesn't have them.
+            tools: _c.editingId == id || _focusOn ? _toolsFor(target.typeId) : const [],
           );
     // The point commands the spec didn't take are not needed.
     for (final p in [boxesHere, paste]) {
@@ -1674,6 +1834,24 @@ class PageCanvasState extends State<PageCanvas>
         closeSignal: _contextClose,
       ).then((entry) => _contextDone(session, entry)),
     );
+  }
+
+  // The groups of [boxTools] for a box of [typeId], a dropdown given as its own
+  // commands; none while all of them are off.
+  List<List<Command>> _toolsFor(String? typeId) {
+    final groups = [
+      for (final group in resolveToolbarLayout(_commands, boxTools))
+        [
+          for (final c in group)
+            if (typeId != null && c.id.startsWith('$typeId.') && !_notAllowedIds.contains(c.id))
+              if (c.menu.isEmpty) c else ...c.menu.map((id) => _commands[id]).nonNulls,
+        ],
+    ];
+    return [
+      if (groups.any((g) => g.any((c) => c.enabled)))
+        for (final g in groups)
+          if (g.isNotEmpty) g,
+    ];
   }
 
   /// Test hook: how many times the open-menu rect check has run.
@@ -1835,6 +2013,7 @@ class PageCanvasState extends State<PageCanvas>
       case CanvasCommands.layoutReturn:
         return _c.canReturnToLayout(id);
     }
+    if (commandId == CanvasCommands.focusView) return _c.canFocusView(id);
     if (commandId.startsWith('${CanvasCommands.label}.')) return labelCommandsOn(_c, id);
     return commandId == CanvasCommands.delete && _c.canDelete(id);
   }
@@ -1843,14 +2022,15 @@ class PageCanvasState extends State<PageCanvas>
   /// image caption, the title, the find bar): it keeps Shift+F10 and the Menu
   /// key.
   final GlobalKey _headerKey = GlobalKey();
+  final GlobalKey _noticesKey = GlobalKey();
 
-  // Whether the focus is inside the host's header (its page title).
+  // Whether the focus is inside the host's header (its page title) or notices.
   bool _headerOwnsFocus() {
     final ctx = FocusManager.instance.primaryFocus?.context;
     if (ctx == null) return false;
     var inside = false;
     ctx.visitAncestorElements((e) {
-      if (e.widget.key == _headerKey) {
+      if (e.widget.key == _headerKey || e.widget.key == _noticesKey) {
         inside = true;
         return false;
       }
@@ -1952,6 +2132,9 @@ class PageCanvasState extends State<PageCanvas>
       return KeyEventResult.ignored;
     }
     if (command == null) return KeyEventResult.ignored;
+    // In Focus view a key never removes the box shown: Delete there is meant for
+    // something in the box. The menus and the toolbar still delete it.
+    if (_focusOn && command.id == CanvasCommands.delete) return KeyEventResult.handled;
     command.run();
     return KeyEventResult.handled;
   }
@@ -1990,7 +2173,7 @@ class PageCanvasState extends State<PageCanvas>
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Expanded(child: _canvasColumn(scheme)),
-                      widget.sidePanel!(context, _commands),
+                      _aside(widget.sidePanel!(context, _commands)),
                     ],
                   ),
               ],
@@ -2007,24 +2190,29 @@ class PageCanvasState extends State<PageCanvas>
   Widget _canvasColumn(ColorScheme scheme) {
     final (header, footer) = (widget.header, widget.footer);
     final overlay = widget.overlayPanel;
-    final band = header == null
-        ? _canvasArea(scheme)
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              KeyedSubtree(key: _headerKey, child: header),
-              Expanded(child: _canvasArea(scheme)),
-            ],
-          );
+    // The canvas area's place never changes when Focus view starts or ends: a
+    // box moved in the tree would end its editing.
+    final band = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (header != null) KeyedSubtree(key: _headerKey, child: _aside(header)),
+        KeyedSubtree(
+          key: _noticesKey,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: widget.notices),
+        ),
+        KeyedSubtree(key: const ValueKey('focus-strip-slot'), child: _focusStrip(scheme)),
+        Expanded(key: const ValueKey('canvas-area-slot'), child: _canvasArea(scheme)),
+      ],
+    );
     // A Stack either way, so the header keeps its state when the overlay comes.
     final covered = Stack(
       fit: StackFit.expand,
-      children: [band, if (overlay != null) overlay(context, _commands)],
+      children: [band, if (overlay != null) _aside(overlay(context, _commands))],
     );
     if (footer == null) return covered;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [Expanded(child: covered), footer],
+      children: [Expanded(child: covered), _aside(footer)],
     );
   }
 
@@ -2043,11 +2231,13 @@ class PageCanvasState extends State<PageCanvas>
   // with its text, only that box rebuilds, not every box on the page.
   List<Widget>? _hostWidgets;
   int _hostsRevision = 0;
-  (int, CanvasController, Offset, bool, PageFind)? _hostsKey;
-  final Map<String, ((CanvasNode, bool, bool, bool, bool), BoxHost)> _hostPerBox = {};
+  (int, CanvasController, Offset, bool, PageFind, String?, Size?)? _hostsKey;
+  final Map<String, ((CanvasNode, bool, bool, bool, bool, BoxPresentation, Size?), BoxHost)> _hostPerBox = {};
 
-  List<Widget> _boxHosts(Offset childOrigin, bool readOnly) {
-    final key = (_hostsRevision, _c, childOrigin, readOnly, _find);
+  // [fill] is the size the box in Focus view is laid out at, or null.
+  List<Widget> _boxHosts(Offset childOrigin, bool readOnly, Size? fill) {
+    final shown = _c.focusViewId;
+    final key = (_hostsRevision, _c, childOrigin, readOnly, _find, shown, fill);
     final cached = _hostWidgets;
     if (cached != null && _hostsKey == key) return cached;
     final previous = _hostsKey;
@@ -2056,10 +2246,24 @@ class PageCanvasState extends State<PageCanvas>
       _hostPerBox.clear();
     }
     _hostsKey = key;
-    final kept = <String, ((CanvasNode, bool, bool, bool, bool), BoxHost)>{};
+    final kept = <String, ((CanvasNode, bool, bool, bool, bool, BoxPresentation, Size?), BoxHost)>{};
     final hosts = <Widget>[];
     for (final node in _c.page.nodes) {
-      final boxKey = (node, _c.selectedId == node.id, _c.editingId == node.id, _c.readOnly, _c.multiSelection.contains(node.id));
+      final presentation = shown == null
+          ? BoxPresentation.normal
+          : shown == node.id
+          ? BoxPresentation.focused
+          : BoxPresentation.hidden;
+      final size = presentation == BoxPresentation.focused ? fill : null;
+      final boxKey = (
+        node,
+        _c.selectedId == node.id,
+        _c.editingId == node.id,
+        _c.readOnly,
+        _c.multiSelection.contains(node.id),
+        presentation,
+        size,
+      );
       final old = _hostPerBox[node.id];
       final host = old != null && old.$1 == boxKey
           ? old.$2
@@ -2080,6 +2284,8 @@ class PageCanvasState extends State<PageCanvas>
               insertFilesBeside: _readOnly ? null : _insertFilesBeside,
               disallowedTypes: _off,
               onIssueTap: (id) => unawaited(openIssues(onlyBox: id)),
+              presentation: presentation,
+              fillSize: size,
             );
       kept[node.id] = (boxKey, host);
       hosts.add(host);
@@ -2097,10 +2303,11 @@ class PageCanvasState extends State<PageCanvas>
   final GlobalKey _areaKey = GlobalKey();
 
   /// The page point under the screen point [global], or null if the canvas
-  /// isn't laid out.
+  /// isn't laid out. In Focus view it is the point of the page's view that comes
+  /// back, so files dropped there are seen.
   Offset? pageAtGlobal(Offset global) {
     final box = _areaKey.currentContext?.findRenderObject();
-    final v = _view;
+    final v = _pageView ?? _view;
     if (box is! RenderBox || !box.hasSize || v == null) return null;
     return v.toWorld(box.globalToLocal(global));
   }
@@ -2112,7 +2319,7 @@ class PageCanvasState extends State<PageCanvas>
     final box = _areaKey.currentContext?.findRenderObject();
     if (box is! RenderBox || !box.hasSize) return false;
     // The overlay panel and its scrim cover the whole canvas area.
-    if (widget.overlayPanel != null) return false;
+    if (widget.overlayPanel != null && !_focusOn) return false;
     return (Offset.zero & box.size).contains(box.globalToLocal(global));
   }
 
@@ -2123,7 +2330,17 @@ class PageCanvasState extends State<PageCanvas>
   Widget _canvasLayout(ColorScheme scheme) {
     return LayoutBuilder(
         builder: (context, constraints) {
-          final size = constraints.biggest;          final content = _contentRect();
+          final size = constraints.biggest;
+          final page = _contentRect();
+          final focusId = _c.focusViewId;
+          final shown = focusId == null ? null : _c.page.node(focusId)?.bounds;
+          final fill = shown != null && _filled ? Size(math.max(1, size.width), math.max(1, size.height)) : null;
+          // In Focus view the box is the content. One that fills the area makes
+          // the canvas child exactly the area (the geometry adds the chrome
+          // padding), so a click anywhere in it reaches the box.
+          final content = fill != null
+              ? (Offset(shown!.x, shown.y) & fill).deflate(canvasChromePadding)
+              : shown?.rect ?? page;
           final area = _sessionArea;
           final g = CanvasGeometry.compute(
             content: area == null
@@ -2132,7 +2349,17 @@ class PageCanvasState extends State<PageCanvas>
             viewport: size,
           );
           _geometry = g;
-          final view = g.clamp(_view ?? g.initial(content));
+          final CanvasView view;
+          if (fill != null) {
+            view = CanvasView(1, -g.child.topLeft);
+          } else if (shown != null && _fitKey != (focusId!, size, shown) && (_fitKey == null || !_handsBusy)) {
+            _fitKey = (focusId, size, shown);
+            _fitWaits = false;
+            view = _fitted(g, shown.rect);
+          } else {
+            _fitWaits = shown != null && _fitKey != (focusId!, size, shown);
+            view = g.clamp(_view ?? g.initial(content));
+          }
           _view = view;
           // The toolbar is built before this runs: if the view settled on a
           // zoom it doesn't show, rebuild once so its percentage is right.
@@ -2188,12 +2415,14 @@ class PageCanvasState extends State<PageCanvas>
                     _upWasPalm = _palmPointers.remove(e.pointer);
                     _touchEnd(e);
                     _toolUp(e);
+                    _fitAfter();
                   },
                   onPointerCancel: (e) {
                     if (e.pointer == _middlePointer) _middlePointer = null;
                     _palmPointers.remove(e.pointer);
                     _touchEnd(e);
                     if (e.pointer == _sessionPointer) _cancelSession();
+                    _fitAfter();
                   },
                   onPointerHover: (e) {
                     if (e.kind == PointerDeviceKind.mouse) {
@@ -2305,7 +2534,7 @@ class PageCanvasState extends State<PageCanvas>
                               ignoring: tool != null,
                               child: Stack(
                                 clipBehavior: Clip.none,
-                                children: _boxHosts(g.child.topLeft, readOnly),
+                                children: _boxHosts(g.child.topLeft, readOnly, fill),
                               ),
                             ),
                           ),
@@ -2884,7 +3113,7 @@ class _PickOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final view = _canvas._view;
-    if (view == null) return;
+    if (view == null || _canvas._focusOn) return;
     final page = _canvas._c.page;
     final scheme = Theme.of(_canvas.context).colorScheme;
     final radius = Radius.circular(NotedMetrics.of(_canvas.context).radiusLg * view.scale);

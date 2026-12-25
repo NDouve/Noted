@@ -8,6 +8,19 @@ version.
 
 Versions are listed newest first.
 
+## 0.28 — 2026-12-22
+- `ExportFormat.xlsx` in noted_canvas (lane sheet, task 3): the id a module lists for an Excel workbook.
+- `ExportedFile.notice`, an optional sentence about the file, such as what it leaves out. The host shows it after the file is saved, for a JPEG or PDF made from the PNG too, and never when nothing was saved.
+- `CanvasController.addEditorCommit` gains the optional `boxId`: the box the open editor belongs to. A deletion of that box by `applyExternal` commits the editor first, so the edit wins over the deletion as for any edited box. Without it nothing changes.
+- Additive: a new constant and optional parameters, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.27 module must be rebuilt for 0.28. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+## 0.27 — 2026-12-22
+- Focus view in noted_canvas (lane sheet, task 1): one box shown over the whole canvas area for editing. `CanvasController.focusViewId`, `canFocusView(String id)`, `enterFocusView(String id)` and `leaveFocusView([String? id])`. It is transient: the page, the box, its `rev` and the undo history don't change by entering or leaving, and `onChanged` isn't called. The module's widget stays where it is in the tree, so its state (editor, caret, draft) is kept.
+- `BoxModule.focusLayout` (`FocusLayout.fill` by default: the box is laid out at the area's size, at 100%; `FocusLayout.scale`: the box keeps its size and the view is fitted to it, for content in page coordinates) and `BoxModule.buildFocusEditor(context, box)` (default `buildEditor`). To keep its live state a module returns the same widget type from both; one that returns another type keeps its draft through `addEditorCommit`.
+- Behaviour note: in `fill`, `BoxContext.bounds` has the box's own top-left and the laid-out size, `autoHeight` is false and `requestBounds` does nothing. A module whose tools find a box by position uses only the box `focusViewId` while it isn't null. A module that drops its content (an encrypted box that locks) calls `leaveFocusView(boxId)`, never during a build.
+- Behaviour note: while Focus view shows a box, `applyExternal` with a page that no longer has that box commits open editors first and merges the result with that page, and `disallowedTypes` commits them before it disallows that box's type.
+- Additive: the `BoxModule` members have defaults, and the others are members of the host's controller class. Under 0.x `canHost` matches the exact version, so every 0.26 module must be rebuilt for 0.27. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
 ## 0.26 — 2026-12-21
 - `WorkingCopyStore` in noted_canvas (run 2026-12-21-01, task 2, attachments R-1, R-2, R-8), an optional `AttachmentStore` for opening a file in another app without handing over the stored one: `openCopy(CopySource)`, `copies(CopySource)` and `snapshot(CopySource, CopyEdit)`, with the types `CopySource`, `CopyEdit` and `CopyState` (`unchanged`, `edited`, `busy`, `missing`). `copies` lists every copy of the box and its bytes, whatever the file was called when it was opened; `CopyEdit.name` is that name. A store without it keeps `open` and its boxes show no edited copies.
 - Behaviour note: `AttachmentStore.open` opens a working copy too, never the stored file; a copy edited in the other app is never written to again.

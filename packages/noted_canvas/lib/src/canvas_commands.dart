@@ -7,7 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'box_module.dart';
 import 'canvas_controller.dart';
+import 'canvas_tool.dart';
 import 'command_host.dart';
 import 'commands.dart';
 
@@ -48,6 +50,9 @@ abstract final class CanvasCommands {
     LayoutArea.main => layoutMain,
     LayoutArea.side => layoutSide,
   };
+
+  /// Shows the selected box over the whole canvas area, or leaves Focus view.
+  static const String focusView = 'canvas.focusView';
 
   /// Export the selected box (the File menu). Registered only while the host
   /// gives the canvas an export handler.
@@ -105,6 +110,24 @@ abstract interface class CanvasCommandTarget implements CommandHost {
 
 const double _zoomStep = 1.25;
 
+/// Whether Focus view shows a box at the size of the canvas area, where the
+/// view can't move: zoom, Fit all and panning are off.
+bool focusViewFills(CanvasController c) {
+  final id = c.focusViewId;
+  final box = id == null ? null : c.page.node(id);
+  return box is BoxRecord && c.modules.moduleFor(box.typeId)?.focusLayout == FocusLayout.fill;
+}
+
+/// Whether [tool] may be used now: any tool on the canvas, and in Focus view
+/// only the tools of the module of the box shown.
+bool toolAllowedNow(CanvasController c, CanvasTool tool) {
+  final id = c.focusViewId;
+  if (id == null) return true;
+  final box = c.page.node(id);
+  final module = box is BoxRecord ? c.modules.moduleFor(box.typeId) : null;
+  return module != null && module.tools.any((t) => identical(t, tool));
+}
+
 bool get _isMacOS => defaultTargetPlatform == TargetPlatform.macOS;
 
 
@@ -139,8 +162,9 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
         label: tool.label,
         icon: tool.icon,
         shortcut: tool.shortcut == null ? null : _key(tool.shortcut!),
+        enabled: () => toolAllowedNow(c, tool),
         checked: () => identical(tools.active, tool),
-        listenable: tools,
+        listenable: both,
         invoke: () => tools.select(tool),
       ),
     Command(
@@ -198,7 +222,9 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
       icon: Icons.deselect_rounded,
       shortcut: _key(LogicalKeyboardKey.escape),
       whileEditing: true,
-      enabled: () => !t.isReadOnly,
+      // On a read-only page only to leave Focus view.
+      whileReadOnly: true,
+      enabled: () => !t.isReadOnly || c.focusViewId != null,
       listenable: both,
       invoke: () {
         // In an editor: back to the canvas and the Select tool. Otherwise the first Escape
@@ -206,6 +232,9 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
         if (t.isFindOpen) {
           // The find bar closes first, then the highlights are gone.
           t.closeFind();
+        } else if (c.focusViewId != null) {
+          // The editor keeps its caret; the next Escape leaves it.
+          c.leaveFocusView();
         } else if (c.editingId != null) {
           t.focusCanvas();
           tools.select(null);
@@ -230,6 +259,8 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
       ],
       whileEditing: true,
       whileReadOnly: true,
+      enabled: () => !focusViewFills(c),
+      listenable: c,
       invoke: () => t.zoomBy(_zoomStep),
     ),
     Command(
@@ -240,6 +271,8 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
       alternateShortcuts: [_key(LogicalKeyboardKey.numpadSubtract, ctrl: true)],
       whileEditing: true,
       whileReadOnly: true,
+      enabled: () => !focusViewFills(c),
+      listenable: c,
       invoke: () => t.zoomBy(1 / _zoomStep),
     ),
     Command(
@@ -256,6 +289,8 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
         return pct < 1 && tenth != '1.0' ? '$tenth%' : '${pct.round()}%';
       },
       readout: true,
+      enabled: () => !focusViewFills(c),
+      listenable: c,
       invoke: () => t.zoomTo(1),
     ),
     Command(
@@ -264,7 +299,32 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
       icon: Icons.fit_screen_rounded,
       showLabel: true,
       whileReadOnly: true,
+      enabled: () => !focusViewFills(c),
+      listenable: c,
       invoke: t.fitAll,
+    ),
+    // One selected box over the whole canvas area, and back.
+    Command(
+      id: CanvasCommands.focusView,
+      label: 'Focus view',
+      icon: Icons.fullscreen_rounded,
+      shortcut: _key(LogicalKeyboardKey.f11),
+      alternateShortcuts: [
+        if (_isMacOS) const SingleActivator(LogicalKeyboardKey.enter, meta: true, shift: true),
+      ],
+      whileEditing: true,
+      whileReadOnly: true,
+      enabled: () {
+        final sel = c.selectedId;
+        return c.focusViewId != null || (c.multiSelection.length < 2 && sel != null && c.canFocusView(sel));
+      },
+      checked: () => c.focusViewId != null,
+      listenable: c,
+      invoke: () {
+        if (c.focusViewId != null) return c.leaveFocusView();
+        final sel = c.selectedId;
+        if (sel != null) c.enterFocusView(sel);
+      },
     ),
     // Find on page. These work in a note editor too (appflowy has no Ctrl+F
     // of its own in this build), and on a read-only page.

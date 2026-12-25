@@ -669,6 +669,10 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// committed to it. A Cut deletes only while the live record still has it.
   BoxRecord? _built;
 
+  /// The canvas this box is on, kept for [_leaveFocusView]: a lock can come
+  /// from dispose, when the tree can't be asked any more.
+  CanvasController? _canvas;
+
   FocusNode _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
 
   /// Nodes taken out at a lock, until the frame that removes the editor is
@@ -730,6 +734,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   void initState() {
     super.initState();
     _current = widget.box.data;
+    _canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     _markBuilt();
     (_live[widget.box.boxId] ??= []).add(this);
     _m.references.feed(_current, pageId: _pageId);
@@ -849,7 +854,17 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     // At once, before anything else can run: no copy of this generation is
     // sent after this, whatever the editor still in the tree is asked to do.
     _endGeneration();
-    if (wasUnlocked) _m._setUnlocked(this, false);
+    if (wasUnlocked) {
+      _m._setUnlocked(this, false);
+      _leaveFocusView(_canvas, widget.box.boxId);
+    }
+  }
+
+  // Locking closes Focus view. After the frame: a lock can come from a build.
+  // Static, so the wait holds nothing of this box (invariant 3).
+  static void _leaveFocusView(CanvasController? canvas, String boxId) {
+    if (canvas == null || canvas.focusViewId != boxId) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => canvas.leaveFocusView(boxId));
   }
 
   /// Locks this box only: the inner editor (and its undo) goes away, and the
@@ -897,6 +912,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   @override
   void didUpdateWidget(_EncryptedBox oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     final d = widget.box.data;
     if (identical(d, oldWidget.box.data) || identical(d, _current)) {
       // The data is still what the editor shows: a layout-only change (a drag,

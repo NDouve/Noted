@@ -595,6 +595,43 @@ void main() {
     expect(c.page.node('img'), isNotNull);
   });
 
+  testWidgets('each keystroke in the alt text is in the page at once, and Redo stays on, in Focus view too', (t) async {
+    await pump(
+      t,
+      nodes: [
+        _box(
+          const ImageCodec(),
+          'img',
+          ImageData(
+            ref: AttachmentRef(name: 'red.png', size: 1, hash: contentHash(redPng), bytes: redPng),
+            width: 4,
+            height: 4,
+            alt: 'Red',
+          ),
+          const Bounds(40, 40, 120, 148),
+        ),
+      ],
+    );
+    String alt() => ((c.modules.codecs.resolve(c.page.node('img')! as BoxRecord) as LiveBox).data! as ImageData).alt;
+    final field = find.byKey(const ValueKey('image-alt-text'));
+    for (final focusView in [false, true]) {
+      if (focusView) {
+        expect(c.enterFocusView('img'), isTrue);
+        await t.pump();
+        await t.pump();
+        expect(canvas(t).view!.scale, greaterThan(1), reason: 'the picture is fitted to the area');
+      }
+      await t.tap(field);
+      await t.pump();
+      for (final text in ['Red s', 'Red sq$focusView']) {
+        await t.enterText(field, text);
+        expect(alt(), text, reason: 'no frame and no blur is needed');
+      }
+      expect(c.hasOpenEditorCommits, isFalse, reason: 'an open editor turns Undo and Redo of the page off');
+    }
+    expect(c.focusViewId, 'img');
+  });
+
   testWidgets('the alt text sits below the picture, never over it', (t) async {
     final hash = contentHash(redPng);
     await pump(

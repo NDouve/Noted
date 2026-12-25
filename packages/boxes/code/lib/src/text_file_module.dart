@@ -200,6 +200,8 @@ final class TextFileModule extends BoxModule<TextFileData> {
       device: c.deviceName,
     );
     c.insertBox(box, autofocus: autofocus);
+    // Selected like any inserted file, which ends Focus view so it is seen.
+    if (!autofocus && c.page.node(box.id) != null) c.select(box.id);
   }
 
   @override

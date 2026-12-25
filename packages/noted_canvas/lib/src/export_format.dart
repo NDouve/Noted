@@ -18,7 +18,7 @@ final class ExportFormat {
   const ExportFormat(this.id, this.label, this.extension);
 
   /// One of [text], [markdown], [html], [png], [svg], [csv], [json],
-  /// [original] (the ids a module may list), or [jpeg] and [pdf] (made by the host from a module's
+  /// [xlsx], [original] (the ids a module may list), or [jpeg] and [pdf] (made by the host from a module's
   /// PNG; never passed to a module, and dropped from a module's list).
   final String id;
 
@@ -43,6 +43,9 @@ final class ExportFormat {
   /// (the flow box writes `noted-flow.json`).
   static const ExportFormat json = ExportFormat('json', 'JSON (.json)', 'json');
 
+  /// Box API 0.28.
+  static const ExportFormat xlsx = ExportFormat('xlsx', 'Excel workbook (.xlsx)', 'xlsx');
+
   /// Host-derived from the PNG (see the class comment).
   static const ExportFormat jpeg = ExportFormat('jpeg', 'Image (.jpg)', 'jpg');
   static const ExportFormat pdf = ExportFormat('pdf', 'PDF (.pdf)', 'pdf');
@@ -66,10 +69,14 @@ final class ExportFormat {
 /// other formats (the host names those from the page and the box).
 @immutable
 final class ExportedFile {
-  const ExportedFile(this.name, this.bytes);
+  const ExportedFile(this.name, this.bytes, {this.notice});
 
   final String name;
   final Uint8List bytes;
+
+  /// What the user should know about the file, such as what it leaves out (Box
+  /// API 0.28). The host shows it once the file is saved; null for nothing.
+  final String? notice;
 }
 
 /// What the host gives a module's export (Box API 0.18).

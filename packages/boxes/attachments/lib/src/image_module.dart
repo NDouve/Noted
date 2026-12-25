@@ -50,6 +50,10 @@ final class ImageModule extends BoxModule<ImageData?> {
   @override
   BoxFrameStyle get frameStyle => BoxFrameStyle.framelessUntilSelected;
 
+  /// The picture and its box keep their proportions.
+  @override
+  FocusLayout get focusLayout => FocusLayout.scale;
+
   @override
   int fileAffinity(IncomingFile file) =>
       imageExtensions.contains(file.extension) ? 10 : 0;

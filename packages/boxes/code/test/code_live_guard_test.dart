@@ -232,9 +232,12 @@ void main() {
     codeTest('a type disallowed on the page: no write, nothing decoded, the editor is read-only', (t) async {
       final (c, id, _) = await _pumpSpy(t);
       await _typeFirst(t, 'a');
-      final raw = (c.page.node(id)! as BoxRecord).data;
-      final before = _SpyCodec.decodes;
+      final typed = _dataOf(c, id).text;
       c.disallowedTypes = {CodeCodec.id}; // no frame yet: the editor is still on screen
+      // The session was ended before the set applied; its text was written while typing.
+      final raw = (c.page.node(id)! as BoxRecord).data;
+      expect(_dataOf(c, id).text, typed);
+      final before = _SpyCodec.decodes;
       _firstController(t).replaceSelection('z');
       expect(identical((c.page.node(id)! as BoxRecord).data, raw), isTrue, reason: 'no write');
       expect(_SpyCodec.decodes, before, reason: 'a disallowed record is never decoded (0111)');

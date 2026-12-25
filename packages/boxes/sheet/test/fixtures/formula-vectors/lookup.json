@@ -1,0 +1,3410 @@
+[
+  {
+    "id": "xlookup-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=XLOOKUP(3,A1:A4,B1:B4)",
+    "expected": {
+      "type": "text",
+      "value": "b"
+    },
+    "note": "Proposed text oracle: \"b\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "xlookup-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=XLOOKUP(7,A1:A4,B1:B4)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "xlookup-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=XLOOKUP(\"3\",A1:A4,B1:B4)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "xlookup-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=XLOOKUP(C1,A1:A4,B1:B4)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "xlookup-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=XLOOKUP(2,A1:A4,B1:B4,\"none\")",
+    "expected": {
+      "type": "text",
+      "value": "none"
+    },
+    "note": "Proposed text oracle: \"none\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "xlookup-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=XLOOKUP(3,A1:A4,B1:B4,\"\",0,-1)",
+    "expected": {
+      "type": "text",
+      "value": "c"
+    },
+    "note": "Proposed text oracle: \"c\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "xlookup-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=XLOOKUP(2,A1:A4,B1:B4,\"\",1)",
+    "expected": {
+      "type": "text",
+      "value": "b"
+    },
+    "note": "Proposed text oracle: \"b\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "xlookup-08",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=XLOOKUP(2,A1:A4,B1:B4,\"\",-1)",
+    "expected": {
+      "type": "text",
+      "value": "a"
+    },
+    "note": "Proposed text oracle: \"a\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "xlookup-09",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=XLOOKUP(3,A1:A4,B1:B3)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "xlookup-10",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=XLOOKUP(\"b*\",B1:B4,A1:A4,\"\",2)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "vlookup-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=VLOOKUP(3,A1:B4,2,FALSE)",
+    "expected": {
+      "type": "text",
+      "value": "b"
+    },
+    "note": "Proposed text oracle: \"b\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "vlookup-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=VLOOKUP(2,A1:B4,2,FALSE)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "vlookup-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=VLOOKUP(\"3\",A1:B4,2,FALSE)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "vlookup-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=VLOOKUP(C1,A1:B4,2,FALSE)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "vlookup-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=VLOOKUP(2,A1:B4,2)",
+    "expected": {
+      "type": "text",
+      "value": "a"
+    },
+    "note": "Proposed text oracle: \"a\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "vlookup-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=VLOOKUP(3,A1:B4,0,FALSE)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "vlookup-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=VLOOKUP(3,A1:B4,9,FALSE)",
+    "expected": {
+      "type": "error",
+      "value": "#REF!"
+    },
+    "note": "Proposed error oracle: \"#REF!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "vlookup-08",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=VLOOKUP(0,A1:B4,2)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "hlookup-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=HLOOKUP(3,D1:F2,2,FALSE)",
+    "expected": {
+      "type": "text",
+      "value": "b"
+    },
+    "note": "Proposed text oracle: \"b\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "hlookup-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=HLOOKUP(2,D1:F2,2,FALSE)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "hlookup-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=HLOOKUP(\"3\",D1:F2,2,FALSE)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "hlookup-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=HLOOKUP(C1,D1:F2,2,FALSE)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "hlookup-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=HLOOKUP(2,D1:F2,2)",
+    "expected": {
+      "type": "text",
+      "value": "a"
+    },
+    "note": "Proposed text oracle: \"a\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "hlookup-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=HLOOKUP(3,D1:F2,0,FALSE)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "hlookup-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=HLOOKUP(3,D1:F2,9,FALSE)",
+    "expected": {
+      "type": "error",
+      "value": "#REF!"
+    },
+    "note": "Proposed error oracle: \"#REF!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "hlookup-08",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=HLOOKUP(0,D1:F2,2)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "index-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=INDEX(A1:B4,2,2)",
+    "expected": {
+      "type": "text",
+      "value": "b"
+    },
+    "note": "Proposed text oracle: \"b\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "index-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=INDEX(A1:B4,4,2)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "index-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=INDEX(A1:B4,\"2\",2)",
+    "expected": {
+      "type": "text",
+      "value": "b"
+    },
+    "note": "Proposed text oracle: \"b\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "index-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=INDEX(C1:C1,1)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "index-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=INDEX(A1:B4,5,1)",
+    "expected": {
+      "type": "error",
+      "value": "#REF!"
+    },
+    "note": "Proposed error oracle: \"#REF!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "index-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=INDEX(A1:B4,0,1)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "index-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=INDEX(A1:A4,1)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "match-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=MATCH(3,A1:A4,0)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "match-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=MATCH(4,A1:A4,0)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "match-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=MATCH(\"3\",A1:A4,0)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "match-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=MATCH(C1,A1:A4,0)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "match-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=MATCH(3,A1:A4)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "match-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=MATCH(0,A1:A4)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "match-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=MATCH(\"b*\",B1:B4,0)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "match-08",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "A4": {
+        "type": "number",
+        "value": 7
+      },
+      "B1": {
+        "type": "text",
+        "value": "a"
+      },
+      "B2": {
+        "type": "text",
+        "value": "b"
+      },
+      "B3": {
+        "type": "text",
+        "value": "c"
+      },
+      "B4": {
+        "type": "blank",
+        "value": null
+      },
+      "C1": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "D1": {
+        "type": "number",
+        "value": 1
+      },
+      "E1": {
+        "type": "number",
+        "value": 3
+      },
+      "F1": {
+        "type": "number",
+        "value": 7
+      },
+      "D2": {
+        "type": "text",
+        "value": "a"
+      },
+      "E2": {
+        "type": "text",
+        "value": "b"
+      },
+      "F2": {
+        "type": "text",
+        "value": "c"
+      }
+    },
+    "formula": "=MATCH(3,A1:B4,0)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "choose-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=CHOOSE(2,\"a\",\"b\")",
+    "expected": {
+      "type": "text",
+      "value": "b"
+    },
+    "note": "Proposed text oracle: \"b\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "choose-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=CHOOSE(1,A6)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "choose-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=CHOOSE(\"2\",\"a\",\"b\")",
+    "expected": {
+      "type": "text",
+      "value": "b"
+    },
+    "note": "Proposed text oracle: \"b\"; compare typed output, not display formatting."
+  },
+  {
+    "id": "choose-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=CHOOSE(A7,1,2)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "choose-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=CHOOSE(0,1,2)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "choose-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=CHOOSE(2,1/0,7)",
+    "expected": {
+      "type": "number",
+      "value": 7
+    },
+    "note": "Proposed number oracle: 7; compare typed output, not display formatting."
+  },
+  {
+    "id": "choose-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=CHOOSE(1.9,4,5)",
+    "expected": {
+      "type": "number",
+      "value": 4
+    },
+    "note": "Proposed number oracle: 4; compare typed output, not display formatting."
+  }
+]
