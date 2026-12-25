@@ -27,20 +27,14 @@ Future<void> onNonTextUpdate(
         nonTextUpdate.composing == TextRange.empty &&
         nonTextUpdate.selection.isCollapsed) {
       editorState.selection = Selection.collapsed(
-        Position(
-          path: selection.start.path,
-          offset: nonTextUpdate.selection.start,
-        ),
+        _positionAt(editorState, selection, nonTextUpdate.selection.start),
       );
     }
   } else if (PlatformExtension.isLinux) {
     if (selection != null) {
       await editorState.updateSelectionWithReason(
         Selection.collapsed(
-          Position(
-            path: selection.start.path,
-            offset: nonTextUpdate.selection.start,
-          ),
+          _positionAt(editorState, selection, nonTextUpdate.selection.start),
         ),
       );
     }
@@ -48,10 +42,7 @@ Future<void> onNonTextUpdate(
     if (selection != null) {
       await editorState.updateSelectionWithReason(
         Selection.collapsed(
-          Position(
-            path: selection.start.path,
-            offset: nonTextUpdate.selection.start,
-          ),
+          _positionAt(editorState, selection, nonTextUpdate.selection.start),
         ),
       );
     }
@@ -84,19 +75,20 @@ Future<bool> handleAndroidNonTextUpdate(
     return selectAllCommand.execute(editorState) == KeyEventResult.handled;
   }
 
-  final nonTextUpdateStart = nonTextUpdate.selection.start;
-  final selectionStart = selection.start.offset;
-  if (nonTextUpdateStart != selectionStart) {
+  final caret = _positionAt(
+    editorState,
+    selection,
+    nonTextUpdate.selection.start,
+  );
+  // Noted patch: a selection made backwards, or over more lines, ends too.
+  if (nonTextUpdate.selection.isCollapsed
+      ? selection != Selection.collapsed(caret)
+      : caret != selection.normalized.start) {
     // Noted patch: not awaited, that is for the next frame. The caret moves at
     // once, and what was typed after it doesn't wait.
     unawaited(
       editorState.updateSelectionWithReason(
-        Selection.collapsed(
-          Position(
-            path: selection.start.path,
-            offset: nonTextUpdateStart,
-          ),
-        ),
+        Selection.collapsed(caret),
         reason: SelectionUpdateReason.uiEvent,
       ),
     );
@@ -104,7 +96,30 @@ Future<bool> handleAndroidNonTextUpdate(
     return true;
   }
 
+  // Noted patch: the shortcuts, off during a composition, are back after it.
+  if (nonTextUpdate.composing.isCollapsed) {
+    editorState.selection = selection;
+  }
+
   return false;
+}
+
+/// Noted patch: the place of [offset] in the text the engine has: the lines of
+/// [selection], with a line break between them.
+Position _positionAt(EditorState editorState, Selection selection, int offset) {
+  final nodes = editorState
+      .getNodesInSelection(selection.normalized)
+      .where((n) => n.delta != null)
+      .toList();
+  for (final node in nodes) {
+    final length = node.delta!.length;
+    if (offset <= length || node == nodes.last) {
+      return Position(path: node.path, offset: offset.clamp(0, length));
+    }
+    offset -= length + 1;
+  }
+
+  return selection.normalized.start;
 }
 
 bool _isSelectAllNonTextUpdate(TextEditingDeltaNonTextUpdate nonTextUpdate) {
