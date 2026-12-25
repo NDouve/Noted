@@ -314,15 +314,19 @@ Entries that need repair: 1''';
     // An address the app cut short holds up to 15 characters of a hidden id.
     final short = 'noted:page/${hidden.substring(0, 15)}', shortBox = 'NOTED:Box/${hidden.substring(0, 1).toUpperCase()}';
 
-    test('an address cut short at the end of a line, before … or at the end of a snapshot is left out', () async {
-      final text = 'okapi $short\n- okapi $shortBox… and\n- okapi $short, $seen\nokapi $gone$short$shortBox';
-      const shown = 'okapi \n- okapi … and\n- okapi SHORT, $seen\nokapi ';
+    test('an address cut short anywhere in a snapshot is left out, a whole one the AI can follow stays', () async {
+      final text =
+          'okapi $short\n- okapi $shortBox… and\n- okapi $short: 12 m², $seen; $short, $shortBox (not in a closed room)\n'
+          'okapi $gone$short$shortBox `` [x]($short) ${seen}ab noted:page/ noted:${short}page/${hidden}z';
+      const shown =
+          'okapi \n- okapi … and\n- okapi : 12 m², $seen; ,  (not in a closed room)\n'
+          'okapi  `` [x]() ${seen}ab noted:page/ z';
       for (final type in ['noted.plan', 'noted.map']) {
         put(_open, [_plan('b1', type: type, snapshot: text)]);
         final t = await tools();
-        expect(t.readBox('b1').text, endsWith('\n```\n${shown.replaceFirst('SHORT', short)}\n```'), reason: type);
-        final matches = t.searchEntries('okapi')!.singleWhere((r) => r['id'] == _open)['matches']! as List;
-        expect([for (final m in matches) if ('$m'.contains(RegExp('noted:', caseSensitive: false))) m], [contains('okapi $short,')], reason: type);
+        expect(t.readBox('b1').text, endsWith('\n```\n$shown\n```'), reason: type);
+        expect('${t.searchEntries('okapi')}', isNot(matches('$short(?![0-9a-f])')), reason: type);
+        expect('${t.searchEntries('closed')}', contains(' (not in a closed room)'), reason: type);
         put(_open, [_plan('b1', type: type, snapshot: 'okapi $short')]);
         expect((await tools()).searchEntries(short), isEmpty, reason: type);
       }
@@ -378,10 +382,12 @@ Entries that need repair: 1''';
         final long = 'noted:x ${part * (250000 ~/ part.length)}';
         put(_open, [
           box('code1', 'noted.code', {'language': 'plain', 'text': long}, const Bounds(0, 100, 100, 40)),
+          _plan('plan1', snapshot: long),
         ]);
         final t = await tools();
         final watch = Stopwatch()..start();
         expect(t.readBox('code1').text, endsWith('\n$long\n```'));
+        expect(t.readBox('plan1').isError, isFalse);
         // Milliseconds; a search that is quadratic in the line takes most of a minute.
         expect(watch.elapsed, lessThan(const Duration(seconds: 10)), reason: part);
       }

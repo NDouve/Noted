@@ -552,8 +552,8 @@ final class NotedTools {
   // The link filter of the read-only types, whose text may be code: only a page
   // or box address ([_address]) this caller can't follow is cut, and a markdown
   // link that starts with one keeps its label. Everything else stays as written. Linear in
-  // the length of [s].
-  String _withoutHiddenAddresses(String s) {
+  // the length of [s]. With [cutToo], an address cut short is left out as well.
+  String _withoutHiddenAddresses(String s, {bool cutToo = false}) {
     if (!_notedScheme.hasMatch(s)) return s;
     bool hidden(String href) => _hidden[href.toLowerCase()] ??= _linkTarget(href.toLowerCase()) == null;
     final text = _keepLabels(s, (href) => switch (_address.matchAsPrefix(href)?[0]) {
@@ -563,22 +563,33 @@ final class NotedTools {
     // Built one unit at a time and checked at its end, so an address that a cut
     // joins together is found too.
     final out = <int>[];
+    void dropCut() {
+      while (out.isNotEmpty && _isHexDigit(out.last)) {
+        final from = out.length - _addressMaxLength;
+        final address = _cutAddress.firstMatch(String.fromCharCodes(out.sublist(from < 0 ? 0 : from)))?[0];
+        if (address == null) return;
+        out.length -= address.length;
+      }
+    }
+
     for (final unit in text.codeUnits) {
+      if (cutToo && !_isHexDigit(unit)) dropCut();
       out.add(unit);
       if (out.length <= _idLength || out[out.length - _idLength - 1] != 0x2f) continue;
       final from = out.length - _addressMaxLength;
       final address = _addressAtEnd.firstMatch(String.fromCharCodes(out.sublist(from < 0 ? 0 : from)))?[0];
       if (address != null && hidden(address)) out.length -= address.length;
     }
+    if (cutToo) dropCut();
     return String.fromCharCodes(out);
   }
 
-  // For a stored snapshot, whose lines and cells the app cuts: also without a
-  // page or box address cut short at the end of a line or before "…", since it
-  // can't be told whether the AI may follow it.
-  String _withoutHiddenOrCutAddresses(String s) => _withoutHiddenAddresses(s).splitMapJoin(_cutPlace, onNonMatch: _withoutCutEnd);
+  // For a stored snapshot, whose names and cells the app cuts, with or without a
+  // mark: also without any page or box address of fewer than [_idLength] digits,
+  // since it can't be told whether the AI may follow it.
+  String _withoutHiddenOrCutAddresses(String s) => _withoutHiddenAddresses(s, cutToo: true);
 
-  // The same for a text file's preview, which is cut at its end only.
+  // For a text file's preview, which is cut at its end only.
   String _withoutHiddenOrCutEnd(String s) => _withoutCutEnd(_withoutHiddenAddresses(s));
 
   static String _withoutCutEnd(String s) {
@@ -591,7 +602,8 @@ final class NotedTools {
     }
   }
 
-  static final RegExp _cutPlace = RegExp('[\n…]');
+  static bool _isHexDigit(int unit) => unit >= 0x30 && unit <= 0x39 || (unit | 0x20) >= 0x61 && (unit | 0x20) <= 0x66;
+
   static final RegExp _cutAddress = RegExp('noted:(?:page|box)/[0-9a-f]{1,${_idLength - 1}}\$', caseSensitive: false);
 
   // The addresses asked about so far: a sheet asks for each of its cells.
