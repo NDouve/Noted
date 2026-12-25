@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:noted_core/foreign_files.dart' show ImportException;
@@ -15,14 +16,22 @@ import 'model_words.dart';
 import 'three_mf_model.dart';
 import 'three_mf_package.dart';
 import 'three_mf_settings.dart';
+import 'three_mf_volumes.dart';
 import 'vertex_joiner.dart';
 
 /// Reads a 3MF. Throws an [ImportException] for a file it refuses.
 ModelMesh readThreeMf(Uint8List bytes, ModelLimits limits, {ModelReadMeter? meter}) =>
     _ThreeMfReader(ThreeMfPackage(bytes, limits), limits, meter).read();
 
-/// A mesh at its place in the model.
-typedef _Leaf = ({ThreeMfObject object, ModelTransform transform, int side, String key, String name});
+/// A mesh, or some of its triangles, at its place in the model.
+typedef _Leaf = ({
+  ThreeMfObject object,
+  List<TriangleRange> ranges,
+  ModelTransform transform,
+  int side,
+  String key,
+  String name,
+});
 
 final class _ThreeMfReader {
   _ThreeMfReader(this._package, this._limits, this._meter);
@@ -35,7 +44,12 @@ final class _ThreeMfReader {
   final Map<String, ThreeMfPart> _parts = {};
   final ThreeMfCounts _counts = ThreeMfCounts();
   late final ModelFileUnit _unit;
+  late final String _start;
+
+  /// Bambu Studio's settings, and PrusaSlicer's.
   late final ThreeMfSettings _settings;
+  late final ThreeMfSettings _prusa;
+  final Map<ThreeMfObject, ThreeMfDivision> _divisions = {};
 
   final List<_Leaf> _leaves = [];
   final Set<String> _notes = {};
@@ -47,13 +61,14 @@ final class _ThreeMfReader {
   final Set<ThreeMfObject> _above = {};
 
   ModelMesh read() {
-    final start = _package.startPart();
-    final model = _read(start);
+    _start = _package.startPart();
+    final model = _read(_start);
     _unit = model.unit;
-    _settings = _readSettings();
+    _settings = _readSettings(const [ThreeMfSettings.bambuPart]);
+    _prusa = _readSettings(ThreeMfSettings.prusaParts);
     if (model.items.isEmpty) throw const ImportException('has nothing in its list of what to build');
     for (final (i, item) in model.items.indexed) {
-      _visit(item, start, ModelTransform.identity, '$i', item: item, parentName: '');
+      _visit(item, _start, ModelTransform.identity, '$i', item: item, parentName: '');
     }
     if (_leaves.isEmpty) {
       throw ImportException(
@@ -68,15 +83,19 @@ final class _ThreeMfReader {
 
   ThreeMfPart _read(String name) => _parts[name] ??= readThreeMfPart(_package.text(name), _limits, _counts, _meter);
 
-  /// Settings that can't be read only cost the names.
-  ThreeMfSettings _readSettings() {
+  /// The first of [places] that is there. Settings that can't be read don't
+  /// refuse the file. They cost names, and what they would have left out is
+  /// shown, so it is noted.
+  ThreeMfSettings _readSettings(List<String> places) {
     try {
-      final name = _package.find(ThreeMfSettings.part);
-      if (name == null || _package.sizeOf(name) > ThreeMfSettings.mostBytes) return ThreeMfSettings.none;
-      return ThreeMfSettings.parse(_package.text(name));
+      final name = places.map(_package.find).nonNulls.firstOrNull;
+      if (name == null) return ThreeMfSettings.none;
+      if (_package.sizeOf(name) <= ThreeMfSettings.mostBytes) return ThreeMfSettings.parse(_package.text(name));
     } on ImportException {
-      return ThreeMfSettings.none;
+      // As one that is too large.
     }
+    _notes.add(ModelNote.settings);
+    return ThreeMfSettings.none;
   }
 
   /// Follows [reference], made in the part [from], down to its meshes. Only
@@ -92,9 +111,7 @@ final class _ThreeMfReader {
     required String parentName,
   }) {
     _meter?.steps++;
-    if (++_visits > ModelLimits.componentVisits) {
-      throw ImportException('has more than ${grouped(ModelLimits.componentVisits)} components');
-    }
+    _countVisits(1);
     final path = reference.path;
     final name = path == null ? from : _package.partAt(path);
     final part = _read(name);
@@ -106,8 +123,9 @@ final class _ThreeMfReader {
     if (_above.length > ModelLimits.componentDepth) {
       throw const ImportException('has components nested too deeply to import');
     }
-    if (object.isSupport) {
-      _notes.add(ModelNote.support);
+    final leftOut = object.leftOut;
+    if (leftOut != null) {
+      _notes.add(leftOut);
       return;
     }
     if (_above.length == 1) {
@@ -125,9 +143,10 @@ final class _ThreeMfReader {
     var shown = object.name;
     if (shown.isEmpty && _above.length == 1) shown = _settings.nameOf(item.objectId, object.id);
     if (shown.isEmpty && _above.isEmpty) shown = _settings.nameOf(object.id);
+    if (shown.isEmpty && name == _start) shown = _prusa.nameOf(object.id);
     if (shown.isEmpty) shown = parentName;
     if (object.components.isEmpty) {
-      _addLeaf(object, transform, key, shown);
+      _addMesh(object, name == _start ? _prusa.volumesOf(object.id) : const [], transform, key, shown);
       return;
     }
     _above.add(object);
@@ -137,23 +156,48 @@ final class _ThreeMfReader {
     _above.remove(object);
   }
 
-  void _addLeaf(ThreeMfObject object, ModelTransform transform, String key, String name) {
+  /// Adds the mesh of [object] as one part, or as a part for each of [volumes]
+  /// and one for the triangles in none.
+  void _addMesh(ThreeMfObject object, List<ThreeMfVolume> volumes, ModelTransform transform, String key, String name) {
     final triangles = (object.triangles?.length ?? 0) ~/ 3;
     if (triangles == 0) {
       _notes.add(ModelNote.empty);
       return;
     }
-    if (_leaves.length == ModelLimits.parts) throw tooManyParts();
-    _triangles += triangles;
-    _vertices += object.vertices!.length ~/ 3;
-    if (_triangles > _limits.triangles) throw tooManyTriangles(null, _limits.triangles);
-    if (_vertices > _limits.vertices) throw tooManyCorners(null, _limits.vertices);
-    final side = transform.side;
-    if (side == 0) {
+    // Before anything is counted: what is left out takes no room.
+    if (transform.side == 0) {
       _notes.add(ModelNote.singular);
       return;
     }
-    _leaves.add((object: object, transform: transform, side: side, key: key, name: name));
+    _countVisits(volumes.length);
+    final division = _divisions[object] ??= ThreeMfDivision(volumes, triangles);
+    if (!division.fits) _notes.add(ModelNote.settings);
+    for (final (i, volume) in division.volumes.indexed) {
+      final note = volume.leftOut;
+      if (note != null) {
+        _notes.add(note);
+      } else {
+        _addLeaf(object, [(volume.first, volume.last + 1)], transform, '$key.v$i', volume.name);
+      }
+    }
+    if (division.rest.isNotEmpty) _addLeaf(object, division.rest, transform, key, name);
+  }
+
+  void _addLeaf(ThreeMfObject object, List<TriangleRange> ranges, ModelTransform transform, String key, String name) {
+    if (_leaves.length == ModelLimits.parts) throw tooManyParts();
+    final triangles = ranges.fold(0, (sum, range) => sum + range.$2 - range.$1);
+    _triangles += triangles;
+    // A few triangles of a large mesh don't use all of its corners.
+    _vertices += math.min(object.vertices!.length ~/ 3, 3 * triangles);
+    if (_triangles > _limits.triangles) throw tooManyTriangles(null, _limits.triangles);
+    if (_vertices > _limits.vertices) throw tooManyCorners(null, _limits.vertices);
+    _leaves.add((object: object, ranges: ranges, transform: transform, side: transform.side, key: key, name: name));
+  }
+
+  void _countVisits(int more) {
+    _visits += more;
+    if (_visits <= ModelLimits.componentVisits) return;
+    throw ImportException('has more than ${grouped(ModelLimits.componentVisits)} components');
   }
 
   ModelMesh _build() {
@@ -161,16 +205,18 @@ final class _ThreeMfReader {
     final out = mesh.triangle;
     for (final leaf in _leaves) {
       final vertices = leaf.object.vertices!, triangles = leaf.object.triangles!, transform = leaf.transform;
-      for (var i = 0; i < triangles.length; i += 3) {
-        for (var corner = 0; corner < 3; corner++) {
-          // One that mirrors turns the triangle round.
-          final from = 3 * triangles[i + (leaf.side < 0 ? 2 - corner : corner)];
-          final x = vertices[from], y = vertices[from + 1], z = vertices[from + 2];
-          out[3 * corner] = transform.x(x, y, z);
-          out[3 * corner + 1] = transform.y(x, y, z);
-          out[3 * corner + 2] = transform.z(x, y, z);
+      for (final (first, end) in leaf.ranges) {
+        for (var i = 3 * first; i < 3 * end; i += 3) {
+          for (var corner = 0; corner < 3; corner++) {
+            // One that mirrors turns the triangle round.
+            final from = 3 * triangles[i + (leaf.side < 0 ? 2 - corner : corner)];
+            final x = vertices[from], y = vertices[from + 1], z = vertices[from + 2];
+            out[3 * corner] = transform.x(x, y, z);
+            out[3 * corner + 1] = transform.y(x, y, z);
+            out[3 * corner + 2] = transform.z(x, y, z);
+          }
+          mesh.addTriangle();
         }
-        mesh.addTriangle();
       }
       if (!mesh.endPart(leaf.key, leaf.name)) _notes.add(ModelNote.empty);
     }

@@ -266,6 +266,90 @@ Uint8List buildZip(
   return Uint8List.fromList([...out.takeBytes(), ...central.takeBytes(), ...end.buffer.asUint8List()]);
 }
 
+/// A zip laid out byte for byte as miniz writes it, whose source this follows.
+/// Common to both forms: the local headers have no checksum and sizes, bit 3 of
+/// the flags says that a data descriptor with them follows each entry, and the
+/// names are UTF-8.
+///
+/// Without [zip64]: `mz_zip_writer_add_staged_open` and `..._finish` in the
+/// `src/miniz/miniz.c` of PrusaSlicer 2.4.2 and 2.7.4, BambuStudio 1.9 and
+/// OrcaSlicer's main branch. For a model of up to 16 GiB, as they announce it,
+/// it sets 20 bytes aside in the local header: a field 0x9999 of zeros, to be
+/// replaced if the model gets that large. There is no zip64 record.
+///
+/// With [zip64]: `mz_zip_writer_add_read_buf_callback` and
+/// `mz_zip_writer_finalize_archive` of miniz 3.0.2 for the same announcement.
+/// Every entry has an empty zip64 field, 64-bit sizes in its descriptor, and
+/// the archive ends with a zip64 record and its locator, though all the 32-bit
+/// fields hold their values.
+Uint8List minizZip(List<(String, List<int>)> entries, {required bool zip64}) {
+  final out = BytesBuilder(), central = BytesBuilder();
+  Uint8List numbers(List<(int bytes, int value)> all) {
+    final bytes = BytesBuilder();
+    for (final (size, value) in all) {
+      for (var i = 0; i < size; i++) {
+        bytes.addByte(i < 6 ? (value >> (8 * i)) & 0xFF : 0);
+      }
+    }
+    return bytes.takeBytes();
+  }
+
+  for (final (name, data) in entries) {
+    final nameBytes = utf8.encode(name), packed = ZLibEncoder(raw: true).convert(data), offset = out.length;
+    final crc = zipCrc32(data), size = zip64 ? 8 : 4;
+    final localExtra = switch (zip64) {
+      true => numbers([(2, 1), (2, 0)]),
+      false when name.endsWith('.model') => numbers([(2, 0x9999), (2, 16), (8, 0), (8, 0)]),
+      _ => Uint8List(0),
+    };
+    final centralExtra = zip64 ? localExtra : Uint8List(0);
+    // The version needed, the flags, deflate, and a time and date.
+    const common = [(2, 20), (2, 0x0808), (2, 8), (2, 0x6000), (2, 0x5B99)];
+    out
+      ..add(
+        numbers([(4, 0x04034b50), ...common, (4, 0), (4, 0), (4, 0), (2, nameBytes.length), (2, localExtra.length)]),
+      )
+      ..add(nameBytes)
+      ..add(localExtra)
+      ..add(packed)
+      ..add(numbers([(4, 0x08074b50), (4, crc), (size, packed.length), (size, data.length)]));
+    central
+      ..add(numbers([(4, 0x02014b50), (2, 0), ...common, (4, crc), (4, packed.length), (4, data.length)]))
+      // No comment, disk 0, no attributes.
+      ..add(numbers([(2, nameBytes.length), (2, centralExtra.length), (2, 0), (2, 0), (2, 0), (4, 0), (4, offset)]))
+      ..add(nameBytes)
+      ..add(centralExtra);
+  }
+  final place = out.length, size = central.length, count = entries.length;
+  out.add(central.takeBytes());
+  if (zip64) {
+    final record = out.length;
+    out
+      ..add(numbers([(4, 0x06064b50), (8, 44), (2, 0x031E), (2, 45), (4, 0), (4, 0)]))
+      ..add(numbers([(8, count), (8, count), (8, size), (8, place)]))
+      ..add(numbers([(4, 0x07064b50), (4, 0), (8, record), (4, 1)]));
+  }
+  out.add(numbers([(4, 0x06054b50), (2, 0), (2, 0), (2, count), (2, count), (4, size), (4, place), (2, 0)]));
+  return out.takeBytes();
+}
+
+/// `Metadata/Slic3r_PE_model.config` for one object, as PrusaSlicer writes it:
+/// its name, and the first and last triangle, name and type of its volumes.
+String prusaSettings(int object, String name, List<(int, int, String, String)> volumes) => [
+  '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n <object id="$object" instances_count="1">\n',
+  '  <metadata type="object" key="name" value="$name"/>\n',
+  for (final (first, last, name, type) in volumes) ...[
+    '  <volume firstid="$first" lastid="$last">\n',
+    if (name.isNotEmpty) '   <metadata type="volume" key="name" value="$name"/>\n',
+    if (type == 'ParameterModifier') '   <metadata type="volume" key="modifier" value="1"/>\n',
+    '   <metadata type="volume" key="volume_type" value="$type"/>\n',
+    '   <metadata type="volume" key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n',
+    '   <mesh edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>\n',
+    '  </volume>\n',
+  ],
+  ' </object>\n</config>\n',
+].join();
+
 // What was read.
 
 /// The width, depth and height of all of [mesh].

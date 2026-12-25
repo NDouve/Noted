@@ -35,26 +35,42 @@ final class ModelBounds {
   String toString() => 'ModelBounds($min, $max)';
 }
 
+/// The bounds of each part of a mesh, found once: a mesh never changes, and a
+/// snap needs them at every move of the pointer.
+final Expando<List<ModelBounds>> _partBounds = Expando();
+
 /// The bounds of the triangles of the parts whose keys are in [shown], or of
 /// all without it. Null when there are none.
 ModelBounds? boundsOf(ModelMesh mesh, {Set<String>? shown}) {
+  final each = _partBounds[mesh] ??= [for (final part in mesh.parts) _boundsOfPart(mesh, part)];
+  ModelBounds? all;
+  for (final (i, part) in mesh.parts.indexed) {
+    if (shown != null && !shown.contains(part.key)) continue;
+    all = all == null ? each[i] : _around(all, each[i]);
+  }
+  return all;
+}
+
+ModelBounds _around(ModelBounds a, ModelBounds b) => ModelBounds(
+  (x: math.min(a.min.x, b.min.x), y: math.min(a.min.y, b.min.y), z: math.min(a.min.z, b.min.z)),
+  (x: math.max(a.max.x, b.max.x), y: math.max(a.max.y, b.max.y), z: math.max(a.max.z, b.max.z)),
+);
+
+ModelBounds _boundsOfPart(ModelMesh mesh, ModelPart part) {
   final positions = mesh.positions, corners = mesh.corners;
   var minX = double.infinity, minY = double.infinity, minZ = double.infinity;
   var maxX = double.negativeInfinity, maxY = double.negativeInfinity, maxZ = double.negativeInfinity;
-  for (final part in shownParts(mesh, shown)) {
-    final end = 3 * (part.firstTriangle + part.triangles);
-    for (var i = 3 * part.firstTriangle; i < end; i++) {
-      final at = 3 * corners[i];
-      final x = positions[at], y = positions[at + 1], z = positions[at + 2];
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-      if (z < minZ) minZ = z;
-      if (z > maxZ) maxZ = z;
-    }
+  final end = 3 * (part.firstTriangle + part.triangles);
+  for (var i = 3 * part.firstTriangle; i < end; i++) {
+    final at = 3 * corners[i];
+    final x = positions[at], y = positions[at + 1], z = positions[at + 2];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
   }
-  if (minX > maxX) return null;
   return ModelBounds((x: minX, y: minY, z: minZ), (x: maxX, y: maxY, z: maxZ));
 }
 
@@ -79,9 +95,10 @@ final class SharpEdges {
   int get length => parts.length;
 }
 
-/// The cosine of 30 degrees, and a little for rounding, so that an edge of just
-/// 30 degrees is sharp.
-const double _sharp = 0.8660254037844387 + 1e-9;
+/// The cosine of 30 degrees, and more than the rounding of the numbers in a
+/// binary STL makes of it, so that an edge of just 30 degrees is sharp. It is
+/// that of 29.99 degrees.
+const double _sharp = 0.8660254037844387 + 1e-4;
 
 /// Finds the sharp edges of [mesh]. The work and memory grow only with the
 /// number of triangles, whatever the shape: edges are sorted by counting.

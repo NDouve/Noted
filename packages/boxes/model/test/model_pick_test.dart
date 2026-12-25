@@ -205,6 +205,75 @@ void main() {
       expect(hit?.point, (x: 0, y: 0, z: 90));
     });
 
+    test('a wall in front covers a corner from a millionth of the model’s size on', () {
+      // The model is 1,000 across; its corner to the back is at 10, 10, 0.
+      for (final (gap, seen) in [(0.0009, true), (0.0011, false)]) {
+        final mesh = _meshOf([
+          [
+            ...const [10.0, 10.0, 0.0],
+            ...const [610.0, 10.0, 0.0],
+            ...const [10.0, 810.0, 0.0],
+          ],
+          [
+            ...[0.0, 0.0, gap],
+            ...[30.0, 0.0, gap],
+            ...[0.0, 30.0, gap],
+          ],
+        ]);
+        expect(boundsOf(mesh)!.diagonal, closeTo(1014, 1));
+        final back = SnapCorners(vertices: Uint32List.fromList([0]), parts: Uint32List(1));
+        final hit = snapToCorner(mesh, back, _camera(ModelTurn.top), 110, 90, radius: 5);
+        expect(hit == null, !seen, reason: '$gap');
+      }
+    });
+
+    test('a side seen from its edge doesn’t show its corner, one just beside that does', () {
+      for (final (turn, seen) in [(1.1e-9, true), (0.9e-9, false)]) {
+        final mesh = _meshOf([
+          [0, 0, 0, 100 * turn, 0, 100, 0, 100, 0],
+        ]);
+        final hit = snapToCorner(
+          mesh,
+          SnapCorners(vertices: Uint32List.fromList([0]), parts: Uint32List(1)),
+          _camera(ModelTurn.top),
+          100,
+          100,
+          radius: 5,
+        );
+        expect(hit != null, seen, reason: '$turn');
+      }
+    });
+
+    /// Snaps to the tips of [count] cones of [sides] sides in a row, from the
+    /// first of them. A plate covers all but the last.
+    ModelHit? tips(int count, int sides) {
+      List<double> cone(int i) => [
+        for (var side = 0; side < sides; side++) ...[
+          ...[i * 0.1, 0, 0],
+          for (final angle in [2 * pi * side / sides, 2 * pi * (side + 1) / sides]) ...[
+            i * 0.1 + 0.04 * cos(angle),
+            0.04 * sin(angle),
+            -1,
+          ],
+        ],
+      ];
+      // The last cone comes first in the file.
+      final mesh = _meshOf([for (var i = count - 1; i >= 0; i--) cone(i), box(0.1 * count + 0.85, 2, 1, -1, -1, 5)]);
+      final places = [for (var part = 0; part < count; part++) mesh.corners[3 * mesh.parts[part].firstTriangle]];
+      final corners = SnapCorners(
+        vertices: Uint32List.fromList(places),
+        parts: Uint32List.fromList([for (var part = 0; part < count; part++) part]),
+      );
+      return snapToCorner(mesh, corners, _camera(ModelTurn.top), 100, 100, radius: 20);
+    }
+
+    test('looks at 4,096 sides, those of the nearest corners', () {
+      // Fifteen covered corners take 3,840 sides, the sixteenth the rest.
+      expect(tips(16, 256)?.part, 0);
+      expect(tips(17, 256), isNull);
+      expect(tips(1, 256)?.part, 0);
+    });
+
     test('looks past many covered corners, up to a limit', () {
       Solid behind(int count) => [for (var i = 0; i < count; i++) ...box(1, 1, 1, 10 + 0.01 * i, 20, 10)];
       // Eight corners each, behind a plate whose own corner is farther away.

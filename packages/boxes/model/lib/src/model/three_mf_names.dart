@@ -12,6 +12,7 @@ abstract final class ThreeMfNamespace {
   static const Set<String> core = {'${_base}core/2013/01', '${_base}core/2015/02'};
   static const String production = '${_base}production/2015/06';
   static const String materials = '${_base}material/2015/02';
+  static const String cura = 'http://software.ultimaker.com/xml/cura/3mf/2015/10';
   static const String _triangleSets = '${_base}trianglesets/2021/07';
 
   /// What the namespaces of encrypted models begin with.

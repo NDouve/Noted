@@ -114,6 +114,19 @@ void main() {
         final mesh = _read(_cube(build: item(1, transform: flat) + item(1)));
         expect([...keysOf(mesh), ...mesh.notes], ['1', ModelNote.singular], reason: flat);
       }
+      // Nor does it take room: not one in itself, and not two that only flatten
+      // together, by rounding.
+      const thin = '1 0 0 0 1 0 0 1 1e-7 0 0 0';
+      for (final (inner, outer) in [('1 0 0 0 1 0 0 0 0 0 0 0', null), (thin, thin)]) {
+        final mesh = _read(
+          _cube(
+            resources: objectXml(2, components([component(1, transform: inner), component(1)])),
+            build: item(1) + item(2, transform: outer),
+          ),
+          limits: smallLimits(triangles: 24, vertices: 16),
+        );
+        expect([...keysOf(mesh), ...mesh.notes], ['0', '1.1', ModelNote.singular], reason: '$outer');
+      }
       // Very small, or very flat, isn't flat.
       final small = _read(_cube(build: item(1, transform: '1e-9 0 0 0 1e-9 0 0 0 1e-14 0 0 0')));
       expect(small.triangleCount, 12);
@@ -209,6 +222,8 @@ void main() {
       final good = bambuSettings(4, 'Hook', []);
       for (final settings in [
         good.substring(0, good.length - 12),
+        good.replaceFirst('<object', '<object/>' * ModelLimits.objects + '<object'),
+        good.replaceFirst('</object>', '${'<part id="1"/>' * (ModelLimits.componentVisits + 1)}</object>'),
         '<!DOCTYPE a>$good',
         '',
         good.replaceFirst('<object', '<object ${[for (var i = 0; i < 65; i++) 'a$i=""'].join(' ')}'),
@@ -216,8 +231,13 @@ void main() {
         good.replaceFirst('id="4"', 'id="four"'),
         good + ' ' * (9 << 20),
       ]) {
-        expect(namesOf(_read(model, more: {'Metadata/model_settings.config': settings})), ['Part 1']);
+        for (final place in ['Metadata/model_settings.config', 'Metadata/Slic3r_PE_model.config']) {
+          // They may have named supports, which are now shown.
+          final mesh = _read(model, more: {place: settings});
+          expect([...namesOf(mesh), ...mesh.notes], ['Part 1', ModelNote.settings]);
+        }
       }
+      expect(_read(model).notes, isEmpty);
     });
 
     test('names are on one line, in their own order, and cut', () {
@@ -240,6 +260,188 @@ void main() {
       expect(_read(_cube(resources: '<m:colorgroup id="7"><m:color color="#FF0000"/></m:colorgroup>')).notes, [
         ModelNote.materials,
       ]);
+    });
+  });
+
+  group('PrusaSlicer’s volumes', () {
+    // Five cubes in a row in one mesh, of 12 triangles each.
+    final model = modelXml(
+      resources: objectXml(7, meshXml([for (var i = 0; i < 5; i++) ...box(1, 1, 1, 10.0 * i)])),
+      build: item(7, transform: moveBy(100, 0, 0)),
+    );
+    ModelMesh read(String settings, {String place = 'Metadata/Slic3r_PE_model.config', String? of}) =>
+        _read(of ?? model, more: {place: settings});
+    double left(ModelMesh mesh, String key) => boundsOf(mesh, shown: {key})!.min.x;
+
+    test('are parts with their own names; what is in none is the object’s', () {
+      final mesh = read(prusaSettings(7, 'Rack', [(12, 23, 'Shelf', 'ModelPart'), (36, 47, '', 'ModelPart')]));
+      expectWhole(mesh);
+      expect([...keysOf(mesh)], ['0.v0', '0.v1', '0']);
+      expect(namesOf(mesh), ['Shelf', 'Part 2', 'Rack']);
+      expect([for (final key in keysOf(mesh)) left(mesh, key)], [110, 130, 100]);
+      expect([for (final part in mesh.parts) part.triangles], [12, 12, 36]);
+      expect(boundsOf(mesh, shown: {'0'})!.max.x, 141);
+      expect(mesh.notes, isEmpty);
+    });
+
+    test('that aren’t parts are left out and noted', () {
+      for (final (type, note) in [
+        ('SupportBlocker', ModelNote.support),
+        ('SupportEnforcer', ModelNote.support),
+        ('ParameterModifier', ModelNote.modifier),
+        ('NegativeVolume', ModelNote.modifier),
+        ('1', ModelNote.modifier),
+      ]) {
+        final mesh = read(prusaSettings(7, 'Rack', [(0, 11, 'a', type), (12, 59, 'b', 'ModelPart')]));
+        // Its place in the file stays its place.
+        expect([...keysOf(mesh), ...namesOf(mesh), ...mesh.notes], ['0.v1', 'b', note], reason: type);
+        expect(left(mesh, '0.v1'), 110);
+      }
+      expect(
+        () => read(prusaSettings(7, 'Rack', [(0, 59, 'a', 'SupportBlocker')])),
+        refuses('has nothing to show besides supports and modifiers'),
+      );
+    });
+
+    test('older files only mark a modifier, and the type comes before the mark', () {
+      final old = prusaSettings(7, 'Rack', [
+        (0, 11, 'a', 'ParameterModifier'),
+        (12, 59, 'b', 'ModelPart'),
+      ]).replaceAll(RegExp('.*volume_type.*\n'), '');
+      final mesh = read(old);
+      expect([...keysOf(mesh), ...mesh.notes], ['0.v1', ModelNote.modifier]);
+      expect(keysOf(read(old.replaceAll('key="modifier" value="1"', 'key="modifier" value="0"'))), ['0.v0', '0.v1']);
+      final both = prusaSettings(7, 'Rack', [(0, 11, 'a', 'ParameterModifier'), (12, 59, 'b', 'ModelPart')]);
+      final part = both.replaceAll('value="ParameterModifier"', 'value="ModelPart"');
+      expect(keysOf(read(part)), ['0.v0', '0.v1']);
+    });
+
+    test('that don’t fit the mesh leave the object whole, and that is noted', () {
+      const support = 'SupportBlocker';
+      for (final volumes in [
+        [(0, 12, 'a', support), (12, 59, 'b', 'ModelPart')],
+        [(12, 59, 'b', 'ModelPart'), (0, 12, 'a', support)],
+        [(11, 0, 'a', support)],
+        [(0, 60, 'a', support)],
+        [(60, 60, 'a', support)],
+        [(-1, 11, 'a', support)],
+        [(0, 4294967295, 'a', support)],
+      ]) {
+        final mesh = read(prusaSettings(7, 'Rack', volumes));
+        expect([...keysOf(mesh), ...namesOf(mesh), ...mesh.notes], ['0', 'Rack', ModelNote.settings]);
+        expect(mesh.triangleCount, 60);
+      }
+      final one = read(prusaSettings(7, 'Rack', [(59, 59, 'a', 'ModelPart')]));
+      expect([for (final part in one.parts) part.triangles], [1, 59]);
+    });
+
+    test('are found in SuperSlicer’s and Slic3r’s settings, once', () {
+      final settings = prusaSettings(7, 'Rack', [(0, 59, 'a', 'ModelPart')]);
+      for (final place in ['Metadata/SuperSlicer_model.config', 'Metadata/Slic3r_model.config']) {
+        expect(keysOf(read(settings, place: place)), ['0.v0']);
+        final both = _read(model, more: {'Metadata/Slic3r_PE_model.config': settings, place: settings});
+        expect([...keysOf(both), ...both.notes], ['0.v0']);
+      }
+    });
+
+    test('belong to a mesh of the start part, wherever it is used', () {
+      final settings = {
+        'Metadata/Slic3r_PE_model.config': prusaSettings(1, 'Pair', [
+          (0, 5, 'a', 'ModelPart'),
+          (6, 11, 'b', 'SupportBlocker'),
+        ]),
+        'a.model': modelXml(resources: objectXml(1, meshXml(box(1, 1, 1)), name: 'Other')),
+      };
+      final mesh = _read(
+        _cube(
+          resources: objectXml(2, components([component(1), component(1, path: '/a.model'), component(1)])),
+          build: item(2),
+        ),
+        more: settings,
+      );
+      expect([...keysOf(mesh), ...namesOf(mesh)], ['0.0.v0', '0.1', '0.2.v0', 'a', 'Other', 'a']);
+    });
+
+    test('count toward the caps by what is shown, and by how many there are', () {
+      final settings = prusaSettings(7, 'Rack', [(0, 11, 'a', 'SupportBlocker'), (12, 23, 'b', 'ModelPart')]);
+      final twice = model.replaceFirst('</build>', '${item(7)}</build>');
+      ModelMesh limited(int triangles, int vertices) => _read(
+        twice,
+        more: {'Metadata/Slic3r_PE_model.config': settings},
+        limits: smallLimits(triangles: triangles, vertices: vertices),
+      );
+      // 48 of 60 triangles, two times. Of the corners at most 36 are the
+      // shelf's, and 40 the rest's.
+      expect(limited(96, 152).triangleCount, 96);
+      expect(() => limited(95, 152), refuses('more than 95 triangles'));
+      expect(() => limited(96, 151), refuses('more than 151 corners'));
+
+      final many = objectXml(7, meshXml([for (var i = 0; i < 90; i++) ...box(1, 1, 1, 2.0 * i)]));
+      String built(int items) => modelXml(resources: many, build: item(7) * items);
+      final all = {
+        'Metadata/Slic3r_PE_model.config': prusaSettings(7, 'Rack', [
+          for (var i = 0; i < 1001; i++) (i, i, '', i < 1000 ? 'SupportBlocker' : 'ModelPart'),
+        ]),
+      };
+      // 1,002 for each: the item and its volumes.
+      expect(_read(built(19), more: all).parts, hasLength(38));
+      expect(() => _read(built(20), more: all), refuses('has more than 20,000 components'));
+    });
+
+    test('and there are at most 1,000 parts', () {
+      final all = {
+        'Metadata/Slic3r_PE_model.config': prusaSettings(7, 'Rack', [
+          for (var i = 0; i < 1000; i++) (i, i, '', 'ModelPart'),
+        ]),
+      };
+      String built(int cubes) => modelXml(
+        resources: objectXml(7, meshXml([for (var i = 0; i < cubes; i++) ...box(1, 1, 1, 2.0 * i)])),
+        build: item(7),
+      );
+      expect(() => _read(built(90), more: all), refuses('has more than 1,000 parts'));
+    });
+  });
+
+  group('Cura’s settings of a mesh', () {
+    const cura = 'http://software.ultimaker.com/xml/cura/3mf/2015/10';
+    String setting(String name, String value) =>
+        '<metadatagroup><metadata name="cura:extruder_nr">0</metadata><metadata name="$name">$value</metadata>'
+        '</metadatagroup>';
+    ModelMesh read(String metadata, {String attributes = 'xmlns:cura="$cura"'}) => _read(
+      _cube(
+        attributes: attributes,
+        resources: objectXml(2, '$metadata${meshXml(box(9, 9, 9))}'),
+        build: item(2) + item(1),
+      ),
+    );
+
+    test('say which aren’t parts', () {
+      for (final (name, note) in [
+        ('support_mesh', ModelNote.support),
+        ('anti_overhang_mesh', ModelNote.support),
+        ('infill_mesh', ModelNote.modifier),
+        ('cutting_mesh', ModelNote.modifier),
+      ]) {
+        for (final value in ['True', 'true', '1', ' True\n', 'T<!-- -->rue']) {
+          final mesh = read(setting('cura:$name', value));
+          expect([...keysOf(mesh), ...mesh.notes], ['1', note], reason: '$name $value');
+        }
+        for (final value in ['False', '0', '', 'True story, and a long one']) {
+          final mesh = read(setting('cura:$name', value));
+          expect([...keysOf(mesh), ...mesh.notes], ['0', '1'], reason: '$name $value');
+        }
+      }
+    });
+
+    test('are Cura’s by their namespace', () {
+      expect(keysOf(read(setting('c:support_mesh', 'True'), attributes: 'xmlns:c="$cura"')), ['1']);
+      // Files from before the prefix was declared.
+      expect(keysOf(read(setting('cura:support_mesh', 'True'), attributes: '')), ['1']);
+      for (final name in ['support_mesh', 'v:support_mesh', 'cura:other', 'cura:']) {
+        expect(keysOf(read(setting(name, 'True'), attributes: 'xmlns:v="urn:v"')), ['0', '1'], reason: name);
+      }
+      final elsewhere = _cube().replaceFirst('<resources>', '${setting('cura:support_mesh', 'True')}<resources>');
+      expect(keysOf(_read(elsewhere)), ['0']);
     });
   });
 

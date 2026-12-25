@@ -58,6 +58,9 @@ void main() {
     expect(boundsOf(mesh, shown: {'0'}), const ModelBounds((x: 0, y: 0, z: 0), (x: 1, y: 2, z: 3)));
     expect(boundsOf(mesh, shown: {'1', 'no such part'})!.center, (x: -15, y: 5, z: 5));
     expect(boundsOf(mesh, shown: {}), isNull);
+    // Found once for each part, and still right for others afterward.
+    expect(boundsOf(mesh, shown: {'1'})!.min.x, -20);
+    expect(boundsOf(_meshOf([box(5, 5, 5)]))!.max.x, 5);
     expect(boundsOf(mesh, shown: {'0'})!.diagonal, math.sqrt(14));
   });
 
@@ -118,6 +121,30 @@ void main() {
     expect(_edges(_bar(64)).length, 128);
   });
 
+  test('an edge of just 30 degrees is sharp in the rounded numbers of a binary STL', () {
+    final random = math.Random(9);
+    for (var i = 0; i < 400; i++) {
+      final radius = 2 + 100 * random.nextDouble(), turn = random.nextDouble();
+      final x = 400 * random.nextDouble() - 200, y = 400 * random.nextDouble() - 200;
+      List<double> at(int side, double z) => [
+        x + radius * math.cos(2 * math.pi * side / 12 + turn),
+        y + radius * math.sin(2 * math.pi * side / 12 + turn),
+        z,
+      ];
+      final tube = [
+        for (var side = 0; side < 12; side++) ...[
+          ...[...at(side, 0), ...at((side + 1) % 12, 0), ...at((side + 1) % 12, 20)],
+          ...[...at(side, 0), ...at((side + 1) % 12, 20), ...at(side, 20)],
+        ],
+      ];
+      final mesh = readStl(binaryStl(tube), ModelLimits.desktop);
+      // Two open rims and twelve edges between the sides.
+      expect(sharpEdgesOf(mesh).length, 36, reason: 'radius $radius at $x, $y');
+    }
+    // Yet not one that is a little less.
+    expect(_edges(_fold(29.98)).length, 4);
+  });
+
   test('an edge with one triangle or more than two is sharp', () {
     // Three flat triangles on one edge.
     const fan = [
@@ -152,6 +179,26 @@ void main() {
     final bent = square(1);
     bent[4] = bent[10] = 0.0018 * 1.0;
     expect(_corners(bent), 5);
+  });
+
+  test('two edges are in line up to a turn of about 0.1 degrees', () {
+    for (final (turn, count) in [(0.0019, 4), (0.0021, 5)]) {
+      // A flat shape with four corners, and one on a side that turns by that.
+      final fan = [
+        for (final [a, b, c, d] in [
+          [0.0, 0.0, 10.0, 0.0],
+          [10.0, 0.0, 20.0, 10 * turn],
+          [20.0, 10 * turn, 20.0, 20.0],
+          [20.0, 20.0, 0.0, 20.0],
+          [0.0, 20.0, 0.0, 0.0],
+        ]) ...[
+          ...[a, b, 0.0],
+          ...[c, d, 0.0],
+          ...[10.0, 10.0, 0.0],
+        ],
+      ];
+      expect(_corners(fan), count, reason: '$turn');
+    }
   });
 
   test('a sliver the wrong way back is a corner, not a line', () {

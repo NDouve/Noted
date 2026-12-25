@@ -7,6 +7,7 @@ import 'package:noted_core/foreign_files.dart';
 import 'decimal_number.dart';
 import 'model_file_unit.dart';
 import 'model_limits.dart';
+import 'model_mesh.dart';
 import 'model_read_meter.dart';
 import 'model_transform.dart';
 import 'model_words.dart';
@@ -29,13 +30,14 @@ final class ThreeMfReference {
 
 /// An object of a model part: a mesh, or a group of components.
 final class ThreeMfObject {
-  ThreeMfObject(this.id, this.name, {required this.isSupport});
+  ThreeMfObject(this.id, this.name, this.leftOut);
 
   final int id;
   final String name;
 
-  /// Whether it only holds the print up.
-  final bool isSupport;
+  /// Why it is left out, as a [ModelNote]: it only holds the print up, or only
+  /// changes how others are printed. Null when it is shown.
+  String? leftOut;
 
   /// Three coordinates for each vertex, three vertices for each triangle. Null
   /// for a group.
@@ -72,7 +74,7 @@ ThreeMfPart readThreeMfPart(String xml, ModelLimits limits, ThreeMfCounts counts
 
 /// The elements that are open. Everything under [skip] is skipped, so an
 /// element counts only where the format has it.
-enum _In { model, resources, object, mesh, vertices, triangles, components, build, skip }
+enum _In { model, resources, object, mesh, vertices, triangles, components, settings, setting, build, skip }
 
 final class _PartReader implements XmlHandler {
   _PartReader(this._limits, this._counts, this._meter);
@@ -87,6 +89,10 @@ final class _PartReader implements XmlHandler {
   ThreeMfObject? _object;
   bool _hasComponents = false;
   int _highestVertex = -1;
+
+  /// The setting of Cura that is being read, and the start of its value.
+  String? _setting;
+  String _value = '';
 
   @override
   void start(String name, Map<String, String> attributes) {
@@ -104,6 +110,9 @@ final class _PartReader implements XmlHandler {
         if (_highestVertex >= (object.vertices?.length ?? 0) ~/ 3) {
           throw const ImportException('has a triangle with a corner that doesn’t exist');
         }
+      case _In.setting:
+        final value = _value.trim().toLowerCase();
+        if (value == 'true' || value == '1') _object!.leftOut ??= _curaMeshes[_setting];
       case _In.object:
         _object = null;
       default:
@@ -111,7 +120,10 @@ final class _PartReader implements XmlHandler {
   }
 
   @override
-  void text(String text) {}
+  void text(String text) {
+    if (_open.isEmpty || _open.last != _In.setting || _value.length > 20) return;
+    _value += text.length > 20 ? text.substring(0, 20) : text;
+  }
 
   _In _root(String name, Map<String, String> attributes) {
     if (found) throw const ImportException('has XML that can’t be read');
@@ -161,6 +173,12 @@ final class _PartReader implements XmlHandler {
         if (_object!.vertices != null || _hasComponents) throw _twoShapes;
         _hasComponents = true;
         return _In.components;
+      case (_In.object, 'metadatagroup'):
+        return _In.settings;
+      case (_In.settings, 'metadata'):
+        _setting = _curaSetting(attributes['name'] ?? '');
+        _value = '';
+        return _In.setting;
       case (_In.mesh, 'vertices'):
         if (_object!.vertices!.length > 0) throw _twoShapes;
         return _In.vertices;
@@ -180,6 +198,25 @@ final class _PartReader implements XmlHandler {
     return _In.skip;
   }
 
+  /// What Cura has instead of object types: settings of a mesh, with "True" as
+  /// their value. Their names are those of Cura's setting definitions
+  /// (fdmprinter.def.json), written by its ThreeMFWriter.py.
+  static const Map<String, String> _curaMeshes = {
+    'support_mesh': ModelNote.support,
+    'anti_overhang_mesh': ModelNote.support,
+    'infill_mesh': ModelNote.modifier,
+    'cutting_mesh': ModelNote.modifier,
+  };
+
+  /// The name of a setting of Cura without its prefix, or null for another's.
+  String? _curaSetting(String name) {
+    final colon = name.indexOf(':');
+    if (colon < 0) return null;
+    final prefix = name.substring(0, colon);
+    final isCura = prefix == 'cura' || _names.namespaceOfPrefix(prefix) == ThreeMfNamespace.cura;
+    return isCura ? name.substring(colon + 1) : null;
+  }
+
   static const ImportException _twoShapes = ImportException('has an object with two shapes');
 
   static ImportException _tooMany(String what, int most) => ImportException('has more than ${grouped(most)} $what');
@@ -192,7 +229,7 @@ final class _PartReader implements XmlHandler {
     part.objects[id] = _object = ThreeMfObject(
       id,
       shownName(attributes['name'] ?? ''),
-      isSupport: type == 'support' || type == 'solidsupport',
+      type == 'support' || type == 'solidsupport' ? ModelNote.support : null,
     );
     _hasComponents = false;
   }

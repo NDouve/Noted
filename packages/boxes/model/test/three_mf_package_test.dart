@@ -146,6 +146,22 @@ void main() {
     });
   });
 
+  test('a zip as miniz writes it is read, in both of its forms', () {
+    final entries = [
+      ('[Content_Types].xml', bytesOf('<Types/>')),
+      ('_rels/.rels', bytesOf(relationships('/3D/3dmodel.model'))),
+      ('3D/3dmodel.model', bytesOf(_model)),
+      ('Metadata/Slic3r_PE_model.config', bytesOf(prusaSettings(1, 'Hook', [(0, 11, 'Hook', 'ModelPart')]))),
+    ];
+    for (final zip64 in [false, true]) {
+      final mesh = _read(minizZip(entries, zip64: zip64));
+      expect([mesh.triangleCount, ...sizeOf(mesh), ...namesOf(mesh)], [12, 1, 1, 1, 'Hook']);
+    }
+    // The cap on parts holds in the longer form too.
+    final many = [...entries, for (var i = 0; i < ModelLimits.zipParts; i++) ('$i', const <int>[])];
+    expect(() => _read(minizZip(many, zip64: true)), refuses('has too many parts'));
+  });
+
   test('what isn’t a zip is refused', () {
     expect(() => _read(Uint8List(0)), refuses('can’t be read'));
     expect(() => _read(binaryStl(box(1, 1, 1))), refuses('can’t be read'));

@@ -73,7 +73,8 @@ ModelHit? pickPoint(ModelMesh mesh, ModelCamera camera, double x, double y, {Set
 const int _together = 64;
 const int _mostCorners = 512;
 
-/// How many sides of one corner are looked at, and of all of them.
+/// How many sides of one corner are looked at, and of all of them. The nearest
+/// corners come first, each with all of its own.
 const int _sidesOfCorner = 256;
 const int _mostSides = 4096;
 
@@ -124,8 +125,9 @@ ModelHit? snapToCorner(
   for (var from = 0; from < near.length && sidesLeft > 0; from += _together) {
     final batch = near.sublist(from, math.min(from + _together, near.length));
     final vertices = [for (final corner in batch) corners.vertices[corner.index]];
-    final sides = _sidesOf(mesh, view, vertices, partIsShown, sidesLeft);
-    sidesLeft -= sides.length;
+    final batchParts = {for (final corner in batch) corners.parts[corner.index]};
+    final (sides, :all) = _sidesOf(mesh, view, vertices, batchParts, sidesLeft);
+    sidesLeft = all ? sidesLeft - sides.length : 0;
     final first = _firstSeen(mesh, view, sides, behind, partIsShown);
     if (first == null) continue;
     return ModelHit(
@@ -138,20 +140,20 @@ ModelHit? snapToCorner(
 }
 
 /// The sides at [vertices] that aren't looked at from their edge, each by a
-/// place on it, from left to right.
-List<_Side> _sidesOf(ModelMesh mesh, _Projection view, List<int> vertices, List<bool> partIsShown, int most) {
+/// place on it, from left to right. When there are more than [most], those of
+/// the last corners are left out, and `all` is false. The corners are of [parts].
+(List<_Side>, {bool all}) _sidesOf(ModelMesh mesh, _Projection view, List<int> vertices, Set<int> parts, int most) {
   final cornerOf = {for (final (i, vertex) in vertices.indexed) vertex: i};
   final counts = List.filled(vertices.length, 0);
   final lowest = vertices.reduce(math.min), highest = vertices.reduce(math.max);
   final sides = <_Side>[], out = view.out;
-  for (final (i, part) in mesh.parts.indexed) {
-    if (!partIsShown[i]) continue;
+  for (final part in parts.map((i) => mesh.parts[i])) {
     final end = 3 * (part.firstTriangle + part.triangles);
     for (var at = 3 * part.firstTriangle; at < end; at++) {
       final vertex = mesh.corners[at];
       if (vertex < lowest || vertex > highest) continue;
       final corner = cornerOf[vertex];
-      if (corner == null || counts[corner] == _sidesOfCorner || sides.length == most) continue;
+      if (corner == null || counts[corner] == _sidesOfCorner) continue;
       view.project(at ~/ 3);
       if (_isOnEdge(out)) continue;
       counts[corner]++;
@@ -163,7 +165,15 @@ List<_Side> _sidesOf(ModelMesh mesh, _Projection view, List<int> vertices, List<
       sides.add((corner: corner, x: out[own] + by * dx, y: out[own + 1] + by * dy, depth: out[own + 2] + by * dDepth));
     }
   }
-  return sides..sort((a, b) => a.x.compareTo(b.x));
+  final all = sides.length <= most;
+  if (!all) {
+    var kept = 0, last = 0;
+    while (kept + counts[last] <= most) {
+      kept += counts[last++];
+    }
+    sides.removeWhere((side) => side.corner >= last);
+  }
+  return (sides..sort((a, b) => a.x.compareTo(b.x)), all: all);
 }
 
 /// Whether the triangle [t] is looked at from its edge, but for rounding.
@@ -185,10 +195,9 @@ int? _firstSeen(ModelMesh mesh, _Projection view, List<_Side> sides, double behi
     if (!partIsShown[i]) continue;
     final end = part.firstTriangle + part.triangles;
     for (var triangle = part.firstTriangle; triangle < end; triangle++) {
-      view.project(triangle);
+      // Most triangles are above or below, which is found first.
+      if (!view.projectBetween(triangle, low, high)) continue;
       if (out[2] <= farthest && out[5] <= farthest && out[8] <= farthest) continue;
-      if (out[1] < low && out[4] < low && out[7] < low) continue;
-      if (out[1] > high && out[4] > high && out[7] > high) continue;
       final left = math.min(out[0], math.min(out[3], out[6])), right = math.max(out[0], math.max(out[3], out[6]));
       if (right < sides.first.x || left > sides.last.x) continue;
       for (var j = _firstFrom(sides, left); j < sides.length && sides[j].x <= right; j++) {
@@ -231,19 +240,46 @@ double _depthAt(Float64List t, double x, double y) {
 /// Puts vertices on the view of a camera: right and up from one place on it,
 /// and toward the viewer, in logical pixels.
 final class _Projection {
-  _Projection(this._mesh, ModelCamera camera, double x, double y)
-    : _center = camera.center,
-      _right = _times(camera.turn.toRight, camera.scale),
-      _up = _times(camera.turn.toTop, camera.scale),
-      _viewer = _times(camera.turn.toViewer, camera.scale),
-      _x = x - camera.width / 2,
-      _y = camera.height / 2 - y;
+  _Projection(ModelMesh mesh, ModelCamera camera, double x, double y)
+    : this._(
+        mesh.positions,
+        mesh.corners,
+        camera.center,
+        _times(camera.turn.toRight, camera.scale),
+        _times(camera.turn.toTop, camera.scale),
+        _times(camera.turn.toViewer, camera.scale),
+        x - camera.width / 2,
+        camera.height / 2 - y,
+      );
 
-  final ModelMesh _mesh;
-  final ModelPoint _center;
-  final ModelPoint _right;
-  final ModelPoint _up;
-  final ModelPoint _viewer;
+  _Projection._(
+    this._positions,
+    this._corners,
+    ModelPoint center,
+    ModelPoint right,
+    ModelPoint up,
+    ModelPoint viewer,
+    this._x,
+    this._y,
+  ) : _cx = center.x,
+      _cy = center.y,
+      _cz = center.z,
+      _rx = right.x,
+      _ry = right.y,
+      _rz = right.z,
+      _ux = up.x,
+      _uy = up.y,
+      _uz = up.z,
+      _vx = viewer.x,
+      _vy = viewer.y,
+      _vz = viewer.z;
+
+  final Float64List _positions;
+  final Uint32List _corners;
+  final double _cx, _cy, _cz;
+  final double _rx, _ry, _rz;
+  final double _ux, _uy, _uz;
+  final double _vx, _vy, _vz;
   final double _x;
   final double _y;
 
@@ -253,16 +289,31 @@ final class _Projection {
   static ModelPoint _times(ModelPoint axis, double by) => (x: axis.x * by, y: axis.y * by, z: axis.z * by);
 
   void project(int triangle) {
-    projectVertex(_mesh.corners[3 * triangle], 0);
-    projectVertex(_mesh.corners[3 * triangle + 1], 3);
-    projectVertex(_mesh.corners[3 * triangle + 2], 6);
+    projectVertex(_corners[3 * triangle], 0);
+    projectVertex(_corners[3 * triangle + 1], 3);
+    projectVertex(_corners[3 * triangle + 2], 6);
   }
 
   void projectVertex(int vertex, int at) {
-    final p = _mesh.positions;
-    final x = p[3 * vertex] - _center.x, y = p[3 * vertex + 1] - _center.y, z = p[3 * vertex + 2] - _center.z;
-    out[at] = x * _right.x + y * _right.y + z * _right.z - _x;
-    out[at + 1] = x * _up.x + y * _up.y + z * _up.z - _y;
-    out[at + 2] = x * _viewer.x + y * _viewer.y + z * _viewer.z;
+    final p = _positions;
+    final x = p[3 * vertex] - _cx, y = p[3 * vertex + 1] - _cy, z = p[3 * vertex + 2] - _cz;
+    out[at] = x * _rx + y * _ry + z * _rz - _x;
+    out[at + 1] = x * _ux + y * _uy + z * _uz - _y;
+    out[at + 2] = x * _vx + y * _vy + z * _vz;
+  }
+
+  /// Whether some of the triangle can be between [low] and [high]. Only then it
+  /// is projected.
+  bool projectBetween(int triangle, double low, double high) {
+    final a = _upOf(_corners[3 * triangle]), b = _upOf(_corners[3 * triangle + 1]);
+    final c = _upOf(_corners[3 * triangle + 2]);
+    if ((a < low && b < low && c < low) || (a > high && b > high && c > high)) return false;
+    project(triangle);
+    return true;
+  }
+
+  double _upOf(int vertex) {
+    final p = _positions;
+    return (p[3 * vertex] - _cx) * _ux + (p[3 * vertex + 1] - _cy) * _uy + (p[3 * vertex + 2] - _cz) * _uz - _y;
   }
 }
