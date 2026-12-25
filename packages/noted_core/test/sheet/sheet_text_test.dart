@@ -246,6 +246,27 @@ void main() {
       expect(utf8.encode(text).length, lessThan(sheetTextBytes + 1024));
     });
 
+    test('a first row too long for one answer ends early, and the columns it has no room for are listed', () {
+      // 505 bytes a cell: 32 fit.
+      final json = mainOf([
+        List.filled(38, 'x' * 500),
+        ['y', for (var i = 1; i < 38; i++) 'last$i'],
+      ]);
+      final lines = linesOf(json);
+      final heading = RegExp(r'^Main!A1:([A-Z]+)\d+$').firstMatch(lines[3])!;
+      final shown = lines[4].split('\t').length - 1;
+      expect(shown, inInclusiveRange(20, 37));
+      expect(columnLetters(shown - 1), heading[1]);
+      expect(lines[5].split('\t').length - 1, shown);
+      // Every filled cell is shown, or in a range that is named.
+      final next = columnLetters(shown);
+      expect(restOf(lines).first, startsWith("'Main'!$next"));
+      final rest = [for (final range in restOf(lines)) textOf(json, range: range)].join();
+      for (var i = shown; i < 38; i++) {
+        expect(rest, contains('last$i'), reason: 'column ${columnLetters(i)}');
+      }
+    });
+
     test('a header is given again up to 4 KiB', () {
       List<String> below(int length) => rowsOf(
         mainOf([
