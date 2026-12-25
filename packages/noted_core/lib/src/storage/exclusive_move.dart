@@ -832,11 +832,18 @@ String _leaf(String p) => p.split(RegExp(r'[\\/]')).last;
 /// same coordinated body, immediately after the OS call succeeded: a folder put
 /// in its place while the coordinator returns is not taken for it. `folder` is
 /// set only for [CreateOutcome.created].
-Future<({CreateOutcome outcome, MadeFolder? folder})> createFolderExclusiveMade(String path) async {
+///
+/// [stillAllowed], when given, is asked inside the grant, synchronously right
+/// before the OS call: false makes nothing and is [CreateOutcome.busy].
+Future<({CreateOutcome outcome, MadeFolder? folder})> createFolderExclusiveMade(
+  String path, {
+  bool Function()? stillAllowed,
+}) async {
   try {
     return await coordinated(
       CoordinatedWrite([CoordinationIntent(folderOf(path), CoordinationKind.write)]),
       () async {
+        if (stillAllowed != null && !stillAllowed()) return (outcome: CreateOutcome.busy, folder: null);
         final outcome = createFolderExclusiveUncoordinated(path);
         return (outcome: outcome, folder: outcome == CreateOutcome.created ? madeFolder(path) : null);
       },
@@ -877,6 +884,36 @@ Future<bool> removeMadeFolderIfIntact(MadeFolder made, {bool Function()? stillAl
     if (stillAllowed != null && !stillAllowed()) return false;
     if (!madeFolderIntact(made)) return false;
     Directory(made.path).deleteSync();
+    return true;
+  },
+);
+
+/// Whether a plain folder is at [path]: not a link, junction or other reparse
+/// point, nor a placeholder. For a folder with no identity. Never throws.
+bool plainFolder(String path) {
+  try {
+    final info = rawFileInfo(path);
+    return info != null && info.isDirectory && !info.isLink && !info.reparse && !info.placeholder;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Removes the folder at [path], whoever made it, only when it is plain and
+/// empty (asked inside the grant, right before the OS call, after
+/// [stillAllowed]). Never recursive, so content that arrives in between makes
+/// the call fail instead. True when removed; false when anything refused, and
+/// the folder is left. Throws [StorageBusy] or a [FileSystemException] from the
+/// call.
+Future<bool> removeEmptyFolder(String path, {bool Function()? stillAllowed}) => coordinated(
+  CoordinatedWrite([
+    CoordinationIntent(folderOf(path), CoordinationKind.write),
+    CoordinationIntent(path, CoordinationKind.delete),
+  ]),
+  () async {
+    if (stillAllowed != null && !stillAllowed()) return false;
+    if (!madeFolderIntact(madeFolder(path))) return false;
+    Directory(path).deleteSync();
     return true;
   },
 );

@@ -701,6 +701,44 @@ void suite() {
       expect(await removeMadeFolderIfIntact(made), isTrue);
       expect(Directory(p('a')).existsSync(), isFalse);
     });
+
+    test('createFolderExclusiveMade makes nothing when stillAllowed says no', () async {
+      final made = await createFolderExclusiveMade(p('a'), stillAllowed: () => false);
+      expect(made.outcome, CreateOutcome.busy);
+      expect(made.folder, isNull);
+      expect(Directory(p('a')).existsSync(), isFalse);
+    });
+
+    for (final identity in [true, false]) {
+      test('removeEmptyFolder removes a plain, empty folder ${identity ? '' : 'with no identity '}only while allowed', () async {
+        debugNoFolderIdentity = !identity;
+        Directory(p('a')).createSync();
+        expect(await removeEmptyFolder(p('a'), stillAllowed: () => false), isFalse);
+        expect(plainFolder(p('a')), isTrue);
+        final f = File(p('a${sep}x.txt'))..writeAsStringSync('x');
+        expect(await removeEmptyFolder(p('a')), isFalse);
+        expect(f.readAsStringSync(), 'x');
+        f.deleteSync();
+        expect(await removeEmptyFolder(p('a')), isTrue);
+        expect(Directory(p('a')).existsSync(), isFalse);
+        expect(await removeEmptyFolder(p('a')), isFalse, reason: 'nothing there');
+        expect(plainFolder(p('a')), isFalse);
+      });
+    }
+
+    test('removeEmptyFolder leaves a link to an empty folder, and a file, as they are', () async {
+      File(p('f')).writeAsStringSync('f');
+      expect(await removeEmptyFolder(p('f')), isFalse);
+      expect(File(p('f')).readAsStringSync(), 'f');
+      Directory(p('target')).createSync();
+      if (!linkTo(p('a'), p('target'))) {
+        markTestSkipped('links can not be made here');
+        return;
+      }
+      expect(await removeEmptyFolder(p('a')), isFalse);
+      expect(plainFolder(p('a')), isFalse);
+      expect(Link(p('a')).existsSync(), isTrue);
+    });
   });
 }
 
