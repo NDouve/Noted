@@ -36,14 +36,15 @@ noted_connector health [--port PORT]
 /// Runs the command line [arguments]. Standard output gets the owner key from
 /// `init` and `replace-owner` and from nothing else. The server runs until [stop].
 ///
-/// [isLockHeld] says whether a second process is refused the lock of a data folder.
+/// [isLockHeld] says whether a second process is refused the lock of a data folder. It
+/// has no default: the program's own is [isLockHeldByProgram].
 Future<int> runConnector(
   List<String> arguments, {
   required StringSink out,
   required StringSink err,
   Future<void>? stop,
   Map<String, String>? environment,
-  Future<bool> Function(String dataPath) isLockHeld = _isLockHeld,
+  required Future<bool> Function(String dataPath) isLockHeld,
 }) async {
   try {
     final first = arguments.firstOrNull;
@@ -90,7 +91,10 @@ const String _filingFlag = '--onedrive-filing';
 // Asked by a server of the program it is itself, never by a person.
 const String _lockCommand = 'is-lock-refused';
 
-Future<bool> _isLockHeld(String dataPath) async {
+/// Whether a second noted_connector is refused the lock of [dataPath]. On macOS and
+/// Linux it starts the program it runs in once more, so only noted_connector may use
+/// it: another one, a test's for example, may never end with these arguments.
+Future<bool> isLockHeldByProgram(String dataPath) async {
   if (Platform.isWindows) return DataFolder.isLockRefused(dataPath);
   final program = Platform.resolvedExecutable, name = program.split('/').last;
   final ProcessResult result;

@@ -13,6 +13,7 @@ import 'package:noted_connector/src/tokens.dart';
 import 'package:noted_core/noted_core_read.dart' show binderFileName;
 
 import 'support/faulty_files.dart';
+import 'support/listening.dart';
 
 void main() {
   late Directory temp;
@@ -242,9 +243,7 @@ void main() {
       final out = StringBuffer(), err = StringBuffer();
       final stop = Completer<void>();
       final ended = runConnector(start(), out: out, err: err, stop: stop.future, isLockHeld: isHeld);
-      while (!'$err'.contains('Listening')) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
+      await untilListening(ended, err);
       expect('$err', allOf(contains('Data folder: ${Directory(data).resolveSymbolicLinksSync()}'), contains('Binder folder: ')));
       expect('$err', contains('Listening on 127.0.0.1 port '));
       final port = RegExp(r'port (\d+)').firstMatch('$err')![1]!;
@@ -268,9 +267,7 @@ void main() {
           start({'binder-root': null, 'storage': 'onedrive'}),
           out: StringBuffer(), err: err, stop: stop.future, environment: {'NOTED_MS_CLIENT_ID': ?id}, isLockHeld: isHeld, //
         );
-        while (!'$err'.contains('Listening')) {
-          await Future<void>.delayed(const Duration(milliseconds: 5));
-        }
+        await untilListening(ended, err);
         expect('$err', contains('Binders: on OneDrive, filing to inboxes off\n'));
         final port = RegExp(r'port (\d+)').firstMatch('$err')![1]!;
         expect((await run(['health', '--port', port])).$1, 0);
@@ -289,9 +286,7 @@ void main() {
         ['--onedrive-filing', ...start({'binder-root': null, 'storage': 'onedrive'})],
         out: StringBuffer(), err: err, stop: stop.future, environment: const {}, isLockHeld: isHeld, //
       );
-      while (!'$err'.contains('Listening')) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
+      await untilListening(ended, err);
       expect('$err', contains('Binders: on OneDrive, filing to inboxes on\n'));
       stop.complete();
       expect(await ended, 0);
