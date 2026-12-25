@@ -858,6 +858,28 @@ void main() {
       await nb.deleteRequestedBySteward(inbox, request.id, '');
       expect(asked, [open]);
     });
+
+    test('a request naming a box this device can not run says why, and keeps it', () async {
+      final code = await connected();
+      final c = nb.current!;
+      final page = nb.currentId!;
+      final inbox = boxOf(stewardInboxTypeId)!;
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 900, 300, 40));
+      c.insertBox(note);
+      await nb.flush();
+      expect((await tool(code, 'request_delete', {'page_id': page, 'box_id': note.id, 'reason': 'old'})).ok, isTrue);
+      final data = (nb.modules.codecs.resolve(c.page.node(inbox)! as BoxRecord) as LiveBox).data! as StewardInboxData;
+      final request = data.entries.firstWhere((e) => e.type == 'delete_request').id;
+      expect(nb.stewardDeleteTarget(inbox, request).box, note.id);
+      final newer = note.withContent(data: const RawJson.trusted('{"later":[1, 2]}'), dataVersion: 99, snapshotText: '', newRev: newId());
+      c.applyExternal(c.page.replaceNode(newer));
+      Matcher says(String text) => throwsA(isA<NotebookException>().having((e) => e.message, 'message', text));
+      await expectLater(nb.deleteRequestedBySteward(inbox, request, ''), says('This box was set up by a newer version of Noted.'));
+      c.applyExternal(c.page.replaceNode(note));
+      nb.modules.codecs.setEnabled('noted.note', false);
+      await expectLater(nb.deleteRequestedBySteward(inbox, request, ''), says("This box can't be changed."));
+      expect(c.page.node(note.id)!.toRaw(), note.toRaw());
+    });
   });
 
   test('in the binder file: a second steward box is foreign and a conflicted migrated box only restricts (curator stage 1)', () async {
