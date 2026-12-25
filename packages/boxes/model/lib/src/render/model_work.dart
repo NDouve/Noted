@@ -1,0 +1,151 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:noted_core/foreign_files.dart' show ImportException;
+
+import '../../model_model.dart';
+import 'model_renderer.dart';
+
+/// The most pixels of a view, while it moves and at rest.
+const int mostMovingPixels = 480000;
+const int mostPixels = 2500000;
+
+/// `ModelRaster.mostWork` while a view moves: about a tenth of a second.
+const int _mostMovingWork = 100000000;
+
+/// The reason, after a file's name, when the reader ran out of memory.
+const String needsMemory = 'can’t be opened with the memory this device has';
+
+/// The model and all that is done with it, on whichever thread this is.
+final class ModelWork {
+  factory ModelWork(ModelMesh mesh) {
+    final edges = sharpEdgesOf(mesh);
+    return ModelWork._(ModelShape(mesh, edges), snapCornersOf(mesh, edges));
+  }
+
+  /// Reads a file. Throws only an [ImportException], whatever goes wrong.
+  factory ModelWork.read(Uint8List bytes, ModelFormat format, ModelLimits limits) {
+    try {
+      return ModelWork(readModel(bytes, format, limits));
+    } on ImportException {
+      rethrow;
+    } on OutOfMemoryError {
+      throw const ImportException(needsMemory);
+    } on Object {
+      throw const ImportException('can’t be read');
+    }
+  }
+
+  ModelWork._(this._shape, this._corners);
+
+  final ModelShape _shape;
+  final SnapCorners _corners;
+  final ModelRaster _raster = ModelRaster();
+  ModelShape? _lighter;
+  Uint32List _pixels = Uint32List(0);
+
+  ModelMesh get _mesh => _shape.mesh;
+
+  late final ModelDescription description = ModelDescription(
+    format: _mesh.format,
+    fileUnit: _mesh.unit,
+    bounds: boundsOf(_mesh)!,
+    parts: [
+      for (final part in _mesh.parts)
+        ModelPartDescription(
+          key: part.key,
+          name: part.name,
+          triangles: part.triangles,
+          bounds: boundsOf(_mesh, shown: {part.key})!,
+        ),
+    ],
+    triangles: _mesh.triangleCount,
+    skipped: _mesh.skipped,
+    notes: _mesh.notes,
+    heldBytes: _mostHeld,
+  );
+
+  /// The model, 12 bytes for a vertex's place on the screen, the lighter mesh
+  /// with up to three vertices for a triangle, and for each pixel its depth,
+  /// shade and color.
+  int get _mostHeld {
+    final isLight = _mesh.triangleCount <= mostMovingTriangles && _shape.edges.length <= mostMovingEdges;
+    return _shape.bytes +
+        _corners.vertices.lengthInBytes +
+        _corners.parts.lengthInBytes +
+        12 * _mesh.vertexCount +
+        (isLight ? 0 : mostMovingTriangles * (3 * 24 + 12) + 12 * mostMovingEdges) +
+        9 * mostPixels;
+  }
+
+  /// What is held now, for tests.
+  int get heldBytes =>
+      _shape.bytes +
+      _corners.vertices.lengthInBytes +
+      _corners.parts.lengthInBytes +
+      _raster.bytes +
+      _pixels.lengthInBytes +
+      (_lighter == null || identical(_lighter!.mesh, _mesh) ? 0 : _lighter!.bytes);
+
+  /// Makes the lighter mesh, so that the first view that moves needn't wait.
+  void prepare() => _lighter ??= lighterShape(_shape);
+
+  /// [send] gets the frame's bytes, which the next drawing overwrites.
+  T draw<T>(ModelDrawRequest request, T Function(int width, int height, Uint8List rgba, bool isComplete) send) {
+    if (request.moving) prepare();
+    final (width, height) = framePixels(request.camera, request.pixelRatio, moving: request.moving);
+    _raster.draw(
+      request.moving ? _lighter! : _shape,
+      request.camera,
+      width,
+      height,
+      hidden: request.hidden,
+      mostWork: request.moving ? _mostMovingWork : ModelRaster.mostWork,
+    );
+    if (_pixels.length < width * height) _pixels = Uint32List(width * height);
+    _raster.writeRgba(_pixels);
+    return send(width, height, Uint8List.sublistView(_pixels, 0, width * height), _raster.isComplete);
+  }
+
+  ModelHit? pick(ModelPickRequest request) {
+    final ModelPickRequest(:camera, :x, :y, :snapWithin, :hidden) = request;
+    final shown = hidden.isEmpty
+        ? null
+        : {
+            for (final part in _mesh.parts)
+              if (!hidden.contains(part.key)) part.key,
+          };
+    if (snapWithin != null) {
+      final corner = snapToCorner(_mesh, _corners, camera, x, y, radius: snapWithin, shown: shown);
+      if (corner != null) return corner;
+    }
+    return pickPoint(_mesh, camera, x, y, shown: shown);
+  }
+
+  ModelPicture picture(ModelPictureRequest request) {
+    final camera = request.camera;
+    return makeModelPicture(camera.width, camera.height, (width, height) {
+      _raster.draw(_shape, camera, width, height, hidden: request.hidden);
+      return _raster.shades;
+    });
+  }
+}
+
+/// The size of a frame: the screen's pixels, half of them each way while it
+/// moves, and fewer for a view with more than the cap.
+(int, int) framePixels(ModelCamera camera, double pixelRatio, {required bool moving}) {
+  final ratio = moving ? pixelRatio / 2 : pixelRatio;
+  final width = camera.width * ratio, height = camera.height * ratio;
+  // Also false for what isn't a number.
+  if (!(width > 0 && height > 0 && width < 1e9 && height < 1e9)) return (1, 1);
+  final longest = math.max(width, height);
+  final fit = math.min(
+    1.0,
+    math.min(math.sqrt((moving ? mostMovingPixels : mostPixels) / (width * height)), ModelRaster.mostSide / longest),
+  );
+  return (math.max(1, (width * fit).floor()), math.max(1, (height * fit).floor()));
+}

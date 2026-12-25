@@ -4,8 +4,8 @@
 
 import 'dart:math' as math;
 
+import 'model_geometry.dart';
 import 'model_file_unit.dart';
-import 'model_items.dart';
 
 /// The units a model's lengths are shown in: to 0.01 mm or 0.001 in. The code
 /// is the value in the data.

@@ -147,7 +147,7 @@ void main() {
 
   test('a view is kept exactly, and forgotten whole', () {
     final kept = ModelView.tryOf(
-      turn: (x: 0.6, y: 0, z: 0, w: 0.8),
+      turn: const ModelTurn.stored(0.6, 0, 0, 0.8),
       center: point(0.1 + 0.2, 1 / 3, -1e-9),
       span: 1e7 / 3,
     )!;

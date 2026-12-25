@@ -9,12 +9,11 @@ import 'dart:typed_data';
 import 'package:noted_core/noted_core.dart' show NotedLinkKind, isBoxPicture, parseNotedLink;
 
 import 'json_value.dart';
+import 'model_camera.dart';
 import 'model_data_limits.dart';
 import 'model_data_text.dart';
+import 'model_geometry.dart';
 import 'model_mesh.dart';
-
-/// A point or a size in the file's own unit and axes, never rounded.
-typedef ModelPoint = ({double x, double y, double z});
 
 /// How far apart two points are, in their unit.
 double modelDistance(ModelPoint a, ModelPoint b) {
@@ -49,9 +48,6 @@ enum ModelBackground {
   static ModelBackground? tryParse(Object? json) => values.where((background) => background.name == json).firstOrNull;
 }
 
-/// How a model is turned: a quaternion.
-typedef ModelTurn = ({double x, double y, double z, double w});
-
 /// A view of a model that was kept.
 final class ModelView {
   const ModelView._(this.turn, this.center, this.span);
@@ -74,7 +70,7 @@ final class ModelView {
       final center = readPoint(middle);
       if (center == null) return null;
       return tryOf(
-        turn: (x: x.toDouble(), y: y.toDouble(), z: z.toDouble(), w: w.toDouble()),
+        turn: ModelTurn.stored(x.toDouble(), y.toDouble(), z.toDouble(), w.toDouble()),
         center: center,
         span: span.toDouble(),
       );

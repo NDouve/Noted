@@ -5,6 +5,7 @@
 import 'package:noted_core/noted_core.dart' as core show newId;
 
 import 'json_value.dart';
+import 'model_geometry.dart';
 import 'model_data.dart';
 import 'model_data_limits.dart';
 import 'model_data_text.dart';

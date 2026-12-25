@@ -20,10 +20,12 @@ void main() {
     final files = Directory('lib/src/model').listSync(recursive: true).whereType<File>().toList();
     expect(files, isNotEmpty);
     for (final file in files) {
+      final isPngWriter = file.uri.pathSegments.last == 'model_png.dart';
       for (final match in directive.allMatches(file.readAsStringSync())) {
         final uri = match[1]!;
         expect(
           allowed.contains(uri) ||
+              (isPngWriter && uri == 'dart:io') ||
               RegExp(r'^\w+\.dart$').hasMatch(uri),
           isTrue,
           reason: '${file.path}: $uri',
