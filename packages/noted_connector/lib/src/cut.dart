@@ -28,19 +28,32 @@ String cutAnswer(String tool, RemoteOutput output) {
     const note = 'Cut: this is the start of the box. The rest is too long to read here; the user can open it in Noted.';
     return made(data.substring(0, _most(data.length, (n) => made(data.substring(0, n), note))), note);
   }
-  const note =
-      'Cut: this is the start of the page. Read the boxes that are cut or missing with read_box: `boxes` has their ids, '
-      'the first ones if there are many.';
+  const note = 'Cut: this is the start of the page. Read the boxes that are cut or missing with read_box: `boxes` has ';
   // Room for the ids first, then what is left for the text.
-  List<String> after(int length) => [
-    for (final b in output.boxes)
-      if (b.end > length) b.id,
-  ].take(_mostBoxes).toList();
-  String page(int n) => made(data.substring(0, n), note, after(n));
+  String page(int n) {
+    final ids = <String>[];
+    var room = _mostOfIds, all = true;
+    for (final b in output.boxes) {
+      if (b.end <= n) continue;
+      final length = jsonEncode(b.id).length + 1;
+      if (length > room || ids.length == _mostBoxes) {
+        all = false;
+        if (ids.length == _mostBoxes) break;
+        continue;
+      }
+      room -= length;
+      ids.add(b.id);
+    }
+    return made(data.substring(0, n), '$note${all ? 'their ids.' : 'the ids of some of them, and there are more.'}', ids);
+  }
+
   return page(_most(data.length, page));
 }
 
+// What the ids of the boxes may take of an answer: how many, and their length
+// as JSON. An id is as long as the page file has it.
 const int _mostBoxes = 500;
+const int _mostOfIds = maxAnswer ~/ 2;
 
 // The largest n up to [length] whose answer fits. A text is never cut inside
 // a character: JSON writes half of one as six characters, so the whole one fits too.

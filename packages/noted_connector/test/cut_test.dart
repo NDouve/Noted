@@ -50,6 +50,26 @@ void main() {
     expect(cut('read_page', page, boxes)['boxes'], hasLength(500));
   });
 
+  test('ids of any length leave the answer within its limit, and it says when there are more', () {
+    List<Object?> ids(List<String> of) {
+      // The first box alone is too long, so every box is cut or missing.
+      final (page, boxes) = pageOf([for (final id in of) (id, 'text\n' * (id == of.first ? 40000 : 1))]);
+      final json = cut('read_page', page, boxes);
+      final named = json['boxes']! as List<Object?>;
+      final note = json['note']! as String;
+      expect(note, named.length == of.length ? endsWith('`boxes` has their ids.') : endsWith('some of them, and there are more.'));
+      return named;
+    }
+
+    expect(ids(['a', 'b', 'c', 'd']), ['a', 'b', 'c', 'd']);
+    // One that can't be named doesn't hide the others.
+    expect(ids(['x' * 200000, 'b', 'c', 'd']), ['b', 'c', 'd']);
+    expect(ids([for (var i = 0; i < 9; i++) '$i${'x' * 20000}']), hasLength(3));
+    // Written as JSON each of these is six times as long.
+    expect(ids(['\u0001' * 30000, 'b', 'c', 'd']), ['b', 'c', 'd']);
+    expect(ids([for (var i = 0; i < 600; i++) '$i']), hasLength(500));
+  });
+
   test('a long box is cut, says so, and half a character is never left', () {
     // The cut falls inside a character in one of the two.
     for (final before in ['', 'a']) {
