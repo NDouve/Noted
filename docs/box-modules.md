@@ -110,6 +110,12 @@ The plan box exports PNG: the whole plan with its visible layers, over a legend
 with the scale and the layers' names. What is left out is in the notice
 (`ExportedFile.notice`).
 
+The visual box exports PNG and CSV. It works its result out first, from the
+other boxes in `ExportContext.page` or its own file, and holds it until the
+picture is drawn. The CSV has every row of the result, also those the chart
+leaves out. The slicers that filter it are in the notice. Without a chart it
+throws an `ExportRefused` that says why.
+
 A codec takes a steward's writes through `stewardWrite` (Box API 0.19): a
 `StewardWrite` with markdown `content` for a note box, or with `ops` (the flow
 wire ops, Box API 0.20) for a flow box. Return null for a write the type

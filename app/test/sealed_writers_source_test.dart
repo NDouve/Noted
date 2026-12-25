@@ -181,6 +181,10 @@ const Map<String, (int, String)> _callers = {
     1,
     'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the plan says that it can\'t be changed; a sealed box has no active plan (read-only binding)',
   ),
+  'packages/boxes/report/lib/src/visual/visual_edits.dart|editBox': (
+    1,
+    'VisualEdits.live gives no data for a sealed record, and editBox refuses one too (null): the setup says that the chart can\'t be changed; a sealed box has no setup',
+  ),
   'packages/boxes/sheet/lib/src/ui/sheet_box_view.dart|editBox': (
     2,
     'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the editor says so and keeps the draft; a sealed box opens no draft (read-only binding)',

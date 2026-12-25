@@ -76,10 +76,6 @@ final class VisualCodec extends BoxCodec<VisualData> {
   @override
   String snapshotText(VisualData data) => visualSnapshot(data, keptResult(data));
 
-  /// Only a box as [create] gives it.
-  @override
-  bool isEmpty(VisualData data) => data.json.length == 1;
-
   /// The folder file of a Visual this version can't use too: what the page
   /// needs is copied and moved with it.
   @override

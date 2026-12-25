@@ -25,14 +25,13 @@ void main() {
     expect(_slicer.aiExposure(slicerOf(slicerJson())), isA<AiPlaceholder>());
   });
 
-  test('only a box as created is empty', () {
+  test('only a Slicer as created is empty; a Visual never is', () {
     expect(_visual.encode(_visual.create()), {'v': 1});
-    expect(_visual.isEmpty(_visual.create()), isTrue);
+    // It would go when the file picker takes the focus from it.
+    expect(_visual.isEmpty(_visual.create()), isFalse);
     expect(_slicer.isEmpty(_slicer.create()), isTrue);
-    expect(_visual.isEmpty(visualOf({'v': 1, 'title': 'T'})), isFalse);
-    expect(_visual.isEmpty(visualOf({'v': 1, 'later': 0})), isFalse);
     expect(_slicer.isEmpty(slicerOf({'v': 1, 'title': 'T'})), isFalse);
-    expect(_visual.isEmpty(VisualCommands.setTitle(VisualCommands.setTitle(_visual.create(), 'T'), '')), isTrue);
+    expect(VisualCommands.setTitle(VisualCommands.setTitle(_visual.create(), 'T'), ''), _visual.create());
   });
 
   test('everything in the form is read', () {
