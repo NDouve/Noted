@@ -189,6 +189,14 @@ void main() {
       }
     });
 
+    test('one facet over the cap is refused', () {
+      final text = 'solid a\n${_one * 101}endsolid';
+      expect(
+        () => _text(text, smallLimits(triangles: 100)),
+        refuses('has more than 100 triangles. A model holds 100'),
+      );
+    });
+
     test('facets are counted one by one, up to the cap', () {
       final meter = ModelReadMeter();
       final text = 'solid a\n${_one * 5000}endsolid';

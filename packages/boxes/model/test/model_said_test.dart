@@ -81,6 +81,13 @@ void main() {
     expect(fake.made, isEmpty);
   });
 
+  testWidgets('a box of just as many triangles as the device holds is read', (t) async {
+    final folder = ModelFolder(), fake = FakeRenderers();
+    final data = modelData(folder, rackStl());
+    await _selected(t, folder, data, limits: _triangles(data.summary.triangles), fake: fake);
+    expect(fake.made, hasLength(1));
+  });
+
   testWidgets('a binary STL whose header says it is too large gets no renderer', (t) async {
     final folder = ModelFolder(), fake = FakeRenderers();
     // Without a summary of it, as of a file put in another's place.

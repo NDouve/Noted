@@ -43,8 +43,18 @@ final class ModelNavigation {
   double _scale = 1;
   (Duration, Offset)? _lastClick;
 
+  /// The pen that is down, and the fingers that are a resting hand: down with
+  /// it, so that they do nothing until they are lifted.
+  int? _pen;
+  final Set<int> _palms = {};
+
   void down(PointerDownEvent event) {
+    if (event.kind == PointerDeviceKind.stylus || event.kind == PointerDeviceKind.invertedStylus) _takeOver(event);
     if (event.kind == PointerDeviceKind.touch) {
+      if (_pen != null) {
+        _palms.add(event.pointer);
+        return;
+      }
       _fingers[event.pointer] = event.localPosition;
       if (_fingers.length > 1) {
         _twoFingers = true;
@@ -60,6 +70,17 @@ final class ModelNavigation {
     _isPan = event.buttons & kMiddleMouseButton != 0 || HardwareKeyboard.instance.isShiftPressed;
     // A finger has no hover: what it would take shows as it touches.
     if (measure.isOn) unawaited(measure.hoverAt(event.localPosition, event.kind));
+  }
+
+  // The pen has the drawing: what the fingers were doing ends where it is.
+  void _takeOver(PointerDownEvent event) {
+    _pen = event.pointer;
+    if (_fingers.isEmpty) return;
+    if (_fingers.containsKey(_pressed)) _pressed = null;
+    _palms.addAll(_fingers.keys);
+    _fingers.clear();
+    _twoFingers = false;
+    view.settle();
   }
 
   void hover(PointerHoverEvent event) {
@@ -95,6 +116,8 @@ final class ModelNavigation {
 
   /// The end of a press: a [PointerUpEvent] or a [PointerCancelEvent].
   void up(PointerEvent event) {
+    if (_palms.remove(event.pointer)) return;
+    if (event.pointer == _pen) _pen = null;
     final hadTwo = _twoFingers;
     _fingers.remove(event.pointer);
     if (_fingers.isEmpty) _twoFingers = false;
@@ -165,6 +188,8 @@ final class ModelNavigation {
     _lastClick = null;
     _fingers.clear();
     _twoFingers = false;
+    _pen = null;
+    _palms.clear();
     view.settle();
   }
 }

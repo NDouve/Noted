@@ -818,6 +818,14 @@ void main() {
       }
     });
 
+    test('elements 64 deep are read, and 65 are refused', () {
+      // Under the model and its resources.
+      String deep(int inside) =>
+          _cube().replaceFirst('<resources>', '<resources>${'<a>' * inside}${'</a>' * inside}');
+      expect(_read(deep(62)).triangleCount, 12);
+      expect(() => _read(deep(63)), refuses('is nested too deeply'));
+    });
+
     test('an element with a million attributes is refused at the 65th', () {
       String vertex(int count) =>
           _mesh().replaceFirst('<vertex ', '<vertex ${[for (var i = 3; i < count; i++) 'a$i=""'].join(' ')} ');

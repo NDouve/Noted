@@ -244,7 +244,13 @@ final class ModelControl extends ChangeNotifier {
   void keepView() {
     final camera = viewport.camera;
     if (camera == null) return;
-    final view = ModelView.tryOf(turn: camera.turn, center: camera.center, span: camera.span);
+    // A view that only shows the kept one is kept as it is: it isn't wider each
+    // time.
+    final kept = data.view;
+    final span = viewport.place == null && kept != null
+        ? kept.span
+        : ModelViewport.spanToKeep(camera.span, camera.width, camera.height);
+    final view = ModelView.tryOf(turn: camera.turn, center: camera.center, span: span);
     if (view != null) _editLook((c, picture) => c.keepView(view, picture: picture));
   }
 
