@@ -132,12 +132,13 @@ extension NotebookFolders on Notebook {
 
   // The one way to take a folder: a claim on [path], or null when it is taken.
   // Synchronous, so nothing changes between the check and the claim.
-  FolderClaim? _claimFolder(String path, _FolderUse use, {FolderReservations? kept, String? forId}) {
+  // [forPull]: see [_nameKept].
+  FolderClaim? _claimFolder(String path, _FolderUse use, {FolderReservations? kept, String? forId, bool forPull = false}) {
     path = _normalizePath(path);
     final key = _claimKey(path);
     if (_claims.containsKey(key)) return null;
     if (use == _FolderUse.name) {
-      if (_nameKept(path, kept, forId)) return null;
+      if (_nameKept(path, kept, forId, forPull)) return null;
     } else {
       // A folder that is there again is taken for what it holds now.
       if (Directory(path).existsSync()) _leftFolders.remove(Notebook._key(path));
@@ -147,10 +148,11 @@ extension NotebookFolders on Notebook {
 
   // Whether a new folder may not be named [path], whatever is on disk: a listed
   // or default folder is there or inside it (its disk may be away), a binder
-  // left it in this session, or recovery keeps an edit for it.
-  bool _nameKept(String path, FolderReservations? kept, [String? forId]) {
+  // left it in this session, or recovery keeps an edit for it. [forPull]: a sync pull may
+  // take the name of its own binders whose folder is gone.
+  bool _nameKept(String path, FolderReservations? kept, [String? forId, bool forPull = false]) {
     bool at(String? p) => p != null && FolderReservations.within(_normalizePath(p), path);
-    return _binders.keys.any(at) ||
+    return _binders.values.any((b) => at(b.path) && !(forPull && _goneFromPull(b, path))) ||
         _folders.keys.any(at) ||
         at(defaultFolderPath) ||
         at(defaultBinderFolderPath) ||
@@ -159,6 +161,10 @@ extension NotebookFolders on Notebook {
         (kept?.reserves(path) ?? false) ||
         _editKeptFor(path);
   }
+
+  // Whether the binder [b], at or under [path], is one a pull made there and whose folder is gone.
+  bool _goneFromPull(BinderSection b, String path) =>
+      b.missing && _pullOnly(b.path) && _readOnlyRootOf(b.path) == _readOnlyRootOf(path);
 
   // Whether recovery holds an edit for a folder at or under [path], as last listed.
   bool _editKeptFor(String path) => _recovery?.indexEntries.any((e) => FolderReservations.within(e.folder, path)) ?? false;
@@ -565,14 +571,28 @@ extension NotebookFolders on Notebook {
   /// Takes the folder [path] for a sync pull that is about to make it, or null
   /// when the name is taken. Until the folder is there the claim is good only
   /// while recovery keeps nothing new; after that, while no edit is kept for it.
-  /// Pull-only folders are the pull's to write.
+  /// Pull-only folders are the pull's to write. A binder of the same pull that is still
+  /// listed there doesn't keep the name once its folder is gone; its row stays, and says so
+  /// when another binder is in the folder.
   Future<({bool Function() valid, void Function() release})?> claimFolderForPull(String path) async {
     // Not a wait for the creation that holds it.
     if (_claimed(path)) return null;
     final claim = await inNamingTurn(
-      () async => _claimFolder(path, _FolderUse.name, kept: await _reservationsForNames()),
+      () async => _claimFolder(path, _FolderUse.name, kept: await _reservationsForNames(), forPull: true),
     );
     if (claim == null) return null;
+    final rows = [for (final p in _binders.keys) if (FolderReservations.within(_normalizePath(p), claim.path)) p];
+    if (rows.isNotEmpty && (hasStub(claim.path) || FileSystemEntity.typeSync(claim.path, followLinks: false) != FileSystemEntityType.notFound)) {
+      claim.release();
+      return null;
+    }
+    // What is kept by path is the gone folder's, never the new binder's.
+    for (final p in rows) {
+      _dropAdoptionsIn(p);
+      _pinned.removeWhere((_, file) => Notebook._key(File(file).parent.path) == Notebook._key(p));
+      _binderText.remove(Notebook._key(p));
+      _inboxForget(p);
+    }
     bool valid() {
       if (!claim._held || _disposed || !_mayTouch(claim.path)) return false;
       if (!Directory(claim.path).existsSync()) {
@@ -664,7 +684,10 @@ extension NotebookFolders on Notebook {
       if (key.startsWith('$fromKey/') || key == 'copies:$fromKey') _debounce.remove(key)?.cancel();
     }
     _trackerForget(from);
+    final tidy = _inboxTidies[from];
     _inboxForget(from);
+    // The text kept to put back is the binder's: it goes with the folder.
+    if (tidy?.kept != null) _inboxTidies[to] = tidy!..signature = null..nextAt = null;
     return true;
   }
 
@@ -829,15 +852,19 @@ extension NotebookFolders on Notebook {
   // Gives the titles kept by [holdTitle] to their pages that can be written again. A page
   // that was renamed meanwhile keeps its newer title, and that is said. The title of a page
   // that isn't listed waits: a folder that arrives through sync can be there before its pages.
-  Future<void> _giveHeldTitles() async {
+  Future<void> _giveHeldTitles() => _givingTitles = _givingTitles.then((_) => _giveTitlesNow());
+
+  Future<void> _giveTitlesNow() async {
     for (final MapEntry(key: key, value: held) in _heldTitles.entries.toList()) {
       final (at, page) = key;
       final loc = _loc[page];
       final open = currentId == page ? _current : null;
       if (_disposed || loc == null || binderKeyOf(loc) != at || _isLocked(loc) || (open?.readOnly ?? false)) continue;
       if (_heldTitles[key] != held) continue;
-      _heldTitles.remove(key);
       final now = open?.page.meta.title ?? _metas[page]?.title;
+      // Nobody would see the notice while Noted closes: it is asked about instead.
+      if (_exiting && now != held.was && now != held.title) continue;
+      _heldTitles.remove(key);
       if (now != held.was) {
         if (now != held.title && !_notices.isClosed) {
           _notices.add('The title "${held.title}" wasn\'t used: the page was renamed to "$now" meanwhile.');
@@ -865,8 +892,9 @@ extension NotebookFolders on Notebook {
   // one stopped between the move and the save of the list. Acts only when exactly
   // one folder there has the id and every other could be read; otherwise the
   // binder stays "not found" and the next folder check looks again. Runs in a
-  // `_checking` job. Reads only, apart from the list itself.
-  Future<void> _findRenamed(BinderSection section) async {
+  // `_checking` job. Reads only, apart from the list itself. On a [tick] it looks only when
+  // something may have changed (see [_FindWait]).
+  Future<void> _findRenamed(BinderSection section, {bool tick = false}) async {
     final from = section.path;
     final id = _binderIds[Notebook._key(from)];
     bool free() =>
@@ -889,9 +917,21 @@ extension NotebookFolders on Notebook {
       return free();
     }
 
+    if (!may()) {
+      section._findWait = null; // looked for as soon as that ends
+      return;
+    }
+    final before = section._findWait;
+    if (tick && before != null && !await _findDue(before, from)) return;
+    final parentTime = await _parentTime(from);
+    _FindWait wait({String? unsure, FolderReservations? kept}) => _FindWait.after(before, now(), folderCheckInterval, parentTime, unsure: unsure, kept: kept);
+    final (path: to, :unsure) = await _folderWithId(id!, from);
+    if (to == null || _pullOnly(to) || _nameKeptByList(to)) {
+      section._findWait = wait(unsure: unsure);
+      return;
+    }
+    section._findWait = null;
     if (!may()) return;
-    final to = await _folderWithId(id!, from);
-    if (to == null || !may() || _pullOnly(to) || _nameKeptByList(to)) return;
     final claim = _claimFolder(to, _FolderUse.adding);
     if (claim == null) return;
     try {
@@ -904,7 +944,11 @@ extension NotebookFolders on Notebook {
       // From here to the end of [_listAt] nothing is awaited: an edit kept for [to], or
       // for a folder in it, may be another binder's, and would land in this one.
       final kept = recovery.kept;
-      if (kept != null && (kept.reserves(from) || kept.reserves(to) || !_reservationsHold(kept))) return;
+      if (kept != null && (kept.reserves(from) || kept.reserves(to))) {
+        section._findWait = wait(kept: kept);
+        return;
+      }
+      if (kept != null && !_reservationsHold(kept)) return;
       final open = _openIn(from);
       final places = _placesIn(from);
       if (open != null) _disposeCurrent(); // it has no edits; it is opened again below
@@ -1127,10 +1171,35 @@ extension NotebookFolders on Notebook {
     if (left) throw const NotebookException("Some of the kept edits have changed or can't be read now, so they were kept.");
   }
 
+  // Whether a folder tick looks for a renamed folder again: the wait [w] is over, or what it
+  // rests on has changed.
+  Future<bool> _findDue(_FindWait w, String from) async {
+    final left = w.next.difference(now());
+    if (left <= Duration.zero || left > _FindWait.longest) return true; // or the clock was set back
+    if (await _parentTime(from) != w.parentTime) return true;
+    if (w.kept case final kept? when !_reservationsHold(kept)) return true;
+    final unsure = w.unsure;
+    return unsure != null && !(await _readCandidate(unsure)).failed;
+  }
+
+  // When the folder [path] is in last had an entry added, removed or renamed.
+  Future<int> _parentTime(String path) async {
+    final s = await File(path).parent.stat();
+    return s.type == FileSystemEntityType.notFound ? -1 : s.modified.microsecondsSinceEpoch;
+  }
+
+  /// Looks at once for the binders whose folder isn't there: the app is back in front.
+  void lookForMissingBinders() {
+    if (_disposed) return;
+    _spawnOutside(() => unawaited(_findMissing()));
+  }
+
   // The one folder beside [from] that holds the binder [id], or null: none, more
   // than one, or one of them can't be told now (not listed, not read, not
-  // downloaded, or more of them than Noted looks at).
-  Future<String?> _folderWithId(String id, String from) async {
+  // downloaded, or more of them than Noted looks at). [unsure]: the first binder file that
+  // couldn't be read.
+  Future<({String? path, String? unsure})> _folderWithId(String id, String from) async {
+    const none = (path: null, unsure: null);
     final parent = File(from).parent.path;
     final folders = <String>[];
     try {
@@ -1139,27 +1208,27 @@ extension NotebookFolders on Notebook {
       }
     } on FileSystemException catch (e) {
       debugPrint('Listing $parent for a renamed binder failed: ${e.message}');
-      return null;
+      return none;
     }
-    if (folders.length > _folderCap) return null;
+    if (folders.length > _folderCap) return none;
     String? found;
-    var sure = true;
+    String? unsure;
     for (final path in folders) {
-      if (_disposed) return null;
+      if (_disposed) return none;
       final file = '$path${Platform.pathSeparator}$binderFileName';
       if (await FileSystemEntity.type(file, followLinks: false) != FileSystemEntityType.file) {
-        if (await _binderFileAway(file)) sure = false; // the others are still asked for
+        if (await _binderFileAway(file)) unsure ??= file; // the others are still asked for
         continue;
       }
       final read = await _readCandidate(file);
       if (read.failed) {
-        sure = false;
+        unsure ??= file;
       } else if (read.id == id) {
-        if (found != null) return null;
+        if (found != null) return none;
         found = path;
       }
     }
-    return sure ? found : null;
+    return (path: unsure == null ? found : null, unsure: unsure);
   }
 
   // The files chosen for pages in the folder [from], as they are in [to] and only
@@ -1188,6 +1257,7 @@ extension NotebookFolders on Notebook {
   // Renaming a binder's folder to its title (0280) ------------------------------
 
   static const _inUse = 'The folder is in use. Try again.';
+  static const _cantRename = "The drive or network folder it is on doesn't let Noted rename this folder, so it keeps its name.";
   static const _keptHere = "This binder has kept edits, so its folder can't be renamed yet.";
   static const _changesHere = 'This binder has unsaved changes. Try again.';
 
@@ -1395,7 +1465,7 @@ extension NotebookFolders on Notebook {
     for (final id in _renameWanted.toList()) {
       final s = _binderWithId(id);
       final title = s?.binder?.title;
-      if (s == null || title == null || !_inDefaultFolder(s.path) || _nameFits(_folderName(s.path), title)) {
+      if (s == null || title == null || !_inDefaultFolder(s.path) || _nameFits(_folderName(s.path), title) || _cantRenameAt.contains(Notebook._key(s.path))) {
         _renameWanted.remove(id);
         continue;
       }
@@ -1506,6 +1576,7 @@ extension NotebookFolders on Notebook {
           return MoveOutcome.busy;
         }
         final expect = captureCoordinationCheck([from, to]);
+        if (Notebook.forceCopyMoveForTest) return MoveOutcome.cannotRename;
         final o = await moveExclusive(
           from,
           to,
@@ -1528,6 +1599,10 @@ extension NotebookFolders on Notebook {
       });
       if (!moved) {
         if (outcome == MoveOutcome.targetExists) return null;
+        if (outcome == MoveOutcome.cannotRename) {
+          _cantRenameAt.add(Notebook._key(from)); // not tried again by itself in this session
+          return const (reason: _cantRename, again: false);
+        }
         return end ?? const (reason: _inUse, again: false);
       }
       claim._filled(); // what recovery keeps for a new name no longer matters
@@ -1691,4 +1766,38 @@ class KeptEditsHold {
     final what = pages == 0 ? 'edits for this folder' : 'edits for ${NotebookFolders._pagesText(pages)} of this folder';
     return "Noted keeps unsaved $what, so the binder in $short wasn't added by itself. Noted can't tell whether they were made in this binder.";
   }
+}
+
+// After a look for a renamed folder found nothing: when a folder tick looks again.
+class _FindWait {
+  _FindWait._(this.next, this.delay, this.parentTime, this.unsure, this.kept);
+
+  // Each look that nothing but time asked for doubles the wait.
+  factory _FindWait.after(
+    _FindWait? before,
+    DateTime now,
+    Duration interval,
+    int parentTime, {
+    String? unsure,
+    FolderReservations? kept,
+  }) {
+    final first = (interval > Duration.zero ? interval : const Duration(seconds: 3)) * 2;
+    final next = before != null && !now.isBefore(before.next) && before.parentTime == parentTime ? before.delay * 2 : first;
+    final delay = next > longest ? longest : next;
+    return _FindWait._(now.add(delay), delay, parentTime, unsure, kept);
+  }
+
+  static const longest = Duration(minutes: 1);
+
+  final DateTime next;
+  final Duration delay;
+
+  // The parent folder's modified time before the look.
+  final int parentTime;
+
+  // The first binder file there that couldn't be read.
+  final String? unsure;
+
+  // What recovery kept, when that stood in the way.
+  final FolderReservations? kept;
 }

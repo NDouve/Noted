@@ -915,6 +915,78 @@ void main() {
       expect(claim.valid(), isFalse);
     });
 
+    group('a pull and a binder of its own that is still listed', () {
+      late Directory top;
+      late Notebook nb;
+      const oldId = 'aaaaaaaaaaaaaaaa', newId = 'bbbbbbbbbbbbbbbb';
+      String at(String name) => '${top.path}$sep$name';
+      void arrive(String name, String id) {
+        final d = Directory(at(name))..createSync();
+        File('${d.path}$sep$binderFileName').writeAsStringSync(Binder.create(id: id, title: '$name $id', color: 'blue').write());
+      }
+
+      setUp(() async {
+        top = Directory('${root.path}${sep}wc')..createSync();
+        nb = Notebook(
+          PageStore(Directory('${root.path}${sep}pages')),
+          buildModules(),
+          saveDelay: Duration.zero,
+          bindersFile: binders(),
+          readOnlyRoots: [top.path],
+          folderCheckInterval: Duration.zero,
+        );
+        addTearDown(nb.dispose);
+        await nb.load();
+        arrive('Work', oldId);
+        await nb.addBinder(at('Work'));
+      });
+
+      for (final id in [newId, oldId]) {
+        test('its folder is gone: the name is the pull\'s again, for ${id == newId ? 'another binder, which takes nothing of the old one over' : 'the same binder'}', () async {
+          expect(await nb.claimFolderForPull(at('Work')), isNull, reason: 'its folder is there');
+          Directory(at('Work')).deleteSync(recursive: true);
+          await nb.checkFolders();
+          expect(nb.binders.single.missing, isTrue);
+          final claim = (await nb.claimFolderForPull(at('Work')))!;
+          expect(claim.valid(), isTrue);
+          arrive('Work', id);
+          expect(claim.valid(), isTrue);
+          claim.release();
+          await nb.checkFolders();
+          final b = nb.binders.single;
+          expect((b.path, b.missing, nb.binderKeyOf(b.path)), (at('Work'), false, oldId));
+          if (id == oldId) {
+            expect((b.available, b.other), (true, null));
+            return;
+          }
+          expect((b.binder, b.other!.id), (null, newId), reason: 'as for any folder that holds another binder');
+          await nb.useThisBinder(b.path);
+          expect((nb.binders.single.binder!.id, nb.binderKeyOf(b.path)), (newId, newId));
+        });
+      }
+
+      test('the name stays taken: a folder is there again, an edit is kept for it, or a new binder asks', () async {
+        Directory(at('Work')).deleteSync(recursive: true);
+        await nb.checkFolders();
+        expect((await nb.folderNamesIn(top.path)).claim('Work'), isNull, reason: 'only a pull gets it');
+        Directory(at('Work')).createSync();
+        expect(await nb.claimFolderForPull(at('Work')), isNull);
+        Directory(at('Work')).deleteSync();
+        await nb.recoveryStoreForTest!.write(folder: at('Work'), page: stray(), baseText: null, time: DateTime.now());
+        expect(await nb.claimFolderForPull(at('Work')), isNull);
+        expect(nb.claimsForTest, 0);
+      });
+
+      test('a missing binder that no pull made keeps its name', () async {
+        final mine = (Directory('${root.path}${sep}Mine')..createSync()).path;
+        await nb.addBinder(mine);
+        Directory(mine).deleteSync(recursive: true);
+        await nb.checkFolders();
+        expect(nb.binders.last.missing, isTrue);
+        expect(await nb.claimFolderForPull(mine), isNull);
+      });
+    });
+
     test('Open binder… and opening a binder file make no binder when the file goes after it was seen', () async {
       final nb = make();
       await nb.load();

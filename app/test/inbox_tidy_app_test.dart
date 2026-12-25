@@ -899,6 +899,24 @@ void main() {
       expect(names(), {inboxFileName, explicit}, reason: 'no new file');
     });
 
+    for (final own in [true, false]) {
+      test('it goes with the folder that ${own ? "takes the binder's title" : 'another device renamed'}', () async {
+        await published();
+        final to = '${root.path}${sep}Named';
+        if (own) {
+          await nb.updateBinder(binderPath, title: 'Named');
+          await nb.renameBinderFolderToTitle(binderPath);
+        } else {
+          Directory(binderPath).renameSync(to);
+          await nb.checkFolders();
+        }
+        expect(nb.binders.single.path, binderPath = to);
+        savedOver(e);
+        await quietLook();
+        expect(counts(main()), {hashOf(e): 1, hashOf(a): 1, hashOf(c): 1});
+      });
+    }
+
     test('a save in the last second of the ten minutes counts, one after them does not', () async {
       await published();
       clock = clock.add(inboxTidyKeep - const Duration(seconds: 1));

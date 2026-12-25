@@ -1013,6 +1013,36 @@ void main() {
     });
   });
 
+  test('a folder another device renames is found on the watcher event, with no check', () async {
+    final nb = await started(watch: true);
+    final path = (await nb.createBinder(name: 'Work')).path;
+    await nb.flush();
+    await nb.discoverBinders();
+    final away = '${root.path}${sep}away';
+    Directory(path).renameSync(away);
+    await nb.checkFolders();
+    await realIoUntil(() => nb.binders.single.missing, 'the folder to be missed');
+    await nb.discoveryIdle;
+    Directory(away).renameSync(at('Theirs'));
+    await realIoUntil(() => last(nb.binders.single.path) == 'Theirs' && nb.binders.single.available, 'the look');
+  });
+
+  test('a folder the OS can not rename says so, and is not tried again by itself', () async {
+    addTearDown(() => Notebook.forceCopyMoveForTest = false);
+    final nb = await started();
+    final b = await nb.createBinder();
+    Notebook.forceCopyMoveForTest = true;
+    expect(await title(nb, b.path, 'Work'), 'New binder');
+    await expectLater(
+      nb.renameBinderFolderToTitle(b.path),
+      throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains("doesn't let Noted rename this folder"))),
+    );
+    Notebook.forceCopyMoveForTest = false;
+    expect(await title(nb, b.path, 'Work again'), 'New binder', reason: 'not by itself');
+    await nb.renameBinderFolderToTitle(b.path);
+    expect(last(nb.binders.single.path), 'Work again');
+  });
+
   test('work inside a rename that asks about a page of another place does not trip the guard', () async {
     final w = await AliasWorld.boot();
     addTearDown(w.close);
