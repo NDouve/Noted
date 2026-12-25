@@ -85,4 +85,45 @@ void main() {
       expect(kept.text.contains(ai), mode == AiWriteMode.append);
     }
   });
+
+  test('commitBox with keepStored: what did not change keeps its bytes; without it the data is encoded', () {
+    const codec = _MapCodec();
+    const stored = r'{ "a": "\u0041", "n": 12345678901234567890, "b" : 1 }';
+    final box = BoxRecord.create(
+      id: 'b',
+      typeId: codec.typeId,
+      dataVersion: 1,
+      bounds: const Bounds(0, 0, 10, 10),
+      data: RawJson.parse(stored),
+      snapshotText: '',
+      rev: 'r',
+    );
+    final next = {...(box.data!.decode()! as Map).cast<String, Object?>(), 'b': 2};
+    final kept = commitBox(box, codec, next, keepStored: true);
+    expect(kept.data!.text, stringContainsInOrder([r'"a": "\u0041"', '"n": 12345678901234567890', '2']));
+    expect(kept.rev, isNot('r'));
+    expect(commitBox(box, codec, next).data!.text, isNot(contains(r'\u0041')));
+  });
+}
+
+class _MapCodec extends BoxCodec<Map<String, Object?>> {
+  const _MapCodec();
+  @override
+  String get typeId => 'test.map';
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  Map<String, Object?> create() => {};
+  @override
+  Map<String, Object?> decode(Object? json, int storedVersion) => (json! as Map).cast();
+  @override
+  Object? encode(Map<String, Object?> data) => data;
+  @override
+  String snapshotText(Map<String, Object?> data) => '';
+  @override
+  AiExposure aiExposure(Map<String, Object?> data) => const AiText('');
 }

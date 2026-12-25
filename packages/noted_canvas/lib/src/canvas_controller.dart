@@ -859,8 +859,8 @@ class CanvasController extends ChangeNotifier {
   /// step, for example when their attachments are embedded or moved to the
   /// folder. Boxes that are gone, sealed or of a newer data version than their
   /// codec reads are skipped. Returns how many
-  /// changed.
-  int replaceBoxData(Map<String, Object?> dataById) {
+  /// changed. [keepStored]: as in [commitBox].
+  int replaceBoxData(Map<String, Object?> dataById, {bool keepStored = false}) {
     if (_readOnly) return 0;
     var page = _page;
     final before = <PageChange>[];
@@ -872,7 +872,7 @@ class CanvasController extends ChangeNotifier {
       // A record from a newer data version stays byte for byte (invariant 2).
       if (box.dataVersion > codec.dataVersion) return;
       before.add(PageChange.replaced(box));
-      page = page.replaceNode(commitBox(box, codec, data, device: deviceName, at: _stampTime));
+      page = page.replaceNode(commitBox(box, codec, data, device: deviceName, at: _stampTime, keepStored: keepStored));
       _mayShrink.add(id);
     });
     if (before.isEmpty) return 0;

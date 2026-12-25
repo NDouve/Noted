@@ -14341,13 +14341,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           return AiLinkCode.notPermitted;
         }
         final (_, next) = w as (({BoxRecord box, BoxCodec<Object?> codec, Object? data}), Object?);
-        return c.replaceBoxData({boxId: next}) == 0 ? AiLinkCode.notWritable : null;
+        return c.replaceBoxData({boxId: next}, keepStored: true) == 0 ? AiLinkCode.notWritable : null;
       },
       closed: (p) {
         final w = written(p);
         if (w is AiLinkCode || w is AiLinkResponse) return refused = w;
         final (live, next) = w as (({BoxRecord box, BoxCodec<Object?> codec, Object? data}), Object?);
-        return p.replaceNode(commitBox(live.box, live.codec, next, device: deviceName, at: now));
+        return p.replaceNode(commitBox(live.box, live.codec, next, device: deviceName, at: now, keepStored: true));
       },
     );
     if (refused is AiLinkResponse) return refused! as AiLinkResponse;
@@ -14716,7 +14716,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       plan.pendingDocument = writers.document;
       plan.pendingUnder = AiGrantedUnder.of(BoxSettings.read(s)?.access);
       plan.fileBox = _boxWritten(live.box);
-      return p.replaceNode(commitBox(live.box, live.codec, data, device: deviceName, at: stamp));
+      return p.replaceNode(commitBox(live.box, live.codec, data, device: deviceName, at: stamp, keepStored: true));
     }
 
     // The steward's authority, plus: the request is abandoned (busy), the box's
@@ -14935,7 +14935,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (live == null || !live.codec.hasBoxSettings) return null;
       final data = live.codec.withBoxSettings(live.data, boxSettingsRevoke(live.codec.boxSettings(live.data), [id]));
       if (data == null) return null;
-      return p.replaceNode(commitBox(live.box, live.codec, data, device: deviceName, at: DateTime.now().millisecondsSinceEpoch));
+      return p.replaceNode(commitBox(live.box, live.codec, data, device: deviceName, at: DateTime.now().millisecondsSinceEpoch, keepStored: true));
     }
 
     NotedPage? published;
@@ -15232,7 +15232,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             if (next == null) return AiLinkCode.noBox;
             // Only an added entry is held to the cap; a status change never is.
             if (op != 'update_inbox_entry' && next.openBytes > stewardInboxMaxBytes) return AiLinkCode.notWritable;
-            return c.replaceBoxData({inboxBox: next}) == 0 ? AiLinkCode.notWritable : null;
+            return c.replaceBoxData({inboxBox: next}, keepStored: true) == 0 ? AiLinkCode.notWritable : null;
           },
           closed: (p) {
             final live = _stewardLive(p, inboxBox, stewardInboxTypeId);
@@ -15240,7 +15240,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             final next = change(live.data! as StewardInboxData);
             if (next == null) return refused = AiLinkCode.noBox;
             if (op != 'update_inbox_entry' && next.openBytes > stewardInboxMaxBytes) return refused = AiLinkCode.notWritable;
-            return p.replaceNode(commitBox(live.box, live.codec, next, device: deviceName, at: now));
+            return p.replaceNode(commitBox(live.box, live.codec, next, device: deviceName, at: now, keepStored: true));
           },
         );
         return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'entry': id}));
@@ -15413,7 +15413,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               return AiLinkCode.notPermitted;
             }
             final (_, next) = w as (({BoxRecord box, BoxCodec<Object?> codec, Object? data}), Object?);
-            if (c.replaceBoxData({boxId: next}) == 0) return AiLinkCode.notWritable;
+            if (c.replaceBoxData({boxId: next}, keepStored: true) == 0) return AiLinkCode.notWritable;
             _dueAfterSave = (page: pageId, box: boxId);
             return null;
           },
@@ -15421,7 +15421,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             final w = written(p);
             if (w is AiLinkCode || w is AiLinkResponse) return refused = w;
             final (live, next) = w as (({BoxRecord box, BoxCodec<Object?> codec, Object? data}), Object?);
-            final committed = commitBox(live.box, live.codec, next, device: deviceName, at: now);
+            final committed = commitBox(live.box, live.codec, next, device: deviceName, at: now, keepStored: true);
             rolloverIsDue = rolloverDue(committed);
             return p.replaceNode(committed);
           },
@@ -16838,7 +16838,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final p = _aiPrepare(c.page, loc, c.readOnly, code, req, recheck);
     if (p.error != null) return (await _aiStaleOpenAnswer(p.error, pageId, req))!;
     if (req.mode != AiLinkMode.append && req.expectRevision != null) return _aiReplaceOpen(c, loc, code, req, recheck);
-    if (c.replaceBoxData({req.box: p.data}) == 0) {
+    if (c.replaceBoxData({req.box: p.data}, keepStored: true) == 0) {
       return AiLinkResponse.error(AiLinkCode.notWritable);
     }
     final after = await _aiSaveOpen(c, req.box);
@@ -17018,7 +17018,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (unsettled()) await look();
         continue; // that waited: everything is checked again
       }
-      if (c.replaceBoxData({req.box: data}) == 0) return stop(AiLinkResponse.error(AiLinkCode.notWritable));
+      if (c.replaceBoxData({req.box: data}, keepStored: true) == 0) return stop(AiLinkResponse.error(AiLinkCode.notWritable));
       final after = await _aiSaveOpen(c, req.box);
       if (after == null) {
         await log.append(row!.to(AiEntryState.kept, log.now));
@@ -17133,6 +17133,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         p.data,
         device: deviceName,
         at: deviceName == null ? null : DateTime.now().millisecondsSinceEpoch,
+        keepStored: true,
       );
       var candidate = saved.replaceNode(next);
       var out = pageFileText(candidate, text);
@@ -17281,6 +17282,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         p.data,
         device: deviceName,
         at: deviceName == null ? null : DateTime.now().millisecondsSinceEpoch,
+        keepStored: true,
       ),
     );
     AiEntryRow? row;
