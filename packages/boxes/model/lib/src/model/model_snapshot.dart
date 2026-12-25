@@ -63,13 +63,15 @@ String modelSnapshot(ModelData data) {
 /// Also one inside another address, however it is written.
 final RegExp _notedAddress = RegExp('noted(?::|%3a)', caseSensitive: false);
 
+final RegExp _at = RegExp('@|%40');
+
 String? _linkText(ModelData data) {
   final link = data.link;
   if (link?.pageId != null) return 'Linked to a page';
   final text = oneLine(link?.label ?? data.linkText, ModelDataLimits.linkLength);
   if (text.isEmpty) return null;
   // Where a password ends in what is no address isn't known.
-  final isHidden = text.contains(_notedAddress) || (link == null && text.contains('@'));
+  final isHidden = text.contains(_notedAddress) || (link == null && text.contains(_at));
   return isHidden ? 'Link: not shown' : 'Link: $text';
 }
 

@@ -78,6 +78,7 @@ void main() {
       ('https://user:secret@exa mple.com', 'not shown'),
       (r'https:\\user:secret@example.com', 'not shown'),
       ('https://user:secret/1@example.com', 'not shown'),
+      ('https://user:secret%40exa mple.com', 'not shown'),
     ]) {
       final data = decoded(full(more: {'link': link}));
       final text = codec.snapshotText(data);
