@@ -3253,12 +3253,17 @@ void main() {
       }
     }
 
-    // One replay pass, and the end of the one that has [page] now: a pass skips
-    // a page that a background pass (the folder check, a change of the codes,
-    // the backoff) is replaying, whose answer comes only when that one ends.
+    // A replay of [page] begun after this call, to its end. A pass skips a page
+    // that a background pass (the folder check, a change of the codes, the
+    // backoff) is replaying, and that one may have begun before the test's last
+    // change: it ends first, then a pass runs, then the page is free again (a
+    // background pass that took it in between began after the change too).
     Future<void> replayPass(Notebook nb, String page) async {
+      Future<void> free() =>
+          until(() => !nb.isBusy(page), what: 'the replay of the page to end', within: const Duration(seconds: 30) * realIoScale);
+      await free();
       await nb.recoverNowForTest();
-      await until(() => !nb.isBusy(page), what: 'the replay of the page to end', within: const Duration(seconds: 30) * realIoScale);
+      await free();
     }
 
     // Discard kept changes once no replay of [page] runs. A background pass makes it refuse as busy, which is
@@ -3313,6 +3318,28 @@ void main() {
       expect(t.nb.heldAiWrites.single.pageId, t.a);
       expect(await opensEditable(t.nb, t.a), isTrue);
       expect(t.file.readAsBytesSync(), t.bytes);
+    });
+
+    test('1b. replayPass: a replay begun before it does not count, it runs one more', () async {
+      final t = await kept(backoff: const Duration(minutes: 1));
+      final reached = Completer<void>();
+      final go = Completer<void>();
+      t.nb.syncHook = (point, _) async {
+        if (point != 'recover-reread' || reached.isCompleted) return;
+        reached.complete();
+        await go.future;
+        throw const FileSystemException('the folder was away');
+      };
+      final back = folderBack(t.nb, t.file, null);
+      final older = t.nb.recoverNowForTest();
+      await reached.future;
+      final pass = replayPass(t.nb, t.a);
+      await t.nb.recoverNowForTest(); // a pass asked for after it has met the held page
+      go.complete();
+      await pass;
+      expect(reasons(t.nb), ['the page was deleted or moved']);
+      await back;
+      await older;
     });
 
     test('2. a valid code: the entry replays and retires as before', () async {
