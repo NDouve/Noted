@@ -213,6 +213,13 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     _lastValue = _ctl.value;
     _ctl.addListener(_onController);
     _focus.addListener(_onFocus);
+    // The code editor's own autofocus does nothing while something else in the
+    // scope has the focus, and after an insert the canvas has it.
+    if (widget.box.autofocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focus.requestFocus();
+      });
+    }
   }
 
   @override

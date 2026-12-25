@@ -2122,6 +2122,15 @@ class PageCanvasState extends State<PageCanvas>
     return area.localToGlobal(local);
   }
 
+  // Whether [command] picks a tool (its key is a plain letter) while a box is
+  // selected: the letter was typed at the box, and a tool picked unseen makes
+  // the next click ink or erase. V always works: it only puts a tool away. In
+  // Focus view the tools left are the shown box's own, so their keys work.
+  bool _typedAtBox(Command command) {
+    if (_focusOn || _c.selectedId == null && _c.multiSelection.isEmpty) return false;
+    return _c.modules.tools.any((t) => t.id == command.id);
+  }
+
   /// Keys are looked up in the command registry. Keys bubble up from a
   /// focused editor: only the commands that work while editing (zoom,
   /// Escape) answer them, the rest is left to the editor. A read-only page
@@ -2152,6 +2161,7 @@ class PageCanvasState extends State<PageCanvas>
       return KeyEventResult.ignored;
     }
     if (command == null) return KeyEventResult.ignored;
+    if (_typedAtBox(command)) return KeyEventResult.ignored;
     // In Focus view a key never removes the box shown: Delete there is meant for
     // something in the box. The menus and the toolbar still delete it.
     if (_focusOn && command.id == CanvasCommands.delete) return KeyEventResult.handled;
@@ -2181,6 +2191,7 @@ class PageCanvasState extends State<PageCanvas>
             registry: _commands,
             layout: widget.toolbar,
             readOnly: _readOnly,
+            activeTool: _readOnly ? null : _tools.active?.id,
           ),
           Expanded(
             child: Stack(
