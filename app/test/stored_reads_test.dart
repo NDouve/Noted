@@ -205,7 +205,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_connector/lib/src/consent.dart::ConsentPages.answer::open': (count: 1, reason: _notFile),
   'packages/noted_connector/lib/src/setup.dart::SetupPages.answer::open': (count: 1, reason: _notFile),
   // The field this.open of a page's constructor, under the declaration before it.
-  'packages/noted_connector/lib/src/setup.dart::_folderShown::open': (count: 1, reason: _notFile),
+  'packages/noted_connector/lib/src/setup.dart::_holding::open': (count: 1, reason: _notFile),
   // The field of a record: which copy of a folder an answer comes from.
   'packages/noted_connector/lib/src/onedrive.dart::OneDriveStorage._read::copy': (count: 5, reason: _notFile),
 
