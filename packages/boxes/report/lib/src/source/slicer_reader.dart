@@ -56,7 +56,7 @@ final class SlicerReader extends SourceReader<SlicerData, SlicerState> {
   @override
   Object questionOf(SlicerData data) => switch (data.field) {
     null => const (),
-    DataField(:final name, :final nth, :final type) => (name, nth, type),
+    DataField(:final name, :final nth, :final of, :final type) => (name, nth, of, type),
   };
 
   @override
