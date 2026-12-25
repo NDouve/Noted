@@ -30,7 +30,10 @@ ModelShape lighterShape(ModelShape shape, {int mostTriangles = mostMovingTriangl
   if (mostTriangles < _fewest * mesh.parts.length) {
     throw ArgumentError.value(mostTriangles, 'mostTriangles', 'is too few for the parts');
   }
-  return _Lighter(shape, mostTriangles, mostEdges).make();
+  // Only the lines are too many.
+  if (mesh.triangleCount <= mostTriangles) return _Lighter(shape, mostTriangles, mostEdges).capLines();
+  final apart = shape.hasVerticesByPart ? shape : _withVerticesByPart(shape);
+  return _Lighter(apart, mostTriangles, mostEdges).make();
 }
 
 /// Room for the box around a part: what it becomes when it is smaller than a
@@ -41,6 +44,59 @@ const int _fewest = 12;
 /// bits.
 const int _mostCells = 1023;
 
+/// [shape] with a copy of each vertex for each part that has it, numbered part
+/// by part. The work is that of its triangles and lines, whatever numbers the
+/// vertices of a part have.
+ModelShape _withVerticesByPart(ModelShape shape) {
+  final mesh = shape.mesh, edges = shape.edges;
+  final corners = Uint32List(mesh.corners.length), ends = Uint32List(edges.ends.length);
+  // For each vertex the last part that had it, plus 1, and its number there;
+  // for each new vertex the one it is a copy of.
+  final owner = Uint32List(mesh.vertexCount), number = Uint32List(mesh.vertexCount);
+  final from = Uint32List(corners.length);
+  var count = 0, edge = 0;
+  for (final (i, part) in mesh.parts.indexed) {
+    final end = 3 * (part.firstTriangle + part.triangles);
+    for (var at = 3 * part.firstTriangle; at < end; at++) {
+      final vertex = mesh.corners[at];
+      if (owner[vertex] != i + 1) {
+        owner[vertex] = i + 1;
+        number[vertex] = count;
+        from[count++] = vertex;
+      }
+      corners[at] = number[vertex];
+    }
+    // The ends of a part's lines are corners of its triangles.
+    for (; edge < edges.length && edges.parts[edge] == i; edge++) {
+      ends[2 * edge] = number[edges.ends[2 * edge]];
+      ends[2 * edge + 1] = number[edges.ends[2 * edge + 1]];
+    }
+  }
+  final positions = Float64List(3 * count);
+  for (var vertex = 0; vertex < count; vertex++) {
+    for (var axis = 0; axis < 3; axis++) {
+      positions[3 * vertex + axis] = mesh.positions[3 * from[vertex] + axis];
+    }
+  }
+  return ModelShape(
+    ModelMesh(
+      format: mesh.format,
+      unit: mesh.unit,
+      positions: positions,
+      corners: corners,
+      parts: mesh.parts,
+      skipped: mesh.skipped,
+      notes: mesh.notes,
+    ),
+    SharpEdges(ends: ends, parts: edges.parts),
+  );
+}
+
+/// The most vertices of a lighter mesh: the corners of its triangles, and the
+/// ends of lines without one.
+const int mostMovingVertices = 3 * mostMovingTriangles + 2 * mostMovingEdges;
+
+/// Joins the corners of a shape whose vertices are numbered part by part.
 final class _Lighter {
   _Lighter(ModelShape shape, this._mostTriangles, this._mostEdges)
     : _mesh = shape.mesh,
@@ -71,14 +127,15 @@ final class _Lighter {
   /// The most triangles of a part that is kept as it is.
   late final int _few = math.max(_fewest, _mostTriangles ~/ (4 * _mesh.parts.length));
 
-  ModelShape make() {
-    if (_mesh.triangleCount <= _mostTriangles) {
-      // Only the lines are too many.
-      for (var vertex = 0; vertex < _joined.length; vertex++) {
-        _joined[vertex] = vertex;
-      }
-      return ModelShape(_mesh, _joinEdges(_mesh));
+  /// The shape with its longest lines.
+  ModelShape capLines() {
+    for (var vertex = 0; vertex < _joined.length; vertex++) {
+      _joined[vertex] = vertex;
     }
+    return ModelShape(_mesh, _joinEdges(_mesh.positions));
+  }
+
+  ModelShape make() {
     var size = 1024;
     while (size < 2 * _mesh.vertexCount) {
       size *= 2;
@@ -86,9 +143,9 @@ final class _Lighter {
     _table = Uint32List(size);
     final cells = _finest();
     _join(cells);
-    final mesh = _build();
     _table = Uint32List(0);
-    return ModelShape(mesh, _joinEdges(mesh));
+    final positions = _middles();
+    return _build(positions, _joinEdges(positions));
   }
 
   /// The cells along a side of the grid that leaves most triangles within the
@@ -148,7 +205,6 @@ final class _Lighter {
     return triangles;
   }
 
-  /// The readers number the vertices of a part one after the other.
   void _keepWhole(int from, int end) {
     final corners = _mesh.corners;
     var low = corners[from], high = low;
@@ -198,8 +254,8 @@ final class _Lighter {
     return (a ^ 0xb55a4f09 ^ (a >>> 16)) & m;
   }
 
-  ModelMesh _build() {
-    final positions = _middles();
+  /// The new shape: only the vertices that are still used, in their order.
+  ModelShape _build(Float64List positions, SharpEdges edges) {
     final corners = _mesh.corners;
     var length = 0;
     // The parts that are smaller than a cell get a box, with vertices of its own.
@@ -211,22 +267,16 @@ final class _Lighter {
       length += triangles == 0 ? _fewest : triangles;
       if (triangles == 0) boxes[part] = boundsOf(_mesh, shown: {part.key})!;
     }
-    final allPositions = Float64List(positions.length + 24 * boxes.length)..setRange(0, positions.length, positions);
     final out = Uint32List(3 * length);
     final parts = <ModelPart>[];
-    var triangle = 0, vertex = _count;
+    var triangle = 0, boxVertex = _count;
     for (final (i, part) in _mesh.parts.indexed) {
       final first = triangle;
-      if (boxes[part] case final box?) {
-        for (var corner = 0; corner < 8; corner++) {
-          allPositions[3 * (vertex + corner)] = corner & 1 == 0 ? box.min.x : box.max.x;
-          allPositions[3 * (vertex + corner) + 1] = corner & 2 == 0 ? box.min.y : box.max.y;
-          allPositions[3 * (vertex + corner) + 2] = corner & 4 == 0 ? box.min.z : box.max.z;
-        }
+      if (boxes.containsKey(part)) {
         for (final (j, corner) in _boxCorners.indexed) {
-          out[3 * triangle + j] = vertex + corner;
+          out[3 * triangle + j] = boxVertex + corner;
         }
-        vertex += 8;
+        boxVertex += 8;
         triangle += _fewest;
       } else {
         final end = 3 * (part.firstTriangle + part.triangles);
@@ -242,15 +292,45 @@ final class _Lighter {
       }
       parts.add(ModelPart(key: part.key, name: part.name, firstTriangle: first, triangles: triangle - first));
     }
-    return ModelMesh(
+    // The number of each vertex among those that are used, plus 1.
+    final numbers = Uint32List(boxVertex);
+    for (final list in [out, edges.ends]) {
+      for (final vertex in list) {
+        numbers[vertex] = 1;
+      }
+    }
+    var used = 0;
+    for (var vertex = 0; vertex < boxVertex; vertex++) {
+      if (numbers[vertex] != 0) numbers[vertex] = ++used;
+    }
+    final places = Float64List(3 * used);
+    for (var vertex = 0; vertex < _count; vertex++) {
+      if (numbers[vertex] == 0) continue;
+      places.setRange(3 * numbers[vertex] - 3, 3 * numbers[vertex], positions, 3 * vertex);
+    }
+    var at = 3 * (used - 8 * boxes.length);
+    for (final box in boxes.values) {
+      for (var corner = 0; corner < 8; corner++) {
+        places[at++] = corner & 1 == 0 ? box.min.x : box.max.x;
+        places[at++] = corner & 2 == 0 ? box.min.y : box.max.y;
+        places[at++] = corner & 4 == 0 ? box.min.z : box.max.z;
+      }
+    }
+    for (final list in [out, edges.ends]) {
+      for (var i = 0; i < list.length; i++) {
+        list[i] = numbers[list[i]] - 1;
+      }
+    }
+    final mesh = ModelMesh(
       format: _mesh.format,
       unit: _mesh.unit,
-      positions: allPositions,
+      positions: places,
       corners: out,
       parts: parts,
       skipped: _mesh.skipped,
       notes: _mesh.notes,
     );
+    return ModelShape(mesh, edges);
   }
 
   int _keptOf(ModelPart part) {
@@ -314,10 +394,10 @@ final class _Lighter {
     return ranks;
   }
 
-  /// The sharp edges between the new vertices, each once; the longest when
-  /// there are too many. Made from the edges of [_mesh], since joining corners
+  /// The sharp edges between the new vertices at [positions], each once in a
+  /// part; the longest when there are too many. Made from the edges of [_mesh], since joining corners
   /// makes edges sharp that weren't.
-  SharpEdges _joinEdges(ModelMesh mesh) {
+  SharpEdges _joinEdges(Float64List positions) {
     final ends = Uint32List(_edges.ends.length), parts = Uint32List(_edges.length);
     var size = 1024;
     while (size < 2 * _edges.length) {
@@ -328,21 +408,21 @@ final class _Lighter {
     for (var i = 0; i < _edges.length; i++) {
       final a = _joined[_edges.ends[2 * i]], b = _joined[_edges.ends[2 * i + 1]];
       if (a == b) continue;
-      final low = math.min(a, b), high = math.max(a, b);
-      for (var slot = _hash(_hash(low) ^ high) & mask; ; slot = (slot + 1) & mask) {
+      final low = math.min(a, b), high = math.max(a, b), part = _edges.parts[i];
+      for (var slot = _hash(_hash(_hash(low) ^ high) ^ part) & mask; ; slot = (slot + 1) & mask) {
         final found = table[slot] - 1;
         if (found >= 0) {
-          if (ends[2 * found] == low && ends[2 * found + 1] == high) break;
+          if (ends[2 * found] == low && ends[2 * found + 1] == high && parts[found] == part) break;
           continue;
         }
         table[slot] = count + 1;
         ends[2 * count] = low;
         ends[2 * count + 1] = high;
-        parts[count++] = _edges.parts[i];
+        parts[count++] = part;
         break;
       }
     }
-    if (count > _mostEdges) count = _keepLongest(mesh.positions, ends, parts, count);
+    if (count > _mostEdges) count = _keepLongest(positions, ends, parts, count);
     return SharpEdges(ends: ends.sublist(0, 2 * count), parts: parts.sublist(0, count));
   }
 

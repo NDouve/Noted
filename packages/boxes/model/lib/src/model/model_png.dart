@@ -18,7 +18,7 @@ const int mostPictureSide = 480;
 /// Makes the picture of a view of [width] by [height], in any unit: as large as
 /// the caps allow, in the view's proportions. [draw] gives the pixels of a size,
 /// as [ModelRaster] has them. It is asked again for a smaller one while the
-/// PNG is too long. The browser has no `ZLibEncoder`: there this throws an
+/// PNG is too long. A view without a size gives one pixel. The browser has no `ZLibEncoder`: there this throws an
 /// [UnsupportedError].
 ModelPicture makeModelPicture(
   double width,
@@ -28,6 +28,8 @@ ModelPicture makeModelPicture(
   int mostSide = mostPictureSide,
 }) {
   final longer = math.max(width, height);
+  // Also false for what isn't a number.
+  if (!(width > 0 && height > 0 && longer < double.infinity)) return makeModelPicture(1, 1, draw, mostSide: 1);
   for (var side = mostSide; ;) {
     int pixels(double length) => (length / longer * side).round().clamp(1, side);
     final across = pixels(width), down = pixels(height);

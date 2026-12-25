@@ -34,6 +34,37 @@ ModelMesh soupOf(List<double> numbers, {int? size}) {
   );
 }
 
+/// Parts that share the vertices of one mesh, as PrusaSlicer's volumes do:
+/// triangle i of [solid] is in the part i modulo [parts], so that their numbers
+/// are mixed.
+ModelMesh sharedMesh(Solid solid, int parts) {
+  final mesh = readStl(binaryStl(solid), ModelLimits.desktop);
+  final of = [
+    for (var part = 0; part < parts; part++) [for (var i = part; i < mesh.triangleCount; i += parts) i],
+  ];
+  var first = 0;
+  return ModelMesh(
+    format: ModelFormat.threeMf,
+    unit: ModelFileUnit.mm,
+    positions: mesh.positions,
+    corners: Uint32List.fromList([
+      for (final triangles in of)
+        for (final triangle in triangles) ...mesh.corners.sublist(3 * triangle, 3 * triangle + 3),
+    ]),
+    parts: [
+      for (final (i, triangles) in of.indexed)
+        ModelPart(
+          key: '0.v$i',
+          name: 'Volume $i',
+          firstTriangle: (first += triangles.length) - triangles.length,
+          triangles: triangles.length,
+        ),
+    ],
+    skipped: 0,
+    notes: const [],
+  );
+}
+
 ModelShape shapeOf(ModelMesh mesh) => ModelShape(mesh, sharpEdgesOf(mesh));
 
 /// A closed surface of [across] by [down] squares on the ellipsoid with these

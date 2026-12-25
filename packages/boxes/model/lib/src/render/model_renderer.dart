@@ -21,13 +21,16 @@ abstract interface class ModelRenderer {
   Future<ModelDescription> load(Uint8List bytes, ModelFormat format, ModelLimits limits);
 
   /// Draws a view. One is drawn at a time; of those asked for meanwhile only
-  /// the newest is, and the others give null, as all do after [dispose].
+  /// the newest is, and the others give null, as all do after [dispose]. A view
+  /// at rest that is being drawn is left off for a newer one, and gives null.
   Future<ModelFrame?> draw(ModelDrawRequest request);
 
   /// What is at a place on a view, or null when nothing is.
   Future<ModelHit?> pick(ModelPickRequest request);
 
-  /// The picture that is saved in the box. The browser can't make one: there it
+  /// The picture that is saved in the box. A model with so many surfaces behind
+  /// each other that drawing stops before the last (`ModelFrame.isComplete`) has
+  /// them left out here too, which isn't said. The browser can't make one: there it
   /// throws an [UnsupportedError].
   Future<ModelPicture> picture(ModelPictureRequest request);
 

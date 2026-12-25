@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
@@ -147,6 +148,111 @@ void main() {
     // Nothing of the second is in the first.
     final first = ModelCamera(turn: ModelTurn.front, center: (x: 20, y: 0, z: 0), span: 60, width: 90, height: 90);
     expect(drawn(light, first, hidden: {'1', '2', '3'}, edges: false).outline[2], lessThanOrEqualTo(60));
+  });
+
+  test('parts that share the corners of one mesh', () {
+    // 41 parts of 40 triangles and 3 of 6,000, their vertices mixed.
+    for (final (solid, parts, most) in [
+      (ellipsoid(41, 21, 10, 8, 6), 41, 1000),
+      (ellipsoid(100, 91, 10, 8, 6), 3, 4000),
+      (fineBox(30, 10, 8, 6), 5, 2000),
+    ]) {
+      final mesh = sharedMesh(solid, parts), shape = shapeOf(mesh);
+      expect(shape.hasVerticesByPart, isFalse);
+      final light = lighterShape(shape, mostTriangles: most);
+      expectWhole(light.mesh);
+      expect(light.mesh.triangleCount, inInclusiveRange(most ~/ 4, most));
+      expect(keysOf(light.mesh), keysOf(mesh));
+      // Each has corners of its own now, near where they were.
+      expect(light.hasVerticesByPart, isTrue);
+      for (final part in mesh.parts) {
+        _expectWithin(boundsOf(light.mesh, shown: {part.key})!, boundsOf(mesh, shown: {part.key})!, 3);
+      }
+      final camera = ModelCamera.fit(boundsOf(mesh)!, width: 100, height: 100);
+      final one = drawn(light, camera, edges: false), other = drawn(shape, camera, edges: false);
+      expect(one.covered, closeTo(other.covered, other.covered * 0.15));
+    }
+  });
+
+  test('a small part that shares its corners stays just as it is', () {
+    // The box is a volume of 12 triangles in a mesh with a fine one.
+    final fine = readStl(binaryStl([...box(3, 3, 3, 12, 12, 12), ...fineBox(30, 10, 8, 6)]), ModelLimits.desktop);
+    final mesh = ModelMesh(
+      format: fine.format,
+      unit: null,
+      positions: fine.positions,
+      corners: fine.corners,
+      parts: [
+        ModelPart(key: '0', name: 'a', firstTriangle: 0, triangles: 12),
+        // Shares two triangles' corners with the first.
+        ModelPart(key: '1', name: 'b', firstTriangle: 12, triangles: 10),
+        ModelPart(key: '2', name: 'c', firstTriangle: 22, triangles: fine.triangleCount - 22),
+      ],
+      skipped: 0,
+      notes: const [],
+    );
+    final light = lighterShape(shapeOf(mesh), mostTriangles: 2000);
+    for (final part in [0, 1]) {
+      final before = mesh.parts[part], after = light.mesh.parts[part];
+      expect(after.triangles, before.triangles);
+      for (var i = 0; i < 3 * before.triangles; i++) {
+        expect(
+          pointOfVertex(light.mesh, light.mesh.corners[3 * after.firstTriangle + i]),
+          pointOfVertex(mesh, mesh.corners[3 * before.firstTriangle + i]),
+        );
+      }
+    }
+  });
+
+  test('a line that two parts share is each one’s', () {
+    // Two triangles on the same corners, a part each: three lines for both.
+    final mesh = ModelMesh(
+      format: ModelFormat.threeMf,
+      unit: null,
+      positions: Float64List.fromList([0, 0, 0, 10, 0, 0, 0, 0, 10, 10, 0, 10]),
+      corners: Uint32List.fromList([0, 1, 2, 2, 1, 3]),
+      parts: const [
+        ModelPart(key: '0', name: 'a', firstTriangle: 0, triangles: 1),
+        ModelPart(key: '1', name: 'b', firstTriangle: 1, triangles: 1),
+      ],
+      skipped: 0,
+      notes: const [],
+    );
+    final light = lighterShape(shapeOf(mesh), mostEdges: 5);
+    // Both of the two longest are there: the one line, for either part.
+    expect(light.edges.parts, [0, 0, 0, 1, 1]);
+    expect(
+      [for (var i = 0; i < 10; i += 2) light.edges.ends[i] + light.edges.ends[i + 1]].where((sum) => sum == 3),
+      hasLength(2),
+    );
+  });
+
+  test('it holds only the vertices it uses, and those of its lines are placed', () {
+    // Far apart and each smaller than a cell: hardly a triangle is left.
+    final random = math.Random(5);
+    final specks = soupOf([
+      for (var i = 0; i < 20000; i++)
+        ...() {
+          final at = [for (var j = 0; j < 3; j++) 1000 * random.nextDouble()];
+          return [for (var j = 0; j < 9; j++) at[j % 3] + (j == 0 || j == 4 || j == 8 ? 1e-3 : 0)];
+        }(),
+    ]);
+    final light = lighterShape(shapeOf(specks), mostTriangles: 3000, mostEdges: 1000);
+    final used = {...light.mesh.corners, ...light.edges.ends};
+    expect(light.mesh.vertexCount, used.length);
+    expect(light.mesh.vertexCount, lessThanOrEqualTo(3 * light.mesh.triangleCount + 2 * light.edges.length));
+    // A thin plate, whose triangles go but whose lines stay, beside a fine box.
+    final plate = [
+      for (var i = 0; i < 1000; i++) ...[i / 100, 20, 0, (i + 1) / 100, 20, 0, i / 100, 20, 1e-4],
+    ].map((value) => value.toDouble()).toList();
+    final shape = shapeOf(
+      readThreeMf(plainThreeMf([('Box', fineBox(30, 10, 8, 6)), ('Plate', plate)]), ModelLimits.desktop),
+    );
+    final lighter = lighterShape(shape, mostTriangles: 1500);
+    final camera = ModelCamera.fit(boundsOf(shape.mesh)!, turn: ModelTurn.top, width: 200, height: 200);
+    final raster = drawn(lighter, camera, hidden: {'0'});
+    final outline = drawn(shape, camera, hidden: {'0'}).outline;
+    expect(raster.outline, [for (final side in outline) closeTo(side, 3)]);
   });
 
   test('a grid of blocks, whose triangles go all at once, keeps some shape', () {
