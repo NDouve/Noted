@@ -99,7 +99,8 @@ final class PageBoxes {
     return node is BoxRecord ? node : null;
   }
 
-  /// The state of [box] as far as it shows without its data.
+  /// The state of [box] as far as it shows without its data: a newer version is
+  /// found by `resolve`, which doesn't decode it.
   PageBoxState _stateBeforeData(BoxRecord box) {
     if (isEncryptedBox(box)) return PageBoxState.encrypted;
     final typeId = box.typeId;
@@ -111,11 +112,10 @@ final class PageBoxes {
     }
     if (_controller.disallowedTypes.contains(typeId)) return PageBoxState.off;
     final codecs = _controller.modules.codecs;
-    final codec = codecs.codecFor(typeId);
-    if (codec == null) {
+    if (!codecs.isEnabled(typeId)) {
       return codecs.codecs.any((c) => c.typeId == typeId) ? PageBoxState.off : PageBoxState.unreadable;
     }
-    return box.dataVersion > codec.dataVersion ? PageBoxState.unreadable : PageBoxState.live;
+    return PageBoxState.live;
   }
 
   /// The decoded box, or null when it isn't live.
