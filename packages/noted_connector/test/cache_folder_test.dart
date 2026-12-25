@@ -88,9 +88,13 @@ void main() {
 
   test('nothing is made or removed after a stop', () {
     cache.make(key, 1);
-    folder.close();
-    expect(() => cache.make(key, 2), throwsA(isA<FileSystemException>()));
-    expect(() => cache.dropEmpty(key, 1), throwsA(isA<FileSystemException>()));
+    final files = StoreFiles(folder)..stopWriting();
+    // The stop refuses it, and so does the folder once it is closed.
+    for (final ended in [CacheFolder(files), cache]) {
+      if (ended == cache) folder.close();
+      expect(() => ended.make(key, 2), throwsA(isA<FileSystemException>()));
+      expect(() => ended.dropEmpty(key, 1), throwsA(isA<FileSystemException>()));
+    }
     expect(Directory('$root/$key/1/work').existsSync(), isTrue);
     expect(Directory('$root/$key/2').existsSync(), isFalse);
   });

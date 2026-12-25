@@ -164,17 +164,21 @@ void main() {
       expect(bench.store.state.oneDrive, isNull);
     });
 
-    test('a cancel while Microsoft answers with tokens signs nobody in', () async {
-      await done('microsoft-start');
-      microsoft
-        ..approve()
-        ..beforeToken = ((_) async => signIn().cancel());
-      await clock.poll(signIn());
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(signIn().isSignedIn, isFalse);
-      expect(bench.store.state.oneDrive, isNull);
-      expect(File('${bench.dataPath}/${FileTokenStore.name}').existsSync(), isFalse);
-    });
+    for (final (what, cancelThen) in [
+      ('with tokens', () => microsoft.beforeToken = (_) async => signIn().cancel()),
+      ('which drive it is', () => microsoft.graph.slow = (_) async => signIn().cancel()),
+    ]) {
+      test('a cancel while Microsoft answers $what signs nobody in', () async {
+        await done('microsoft-start');
+        microsoft.approve();
+        cancelThen();
+        await clock.poll(signIn());
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(signIn().isSignedIn, isFalse);
+        expect(bench.store.state.oneDrive, isNull);
+        expect(File('${bench.dataPath}/${FileTokenStore.name}').existsSync(), isFalse);
+      });
+    }
 
     test('without an app id the page says what is missing', () async {
       await bench.stop();
