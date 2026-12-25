@@ -775,15 +775,16 @@ extension NotebookFolders on Notebook {
 
   /// Keeps [title], typed for the page [page] while it was called [was], when it can't be
   /// given to it because its folder is away: [_giveHeldTitles] does once it is back. False
-  /// when the folder isn't away, and nothing is kept. With [wasAway] (it was away while the
-  /// title was typed) it is kept either way, and given or dropped by a folder check now.
-  bool holdTitle(String page, String title, String was, {bool wasAway = false}) {
-    final loc = _locShown(page);
-    final away = _titleAway(loc);
-    if (loc == null || (!away && !wasAway)) return false;
-    final key = (binderKeyOf(loc), page);
+  /// when the folder isn't away, and nothing is kept. With [awayIn] ([titleAwayIn] while the
+  /// title was typed) it is kept either way, and given or dropped by a folder check now: a
+  /// binder that was just found has no pages for a moment.
+  bool holdTitle(String page, String title, String was, {String? awayIn}) {
+    final away = titleAwayIn(page);
+    final at = away ?? awayIn;
+    if (at == null) return false;
+    final key = (at, page);
     _heldTitles[key] = (title: title, was: _heldTitles[key]?.was ?? was);
-    if (!away) _spawnOutside(() => unawaited(checkFolders()));
+    if (away == null) _spawnOutside(() => unawaited(checkFolders()));
     return true;
   }
 
@@ -794,10 +795,14 @@ extension NotebookFolders on Notebook {
   }
 
   /// Whether Esc gives up the title typed for [page]: its folder is away, or one is kept for it.
-  bool titleWaits(String page) => titleAway(page) || heldTitleOf(page) != null;
+  bool titleWaits(String page) => titleAwayIn(page) != null || heldTitleOf(page) != null;
 
-  /// Whether the folder of [page] is away, so a title can't be given to it now.
-  bool titleAway(String page) => _titleAway(_locShown(page));
+  /// The binder or folder of [page] (see [binderKeyOf]) when it is away, so a title can't be
+  /// given to the page now, or null.
+  String? titleAwayIn(String page) {
+    final loc = _locShown(page);
+    return loc != null && _titleAway(loc) ? binderKeyOf(loc) : null;
+  }
 
   // Where [page] is, also while it is only on screen.
   String? _locShown(String page) => _loc[page] ?? (currentId == page ? _orphanLoc : null);

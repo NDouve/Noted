@@ -99,9 +99,9 @@ class _PageTitleFieldState extends State<PageTitleField> {
   // The title as last shown or saved, to tell whether the text was changed.
   String _known = '';
 
-  // Whether the page's folder was away while the field had the focus: what is typed then
+  // The binder whose folder was away while the field had the focus, or null: what is typed then
   // never goes over a newer title (see [Notebook.holdTitle]).
-  bool _wasAway = false;
+  String? _awayIn;
 
   Notebook get _nb => widget.notebook;
 
@@ -127,7 +127,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
     // Leaving the page keeps what was typed, as the cover does.
     final typed = _text.text.trim();
     final (nb, id) = (_nb, widget.pageId);
-    if (typed.isNotEmpty && typed != _known && !nb.holdTitle(id, typed, _known, wasAway: _wasAway) && nb.readOnlyReason == null) {
+    if (typed.isNotEmpty && typed != _known && !nb.holdTitle(id, typed, _known, awayIn: _awayIn) && nb.readOnlyReason == null) {
       Future.microtask(() => nb.rename(id, typed).catchError((Object _) {}));
     }
     _nb.removeListener(_sync);
@@ -164,7 +164,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
 
   // Any edit of the title drops the mark.
   void _textChanged() {
-    if (_focus.hasFocus && _nb.titleAway(widget.pageId)) _wasAway = true;
+    if (_focus.hasFocus) _awayIn ??= _nb.titleAwayIn(widget.pageId);
     final h = _text.highlight;
     if (h != null && h.title != _text.text) {
       widget.highlight?.value = null;
@@ -175,7 +175,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
   // The page was renamed elsewhere (the sidebar): show it, unless the title
   // is being typed.
   void _sync() {
-    if (_focus.hasFocus && _nb.titleAway(widget.pageId)) _wasAway = true;
+    if (_focus.hasFocus) _awayIn ??= _nb.titleAwayIn(widget.pageId);
     if (!_focus.hasFocus && _text.text != _title) {
       _text.text = _title;
       _known = _title;
@@ -191,26 +191,26 @@ class _PageTitleFieldState extends State<PageTitleField> {
 
   void _onFocus() {
     if (_focus.hasFocus) {
-      _wasAway = _nb.titleAway(widget.pageId);
+      _awayIn = _nb.titleAwayIn(widget.pageId);
     } else {
       _commit();
     }
   }
 
   Future<void> _commit() async {
-    final wasAway = _wasAway;
-    _wasAway = false;
+    final awayIn = _awayIn;
+    _awayIn = null;
     final t = _text.text.trim();
     if (t.isEmpty || t == _title) {
       if (t.isEmpty) _text.text = _title;
       return;
     }
     final (nb, id, was) = (_nb, widget.pageId, _known);
-    if (wasAway && t == was.trim()) {
+    if (awayIn != null && t == was.trim()) {
       _text.text = _known = _title; // nothing was typed: the newer title is shown
       return;
     }
-    if (wasAway && nb.holdTitle(id, t, was, wasAway: true)) {
+    if (awayIn != null && nb.holdTitle(id, t, was, awayIn: awayIn)) {
       _known = t;
       nb.pageDraftChanged(); // it isn't only in the field any more
       return;

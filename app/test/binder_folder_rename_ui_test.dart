@@ -313,6 +313,50 @@ void main() {
     });
   }
 
+  testWidgets('a title typed while the folder was away is kept when its field goes while the found binder has no pages yet', (t) async {
+    await start(t);
+    late String path, page, other;
+    await t.runAsync(() async {
+      path = (await nb.addBinder((Directory('${root.path}${sep}Shelf${sep}Mine')..createSync(recursive: true)).path)).path;
+      page = await nb.createPage(binderPath: path);
+      await nb.rename(page, 'First name');
+      await nb.flush();
+      other = nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id;
+    });
+    await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+    await t.pumpAndSettle();
+    final title = find.byKey(const ValueKey('page-title-field'));
+    await t.showKeyboard(title);
+    await t.enterText(title, 'Typed title');
+    final to = '${root.path}${sep}Shelf${sep}Theirs';
+    Directory(path).renameSync(to);
+    await during(t, nb.checkFolders, 'the folder check');
+    expect(nb.binders.single.missing, isTrue);
+    // The other page is open, and no frame was drawn since: the field is still there.
+    final here = Completer<void>(), go = Completer<void>();
+    nb.binderHook = (point, _) async {
+      if (point != 'parsed' || nb.binders.single.path != to || here.isCompleted) return;
+      here.complete();
+      await go.future;
+    };
+    await t.runAsync(() async {
+      await nb.open(other);
+    });
+    unawaited(nb.checkFolders());
+    for (var i = 0; i < 200 && !here.isCompleted; i++) {
+      await t.idle();
+      await t.runAsync(() => realIoPause(10));
+    }
+    expect((here.isCompleted, nb.binderOfPage(page)), (true, null));
+    await t.pump();
+    await t.runAsync(() => realIoPause(20));
+    go.complete();
+    await pumpUntil(t, () => nb.pageTitleOf(page) == 'Typed title' && nb.heldTitleOf(page) == null, 'the title');
+    await during(t, nb.flush, 'the save');
+    expect(readPage(File('$to$sep$page.canvas').readAsStringSync()).meta.title, 'Typed title');
+    await end(t);
+  });
+
   testWidgets('a Remove question that was open while the folder got its name removes that binder, not one that took the old name', (t) async {
     await start(t);
     late String old;
