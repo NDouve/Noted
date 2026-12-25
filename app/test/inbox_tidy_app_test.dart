@@ -799,6 +799,55 @@ void main() {
       await t.pumpWidget(const SizedBox());
     });
   });
+
+  // A binder's folder gets another name (0280): what tidy remembers is by folder.
+  group('the folder gets another name', () {
+    final e = entry('2025-01-05T00:00:00Z', 'e');
+
+    // The folder is renamed on disk and followed; a new binder then takes the old path.
+    test('text kept from a publish reaches neither a folder made again nor a binder made where it was', () async {
+      main().writeAsStringSync(inboxText([a, b]));
+      at('Inbox-conflict-00000001.md').writeAsStringSync(inboxText([a, b, e]));
+      await settle(rounds: 2);
+      expect(counts(main()).keys, contains(hashOf(e)), reason: 'published, and its text kept for ten minutes');
+      final old = binderPath;
+      Directory(old).renameSync('${root.path}${sep}Moved');
+      await nb.checkFolders();
+      expect(nb.binders.single.path, '${root.path}${sep}Moved');
+      await settle(rounds: 1, step: Duration.zero);
+      expect(Directory(old).existsSync(), isFalse, reason: 'nothing makes the old folder again');
+      final other = (await nb.addBinder((Directory(old)..createSync()).path)).path;
+      final mine = inboxText([c]);
+      File('$other$sep$inboxFileName').writeAsStringSync(mine);
+      await settle(rounds: 4, step: const Duration(minutes: 1));
+      expect(File('$other$sep$inboxFileName').readAsStringSync(), mine, reason: "the other binder's inbox is its own");
+      binderPath = '${root.path}${sep}Moved';
+      expect(counts(main()).keys, containsAll([hashOf(a), hashOf(b), hashOf(e)]));
+    });
+
+    test('a pass that is running when the folder is renamed writes nothing at the old path; the next one merges in the new folder', () async {
+      main().writeAsStringSync(inboxText([a, b]));
+      at('Inbox-conflict-00000001.md').writeAsStringSync(inboxText([a, b, e]));
+      final old = binderPath;
+      var renamed = false;
+      Future<void>? followed;
+      atStep('tidy-temp-written', () {
+        Directory(old).renameSync('${root.path}${sep}Moved');
+        renamed = true;
+        followed = nb.checkFolders(); // while the pass still holds the folder's turn
+      });
+      await settle(rounds: 3);
+      expect(renamed, isTrue);
+      await followed;
+      await nb.checkFolders();
+      expect(Directory(old).existsSync(), isFalse);
+      expect(nb.binders.single.path, '${root.path}${sep}Moved');
+      binderPath = '${root.path}${sep}Moved';
+      await settle(rounds: 6);
+      expect(counts(main()).keys, containsAll([hashOf(a), hashOf(b), hashOf(e)]));
+      expect(Directory(old).existsSync(), isFalse);
+    });
+  });
   group('the text kept after a publish', () {
     const explicit = 'Inbox-conflict-00000001.md';
     final e = entry('2025-01-05T00:00:00Z', 'e'), f = entry('2025-01-06T00:00:00Z', 'f');

@@ -699,15 +699,20 @@ void main() {
       expect(nb.binders.single.path.endsWith('Copy 3'), isTrue, reason: 'exactly one, every file read');
     });
 
-    test('a binder outside any read-only root is never re-homed', () async {
+    test('a binder outside any read-only root that moved to another folder is never re-homed; renamed beside its old place it is found by id (0280)', () async {
       final nb = w.pull(roots: const []);
       await nb.load();
       final oldPath = w.work.path;
-      await rename(oldPath, '${w.acct.path}/Work moved');
+      final elsewhere = (Directory(nb.defaultBinderFolderPath)..createSync(recursive: true)).path;
+      await rename(oldPath, '$elsewhere/Work moved');
       await nb.checkFolders();
       await nb.discoverBinders();
       expect(nb.binders.single.path, oldPath, reason: 'as before: listed where it was, with a note of where it went');
       expect(nb.binderMovedTo(oldPath), isNotEmpty);
+      await rename('$elsewhere/Work moved', '${w.acct.path}/Work moved');
+      await nb.checkFolders();
+      expect(nb.binders.single.path, endsWith('Work moved'));
+      expect(nb.binders.single.available, isTrue);
     });
   });
 

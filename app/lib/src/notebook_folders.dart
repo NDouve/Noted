@@ -711,13 +711,14 @@ extension NotebookFolders on Notebook {
   }
 
   // Whether something only this session knows is tied to the folder [path]: a
-  // delete that isn't settled, a page being opened, moved or put back, or the open
-  // page's edits that aren't saved. Then the binder's folder stays the one listed.
+  // delete that isn't settled, a page being opened, moved or put back, a pass over
+  // its inbox, or the open page's edits that aren't saved. Then the binder's folder
+  // stays the one listed.
   bool _tiedTo(String path) {
     bool of(DeletedPages d) => d._location == path || d._locations.containsValue(path);
     final last = _lastDeleted;
     if ((last != null && of(last)) || _held.any(of) || _undoRuns.values.any(of) || _undoing.keys.any(of)) return true;
-    if (_openingLoc == path || _retryingOwed || _leaving > 0) return true;
+    if (_openingLoc == path || _retryingOwed || _leaving > 0 || (_inboxTidies[path]?.running ?? false)) return true;
     if (_loc.entries.any((e) => e.value == path && (_isBusy(e.key) || _deleting.containsKey(e.key)))) return true;
     final open = _openIn(path);
     return open != null &&
