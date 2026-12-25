@@ -576,6 +576,61 @@ void main() {
       expect(nb.binders.single.available, isTrue);
       expect(nb.currentId, w.pB);
     });
+
+    // The sync engine publishes the binder file before the pages and their files,
+    // so a stop or a slow pull leaves part of a binder there.
+    test('a half-pulled binder is listed and shows its pages as they come; nothing in it is written, promoted or merged', () async {
+      final nb = w.pull();
+      await nb.load();
+      final half = Directory('${w.acct.path}/Half');
+      const parent = 'cccc00000000000a', child = 'cccc00000000000b';
+      String page(String id, String title, {String? under}) =>
+          writePage(NotedPage.create(PageMeta.create(id: id, title: title, order: 0, parentId: under)));
+      // One step of the pull, then everything the app does about it.
+      Future<void> step(Notebook nb, String path, String text) async {
+        File(path).parent.createSync(recursive: true);
+        await w.engineWrite(nb, path, text);
+        final before = hashTree(w.ro);
+        await nb.discoverBinders();
+        await nb.filesChanged([path]);
+        await nb.checkFolders();
+        await nb.flush();
+        expect(hashTree(w.ro), before, reason: 'only the pull writes there, after $path');
+      }
+
+      BinderSection listed(Notebook nb) => nb.binders.singleWhere((b) => b.title == 'Half');
+      final id = Binder.create(title: 'Half', color: 'blue');
+      await step(nb, '${half.path}/$binderFileName', id.write());
+      expect(listed(nb).available, isTrue, reason: 'listed with its binder file alone');
+      expect(listed(nb).tree.roots, isEmpty);
+      // The subpage comes first: shown, though its parent isn't there yet.
+      await step(nb, w.path(half, child), page(child, 'Child', under: parent));
+      expect(nb.binderOfPage(child), listed(nb).path);
+      expect(listed(nb).tree[child], isNotNull);
+      await nb.open(child);
+      expect(nb.current!.readOnly, isTrue);
+      // The same after a restart half way.
+      await nb.flush();
+      final again = w.pull();
+      final half2 = hashTree(w.ro);
+      await again.load();
+      await again.checkFolders();
+      expect(hashTree(w.ro), half2);
+      expect(listed(again).tree[child], isNotNull);
+      // A copy of the parent before the parent: a page until the original is there,
+      // then a duplicate, never merged.
+      final copy = '${half.path}/$parent (1).canvas';
+      await step(again, copy, page(parent, 'Old parent'));
+      await step(again, w.path(half, parent), page(parent, 'Parent'));
+      expect(again.pageTitleOf(parent), 'Parent');
+      expect(File(copy).readAsStringSync(), page(parent, 'Old parent'));
+      expect(listed(again).tree[child]!.parentId, parent);
+      await step(again, '${half.path}/${assetsFolderName(parent)}/a.bin', 'late');
+      expect(listed(again).available, isTrue);
+      expect(w.rec.existsSync() ? w.rec.listSync() : const [], isEmpty, reason: 'nothing kept for it either');
+      final file = jsonDecode(w.settings.readAsStringSync()) as Map<String, Object?>;
+      expect((file['removedBinders'] as List?) ?? const [], isEmpty);
+    });
   });
 
   group('G6: a pull-only binder that moved', () {
