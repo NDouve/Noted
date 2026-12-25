@@ -123,6 +123,36 @@ final class Copies {
     }
   }
 
+  /// Ends every copy of [key] there is on the disk, each one's journal first: none is
+  /// a whole copy after a restart then, whatever else could be deleted. No engine may
+  /// run on them. Whether that is done; if not, what is left can still be used.
+  Future<bool> giveUp(String key) {
+    final done = _ending.then((_) => _giveUp(key));
+    _ending = done;
+    return done;
+  }
+
+  // Never throws. An older one, which a file that isn't its own held back, would be
+  // the last again after a restart: so the one that is used goes last.
+  Future<bool> _giveUp(String key) async {
+    try {
+      for (final n in _cache.copies()[key] ?? const <int>[]) {
+        if (_isStopping()) return false;
+        final (:work, :state) = _cache.folders(key, n);
+        final kept = _cache.isThere(key, n) ? await retireCopy(workingCopy: work, stateDir: state, journalFirst: true) : const <String>[];
+        if (_isStopping() || _cache.isThere(key, n) && syncJournalFile(state).existsSync()) return false;
+        final isGone = _cache.dropEmpty(key, n);
+        left.addAll(kept.isEmpty && !isGone ? ['$key/$n'] : kept);
+      }
+    } on FileSystemException {
+      return false;
+    }
+    for (final all in [_numbers, _beside, _halfMade]) {
+      all.remove(key);
+    }
+    return true;
+  }
+
   /// Completes when no file is being deleted.
   Future<void> get idle => _ending;
 }
@@ -260,18 +290,33 @@ final class FolderMirror {
     } on FileSystemException {
       // The disk: the copy stays as it is, or isn't there.
     } finally {
+      if (_isRefused && !_stopped) await _keepRefusal();
       _isChanging = false;
       triedAt = number;
       _rounds++;
     }
   }
 
-  // The files of a refused folder may be here still, whatever becomes of the mark.
   void _refuse(bool isRefused) {
     if (_stopped) return;
-    if (isRefused) _isRefused = true;
-    _copies.setRefused(key, _number, isRefused);
+    if (!isRefused) _copies.setRefused(key, _number, false);
     _isRefused = isRefused;
+  }
+
+  // Has a refusal outlast a restart: by the mark at the copy, or where that can't be
+  // written by ending the copy, for which a full disk has room. When neither can be
+  // done, nothing is served as long as the server runs, and each refresh tries again.
+  Future<void> _keepRefusal() async {
+    if (_engine == null) return;
+    try {
+      _copies.setRefused(key, _number, true);
+    } on FileSystemException {
+      if (!await _copies.giveUp(key)) return;
+      _engine?.dispose();
+      _next?.engine.dispose();
+      _engine = null;
+      _next = null;
+    }
   }
 
   // One round, and with it the answer to what the engine asks before it removes

@@ -16,6 +16,7 @@ import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_sync/noted_sync.dart' show GraphClient;
 
 import '../../noted_sync/test/fake_graph.dart';
+import '../../noted_sync/test/faulty_disk.dart';
 import 'support/bench.dart';
 import 'support/fake_microsoft.dart';
 
@@ -344,6 +345,120 @@ void main() {
         expect((status, data.contains('OneDrive can\'t be reached now')), ('ok', true));
       });
     }
+  });
+
+  group('a refusal that can\'t be written with the copy', () {
+    late FaultyDisk disk;
+    setUp(() => disk = FaultyDisk()..install());
+    tearDown(() => disk.remove());
+
+    void refuse() => microsoft.graph.fail('/delta', status: 403, times: 1000);
+    void allowNothing() {
+      microsoft.graph.failNoMore();
+      goOffline();
+    }
+
+    Future<void> restartWithout(Client c) async {
+      await bench.restart();
+      for (var i = 0; i < 2; i++) {
+        expect((await read(c)).$1, 'storage_unavailable', reason: 'restarted, out of reach');
+      }
+    }
+
+    test('ends the copy instead: nothing is served after a restart without network', () async {
+      final c = await connected();
+      expect((await read(c)).$1, 'ok');
+      refuse();
+      disk.isFull = true;
+      expect((await read(c)).$1, 'storage_unavailable');
+      expect(disk.refused, contains('make refused'));
+      final left = [...cached(), ...drive().leftFiles];
+      allowNothing();
+      await refused(c, OneDriveStorage.refused);
+      await restartWithout(c);
+      expect(left, isEmpty);
+      disk.isFull = false;
+      await restartWithout(c);
+      microsoft.graph.failNoMore();
+      expect((await read(c)).$2, contains('The tram is yellow.'), reason: 'listed again');
+    });
+
+    for (final isRoom in [false, true]) {
+      test('and whose copy can\'t be ended either: withheld, and tried again at each call until ${isRoom ? 'it is written' : 'the copy is ended'}', () async {
+        final c = await connected();
+        expect((await read(c)).$1, 'ok');
+        refuse();
+        disk
+          ..isFull = true
+          ..keeps = (path) => path.endsWith('journal.json');
+        await refused(c, OneDriveStorage.refused);
+        allowNothing();
+        for (var i = 0; i < 3; i++) {
+          disk.refused.clear();
+          await refused(c, OneDriveStorage.refused);
+          expect(disk.refused, containsAllInOrder(['make refused', 'delete journal.json']));
+          expect(cached(), contains(endsWith('$lisbon.canvas')), reason: 'nothing goes before the journal');
+        }
+        isRoom ? disk.isFull = false : disk.keeps = null;
+        await refused(c, OneDriveStorage.refused);
+        expect(cached(), isRoom ? isNotEmpty : isEmpty);
+        disk
+          ..isFull = false
+          ..keeps = null;
+        await restartWithout(c);
+        microsoft.graph.failNoMore();
+        expect((await read(c)).$1, 'ok');
+      });
+    }
+
+    test('a copy that lost no more than its journal isn\'t served, and is made anew when it is listed', () async {
+      final c = await connected();
+      expect((await read(c)).$1, 'ok');
+      refuse();
+      disk
+        ..isFull = true
+        ..keeps = (path) => path.endsWith('.canvas');
+      await refused(c, OneDriveStorage.refused);
+      expect(cached(), [endsWith('$lisbon.canvas')]);
+      expect(drive().leftFiles, [endsWith('$lisbon.canvas')]);
+      allowNothing();
+      disk
+        ..isFull = false
+        ..keeps = null;
+      await restartWithout(c);
+      microsoft.graph
+        ..failNoMore()
+        ..replaceFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is red.')));
+      await _until(() async => (await read(c)).$2.contains('The tram is red.'));
+    });
+
+    test('ends what is left of an older copy too', () async {
+      final c = await connected();
+      expect((await read(c)).$1, 'ok');
+      // A file somebody wrote in it holds the first copy's journal back.
+      final page = File(cached().singleWhere((p) => p.endsWith('$lisbon.canvas') && p.contains('work')));
+      page.writeAsBytesSync(pageBytes(note(lisbon, 'Lisbon', 'Written here.')));
+      await read(c);
+      await _until(() async => (await read(c)).$2.contains('The tram is yellow.'));
+      await _until(() => drive().leftFiles.isNotEmpty);
+      expect(cached().where((p) => p.endsWith('journal.json')), hasLength(2));
+      page.writeAsBytesSync(pageBytes(note(lisbon, 'Lisbon', 'The tram is yellow.')));
+      refuse();
+      disk.isFull = true;
+      await refused(c, OneDriveStorage.refused);
+      expect(cached().where((p) => p.endsWith('journal.json')), isEmpty);
+      disk.isFull = false;
+      allowNothing();
+      await restartWithout(c);
+    });
+
+    test('no server starts in a data folder that can\'t be written', () async {
+      await bench.stop();
+      disk.isReadOnly = (path) => path.endsWith(DataFolder.lockName);
+      expect(() => DataFolder.open(bench.dataPath), throwsA(isA<DataFolderProblem>()));
+      disk.isReadOnly = null;
+      await bench.restart();
+    });
   });
 
   test('a sign-out ends the answers at once, deletes the token and the copies, and asks for a new sign-in', () async {
@@ -986,9 +1101,9 @@ void main() {
   });
 }
 
-Future<void> _until(bool Function() isSo) async {
+Future<void> _until(FutureOr<bool> Function() isSo) async {
   final since = Stopwatch()..start();
-  while (!isSo()) {
+  while (!await isSo()) {
     if (since.elapsed > const Duration(seconds: 10)) fail('It didn\'t come about.');
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }

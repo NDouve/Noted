@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart' show contentHash;
 import 'package:noted_sync/noted_sync.dart';
 
+import 'faulty_disk.dart';
 import 'harness.dart';
 
 /// [retireCopy]: the end of a working copy.
@@ -87,6 +88,44 @@ void main() {
     final before = h.tree();
     expect(await retire(), containsAll(['a.canvas', 'journal.json']));
     expect(h.tree(), before);
+  });
+
+  group('journalFirst', () {
+    late FaultyDisk disk;
+    setUp(() => disk = FaultyDisk()..install());
+    tearDown(() => disk.remove());
+
+    Future<List<String>> give() async => [
+      for (final p in await retireCopy(
+        workingCopy: h.work,
+        stateDir: h.state,
+        journalFirst: true,
+      ))
+        p.split(RegExp(r'[\\/]')).last,
+    ]..sort();
+
+    test('the copy goes whole', () async {
+      expect(await give(), isEmpty);
+      expect(h.work.existsSync() || h.state.existsSync(), isFalse);
+      expect(await give(), isEmpty, reason: 'made again');
+    });
+
+    test('nothing else goes before the journal, and it goes whatever stays', () async {
+      disk.keeps = (path) => path.endsWith('journal.json');
+      final before = h.tree();
+      expect(await give(), containsAll(['a.canvas', 'journal.json']));
+      expect(h.tree(), before);
+      disk.keeps = (path) => path.endsWith('.canvas');
+      expect(await give(), ['a.canvas', 'b.canvas']);
+      expect(syncJournalFile(h.state).existsSync(), isFalse);
+    });
+
+    test('one that can not be read goes too, and leaves the rest', () async {
+      syncJournalFile(h.state).writeAsStringSync('{"v":1');
+      final before = h.tree();
+      expect(await give(), allOf(contains('a.canvas'), isNot(contains('journal.json'))));
+      expect(h.tree(), before);
+    });
   });
 
   test('a link is never followed: not at the copy, not at a file in it', () async {

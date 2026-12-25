@@ -19,11 +19,16 @@ import 'journal.dart';
 /// unreadable journal leaves everything. A call that was cut short is simply
 /// made again: the journal goes last.
 ///
+/// With [journalFirst] it goes first, so that from then on no engine takes what
+/// is left for a whole copy, however the call ends. One that can't be read goes
+/// too, and leaves the rest; when it can't be deleted, everything stays.
+///
 /// No engine may be running on the folders, and nothing above them may be a
 /// link: that is for the caller to check.
 Future<List<String>> retireCopy({
   required Directory workingCopy,
   required Directory stateDir,
+  bool journalFirst = false,
 }) async {
   final sep = Platform.pathSeparator;
   final left = <String>[];
@@ -55,6 +60,20 @@ Future<List<String>> retireCopy({
         journal = await store.load() ?? Journal();
       } on JournalUnreadable {
         // Nothing is listed, so nothing goes.
+      }
+    }
+    Future<void> dropJournal({required bool inUse}) async {
+      if (!inUse) await store.file.delete();
+    }
+
+    final isFirst =
+        journalFirst && typeOf(store.file.path) == FileSystemEntityType.file;
+    if (isFirst) {
+      try {
+        await dropJournal(inUse: false);
+      } on FileSystemException {
+        // Everything stays, and is found below.
+        journal = null;
       }
     }
     if (journal != null) {
@@ -114,7 +133,7 @@ Future<List<String>> retireCopy({
         final inUse = journal.files.values.any(
           (r) => isReached(r.path) && File(at(r.path)).existsSync(),
         );
-        if (!inUse) await store.file.delete();
+        if (!isFirst) await dropJournal(inUse: inUse);
       }
     } on FileSystemException {
       // Left, and found below.

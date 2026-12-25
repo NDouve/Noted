@@ -325,7 +325,7 @@ const List<Site> deleteSites = [
     'packages/noted_sync/lib/src/retire.dart',
     'if (!inUse) await store.file.delete();',
     1,
-    'the journal of an ended copy, once none of the files it lists is left',
+    'the journal of an ended copy, once none of the files it lists is left; before them where the copy is given up because a refusal can\'t be written with it, so that no restart takes it for a whole one',
   ),
   ('packages/noted_sync/lib/src/retire.dart', 'await Directory(path).delete();', 1, _emptyDir),
   (
