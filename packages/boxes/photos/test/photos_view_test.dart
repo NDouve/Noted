@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -179,6 +180,37 @@ void main() {
       expect(w.saved.photos, hasLength(4));
       expect(w.active.photo!.id, w.saved.photos.last.id);
     });
+
+    for (final isEntering in [true, false]) {
+      testWidgets('a batch goes in while Focus view is ${isEntering ? 'entered' : 'left'}, as one step', (t) async {
+        final gate = Completer<void>(), store = MemoryStore()..putGate = gate, w = PhotosWorld(t, _three(), store: store);
+        await w.pump();
+        if (!isEntering) await w.enter();
+        final state = w.state;
+        w.c.fileTakerOf(w.id)!.takeFiles(
+          FileBatch([
+            _file('wall.png', _gray),
+            _file('door.png', pngOf(40, 30, (_, _) => const Color(0xFF123456))),
+          ]),
+        );
+        await w.load();
+        expect((store.puts, w.saved.photos.length), (1, 3), reason: 'it is under way');
+        if (isEntering) {
+          await w.enter();
+        } else {
+          w.c.leaveFocusView();
+          await w.settle();
+        }
+        gate.complete();
+        await w.load();
+        expect(w.state, same(state));
+        expect([for (final photo in w.saved.photos.skip(3)) photo.file['name']], ['wall.png', 'door.png']);
+        expect(store.notices, isEmpty);
+        w.c.undo();
+        await w.settle();
+        expect((w.saved, w.c.canUndo), (_three(), false));
+      });
+    }
   });
 
   group('the strip', () {
@@ -395,22 +427,18 @@ void main() {
   testWidgets('a picture that isn\'t there says why, and the marks still work', (t) async {
     final store = MemoryStore(), good = store.keep(_gray);
     final bad = store.keep(pngOf(41, 30, (_, _) => const Color(0xFF445566)));
+    final gone = store.keep(pngOf(42, 30, (_, _) => const Color(0xFF445566)));
+    store.folder.remove(gone['file']);
     store.folder[bad['file']! as String] = Uint8List(bad['size']! as int);
     final w = PhotosWorld(
       t,
-      _three(
-        (id) => id == 'two'
-            ? bad
-            : id == 'one'
-            ? good
-            : {},
-      ),
+      _three((id) => {'one': good, 'two': bad, 'none': gone}[id]!),
       store: store,
     );
     await w.pump();
     await w.enter();
     await w.load();
-    expect(find.text('The photo is damaged'), findsOneWidget);
+    expect(find.text('This photo is damaged'), findsOneWidget);
     await w.click(w.place(100, 100));
     expect(w.active.selection, {'pin'});
     w.active.choosePhoto('none');
@@ -419,7 +447,7 @@ void main() {
     w.active.choosePhoto('one');
     await w.load();
     expect(find.text('Still syncing'), findsNothing);
-    expect(find.text('The photo is damaged'), findsNothing);
+    expect(find.text('This photo is damaged'), findsNothing);
     expect(w.state.pictures.of('one').image, isNotNull);
   });
 

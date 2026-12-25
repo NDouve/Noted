@@ -261,9 +261,10 @@ class PhotosTile extends StatelessWidget {
       color: colors.surfaceContainerHighest,
       child: ListenableBuilder(
         listenable: pictures,
-        builder: (context, _) => pictures.of(photo.id).state.text != null
-            ? Icon(Icons.broken_image_outlined, color: colors.onSurfaceVariant)
-            : CustomPaint(painter: _TilePainter(photo.id, pictures)),
+        builder: (context, _) => switch (pictures.of(photo.id).state) {
+          PhotoPictureState.loading || PhotoPictureState.shown => CustomPaint(painter: _TilePainter(photo.id, pictures)),
+          _ => Icon(Icons.broken_image_outlined, color: colors.onSurfaceVariant),
+        },
       ),
     );
   }

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -36,6 +37,10 @@ final class MemoryStore extends ChangeNotifier implements PageFolderAttachmentSt
   List<IncomingFile> toPick = const [];
   int picks = 0;
 
+  /// Holds each `put` until completed.
+  Completer<void>? putGate;
+  int puts = 0;
+
   @override
   Directory get cacheDirectory => throw StateError('The box writes nothing to the display cache.');
 
@@ -51,6 +56,8 @@ final class MemoryStore extends ChangeNotifier implements PageFolderAttachmentSt
 
   @override
   Future<StoredAttachment> put(Uint8List bytes, {required String extension, AttachmentStorage? storage}) async {
+    puts++;
+    await putGate?.future;
     final hash = contentHash(bytes), name = attachmentFileName(hash, extension);
     folder[name] = bytes;
     notifyListeners();
@@ -224,7 +231,10 @@ final class PhotosWorld {
   /// Waits for files that are read and pictures that are decoded.
   Future<void> load() async {
     for (var i = 0; i < 12; i++) {
-      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await t.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await t.state<PhotosBoxViewState>(find.byType(PhotosBoxView)).pictures.settled();
+      });
       await t.pump();
     }
   }

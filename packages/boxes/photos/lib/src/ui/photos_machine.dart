@@ -70,6 +70,9 @@ final class _Press {
   /// Adds to the selection.
   final bool adds;
 
+  /// Its drag made the start of a line, which goes with it.
+  bool startsLine = false;
+
   bool get isEraser => event.kind == PointerDeviceKind.invertedStylus;
 
   /// It went far enough to be a drag.
@@ -233,6 +236,7 @@ final class PhotosMachine extends ChangeNotifier {
 
   /// Drops everything that is under way.
   void reset() {
+    _placed = [];
     _scaleLine = null;
     _hovered = null;
     _pointer = null;
@@ -241,12 +245,16 @@ final class PhotosMachine extends ChangeNotifier {
     suspend();
   }
 
-  /// Drops what is half made. A line that waits for its length stays, with what
-  /// is typed for it.
+  /// Drops the stroke that is under way. The points placed before it stay, so
+  /// that the view can be moved for the next one, and so does a line that waits
+  /// for its length, with what is typed for it.
   void suspend() {
+    if (_press case final press?) {
+      if (press.startsLine) _placed = [];
+      if (press.aim == PhotoAim.coarse) _leave();
+    }
     _press = null;
     _drag = null;
-    _placed = [];
     _arrows.clear();
     notifyListeners();
   }
@@ -254,7 +262,7 @@ final class PhotosMachine extends ChangeNotifier {
   /// Ends the innermost thing that is under way; false when there is none.
   bool escape() {
     if (_press == null && !isBusy) return false;
-    if (_press == null && _drag == null && !isDrawing) _scaleLine = null;
+    if (_press == null && _drag == null) isDrawing ? _placed = [] : _scaleLine = null;
     suspend();
     return true;
   }
@@ -494,6 +502,7 @@ final class PhotosMachine extends ChangeNotifier {
     if (tool.isLine) {
       _dropScaleLine();
       _placed = [from];
+      press.startsLine = true;
     }
   }
 

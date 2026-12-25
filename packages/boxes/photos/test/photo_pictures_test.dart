@@ -145,6 +145,23 @@ void main() {
       });
     }
 
+    for (final frames in [
+      [0xFF0000],
+      [0xFF0000, 0x0000FF],
+    ]) {
+      test('WebP of ${frames.length} on its side: shown turned, not squashed', () async {
+        final decoded = (await decodePhoto(webpOf(3000, 2000, frames, orientation: 6), step: 256))!;
+        addTearDown(decoded.image.dispose);
+        expect((decoded.width, decoded.height), (2000, 3000));
+        expect((decoded.image.width, decoded.image.height), (170, 256));
+        expect(await middleOf(decoded.image), 0xFF0000);
+        // Smaller than the step it is the engine's own frame, which must be turned.
+        final small = (await decodePhoto(webpOf(200, 100, frames, orientation: 6), step: 256))!;
+        addTearDown(small.image.dispose);
+        expect((small.width, small.height, small.image.width, small.image.height), (100, 200, 100, 200));
+      });
+    }
+
     for (final (name, make) in [('GIF', gifOf), ('WebP', webpOf)]) {
       test('animated $name over 16 megapixels: no frame is decoded', () async {
         final over = inFolder('a', make(4001, 4000, [0xFF0000, 0x0000FF]));

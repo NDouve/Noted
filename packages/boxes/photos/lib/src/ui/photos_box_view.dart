@@ -681,7 +681,8 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
           child: ExcludeSemantics(
             child: ListenableBuilder(
               listenable: _pictures,
-              builder: (context, _) => _Said(look, pane == null ? _whyEmpty : _pictures.of(pane.photo.id).state.text, isInMiddle: pane == null),
+              builder: (context, _) =>
+                  _Said(look, pane == null ? _whyEmpty ?? '' : _stateOf(pane), isInMiddle: pane == null),
             ),
           ),
         ),
@@ -722,6 +723,9 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       ? null
       : 'There are no photos yet';
 
+  // Why there is no picture; empty when there is one.
+  String _stateOf(PhotoPane pane) => _pictures.of(pane.photo.id).state.text;
+
   String _summary(PhotoPane? pane) => pane == null
       ? 'Photo comparison. ${_whyEmpty ?? 'There are no photos yet'}'
       : [
@@ -732,7 +736,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
             1 => '1 mark',
             final count => '$count marks',
           },
-          ?_pictures.of(pane.photo.id).state.text,
+          if (_stateOf(pane) case final state when state.isNotEmpty) state,
         ].join('. ');
 
   // What the photo is, or what the tool waits for.
@@ -836,11 +840,11 @@ class _Said extends StatelessWidget {
   const _Said(this.look, this.text, {required this.isInMiddle});
 
   final PhotosLook look;
-  final String? text;
+  final String text;
   final bool isInMiddle;
 
   @override
-  Widget build(BuildContext context) => text == null
+  Widget build(BuildContext context) => text.isEmpty
       ? const SizedBox.shrink()
       : Align(
           // Over what is marked as little as can be.
@@ -848,7 +852,7 @@ class _Said extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.all(20),
             child: Text(
-              text!,
+              text,
               textAlign: TextAlign.center,
               style: look.small.copyWith(color: look.muted, backgroundColor: look.empty),
             ),

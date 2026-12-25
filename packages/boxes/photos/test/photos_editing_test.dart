@@ -179,12 +179,14 @@ void _expectWritten(PhotosWorld w, _Open what, {required bool isWritten}) {
 void main() {
   group('what an event does:', () {
     /// One row of the table: [event] with each thing under way. A caption, a
-    /// label and a name are written when [writes].
+    /// label and a name are written when [writes]. Placed points stay when
+    /// [keepsPoints], for the user zooms in to place the next one.
     void row(
       String name,
       Future<void> Function(PhotosWorld w) event, {
       required bool writes,
       bool keepsText = false,
+      bool keepsPoints = false,
       List<_Open> of = _Open.values,
       void Function(PhotosWorld w)? after,
     }) {
@@ -199,7 +201,11 @@ void main() {
           await event(w);
           await w.settle();
           expect(_mark(w, 'extra'), isNull, reason: 'the edit before it is kept');
-          expect(active.input.isDrawing, isFalse);
+          if (keepsPoints && (what == _Open.outline || what == _Open.scaleStart)) {
+            _near(active.input.previews.single.points.first, 50, 200);
+          } else {
+            expect(active.input.isDrawing, isFalse);
+          }
           if (what == _Open.drag) {
             expect(active.input.previews, isEmpty);
             await mouse!.moveBy(const Offset(9, 9));
@@ -252,6 +258,7 @@ void main() {
       },
       writes: false,
       keepsText: true,
+      keepsPoints: true,
       after: (w) => expect(w.state.pane!.viewport.scale, greaterThan(0)),
     );
     row(
@@ -263,6 +270,7 @@ void main() {
       },
       writes: false,
       keepsText: true,
+      keepsPoints: true,
     );
     row(
       'a pointer that is cancelled',
@@ -273,6 +281,7 @@ void main() {
       },
       writes: false,
       keepsText: true,
+      keepsPoints: true,
       // A drag has its own pointer, below.
       of: [..._Open.values.skip(1)],
     );
@@ -688,6 +697,82 @@ void main() {
       await w.settle();
       expect(w.viewport.scale, closeTo(before * 2, 0.05));
       expect(_added(w), isEmpty);
+    });
+
+    testWidgets('two fingers zoom in between two points, which stay where they are on the photo', (t) async {
+      final w = await _open(t);
+      Future<void> tap(num x, num y) => w.click(w.place(x, y), kind: _touch);
+      Future<void> zoom() async {
+        final before = w.viewport.scale;
+        final one = await t.startGesture(w.place(120, 200), kind: _touch, pointer: 1);
+        final two = await t.startGesture(w.place(120, 200) + const Offset(50, 0), kind: _touch, pointer: 2);
+        await two.moveBy(const Offset(25, 0));
+        await two.up();
+        await one.up();
+        await w.settle();
+        expect(w.viewport.scale, greaterThan(before * 1.3));
+        final points = w.input.previews.single.points;
+        expect(points.last, points[points.length - 2], reason: 'no line goes to where a finger was');
+      }
+
+      await w.tool(PhotosTool.outline);
+      await tap(100, 150);
+      await tap(140, 160);
+      final before = [...w.input.previews.single.points.take(2)];
+      await zoom();
+      expect(w.input.previews.single.points.take(2), before);
+      await tap(130, 220);
+      await tap(130, 220);
+      final outline = _added(w).single;
+      expect(outline.kind, MarkKind.outline);
+      for (final (index, (x, y)) in const [(100, 150), (140, 160), (130, 220)].indexed) {
+        _near(outline.points[index], x, y);
+      }
+      w.active.fit();
+      await w.tool(PhotosTool.setScale);
+      await tap(100, 150);
+      await zoom();
+      await tap(130, 220);
+      final (a, b) = w.input.scaleLine!;
+      _near(a, 100, 150);
+      _near(b, 130, 220);
+    });
+
+    for (final tool in [PhotosTool.line, PhotosTool.setScale, PhotosTool.outline]) {
+      testWidgets('${tool.name}: a stroke that isn\'t over is dropped by a second finger, a cancel and focus loss', (t) async {
+        final w = await _open(t);
+        await w.tool(tool);
+        for (final end in ['finger', 'cancel', 'focus']) {
+          final stroke = await t.startGesture(w.place(50, 200), kind: _touch, pointer: 1);
+          await stroke.moveTo(w.place(90, 200));
+          await stroke.moveTo(w.place(120, 210));
+          expect(w.input.isBusy, isTrue);
+          switch (end) {
+            case 'finger':
+              final other = await t.startGesture(w.place(200, 250), kind: _touch, pointer: 2);
+              await other.up();
+            case 'cancel':
+              await stroke.cancel();
+            default:
+              t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+              t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          }
+          expect((w.input.isBusy, w.input.crosshair), (false, null), reason: end);
+          if (end != 'cancel') await stroke.up();
+          await w.settle();
+          expect(w.saved, _house(), reason: end);
+          expect(w.input.isBusy, isFalse, reason: end);
+        }
+      });
+    }
+
+    testWidgets('Escape drops the points that were placed, and then the tool', (t) async {
+      final w = await _open(t);
+      await _begin(w, _Open.outline);
+      await w.key(LogicalKeyboardKey.escape);
+      expect((w.input.isDrawing, w.active.tool), (false, PhotosTool.outline));
+      await w.key(LogicalKeyboardKey.escape);
+      expect(w.active.tool, PhotosTool.select);
     });
 
     testWidgets('the pen\'s eraser selects and asks', (t) async {
