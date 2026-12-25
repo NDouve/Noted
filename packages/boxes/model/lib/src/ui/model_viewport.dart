@@ -172,9 +172,12 @@ final class ModelViewport extends ChangeNotifier {
   /// Whether a turn may widen the view to keep everything in it.
   bool get _isFitted => place?.fitted ?? !_hasView;
 
-  /// Whether what the box keeps as its view is what is seen.
-  bool isKept(ModelView? view) {
-    if (view == null) return false;
+  /// Whether what the box keeps as its view is what is seen. A view that was
+  /// saved without its picture, as an edit that waited is, is not: keeping it
+  /// again makes one.
+  bool isKept(ModelData data) {
+    final view = data.view;
+    if (view == null || data.picture == null) return false;
     final at = place;
     if (at == null) return true;
     final a = at.turn, b = view.turn, near = view.span * 1e-6;

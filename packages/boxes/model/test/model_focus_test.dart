@@ -291,6 +291,27 @@ void main() {
     expect(w.saved.title, 'Bracket');
   });
 
+  testWidgets('a view saved without its picture is not Kept: keeping it again makes one', (t) async {
+    final view = ModelView.tryOf(turn: ModelTurn.top, center: (x: 20, y: 15, z: 5), span: 50)!;
+    final folder = ModelFolder();
+    final w = ModelWorld(
+      t,
+      folder: folder,
+      data: modelData(folder, partsStl(), more: {'view': view.toJson(), 'picture': null}),
+    );
+    await w.pump(window: const Size(1100, 1500));
+    await w.select();
+    expect(find.text('Keep this view'), findsOneWidget, reason: 'on the page');
+    await w.enter();
+    final button = find.descendant(of: find.byKey(modelPanelKey), matching: find.text('Keep this view'));
+    expect(button, findsOneWidget);
+    expect(find.text('Kept'), findsNothing);
+    await w.tap(button);
+    expect(w.saved.picture, isNotNull);
+    expect(w.saved.view!.span, view.span);
+    expect(find.text('Kept'), findsOneWidget);
+  });
+
   testWidgets('a 3MF has no file unit to choose', (t) async {
     final folder = ModelFolder();
     final w = ModelWorld(

@@ -259,6 +259,33 @@ void main() {
     await w.close(t);
   });
 
+  testWidgets('a file whose length cannot be read says so, and no byte is read', (t) async {
+    final picker = importPicker;
+    addTearDown(() => importPicker = picker);
+    final w = await _open(t);
+    var reads = 0;
+    importPicker = () async => [
+      ImportSource(
+        'gone.stl',
+        length: () async => throw const FileSystemException('gone'),
+        read: () async {
+          reads++;
+          return Uint8List(0);
+        },
+      ),
+    ];
+    w.canvas(t).commands[AppCommands.import]!.run();
+    await _asked(t, 'gone.stl');
+    expect(find.text('The file can’t be read.'), findsOneWidget);
+    expect(_isChosen(t, 'asFile'), isTrue);
+    expect(find.byKey(const ValueKey('import-unit-mm')), findsNothing);
+    await _press(t, w, 'import-cancel');
+    await _done(t, w);
+    expect(reads, 0);
+    expect(_types(w), isEmpty);
+    await w.close(t);
+  });
+
   testWidgets('a file over the cap says so before a byte of it is read', (t) async {
     final picker = importPicker;
     addTearDown(() => importPicker = picker);

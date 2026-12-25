@@ -105,7 +105,7 @@ class ModelPanel extends StatelessWidget {
         ListenableBuilder(
           listenable: control.viewport,
           builder: (context, _) {
-            final isKept = control.viewport.isKept(data.view);
+            final isKept = control.viewport.isKept(data);
             return Wrap(
               spacing: metrics.space1,
               runSpacing: metrics.space1,

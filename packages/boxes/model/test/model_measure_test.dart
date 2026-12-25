@@ -4,12 +4,15 @@
 
 // Measuring: two clicks, the snap shown before them, and a list in the panel.
 
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
 import 'package:noted_box_model/noted_box_model.dart';
+import 'package:noted_box_model/src/ui/model_measure.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'model_ui_support.dart';
@@ -118,6 +121,93 @@ void main() {
     await t.tap(find.byKey(modelSurfaceKey), kind: PointerDeviceKind.touch);
     await w.settle();
     expect(w.fake.last.picked.last.snapWithin, 24);
+  });
+
+  testWidgets('a hidden part is never asked for, by hover, click, finger or keyboard', (t) async {
+    final w = await _open(
+      t,
+      more: const {
+        'hidden': ['1'],
+      },
+    );
+    w.fake.hit = _corner;
+    Set<String> last() => w.fake.last.picked.last.hidden;
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(w.middle);
+    await w.settle();
+    expect(w.fake.last.picked.last.snapWithin, 12);
+    expect(last(), {'1'}, reason: 'hover');
+    var asked = w.fake.last.picked.length;
+    await _click(w, _corner);
+    expect(w.fake.last.picked.length, greaterThan(asked), reason: 'click');
+    expect(last(), {'1'}, reason: 'click');
+    asked = w.fake.last.picked.length;
+    await t.tap(find.byKey(modelSurfaceKey), kind: PointerDeviceKind.touch);
+    await w.settle();
+    expect(w.fake.last.picked.length, greaterThan(asked), reason: 'finger');
+    expect(last(), {'1'}, reason: 'finger');
+    asked = w.fake.last.picked.length;
+    await w.key(LogicalKeyboardKey.enter);
+    expect(w.fake.last.picked.length, greaterThan(asked), reason: 'keyboard');
+    expect(last(), {'1'}, reason: 'keyboard');
+  });
+
+  testWidgets('a finger sees what it would take before it lifts', (t) async {
+    final w = await _open(t);
+    w.fake.hit = _corner;
+    final finger = await t.startGesture(w.middle, kind: PointerDeviceKind.touch);
+    await w.settle();
+    expect(w.control.measure.hover?.vertex, 0);
+    expect(w.fake.last.picked.single.snapWithin, 24);
+    expect(w.control.measure.first, isNull, reason: 'not placed yet');
+    expect(
+      _over,
+      paints
+        ..rect()
+        ..rect(),
+    );
+    await finger.up();
+    await w.settle();
+    expect(w.control.measure.first, _corner.point);
+  });
+
+  test('what was looked for on a file that was replaced is neither shown nor placed', () async {
+    var file = 'old';
+    final picks = <Completer<ModelHit?>>[], added = <String>[];
+    final measure = ModelMeasure(
+      pick: (at, within) => (picks..add(Completer())).last.future,
+      file: () => file,
+      add: (a, b, of) => added.add(of),
+      onToggled: () {},
+    )..toggle();
+    addTearDown(measure.dispose);
+
+    var click = measure.place(Offset.zero, PointerDeviceKind.mouse);
+    await pumpEventQueue();
+    file = 'new';
+    picks.last.complete(_corner);
+    await click;
+    expect((measure.first, added.length), (null, 0), reason: 'a first point');
+
+    file = 'old';
+    click = measure.place(Offset.zero, PointerDeviceKind.mouse);
+    await pumpEventQueue();
+    picks.last.complete(_corner);
+    await click;
+    click = measure.place(Offset.zero, PointerDeviceKind.mouse);
+    await pumpEventQueue();
+    file = 'new';
+    picks.last.complete(_other);
+    await click;
+    expect(added, isEmpty, reason: 'a second point');
+
+    final hover = measure.hoverAt(Offset.zero, PointerDeviceKind.mouse);
+    file = 'third';
+    picks.last.complete(_face);
+    await hover;
+    expect(measure.hover, isNull, reason: 'a hover');
   });
 
   testWidgets('one place is looked for at a time, and only the last of those asked meanwhile', (t) async {

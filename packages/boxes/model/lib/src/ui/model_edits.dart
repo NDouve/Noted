@@ -163,15 +163,22 @@ final class ModelEdits extends ChangeNotifier {
     _ended();
   }
 
+  // What a picture is to be made of; null when there is nothing to draw, as the
+  // box refuses the edit or has it. One it has without a picture, as after an
+  // edit that didn't wait for it, is drawn.
+  ModelData? _drawnAfter(_Waiting next, ModelData data) => switch (next.change(ModelCommands(data), null)) {
+    ModelChanged(data: final after) => after,
+    ModelUnchanged() when data.picture == null && data.file != null => data,
+    _ => null,
+  };
+
   Future<void> _picture(_Waiting first) async {
     final flushes = _flushes;
     // Twice: once more when the look changed meanwhile.
     for (var attempt = 0; attempt < 2; attempt++) {
       final before = current;
-      final outcome = before == null ? null : first.change(ModelCommands(before), null);
-      // Nothing to draw: the box takes no edit, refuses it, or has it.
-      if (outcome is! ModelChanged) break;
-      final after = outcome.data;
+      final after = before == null ? null : _drawnAfter(first, before);
+      if (after == null) break;
       ModelPicture? made;
       try {
         made = await first.picture!(after);
@@ -181,8 +188,8 @@ final class ModelEdits extends ChangeNotifier {
       // Put in meanwhile.
       if (_isDisposed || flushes != _flushes) return;
       final now = current;
-      final again = now == null ? null : first.change(ModelCommands(now), null);
-      if (again is! ModelChanged || again.data.look == after.look) return _commitFirst(made);
+      final again = now == null ? null : _drawnAfter(first, now);
+      if (again == null || again.look == after.look) return _commitFirst(made);
     }
     _commitFirst(null);
   }
