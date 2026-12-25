@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:noted_box_map/map_model.dart' show MapCodec;
 import 'package:noted_box_plan/noted_box_plan.dart' show PlanCodec;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -89,8 +90,9 @@ class NotebookLinkHost implements NotedLinkHost {
   }
 
   // What is said, whatever the reason, when a pin's page doesn't open: the
-  // plan's own notice, which must not tell the reasons apart (0253) and is gone
-  // with its page. A pin opens only from its plan in Focus view.
+  // plan's or map's own notice, which must not tell the reasons apart (0253)
+  // and is gone with its page. A pin opens only from its plan or map in Focus
+  // view.
   static const String _plainNotice = "This page isn't available.";
 
   // Opens [pageId]. If it doesn't open, [onProblem] is told why (the notebook's
@@ -100,11 +102,11 @@ class NotebookLinkHost implements NotedLinkHost {
     final before = notebook.current;
     final shown = before?.focusViewId;
     final box = shown == null ? null : before!.page.node(shown);
-    final isPin = box is BoxRecord && box.typeId == PlanCodec.id;
+    final isPin = box is BoxRecord && (box.typeId == PlanCodec.id || box.typeId == MapCodec.id);
     try {
       await notebook.open(pageId);
     } on NotebookException catch (e) {
-      // The plan is still there to say it.
+      // The plan or map is still there to say it.
       if (isPin && identical(notebook.current, before)) return NotedLinkResult.pageUnavailable;
       onProblem?.call(isPin ? _plainNotice : e.message);
       return NotedLinkResult.opened;
