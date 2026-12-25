@@ -3648,14 +3648,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await _binderSeam('load-recover', settingsFile?.path ?? '');
     await _recoverPending();
     await _binderSeam('load-first-page', settingsFile?.path ?? '');
-    if (_tree.roots.isEmpty) {
-      await _createFallbackPage();
-    } else {
-      // The first page shown at start is not the user looking at a notice.
-      final notices = {..._landedProblems};
+    // The first page shown at start is not the user looking at a notice.
+    final notices = {..._landedProblems};
+    final last = settings?.lastPage;
+    if (last != null) await _openLast(last);
+    if (currentId == null && _tree.roots.isNotEmpty) {
       await open(_tree.roots.first.id);
-      _landedProblems.addAll(notices);
+    } else if (currentId == null && last != null) {
+      // It is in a binder that is away: any page there is comes before a new one.
+      await _openAfterFailed(last, was: null, turn: _openTurn, create: true);
+    } else if (currentId == null) {
+      await _createFallbackPage();
     }
+    _landedProblems.addAll(notices);
     // The load has succeeded: the list is trusted (or refused) only now.
     _settingsHeld = _launchHold;
     final redo = _saveAfterLoad && _launchHold == null;
@@ -4378,6 +4383,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _rebuildTree();
   }
 
+  // At start: the page this device last had open, if it is listed and its file is
+  // here. Nothing is waited for, and a failure leaves the start to go on.
+  Future<void> _openLast(String id) async {
+    final loc = _loc[id];
+    try {
+      if (loc == null || (_binders[loc]?.missing ?? false) || notDownloaded(_storeOf(loc).pathFor(id))) return;
+      await open(id);
+    } on Object catch (e) {
+      debugPrint('Opening the last page $id failed: $e');
+    }
+  }
+
   Future<void> open(String id) => _openPage(id);
 
   // [fallback]: opened in place of a page that failed to open, by
@@ -4391,6 +4408,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on _OpenSuperseded {
       return; // a newer open owns the screen
     }
+    // Not at start: that opens what was remembered, or stands in for it.
+    if (_firstLoadSucceeded && currentId == id) settings?.lastPage = id;
     // A page holding a steward box migrates its binder's steward (binder file
     // only; curator stage 1).
     _stewardAfterOpen(id);
