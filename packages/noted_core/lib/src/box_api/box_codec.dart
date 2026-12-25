@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:typed_data';
+
 import '../ai/ai_box.dart' show AiWrite;
 import '../model/bounds.dart';
 import '../steward/steward_write.dart' show StewardWrite;
@@ -48,8 +50,8 @@ final class BoxApiVersion {
 /// frame style; 0.6 added Find on page (`BoxFind`); 0.7 added images and files;
 /// 0.8 added `aspectRatioExtraHeight`; 0.9 added AI writes (`AiWrite`,
 /// `BoxCodec.aiOwner` and `BoxCodec.aiWrite`); 0.10 added
-/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`); 0.19 added box settings (`BoxCodec.boxSettings`, `withBoxSettings` and `hasBoxSettings`) and steward writes (`StewardWrite`, `BoxCodec.stewardWrite`); 0.20 added `ExportFormat.csv`, `ExportFormat.json` and `StewardWrite.ops`. 0.21 added `CanvasController.addEditorCommit`, `removeEditorCommit` and `commitOpenEditors`; 0.22 added the page and box link host (`NotedLinkHost`, noted_canvas); 0.23 added `BoxModule.templateSize` and `fitTemplateBoxes` (noted_canvas); 0.24 added `CanvasController.recordContentStep` and `hasOpenEditorCommits`; 0.25 added `CanvasController.resolveDelete({conflict})`; 0.26 added `WorkingCopyStore`; 0.27 added Focus view (`BoxModule.focusLayout`, `BoxModule.buildFocusEditor`, `CanvasController.focusViewId`, `canFocusView`, `enterFocusView` and `leaveFocusView`); 0.28 added `ExportFormat.xlsx`, `ExportedFile.notice` and `CanvasController.addEditorCommit({boxId})`; 0.29 added `NotedLinkResult.cancelled`; 0.30 added `BoxCodec.mergeFrame`. See `BOX_API_CHANGELOG.md` in this package.
-const BoxApiVersion boxApiVersion = BoxApiVersion(0, 30);
+/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`); 0.19 added box settings (`BoxCodec.boxSettings`, `withBoxSettings` and `hasBoxSettings`) and steward writes (`StewardWrite`, `BoxCodec.stewardWrite`); 0.20 added `ExportFormat.csv`, `ExportFormat.json` and `StewardWrite.ops`. 0.21 added `CanvasController.addEditorCommit`, `removeEditorCommit` and `commitOpenEditors`; 0.22 added the page and box link host (`NotedLinkHost`, noted_canvas); 0.23 added `BoxModule.templateSize` and `fitTemplateBoxes` (noted_canvas); 0.24 added `CanvasController.recordContentStep` and `hasOpenEditorCommits`; 0.25 added `CanvasController.resolveDelete({conflict})`; 0.26 added `WorkingCopyStore`; 0.27 added Focus view (`BoxModule.focusLayout`, `BoxModule.buildFocusEditor`, `CanvasController.focusViewId`, `canFocusView`, `enterFocusView` and `leaveFocusView`); 0.28 added `ExportFormat.xlsx`, `ExportedFile.notice` and `CanvasController.addEditorCommit({boxId})`; 0.29 added `NotedLinkResult.cancelled`; 0.30 added `BoxCodec.mergeFrame`; 0.35 added `BoxAttachment`, `BoxCodec.attachments` and `BoxCodec.embedAttachment` (0.31 to 0.34 are reserved for other lanes). See `BOX_API_CHANGELOG.md` in this package.
+const BoxApiVersion boxApiVersion = BoxApiVersion(0, 35);
 
 /// How a box's size relates to its content.
 enum BoxSizing {
@@ -113,6 +115,25 @@ final class BoxPermission {
   int get hashCode => id.hashCode;
 }
 
+/// A file that a box's data refers to, whatever the file is for
+/// ([BoxCodec.attachments]).
+final class BoxAttachment {
+  const BoxAttachment({required this.hash, this.file, this.bytes});
+
+  /// The `contentHash` the data records for the file.
+  final String hash;
+
+  /// The file's name in the page's assets folder, or null if the data names
+  /// none or a name that `isAttachmentFileName` refuses (0133).
+  final String? file;
+
+  /// The bytes the data holds itself, checked against [hash]; null if it holds
+  /// none, or damaged ones (0132). They win over [file].
+  final Uint8List? bytes;
+
+  bool get isEmbedded => bytes != null;
+}
+
 /// The data side of a box type: everything that doesn't need Flutter.
 ///
 /// A pure-Dart process such as the future MCP server can use a codec without
@@ -170,6 +191,22 @@ abstract class BoxCodec<D> {
   /// only joins those that [isAttachmentFileName] accepts. The host asks only
   /// for boxes whose data this codec decoded (see `ModuleRegistry.resolve`).
   List<String> folderFiles(D data) => const [];
+
+  /// Every file [data] refers to, in the page's folder or embedded, also one
+  /// that is missing or damaged (empty, the default, for a type that keeps
+  /// none). The host uses it to see whether a page version that is about to go
+  /// holds the last copy of a file. A type whose module converts attachments
+  /// (`BoxModule.convertAttachments`) must answer it and [embedAttachment].
+  /// Like [folderFiles], it is asked only for data this codec decoded.
+  List<BoxAttachment> attachments(D data) => const [];
+
+  /// [data] with [bytes] embedded for every reference to [hash] that isn't
+  /// embedded, everything else kept; whatever the size, since an older version
+  /// of the page held them. Null (the default) if there is no such reference,
+  /// [bytes] don't have that hash, or a stored value would be lost (damaged
+  /// data, 0132, or a value this version can't read). It never throws and
+  /// changes nothing in [data].
+  D? embedAttachment(D data, String hash, Uint8List bytes) => null;
 
   /// The box's data after an AI's [write], or null if this type doesn't take
   /// AI writes. The host checks ownership and the page's rules before calling

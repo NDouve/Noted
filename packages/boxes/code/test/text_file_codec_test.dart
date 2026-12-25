@@ -130,6 +130,35 @@ void main() {
     expect(codec.folderFiles(TextFileData(file: embeddedRef('e.txt', 'x'))), isEmpty);
   });
 
+  group('its attachment (Box API 0.35)', () {
+    final embedded = embeddedRef('e.txt', 'the text');
+    final hash = embedded.hash;
+    final bytes = embedded.bytes!;
+    Map<String, Object?> stored(Map<String, Object?> file) => {
+      'file': {'name': 'e.txt', 'size': bytes.length, 'hash': hash, ...file, 'later': 1},
+      'preview': 'the text',
+      'draft': 'more text',
+      'draftBy': 'd',
+      'later': 2,
+    };
+
+    test('is listed from the folder or embedded', () {
+      final folder = codec.attachments(codec.decode(stored({'file': '$hash.txt'}), 1)).single;
+      expect((folder.hash, folder.file, folder.bytes), (hash, '$hash.txt', null));
+      final inPage = codec.attachments(TextFileData(file: embedded)).single;
+      expect((inPage.hash, inPage.file), (hash, null));
+      expect(inPage.bytes, bytes);
+    });
+
+    test('is embedded again with the draft and every unknown key kept', () {
+      final folder = codec.decode(stored({'file': '$hash.txt'}), 1);
+      expect(codec.encode(codec.embedAttachment(folder, hash, bytes)!), stored({'data': base64Encode(bytes)}));
+      expect(codec.embedAttachment(folder, hash, Uint8List(3)), isNull);
+      expect(codec.embedAttachment(folder, contentHash(Uint8List(3)), Uint8List(3)), isNull);
+      expect(codec.embedAttachment(TextFileData(file: embedded), hash, bytes), isNull);
+    });
+  });
+
   test('isEmpty is false', () {
     expect(codec.isEmpty(codec.create()), isFalse);
   });

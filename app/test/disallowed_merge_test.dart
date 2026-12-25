@@ -204,6 +204,8 @@ void main() {
       await prepare(open: true);
       nb.current!.editBox(boxId, DrawingData(strokes: [s0, s1]));
       final mine = boxOf(nb.current!.page);
+      // Saved first, with the type still allowed: that save may read the box.
+      await nb.flush();
       SpyCalls.reset();
       final r = await nb.mergeRemote(pathIn(dir, id), bytes(base), bytes(theirsPage));
       expect(r.outcome, RemoteMergeOutcome.merged, reason: '$r');
@@ -297,7 +299,7 @@ void main() {
   // future codec merge).
 
   for (final open in [true, false]) {
-    test('6 (guard) a conflict copy merged into the ${open ? 'open' : 'closed'} page makes no codec call', () async {
+    test('6 (guard) a conflict copy merged into the ${open ? 'open' : 'closed'} page merges nothing through a codec', () async {
       await start();
       final id = nb.currentId!;
       nb.current!.insertBox(spyDrawingBox(boxId, [s0]));
@@ -317,7 +319,63 @@ void main() {
       SpyCalls.reset();
       await nb.checkFile(copyPath);
       await pump();
+      // Not no decode: the page allows the type, and its write looks for files
+      // that only the replaced version embeds.
+      expect(SpyCalls.of(spyDrawing, 'merge'), 0);
+    });
+  }
+
+  // ------------------------------------------------------------------------
+  // 7. Whether a kept entry may go is asked without decoding a type that its own
+  // page, or another entry's that is still to land, disallows (0166).
+
+  for (final own in [true, false]) {
+    test('7 a kept entry is judged with no codec call when ${own ? 'its own page' : 'a waiting entry'} disallows the type', () async {
+      await start();
+      nb.current!.insertBox(spyDrawingBox(boxId, [s0]));
+      await nb.flush();
+      final now = readFile(pathIn(dir, nb.currentId!));
+      final was = now.replaceNode(withStrokes(boxOf(now), [s1]));
+      String off(NotedPage p) => writePage(p.withMeta(p.meta.withBoxType(spyDrawing, false)));
+      final entry = (folder: dir.path, pageId: now.id, page: off(was), base: null);
+      // A kept copy is read by the page's header, not its own.
+      final copy = (folder: dir.path, pageId: now.id, page: off(was), base: off(was));
+      final waiting = (folder: dir.path, pageId: now.id, page: off(now.replaceNode(withStrokes(boxOf(now), [s2]))), base: null);
+      // What takes its place: nothing is given back to the page, which may read it.
+      final by = (folder: dir.path, pageId: now.id, page: writePage(now), base: null);
+      SpyCalls.reset();
+      await nb.recoveryStoreForTest!.mayGo!(own ? entry : copy, by, () => [if (!own) waiting]);
+      await pump();
       expect(SpyCalls.total(spyDrawing), 0);
+    });
+  }
+
+  for (final (what, pageOff, baseOff) in [('both its pages disallow', true, true), ('only its base disallows', false, true)]) {
+    test('7 the versions of a landed entry are judged with no codec call when $what the type', () async {
+      await start();
+      final id = nb.currentId!;
+      nb.current!.insertBox(spyDrawingBox(boxId, [s0]));
+      await nb.flush();
+      await nb.open(await nb.createPage()); // [id] is closed now
+      final now = readFile(pathIn(dir, id));
+      NotedPage as(NotedPage p, bool off) => off ? p.withMeta(p.meta.withBoxType(spyDrawing, false)) : p;
+      final store = nb.recoveryStoreForTest!;
+      await store.write(
+        folder: dir.path,
+        page: as(now.replaceNode(withStrokes(boxOf(now), [s1])), pageOff),
+        baseText: writePage(as(now.replaceNode(withStrokes(boxOf(now), [s2])), baseOff)),
+        time: DateTime.utc(2026),
+      );
+      // Counted when the first copy is written: that one is read by the page's
+      // header later.
+      int? decodes;
+      store.hook = (p) async {
+        if (p == 'write') decodes ??= SpyCalls.total(spyDrawing);
+      };
+      SpyCalls.reset();
+      await nb.recoverNowForTest();
+      await pump();
+      expect(decodes, 0);
     });
   }
 

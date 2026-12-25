@@ -52,7 +52,9 @@ final class AttachmentConversion {
 /// holding the bytes the conversion stored (it returns the names that
 /// don't). A box whose files fail is converted once more, then left
 /// embedded and counted in [AttachmentConversion.failed]; without
-/// [failedDestinations] no box is moved to the folder.
+/// [failedDestinations] no box is moved to the folder. [sourceSaved], asked in
+/// the same step, says whether a box's embedded copy is in the saved page: one
+/// that isn't stays embedded and counts as failed too.
 Future<AttachmentConversion> convertPageAttachments(
   CanvasController controller,
   AttachmentStore store,
@@ -60,6 +62,7 @@ Future<AttachmentConversion> convertPageAttachments(
   Set<String> skipTypes = const {},
   bool Function()? stillCurrent,
   Set<String> Function(Map<String, ContentIdentity> expected)? failedDestinations,
+  bool Function(String id)? sourceSaved,
 }) async {
   const none = AttachmentConversion(changed: 0, overLimit: []);
   bool owned() => stillCurrent?.call() ?? true;
@@ -77,9 +80,10 @@ Future<AttachmentConversion> convertPageAttachments(
   // id -> the folder files the box's converted data newly names, each stored
   // and verified by this conversion, with the identity it was stored with.
   final proofs = <String, Map<String, ContentIdentity>>{};
-  // Boxes whose conversion threw or whose files failed (a retry that succeeds
-  // removes the id).
-  final failedIds = <String>{};
+  // Boxes whose conversion threw or whose files failed, with the box as that
+  // attempt started from it: a failure says nothing of a box that changed since,
+  // which is converted again like any other changed box.
+  final failures = <String, _Stamp>{};
   // Boxes still changing after their last attempt.
   final skippedIds = <String>{};
 
@@ -87,13 +91,25 @@ Future<AttachmentConversion> convertPageAttachments(
     next.remove(id);
     unchanged.remove(id);
     proofs.remove(id);
+    failures.remove(id);
   }
 
-  void fail(String id) {
+  void fail(String id, _Stamp stamp) {
     drop(id);
-    failedIds.add(id);
+    failures[id] = stamp;
     skippedIds.remove(id);
   }
+
+  // The boxes with a result, a failure included, that changed since the
+  // attempt it came from.
+  List<String> changedSince() => [
+    for (final (id, stamp) in [
+      for (final e in next.entries) (e.key, e.value.$1),
+      for (final e in unchanged.entries) (e.key, e.value.$1),
+      for (final e in failures.entries) (e.key, e.value),
+    ])
+      if (!_isCurrent(controller, id, stamp)) id,
+  ];
 
   // Whether box [id] may still be converted: on the page, not sealed, of a
   // type the page allows and a module that is on. Asked right after every
@@ -110,7 +126,6 @@ Future<AttachmentConversion> convertPageAttachments(
   // converted, nor failed, nor skipped.
   void exclude(String id) {
     drop(id);
-    failedIds.remove(id);
     skippedIds.remove(id);
   }
 
@@ -145,8 +160,9 @@ Future<AttachmentConversion> convertPageAttachments(
             exclude(id);
             continue;
           }
-          // This box is left as it is; the others still convert.
-          fail(id);
+          // This box is left as it is; the others still convert. One that
+          // changed meanwhile is converted again below.
+          fail(id, stamp);
           continue;
         }
         if (!owned()) return false;
@@ -156,7 +172,7 @@ Future<AttachmentConversion> convertPageAttachments(
           exclude(id);
           continue;
         }
-        failedIds.remove(id);
+        failures.remove(id);
         skippedIds.remove(id);
         if (data == null) {
           next.remove(id);
@@ -171,7 +187,7 @@ Future<AttachmentConversion> convertPageAttachments(
             if (_isCurrent(controller, id, stamp)) {
               // Its new data names a file this conversion didn't store and
               // verify: the box keeps its embedded copy.
-              fail(id);
+              fail(id, stamp);
               continue;
             }
             // The box changed meanwhile: it is converted again below, and
@@ -186,12 +202,7 @@ Future<AttachmentConversion> convertPageAttachments(
       // No await from here to the end of the attempt: a box edited (or
       // replaced by sync) while its files were read is converted again, never
       // overwritten.
-      work = [
-        for (final e in next.entries)
-          if (!_isCurrent(controller, e.key, e.value.$1)) e.key,
-        for (final e in unchanged.entries)
-          if (!_isCurrent(controller, e.key, e.value.$1)) e.key,
-      ];
+      work = changedSince();
       for (final id in work) {
         drop(id);
       }
@@ -254,28 +265,31 @@ Future<AttachmentConversion> convertPageAttachments(
   // No await from here to the commit.
   if (!owned()) return none;
   // A box that changed since its last attempt is left as it is.
-  for (final id in [
-    for (final e in next.entries)
-      if (!_isCurrent(controller, e.key, e.value.$1)) e.key,
-    for (final e in unchanged.entries)
-      if (!_isCurrent(controller, e.key, e.value.$1)) e.key,
-  ]) {
+  for (final id in changedSince()) {
     drop(id);
     skippedIds.add(id);
   }
   // A box converted (or failed, or skipped) before its type became
   // disallowed (or its module was switched off) is left as it was, and in no
   // count.
-  for (final id in {...next.keys, ...unchanged.keys, ...failedIds, ...skippedIds}) {
+  for (final id in {...next.keys, ...unchanged.keys, ...failures.keys, ...skippedIds}) {
     if (!eligible(id)) exclude(id);
   }
   // The last check of the folder files, just before the embedded copies go.
-  if (toFolder) unverified().forEach(fail);
+  if (toFolder) {
+    final unsaved = [
+      for (final id in next.keys)
+        if (!(sourceSaved?.call(id) ?? true)) id,
+    ];
+    for (final id in {...unsaved, ...unverified()}) {
+      fail(id, next[id]!.$1);
+    }
+  }
   // Boxes that were still changing after the last attempt (a deleted box is
   // simply gone).
   final skipped = [
     for (final id in skippedIds)
-      if (controller.page.node(id) is BoxRecord && !failedIds.contains(id)) id,
+      if (controller.page.node(id) is BoxRecord && !failures.containsKey(id)) id,
   ];
   final changed = next.isEmpty
       ? 0
@@ -292,7 +306,7 @@ Future<AttachmentConversion> convertPageAttachments(
         if (controller.page.node(e.key) is BoxRecord) ...e.value.$2,
     ],
     skipped: skipped,
-    failed: failedIds.where((id) => controller.page.node(id) is BoxRecord).length,
+    failed: failures.keys.where((id) => controller.page.node(id) is BoxRecord).length,
   );
 }
 

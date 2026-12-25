@@ -1539,6 +1539,7 @@ extension NotebookSteward on Notebook {
           next,
           device: deviceName,
           at: now().millisecondsSinceEpoch,
+          keepStored: true,
         ),
       );
     });
@@ -2599,6 +2600,7 @@ extension NotebookSteward on Notebook {
               r.codec.withBoxSettings(r.data, settings),
               device: deviceName,
               at: now().millisecondsSinceEpoch,
+              keepStored: true,
             ),
           );
           done.add(b.id);
