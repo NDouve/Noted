@@ -5721,21 +5721,47 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // controller reports next is this app's own step from it.
   NotedPage? _shownPage;
   bool _applyingOutside = false; // [_applyOutside] runs: the change isn't this app's own
+  bool _takingDrafts = false; // [_applyOutside] commits drafts: the page in between isn't told
 
   // Runs [apply], which puts a page or header from outside, whose header is
   // [meta], on the open page [c]. The undo history compares the two pages first,
   // so while it runs the types either header disallows are off (0166); the exact
-  // set follows.
-  void _applyOutside(CanvasController c, PageMeta meta, void Function() apply) {
-    c.disallowedTypes = {...c.disallowedTypes, ..._typesOffUnder(c.page.id, [meta])};
+  // set follows. Turning them off commits the drafts open in boxes of those
+  // types into [c]'s page, so [apply] gets the page as it was before that.
+  void _applyOutside(CanvasController c, PageMeta meta, void Function(NotedPage before) apply) {
+    final before = c.page;
+    _takingDrafts = true;
+    try {
+      c.disallowedTypes = {...c.disallowedTypes, ..._typesOffUnder(before.id, [meta])};
+    } finally {
+      _takingDrafts = false;
+    }
+    final typed = c.page;
+    // The drafts are this app's own edits, whatever is applied over them.
+    if (identical(_current, c)) _noteOwnRevisions(typed.id, before, typed);
     _applyingOutside = true;
     try {
-      apply();
+      apply(before);
     } finally {
+      // It failed: what was typed is on the page and still has to be saved.
+      if (!identical(typed, before) && identical(c.page, typed) && identical(_current, c)) _pageChanged(typed);
       _applyingOutside = false;
       if (identical(_current, c)) _shownPage = c.page;
       _syncDisallowed();
     }
+  }
+
+  // Puts [merged], worked out from [c]'s page as it is now, on the open page
+  // [c]. A draft that [_applyOutside] commits first isn't in it, so the page with
+  // the draft is merged with it and saved: a box the other version changed or
+  // deleted keeps what was typed and records that version.
+  void _applyMerged(CanvasController c, NotedPage merged, {bool save = true}) {
+    _applyOutside(c, merged.meta, (before) {
+      final typed = c.page;
+      if (identical(typed, before)) return c.applyExternal(merged, save: save);
+      final time = DateTime.now().millisecondsSinceEpoch;
+      c.applyExternal(mergePage(before, typed, merged, _mergeCodecs(typed.id, [before, typed, merged]), theirsTime: time).page);
+    });
   }
 
   @override
@@ -20737,7 +20763,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // this write: its editor takes the change too, or its next autosave would
       // put the old header back.
       final c = _current;
-      if (adoptMeta && c != null && c.page.id == id && c.page.meta != next.meta) _applyOutside(c, next.meta, () => c.applyExternalMeta(next.meta));
+      if (adoptMeta && c != null && c.page.id == id && c.page.meta != next.meta) _applyOutside(c, next.meta, (_) => c.applyExternalMeta(next.meta));
       return next;
     }
     throw const NotebookException(
@@ -21416,7 +21442,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final lost = mergeLosesRecord(base: basePage, mine: c.page, theirs: remotePage, merged: merged);
     if (lost != null) return RemoteMergeResult.refused(lost);
     final changed = writePage(merged) != writePage(c.page);
-    if (changed) _applyOutside(c, merged.meta, () => c.applyExternal(merged)); // not an undo step
+    if (changed) _applyMerged(c, merged); // not an undo step
     // The save of the merged page (or of the page as it is when nothing
     // changed), which reports how it ended.
     _saveTimer?.cancel();
@@ -23606,7 +23632,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // is applied to the screen or saved: that failure is permanent.
       final dropped = _copyMergeProblem(merged, writePage(merged), original, copy, topOfChain: top);
       if (dropped != null) return (failure: dropped, passing: false);
-      if (writePage(merged) != writePage(original)) _applyOutside(c, merged.meta, () => c.applyExternal(merged));
+      if (writePage(merged) != writePage(original)) _applyMerged(c, merged);
       await flush();
       // What was read back after the save differing from it can be another
       // writer's file: that failure passes.
@@ -24051,11 +24077,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       var applied = true;
       if (identical(c.page, snapshot)) {
         _base = merged;
-        _applyOutside(c, merged.meta, () => c.applyExternal(merged, save: false));
+        _applyMerged(c, merged, save: false);
         // A save queued for the snapshot would put it over the merge it is older than.
         if (identical(_pendingSave, snapshot)) _pendingSave = merged;
         _metas[id] = merged.meta;
-        _setConflict(id, hasConflicts(merged));
+        _setConflict(id, hasConflicts(c.page));
       } else {
         // Typed since the snapshot: merged three-way, which keeps the edits
         // and sets the autosave.
@@ -24667,10 +24693,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _base = theirs;
     _baseMarked = _isMarked(text);
     _metas[merged.id] = merged.meta;
-    _applyOutside(c, merged.meta, () => c.applyExternal(merged, save: save));
+    _applyMerged(c, merged, save: save);
     final at = _loc[merged.id];
     if (at != null) _pageLanded(at, merged);
-    _setConflict(merged.id, hasConflicts(merged));
+    _setConflict(merged.id, hasConflicts(c.page));
     _rebuildTree();
     _settleIssuing(merged.id);
     return true;
@@ -26704,7 +26730,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       page,
       modules,
       onChanged: (p) {
-        if (identical(_current, controller) && identical(_session, session)) _pageChanged(p);
+        if (!_takingDrafts && identical(_current, controller) && identical(_session, session)) _pageChanged(p);
       },
       deviceName: deviceName,
     );
