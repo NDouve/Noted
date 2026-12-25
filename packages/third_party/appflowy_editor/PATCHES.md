@@ -189,3 +189,12 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: at the end of a line End went to the start of the next one, as the right
   arrow does, and Home to the end of the line before: what was typed next
   landed there.
+
+## 14. Pasted text: Windows line breaks, and no phone links
+
+- Files: `paste_command.dart`.
+- What: pasted plain text is split at `\r\n`, `\r` or `\n`. A web address in it
+  still becomes a link; a line of digits no longer becomes a `tel:` link.
+- Why: upstream threw away the result of the call that was to drop the `\r`, so
+  each line kept one, unseen, in the saved text. Its phone rule made links of
+  years, prices and order numbers.
