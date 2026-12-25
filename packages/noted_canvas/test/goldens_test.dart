@@ -116,7 +116,7 @@ void main() {
           for (var y = 0; y < 6; y++) (100 + 2 * x, 50 + 2 * y),
       ];
       final d = diffGoldenPixels(white, _pixels(400, 300, dots), 400, 300);
-      expect((d.window, d.group, d.differing), (36, 1, 36));
+      expect((d.window, d.group, d.differing), (36, 0, 36));
       expect(d.failure, contains('36 pixels differ in one 16 px square near (100, 50)'));
     });
 
@@ -126,6 +126,18 @@ void main() {
       expect((d.window, d.group), (16, 60));
       expect(d.failure, contains('60 connected pixels differ'));
     });
+
+    // 360,000 groups: a search that is quadratic in them takes minutes.
+    test('many separate lost pixels', () async {
+      final dots = [
+        for (var x = 0; x < 2400; x += 4)
+          for (var y = 0; y < 2400; y += 4) (x, y),
+      ];
+      final d = diffGoldenPixels(_pixels(2400, 2400), _pixels(2400, 2400, dots), 2400, 2400);
+      // Lets a timeout that ran out during the search fail the test.
+      await Future<void>.delayed(Duration.zero);
+      expect((d.window, d.group, d.differing), (16, 1, 360000));
+    }, timeout: const Timeout(Duration(seconds: 30)));
 
     test('the share of the picture, with lost pixels spread thin', () {
       final spread = [
@@ -178,7 +190,9 @@ void main() {
           png,
           await File.fromUri(comparator.basedir.resolveUri(golden)).readAsBytes(),
         );
-        return (await comparator.measure(png, golden), old.diffPercent);
+        final share = old.diffPercent;
+        old.dispose();
+        return (await comparator.measure(png, golden), share);
       }))!;
       expect(difference!.passes, isFalse);
       expect(share, lessThan(goldenShare));
@@ -268,6 +282,10 @@ void main() {
     await expectLater(
       expectGoldenCatches(t, 'chip.png', without: 'the chip', pump: () async {}),
       _failsWith('another size'),
+    );
+    await expectLater(
+      expectGoldenCatches(t, 'none.png', without: 'the chip', pump: () async {}),
+      _failsWith('none.png does not exist'),
     );
   });
 }

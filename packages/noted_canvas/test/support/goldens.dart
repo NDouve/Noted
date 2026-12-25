@@ -9,9 +9,14 @@
 /// Anti-aliasing differs between machines, so a picture may differ a little.
 /// A share of the whole picture alone lets a lost word or mark through on a
 /// large one, so differences are also counted where they are.
+///
+/// Not seen: a shift of 1 px, and a change of a character or two in small text
+/// ("4.40" to "4.46", a lost full stop, a 5 px mark, a 40×1 line). Test exact
+/// words, values and positions with finders.
 library;
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -52,7 +57,8 @@ final class GoldenDifference {
   /// Pixels that differ by more than [goldenNoise].
   final int differing;
 
-  /// The most lost pixels in one square, and in one connected group.
+  /// The most lost pixels in one square, and in one connected group; groups
+  /// are not counted (0) when a square is already over its limit.
   final int window;
   final int group;
 
@@ -99,7 +105,9 @@ GoldenDifference diffGoldenPixels(Uint8List golden, Uint8List actual, int width,
   }
 
   var differing = 0;
-  final lost = <int>{};
+  final lost = <int>[];
+  // 1 where a pixel is lost and not yet in a group.
+  final mask = Uint8List(width * height);
   for (var y = 0, i = 0; y < height; y++) {
     for (var x = 0; x < width; x++, i++) {
       var differs = false;
@@ -108,7 +116,10 @@ GoldenDifference diffGoldenPixels(Uint8List golden, Uint8List actual, int width,
       }
       if (!differs) continue;
       differing++;
-      if (outside(golden, actual, x, y, i) || outside(actual, golden, x, y, i)) lost.add(i);
+      if (outside(golden, actual, x, y, i) || outside(actual, golden, x, y, i)) {
+        lost.add(i);
+        mask[i] = 1;
+      }
     }
   }
 
@@ -122,7 +133,7 @@ GoldenDifference diffGoldenPixels(Uint8List golden, Uint8List actual, int width,
     for (var y = 0; y < height; y++) {
       var line = 0;
       for (var x = 0; x < width; x++) {
-        if (lost.contains(y * width + x)) line++;
+        line += mask[y * width + x];
         sums[(y + 1) * row + x + 1] = sums[y * row + x + 1] + line;
       }
     }
@@ -141,10 +152,10 @@ GoldenDifference diffGoldenPixels(Uint8List golden, Uint8List actual, int width,
         }
       }
     }
-    final rest = {...lost};
-    while (rest.isNotEmpty) {
-      final first = rest.first;
-      rest.remove(first);
+    // A square over its limit is what is reported, so groups are not needed.
+    for (final first in window > goldenPerWindow ? const <int>[] : lost) {
+      if (mask[first] == 0) continue;
+      mask[first] = 0;
       final open = [first];
       var n = 0;
       while (open.isNotEmpty) {
@@ -153,7 +164,11 @@ GoldenDifference diffGoldenPixels(Uint8List golden, Uint8List actual, int width,
         final x = i % width;
         for (final dy in [-width, 0, width]) {
           for (var dx = x > 0 ? -1 : 0; dx <= (x < width - 1 ? 1 : 0); dx++) {
-            if (rest.remove(i + dy + dx)) open.add(i + dy + dx);
+            final next = i + dy + dx;
+            if (next >= 0 && next < mask.length && mask[next] == 1) {
+              mask[next] = 0;
+              open.add(next);
+            }
           }
         }
       }
@@ -197,14 +212,18 @@ final class TolerantGoldenComparator extends LocalFileComparator {
   @override
   Future<bool> compare(Uint8List imageBytes, Uri golden) async {
     final result = await GoldenFileComparator.compareLists(imageBytes, await getGoldenBytes(golden));
-    if (result.passed) return true;
-    final difference = await measure(imageBytes, golden);
-    if (difference != null && difference.passes) {
-      debugPrint('Golden $golden differs within the limits: $difference.');
-      return true;
+    try {
+      if (result.passed) return true;
+      final difference = await measure(imageBytes, golden);
+      if (difference != null && difference.passes) {
+        debugPrint('Golden $golden differs within the limits: $difference.');
+        return true;
+      }
+      final output = await generateFailureOutput(result, golden, basedir);
+      throw FlutterError(difference == null ? output : '$output\n${difference.failure}.');
+    } finally {
+      result.dispose();
     }
-    final output = await generateFailureOutput(result, golden, basedir);
-    throw FlutterError(difference == null ? output : '$output\n${difference.failure}.');
   }
 }
 
@@ -272,7 +291,8 @@ Future<void> expectGoldenRegion(
 /// Proves that [golden] holds something: the screen as it is must match it,
 /// and after [pump] shows it [without] that thing it must not. The region is
 /// taken before [pump], so [of] may name what [pump] removes. Never writes the
-/// golden.
+/// golden. Goldens are made on Linux (0282): skip a test that calls this
+/// wherever its goldens are skipped.
 Future<void> expectGoldenCatches(
   WidgetTester t,
   String golden, {
@@ -286,6 +306,7 @@ Future<void> expectGoldenCatches(
   final comparator = goldenFileComparator as TolerantGoldenComparator;
   final uri = comparator.getTestUri(Uri.parse(golden), null);
   final region = _region(t, rect, of, padding);
+  if (!File.fromUri(comparator.basedir.resolveUri(uri)).existsSync()) fail('$golden does not exist.');
 
   Future<GoldenDifference> measure() async {
     final image = await _capture(t, region, pixelRatio);
