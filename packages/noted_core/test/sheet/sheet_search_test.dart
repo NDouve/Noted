@@ -140,6 +140,20 @@ void main() {
     expect(filtered, 2);
   });
 
+  test('long texts that differ only at the end stay apart, in a search and in an answer', () {
+    final json = mainOf([
+      for (final end in ['okapi', 'gnu']) ['${'x' * 300} $end', formula('="${'y' * 300} $end"')],
+    ]);
+    final all = texts(json);
+    for (final (row, end) in ['okapi', 'gnu'].indexed) {
+      final cells = all.rows.elementAt(row + 1).cells;
+      expect([for (final cell in cells) cell.value], ['${'x' * 300} $end', '${'y' * 300} $end']);
+      expect(cells.last.formula, endsWith(' $end"'));
+      expect(textOf(json, range: 'A${row + 1}:B${row + 1}'), allOf(contains('x $end\t'), contains('y $end ⟦'), contains(' $end"⟧')));
+      expect(linesOf(json).where((line) => line.startsWith('${row + 1}\t')).single, contains('x $end\t'));
+    }
+  });
+
   test('a search that stops early reads no further', () {
     final long = mainOf([
       for (var row = 0; row < 500; row++) [formula('=$row+1')],

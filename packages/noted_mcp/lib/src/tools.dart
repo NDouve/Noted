@@ -712,9 +712,12 @@ final class NotedTools {
       // Cleaned, filtered and cut as a plan's snapshot is.
       final text = fencedText(snapshotAiText(box.snapshotText, filter: _withoutHiddenOrCutAddresses) ?? '') ?? '';
       final ranges = q.rangesIn(text);
+      final tooLarge = texts != null || _isLongSheet(box);
+      final none = text.trim().isEmpty;
+      final why = tooLarge ? 'it is too large for this search' : 'this search had no room for ${none ? '' : 'the rest of '}it';
       return [
         if (ranges != null) 'box ${box.id} (sheet): ${snippetOf(text, ranges).text}',
-        'box ${box.id} (sheet): only its first rows and columns were searched, it is too large for this search',
+        'box ${box.id} (sheet): ${none ? 'nothing in it was searched' : 'only its first rows and columns were searched'}, $why',
       ];
     }
     final places = sheetPlaces(q, texts);

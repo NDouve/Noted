@@ -7,6 +7,7 @@ import 'dart:math' show Random;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/plan_model.dart';
+import 'package:noted_box_plan/src/model/plan_geometry.dart' show directionOf;
 import 'package:noted_box_plan/src/model/plan_walls.dart' show debugKeyTexts;
 import 'package:noted_core/noted_core.dart' show AiText;
 
@@ -210,6 +211,71 @@ Items that need repair: 3''');
       expect(place([wall('x', 2, 0, 2, 1), ...walls], [], 2, 0), '', reason: 'where two walls meet');
       expect(place(walls, [kitchen, hall], 1e308, -1e308), '');
       expect(side(walls, [kitchen, hall], 'm', 0, 1e308), '');
+    });
+
+    /// Wall ends less than a hair apart are one joint, wherever the chain of them
+    /// leads: [count] walls of 1 m from ([x], 0) on, each a hair further to the
+    /// right and up. The joint is at the last one, the first in the list. [angleOf]
+    /// gives each one's direction in degrees by how far along the chain it is.
+    List<Map<String, Object?>> chain(double x, int count, double Function(double along) angleOf) => [
+      for (var k = count; k > 0; k--)
+        () {
+          final at = PlanPoint(x + k * 9e-7, k * 2.7e-7), to = at + directionOf(angleOf(k * 9e-7));
+          return wall('k$k', at.x, at.y, to.x, to.y);
+        }(),
+    ];
+
+    test('nothing where a room ends inside an opening, though no wall is near there', () {
+      // `t` meets `l` at 4, and their joint is 36 millionths of a meter on.
+      final walls = [
+        ...chain(4, 40, (along) => 60 - along * 1e6),
+        wall('l', 0, 0, 8, 0),
+        wall('t', 4, 0, 4, 3),
+        wall('n', 4, 3, 0, 3),
+        wall('w', 0, 3, 0, 0),
+      ];
+      final den = named(walls, 1, 1, 'Den');
+      final data = planOf(walls: walls, rooms: [den]);
+      final l = data.analysis.walls.indexOf('l')!;
+      expect(data.analysis.walls.stationsOf(l).map((station) => station.distance), everyElement(lessThan(4.000005)));
+      expect(side(walls, [den], 'l', 1), ', Den on one side, no closed room on the other');
+      expect(side(walls, [den], 'l', 3.999995), '');
+    });
+
+    test('nothing where two rooms are on one side of a wall', () {
+      // The joint at the start of `l` is past the places where `x` and `v` meet
+      // it, so the rooms before and after those overlap along `l`.
+      final walls = [
+        ...chain(0, 70, (along) => 80 - along * 8e5),
+        wall('l', 0, 0, 8, 0),
+        wall('d', 0, 0, 0, -3),
+        wall('u', 0, 0, 0, 3),
+        wall('f', 0, -3, 8, -3),
+        wall('c', 0, 3, 8, 3),
+        wall('e', 8, -3, 8, 3),
+        wall('x', 2e-5, 0, 2, -3),
+        wall('v', 2.5e-5, 0, 8, 0.8),
+      ];
+      final rooms = [
+        for (final (x, y, name) in [(0.1, -2, 'A'), (4, -2, 'B'), (1, 2, 'C'), (7, 0.3, 'D')]) named(walls, x, y, name),
+      ];
+      expect(place(walls, rooms, 4, 0), ', on the wall between D and B');
+      expect(place(walls, rooms, 4e-5, 0), '');
+    });
+
+    test('nothing for a symbol on two walls that are hardly apart', () {
+      // They cross at 4, 0.5 mm to its left.
+      final walls = [
+        wall('s', 0, -3, 8, -3),
+        wall('e', 8, -3, 8, 3),
+        wall('n', 8, 3, 0, 3),
+        wall('w', 0, 3, 0, -3),
+        wall('a', 0, 0, 8, 0),
+        wall('b', 0, -0.004, 8, 0.004),
+      ];
+      expect(planOf(walls: walls).analysis.faces, hasLength(4));
+      expect(place(walls, [], 6, 0), startsWith(', on the wall between '));
+      expect(place(walls, [], 4.0005, 0), '');
     });
 
     test('only what is so all along an opening, in any layout', () {

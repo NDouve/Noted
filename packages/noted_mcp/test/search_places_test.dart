@@ -16,7 +16,9 @@ import 'fixture.dart';
 
 const _page = 'f0000000000000f1';
 
-const _bySnapshot = 'only its first rows and columns were searched, it is too large for this search';
+const _tooLarge = 'it is too large for this search';
+const _noRoom = 'this search had no room for the rest of it';
+const _bySnapshot = 'only its first rows and columns were searched';
 
 BoxRecord _box(String id, String type, Object? data, {int row = 0, String snapshot = ''}) =>
     box(id, type, data, Bounds(0, 100.0 * row, 100, 40), snapshot: snapshot);
@@ -182,6 +184,18 @@ void main() {
       expect(await find('walrus tapir'), isEmpty);
     });
 
+    test('long texts that differ only at the end are told apart', () async {
+      put([
+        _sheet('s1', {
+          'A': [
+            for (final end in ['okapi', 'gnu', 'okapi']) ['${'x' * 300} $end'],
+          ],
+        }),
+      ]);
+      expect(await find('gnu'), ['box s1 (sheet, A!A2): …gnu']);
+      expect(await find('okapi'), [startsWith('box s1 (sheet, A!A1): '), startsWith('box s1 (sheet, A!A3): ')]);
+    });
+
     test('a phrase in a cell; never one over two cells', () async {
       put([
         _sheet('s1', {
@@ -316,9 +330,9 @@ void main() {
       final found = await find('gnu9 gnu5');
       expect(found, [
         for (var i = 0; i < 4; i++) 'box s$i (sheet): $rest',
-        for (var i = 4; i < 6; i++) 'box s$i (sheet): $_bySnapshot',
+        for (var i = 4; i < 6; i++) 'box s$i (sheet): $_bySnapshot, $_noRoom',
       ]);
-      expect((await find('gnu5')).skip(5), ['box s5 (sheet): okapi gnu5', 'box s5 (sheet): $_bySnapshot']);
+      expect((await find('gnu5')).skip(5), ['box s5 (sheet): okapi gnu5', 'box s5 (sheet): $_bySnapshot, $_noRoom']);
       // It took 40 seconds for each search of one sheet.
       expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
     });
@@ -350,7 +364,10 @@ void main() {
           row: 2,
         ),
       ]);
-      final said = [for (final id in ['long', 'many', 'blank']) 'box $id (sheet): $_bySnapshot'];
+      final said = [
+        for (final id in ['long', 'many']) 'box $id (sheet): $_bySnapshot, $_tooLarge',
+        'box blank (sheet): nothing in it was searched, $_tooLarge',
+      ];
       expect(await find('okapi'), ['box long (sheet): okapi diary  end', said[0], 'box many (sheet): okapi diary  end', said[1], said[2]]);
       expect(await find('inside'), said, reason: 'it is there, so it isn\'t left unsaid');
       expect(await find(Ids.hidden), said);
@@ -360,7 +377,7 @@ void main() {
     test('one search decodes 32 MiB of sheets; those it has no room for are searched by their snapshot', () async {
       const mib = 1024 * 1024;
       put([
-        for (var i = 0; i < 9; i++)
+        for (var i = 0; i < 10; i++)
           _sheet(
             's$i',
             {
@@ -368,12 +385,12 @@ void main() {
                 ['okapi'],
               ],
             },
-            snapshot: 'okapi',
+            snapshot: i < 9 ? 'okapi' : '',
             pad: 'x' * (4 * mib - 1000),
             row: i,
           ),
       ]);
-      expect(await find('okapi'), [for (var i = 0; i < 8; i++) 'box s$i (sheet, A!A1): okapi', 'box s8 (sheet): okapi', 'box s8 (sheet): $_bySnapshot']);
+      expect(await find('okapi'), [for (var i = 0; i < 8; i++) 'box s$i (sheet, A!A1): okapi', 'box s8 (sheet): okapi', 'box s8 (sheet): $_bySnapshot, $_noRoom', 'box s9 (sheet): nothing in it was searched, this search had no room for it']);
       expect(decoded, hasLength(8));
       expect(decoded.reduce((a, b) => a + b), inInclusiveRange(31 * mib, 32 * mib));
     });

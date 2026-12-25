@@ -273,7 +273,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'quotes). Only whole words match, ignoring case and accents (tile does not find tiles), so try other forms of a word too. '
         'Returns JSON with page ids and a snippet of each match, and '
         'in a code, text file, sheet, plan or map box where it is (a sheet\'s cell or '
-        'row can be given to read_box as range). It looks only at the pages you can read: the Open ones, and with a page '
+        'row can be given to read_box as range). A line in matches that says something was not searched is not a match. It looks only at the pages you can read: the Open ones, and with a page '
         'or binder code the pages it covers.',
     inputSchema: Schema.object(
       properties: {...searchArguments, 'code_alias': _aliasProperty, 'code': _codeProperty},

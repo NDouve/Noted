@@ -116,7 +116,8 @@ final class RemoteTools {
       'search',
       'Finds pages whose title or text holds every word (put a phrase in quotes): page ids and a snippet of each match, '
           'and in a code, text file, sheet, plan or map box where it is (a sheet\'s cell or row can be given to read_box as range). '
-          'Only whole words match, ignoring case and accents (tile does not find tiles), so try other forms of a word too.',
+          'Only whole words match, ignoring case and accents (tile does not find tiles), so try other forms of a word too. '
+          'A line in matches that says something was not searched is not a match.',
       NotedMcpServer.searchArguments,
       const ['query'],
     ),
