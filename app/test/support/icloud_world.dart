@@ -164,7 +164,9 @@ class IcloudWorld {
     if (!drive.existsSync()) return;
     final dirs = [drive, ...drive.listSync(recursive: true, followLinks: false).whereType<Directory>()];
     for (final d in dirs) {
-      await locks.run(d, () async {});
+      await locks
+          .run(d, () async {})
+          .timeout(const Duration(seconds: 30), onTimeout: () => throw StateError('a landing still holds ${d.path}'));
     }
   }
 }
