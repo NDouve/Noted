@@ -64,6 +64,19 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
     nb.aiAccess?.addListener(_missedChanged);
   }
 
+  @override
+  void didUpdateWidget(StewardSettingsSection old) {
+    super.didUpdateWidget(old);
+    if (old.binderPath == path) return;
+    // The binder's folder got another name: its steward is read there.
+    unawaited(
+      nb.prepareStewardSettings(path).catchError((Object e) {
+        debugPrint('Reading the steward of $path failed: $e');
+        return null;
+      }),
+    );
+  }
+
   // A question was missed or dismissed (task 6).
   void _missedChanged() {
     if (mounted) setState(() {});

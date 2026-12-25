@@ -1276,7 +1276,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // timer made inside it inherits the zone, but not a live marker.
   Future<T> _asUser<T>(Future<T> Function() action) {
     final mark = _UserAction();
-    return runZoned(action, zoneValues: {_userActionKey: mark}).whenComplete(() {
+    return runZoned(() => holdingFolderNames(action), zoneValues: {_userActionKey: mark}).whenComplete(() {
       mark.active = false;
       // Work started inside the action may still be queued: its counts go.
       _folderWaiters -= mark.counted;
@@ -2897,6 +2897,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // job runs there until that binder's file is back in it, or the folder is
   // taken for something else.
   final Map<String, String> _leftFolders = {};
+  // The ids `binders.json` holds on disk, by folder key: as last read or saved. A
+  // folder is renamed only while its binder is found again by id after a stop.
+  Map<String, String> _savedIds = const {};
+  // Goes up when a binder's folder changes its name: a discovery pass that saw it
+  // change drops what it found.
+  int _renameSeq = 0;
+  // The rename of a binder's folder that runs now (one at a time, see [_renameBinderFolder]).
+  _FolderRename? _renaming;
+  // Binders whose folder may be named after their title now, by id, and those being tried.
+  final Set<String> _renameWanted = {};
+  final Set<String> _renameRuns = {};
+  int _folderWork = 0; // see [holdingFolderNames]
+  int _openAsked = 0; // goes up with each open(): only the last one that waited goes on
+  // The title field of the open page, and whether a missing binder waits for a draft (see [_waitForDraft]).
+  String? _titleTypingPage;
+  bool Function()? _titleTyping;
+  bool _draftHolds = false;
   // Ids of binders this device took out of its list (oldest first): discovery
   // never adds them again.
   final List<String> _removedBinders = [];
@@ -2907,6 +2924,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The turn of the last new folder being named (see [_namingTurn]).
   Future<void> _naming = Future.value();
+  int _namers = 0; // turns asked for and not ended
 
   /// Test seams of the creation of binder folders.
   @visibleForTesting
@@ -3362,6 +3380,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   void _assertWritable(String loc) {
+    if (_renaming != null && _renaming!.from == loc) throw const NotebookException("The binder's folder is being renamed. Try again.");
     if (_isLocked(loc)) throw NotebookException(_lockedMessage(loc));
   }
 
@@ -3504,6 +3523,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_settingsHeld == _SettingsHold.pending && !_listSettled) _settingsHeld = _SettingsHold.locked;
       _listSettled = false;
       if (!_loaded.isCompleted) _loaded.complete();
+      _askRenames();
       _armSettingsTimer();
     }
   }
@@ -3627,6 +3647,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _realKeys.clear();
     _adoptDefault(entries);
     _binderIds.clear();
+    _savedIds = const {};
     _removedBinders.clear();
     _settingsKind = _SettingsKind.fresh;
     _SettingsHold? launchHold;
@@ -3684,6 +3705,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Binders other devices made are looked for once the notebook is shown;
     // found binders are added in their own jobs, never inside startup.
     unawaited(discoverBinders());
+    // A binder whose folder was renamed while Noted was closed is looked for by its id.
+    unawaited(_findMissing());
+    // And one whose title changed while its folder couldn't be renamed.
+    _binderIds.values.toList().forEach(_wantRename);
   }
 
   // The binder list on hold (the launch read, and retries) -----------------------
@@ -3787,6 +3812,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // (before the key is pruned by the next write).
     final listedKeys = {for (final p in listed) _key(p)};
     final recorded = _readRecordedIds();
+    _savedIds = {for (final e in recorded.entries) _key(e.key): e.value};
     for (final e in recorded.entries) {
       if (!listedKeys.contains(_key(e.key))) _markRemoved(e.value);
     }
@@ -4053,6 +4079,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _settingsDelay = null;
     notifyListeners();
     unawaited(discoverBinders());
+    // A binder whose folder was renamed while Noted was closed is looked for by its id.
+    _spawnOutside(() => unawaited(_findMissing()));
+    // And one whose title changed while its folder couldn't be renamed.
+    _binderIds.values.toList().forEach(_wantRename);
     // 6. The page the user was on, or a fallback if it is gone. The hold is
     // lifted, so a page made in the chosen folder is not refused.
     if (left && _current == null && _orphanLoc == null) {
@@ -4396,6 +4426,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   Future<void> open(String id) async {
+    final asked = ++_openAsked;
+    if (_renameEnd(page: id) case final end?) {
+      await end;
+      if (_disposed || asked != _openAsked) return; // another page was asked for meanwhile
+    }
     await _applyHeldPlacement(id);
     try {
       await _open(id);
@@ -4444,6 +4479,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw NotebookException(isPullOnlyPage(id) ? pullOnlyMessageFor(_loc[id]!) : 'That binder is not available.');
     }
     await _closeCurrent();
+    await _renameEnd(page: id); // one that began while the other page was saved
     try {
       await _openFresh(id);
     } on NotebookException catch (e) {
@@ -5038,7 +5074,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// (opened first if it isn't): every image and file box keeps its file
   /// the [to] way, as one undo step. Files over [embedLimitBytes] stay in
   /// the folder and are listed in the result.
-  Future<AttachmentConversion> convertAttachments(String id, AttachmentStorage to) async {
+  Future<AttachmentConversion> convertAttachments(String id, AttachmentStorage to) => holdingFolderNames(() async {
     _assertWritable(_loc[id] ?? _standalone);
     const none = AttachmentConversion(changed: 0, overLimit: []);
     if (currentId != id) await open(id);
@@ -5072,7 +5108,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       stillCurrent: still,
       failedDestinations: (expected) => _failedAttachmentDestinations(folder, expected),
     );
-  }
+  });
 
   /// A test seam: runs synchronously in the check of the folder files, after
   /// every file was hashed and before the final sweep.
@@ -5781,6 +5817,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String? folderPath,
     bool focusTitle = false,
   }) {
+    if (binderPath != null) binderPath = _whereNow(binderPath);
+    if (_renameEnd(page: parentId, path: parentId == null ? binderPath : null) case final end?) {
+      return end.then(
+        (_) => createPage(
+          parentId: parentId,
+          binderPath: binderPath == null ? null : _whereNow(binderPath),
+          folderPath: folderPath,
+          focusTitle: focusTitle,
+        ),
+      );
+    }
     final key = '$parentId|$binderPath|$folderPath';
     final pending = _pendingCreates[key];
     if (pending != null) {
@@ -9934,6 +9981,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!_mayTouch(path) && !await BinderStore(Directory(path)).file.exists()) {
         throw NotebookException(_untestedMessage(path));
       }
+      // Without a binder file one may be made: no other new folder is named meanwhile.
+      if (create && !await BinderStore(Directory(path)).file.exists()) {
+        await flush();
+        claim._endTurn = await _namingTurn();
+      } else {
+        create = false;
+      }
       return await _listClaimed(claim, create: create);
     } finally {
       claim.release();
@@ -9968,13 +10022,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // set-aside files and is listed only if it still is the binder [expectId].
   // [made] is the id of a binder this notebook just put in the folder it made:
   // the same holds for it, and a folder that holds anything else is refused and
-  // left as it is. Without [create], a folder with no binder file is refused.
+  // left as it is. A folder with no binder file is refused, unless its claim
+  // [making] is given: then one is made, if recovery keeps nothing for the folder.
   Future<({BinderSection? section, bool added, bool wasRemoved, String? refused})> _listBinder(
     String path, {
     required bool found,
     String? expectId,
     String? made,
-    bool create = true,
+    FolderClaim? making,
   }) async {
     final key = _key(path);
     final own = made != null;
@@ -9985,7 +10040,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           section: null,
           added: false,
           wasRemoved: false,
-          refused: refused ?? (own ? "The new binder's folder changed before it was listed; it is left in $path." : null),
+          refused: refused ?? (own ? "The new binder's folder changed before it was listed; it is left in $path. If there is a binder in it, use Open binder…" : null),
         );
     // Already there, or a copy of a binder listed from another folder.
     final listedHere = _binders.values.where((b) => _key(b.path) == key).firstOrNull;
@@ -10013,13 +10068,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _sweepOff++;
     }
     try {
-      final section = await _openBinder(path, create: create && !only, createFolder: !only, sweep: !only, expectId: want);
+      if (only || read is! BinderMissing) making = null; // a file that goes from here on is not replaced
+      if (making != null) await _readKeptFor(making);
+      final section = await _openBinder(path, making: making, createFolder: !only, sweep: !only, expectId: want);
       final id = section.binder?.id;
       if (only && (!section.available || id != want)) {
         _undoOpen(path);
         return none();
       }
-      if (!create && section.fileMissing) {
+      if (making == null && section.fileMissing) {
         _undoOpen(path);
         return none(refused: 'That folder has no binder. Use "New binder in another folder…" to make one.');
       }
@@ -10404,7 +10461,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _templateChain = Future<void>.value();
 
   Future<T> _templateTurn<T>(Future<T> Function() job) {
-    final run = _templateChain.then((_) => job());
+    final run = _templateChain.then((_) => holdingFolderNames(job));
     _templateChain = run.then<void>((_) {}, onError: (Object _) {});
     return run;
   }
@@ -10740,7 +10797,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Saves the settings and whole page tree of the binder [path] as an
   /// app-wide binder template.
-  Future<NotedTemplate> saveBinderAsTemplate(String path, {required String name}) async {
+  Future<NotedTemplate> saveBinderAsTemplate(String path, {required String name}) => holdingFolderNames(() => _saveBinderAsTemplate(path, name));
+
+  Future<NotedTemplate> _saveBinderAsTemplate(String path, String name) async {
+    path = _whereNow(path);
     final section = _binders[path];
     final binder = section?.binder;
     final st = section?.store;
@@ -11014,15 +11074,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String? binderPath,
     String? folderPath,
     bool focusTitle = false,
-  }) => _asUser(
-    () => _createPageFromTemplate(
-      template,
-      parentId: parentId,
-      binderPath: binderPath,
-      folderPath: folderPath,
-      focusTitle: focusTitle,
-    ),
-  );
+  }) async {
+    await _renameEnd(page: parentId, path: parentId == null ? binderPath : null);
+    return _asUser(
+      () => _createPageFromTemplate(
+        template,
+        parentId: parentId,
+        binderPath: binderPath == null ? null : _whereNow(binderPath),
+        folderPath: folderPath,
+        focusTitle: focusTitle,
+      ),
+    );
+  }
 
   Future<String> _createPageFromTemplate(
     NotedTemplate template, {
@@ -11110,6 +11173,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final claim = await _takeFolder(path, _FolderUse.making);
     try {
+      await flush();
+      claim._endTurn = await _namingTurn();
+      await _readKeptFor(claim);
+      if (claim.problem() case final no?) throw no;
       return await _createFromTemplate(template, claim, openCover: openCover);
     } finally {
       claim.release();
@@ -11232,7 +11299,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_binders[path]?.binder?.id == made.binder.id) {
         debugPrint('The new binder is listed; a later step failed: $e');
         if (e is NotebookException) rethrow;
-        throw NotebookException('The binder was created, but a later step failed.${_osReason(e)}');
+        throw NotebookException('The binder was created and is in the sidebar, but a later step failed${_osReason(e)}. If something is missing from it, start Noted again.');
       }
       // Only what was published here goes, and only while it still holds what
       // was written; anything that changed since is kept. A page's copied files go
@@ -11316,6 +11383,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// binder out again).
   Future<void> removeBinder(String path, {bool recordRemoved = true}) async {
     _refuseWhileHeld();
+    await _renameEnd(path: path);
+    path = _whereNow(path);
     final section = _binders[path];
     _dropLandedIn(path);
     if (section == null) return;
@@ -11425,6 +11494,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     CoverText? applied,
     String? shownId,
   }) async {
+    path = _whereNow(path, shownId);
     final s = _binders[path];
     if (s == null || _pullOnly(path)) return false;
     final key = _key(path);
@@ -11626,6 +11696,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var reconcile = false;
     var refused = false;
     var halted = false;
+    var reached = false; // a change is in the file
     for (final c in List<CoverChange>.of(_coverPending[key] ?? const [])) {
       if (_disposed) return false;
       final s = _binders[path];
@@ -11661,6 +11732,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         switch (r) {
           case BinderUpdated():
             _written(store, r);
+            reached = true;
             // One synchronous step: the change leaves the pending list as the
             // saved copy takes its result.
             list.remove(c);
@@ -11702,6 +11774,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _scheduleCoverRetry(path);
       }
     }
+    if (reached) _wantRename(_binderIds[key]);
     return !(_coverPending[key]?.isNotEmpty ?? false);
   }
 
@@ -11763,7 +11836,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // id check and C).
   Future<BinderSection> _openBinder(
     String path, {
-    bool create = false,
+    FolderClaim? making,
     bool createFolder = true,
     bool sweep = true,
     String? expectId,
@@ -11792,17 +11865,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final sw = await binders.sweepLeftovers(restore: sweep && _sweepOff == 0 && !_pullOnly(path) && _mayTouch(path));
         var once = await _readBinderFile(binders);
         var made = false;
-        if (once.read is BinderMissing && create && !_pullOnly(path) && _mayTouch(path)) {
+        if (once.read is BinderMissing && making != null && !_pullOnly(path) && _mayTouch(path)) {
           // A complete copy of a binder file is never papered over by a new binder:
           // the user puts it back or deletes it first.
           if (sw.copies.any((c) => c.isTemp && c.binder != null)) {
             return (read: once.read, text: once.text, sweep: sw, refused: true);
           }
+          if (making.problem() case final no?) throw no;
           final fresh = Binder.create(
             title: _folderName(path),
             color: binderPalette[_binders.length % binderPalette.length],
           );
-          if (await binders.create(fresh, createFolder: false, stillAllowed: (_) => _mayTouch(path)) == BinderCreated.created) {
+          final BinderCreated created;
+          var refused = false;
+          try {
+            created = await binders.create(fresh, createFolder: false, stillAllowed: (_) => !(refused = !making.valid()));
+          } on FileSystemException {
+            if (!refused) rethrow;
+            throw making.problem() ?? NotebookFolders._folderChanged(path);
+          }
+          if (created == BinderCreated.created) {
+            making._filled();
             made = true;
             once = (read: BinderFound(fresh), text: fresh.write());
             _emitPublished(binders.file.path, null, () => fresh.write());
@@ -11823,7 +11906,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
       }
       if (read is BinderMissing) {
-        if (!create || _pullOnly(path)) {
+        if (making == null || _pullOnly(path)) {
           return unavailable('No $binderFileName in this folder.', copies: got.sweep.copies, fileMissing: true);
         }
         return unavailable('No $binderFileName in this folder.');
@@ -12398,6 +12481,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         ]),
         () => tmp.rename(f.path),
       );
+      _savedIds = {for (final e in (ids ?? const <String, String>{}).entries) _key(resolveStoredPath(e.key)): e.value};
     }, what: 'settings file write').catchError((Object e) {
       debugPrint('Saving ${f.path} failed: $e');
     });
@@ -12675,6 +12759,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (known != null) return known;
     }
     await aiLookupHook?.call(request);
+    await _noRename(); // its pages are not listed for a moment
     final String? found;
     try {
       found = await aiPageOfBox(request.box, hint: code.target.page);
@@ -12698,7 +12783,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (refused != null) return AiLinkResponse.error(refused);
     }
-    final run = _aiQueue.then((_) => _aiApply(pageId, request, code, recheck));
+    final run = _aiQueue.then((_) async {
+      await _renameEnd(page: pageId);
+      return holdingFolderNames(() => _aiApply(pageId, request, code, recheck));
+    });
     _aiQueue = run.then((_) {}, onError: (_) {});
     return run;
   }
@@ -12984,7 +13072,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   StewardView? stewardViewOf(String binderPath) => _stewardViews[binderPath];
 
   @override
-  Future<StewardHit?> aiFindStewardCode(String codeId) => _findStewardCode(codeId);
+  Future<StewardHit?> aiFindStewardCode(String codeId) async {
+    await _noRename(); // its binder and pages are not listed for a moment
+    return _findStewardCode(codeId);
+  }
+
+  // [hit] as it is now, when its binder's folder got another name since; null when the
+  // code is not found any more.
+  Future<StewardHit?> _stewardHitNow(StewardHit hit) async {
+    await _noRename();
+    final path = hit.binderPath;
+    final same = path == null || (_binders.containsKey(path) && (_binderIds[_key(path)] ?? hit.binderId) == hit.binderId);
+    return same ? hit : _findStewardCode(hit.code.id);
+  }
 
   // [persisted]: only what is saved counts, never the open page's live edits
   // (an alias is deleted on what this says).
@@ -13150,6 +13250,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   @override
   Future<AiLinkCode?> aiStewardValidity(StewardHit hit) async {
+    final now = await _stewardHitNow(hit);
+    if (now == null) return AiLinkCode.badCode;
+    hit = now;
     if (hit.inFile) return _stewardInFileValidity(hit);
     final box = hit.box!, pageId = hit.pageId!;
     if (blocksAiWrite(box)) return AiLinkCode.conflict;
@@ -13181,6 +13284,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiWriterCodePlan? writerCode,
   }) async {
     if (!await aiWaitLoaded(const Duration(seconds: 30))) return AiLinkResponse.error(AiLinkCode.busy);
+    final now = await _stewardHitNow(hit);
+    if (now == null) return AiLinkResponse.error(AiLinkCode.badCode);
+    return holdingFolderNames(
+      () => _aiStewardWrite(op, args, now, recheck: recheck, confirmAutoCommit: confirmAutoCommit, writerCode: writerCode),
+    );
+  }
+
+  Future<AiLinkResponse> _aiStewardWrite(
+    String op,
+    Map<String, Object?> args,
+    StewardHit hit, {
+    required AiLinkCode? Function() recheck,
+    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level)? confirmAutoCommit,
+    AiWriterCodePlan? writerCode,
+  }) async {
     String? str(String k) => args[k] is String ? args[k]! as String : null;
     final binder = hit.binderId;
     final notReachable = AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
@@ -13368,7 +13486,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               if (s != null) stewardStamp = s;
             };
             if (binderFilePath != null) binderStamp = fileStamp(binderFilePath);
-            final again = await aiFindStewardCode(hit.code.id);
+            final again = await _findStewardCode(hit.code.id); // no wait for a rename in a job (none begins)
             final box = again?.box;
             if (again == null || again.blocked != null || again.data.revoked.contains(hit.code.id) || (box != null && blocksAiWrite(box))) {
               return AiLinkResponse.error(AiLinkCode.badCode);
@@ -21367,7 +21485,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A binder that can't be used is watched too, as long as its folder
       // exists, so a repaired or restored binder file brings it back.
       for (final b in _binders.values)
-        if (!b.missing && (b.available || Directory(b.path).existsSync())) b.path: b.path,
+        if (!b.missing && !(_renaming?.from == b.path && !_renaming!.over) && (b.available || Directory(b.path).existsSync())) b.path: b.path,
     };
     for (final loc in _watchers.keys.toList()) {
       if (!wanted.containsKey(loc)) unawaited(_watchers.remove(loc)!.cancel());
@@ -24637,6 +24755,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   Future<void> _discoverOnceInner() async {
     final started = DateTime.now();
+    final seq = _renameSeq;
     final listed = {for (final p in _binders.keys) _key(p)};
     final standalone = {
       _key(defaultFolderPath),
@@ -24702,7 +24821,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (listed.contains(k) || standalone.contains(k) || _claimed(path)) continue;
         if (!seenFolders.add(k)) continue;
         final file = '$path$sep$binderFileName';
-        if (await FileSystemEntity.type(file, followLinks: false) != FileSystemEntityType.file) continue;
+        if (await FileSystemEntity.type(file, followLinks: false) != FileSystemEntityType.file) {
+          if (await _binderFileAway(file)) readsOk = false;
+          continue;
+        }
         final read = await _readCandidate(file);
         if (read.failed) {
           readsOk = false;
@@ -24712,6 +24834,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     if (_disposed) return;
+    if (seq != _renameSeq) {
+      _discoverAgain = true; // a folder changed its name meanwhile: looked at afresh
+      return;
+    }
 
     // Classified on the complete, current map.
     final listedIds = <String, String>{};
@@ -25471,6 +25597,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   Future<void> _checkFolders() => _inFlight('checkFolders', () async {
     await _checkFoldersInner();
+    _askRenames();
     final now = DateTime.now();
     final last = _aliasFolderFallbackAt;
     if (last == null || now.difference(last) >= aliasFolderFallback) {
@@ -25524,9 +25651,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         continue;
       }
       if (b.missing) {
-        if (exists) await _binderBack(b.path);
+        if (exists) {
+          await _binderBack(b.path);
+          _wantRename(_binderIds[_key(b.path)]);
+        } else {
+          await _findRenamed(b);
+        }
       } else if (!exists) {
         await _binderGone(b);
+        await _findRenamed(b);
       } else if (b.fileMissing && !b.available) {
         // Disabled for want of its binder file, which is back. The watcher may
         // have started after the file was published and never see it, so the
@@ -26152,6 +26285,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // Its folder is away: its pages are not listed.
       }
     }
+    pageDraftChanged();
+    _askRenames();
   }
 
   // Opening (R-1 v5, 3.6) -----------------------------------------------------

@@ -513,7 +513,7 @@ extension NotebookInbox on Notebook {
           _removedBinders.contains(id)) {
         throw const NotebookException('That binder is not available.');
       }
-      return job(id);
+      return holdingFolderNames(() => job(id)); // no folder is renamed between its steps
     });
     _inboxQueue[binderPath] = run.then<void>((_) {}, onError: (Object _) {});
     return run;

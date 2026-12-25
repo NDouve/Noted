@@ -368,12 +368,30 @@ void main() {
       );
       await expectLater(
         open().run(),
-        throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains("Kept edits can't be checked"))),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'message', allOf(startsWith("Kept edits can't be checked"), isNot(contains("Couldn't make"))))),
       );
       expect(parent.listSync(), isEmpty, reason: 'rolled back');
       final r = await open().run();
       expect(r.path, '$first (2)');
       expect(Directory(first).existsSync(), isFalse);
+    });
+
+    test('every name for the folder is taken: the refusal says what to do, and nothing is left', () async {
+      final nb = await started();
+      nb.folderSeams.list = (d) => Stream.fromIterable([
+        for (var n = 1; n <= 99; n++) Directory('${d.path}$sep${n == 1 ? 'Shared' : 'Shared ($n)'}'),
+      ]);
+      await expectLater(
+        opener(nb, standardZip()).run(),
+        throwsA(
+          isA<BinderZipException>().having(
+            (e) => e.message,
+            'message',
+            "Couldn't make the binder's folder: every name for it is taken. Choose another folder, then try again.",
+          ),
+        ),
+      );
+      expect(parent.listSync(), isEmpty);
     });
 
     // Run 2026-12-19-02, task 1 (run-diff-11 R-5): claims have owners.
@@ -468,7 +486,7 @@ void main() {
       expect(b.path, '$first (2)', reason: 'A\'s claim makes the first name taken');
       expect(nb.claimsForTest, 1, reason: 'B released its own claim; A\'s is held');
       resume.complete();
-      await expectLater(a, throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains("couldn't open it"))));
+      await expectLater(a, throwsA(isA<BinderZipException>().having((e) => e.message, 'message', allOf(contains(first), isNot(matches(RegExp(r': [A-Z][a-z]')))))));
       expect(nb.claimsForTest, 0, reason: 'A released its own claim');
       expect(File('$first$sep$binderFileName').readAsStringSync(), contains('fedcba9876543210'), reason: 'the other writer\'s bytes are kept');
       expect(File('$first$sep$_pageA.canvas').existsSync(), isTrue, reason: 'A\'s folder is left as it is');

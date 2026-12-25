@@ -129,6 +129,20 @@ void main() {
     return (r as AiLinkStewardDone).result['box']! as String;
   }
 
+  test("a steward's write under way: the binder's folder keeps its name until it ends (0280)", () async {
+    final code = await connected();
+    expect(await nb.updateBinder(binderPath, title: 'Plans'), isTrue);
+    await nb.flush();
+    expect(nb.binderFolderRenameReason(binderPath), isNull);
+    String? during;
+    nb.stewardJobQueuedHook = (_) async => during = nb.binderFolderRenameReason(binderPath)?.text;
+    addTearDown(() => nb.stewardJobQueuedHook = null);
+    expect((await tool(code, 'create_page', {'title': 'New'})).ok, isTrue);
+    expect(during, 'The folder is in use. Try again.');
+    await nb.flush();
+    expect(nb.binderFolderRenameReason(binderPath), isNull);
+  });
+
   test('reload equivalence: a roadmap made and edited with the page open, closed, and by the closed writer', () async {
     final code = await connected();
     final pageOpen = nb.currentId!;

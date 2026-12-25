@@ -416,11 +416,17 @@ class _InboxPageState extends State<InboxPage> {
         Text(inboxCleanupText, key: const ValueKey('inbox-cleanup'), style: muted),
       );
     }
+    // One line for each file, apart from the next and from the cards.
+    final space = NotedMetrics.of(context).space2;
+    Widget line(String text, String key, TextStyle? style) => Padding(
+      padding: EdgeInsets.only(top: space),
+      child: Text(text, key: ValueKey(key), style: style),
+    );
     for (final c in data.copyLines) {
-      out.add(Text(c, key: ValueKey('inbox-copy-$c'), style: muted));
+      out.add(line(c, 'inbox-copy-$c', muted));
     }
     for (final p in data.problems) {
-      out.add(Text(p, key: ValueKey('inbox-problem-$p'), style: warn));
+      out.add(line(p, 'inbox-problem-$p', warn));
     }
     return out;
   }

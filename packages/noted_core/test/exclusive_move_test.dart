@@ -552,11 +552,11 @@ void suite() {
     }, skip: (Platform.isMacOS || Platform.isIOS) ? 'a real lstat exists: nothing fails closed' : null);
   });
 
-  group('createFolderExclusive', () {
+  group('createFolderExclusiveMade', () {
     tearDown(() => debugCreateFolderErrno = null);
 
     test('makes a folder that is not there', () async {
-      expect(await createFolderExclusive(p('new')), CreateOutcome.created);
+      expect((await createFolderExclusiveMade(p('new'))).outcome, CreateOutcome.created);
       expect(Directory(p('new')).existsSync(), isTrue);
     });
 
@@ -564,19 +564,19 @@ void suite() {
       Directory(p('d')).createSync();
       File(p('d/keep.txt')).writeAsStringSync('k');
       File(p('f')).writeAsStringSync('f');
-      expect(await createFolderExclusive(p('d')), CreateOutcome.exists);
-      expect(await createFolderExclusive(p('f')), CreateOutcome.exists);
+      expect((await createFolderExclusiveMade(p('d'))).outcome, CreateOutcome.exists);
+      expect((await createFolderExclusiveMade(p('f'))).outcome, CreateOutcome.exists);
       expect(File(p('d/keep.txt')).readAsStringSync(), 'k');
       expect(File(p('f')).readAsStringSync(), 'f');
     });
 
     test('a missing parent throws', () async {
-      await expectLater(createFolderExclusive(p('nope/child')), throwsA(isA<FileSystemException>()));
+      await expectLater(createFolderExclusiveMade(p('nope/child')), throwsA(isA<FileSystemException>()));
     });
 
     test('a failed call that may pass (a sharing violation, a busy folder) is busy and makes nothing', () async {
       debugCreateFolderErrno = Platform.isWindows ? 32 : 11;
-      expect(await createFolderExclusive(p('x')), CreateOutcome.busy);
+      expect((await createFolderExclusiveMade(p('x'))).outcome, CreateOutcome.busy);
       expect(Directory(p('x')).existsSync(), isFalse);
     });
 
@@ -584,7 +584,7 @@ void suite() {
       for (final code in Platform.isWindows ? [5, 19] : [13, 30]) {
         debugCreateFolderErrno = code;
         await expectLater(
-          createFolderExclusive(p('y')),
+          createFolderExclusiveMade(p('y')),
           throwsA(isA<FileSystemException>().having((e) => e.osError?.errorCode, 'code', code).having((e) => e.message, 'message', isNot(isEmpty))),
           reason: '$code',
         );
@@ -597,7 +597,7 @@ void suite() {
     tearDown(() => debugNoFolderIdentity = false);
 
     Future<MadeFolder> make(String name) async {
-      expect(await createFolderExclusive(p(name)), CreateOutcome.created);
+      expect((await createFolderExclusiveMade(p(name))).outcome, CreateOutcome.created);
       return madeFolder(p(name));
     }
 

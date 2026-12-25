@@ -107,7 +107,8 @@ void searchSuite() {
           expect(_text(t, 'find-count'), '1 of 1');
 
           // S5: a binder whose folder is away is listed under NOT SEARCHED.
-          final away = Directory('${folder.path}-away');
+          // Not beside its old place: there it would be found again by its id (0280).
+          final away = Directory('${s.env.folder('Moved away').path}${Platform.pathSeparator}Work');
           folder.renameSync(away.path);
           await s.until(() => s.nb.binders.single.status == BinderStatus.unavailable, what: 'unavailable');
           await t.enterText(field, 'needl');
