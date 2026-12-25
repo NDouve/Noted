@@ -364,7 +364,7 @@ extension NotebookTracker on Notebook {
     if (codec == null) throw const NotebookException("This box can't be changed.");
     final failures = _saveFailures[pageId] ?? 0;
     final next = codec.decode(r.data.toJson(), codec.dataVersion);
-    if (c.replaceBoxData({boxId: next}) == 0) throw const NotebookException("Noted couldn't change the box, so nothing was changed.");
+    if (c.replaceBoxData({boxId: next}, keepStored: true) == 0) throw const NotebookException("Noted couldn't change the box, so nothing was changed.");
     await flush();
     if ((_saveFailures[pageId] ?? 0) != failures) {
       throw const NotebookException("Noted couldn't save the page. The change is on screen; Undo takes it back.");

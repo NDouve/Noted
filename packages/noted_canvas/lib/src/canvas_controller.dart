@@ -994,8 +994,8 @@ class CanvasController extends ChangeNotifier {
   /// step, for example when their attachments are embedded or moved to the
   /// folder. Boxes that are gone, sealed or of a newer data version than their
   /// codec reads are skipped. Returns how many
-  /// changed.
-  int replaceBoxData(Map<String, Object?> dataById) {
+  /// changed. [keepStored]: as in [commitBox].
+  int replaceBoxData(Map<String, Object?> dataById, {bool keepStored = false}) {
     if (_readOnly) return 0;
     var page = _page;
     final before = <PageChange>[];
@@ -1007,7 +1007,7 @@ class CanvasController extends ChangeNotifier {
       // A record from a newer data version stays byte for byte (invariant 2).
       if (box.dataVersion > codec.dataVersion) return;
       before.add(PageChange.replaced(box));
-      page = page.replaceNode(commitBox(box, codec, data, device: deviceName, at: _stampTime));
+      page = page.replaceNode(commitBox(box, codec, data, device: deviceName, at: _stampTime, keepStored: keepStored));
       _mayShrink.add(id);
     });
     if (before.isEmpty) return 0;
@@ -1037,6 +1037,26 @@ class CanvasController extends ChangeNotifier {
     final shown = _reflowed(page);
     _page = shown;
     if (!identical(shown, page)) _tellChanged();
+    _notify();
+    return true;
+  }
+
+  /// Puts [boxes], as the page file holds them after a save embedded their
+  /// files again, in place of the boxes with their ids. Host only. Not an undo
+  /// step, and no step goes stale: it is this window's own unrecorded change, as
+  /// [commit] is (0204). Nothing is left to save, so [onChanged] is not called.
+  /// False when nothing was applied: a read-only page, or no such box.
+  bool putRepairedBoxes(Iterable<BoxRecord> boxes) {
+    if (_readOnly || _disposed) return false;
+    var page = _page;
+    for (final b in boxes) {
+      final now = page.node(b.id);
+      if (now is! BoxRecord || now.isSealed || b.isSealed) continue;
+      page = page.replaceNode(b);
+      _mayShrink.add(b.id);
+    }
+    if (identical(page, _page)) return false;
+    _page = page;
     _notify();
     return true;
   }

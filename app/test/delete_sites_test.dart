@@ -89,12 +89,24 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e);',
-    2,
+    3,
     'a recovery-store transaction (app-private)',
   ),
   (
     'app/lib/src/notebook.dart',
-    'await tx.delete(e, guarded: pageHolds != null);',
+    'await tx.delete(e, guarded: true);',
+    1,
+    'a recovery-store transaction (app-private): an entry whose files kept copies hold now, while its page still holds its edits',
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    'await rec.delete(e);',
+    1,
+    'the recovery store (app-private): a kept copy, with the check of its files at the unlink',
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    'await tx.delete(e, guarded: pageHolds != null, byUser: byUser?.call(e) ?? false);',
     1,
     'a recovery-store transaction (app-private)',
   ),
@@ -106,7 +118,7 @@ const List<Site> deleteSites = [
   ),
   (
     'app/lib/src/notebook.dart',
-    'await tx.delete(e, guarded: true);',
+    'await tx.delete(e, guarded: true, byUser: true);',
     1,
     'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation',
   ),

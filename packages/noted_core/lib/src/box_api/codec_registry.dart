@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import '../json/keep_stored.dart';
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/ids.dart';
@@ -119,19 +120,24 @@ BoxRecord createBox(
 
 /// Returns [box] with [data] committed through [codec]: encoded, with a fresh
 /// snapshot and a new revision. [device] and [at] stamp the write. Throws a
-/// [SealedBoxError] on a sealed record ([BoxRecord.withContent]).
+/// [SealedBoxError] on a sealed record ([BoxRecord.withContent]). With
+/// [keepStored], for a write into part of a box's content, every part of the data
+/// that didn't change keeps its stored bytes ([encodeKeepingStored]).
 BoxRecord commitBox(
   BoxRecord box,
   BoxCodec<Object?> codec,
   Object? data, {
   String? device,
   int? at,
+  bool keepStored = false,
 }) {
   assert(box.typeId == codec.typeId);
+  final encoded = codec.encode(data);
+  final stored = keepStored ? box.data : null;
   return box.withContent(
     device: device,
     at: at,
-    data: RawJson.encode(codec.encode(data)),
+    data: stored == null ? RawJson.encode(encoded) : encodeKeepingStored(encoded, stored),
     dataVersion: codec.dataVersion,
     snapshotText: codec.snapshotText(data),
     newRev: newId(),
