@@ -180,7 +180,7 @@ class _PenSession extends ToolSession {
       maxY = math.max(maxY, _points[i + 1]);
     }
     // The ink's page extent, padded for the stroke's width, on whole pixels.
-    final pad = size / 2 + 2;
+    final pad = size / 2 + strokePadding;
     final ink = Rect.fromLTRB(
       (minX - pad).floorToDouble(),
       (minY - pad).floorToDouble(),
@@ -255,7 +255,8 @@ class _PenSession extends ToolSession {
 }
 
 /// The stroke eraser: removes whole strokes it touches. One drag is one
-/// undo step. A drawing box left without strokes is deleted.
+/// undo step. A drawing box left without strokes is deleted, as a step of its
+/// own.
 class EraserTool extends CanvasTool {
   EraserTool(this.module);
 
@@ -292,6 +293,9 @@ class _EraserSession extends ToolSession {
   /// Each touched box as it was before this drag.
   final Map<String, BoxRecord> _before = {};
 
+  /// Each touched box's [DrawingData.storedErased] before this drag.
+  final Map<String, ({Object? json})?> _storedErased = {};
+
   @override
   void update(ToolPointer pointer) {
     final from = _at;
@@ -317,6 +321,7 @@ class _EraserSession extends ToolSession {
       if (hits.isEmpty) continue;
       final ids = {for (final s in hits) s.id};
       _before.putIfAbsent(box.id, () => box);
+      _storedErased.putIfAbsent(box.id, () => data.storedErased);
       c.editBox(
         box.id,
         data.copyWith(
@@ -334,6 +339,8 @@ class _EraserSession extends ToolSession {
   @override
   void end() {
     final c = context.controller;
+    // The boxes that stay: one step together, each part on its own (0204).
+    final kept = <PageChange>[];
     for (final MapEntry(key: id, value: strokes) in _erased.entries) {
       final box = c.page.node(id);
       if (box is! BoxRecord) continue;
@@ -345,11 +352,13 @@ class _EraserSession extends ToolSession {
       // A box with a recorded other version is never removed (0020, 0120).
       if (r is LiveBox && !box.hasRecordedConflicts && r.codec.isEmpty(r.data)) {
         // Emptied: delete it, and let one undo bring it back with its ink.
+        // Known limit: [CanvasController.delete] records a step of its own.
         c.delete(id, undoTo: _before[id]);
       } else {
-        c.recordChange(PageChange.content(id, StrokeEdit(add: strokes)));
+        kept.add(PageChange.content(id, StrokeEdit(add: strokes, storedErased: _storedErased[id])));
       }
     }
+    if (kept.isNotEmpty) c.recordChange(PageChange.group(kept, independent: true));
   }
 
   @override

@@ -18,6 +18,7 @@ final class ImageData {
     required this.width,
     required this.height,
     this.alt = '',
+    this.asStored = const {},
     this.extra = const {},
   });
 
@@ -30,6 +31,11 @@ final class ImageData {
   /// Describes the image for screen readers, search and the AI.
   final String alt;
 
+  /// The stored values of `width`, `height` and `alt` that this version
+  /// wouldn't write (`800.0`, a map as the alt text), written back unchanged
+  /// until an edit replaces them.
+  final Map<String, Object?> asStored;
+
   /// Keys this version doesn't know, written back unchanged.
   final Map<String, Object?> extra;
 
@@ -38,8 +44,23 @@ final class ImageData {
     width: width,
     height: height,
     alt: alt ?? this.alt,
+    asStored: alt == null ? asStored : ({...asStored}..remove('alt')),
     extra: extra,
   );
+
+  /// The alt text as it is stored: [alt], or the value of another type.
+  Object? get storedAlt => asStored.containsKey('alt') ? asStored['alt'] : alt;
+
+  /// This image with [value], a [storedAlt], as its stored alt text.
+  ImageData withStoredAlt(Object? value) => value is String
+      ? copyWith(alt: value)
+      : ImageData(
+          ref: ref,
+          width: width,
+          height: height,
+          asStored: {...asStored, 'alt': value},
+          extra: extra,
+        );
 }
 
 /// The data side of the image box (`noted.image`).
@@ -70,14 +91,19 @@ final class ImageCodec extends BoxCodec<ImageData?> {
     if (json is! Map) return null;
     final ref = AttachmentRef.fromJson(json['image']);
     if (ref == null) return null;
-    final w = json['width'];
-    final h = json['height'];
+    final w = wholeNumber(json['width']);
+    final h = wholeNumber(json['height']);
     final alt = json['alt'];
     return ImageData(
       ref: ref,
-      width: w is int && w > 0 ? w : 1,
-      height: h is int && h > 0 ? h : 1,
+      width: w != null && w > 0 ? w : 1,
+      height: h != null && h > 0 ? h : 1,
       alt: alt is String ? alt : '',
+      asStored: valuesAsStored(json, {
+        'width': json['width'] is int && w! > 0,
+        'height': json['height'] is int && h! > 0,
+        'alt': alt is String,
+      }),
       extra: extraKeys(json, const {'image', 'width', 'height', 'alt'}),
     );
   }
@@ -90,6 +116,7 @@ final class ImageCodec extends BoxCodec<ImageData?> {
           'width': data.width,
           'height': data.height,
           'alt': data.alt,
+          ...data.asStored,
           ...data.extra,
         };
 
@@ -115,23 +142,25 @@ final class ImageCodec extends BoxCodec<ImageData?> {
     ImageData? mine,
     ImageData? theirs,
   ) {
-    if (mine == null || theirs == null) {
-      return mine == null && theirs == null
-          ? const Merged(null)
-          : const Conflicted();
-    }
+    // A side that can't be read may still hold a recoverable file, also when
+    // both can't: writing a merged null would lose it.
+    if (mine == null || theirs == null) return const Conflicted();
     // Both sides changed the box, so unless they ended up identical the user
     // chooses: merging the picture of one side with the alt text of the
     // other would pair a text with the wrong picture (search and AI read
     // the alt text).
-    final same =
-        mine.ref == theirs.ref &&
-        mine.width == theirs.width &&
-        mine.height == theirs.height &&
-        mine.alt == theirs.alt &&
-        jsonEncode(mine.extra) == jsonEncode(theirs.extra);
-    return same ? Merged(mine) : const Conflicted();
+    return sameImage(mine, theirs) ? Merged(mine) : const Conflicted();
   }
+
+  /// Whether [a] and [b] are the same image with the same alt text: what
+  /// [merge] takes as one edit made on both sides.
+  static bool sameImage(ImageData a, ImageData b) =>
+      a.ref == b.ref &&
+      a.width == b.width &&
+      a.height == b.height &&
+      a.alt == b.alt &&
+      jsonEncode(a.asStored) == jsonEncode(b.asStored) &&
+      jsonEncode(a.extra) == jsonEncode(b.extra);
 
   /// Reads and writes the page's assets folder.
   @override
@@ -203,11 +232,8 @@ final class FileCodec extends BoxCodec<FileData?> {
     FileData? mine,
     FileData? theirs,
   ) {
-    if (mine == null || theirs == null) {
-      return mine == null && theirs == null
-          ? const Merged(null)
-          : const Conflicted();
-    }
+    // An unreadable side is never merged away (see [ImageCodec.merge]).
+    if (mine == null || theirs == null) return const Conflicted();
     // Both sides changed it: only identical results merge.
     final same =
         mine.ref == theirs.ref &&
