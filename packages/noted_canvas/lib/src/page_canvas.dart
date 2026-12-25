@@ -997,6 +997,7 @@ class PageCanvasState extends State<PageCanvas>
   @override
   void initState() {
     super.initState();
+    _rememberNodes();
     _c.addListener(_changed);
     _c.boxes.typeName = widget.boxTypeName;
     _tools.addListener(_toolChanged);
@@ -1074,6 +1075,7 @@ class PageCanvasState extends State<PageCanvas>
       _cancelSession(on: oldWidget.controller);
       oldWidget.controller.removeListener(_changed);
       widget.controller.addListener(_changed);
+      _rememberNodes();
       _view = null;
       _pageView = null;
       _focusShown = _c.focusViewId;
@@ -1505,7 +1507,55 @@ class PageCanvasState extends State<PageCanvas>
     _overlay.repaint();
   }
 
+  // The nodes the page had before the changes now being told of: a selected box
+  // that is not among them has just been inserted.
+  Set<String?> _known = {};
+  bool _knownDue = false;
+
+  void _rememberNodes() => _known = {for (final n in _c.page.nodes) n.id};
+
+  // Every insert that selects what it made (a command, an import, a paste, a
+  // duplicate) comes through here; one by a steward, a sync or an AI selects
+  // nothing, so it never takes the keyboard.
+  void _checkInserted() {
+    final id = _c.selectedId;
+    if (id != null && !_known.contains(id) && _c.page.node(id) != null) {
+      _known.add(id);
+      _keyboardToInserted();
+    }
+    if (_knownDue) return;
+    _knownDue = true;
+    // After the insert and its select, which are one synchronous run.
+    scheduleMicrotask(() {
+      _knownDue = false;
+      if (mounted) _rememberNodes();
+    });
+  }
+
+  // The box edited before ends its editing (its editor writes its draft as it
+  // loses the focus). The new box's editor, if it opens one, takes the
+  // keyboard; else the canvas has it, with the box selected.
+  void _keyboardToInserted() {
+    // Under a menu or dialog the focus is not the page's to move.
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    // To the scope, not to the canvas: an editor's autofocus is ignored while
+    // another node of the scope has the focus.
+    _focus.requestFocus();
+    _focus.unfocus();
+    final binding = SchedulerBinding.instance;
+    binding.addPostFrameCallback((_) {
+      binding.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final now = FocusManager.instance.primaryFocus;
+        if (now == null || now == _focus.enclosingScope) _focus.requestFocus();
+      });
+      binding.scheduleFrame();
+    });
+    binding.scheduleFrame();
+  }
+
   void _changed() {
+    _checkInserted();
     // The page turned read-only under a running tool: end it.
     if (_readOnly) {
       _cancelSession();
