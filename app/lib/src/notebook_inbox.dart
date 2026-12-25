@@ -54,6 +54,9 @@ const String inboxUnavailableText = 'That binder is not available.';
 const String inboxSettingsUnreadableText =
     "The page's settings can't be read now. Try again.";
 
+/// What the page says while `Inbox.md` is set aside (0131).
+const String inboxPutBackText = 'Inbox.md is being put back.';
+
 /// What the page says when File's box was not found again.
 const String inboxBoxGoneText = 'The box is gone; nothing was filed.';
 
@@ -103,6 +106,7 @@ final class InboxPageData {
     this.dismissedTotal = 0,
     this.notice,
     this.problems = const [],
+    this.copyLines = const [],
     this.exists = false,
     this.headerless = false,
     this.newerFormat = false,
@@ -127,6 +131,10 @@ final class InboxPageData {
 
   /// Lines about files Noted keeps (a leftover temp with other bytes).
   final List<String> problems;
+
+  /// Lines about the copies of `Inbox.md` in the folder (0279): what isn't
+  /// merged yet, and what Noted leaves as it is.
+  final List<String> copyLines;
 
   /// An `Inbox.md`, its stub or something by that name is in the folder.
   final bool exists;
@@ -165,6 +173,7 @@ final class InboxPageData {
     dismissedTotal,
     notice,
     problems,
+    copyLines,
     exists,
     headerless,
     newerFormat,
@@ -327,7 +336,10 @@ extension NotebookInbox on Notebook {
               e.path.split(RegExp(r'[\\/]')).last,
             ))
               e.path.split(RegExp(r'[\\/]')).last,
+            if (_inboxAsideTarget(e.path.split(RegExp(r'[\\/]')).last) != null)
+              e.path.split(RegExp(r'[\\/]')).last,
           ],
+        for (final n in _inboxCopyNames(files)) ...[n, stubNameOf(n)],
       }.toList()..sort();
       for (final n in names) {
         parts.add('$n=${stamp(_inboxPath(binderPath, n))}');
@@ -393,6 +405,36 @@ extension NotebookInbox on Notebook {
     r'^Inbox\.md\.[0-9a-f]{16}\.noted-tmp$',
   );
 
+  // The `Inbox.md` or copy of it that the set-aside file [name] goes back to
+  // (0131), or null. Only a file tidy may have moved: never one of a name it
+  // leaves alone.
+  static String? _inboxAsideTarget(String name) {
+    for (final suffix in const [asideSuffix, verifiedSuffix]) {
+      if (!name.endsWith(suffix)) continue;
+      final body = name.substring(0, name.length - suffix.length);
+      final dot = body.lastIndexOf('.');
+      if (dot <= 0) return null;
+      final target = body.substring(0, dot);
+      return _inboxAsideName(target) ? target : null;
+    }
+    return null;
+  }
+
+  static bool _inboxAsideName(String target) =>
+      target == inboxFileName ||
+      inboxCopyKindOf(target) == InboxCopyKind.explicit;
+
+  // The copies of `Inbox.md` among [files] by name, a stub counting as its file.
+  static List<String> _inboxCopyNames(Iterable<FileSystemEntity> files) => <String>{
+    for (final e in files)
+      if (_inboxRealName(e) case final n when inboxCopyKindOf(n) != null) n,
+  }.toList()..sort();
+
+  static String _inboxRealName(FileSystemEntity e) {
+    final name = e.path.split(RegExp(r'[\\/]')).last;
+    return stubTargetName(name) ?? name;
+  }
+
   // The id of the binder listed at [binderPath], or null.
   String? _inboxBinderId(String binderPath) =>
       _binderIds[Notebook._key(binderPath)] ??
@@ -436,12 +478,16 @@ extension NotebookInbox on Notebook {
   // file).
   // [inconclusive]: a copy could not be read now (not downloaded, locked): the
   // merged state is shown but not trusted as a verdict, and is read again.
-  Future<({InboxState state, Binder? main, bool ok, bool inconclusive})>
+  // [mixed]: a copy of the binder file has another id or can't be read, so a file
+  // in the folder may be another binder's.
+  Future<
+    ({InboxState state, Binder? main, bool ok, bool inconclusive, bool mixed})
+  >
   _inboxBinderStates(
     String binderPath, {
     List<FileSystemEntity>? files,
   }) async {
-    var inconclusive = false;
+    var inconclusive = false, mixed = false;
     final id =
         _binderIds[Notebook._key(binderPath)] ??
         _binders[binderPath]?.saved?.id;
@@ -453,7 +499,13 @@ extension NotebookInbox on Notebook {
         if (e is File) names.add(e.path.split(RegExp(r'[\\/]')).last);
       }
     } on FileSystemException {
-      return (state: InboxState.empty, main: null, ok: false, inconclusive: true);
+      return (
+        state: InboxState.empty,
+        main: null,
+        ok: false,
+        inconclusive: true,
+        mixed: true,
+      );
     }
     names.sort();
     final first = [
@@ -466,16 +518,20 @@ extension NotebookInbox on Notebook {
       if (r is! StoredBytes) {
         // A copy that vanished since the listing says nothing; one that can't be
         // read now (not downloaded, locked) may hold a record: not a verdict.
-        if (r is! StoredMissing) inconclusive = true;
+        if (r is! StoredMissing) inconclusive = mixed = true;
         continue;
       }
       try {
         final b = Binder.parse(r.text);
-        if (id != null && b.id != id) continue;
+        if (id != null && b.id != id) {
+          mixed = true;
+          continue;
+        }
         states.add(b.inboxState);
         if (n == binderFileName) main = b;
       } on Object {
         // Unreadable: no state from it.
+        mixed = true;
       }
     }
     return (
@@ -483,6 +539,7 @@ extension NotebookInbox on Notebook {
       main: main,
       ok: main != null,
       inconclusive: inconclusive,
+      mixed: mixed,
     );
   }
 
@@ -864,6 +921,7 @@ extension NotebookInbox on Notebook {
         newerFile = false,
         canCreate = false;
     InboxFile? file;
+    Uint8List? fileBytes;
     if (isDataless(path) || hasStub(path)) {
       askSafely(path, askDownload);
       exists = true;
@@ -872,7 +930,10 @@ extension NotebookInbox on Notebook {
     } else {
       final type = FileSystemEntity.typeSync(path, followLinks: false);
       if (type == FileSystemEntityType.notFound) {
-        if (pullOnly) {
+        if (_inboxSetAside(files)) {
+          exists = true;
+          notice = inboxPutBackText;
+        } else if (pullOnly) {
           notice = "Inbox.md isn't synced to this device yet.";
         } else {
           notice = 'This binder has no Inbox.md.';
@@ -896,6 +957,7 @@ extension NotebookInbox on Notebook {
         } else {
           final r = await _read(path);
           if (r is StoredBytes) {
+            fileBytes = r.bytes;
             file = InboxFile.parse(r.bytes, adopted: state.adopted);
             if (file.problem == InboxFileProblem.notIdentified) {
               headerless = true;
@@ -1007,6 +1069,15 @@ extension NotebookInbox on Notebook {
         return c != 0 ? c : a.hash.compareTo(b.hash);
       });
     }
+    final copyNotes = _inboxCopyLines(
+      binderPath,
+      files,
+      main: file,
+      mainBytes: file == null ? null : fileBytes,
+      state: bs.main!.inboxState,
+      mixed: bs.mixed,
+    );
+    if (copyNotes.retry) inconclusive = true;
     final identified = file != null;
     return InboxPageData(
       items: items,
@@ -1014,6 +1085,7 @@ extension NotebookInbox on Notebook {
       dismissedTotal: dismissedTotal,
       notice: notice,
       problems: problems,
+      copyLines: copyNotes.lines,
       exists: exists,
       headerless: headerless,
       newerFormat: newerFile || state.newerFormat,
@@ -1024,6 +1096,145 @@ extension NotebookInbox on Notebook {
       targetPages: targets,
       inconclusive: inconclusive,
     );
+  }
+
+  // Whether an aside of `Inbox.md` waits to be put back.
+  bool _inboxSetAside(Iterable<FileSystemEntity> files) => files.any(
+    (e) =>
+        e is File &&
+        _inboxAsideTarget(e.path.split(RegExp(r'[\\/]')).last) == inboxFileName,
+  );
+
+  // Reads the copy [name] of `Inbox.md` in one synchronous step. [line]: why it
+  // can't be read as a file at all. [retry]: that may be otherwise soon.
+  ({Uint8List? bytes, InboxFile? file, String? line, bool retry})
+  _inboxCopyRead(String binderPath, String name) {
+    ({Uint8List? bytes, InboxFile? file, String? line, bool retry}) no(
+      String? line, {
+      bool retry = false,
+    }) => (bytes: null, file: null, line: line, retry: retry);
+    final path = _inboxPath(binderPath, name);
+    if (isDataless(path) || hasStub(path)) {
+      askSafely(path, askDownload);
+      return no('$name is still downloading', retry: true);
+    }
+    try {
+      final type = FileSystemEntity.typeSync(path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) return no(null, retry: true);
+      if (type != FileSystemEntityType.file) {
+        return no("$name isn't a regular file, so Noted doesn't read it.");
+      }
+      final length = File(path).lengthSync();
+      if (length > inboxFileMaxBytes) {
+        return no(
+          '$name is too large to merge (${(length / (1024 * 1024)).ceil()} MB), so Noted leaves it as it is.',
+        );
+      }
+    } on FileSystemException {
+      return no("$name can't be read now.", retry: true);
+    }
+    final r = _readSync(path);
+    if (r is StoredNotDownloaded) {
+      return no('$name is still downloading', retry: true);
+    }
+    if (r is! StoredBytes) {
+      return no(
+        r is StoredMissing ? null : "$name can't be read now.",
+        retry: true,
+      );
+    }
+    return (
+      bytes: r.bytes,
+      file: InboxFile.parse(r.bytes),
+      line: null,
+      retry: false,
+    );
+  }
+
+  // Handled as long ago as a due entry, whatever is known of its box now: not
+  // offered again from a copy.
+  Set<String> _inboxAged(InboxFile file, InboxState state) => inboxDue(
+    destroyed: file,
+    state: state,
+    now: now(),
+    filedBoxAt: (_, r) => inboxHandledTime(r.filedAt),
+  );
+
+  // What the page says about the copies in the folder (0279).
+  ({List<String> lines, bool retry}) _inboxCopyLines(
+    String binderPath,
+    List<FileSystemEntity> files, {
+    required InboxFile? main,
+    required Uint8List? mainBytes,
+    required InboxState state,
+    required bool mixed,
+  }) {
+    final lines = <String>[];
+    var retry = false;
+    for (final name in _inboxCopyNames(files)) {
+      final kind = inboxCopyKindOf(name)!;
+      if (kind == InboxCopyKind.other) {
+        lines.add(
+          "$name isn't named like a sync copy, so Noted leaves it as it is.",
+        );
+        continue;
+      }
+      final read = _inboxCopyRead(binderPath, name);
+      if (read.retry) retry = true;
+      if (read.line != null) lines.add(read.line!);
+      final copy = read.file;
+      if (copy == null) continue;
+      final verdict = judgeInboxCopy(
+        kind: kind,
+        copy: copy,
+        main: main,
+        state: state,
+        mixedFolder: mixed,
+      );
+      final line = switch (verdict) {
+        InboxCopyVerdict.headerless =>
+          '$name has no header line, so Noted leaves it as it is.',
+        InboxCopyVerdict.notUtf8 =>
+          "$name isn't UTF-8, so Noted leaves it as it is.",
+        InboxCopyVerdict.tooLarge =>
+          '$name is too large to merge (${copy.megabytes} MB), so Noted leaves it as it is.',
+        InboxCopyVerdict.newer => '$name is from a newer Noted. Update Noted.',
+        InboxCopyVerdict.looseText =>
+          '$name has text outside its entries, so Noted leaves it as it is.',
+        InboxCopyVerdict.foreign =>
+          "$name may belong to another binder, so it isn't merged.",
+        InboxCopyVerdict.other => null,
+        InboxCopyVerdict.mergeable => () {
+          final aged = _inboxAged(copy, state);
+          final missing = inboxMissingCount(
+            main: main,
+            copy: copy,
+            withheld: aged,
+          );
+          if (missing == 0) {
+            return kind == InboxCopyKind.likely && main != null
+                ? 'Everything in $name is in Inbox.md or handled. You can delete $name.'
+                : null;
+          }
+          if (mainBytes != null &&
+              planInboxTidy(
+                    main: mainBytes,
+                    copies: [read.bytes!],
+                    due: const {},
+                    withheld: aged,
+                    adopted: state.adopted,
+                  ) ==
+                  null) {
+            return "Inbox.md would be too large with $name, so $name isn't merged.";
+          }
+          return missing == 1
+              ? "$name has 1 entry that isn't in Inbox.md yet."
+              : "$name has $missing entries that aren't in Inbox.md yet.";
+        }(),
+      };
+      if (line != null) lines.add(line);
+    }
+    return (lines: lines, retry: retry);
   }
 
   // Create's leftovers that hold other bytes than the header: kept, and listed.
@@ -1210,6 +1421,13 @@ extension NotebookInbox on Notebook {
     final path = _inboxPath(binderPath);
     if (File(path).existsSync() || isDataless(path) || hasStub(path)) {
       throw const NotebookException('Inbox.md already exists.');
+    }
+    try {
+      if (_inboxSetAside(_inboxFolderFiles(binderPath))) {
+        throw const NotebookException(inboxPutBackText);
+      }
+    } on FileSystemException {
+      throw const NotebookException("The inbox can't be written now.");
     }
     final bytes = inboxNewFileBytes();
     final bool published;

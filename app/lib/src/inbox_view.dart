@@ -410,6 +410,9 @@ class _InboxPageState extends State<InboxPage> {
         ),
       );
     }
+    for (final c in data.copyLines) {
+      out.add(Text(c, key: ValueKey('inbox-copy-$c'), style: muted));
+    }
     for (final p in data.problems) {
       out.add(Text(p, key: ValueKey('inbox-problem-$p'), style: warn));
     }
