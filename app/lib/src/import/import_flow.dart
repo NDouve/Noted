@@ -69,7 +69,9 @@ Future<List<ImportSource>> pickImportSources() async {
           'org.openxmlformats.spreadsheetml.sheet',
           'org.openxmlformats.presentationml.presentation',
           'public.image',
+          // STL and 3MF, both declared in the iOS Info.plist.
           'public.standard-tesselated-geometry-format',
+          'io.github.ndouve.noted.3mf',
         ],
       ),
     ],

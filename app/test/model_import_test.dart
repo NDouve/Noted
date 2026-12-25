@@ -7,10 +7,10 @@
 
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_commands.dart';
@@ -257,6 +257,32 @@ void main() {
     await _done(t, w);
     expect(_types(w), ['noted.file']);
     await w.close(t);
+  });
+
+  testWidgets('the Import dialog asks for STL and 3MF under types iOS is told of', (t) async {
+    const channel = MethodChannel('plugins.flutter.io/file_selector');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var asked = '';
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      asked = '${call.arguments}';
+      return <String>[];
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await pickImportSources();
+    final plist = File('ios/Runner/Info.plist').readAsStringSync().replaceAll(RegExp(r'\s+'), '');
+    final declarations = plist
+        .split('<key>UTImportedTypeDeclarations</key>')[1]
+        .split('<dict><key>UTTypeIdentifier</key>');
+    for (final (extension, identifier) in [
+      ('stl', 'public.standard-tesselated-geometry-format'),
+      ('3mf', 'io.github.ndouve.noted.3mf'),
+    ]) {
+      expect(asked, contains(identifier));
+      expect(asked, contains(extension), reason: 'for the systems that go by it');
+      final declared = declarations.singleWhere((d) => d.startsWith('<string>$identifier</string>'));
+      expect(declared, contains('<key>UTTypeConformsTo</key><array><string>public.data</string></array>'));
+      expect(declared, contains('<key>public.filename-extension</key><array><string>$extension</string></array>'));
+    }
   });
 
   testWidgets('a file whose length cannot be read says so, and no byte is read', (t) async {
