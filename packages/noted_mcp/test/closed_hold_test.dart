@@ -296,6 +296,10 @@ void main() {
       final before = File(path).readAsStringSync();
       final pending = Completer<void>();
       final reached = Completer<void>();
+      // Writes to one page queue: a failure here must not hold up the next test.
+      addTearDown(() {
+        if (!pending.isCompleted) pending.complete();
+      });
       final w = timer.run(
         () => append(
           toolbox(
