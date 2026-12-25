@@ -915,6 +915,36 @@ void main() {
       await comesBack(x.page, x.box);
     });
 
+    test('an entry with a file moved there and back, and one embedded on two devices, is replayed once', () async {
+      final x = await forms();
+      const codec = FileCodec();
+      BoxRecord box(String id, NotedPage as) {
+        final was = as.node(x.box)! as BoxRecord;
+        return commitBox(was, codec, codec.decode(was.data!.decode(), 1)).withId(id); // a revision of its own
+      }
+
+      NotedPage page(NotedPage back, NotedPage twice) => x.f.replaceNode(box(x.box, back)).insertNode(box('twice', twice));
+      pageFile(x.page).writeAsStringSync(writePage(page(x.e, x.e)));
+      await keep(page(x.f, x.e), page(x.f, x.f));
+      final texts = <String>{};
+      final why = <String?>[];
+      for (var start = 0; start < 3; start++) {
+        final nb = make();
+        await nb.load();
+        await nb.open(x.page);
+        await nb.recoverNowForTest();
+        await nb.flush();
+        texts.add(pageFile(x.page).readAsStringSync());
+        expect(texts, hasLength(1), reason: 'start $start wrote the page again');
+        why.add(nb.readOnlyReason);
+        expect(nb.current!.page.nodes.whereType<BoxRecord>().expand((b) => b.conflicts), isEmpty);
+        opened.remove(nb);
+        nb.dispose();
+      }
+      expect(why, [null, null, null], reason: 'the page can be edited');
+      expect(rec.listSync().where((f) => f.path.endsWith('.entry')), isEmpty);
+    });
+
     test('an entry marked done', () async {
       final x = await forms();
       await keep(x.e, null, landed: const RecoveryLanded.done());

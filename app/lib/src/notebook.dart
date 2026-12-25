@@ -20336,7 +20336,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           ? null
           : noBase
           ? _copyMergeProblem(merged, out, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
-          : mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: merged);
+          : mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: merged) ??
+                verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: readPage(out));
       if (dropped != null) throw _ReplayFailure(_notAllKept(label), detail: dropped);
       // The target part again, on the merged page; allowed here, a refusal
       // recorded earlier is lifted.

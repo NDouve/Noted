@@ -2913,6 +2913,32 @@ void main() {
     );
   });
 
+  test('verifyRecoveredPage: a box that got only a new revision has no edit to lose', () {
+    final empty = NotedPage.create(PageMeta.create(id: 'p', title: 'p', order: 0));
+    BoxRecord box(String text, String rev) => BoxRecord.create(
+      id: 'x',
+      typeId: 'test.other',
+      dataVersion: 1,
+      bounds: const Bounds(0, 0, 100, 50),
+      data: RawJson.encode({'text': text}),
+      snapshotText: text,
+      rev: rev,
+    );
+    String? verify(BoxRecord base, BoxRecord mine, BoxRecord theirs) {
+      final page = empty.insertNode(theirs);
+      return verifyRecoveredPage(base: empty.insertNode(base), mine: empty.insertNode(mine), theirs: page, result: page);
+    }
+
+    expect(verify(box('a', '1'), box('a', '2'), box('b', '3')), isNull, reason: 'changed there only');
+    expect(verify(box('a', '1'), box('b', '2'), box('b', '3')), isNull, reason: 'the same change on both sides');
+    expect(verify(box('a', '1'), box('c', '2'), box('b', '3')), 'the edit of box x was lost');
+    final moved = box('a', '2').withBounds(const Bounds(9, 0, 100, 50));
+    expect(verify(box('a', '1'), moved, box('a', '3')), 'the edit of box x was lost');
+    final sealed = box('a', '1').withSeal(BoxSeal(rev: '1', at: 1, by: 'steward'));
+    expect(verify(box('a', '1'), box('a', '1').withLabel(BoxLabel.digest), sealed), isNull, reason: 'a sealed box keeps its label');
+    expect(verify(box('a', '1'), box('c', '2').withLabel(BoxLabel.digest), sealed), 'the edit of box x was lost');
+  });
+
   // Task 6, Codex run-diff R-1: a conflicted result that dropped mine's label
   // change is a lost edit; one that kept it, or a sealed result, is not.
   test('verifyRecoveredPage refuses a result that lost mine\'s label change', () {

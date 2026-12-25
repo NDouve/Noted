@@ -2977,7 +2977,8 @@ class RecoveryTx {
 ///   [mine] hadn't changed it since [base];
 /// - a box that [mine] changed keeps [mine]'s content verbatim, or is
 ///   conflicted (the other version recorded), or was merged by its codec;
-///   what must not happen is that [theirs]'s version silently replaces it.
+///   what must not happen is that [theirs]'s version silently replaces it. One
+///   that differs only by its revision ([sameButRevision]) has no edit to lose.
 String? verifyRecoveredPage({
   required NotedPage base,
   required NotedPage mine,
@@ -3014,7 +3015,27 @@ String? verifyRecoveredPage({
     }
     if (x is BoxRecord && x.isConflicted) continue;
     final t = theirsById[m.id];
-    if (t != null && x.toRaw() == t.toRaw()) return 'the edit of box ${m.id} was lost';
+    if (t == null || x.toRaw() != t.toRaw()) continue;
+    if (sameButRevision(m, x) || b != null && sameButRevision(m, b)) continue;
+    // A box sealed there keeps its own label.
+    if (x is BoxRecord && x.isSealed && m is BoxRecord && sameBoxContent(m, x)) continue;
+    return 'the edit of box ${m.id} was lost';
   }
   return null;
+}
+
+/// Whether [a] and [b] are one box that differs at most in its revision and who
+/// made it when: written twice with the same result, such as a file moved to
+/// the page's folder and back, or moved there on two devices.
+bool sameButRevision(CanvasNode a, CanvasNode b) {
+  if (a is! BoxRecord || b is! BoxRecord) return a.toRaw() == b.toRaw();
+  RawJson rest(BoxRecord x) {
+    var noted = x.noted;
+    for (final k in const ['rev', 'baseRev', 'at', 'device']) {
+      noted = noted.remove(k);
+    }
+    return noted.toRaw();
+  }
+
+  return a.fields.remove('noted').toRaw() == b.fields.remove('noted').toRaw() && rest(a) == rest(b);
 }
