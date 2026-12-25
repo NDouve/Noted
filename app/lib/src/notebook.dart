@@ -11877,6 +11877,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // When [file] was last changed; null when that can't be read, as while another
+  // program's save has the file set aside.
+  static Future<DateTime?> _modifiedOrNull(File file) async {
+    try {
+      return await file.lastModified();
+    } on FileSystemException {
+      return null;
+    }
+  }
+
   // What a folder holds as its binder, read in one locked job (S, the read, the
   // id check and C).
   Future<BinderSection> _openBinder(
@@ -11980,7 +11990,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         other = heldOther;
         binder = null;
       }
-      var latest = (await binders.file.lastModified());
+      var latest = await _modifiedOrNull(binders.file);
       final bad = <UnreadablePage>[...entries.whereType<UnreadablePage>()];
       // Conflict copies are merged by writing, which a damaged binder forbids.
       _takeCopies(path, entries, bad, merge: binder != null);
@@ -12028,8 +12038,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _pathId[_key(e.path)] = e.meta.id;
         _recordStamp(_key(e.path), e.stamp);
         if (e.conflicted) _conflicts.add(e.meta.id);
-        final m = await File(e.path).lastModified();
-        if (m.isAfter(latest)) latest = m;
+        final m = await _modifiedOrNull(File(e.path));
+        if (m != null && (latest == null || m.isAfter(latest))) latest = m;
       }
       section.lastEdited = latest;
       return section;
