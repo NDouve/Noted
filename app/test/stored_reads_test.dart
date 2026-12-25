@@ -67,6 +67,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/recovery_store.dart::RecoveryStore._listNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._holderStillHolds::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._entryStillHasText::readAsStringSync': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._othersOf::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._legacyCanvasHolds::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._markNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._listOnce::readAsBytes': (count: 1, reason: _appState),

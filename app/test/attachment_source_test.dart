@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/attachment_copy.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -135,6 +136,19 @@ void main() {
       await survivesRestart(nb, a, {id: bytes});
     });
 
+    test('a second failed save keeps the only embedded recovery copy (verification 2026-12-20 R-1)', () async {
+      final (nb, a) = await embeddedPage();
+      store.failWith = accessDenied();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      expect(holders(bytes).single, contains('/rec/'), reason: 'set-up: recovery holds the only copy');
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      if (r.changed == 1) asset(a, bytes).deleteSync();
+      await nb.flush();
+      expect(holders(bytes), isNotEmpty, reason: 'the second failed save replaced the only copy');
+      await survivesRestart(nb, a, {id: bytes});
+    });
+
     test('the type disallowed after the conversion (verification 2026-12-20 R-2)', () async {
       final (nb, a) = await embeddedPage();
       final id = await attach(nb, bytes);
@@ -243,9 +257,38 @@ void main() {
       nb.current!.undo();
       await survivesRestart(nb, a, {id: bytes});
     });
+
+    test('redo of a move while only recovery holds the embedded page', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      await toFolder(nb, a);
+      await nb.flush(); // the folder version is saved, its file whole
+      store.failWith = accessDenied();
+      nb.current!.undo();
+      await nb.flush();
+      asset(a, bytes).deleteSync();
+      expect(holders(bytes).single, contains('/rec/'), reason: 'set-up: recovery holds the only copy');
+      nb.current!.redo();
+      await nb.flush();
+      expect(holders(bytes), isNotEmpty, reason: 'the second failed save replaced the only copy');
+      await survivesRestart(nb, a, {id: bytes});
+    });
   });
 
   group('other retirements', () {
+    test('the save that lands retires the only embedded recovery entry', () async {
+      final (nb, a) = await embeddedPage();
+      store.failWith = accessDenied();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      if (r.changed == 1) asset(a, bytes).deleteSync();
+      store.failWith = null;
+      await nb.flush();
+      await survivesRestart(nb, a, {id: bytes});
+    });
+
     test('an embedded conflict copy merged into a page whose folder file has gone', () async {
       final (nb, a) = await embeddedPage();
       final id = await attach(nb, bytes);
@@ -293,6 +336,28 @@ void main() {
       expect(holders(bytes), isNotEmpty, reason: 'the closed writer replaced the only copy');
     });
 
+    test('the re-check of a merged embedded copy retires the only copy', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      final embedded = pageFile(a).readAsStringSync();
+      await toFolder(nb, a);
+      await nb.flush();
+      asset(a, bytes).deleteSync();
+      final copy = File('${pages.path}/$a-conflict-0a1b2c3d.canvas')..writeAsStringSync(embedded);
+      await nb.checkFile(copy.path);
+      await nb.flush();
+      expect(copy.existsSync(), isFalse, reason: 'set-up: the copy was merged');
+      expect(holders(bytes).single, contains('/rec/'), reason: 'set-up: the merged-copy entry holds the only copy');
+      // The page closed, its merged copy is due for the re-check.
+      final b = await nb.createPage();
+      await nb.open(b);
+      final late = DateTime.now().add(const Duration(hours: 1));
+      nb.now = () => late;
+      await nb.recoverNowForTest();
+      await survivesRestart(nb, a, {id: bytes});
+    });
+
     test('the page left right after the conversion', () async {
       final (nb, a) = await embeddedPage();
       final id = await attach(nb, bytes);
@@ -303,6 +368,132 @@ void main() {
       await nb.open(b);
       await survivesRestart(nb, a, {id: bytes});
     });
+  });
+
+  group('kept entries that hold the last copy', () {
+    // A page whose file only refers to the attachment, whose folder file has
+    // gone, with the page as it was embedded: [e], and as it is: [f].
+    Future<({String page, String box, NotedPage e, NotedPage f})> forms() async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      final e = nb.current!.page;
+      await toFolder(nb, a);
+      await nb.flush();
+      final f = nb.current!.page;
+      expect(readPage(pageFile(a).readAsStringSync()).node(id)!.toRaw(), f.node(id)!.toRaw(), reason: 'set-up: the page file refers to it');
+      opened.remove(nb);
+      nb.dispose();
+      asset(a, bytes).deleteSync();
+      expect(holders(bytes), isEmpty, reason: 'set-up');
+      return (page: a, box: id, e: e, f: f);
+    }
+
+    Future<RecoveryEntry> keep(NotedPage page, NotedPage? base, {int at = 0, RecoveryLanded? landed, String? folder}) => RecoveryStore(rec).write(
+      folder: folder ?? pages.path,
+      page: page,
+      baseText: base == null ? null : writePage(base),
+      time: DateTime.utc(2026, 1, 1).add(Duration(minutes: at)),
+      freshSlot: true,
+      landed: landed,
+    );
+
+    // Starts the app, lets its retries run, and expects the picture back in the
+    // page, from which it survives a restart.
+    Future<void> comesBack(String a, String id) async {
+      final nb = make();
+      await nb.load();
+      await nb.open(a);
+      for (var i = 0; i < 100 && refs(nb)[id]?.bytes == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await nb.recoverNowForTest();
+      }
+      expect(refs(nb)[id]?.bytes, bytes, reason: 'the page embeds it again');
+      await nb.flush();
+      expect(holders(bytes), contains(pageFile(a).path));
+      await survivesRestart(nb, a, {id: bytes});
+    }
+
+    test('an entry whose base alone holds the bytes', () async {
+      final x = await forms();
+      await keep(x.f, x.e);
+      await comesBack(x.page, x.box);
+    });
+
+    test('an entry marked done', () async {
+      final x = await forms();
+      await keep(x.e, null, landed: const RecoveryLanded.done());
+      await comesBack(x.page, x.box);
+    });
+
+    test('an old temporary beside a folder-only entry', () async {
+      final x = await forms();
+      final old = await keep(x.e, null);
+      final file = old.file.renameSync('${old.file.path}.1-1.tmp');
+      await keep(x.f, null, at: 5);
+      final nb = make();
+      await nb.load();
+      expect(holders(bytes), isNotEmpty, reason: 'the listing dropped the temporary');
+      expect(file.existsSync(), isFalse, reason: 'it is an entry of its own');
+      opened.remove(nb);
+      nb.dispose();
+      await comesBack(x.page, x.box);
+    });
+
+    test('an older entry, replaced by a temporary that only refers to the file', () async {
+      final x = await forms();
+      final kept = await keep(x.f, null, at: 5);
+      final file = kept.file.renameSync('${kept.file.path}.1-1.tmp');
+      await keep(x.e, null);
+      final nb = make();
+      await nb.load();
+      expect(holders(bytes), isNotEmpty, reason: 'the temporary was renamed over the entry');
+      expect(file.existsSync(), isFalse);
+      opened.remove(nb);
+      nb.dispose();
+      await comesBack(x.page, x.box);
+    });
+
+    test('a done mark is refused, and a delete by the user is not', () async {
+      final x = await forms();
+      final nb = make();
+      await nb.load();
+      final store = nb.recoveryStoreForTest!;
+      final e = await keep(x.e, null);
+      expect(await store.writeLandedMark(e, const RecoveryLanded.done()), LandedMarkOutcome.refused);
+      await expectLater(store.delete(e), throwsA(isA<FileSystemException>()));
+      expect(e.file.existsSync(), isTrue);
+      await store.delete(e, byUser: true);
+      expect(e.file.existsSync(), isFalse);
+    });
+
+    test('a box deleted from the page never holds its entry back', () async {
+      final x = await forms();
+      pageFile(x.page).writeAsStringSync(writePage(x.f.removeNode(x.box)));
+      final nb = make();
+      await nb.load();
+      final e = await keep(x.e, null);
+      await nb.recoveryStoreForTest!.delete(e);
+      expect(e.file.existsSync(), isFalse);
+    });
+
+    for (final (what, there) in [('both in its folder', false), ('one already where it goes', true)]) {
+      test('a page moved with two entries, $what', () async {
+        final x = await forms();
+        final to = await Directory('${root.path}/other').create();
+        final nb = make();
+        await nb.load();
+        await nb.addStandaloneFolder(to.path);
+        await nb.createPage();
+        await keep(x.e, null);
+        await keep(x.f, null, at: 5, folder: there ? to.path : null);
+        await nb.refreshRecoveryIndexForTest();
+        expect(await nb.moveToFolder(x.page, to.path), isTrue);
+        await nb.recoverNowForTest();
+        await nb.recoverNowForTest();
+        expect(holders(bytes), isNotEmpty, reason: 'the move dropped the entry');
+      });
+    }
   });
 }
 

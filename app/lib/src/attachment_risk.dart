@@ -162,6 +162,35 @@ AttachmentRisk attachmentsAtRisk({
   return AttachmentRisk._(files, opaque);
 }
 
+/// Whether every file that the versions [older] embed is embedded in one of
+/// [remaining] too, wherever it is referred to: what can be said when the page
+/// that stays can't be read. With no [remaining], whether [older] embed none.
+bool stillEmbedded({
+  required Iterable<NotedPage> older,
+  required Iterable<NotedPage> remaining,
+  required CodecRegistry codecs,
+  Iterable<AttachmentMove> moves = const [],
+}) {
+  Set<String> held(Iterable<NotedPage> pages) {
+    final out = <String>{};
+    for (final page in pages) {
+      for (final n in page.nodes) {
+        if (n is! BoxRecord) continue;
+        _walk(n, codecs, (a) {
+          if (a.isEmbedded) out.add(a.hash);
+        });
+        for (final m in moves) {
+          if (m.boxId == n.id && codecs.resolve(n) is! LiveBox && AttachmentMove._formOf(n) == m._embedded) out.add(m.identity.sha256);
+        }
+      }
+    }
+    return out;
+  }
+
+  final wanted = held(older);
+  return wanted.isEmpty || held(remaining).containsAll(wanted);
+}
+
 /// [page] with every file of [risk] that the folder doesn't hold (its name is
 /// in [failed], or it has none) embedded again, in every box that refers to it.
 /// Everything else in the boxes stays. The same page if there is nothing to do;

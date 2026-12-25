@@ -94,7 +94,7 @@ const List<Site> deleteSites = [
   ),
   (
     'app/lib/src/notebook.dart',
-    'await tx.delete(e, guarded: pageHolds != null);',
+    'await tx.delete(e, guarded: pageHolds != null, byUser: byUser?.call(e) ?? false);',
     1,
     'a recovery-store transaction (app-private)',
   ),
@@ -106,7 +106,7 @@ const List<Site> deleteSites = [
   ),
   (
     'app/lib/src/notebook.dart',
-    'await tx.delete(e, guarded: true);',
+    'await tx.delete(e, guarded: true, byUser: true);',
     1,
     'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation',
   ),

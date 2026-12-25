@@ -49,7 +49,7 @@ void main() {
     // The short form returns that page: a caller that tests it only for null
     // says so by comparing.
     for (final c in callersOf('_writeIfUnchanged')) {
-      expect(bodyOf(c), matches(RegExp(r'= await _writeIfUnchanged\(|: await _writeIfUnchanged\(')), reason: '$c ignores what was written');
+      expect(bodyOf(c), matches(RegExp(r'(=|:|return)( await)? _writeIfUnchanged\(')), reason: '$c ignores what was written');
     }
   });
 }
