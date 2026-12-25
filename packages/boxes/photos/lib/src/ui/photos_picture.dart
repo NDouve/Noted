@@ -361,20 +361,21 @@ final class PhotosPictureLayout {
       canvas.restore();
     }
 
-    void marks(PhotoPane pane) {
-      for (final mark in pane.laid) {
-        mark.paint(canvas, look);
-      }
-    }
-
     if (subject.mode == CompareMode.overlay) {
       final [(before, area), (after, _)] = panes;
       on(area, () => paintPhoto(canvas, before, picture(before.photo)));
       canvas.saveLayer(area, Paint()..color = Color.fromRGBO(0, 0, 0, subject.strength));
       on(area, () => paintPhoto(canvas, after, picture(after.photo)));
       canvas.restore();
-      on(area, () => marks(before));
-      on(area, () => marks(after));
+      final marks = [...before.laid, ...after.laid];
+      on(area, () {
+        for (final mark in marks) {
+          mark.paintShape(canvas, look);
+        }
+        for (final mark in marks) {
+          mark.paintTag(canvas, look);
+        }
+      });
     } else {
       for (final (index, (pane, area)) in panes.indexed) {
         final at = area.left + area.width * subject.divider;
@@ -382,7 +383,9 @@ final class PhotosPictureLayout {
           area,
           () {
             paintPhoto(canvas, pane, picture(pane.photo));
-            marks(pane);
+            for (final mark in pane.laid) {
+              mark.paint(canvas, look);
+            }
           },
           subject.mode != CompareMode.slider
               ? null

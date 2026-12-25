@@ -972,9 +972,9 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
           builder: (context, strength, picture) => Opacity(opacity: strength, child: picture),
           child: _picture(after, PhotoLayer.picture),
         ),
-        // However faint a photo is, its marks show.
-        _picture(before, PhotoLayer.marks),
-        _picture(after, PhotoLayer.marks),
+        // However faint a photo is, its marks show, and no line is over words.
+        for (final layer in [PhotoLayer.shapes, PhotoLayer.tags])
+          for (final pane in [before, after]) _picture(pane, layer),
       ],
       CompareMode.single || CompareMode.sideBySide => [
         for (final MapEntry(key: side, value: area) in _areas.entries)

@@ -257,14 +257,20 @@ final class LaidMark {
   /// Draws it, and with a [halo] what shows that it is selected or under the
   /// pointer.
   void paint(Canvas canvas, PhotosLook look, {Color? halo}) {
-    final fill = shape.color.fill, edge = shape.color.edge;
-    Paint line(Color color, double width) => Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = width
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
+    paintShape(canvas, look, halo: halo);
+    paintTag(canvas, look, halo: halo);
+  }
 
+  static Paint _line(Color color, double width) => Paint()
+    ..color = color
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = width
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+
+  /// The mark without its words.
+  void paintShape(Canvas canvas, PhotosLook look, {Color? halo}) {
+    final fill = shape.color.fill, edge = shape.color.edge;
     if (shape.kind == MarkKind.pin) {
       if (halo != null) canvas.drawCircle(points.first, radius + _edge + 3, Paint()..color = halo);
       canvas
@@ -273,18 +279,23 @@ final class LaidMark {
       if (shape.isDashed) {
         final ring = Path()..addOval(Rect.fromCircle(center: points.first, radius: radius + 3));
         canvas
-          ..drawPath(_dashed(ring), line(edge, 4))
-          ..drawPath(_dashed(ring), line(fill, 2));
+          ..drawPath(_dashed(ring), _line(edge, 4))
+          ..drawPath(_dashed(ring), _line(fill, 2));
       }
       final text = number!;
       text.paint(canvas, points.first - Offset(text.width / 2, text.height / 2));
     } else if (shape.kind != MarkKind.text) {
       final path = shape.isDashed ? _dashed(_path()) : _path();
-      if (halo != null) canvas.drawPath(path, line(halo, _stroke + 2 * _edge + 6));
+      if (halo != null) canvas.drawPath(path, _line(halo, _stroke + 2 * _edge + 6));
       canvas
-        ..drawPath(path, line(edge, _stroke + 2 * _edge))
-        ..drawPath(path, line(fill, _stroke));
+        ..drawPath(path, _line(edge, _stroke + 2 * _edge))
+        ..drawPath(path, _line(fill, _stroke));
     }
+  }
+
+  /// The words of the mark.
+  void paintTag(Canvas canvas, PhotosLook look, {Color? halo}) {
+    final fill = shape.color.fill, edge = shape.color.edge;
     if (tagArea case final area?) {
       final corner = Radius.circular(look.scaler.scale(4));
       void plate(double around, Color color) =>
@@ -296,8 +307,8 @@ final class LaidMark {
       if (shape.isDashed && mark != null) {
         final around = Path()..addRRect(RRect.fromRectAndRadius(area.inflate(2), corner));
         canvas
-          ..drawPath(_dashed(around), line(edge, 4))
-          ..drawPath(_dashed(around), line(fill, 2));
+          ..drawPath(_dashed(around), _line(edge, 4))
+          ..drawPath(_dashed(around), _line(fill, 2));
       }
       tag!.paint(canvas, area.topLeft + _corner);
     }
@@ -425,16 +436,16 @@ final class PhotoPane {
 /// The picture of a photo now.
 typedef PhotoPictureOf = ui.Image? Function(String photoId);
 
-/// What of a [PhotoPane] is drawn: where one photo is over another, the marks of
-/// both are over both pictures.
-enum PhotoLayer { all, picture, marks }
+/// What of a [PhotoPane] is drawn: where one photo is over another, the shapes of
+/// both are over both pictures, and the tags of both over those.
+enum PhotoLayer { all, picture, shapes, tags }
 
 /// Draws a [PhotoPane]: the picture, and the marks on it.
 final class PhotoPanePainter extends CustomPainter {
   /// [pictures] tells when a picture came. It is asked for one while it is
   /// drawn, so a picture that was freed is never used.
   PhotoPanePainter(this.pane, this.picture, {Listenable? pictures, this.layer = PhotoLayer.all})
-    : super(repaint: layer == PhotoLayer.marks ? null : pictures);
+    : super(repaint: layer == PhotoLayer.all || layer == PhotoLayer.picture ? pictures : null);
 
   final PhotoPane pane;
   final PhotoPictureOf picture;
@@ -450,15 +461,20 @@ final class PhotoPanePainter extends CustomPainter {
     canvas
       ..save()
       ..clipRect(Offset.zero & size);
-    if (layer != PhotoLayer.marks) paintPhoto(canvas, pane, picture(pane.photo.id));
-    if (layer != PhotoLayer.picture) _paintMarks(canvas);
-    canvas.restore();
-  }
-
-  void _paintMarks(Canvas canvas) {
+    if (layer == PhotoLayer.all || layer == PhotoLayer.picture) paintPhoto(canvas, pane, picture(pane.photo.id));
     for (final mark in pane.laid) {
-      mark.paint(canvas, pane.look);
+      switch (layer) {
+        case PhotoLayer.all:
+          mark.paint(canvas, pane.look);
+        case PhotoLayer.shapes:
+          mark.paintShape(canvas, pane.look);
+        case PhotoLayer.tags:
+          mark.paintTag(canvas, pane.look);
+        case PhotoLayer.picture:
+          break;
+      }
     }
+    canvas.restore();
   }
 
   @override

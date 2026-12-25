@@ -7,14 +7,16 @@
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/rendering.dart' show OffsetLayer, RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_photos/src/ui/photo_pane.dart';
 import 'package:noted_box_photos/src/ui/photos_compare.dart';
 import 'package:noted_box_photos/src/ui/photos_controls.dart';
+import 'package:noted_box_photos/src/ui/photos_look.dart';
+import 'package:noted_box_photos/src/ui/photos_picture.dart';
 import 'package:noted_box_photos/src/ui/photos_strip.dart';
-import 'package:noted_canvas/noted_canvas.dart' show Command;
+import 'package:noted_canvas/noted_canvas.dart' show Command, notedThemeData;
 
 import 'photos_test_support.dart';
 import 'photos_ui_support.dart';
@@ -535,6 +537,69 @@ void main() {
       // The photo has it again after a press there.
       await w.click(w.middle);
       expect(w.hasFocus, isTrue);
+    });
+
+    testWidgets('no line covers a length of the other photo, on the screen and in a picture', (t) async {
+      // The letters of a test are so wide that they hide the arrow.
+      await t.runAsync(loadFonts);
+      PhotosData crossed([PhotoPoint? at]) => boxOf(
+        photos: [
+          photo('a', date: '2026-05-01', marks: [mark('crack', 'line', [[100, 150], [200, 150]], {'label': 'Crack'})]),
+          photo(
+            'b',
+            date: '2026-07-01',
+            marks: [
+              if (at != null) mark('arrow', 'arrow', [[at.x - 145, at.y], [at.x + 145, at.y]], {'color': 'yellow'}),
+            ],
+          ),
+        ],
+      );
+      // How many pixels of the arrow are in the length, and in all.
+      Future<(int, int)> yellow(Rect length) async {
+        final whole = t.binding.renderViews.first.debugLayer! as OffsetLayer;
+        final image = whole.toImageSync(Offset.zero & t.view.physicalSize);
+        final data = (await t.runAsync(() => image.toByteData()))!;
+        var inside = 0, all = 0;
+        for (var i = 0; i < image.width * image.height; i++) {
+          // Its edges are mixed with what is around it.
+          if (data.getUint8(i * 4) < 200 || data.getUint8(i * 4 + 1) < 180 || data.getUint8(i * 4 + 2) > 130) continue;
+          all++;
+          if (length.contains(Offset(i % image.width + 0.5, (i ~/ image.width) + 0.5))) inside++;
+        }
+        image.dispose();
+        return (inside, all);
+      }
+
+      var w = await _open(t, data: crossed(), mode: CompareMode.overlay);
+      final pane = w.active.paneOf(_before)!, at = pane.toPhoto(pane.laid.single.tagArea!.center);
+      await t.pumpWidget(const SizedBox());
+      w = await _open(t, data: crossed(at), mode: CompareMode.overlay);
+      final (inside, all) = await yellow(w.active.paneOf(_before)!.laid.single.tagArea!.shift(t.getTopLeft(w.surface)));
+      expect(all, greaterThan(100));
+      expect(inside, 0);
+      await t.pumpWidget(const SizedBox());
+
+      final module = PhotosModule();
+      module.sessionOf('b').mode = CompareMode.overlay;
+      PhotosPictureLayout layoutOf(PhotosData data) {
+        final layout = PhotosPictureLayout(
+          data,
+          module.subjectOf('b', data),
+          newPhotosBoxSize,
+          PhotosLook.ofPicture(notedThemeData(Brightness.light)),
+        );
+        addTearDown(layout.dispose);
+        return layout;
+      }
+
+      final under = layoutOf(crossed()).panes.first.$1;
+      final data = crossed(under.toPhoto(under.laid.single.tagArea!.center));
+      final (before, area) = layoutOf(data).panes.first;
+      await pumpPicture(t, data, module: module);
+      final shift = t.getTopLeft(find.byType(PhotosPicture)) + area.topLeft;
+      final (hidden, drawn) = await yellow(before.laid.single.tagArea!.shift(shift));
+      expect(drawn, greaterThan(100));
+      expect(hidden, 0);
     });
 
     testWidgets('no length covers one of the other photo', (t) async {
