@@ -197,6 +197,54 @@ void main() {
       ]);
     });
 
+    test('a semicolon csv has its own columns, decimal commas whole', () {
+      final t = blocksOf(conv(ImportFormat.csv, 'a.csv', utf8.encode('Name;Prijs\nKaas;1,50\nBrood;2,25\n'))).single;
+      expect(rowsOf(t), [
+        ['Name', 'Prijs'],
+        ['Kaas', '1,50'],
+        ['Brood', '2,25'],
+      ]);
+    });
+
+    test('a csv with tabs, and a one-column tsv with decimal commas', () {
+      expect(rowsOf(blocksOf(conv(ImportFormat.csv, 'a.csv', utf8.encode('a\tb\n1,5\t2\n'))).single), [
+        ['a', 'b'],
+        ['1,5', '2'],
+      ]);
+      expect(rowsOf(blocksOf(conv(ImportFormat.csv, 'a.tsv', utf8.encode('Prijs\n1,50\n2,25\n'))).single), [
+        ['Prijs'],
+        ['1,50'],
+        ['2,25'],
+      ]);
+    });
+
+    test('a semicolon csv as an image has its own columns too', () {
+      final bytes = utf8.encode('Name;Prijs\nKaas;1,50\n');
+      final r = convertToSheetsNow(ImportFormat.csv, 'a.csv', bytes, ImportLimits.desktop);
+      expect(r.sheets.single.rows, [
+        ['Name', 'Prijs'],
+        ['Kaas', '1,50'],
+      ]);
+      expect(r.notices, isEmpty);
+    });
+
+    test('characters that are not UTF-8 are named, as a table and as an image', () {
+      for (final (name, text) in [('a.csv', 'Name,City\nJosé,Málaga\n'), ('a.tsv', 'Name\tCity\nJosé\tMálaga\n')]) {
+        final bytes = latin1.encode(text);
+        final notice = '"$name": characters that aren\'t UTF-8 are shown as \ufffd.';
+        expect(conv(ImportFormat.csv, name, bytes).notices, [notice]);
+        expect(convertToSheetsNow(ImportFormat.csv, name, bytes, ImportLimits.desktop).notices, [notice]);
+        expect(conv(ImportFormat.csv, name, utf8.encode(text)).notices, isEmpty);
+      }
+    });
+
+    test('so are those of a text and a markdown file', () {
+      for (final (format, name) in [(ImportFormat.text, 'a.txt'), (ImportFormat.markdown, 'a.md')]) {
+        expect(conv(format, name, latin1.encode('José')).notices.single, contains('UTF-8'));
+        expect(conv(format, name, utf8.encode('José')).notices, isEmpty);
+      }
+    });
+
     test('a one-row file is kept; an empty one refused', () {
       expect(rowsOf(blocksOf(conv(ImportFormat.csv, 'a.csv', utf8.encode('x,y'))).single), [
         ['x', 'y'],

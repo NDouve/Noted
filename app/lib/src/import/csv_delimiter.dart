@@ -26,8 +26,8 @@ const int csvDelimiterReadBytes = 64 * 1024;
 /// first; never empty. With more than one the user is asked.
 ///
 /// One fits when it is in the first line and in most lines, outside quotes. If
-/// none does, all that are there fit; if there are none, it is the one the
-/// name says.
+/// none does, all that are there fit, a tab too in a `.tsv`; if there are none,
+/// it is the one the name says.
 List<CsvDelimiter> csvDelimiters(String name, Uint8List bytes) {
   final named = name.toLowerCase().endsWith('.tsv') ? CsvDelimiter.tab : CsvDelimiter.comma;
   final cut = bytes.length > csvDelimiterReadBytes;
@@ -55,7 +55,10 @@ List<CsvDelimiter> csvDelimiters(String name, Uint8List bytes) {
     share[d] = perCount.values.reduce((a, b) => a > b ? a : b) / lines.length;
     if (lines.first[d.index] > 0 && having * 2 > lines.length) fits.add(d);
   }
-  final found = fits.isEmpty ? there : fits;
+  final found = fits.isNotEmpty
+      ? fits
+      // A `.tsv` of one column may have decimal commas.
+      : [if (named == CsvDelimiter.tab && !there.contains(named)) named, ...there];
   if (found.isEmpty) return [named];
   return found..sort((a, b) {
     if (named == CsvDelimiter.tab && a != b && (a == named || b == named)) return a == named ? -1 : 1;

@@ -53,6 +53,10 @@ void main() {
       expect(found('Prices\n1,5;2,5\n3,5;4,5\n'), [CsvDelimiter.semicolon, CsvDelimiter.comma], reason: 'a title line');
     });
 
+    test('a tsv without tabs is one column first', () {
+      expect(found('Prijs\n1,50\n2,25\n', 'a.tsv'), [CsvDelimiter.tab, CsvDelimiter.comma]);
+    });
+
     test('only the start of a file is read, and its cut line left out', () {
       final text = 'a;b\n${'1;2\n' * 20000}${'x,y,z\n' * 50000}';
       expect(found(text), [CsvDelimiter.semicolon]);
