@@ -91,3 +91,10 @@ Future<void> sendCtrl(WidgetTester t, LogicalKeyboardKey key) async {
   await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
   await t.pump();
 }
+
+/// Ctrl+Shift+Z.
+Future<void> sendRedo(WidgetTester t) async {
+  await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+  await sendCtrl(t, LogicalKeyboardKey.keyZ);
+  await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+}

@@ -13,6 +13,33 @@ final Expando<Map<String, BoxRecord>> _moduleEdits = Expando('moduleEdits');
 /// a [CanvasController.commit], so the box host asks here what its module holds.
 Map<String, BoxRecord> moduleEditsOf(CanvasController c) => _moduleEdits[c] ??= {};
 
+final Expando<Map<String, EditOver>> _editsOver = Expando('editsOver');
+
+/// The last edit over an outside change ([commitOver]) of each box of [c] whose
+/// module commits through the box host, by box id.
+Map<String, EditOver> editsOverOf(CanvasController c) => _editsOver[c] ??= {};
+
+/// What a module committed over an outside change, from its first commit until it
+/// is built with that change.
+class EditOver {
+  EditOver(this.theirs, this.result);
+
+  /// The box as the outside change left it, where outside changes put it since.
+  BoxRecord theirs;
+
+  /// The box as the edit left it.
+  BoxRecord result;
+
+  /// Whether another version was recorded with it since.
+  bool hasMoreVersions = false;
+
+  /// Whether the module still hasn't been built since.
+  bool isOpen = true;
+
+  /// Its undo step, if the module asked for one.
+  PageChange? step;
+}
+
 /// Puts [mine], an edit of [base], in the page of [c], whose box was replaced
 /// since [base] (a sync, an AI write) by one [mine] doesn't know. It is merged as
 /// another device's change is: both changes, or this one with the replacement

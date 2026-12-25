@@ -438,14 +438,16 @@ class _ImageBoxState extends State<_ImageBox> {
     final v = _alt.value;
     if (v.text == alt) return;
     final s = v.selection;
-    _alt.value = TextEditingValue(
-      text: alt,
-      selection: s.isValid
-          ? TextSelection(
-              baseOffset: math.min(s.baseOffset, alt.length),
-              extentOffset: math.min(s.extentOffset, alt.length),
-            )
-          : TextSelection.collapsed(offset: alt.length),
+    _history.restart(
+      () => _alt.value = TextEditingValue(
+        text: alt,
+        selection: s.isValid
+            ? TextSelection(
+                baseOffset: math.min(s.baseOffset, alt.length),
+                extentOffset: math.min(s.extentOffset, alt.length),
+              )
+            : TextSelection.collapsed(offset: alt.length),
+      ),
     );
   }
 
@@ -531,6 +533,9 @@ class _ImageBoxState extends State<_ImageBox> {
       }
     }
   }
+
+  // The field's Undo and Redo.
+  late final BoxFieldHistory _history = BoxFieldHistory(_alt, onEdit: () => _commitAlt(_alt.text));
 
   // Writes [value] as the alt text of the version shown. If the box changed
   // since (a merge landed before this box rebuilt), the edit is merged into
@@ -622,6 +627,8 @@ class _ImageBoxState extends State<_ImageBox> {
     // Undo gives back the box as it was received (recorded after the merge is
     // applied, which would make the step stale).
     c.recordChange(PageChange.replaced(now));
+    // The field's own steps go back behind the change.
+    _history.typedOver();
     // The field shows what the box holds now.
     _showBox(c);
   }
@@ -717,6 +724,7 @@ class _ImageBoxState extends State<_ImageBox> {
     _dropSession();
     _changes?.removeListener(_filesChanged);
     _altFocus.dispose();
+    _history.dispose();
     _alt.dispose();
     super.dispose();
   }
@@ -784,24 +792,28 @@ class _ImageBoxState extends State<_ImageBox> {
     if (data == null) {
       caption = const SizedBox.shrink();
     } else if (widget.editable) {
-      caption = TextField(
-        key: const ValueKey('image-alt-text'),
-        controller: _alt,
-        focusNode: _altFocus,
-        style: type.small,
-        maxLines: 1,
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: 'Alt text',
-          border: InputBorder.none,
-          contentPadding: EdgeInsets.symmetric(
-            horizontal: m.space2,
-            vertical: m.space1,
+      caption = _history.wrap(
+        context,
+        widget.box.boxId,
+        TextField(
+          key: const ValueKey('image-alt-text'),
+          controller: _alt,
+          focusNode: _altFocus,
+          style: type.small,
+          maxLines: 1,
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: 'Alt text',
+            border: InputBorder.none,
+            contentPadding: EdgeInsets.symmetric(
+              horizontal: m.space2,
+              vertical: m.space1,
+            ),
           ),
+          // Every change is written as it is typed; Enter only ends the session.
+          onChanged: _commitAlt,
+          onSubmitted: (_) => _endSession(),
         ),
-        // Every change is written as it is typed; Enter only ends the session.
-        onChanged: _commitAlt,
-        onSubmitted: (_) => _endSession(),
       );
     } else {
       caption = Padding(

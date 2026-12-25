@@ -627,7 +627,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
     } else if (_canvas != null) {
       // [_isCurrent] has just run the live-record guard, with nothing awaited
       // since.
-      if (_canvas!.commit(widget.box.boxId, next) == null) return false;
+      if (_canvas!.commit(widget.box.boxId, next, isEdit: false) == null) return false;
     } else {
       widget.box.commit(next);
     }
@@ -747,6 +747,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
     box: _live,
     codec: _codec,
     textOf: (d) => d.draft ?? _loaded?.text ?? '',
+    isTextHere: (d) => d.draft != null || d.file == _loadedRef,
     withText: (d, text) => TextFileData(
       file: d.file,
       preview: d.preview,
