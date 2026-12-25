@@ -11,8 +11,8 @@ const heldFileCodes = {5, 32, 33};
 
 /// Runs [op], trying again while Windows reports one of [codes], for at most
 /// [limit]. Anything else (a missing file among them) is thrown at once, as is
-/// everything off Windows. Giving up throws the last error with its path and
-/// the number of attempts.
+/// everything off Windows. Giving up throws the last error, of the same type,
+/// with its path and the number of attempts in the message.
 ///
 /// [windows], [now] and [wait] are for the helper's own tests.
 Future<T> retryWhileHeld<T>(
@@ -33,11 +33,22 @@ Future<T> retryWhileHeld<T>(
     } on FileSystemException catch (e, stack) {
       if (!(windows ?? Platform.isWindows) || !codes.contains(e.osError?.errorCode)) rethrow;
       if (now().isAfter(end)) {
-        Error.throwWithStackTrace(FileSystemException('${e.message} (still held after $attempts attempts)', e.path ?? path, e.osError), stack);
+        Error.throwWithStackTrace(_gaveUp(e, path, '${e.message} (still held after $attempts attempts)'), stack);
       }
       await wait(const Duration(milliseconds: 25));
     }
   }
+}
+
+/// [e] again with [message], still of its own type. A held file is
+/// [PathAccessException] for errno 5 and the base type for 32 and 33.
+FileSystemException _gaveUp(FileSystemException e, String? path, String message) {
+  final at = e.path ?? path;
+  return switch (e) {
+    PathAccessException() => PathAccessException(at ?? '', e.osError!, message),
+    PathExistsException() => PathExistsException(at ?? '', e.osError!, message),
+    _ => FileSystemException(message, at, e.osError),
+  };
 }
 
 /// [retryWhileHeld] for what a test does to files the watching notebook reads

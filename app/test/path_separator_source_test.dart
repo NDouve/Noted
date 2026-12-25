@@ -4,8 +4,11 @@
 
 // Path separators that only work on one system.
 //
-// (a) In every package's lib/ and test/: a RegExp written as if it matched both
-// separators that matches only '/'. Measured:
+// (a) In every package's lib/, test/, integration_test/ and bin/, and in
+// .github/scripts: a RegExp written as if it matched both separators that
+// matches only '/'. Adjacent literals are read as one. In a file that names
+// RegExp, any raw string with such a class is refused too (this file excepted:
+// its samples are raw strings). Measured:
 //
 //   source           pattern   matches \   matches /
 //   r'[\/]'          [\/]      no          yes   refused
@@ -17,17 +20,26 @@
 //   r'[/\\]'         [/\\]     yes         yes
 //   r'\\|/'          \\|/      yes         yes
 //
+// A class such as r'[\/?#]' is refused: where '/' alone is meant, write it
+// without the escape or add it to [_known].
+//
 // (b) In tests: a `.path` split on one separator, and a path comparison with a
 // hard-coded joined string ('${dir.path}/x', '$root\\x', dir.path + '/x') whose
 // statement doesn't normalise separators. A '/'-joined path given to File() or
 // Directory() works on Windows and is not looked at.
 //
-// Can't see: a pattern or a joined string passed in a variable; a split on a
-// path held in a String; which side of a comparison the app built with '/'.
+// Can't see: a pattern built by interpolation or in a non-raw constant; a
+// constant used by a RegExp in another file that names none itself; a split on
+// a path held in a String; a comparison through a variable
+// (`final want = '${dir.path}/a'; expect(got, want)`) or after a folder whose
+// name doesn't say it is one ('$tmp/a'); which side of a comparison the app
+// built with '/'.
 
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+
+const _self = 'app/test/path_separator_source_test.dart';
 
 /// Hits that stay: the file, and text of the line. The lib/ ones are still to
 /// be fixed; a fix removes its entry.
@@ -156,12 +168,21 @@ String _value(_Literal l) => l.raw
         (m) => const {'n': '\n', 'r': '\r', 't': '\t'}[m[1]] ?? m[1]!,
       );
 
-/// Whether the pattern [l] holds escapes '/' where a backslash was meant too.
-bool _slashOnly(_Literal l) {
+/// Whether a pattern written as [parts] (adjacent literals) holds escapes '/'
+/// where a backslash was meant too.
+bool _slashOnly(List<_Literal> parts) {
   // In a string that isn't raw, `\/` is just '/'.
-  if (!l.raw && RegExp(r'(?<!\\)(\\\\)*\\/').hasMatch(l.body)) return true;
-  final p = _value(l);
-  if (RegExp(r'^\\/[+*?]?$').hasMatch(p)) return true;
+  if (parts.any(
+    (l) => !l.raw && RegExp(r'(?<!\\)(\\\\)*\\/').hasMatch(l.body),
+  )) {
+    return true;
+  }
+  final p = parts.map(_value).join();
+  return RegExp(r'^\\/[+*?]?$').hasMatch(p) || _slashClass(p);
+}
+
+/// Whether [p] has a character class with `\/` and no escaped backslash.
+bool _slashClass(String p) {
   var inClass = false, slash = false, backslash = false;
   for (var i = 0; i < p.length; i++) {
     if (p[i] == r'\' && i + 1 < p.length) {
@@ -236,7 +257,7 @@ String _statement(String source, String code, int at) {
   return source.substring(from, to < 0 ? source.length : to);
 }
 
-List<_Hit> _scan(String source, {required bool test}) {
+List<_Hit> _scan(String source, {required bool test, bool constants = true}) {
   final (code, literals) = _lex(source);
   final hits = <_Hit>[];
   void add(int at, String rule) {
@@ -248,10 +269,29 @@ List<_Hit> _scan(String source, {required bool test}) {
     ));
   }
 
-  for (final l in literals) {
+  const slashOnly = r"matches only '/': write r'[\\/]'";
+  final usesRegExp = RegExp(r'\bRegExp\b').hasMatch(code);
+  // Literals already read as part of a pattern.
+  var read = 0;
+  for (var i = 0; i < literals.length; i++) {
+    final l = literals[i];
+    if (i < read) continue;
     final before = _before(code, l.start);
     if (RegExp(r'\bRegExp\s*\($').hasMatch(before)) {
-      if (_slashOnly(l)) add(l.start, r"matches only '/': write r'[\\/]'");
+      read = i + 1;
+      while (read < literals.length &&
+          literals[read].start >= literals[read - 1].end &&
+          code
+              .substring(literals[read - 1].end, literals[read].start)
+              .trim()
+              .isEmpty) {
+        read++;
+      }
+      if (_slashOnly(literals.sublist(i, read))) add(l.start, slashOnly);
+      continue;
+    }
+    if (constants && usesRegExp && l.raw && _slashClass(l.body)) {
+      add(l.start, slashOnly);
       continue;
     }
     if (!test) continue;
@@ -309,6 +349,10 @@ void main() {
       r"""RegExp(r'[^\/]+$')""",
       r"""RegExp(r'[:\/]')""",
       r"""print('${p.split(RegExp(r'[\/]')).last}');""",
+      r"""const s = r'[\/]'; final r = RegExp(s);""",
+      r"""const s = r'[^\/]+'; bool f(RegExp r) => true;""",
+      r"""RegExp(r'[\' r'/]')""",
+      r"""RegExp(r'^a' '[\\/]')""",
     ];
     const passed = [
       r"""RegExp(r'[\\/]')""",
@@ -320,6 +364,9 @@ void main() {
       r"""RegExp(r'[\/\\]')""",
       r"""// RegExp(r'[\/]')""",
       r"""final s = "RegExp(r'[\/]')";""",
+      r"""const s = r'[\/]';""",
+      r"""const s = r'[\\/]'; final r = RegExp(s);""",
+      r"""RegExp(r'[\\' r'/]')""",
     ];
     for (final s in refused) {
       expect(_scan(s, test: false), hasLength(1), reason: s);
@@ -369,32 +416,48 @@ void main() {
     final found = <String>[];
     final used = <int>{};
     var files = 0;
-    for (final package in _packages(root)) {
-      for (final top in ['lib', 'test']) {
-        final dir = Directory('${package.path}/$top');
-        if (!dir.existsSync()) continue;
-        for (final f in dir.listSync(recursive: true).whereType<File>()) {
-          final name = f.path
-              .replaceAll(r'\', '/')
-              .substring(root.path.replaceAll(r'\', '/').length + 1);
-          if (!name.endsWith('.dart') ||
-              name.endsWith('.g.dart') ||
-              name.endsWith('.freezed.dart')) {
-            continue;
-          }
-          files++;
-          for (final h in _scan(f.readAsStringSync(), test: top == 'test')) {
-            final k = _known.indexWhere(
-              (k) => k.file == name && h.text.contains(k.text),
-            );
-            if (k >= 0 && !used.contains(k)) {
-              used.add(k);
-            } else {
-              found.add('$name:${h.line}: ${h.rule}\n    ${h.text}');
-            }
+    final walked = <String>[];
+    final dirs = [
+      for (final package in _packages(root))
+        for (final top in ['lib', 'test', 'integration_test', 'bin'])
+          Directory('${package.path}/$top'),
+      Directory('${root.path}/.github/scripts'),
+    ];
+    for (final dir in dirs) {
+      if (!dir.existsSync()) continue;
+      for (final f in dir.listSync(recursive: true).whereType<File>()) {
+        final name = f.path
+            .replaceAll(r'\', '/')
+            .substring(root.path.replaceAll(r'\', '/').length + 1);
+        if (!name.endsWith('.dart') ||
+            name.endsWith('.g.dart') ||
+            name.endsWith('.freezed.dart')) {
+          continue;
+        }
+        files++;
+        walked.add(name);
+        for (final h in _scan(
+          f.readAsStringSync(),
+          test: RegExp('(^|/)(integration_)?test/').hasMatch(name),
+          constants: name != _self,
+        )) {
+          final k = _known.indexWhere(
+            (k) => k.file == name && h.text.contains(k.text),
+          );
+          if (k >= 0 && !used.contains(k)) {
+            used.add(k);
+          } else {
+            found.add('$name:${h.line}: ${h.rule}\n    ${h.text}');
           }
         }
       }
+    }
+    for (final top in [
+      'app/integration_test/',
+      'packages/noted_mcp/bin/',
+      '.github/scripts/',
+    ]) {
+      expect(walked.any((n) => n.startsWith(top)), isTrue, reason: top);
     }
     expect(files, greaterThan(300), reason: 'the walk found the packages');
     expect(found, isEmpty);

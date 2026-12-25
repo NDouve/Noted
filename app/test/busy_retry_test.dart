@@ -78,6 +78,29 @@ void main() {
     });
   }
 
+  test('giving up keeps the type of the error', () async {
+    var time = DateTime(2000);
+    await expectLater(
+      retryWhileHeld<void>(
+        () async => throw const PathAccessException(
+          'a.txt',
+          OSError('held', 5),
+          'Cannot open file',
+        ),
+        windows: true,
+        now: () => time,
+        wait: (d) async => time = time.add(d),
+      ),
+      throwsA(
+        isA<PathAccessException>().having(
+          (e) => e.message,
+          'message',
+          'Cannot open file (still held after 202 attempts)',
+        ),
+      ),
+    );
+  });
+
   test('nothing is retried off Windows', () async {
     final h = _Held(32);
     await expectLater(h.run(windows: false), _fails(32));
