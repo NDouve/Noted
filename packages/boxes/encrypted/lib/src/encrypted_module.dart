@@ -661,6 +661,11 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   String? _lastJson;
   _Inner _inner = _Inner.note;
 
+  /// The page didn't take the editor's last commit (it was read-only): what
+  /// the editor shows is committed once the box is writable again
+  /// ([_commitUnsaved]).
+  bool _unsaved = false;
+
   /// Why the box is locked, when it isn't just locked.
   String? _error;
 
@@ -882,6 +887,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _dataKey = null;
     _kid = null;
     _inner = _Inner.note;
+    _unsaved = false;
     // At once, before anything else can run: no copy of this generation is
     // sent after this, whatever the editor still in the tree is asked to do.
     _endGeneration();
@@ -950,6 +956,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       // a resize, a managed layout move, an undo of one) rebuilds the record
       // with a new rev, and that is a build, not a replacement (R1).
       if (identical(d, _current)) _markBuilt();
+      _commitUnsaved();
       return;
     }
     final before = _current;
@@ -971,11 +978,13 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       // A rewrap, or the same content again: the editor already shows it, and
       // keeps its generation (waiting copies, a Cut, images, dialogs).
       _markBuilt();
+      _commitUnsaved();
       return;
     }
     // A new body: the editor is replaced, so its generation ends before the
     // new body is read (R2).
     _endGeneration();
+    _unsaved = false;
     if (body == null) {
       const codec = NoteCodec();
       _plain = codec.create();
@@ -1012,14 +1021,34 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final json = jsonEncode(codec.encode(note));
     _plain = note;
     // Unlocking and mounting never re-encrypt.
-    if (json == _lastJson) return;
-    final body = sealBody(key, bodyPlaintext(NoteCodec.id, codec.dataVersion, json), kid);
+    if (json == _lastJson) {
+      _unsaved = false;
+      return;
+    }
+    final next = _current.withBody(sealBody(key, bodyPlaintext(NoteCodec.id, codec.dataVersion, json), kid));
+    widget.box.commit(next);
+    // Locked by what the commit told: nothing of the note is kept.
+    if (!identical(_dataKey, key)) return;
+    // Refused, or beside a version the editor doesn't show.
+    if (!_liveHolds(next)) {
+      _unsaved = true;
+      return;
+    }
+    _unsaved = false;
     _lastJson = json;
-    _current = _current.withBody(body);
-    widget.box.commit(_current);
-    // The record now holds what the editor committed (a new `rev`), unless the
-    // commit ended beside a version the editor doesn't show.
-    if (_liveHolds(_current)) _markBuilt();
+    _current = next;
+    // The record now holds what the editor committed (a new `rev`).
+    _markBuilt();
+  }
+
+  /// Commits what the editor shows when the page refused it and the box is
+  /// writable again. After the frame: a commit changes the page.
+  void _commitUnsaved() {
+    if (!_unsaved || !widget.editable || widget.box.readOnly) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final plain = _plain;
+      if (mounted && _unsaved && plain != null) _sealAndCommit(plain);
+    });
   }
 
   /// Whether this build may derive or open this box: not on a build that
@@ -1123,8 +1152,11 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     if (ref == null || key == null || kid == null) return;
     final kek = _m.session.kek(ref.scope, ref.kdf)!;
     final wrap = wrapDataKey(kek, key.bytes, scope: ref.scope, kid: kid, kdf: ref.kdf);
-    setState(() => _current = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap));
-    widget.box.commit(_current);
+    final next = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap);
+    widget.box.commit(next);
+    // Refused: the box keeps the passphrase it has.
+    if (_canvas != null && _liveData()?.wrap != wrap) return;
+    setState(() => _current = next);
     // Merged into a synced body: the editor shows the older one until the next
     // frame, and a Cut is refused until then.
     if (_liveHolds(_current)) _markBuilt();

@@ -13,6 +13,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
+import 'package:noted_box_encrypted/src/encrypted_module.dart' show encryptedBoxDebugState;
 import 'package:noted_box_encrypted/src/seal.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -29,6 +30,9 @@ void main() {
   late GlobalKey<PageCanvasState> key;
   late List<NotedPage> saved;
 
+  // Run by each save.
+  VoidCallback? onSave;
+
   setUp(() {
     debugSealCounters.reset();
     debugAllowWeakKdf = true;
@@ -36,6 +40,7 @@ void main() {
     access = FakeEncryptedAccess(context: () => key.currentContext)..labels['binder:b1'] = 'Work';
     module = EncryptedModule(access: access, derive: fakeDerive);
     saved = [];
+    onSave = null;
   });
 
   Finder k(String id) => find.byKey(ValueKey(id));
@@ -47,7 +52,14 @@ void main() {
     final modules = ModuleRegistry()
       ..register(const NoteModule(), alwaysOn: true, isDefault: true)
       ..register(module);
-    final c = CanvasController(page, modules, onChanged: saved.add);
+    final c = CanvasController(
+      page,
+      modules,
+      onChanged: (page) {
+        saved.add(page);
+        onSave?.call();
+      },
+    );
     await t.pumpWidget(
       MaterialApp(
         theme: notedThemeData(Brightness.light),
@@ -297,6 +309,150 @@ void main() {
       expect(await textOf(copy, _here), contains('mineTYPED'));
       await frames(t);
       expect(live(c).data!.text, theirs.data!.text);
+    });
+
+    testWidgets('typed while the page is read-only for a moment: on screen means saved', (t) async {
+      final (data, _) = await sealedData(passphrase: _here, inner: noteInner('mine'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, _here);
+      final editor = await edit(t);
+      c.readOnly = true;
+      await editor.insertTextAtCurrentSelection('TYPED');
+      c.readOnly = false;
+      await frames(t);
+      final shown = find.textContaining('TYPED', findRichText: true).evaluate().isNotEmpty;
+      expect((await textOf(live(c), _here)).contains('TYPED'), shown);
+    });
+
+    // Typed as the page turned read-only, before the frame that shows it.
+    Future<(CanvasController, BoxRecord)> refused(WidgetTester t) async {
+      final (data, _) = await sealedData(passphrase: _here, inner: noteInner('mine'));
+      final record = encryptedRecord('e', data);
+      final c = await pump(t, pageOf([record]));
+      await unlock(t, _here);
+      final editor = await edit(t);
+      saved.clear();
+      c.readOnly = true;
+      await editor.insertTextAtCurrentSelection('TYPED');
+      expect(live(c).data!.text, record.data!.text);
+      expect(encryptedBoxDebugState('e')!.dataKey, isTrue);
+      return (c, record);
+    }
+
+    testWidgets('typed as the page turned read-only: saved once, sealed, when it is writable again', (t) async {
+      final (c, _) = await refused(t);
+      c.readOnly = false;
+      await frames(t);
+      expect(find.textContaining('mineTYPED', findRichText: true), findsOneWidget);
+      final again = reread().node('e')! as BoxRecord;
+      expect(await textOf(again, _here), contains('mineTYPED'));
+      expect({for (final p in saved) (p.node('e')! as BoxRecord).data!.text}, hasLength(1), reason: 'one commit');
+      for (final page in saved) {
+        expect(writePage(page), isNot(contains('TYPED')));
+      }
+    });
+
+    testWidgets('typed as the page turned read-only, rewrapped elsewhere meanwhile: saved under the new passphrase', (
+      t,
+    ) async {
+      final (data, dataKey) = await sealedData(passphrase: _here, inner: noteInner('mine'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, _here);
+      final editor = await edit(t);
+      c.readOnly = true;
+      await editor.insertTextAtCurrentSelection('TYPED');
+      final kdf = KdfParams.create(salt: newSalt(), memory: 64, iterations: 1);
+      final kek = await fakeKek(_work, kdf);
+      final wrap = wrapDataKey(kek, dataKey.bytes, scope: 'binder:b1', kid: data.kid, kdf: kdf);
+      sync(c, encryptedRecord('e', data.withWrap(scope: 'binder:b1', kdf: kdf, wrap: wrap), rev: 'r-2'));
+      c.readOnly = false;
+      await frames(t);
+      expect(await textOf(live(c), _work), contains('mineTYPED'));
+      expect(live(c).conflicts, isEmpty);
+    });
+
+    // Invariant 3 wins over the edit: a lock drops the plaintext.
+    testWidgets('a lock during the read-only spell: nothing is committed after it', (t) async {
+      final (c, record) = await refused(t);
+      access.lockAllNow();
+      c.readOnly = false;
+      await frames(t);
+      expect(saved, isEmpty);
+      expect(live(c).data!.text, record.data!.text);
+      expect(encryptedBoxDebugState('e'), (plain: false, lastJson: false, dataKey: false));
+    });
+
+    // A drawn read-only page closes the editor (the host builds the view), so
+    // what the page refused is neither on screen nor kept anywhere.
+    testWidgets('a read-only page that is drawn locks the box: nothing is committed later', (t) async {
+      final (c, record) = await refused(t);
+      await frames(t);
+      expect(k('enc-locked'), findsOneWidget);
+      expect(encryptedBoxDebugState('e'), (plain: false, lastJson: false, dataKey: false));
+      c.readOnly = false;
+      await frames(t);
+      expect(saved, isEmpty);
+      expect(live(c).data!.text, record.data!.text);
+    });
+
+    testWidgets('a lock in the frame that turns the page writable: nothing is committed after it', (t) async {
+      final (c, record) = await refused(t);
+      c.readOnly = false;
+      access.lockAllNow();
+      await frames(t);
+      expect(saved, isEmpty);
+      expect(live(c).data!.text, record.data!.text);
+    });
+
+    testWidgets('a lock that the commit itself causes leaves no plaintext behind', (t) async {
+      final (data, _) = await sealedData(passphrase: _here, inner: noteInner('mine'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, _here);
+      final editor = await edit(t);
+      onSave = access.lockAllNow;
+      await editor.insertTextAtCurrentSelection('TYPED');
+      onSave = null;
+      expect(encryptedBoxDebugState('e'), (plain: false, lastJson: false, dataKey: false));
+      await frames(t);
+      expect(await textOf(live(c), _here), contains('mineTYPED'));
+    });
+
+    testWidgets('a read-only spell with nothing typed commits nothing', (t) async {
+      final (data, _) = await sealedData(passphrase: _here, inner: noteInner('mine'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, _here);
+      final editor = await edit(t);
+      await editor.insertTextAtCurrentSelection('TYPED');
+      await frames(t);
+      final raw = live(c).data!.text;
+      saved.clear();
+      // Not drawn, then drawn.
+      c.readOnly = true;
+      c.readOnly = false;
+      await frames(t);
+      expect(live(c).data!.text, raw);
+      c.readOnly = true;
+      await frames(t);
+      c.readOnly = false;
+      await frames(t);
+      expect(live(c).data!.text, raw);
+      expect([for (final p in saved) (p.node('e')! as BoxRecord).data!.text], everyElement(raw));
+    });
+
+    testWidgets('a rewrap the page refused leaves the box under its passphrase', (t) async {
+      final (here, _) = await sealedData(passphrase: _here, inner: noteInner('here'));
+      final (moved, _) = await sealedData(passphrase: _work, scope: 'binder:b1', inner: noteInner('mine'));
+      final c = await pump(t, pageOf([encryptedRecord('h', here), encryptedRecord('e', moved, y: 400)]));
+      await unlock(t, _here);
+      await unlock(t, _work);
+      final editor = await edit(t);
+      final rewrap = t.widget<TextButton>(k('enc-rewrap')).onPressed!;
+      c.readOnly = true;
+      rewrap();
+      c.readOnly = false;
+      await editor.insertTextAtCurrentSelection('TYPED');
+      expect(storedData(c.page, 'e').scope, 'binder:b1');
+      expect(await textOf(live(c), _work), contains('mineTYPED'));
     });
   });
 
