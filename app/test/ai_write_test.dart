@@ -4736,27 +4736,28 @@ void main() {
     test('22b. Retry pressed while a replay of the page runs still starts the backoff, which ends in the unlandable preview', () async {
       final t = await kept(backoff: const Duration(milliseconds: 20));
       t.store.failWrites = const FileSystemException('denied');
-      await folderBack(t.nb, t.file, t.bytes);
-      await t.nb.createPage();
-      await t.nb.open(t.a);
-      expect(t.nb.trouble.kind, TroubleKind.preview);
-      await replayAll(t.nb, retires: false);
-      t.nb.cancelBackoffForTest();
-      expect(t.nb.backoffScheduledForTest, isFalse);
-      // A replay of the page is running (here held open) when Retry is pressed; it fails and schedules nothing.
+      // The first replay fails and starts the backoff by itself, so the one after it is held open: Retry is pressed
+      // while that runs, before the write has failed for as long as the offer takes.
       final gate = Completer<void>();
       addTearDown(() {
         if (!gate.isCompleted) gate.complete();
       });
+      var failed = false;
       var reached = false;
+      t.store.beforeWrite = () => failed = true;
       t.nb.syncHook = (point, path) async {
-        if (point == 'recover-reread' && !reached) {
+        if (point == 'recover-reread' && failed && !reached) {
           reached = true;
           await gate.future;
         }
       };
-      unawaited(t.nb.recoverNowForTest());
+      final back = folderBack(t.nb, t.file, t.bytes);
       await until(() => reached && t.nb.isBusy(t.a), what: 'the replay to start');
+      await t.nb.createPage();
+      await t.nb.open(t.a);
+      expect(t.nb.trouble.kind, TroubleKind.preview);
+      t.nb.cancelBackoffForTest();
+      expect(t.nb.backoffScheduledForTest, isFalse);
       // Earlier ticks must not have made it discardable already, so the end state below comes from the press's wait.
       expect(t.nb.trouble.canDiscardKept, isFalse);
 
@@ -4764,6 +4765,7 @@ void main() {
 
       expect(t.nb.backoffScheduledForTest, isTrue, reason: 'the press leaves a wait running');
       gate.complete();
+      await back;
       t.nb.syncHook = null;
       await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes', within: const Duration(seconds: 30) * realIoScale);
       t.store.failWrites = null;

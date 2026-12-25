@@ -266,6 +266,16 @@ class SaveBackoff {
 
   bool get scheduled => _timer?.isActive ?? false;
 
+  /// All the waits from the first up to and including the longest.
+  Duration get growth {
+    var sum = first;
+    for (var d = first; d < max;) {
+      d = d * 2 > max ? max : d * 2;
+      sum += d;
+    }
+    return sum;
+  }
+
   /// Starts the wait for the next try, if none is running.
   void schedule() {
     if (scheduled) return;

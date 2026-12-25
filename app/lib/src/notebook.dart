@@ -18535,6 +18535,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (await _recoverEntry(rec, e, loc)) {
         _replayProblems.remove(key);
         _replayHardFailure.remove(e.pageId);
+        _writeFailing.remove(e.pageId);
         // The notice goes once the last kept entry of the page has replayed.
         if (!rec.entriesOfPage(e.pageId).any((x) => x.gen != e.gen && isKeptEdit(x) && !rec.isLanded(x.gen) && !_superseded.containsKey(x.gen))) {
           _clearKeptNotice(e.pageId);
@@ -18549,8 +18550,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on _ReplayFailure catch (ex) {
       debugPrint('Recovered page ${e.pageId} not accepted: ${ex.detail ?? ex.why}');
       _replayProblems[key] = (path: path, why: ex.why, line: null, transient: ex.transient);
-      if (!ex.transient) _replayHardFailure.add(e.pageId);
-      if (ex.transient) _replayLater();
+      _writeFailing.remove(e.pageId);
+      if (ex.transient) {
+        _replayHardFailure.remove(e.pageId);
+        _replayLater();
+      } else {
+        _replayHardFailure.add(e.pageId);
+      }
     } on _OriginalBad catch (ex) {
       // The merge redo met a file of another page: nothing was written.
       debugPrint('Recovering page ${e.pageId} refused: ${ex.message}');
@@ -18571,6 +18577,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         line: null,
         transient: false,
       );
+      _replayHardFailure.remove(e.pageId);
+      // A wait that runs already began before this failure, so it doesn't count.
+      _writeFailing[e.pageId] ??= _backoff.scheduled ? -(_backoff.delay ?? Duration.zero) : Duration.zero;
       _replayLater();
     }
     return false;
@@ -26763,6 +26772,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // failed, a file can't be read), by page.
   final Set<String> _replayHardFailure = {};
 
+  // How long the write of a page's kept changes has kept failing, by page: the
+  // waits of the backoff since the first failure, each followed by another.
+  final Map<String, Duration> _writeFailing = {};
+
   TroubleState _previewTrouble(_Preview p, NotedPage page) => TroubleState(
     TroubleKind.preview,
     pageId: p.id,
@@ -26946,6 +26959,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _wakeIssueRetries();
     final rec = _recovery;
     var again = false;
+    final failing = {..._writeFailing};
     _backoffTicking = true;
     try {
       final lockOk = _lockProblem() == null;
@@ -26964,9 +26978,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         again = true;
         if (_trouble.kind == TroubleKind.saved && rec.indexEntries.isNotEmpty) notifyListeners();
       }
+      for (final MapEntry(key: id, value: waited) in failing.entries) {
+        if (_writeFailing.containsKey(id)) _writeFailing[id] = waited + (_backoff.delay ?? Duration.zero);
+      }
       final p = _preview;
-      if (p != null && !p.unlandable && _backoff.delay == backoffMax && rec != null) {
-        // A write that keeps failing past the longest wait: the changes can't land.
+      if (p != null && !p.unlandable && rec != null && (_writeFailing[p.id] ?? Duration.zero) >= _backoff.growth) {
+        // This page's write has kept failing past the longest wait: the changes
+        // can't land (0137). Not for a file that keeps changing or a folder that
+        // wasn't tried, nor for how long something else has failed.
         p.unlandable = true;
         final cur = _current;
         if (cur != null) _setTrouble(_previewTrouble(p, cur.page));
