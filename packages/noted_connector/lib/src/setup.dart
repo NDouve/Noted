@@ -53,7 +53,7 @@ final class SetupPages {
     try {
       change = await _changeOf(form);
     } on _Problem catch (e) {
-      return _settings(session, problem: e.text, status: 400, callback: e.callback, isOfFolder: form['action'] == 'folder');
+      return _settings(session, problem: e.text, status: e.status, callback: e.callback, isOfFolder: form['action'] == 'folder');
     }
     // From here to the change nothing else runs.
     if (_sessions.of(cookie) == null) return _again(request, _expired);
@@ -77,17 +77,26 @@ final class SetupPages {
       final OneDriveStorage s when state.storage == s.kind => s,
       _ => throw const _Problem('Choose OneDrive as the storage first.'),
     };
-    final binder = form['binder'] ?? '', atBinder = 'binder:$binder';
+    // The folder the page showed for the binder, where one is allowed something in it.
+    final shown = form['folder'] ?? '', end = shown.lastIndexOf('/');
+    final binder = form['binder'] ?? (end < 0 ? '' : shown.substring(0, end)), atBinder = 'binder:$binder';
     ConnectionRecord connection() => state.connections[form['connection']] ?? (throw const _Problem('That connection is gone.'));
     Permission permission() =>
         Permission.values.where((p) => p.name == form['permission']).firstOrNull ?? (throw const _Problem('Choose what is allowed.'));
-    Future<FoundBinder> found() async {
+    Future<FoundBinder> found({String? known}) async {
       if (state.storage != _storage.kind) throw const _Problem('Choose the storage first.');
       final all = await _storage.discover();
       if (!all.settled) throw _Problem(all.unsettledText);
-      final place = all.placeOf(binder, state.folders[binder]);
+      final place = all.placeOf(binder, known ?? _folderShown(state, binder));
       if (place.at case final at?) return at;
       throw _Problem(place.isAmbiguous ? 'Two folders hold that binder.' : 'That binder can\'t be read now.');
+    }
+
+    // Allows something only in the folder the owner saw.
+    Future<FoundBinder> foundAsShown({String? known}) async {
+      final at = await found(known: known);
+      if (at.folderId != shown) throw const _Problem('The binder is in another folder now, so nothing was changed. This is where it is.', status: 409);
+      return at;
     }
 
     switch (form['action']) {
@@ -131,7 +140,7 @@ final class SetupPages {
             now: 'New connections get nothing from this binder. The ones you have keep theirs.',
           );
         }
-        final allowed = permission(), at = await found();
+        final allowed = permission(), at = await foundAsShown();
         return (
           event: 'default',
           data: {'binder': binder, 'permission': allowed.name, 'folder': at.folderId, 'name': cleanName(at.name)},
@@ -181,7 +190,7 @@ final class SetupPages {
             now: 'It doesn\'t have the binder any more.',
           );
         }
-        final allowed = permission(), at = await found();
+        final allowed = permission(), at = await foundAsShown(known: c.grants[binder]?.folderId);
         final name = cleanName(at.name);
         return (
           event: 'grant',
@@ -264,10 +273,20 @@ final class SetupPages {
 /// holds from now on. With no event nothing is to be changed.
 typedef _Change = ({String? event, Map<String, Object?> data, String place, String now});
 
+// The folder that tells which of several is the binder on its card: the one new
+// connections get it in, or else the one all connections that have it got it in.
+// Only what the page shows goes by it, never what a connection may do.
+String? _folderShown(ConnectorState state, String binderId) {
+  if (state.defaults[binderId] case final d?) return d.folderId;
+  final all = {for (final c in state.connections.values) ?c.grants[binderId]?.folderId};
+  return all.length == 1 ? all.single : null;
+}
+
 final class _Problem implements Exception {
-  const _Problem(this.text, {this.callback});
+  const _Problem(this.text, {this.callback, this.status = 400});
 
   final String text;
+  final int status;
 
   /// The callback address that is refused: the page says so at its field.
   final String? callback;
@@ -275,10 +294,10 @@ final class _Problem implements Exception {
 
 /// The settings as one page shows them.
 final class _Page {
-  _Page(this.state, this.csrf, FoundBinders all, this.storage, Saved? saved, this.refused, this.open, this.noFolder)
+  _Page(this.state, this.csrf, this.all, this.storage, Saved? saved, this.refused, this.open, this.noFolder)
     : unsettled = all.settled ? null : all.unsettledText {
     for (final id in {for (final b in all.all) b.binderId}) {
-      final place = all.placeOf(id, state.folders[id]);
+      final place = all.placeOf(id, _folderShown(state, id));
       if (place.at case final at?) {
         found[id] = at;
         copies[id] = [...place.holding]..remove(at);
@@ -306,6 +325,7 @@ final class _Page {
 
   final ConnectorState state;
   final String csrf;
+  final FoundBinders all;
 
   // The binders that are read, each with the other folders that hold it.
   final Map<String, FoundBinder> found = {};
@@ -468,11 +488,13 @@ final class _Page {
     final name = shownName(b.name), id = b.binderId;
     final chosen = state.defaults[id];
     final others = copies[id]!;
+    final moved = chosen == null ? null : movedText(all, chosen, BinderPlace(b, const []));
     return '<section class="card"><h3>$name</h3>${_savedAt('binder:$id')}<p class="muted">Folder: ${foldersOf([b])}</p>'
         '${others.isEmpty ? '' : '<p class="notice">${others.length == 1 ? 'Another folder holds a copy' : 'Other folders hold copies'} of this binder: ${foldersOf(others)}. '
                   'Pages that are in both are given to no AI.</p>'}'
         '${b.allGuarded ? '<p class="notice">All pages are Guarded, so AIs see nothing in this binder. Change that in Noted.</p>' : ''}'
-        '${_form('default', {'binder': id}, '${_choice('New connections may', 'permission', {'none': 'nothing', ..._permissions}, chosen: chosen?.name ?? 'none')}'
+        '${moved == null ? '' : '<p class="notice">$moved</p>'}'
+        '${_form('default', {'binder': id, 'folder': b.folderId}, '${_choice('New connections may', 'permission', {'none': 'nothing', ..._permissions}, chosen: chosen?.permission.name ?? 'none')}'
             '${_button('Save', about: name, main: chosen == null)}')}'
         '${_taken(id)}'
         '${_form('bind', {'binder': id}, '${_field(state.bindings.containsKey(id) ? 'Another project phrase' : 'Project phrase (optional)', (f) => '<input id="$f" name="phrase" type="password" autocomplete="off" required>')}'
@@ -501,12 +523,20 @@ final class _Page {
     return '<h2>Connections</h2>${_savedAt('connections')}${all.isEmpty ? '<p>None yet.</p>' : all.map(_connection).join()}';
   }
 
+  // What a connection may do in a binder it has, in the folder it got it in.
+  String _granted(ConnectionRecord c, String id, BinderGrant grant, String name) {
+    final place = all.placeOf(id, grant.folderId);
+    final moved = movedText(all, grant, place);
+    return '${moved == null ? '' : '<p class="notice">${_nameOf(id)}: $moved</p>'}'
+        '${_form('grant', {'connection': c.id, 'binder': id, 'folder': place.at?.folderId ?? grant.folderId}, '${_choice(_plain(id), 'permission', _permissions, chosen: grant.permission.name)}${_button('Change', about: '${_nameOf(id)}, $name')}')}';
+  }
+
   String _connection(ConnectionRecord c) {
     final name = shownName(c.label);
     final created = shownTime(DateTime.fromMillisecondsSinceEpoch(c.created, isUtc: true));
     final more = {
       for (final b in found.values)
-        if (!c.grants.containsKey(b.binderId)) b.binderId: shownName(b.name),
+        if (!c.grants.containsKey(b.binderId)) b.folderId: shownName(b.name),
     };
     return '<section class="card"><h3>$name</h3>${_savedAt('connection:${c.id}')}<dl>'
         '<dt>App</dt><dd>${shownName(c.clientName)}</dd>'
@@ -517,11 +547,11 @@ final class _Page {
         '${c.grants.isEmpty ? '<p>It has no binder.</p>' : ''}'
         '${[
           for (final g in c.grants.entries) ...[
-            _form('grant', {'connection': c.id, 'binder': g.key}, '${_choice(_plain(g.key), 'permission', _permissions, chosen: g.value.name)}${_button('Change', about: '${_nameOf(g.key)}, $name')}'),
+            _granted(c, g.key, g.value, name),
             _taking('Take ${_plain(g.key, status: false)} away', 'grant', {'connection': c.id, 'binder': g.key, 'permission': 'none'}, about: name, stops: 'This connection stops reading and filing in ${escaped(_plain(g.key, status: false))} at once.', yes: 'Take it away'),
           ],
         ].join()}'
-        '${more.isEmpty ? '' : _form('grant', {'connection': c.id}, '${_choice('Another binder', 'binder', more)}${_choice('It may', 'permission', _permissions)}${_button('Add', about: name)}')}'
+        '${more.isEmpty ? '' : _form('grant', {'connection': c.id}, '${_choice('Another binder', 'folder', more)}${_choice('It may', 'permission', _permissions)}${_button('Add', about: name)}')}'
         '${_form('label', {'connection': c.id}, '${_field('Name', (id) => '<input id="$id" name="label" value="$name" maxlength="60" required>')}${_button('Rename', about: name)}')}'
         '${_taking('Revoke', 'revoke', {'connection': c.id}, about: name, stops: '$name stops working at once. To use it again you have to connect it again in the app.', yes: 'Revoke the connection')}</section>';
   }

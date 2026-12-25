@@ -2,9 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:noted_connector/src/data_folder.dart';
+import 'package:noted_connector/src/journal.dart';
+import 'package:noted_connector/src/tokens.dart';
 
 /// Store files that fail as a disk does.
 final class FaultyFiles extends StoreFiles {
@@ -56,3 +59,21 @@ Map<String, String> filesOf(String folder) => {
   for (final f in Directory(folder).listSync().whereType<File>())
     f.path.split(RegExp(r'[\\/]')).last: f.path.endsWith(DataFolder.lockName) ? 'the lock' : f.readAsStringSync(),
 };
+
+/// Writes the store in [folder] as a version with another format wrote it, its hashes
+/// and heads true: each row has [version], [at] only the row of that number.
+void writeAsVersion(String folder, int version, {int? at}) {
+  final rows = <String>[], heads = <String>[];
+  var prev = '';
+  for (final line in const LineSplitter().convert(File('$folder/${Journal.stateName}').readAsStringSync())) {
+    final row = jsonDecode(line) as Map<String, Object?>..remove('hash');
+    if (rows.isEmpty) prev = row['prev']! as String;
+    if (at == null || at == row['seq']) row['v'] = version;
+    final body = jsonEncode({...row, 'prev': prev});
+    prev = hashOf(body);
+    rows.add('${body.substring(0, body.length - 1)},"hash":"$prev"}\n');
+    heads.add('${jsonEncode({'seq': row['seq'], 'hash': prev})}\n');
+  }
+  File('$folder/${Journal.stateName}').writeAsStringSync(rows.join());
+  File('$folder/${Journal.headsName}').writeAsStringSync(heads.join());
+}

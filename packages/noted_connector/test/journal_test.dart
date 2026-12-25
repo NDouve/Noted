@@ -192,12 +192,56 @@ void main() {
       put(Journal.headsName, '${const LineSplitter().convert(text(Journal.previousHeads)).first}\n');
       expectRefusedUntouched();
     });
+    group('a store of the older format', () {
+      const older = 'This connector store uses an older permission format. Start with a new data folder. Nothing was changed.';
+      void refused(String says, {String? reason}) {
+        final before = filesOf(folder.path);
+        expect(() => ConnectorStore.open(files), throwsA(isA<StoreUnavailable>().having((e) => e.message, 'message', says)), reason: reason);
+        expect(filesOf(folder.path), before, reason: reason);
+      }
+
+      const damaged = 'The store is damaged or was changed by something else. Nothing was changed. Restore the whole data folder, or start with a new one.';
+      setUp(() {
+        three();
+        writeAsVersion(folder.path, 1);
+      });
+
+      test('says so and stays as it is, torn at its end too', () {
+        refused(older);
+        final state = text(Journal.stateName), heads = text(Journal.headsName);
+        put(Journal.stateName, '$state{"v":1,"se');
+        refused(older, reason: 'a torn row');
+        put(Journal.stateName, state);
+        put(Journal.headsName, heads.substring(0, heads.length - 9));
+        refused(older, reason: 'a torn head');
+      });
+
+      test('that is damaged says that instead', () {
+        final state = text(Journal.stateName);
+        put(Journal.stateName, state.replaceFirst('"n":1', '"n":7'));
+        refused(damaged, reason: 'a changed row');
+        put(Journal.stateName, state);
+        put(Journal.headsName, '{"seq":1,"hash":"${'0' * 64}"}\n');
+        refused(damaged, reason: 'another head');
+      });
+
+      test('with a row of this one, or this one with a row of it, is damaged', () {
+        for (final version in [2, 3]) {
+          writeAsVersion(folder.path, 1);
+          writeAsVersion(folder.path, version, at: 2);
+          refused(damaged, reason: '$version among 1');
+        }
+        writeAsVersion(folder.path, 2);
+        writeAsVersion(folder.path, 1, at: 3);
+        refused(damaged, reason: '1 among 2');
+      });
+    });
     test('a row of a later format', () {
       Journal.create(files, 'init', {'n': 0});
       final line = text(Journal.stateName).trim();
       final body = '${line.substring(0, line.indexOf(',"hash":'))}}';
       expect(line, contains(hashOf(body)));
-      final later = body.replaceFirst('{"v":1,', '{"v":2,'), hash = hashOf(later);
+      final later = body.replaceFirst('{"v":2,', '{"v":3,'), hash = hashOf(later);
       expect(later, isNot(body));
       put(Journal.stateName, '${later.substring(0, later.length - 1)},"hash":"$hash"}\n');
       put(Journal.headsName, '{"seq":1,"hash":"$hash"}\n');

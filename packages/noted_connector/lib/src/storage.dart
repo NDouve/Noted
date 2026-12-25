@@ -10,7 +10,7 @@ typedef FoundBinder = ({String binderId, String folderId, String folder, String 
 
 /// The binder folders the storage holds at one time.
 final class FoundBinders {
-  const FoundBinders(this.all, {this.unreadable = const {}, this.settled = true, this.note, this.areChosen = false});
+  const FoundBinders(this.all, {this.unreadable = const {}, this.settled = true, this.note, this.areChosen = false, this.labels = const {}});
 
   /// Those whose binder file can be read. One id can be there twice.
   final List<FoundBinder> all;
@@ -29,6 +29,14 @@ final class FoundBinders {
   /// Whether the owner chose the folders one by one, where otherwise every folder in
   /// one place counts.
   final bool areChosen;
+
+  /// The names of all folders for a person, by the last part of their ids: those
+  /// without a binder that can be read too.
+  final Map<String, String> labels;
+
+  /// The name of the folder [folderId] for a person, or the last part of its id when
+  /// the storage doesn't hold it now.
+  String labelOf(String folderId) => labels[folderNameOf(folderId)] ?? folderNameOf(folderId);
 
   /// Why nothing can be chosen while they aren't [settled].
   String get unsettledText => note ?? 'The binder folders are changing just now. Try again in a moment.';

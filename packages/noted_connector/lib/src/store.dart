@@ -30,17 +30,25 @@ final class ConnectorStore {
   /// Reads the store, and compacts it.
   static ConnectorStore open(StoreFiles files) {
     ConnectorState? state;
-    final (journal, rows) = Journal.open(files, (rows) {
-      try {
-        for (final r in rows) {
-          state = ConnectorState.after(state, r.seq, r.event, r.data);
-        }
-      } on FormatException {
-        throw const StoreUnavailable('The store holds a change this version doesn\'t know. Nothing was changed.');
-      }
-    });
+    final (journal, rows) = Journal.open(files, (rows) => state = _stateOf(rows));
     if (rows.length > 1) journal.compact(state!.toJson());
     return ConnectorStore._(journal, state!);
+  }
+
+  /// Throws [StoreUnavailable] when [open] would refuse the files [read] gives, null
+  /// for one that is missing.
+  static void check(List<int>? Function(String name) read) => Journal.check(read, _stateOf);
+
+  static ConnectorState? _stateOf(List<JournalRow> rows) {
+    try {
+      ConnectorState? state;
+      for (final r in rows) {
+        state = ConnectorState.after(state, r.seq, r.event, r.data);
+      }
+      return state;
+    } on FormatException {
+      throw const StoreUnavailable('The store holds a change this version doesn\'t know. Nothing was changed.');
+    }
   }
 
   /// The state now. Throws [StoreUnavailable] once a change couldn't be
@@ -81,7 +89,7 @@ final class ConnectionGrants implements GrantStore {
     if (c == null) return null;
     if ((s.storage ?? _storage) != _storage) return GrantSnapshot(Connection(c.id, c.label), '${c.revision}', s.salt, const []);
     return GrantSnapshot(Connection(c.id, c.label), '${c.revision}', s.salt, [
-      for (final g in c.grants.entries) Grant(g.key, s.folders[g.key]!, g.value, s.bindings[g.key]),
+      for (final g in c.grants.entries) Grant(g.key, g.value.folderId, g.value.permission, s.bindings[g.key]),
     ]);
   }
 

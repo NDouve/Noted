@@ -129,7 +129,7 @@ void main() {
         expect(instructions, contains(says));
         expect(tools, contains(says));
         expect(await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'}), ('not_filed', LocalStorage.noFiling));
-        expect(bench.store.state.connections[c.connectionId]!.grants, {'b1': Permission.readAndFile});
+        expect(bench.store.state.connections[c.connectionId]!.grants, {'b1': (permission: Permission.readAndFile, folderId: 'b1/Trips')});
       }
     });
   });

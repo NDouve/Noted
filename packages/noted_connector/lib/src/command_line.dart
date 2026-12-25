@@ -146,7 +146,7 @@ Future<int> _serve(
     return 1;
   }
   final binders = root == null ? null : Directory(root).resolveSymbolicLinksSync();
-  final folder = DataFolder.open(data, binders: binders);
+  final folder = DataFolder.open(data, binders: binders, checkStore: ConnectorStore.check);
   final signals = stop == null ? _Signals() : null;
   Connector? connector;
   ConnectorStorage? storage;
@@ -227,7 +227,7 @@ final class _Signals {
 }
 
 int _ownerCommand(String command, String path, StringSink out, StringSink err) {
-  final folder = DataFolder.open(path, create: command == 'init');
+  final folder = DataFolder.open(path, create: command == 'init', checkStore: ConnectorStore.check);
   try {
     final files = StoreFiles(folder);
     err.writeln('Data folder: ${folder.path}');

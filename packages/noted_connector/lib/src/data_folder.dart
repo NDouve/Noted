@@ -34,14 +34,21 @@ final class DataFolder {
   /// or lie in [binders], where all binder folders are.
   ///
   /// Nothing is made before all of that is known, the lock included, and it is
-  /// looked at once more under the lock.
-  factory DataFolder.open(String path, {bool create = false, String? binders}) {
+  /// looked at once more under the lock. Where there is no lock yet, [checkStore]
+  /// gets the store's files too and throws for one that will be refused.
+  factory DataFolder.open(String path, {bool create = false, String? binders, void Function(List<int>? Function(String name) read)? checkStore}) {
     if (_posix) _umask(0x3f); // 0077
     final folder = Directory(path).absolute;
     if (!_check(folder.path, create: create, binders: binders)) {
       folder.createSync(recursive: true);
     }
     final real = folder.resolveSymbolicLinksSync();
+    if (!create && checkStore != null && !File('$real/$lockName').existsSync()) {
+      checkStore((name) {
+        final file = File('$real/$name');
+        return file.existsSync() ? file.readAsBytesSync() : null;
+      });
+    }
     // A lock of macOS and Linux doesn't exclude its own process.
     if (!_held.add(real)) throw const DataFolderProblem(_inUse);
     RandomAccessFile? file;

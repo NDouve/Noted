@@ -149,6 +149,25 @@ void main() {
         await refused(['--data-dir', at, '--binder-root', '${temp.path}/$root', '--public-origin', 'https://noted.example.com', '--port', '0'], says);
       }
     });
+
+    test('by any command over a store of the older format, or a damaged one, whose lock is gone', () async {
+      await run(['init', '--data-dir', data]);
+      withStore((s) => s.change('storage', {'kind': 'local'}));
+      File('$data/${DataFolder.lockName}').deleteSync();
+      final serve = ['--binder-root', '${temp.path}/binders', '--public-origin', 'https://noted.example.com', '--port', '0'];
+      for (final (version, at, says) in [
+        (1, null, 'This connector store uses an older permission format. Start with a new data folder. Nothing was changed.'),
+        (3, null, 'The store is damaged'),
+        (1, 2, 'The store is damaged'),
+      ]) {
+        writeAsVersion(data, 2);
+        writeAsVersion(data, version, at: at);
+        await refused(['--data-dir', data, ...serve], says);
+        await refused(['replace-owner', '--data-dir', data], says);
+      }
+      File('$data/heads.v1.jsonl').deleteSync();
+      await refused(['replace-owner', '--data-dir', data], 'A file of the store is missing');
+    });
   });
 
   test('init can be run again after a disk that was full', () async {
