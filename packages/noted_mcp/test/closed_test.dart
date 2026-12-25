@@ -582,6 +582,34 @@ void main() {
       expect(refused.text, contains('Writer permission'));
     });
 
+    // Area-data-integrity-3 2026-12-21, R-5: a user block as another tool may
+    // write it. Decoding and encoding it changes its escapes, spacing and numbers.
+    for (final mode in ['replace_ai', 'append']) {
+      test('$mode keeps a user block\'s stored bytes', () async {
+        const user =
+            r'{ "type": "paragraph", "data": {"delta": [{"insert":"\u0041 my \u00e9 words"}], "n": 12345678901234567890, "f": 1E2} }';
+        writeStore(data, [writer()], allowClosed('edit'));
+        final path = aiOpenPath();
+        final p = readPage(File(path).readAsStringSync());
+        final a = p.node('aiA')! as BoxRecord;
+        final obj = RawObject.parse(a.data!.text);
+        final document = RawObject.parse(obj['document']!.text);
+        final kids = [user, for (final k in JsonSpanReader.readArray(document['children']!.text)) k.text];
+        final seeded = a.withContent(
+          data: obj.set('document', document.set('children', RawJson.trusted('[${kids.join(',')}]')).toRaw()).toRaw(),
+          dataVersion: 1,
+          snapshotText: '',
+          newRev: 'seeded',
+        );
+        File(path).writeAsStringSync(writePage(p.replaceNode(seeded)));
+        expect(File(path).readAsStringSync(), contains(user));
+        final out = await toolbox().writeBox(boxId: 'aiA', code: token(idWriter), mode: mode, content: 'fresh news');
+        expect(out.isError, isFalse, reason: out.text);
+        expect(File(path).readAsStringSync(), contains('fresh news'));
+        expect(File(path).readAsStringSync(), contains(user));
+      });
+    }
+
     test('full permission allows replace, and empty content empties the box', () async {
       writeStore(data, [writer()], allowClosed('full'));
       final path = aiOpenPath();

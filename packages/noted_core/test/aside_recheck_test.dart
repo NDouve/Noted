@@ -1340,7 +1340,7 @@ void suite() {
       expect(names().where((n) => n.contains('.cas-')), isEmpty);
     });
 
-    test('a file that is not a page (control): no publication check, replaced', () async {
+    test('a file that is not a page: the publication is checked too', () async {
       seed();
       final r = await replaceIfUnchanged(
         tmpFile(),
@@ -1348,8 +1348,8 @@ void suite() {
         [1, 2, 3],
         beforeAsideDelete: (_) async => File(p('a.bin')).writeAsBytesSync([1, 2, 3]),
       );
-      expect(r.outcome, ReplaceOutcome.replaced);
-      expect(r.keptPath, isNull);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
+      expect(File(r.keptPath!).readAsBytesSync(), [1, 2, 3]);
     });
   });
 

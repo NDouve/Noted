@@ -1675,6 +1675,27 @@ void main() {
       expect(strays(), isEmpty);
     });
 
+    // Area-data-integrity 2026-12-20, R-2.
+    test('a slot replaced by another version while a mark\'s cleanup runs: not marked, and the entry\'s text is kept', () async {
+      final (_, e) = await one();
+      final other = jsonEncode(meta()..['page'] = writePage(_page('p1', 'different')));
+      final s = store(
+        hook: (p) async {
+          if (p == 'mark-final-check') File(e.file.path).writeAsStringSync(other);
+        },
+      );
+      expect(await s.writeLandedMark(e, done), isNot(LandedMarkOutcome.published));
+      expect(File(e.file.path).readAsStringSync(), other);
+      expect(
+        [for (final f in dir.listSync().whereType<File>()) f.readAsStringSync()].where((t) => t.contains('kept')),
+        hasLength(1),
+        reason: 'the entry\'s own text',
+      );
+      final l = await store().list();
+      expect(l.entries.where((x) => x.isDone), isEmpty);
+      expect(l.problems, isNotEmpty, reason: 'the kept file is reported');
+    });
+
     test('F: a leftover with other content is kept and reported, never deleted', () async {
       final (s, e) = await one();
       final other = File('${dir.path}/${e.file.path.split(RegExp(r'[\\/]')).last.replaceFirst('.entry', '')}-conflict-0a1b2c3d.entry');

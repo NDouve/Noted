@@ -333,7 +333,10 @@ class BinderStore {
   ///   and adds it to [BinderDelta.temps].
   /// - U5 replaces the file with [replaceIfUnchanged]. A changed file is read
   ///   again; a replacement that appeared while the file was set aside is left
-  ///   as it is and the set-aside copy kept (listed in `kept`).
+  ///   as it is and the set-aside copy kept (listed in `kept`). So is a file
+  ///   that can't be confirmed to hold the change once it was published: the
+  ///   change is applied to what is there now, and nothing is written again if
+  ///   the file has it.
   ///
   /// Temporary files are never deleted here; see [removeTemps].
   ///
@@ -371,6 +374,8 @@ class BinderStore {
       'The binder file is in use by another program${_reasonOf(e)}',
       kept: kept,
     );
+    // What an earlier try published without being able to confirm it.
+    String? published;
     for (var attempt = 1; attempt <= tries; attempt++) {
       // U2. Read.
       final f = file;
@@ -426,13 +431,15 @@ class BinderStore {
           kept: kept,
         );
       }
+      // Published by an earlier try, and it is there: not applied twice.
+      if (text == published) return BinderUpdated(parsed, text, wrote: true, kept: kept);
       // U3. Reapply.
       final next = _reapply(d, parsed);
       final written = next.write();
       // A change that hands back the object it was given is no change, whatever the
       // file's own spelling (an indented file is not rewritten compactly for it).
       if (identical(next, parsed) || written == text) {
-        return BinderUpdated(next, text, wrote: false, kept: kept);
+        return BinderUpdated(next, text, wrote: published != null, kept: kept);
       }
       // U4. Temporary file.
       if (!_isWritable(f.path)) {
@@ -528,8 +535,13 @@ class BinderStore {
             'The binder file keeps changing',
             kept: kept,
           );
-        // publishedUnconfirmed is only for page files (`.canvas`): unreachable.
         case ReplaceOutcome.changedKept || ReplaceOutcome.supersededKept || ReplaceOutcome.publishedUnconfirmed:
+          if (r.outcome == ReplaceOutcome.publishedUnconfirmed) {
+            // The temporary file became the binder file, whatever is there now.
+            published = written;
+            final path = tmp.path;
+            d.temps.removeWhere((t) => t.path == path);
+          }
           if (r.keptPath != null) kept.add(r.keptPath!);
           kept.addAll(r.alsoKept);
           last = BinderRefused(

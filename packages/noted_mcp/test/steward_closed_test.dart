@@ -237,6 +237,40 @@ void main() {
     expect(hrefs(boxId), 'noted:page/a000000000000002');
   });
 
+  // Class of area-data-integrity-3 2026-12-21, R-5: the user's block in a box
+  // the steward may append to, as another tool may write it.
+  test('a closed steward append keeps a user block\'s stored bytes', () async {
+    const user = r'{ "type": "paragraph", "data": {"delta": [{"insert":"\u0041 my words"}], "n": 12345678901234567890} }';
+    install();
+    approve();
+    final boxId = json(await call('create_box', {'page_id': Ids.binderPriv, 'content': '# Plan'}))['box']! as String;
+    final file = File(pagePath(Ids.binderPriv));
+    final page = readPage(file.readAsStringSync());
+    final box = page.node(boxId)! as BoxRecord;
+    final obj = RawObject.parse(box.data!.text);
+    final document = RawObject.parse(obj['document']!.text);
+    final kids = [for (final k in JsonSpanReader.readArray(document['children']!.text)) k.text, user];
+    final data1 = obj.set('document', document.set('children', RawJson.trusted('[${kids.join(',')}]')).toRaw()).toRaw();
+    file.writeAsStringSync(writePage(page.replaceNode(box.withContent(data: data1, dataVersion: 1, snapshotText: box.snapshotText, newRev: 'r-user'))));
+    final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'more', 'mode': 'append'});
+    expect(out.isError, isFalse, reason: out.text);
+    expect(file.readAsStringSync(), contains(user));
+  });
+
+  test('a closed inbox entry keeps another entry\'s stored bytes', () async {
+    const theirs = r'{ "id": "theirs", "text": "\u0041 note", "type": "finding", "status": "open", "n": 12345678901234567890, "by": {"kind": "user"} }';
+    install();
+    approve();
+    final file = File(pagePath(Ids.binderPage));
+    final page = readPage(file.readAsStringSync());
+    final box = page.node('inb')! as BoxRecord;
+    final data1 = RawObject.parse(box.data!.text).set('entries', const RawJson.trusted('[$theirs]')).toRaw();
+    file.writeAsStringSync(writePage(page.replaceNode(box.withContent(data: data1, dataVersion: 1, snapshotText: '', newRev: 'r-user'))));
+    final out = await call('add_inbox_entry', {'text': 'Found it', 'type': 'finding'});
+    expect(out.isError, isFalse, reason: out.text);
+    expect(file.readAsStringSync(), contains(theirs));
+  });
+
   test('a settlement that removed steward.text: a closed append adopts nothing and a later replace is refused, the user\'s text kept (R-1)', () async {
     install();
     approve();
