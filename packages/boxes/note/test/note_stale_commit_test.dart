@@ -227,6 +227,16 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('an outside change back to what the box was built with is shown, not typed over', (t) async {
+    final editor = await open(t, ['one']);
+    await type(editor, 0, 3, 'x');
+    expect(_lines(live()), ['onex']);
+    outside(['one']); // no build in between
+    await frames(t);
+    await type(ed(t), 0, 0, 'y');
+    expect(_lines(live()), ['yone']);
+  });
+
   testWidgets('typed in the frame after another device deleted the box: it is kept', (t) async {
     final editor = await open(t, ['one']);
     c.applyExternal(c.page.removeNode('n'), save: false);

@@ -233,8 +233,8 @@ class _StewardBoxState extends State<_StewardBox> {
   late final TextEditingController _rules;
   late StewardBoxData _shown;
 
-  /// The rules text of the last record that arrived (not our own edits): an
-  /// update that carries it again changed only the settings.
+  /// The rules text last shown or committed: an update that carries it again
+  /// changed only the settings.
   late String _arrived;
 
   @override
@@ -256,6 +256,7 @@ class _StewardBoxState extends State<_StewardBox> {
       // being typed: the draft stays, and goes into the record that arrived.
       final next = d.withRules(stewardRulesFromText(_rules.text));
       _shown = next;
+      _arrived = stewardRulesText(next);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && identical(_shown, next)) widget.box.commit(next);
       });
@@ -282,6 +283,7 @@ class _StewardBoxState extends State<_StewardBox> {
     if (_rules.text.trimRight() == stewardRulesText(_shown)) return;
     final next = _shown.withRules(stewardRulesFromText(_rules.text));
     _shown = next;
+    _arrived = stewardRulesText(next);
     widget.box.commit(next);
   }
 
