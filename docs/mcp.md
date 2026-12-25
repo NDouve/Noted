@@ -291,7 +291,7 @@ A user saves a code in Noted under a name (an alias); the AI passes the name as 
 
 ## The remote connector (`noted_connector`)
 
-`packages/noted_connector` is a second executable, for an AI that isn't on this computer, such as Claude on the web. It serves `list_pages`, `read_page`, `read_box`, `search` and `file_to_inbox` over HTTP (Streamable HTTP, 2025-11-25) behind OAuth, from binder folders in one folder of its computer. It takes no codes and has no steward tools. `noted_mcp` is unchanged by it and never reaches it.
+`packages/noted_connector` is a second executable, for an AI that isn't on this computer, such as Claude on the web. It serves `list_pages`, `read_page`, `read_box`, `search` and `file_to_inbox` over HTTP (Streamable HTTP, 2025-11-25) behind OAuth, from binder folders in one folder of its computer or on OneDrive. It takes no codes and has no steward tools. `noted_mcp` is unchanged by it and never reaches it.
 
 **What an AI sees.** Pages that are Open or Privileged in effect, in the binders its connection was given; no code is asked for. Guarded pages and locked binders are never served.
 
@@ -307,12 +307,14 @@ When two folders hold one binder, the one chosen in setup is read, and connectio
 dart compile exe packages\noted_connector\bin\noted_connector.dart -o noted_connector.exe
 noted_connector init --data-dir DIR
 noted_connector --data-dir DIR --binder-root DIR --public-origin https://noted.example.com [--listen 127.0.0.1] [--port 8787]
+noted_connector --data-dir DIR --storage onedrive --public-origin https://noted.example.com   # NOTED_MS_CLIENT_ID is set
+noted_connector health [--port 8787]
 ```
 
 - `init` makes the data folder and prints the owner key once. The connector keeps only its hash. `replace-owner` prints a new one and ends the owner's sessions; connections stay. Both need the server stopped. `init` takes a new or empty folder.
 - It speaks plain HTTP and listens on this computer only unless told otherwise. A tunnel or a proxy with a certificate gives it its public address and must pass the `Host` header on: another `Host` gets 421.
 - The data folder holds the connections, the hashes and the access log. It must be outside the binder folder and can't be a binder's folder or in one; a folder that isn't right is refused before anything is made in it, the lock included. On macOS and Linux the connector makes it for its owner only (0700, files 0600) and refuses to start when others can open it. On Windows the rights of the folder above apply, so keep it in your user profile. The start says which folder it uses.
-- One server at a time uses a data folder. Keep it on a local disk.
+- One server at a time uses a data folder. A start stops when the disk doesn't keep a second one out, as some network disks don't. `health` ends with 0 when a server on this computer answers.
 - A stop takes no new request and saves no further change, gives the running ones a moment to end, then lets the data folder go.
 
 ### Setting it up
@@ -323,13 +325,41 @@ In Claude, add a custom connector with the address `https://noted.example.com/mc
 
 Claude's own callback and callbacks on this computer (Claude Code) are allowed; another app's callback address is added in setup.
 
-### How it protects itself
+### Binders on OneDrive
 
+The server needs an app registration of your own at Microsoft, for personal and work accounts, with public client flows allowed. Its id goes in `NOTED_MS_CLIENT_ID`; there is no app secret.
+
+In setup, choose OneDrive as the storage, sign in, then choose the binder folders. The sign-in shows a code to enter at Microsoft's page, on any device. The refresh token is stored in the data folder, each new one on disk before the old one is dropped. A work or school account can be read, but nothing will be filed there.
+
+- **The copy.** The chosen folders are copied to `cache` in the data folder: the binder files and pages, never attachments. All of them are copied, whatever connections were given, because a page that is in two folders must be known. Nothing is written on OneDrive.
+- **A call** first asks OneDrive for changes and waits at most three minutes. A page that got a restriction on OneDrive is read no more from then on.
+- **Out of reach.** The answer comes from the copy, however old, and says when it was made and that later changes, new restrictions included, aren't in it. A copy whose last round didn't finish is never served: the call answers `storage_unavailable`. So does every call while Microsoft takes no sign-in, until the owner signs in again.
+- **Removed on OneDrive, removed here**, however many at once: the server has nobody to ask.
+- **Sign-out**, another account, or a folder that isn't chosen any more ends what is served from it at once, then deletes its copy. Only files the server made are deleted; anything else stays and is named in setup. Another account starts with no folders and no permissions.
+
+### In a container
+
+For Linux x64. No image is published; build it from the root of the repository:
+
+```sh
+docker build --platform linux/amd64 -f packages/noted_connector/Dockerfile -t noted_connector .
+docker volume create noted-data
+docker run --rm -v noted-data:/data noted_connector init --data-dir /data
+docker run -d --name noted --restart unless-stopped --stop-timeout 30 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m \
+  -v noted-data:/data -p 127.0.0.1:8787:8787 -e NOTED_MS_CLIENT_ID=ID \
+  noted_connector --data-dir /data --storage onedrive --public-origin https://noted.example.com --listen 0.0.0.0
+```
+
+It runs as user 10001, who owns the volume, and has no shell. The volume holds the connections, the refresh token and the copies in the clear: keep it on a disk of the computer, and don't share it. For `replace-owner`, stop the container and run it as `init` above.
+
+### How it protects itself
 - **Tokens.** An access token lasts an hour, a code five minutes and one use. PKCE (S256) and the `resource` are required. A refresh gives a new pair; repeating the last refresh gives the same pair, and using an older one ends the connection's tokens. Only hashes are stored.
 - **The journal.** Every change is a row in a hash chain, flushed before it counts. A start repairs only what was never confirmed (one torn last line) and keeps the damaged file; anything else that doesn't fit stops the start and changes nothing, not even that line.
-- **The one address it contacts** is a client's metadata address: HTTPS, public addresses only, all checked and then connected to in turn without asking the name again, no redirects, 64 KiB, 5 seconds.
+- **Microsoft.** With OneDrive it contacts `login.microsoftonline.com` and `graph.microsoft.com`, and without a token the addresses Graph gives for a file's content. Only the first gets the refresh token, and only the second the access token. The sign-in allows writing, which this version never does.
+- **The other address it contacts** is a client's metadata address: HTTPS, public addresses only, all checked and then connected to in turn without asking the name again, no redirects, 64 KiB, 5 seconds.
 - **The access log** (`access-log.jsonl`) has the time, connection, tool, binder and outcome of each tool call, refused ones too, never what was sent, a page's text, a phrase or a token. The binder is the one that was read. A call that can't be logged gives nothing.
 - **Project phrases** are worked out two at a time, connections taking turns; nothing is refused for coming often.
 - **A long answer** is cut to what Claude takes and names the boxes that are cut or missing, to be read with `read_box`. The rest of a single box that is too long can't be read here.
 
-Tests, in `packages/noted_connector/test`: `client_test.dart` runs a client from its first 401 to a filing and through a restart, `security_test.dart` the races and the search for secrets in every output, and `invariant_test.dart` pins which library may open a socket or write a file.
+Tests, in `packages/noted_connector/test`: `client_test.dart` runs a client from its first 401 to a filing and through a restart, `security_test.dart` the races and the search for secrets in every output, `invariant_test.dart` pins which library may open a socket or write a file, and `onedrive_test.dart` runs against a fake Microsoft. `.github/scripts/connector_container.sh`, a CI job, runs `container_client.dart` against the container without a network.
