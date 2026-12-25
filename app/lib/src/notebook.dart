@@ -11958,8 +11958,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _pathId[_key(e.path)] = e.meta.id;
         _recordStamp(_key(e.path), e.stamp);
         if (e.conflicted) _conflicts.add(e.meta.id);
-        final m = await File(e.path).lastModified();
-        if (m.isAfter(latest)) latest = m;
+        try {
+          final m = await File(e.path).lastModified();
+          if (m.isAfter(latest)) latest = m;
+        } on FileSystemException {
+          // Moved aside by a save under way: only the last-edited time misses it.
+        }
       }
       section.lastEdited = latest;
       return section;
@@ -17178,8 +17182,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [inFlightForTest].
   final Map<String, int> _flights = {};
 
-  // Readings of a steward's files running now (not counted in
-  // [inFlightForTest]); a delete of a binder copy waits for them.
+  // Readings of a steward's files running now; a delete of a binder copy waits
+  // for them.
   int _stewardReads = 0;
 
   // The steward's reads of page files running now: a save waits for them (and
@@ -17239,17 +17243,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// check of an attachment file. A test that deletes the notebook's folder
   /// waits for null first (`test/support/notebook_folder.dart`). A disposed
   /// notebook's timers are cancelled, so a change it never saved is not
-  /// running.
+  /// running; a write that started still is, also on a detached save chain.
   @visibleForTesting
   String? get inFlightForTest {
     final parts = <String>[
-      if (!_disposed) ?unsavedDescription,
+      if (!_disposed)
+        ?unsavedDescription
+      else
+        for (final w in _unfinished) '$w started and not finished',
       if (!_chain.isIdle) 'the save chain has a job queued or running',
       if (!_disposed && (_debounce.isNotEmpty || (_rootDebounce?.isActive ?? false))) 'a watcher debounce timer pending',
       for (final e in _flights.entries) '${e.key}${e.value > 1 ? ' x${e.value}' : ''} running',
       // A page write's whole life (its wait for readings, the folder lock, the
       // replace), live or hung: settling must not pass it by.
       if (_pageTickets.isNotEmpty) '${_pageTickets.length} page write ticket(s) running',
+      // A whole reading, its folder listings included.
+      if (_stewardReads > 0) '$_stewardReads steward reading(s)',
       if (_stewardPageReaders > 0) '$_stewardPageReaders steward page reading(s)',
       if (_runningChecks() > 0) '${_runningChecks()} attachment file checks running',
     ];

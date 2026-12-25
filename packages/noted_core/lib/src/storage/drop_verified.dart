@@ -23,6 +23,20 @@ class _NoStampsHere {
   String toString() => 'noStampsHere';
 }
 
+/// The waits before each further try of [dropVerified]'s delete while another
+/// process has the file open ([isSharingViolation]).
+const List<Duration> _deleteDelays = [
+  Duration(milliseconds: 50),
+  Duration(milliseconds: 100),
+  Duration(milliseconds: 200),
+  Duration(milliseconds: 400),
+];
+
+/// A test seam: true (or false) decides whether a failed delete in
+/// [dropVerified] counts as a Windows sharing violation on any platform. Null
+/// in production (the platform decides).
+bool? debugDeleteSharingAsWindows;
+
 /// What [dropVerified] did.
 enum DropKind {
   /// The verified file was deleted.
@@ -58,7 +72,8 @@ class DropResult {
   final Object? error;
 
   /// What `publicationHolds` answered, asked once on whichever way out was
-  /// taken; false for a throw. Null when no publication check was asked for.
+  /// taken (again with each further try of the delete); false for a throw. Null
+  /// when no publication check was asked for.
   final bool? publicationHeld;
 
   /// [DropKind.keep] only: the kept file passed the final content check (and
@@ -80,6 +95,11 @@ class DropResult {
 /// for anything that is not the expected content (missing, not downloaded,
 /// different); it throws a [FileSystemException] only for a failure worth
 /// trying again (a lock), which redoes the whole check a few times.
+///
+/// A delete refused with a sharing violation is tried again a few times, each
+/// after the whole check; then the file is [DropKind.failed], as for any other
+/// error. [beforeFinalCheck] and [afterFinalRead] belong to the drop, not to a
+/// delete's try: neither runs again on a further one. Every check does.
 ///
 /// [publicationHolds] (R-2, 0128, 0210), when given, says synchronously whether
 /// the target still holds exactly what was published over the aside. It is
@@ -182,94 +202,107 @@ Future<DropResult> dropVerified(
               FileSystemEntityType.notFound
       ? aside.path
       : null;
-  // V2 (re-check), V3 (redundancy again) and V4 (delete). The reads and stats
-  // are tried again a few times on an I/O error (a sync client may hold the
-  // file for a moment) before the file is kept.
   var keep = false;
   // The drop still holds the verified bytes (it may be kept below only for the
   // publication's sake, or the caller's coordination).
   var verified = false;
   bool? publication;
-  var asked = false;
-  try {
-    if (beforeFinalCheck != null) await beforeFinalCheck(drop.path);
-    // The last steps run synchronously, and nothing is awaited from there to
-    // the unlink (a mitigation, not a guarantee across processes): the
-    // publication's read, then the drop's, then [stillRedundant]. A throw from
-    // the drop's read (a lock held for a moment) redoes the whole check, up to
-    // the retry count, before the file is kept.
-    for (var attempt = 1;; attempt++) {
-      final first = await _retryIo(drop.stat);
-      if (first.type == FileSystemEntityType.notFound) {
-        return DropResult(DropKind.vanished, late: lateOf(), publicationHeld: held());
-      }
-      if (first.type != FileSystemEntityType.file) {
-        keep = true;
-        break;
-      }
-      final equal = await _retryIo(() => matches(drop));
-      if (afterFinalRead != null) await afterFinalRead(drop.path);
-      final second = await _retryIo(drop.stat);
-      keep = !equal ||
-          second.type != FileSystemEntityType.file ||
-          second.size != first.size ||
-          second.modified != first.modified;
-      if (keep) break;
-      // 1. The publication, read whole between two identity stamps.
-      // Its answer counts only once this try is through step 3 (verification
-      // R-2, VR-2): a throw before that (the final read, on the last try too,
-      // or [stillRedundant]), and a retry that ends before its own check,
-      // leave the publication unconfirmed.
-      var confirmed = held();
-      asked = true;
-      publication = publicationHolds == null ? null : false;
-      // 2. The drop: its stamp, its final read, then the redundancy check.
-      final Object? dropStamp = stamped ? stamp(drop.path) : null;
-      if (contradicts(published, dropStamp)) confirmed = false;
-      try {
-        keep = !matchesSync(drop);
-      } on FileSystemException {
-        if (attempt >= 4) {
+  Object? failure;
+  for (var removal = 0;; removal++) {
+    keep = false;
+    verified = false;
+    publication = null;
+    published = null;
+    var asked = false;
+    // V2 (re-check), V3 (redundancy again) and V4 (delete). The reads and stats
+    // are tried again a few times on an I/O error (a sync client may hold the
+    // file for a moment) before the file is kept.
+    try {
+      if (removal == 0 && beforeFinalCheck != null) await beforeFinalCheck(drop.path);
+      // The last steps run synchronously, and nothing is awaited from there to
+      // the unlink (a mitigation, not a guarantee across processes): the
+      // publication's read, then the drop's, then [stillRedundant]. A throw from
+      // the drop's read (a lock held for a moment) redoes the whole check, up to
+      // the retry count, before the file is kept.
+      for (var attempt = 1;; attempt++) {
+        final first = await _retryIo(drop.stat);
+        if (first.type == FileSystemEntityType.notFound) {
+          return DropResult(DropKind.vanished, late: lateOf(), publicationHeld: held());
+        }
+        if (first.type != FileSystemEntityType.file) {
           keep = true;
           break;
         }
-        await Future<void>.delayed(Duration(milliseconds: 25 * attempt));
-        continue;
-      }
-      if (!keep && stillRedundant != null && !stillRedundant()) keep = true;
-      if (!keep && stamped && dropStamp == null) keep = true;
-      verified = !keep;
-      // 3. Both identities once more, right before the unlink.
-      if (stamped) {
-        final dropNow = stamp(drop.path);
-        if (confirmed == true &&
-            publicationPath != null &&
-            (stamp(publicationPath) != published || contradicts(published, dropNow))) {
-          confirmed = false;
+        final equal = await _retryIo(() => matches(drop));
+        if (removal == 0 && afterFinalRead != null) await afterFinalRead(drop.path);
+        final second = await _retryIo(drop.stat);
+        keep = !equal ||
+            second.type != FileSystemEntityType.file ||
+            second.size != first.size ||
+            second.modified != first.modified;
+        if (keep) break;
+        // 1. The publication, read whole between two identity stamps.
+        // Its answer counts only once this try is through step 3 (verification
+        // R-2, VR-2): a throw before that (the final read, on the last try too,
+        // or [stillRedundant]), and a retry that ends before its own check,
+        // leave the publication unconfirmed.
+        var confirmed = held();
+        asked = true;
+        publication = publicationHolds == null ? null : false;
+        // 2. The drop: its stamp, its final read, then the redundancy check.
+        final Object? dropStamp = stamped ? stamp(drop.path) : null;
+        if (contradicts(published, dropStamp)) confirmed = false;
+        try {
+          keep = !matchesSync(drop);
+        } on FileSystemException {
+          if (attempt >= 4) {
+            keep = true;
+            break;
+          }
+          await Future<void>.delayed(Duration(milliseconds: 25 * attempt));
+          continue;
         }
-        if (!keep && dropNow != dropStamp) {
-          keep = true;
-          verified = false;
+        if (!keep && stillRedundant != null && !stillRedundant()) keep = true;
+        if (!keep && stamped && dropStamp == null) keep = true;
+        verified = !keep;
+        // 3. Both identities once more, right before the unlink.
+        if (stamped) {
+          final dropNow = stamp(drop.path);
+          if (confirmed == true &&
+              publicationPath != null &&
+              (stamp(publicationPath) != published || contradicts(published, dropNow))) {
+            confirmed = false;
+          }
+          if (!keep && dropNow != dropStamp) {
+            keep = true;
+            verified = false;
+          }
         }
+        publication = confirmed;
+        break;
       }
-      publication = confirmed;
-      break;
+    } catch (_) {
+      keep = true;
     }
-  } catch (_) {
-    keep = true;
-  }
-  // Asked on every way out whatever the aside's own verdict, so the caller
-  // learns about the target too.
-  if (!asked) publication = held();
-  if (publication == false) keep = true;
-  if (!keep && stillAllowed != null && !stillAllowed()) keep = true;
-  Object? failure;
-  if (!keep) {
-    try {
-      drop.deleteSync();
-    } on FileSystemException catch (e) {
-      failure = e;
+    // Asked on every way out whatever the aside's own verdict, so the caller
+    // learns about the target too.
+    if (!asked) publication = held();
+    if (publication == false) keep = true;
+    if (!keep && stillAllowed != null && !stillAllowed()) keep = true;
+    if (!keep) {
+      try {
+        drop.deleteSync();
+      } on FileSystemException catch (e) {
+        // Someone has the file open for a moment (a sweep reading it): after a
+        // wait, the whole check again and then the delete.
+        if (isSharingViolation(e, windows: debugDeleteSharingAsWindows) && removal < _deleteDelays.length) {
+          await Future<void>.delayed(_deleteDelays[removal]);
+          continue;
+        }
+        failure = e;
+      }
     }
+    break;
   }
   final lateFile = lateOf();
   if (failure != null) {
