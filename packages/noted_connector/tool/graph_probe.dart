@@ -267,13 +267,20 @@ final class GraphProbe {
   Future<void> _repeated() async {
     final mine = _next(), theirs = _next();
     _is(await inbox.replace(_folder, await _own(), mine, _yes), RemoteWriteEnd.landed, 'the first commit');
-    final landed = await _holds(mine, 'the first commit\'s file');
-    await _steps.repeatCommit();
-    final after = await _own();
-    if (after.version != landed.version) throw const _Failed('the repeated commit wrote again');
+    await _holds(mine, 'the first commit\'s file');
+    await _repeat(mine);
     await _put(theirs);
-    await _steps.repeatCommit();
-    await _holds(theirs, 'the later edit');
+    await _repeat(theirs);
+  }
+
+  // Sends the commit again while the inbox holds [bytes]. Only a 404 or a 412 says that
+  // it was refused: after another answer, a file that is unchanged proves nothing.
+  Future<void> _repeat(Uint8List bytes) async {
+    final before = await _own();
+    final status = await _steps.repeatCommit();
+    final after = await _holds(bytes, 'what was there before the repeated commit');
+    if (after.version != before.version) throw const _Failed('the repeated commit wrote again');
+    if (status != 404 && status != 412) throw _Failed('the repeated commit: HTTP $status; only 404 or 412 shows that it was refused');
   }
 
   static String _lastLine(Uint8List bytes) => const LineSplitter().convert(utf8.decode(bytes)).last;
@@ -369,7 +376,8 @@ final class _Steps extends http.BaseClient {
     return answer;
   }
 
-  Future<void> repeatCommit() async {
+  /// Sends the last commit again, and gives the status of the answer.
+  Future<int> repeatCommit() async {
     final commit = sent.last;
     final again = await _inner.send(
       http.Request(commit.method, commit.url)
@@ -377,5 +385,6 @@ final class _Steps extends http.BaseClient {
         ..bodyBytes = commit.bodyBytes,
     );
     await again.stream.drain<void>();
+    return again.statusCode;
   }
 }
