@@ -1240,10 +1240,12 @@ void main() {
         "Noted can't read its binder list. Binders and extra page folders stay hidden until it can be read.";
     const emptyList = '{"format":1,"binders":[],"binderIds":{}}';
 
+    // The notice, and what refuses a change.
     String damagedNote([File? f]) =>
         "Noted's binder list (binders.json in ${(f ?? settingsFile()).parent.path}) is damaged, so binders and "
-        "extra page folders are hidden and can't be added or removed. Put back a readable copy, or delete the "
-        'file to start a new list; your binder and page folders are not changed.';
+        "extra page folders are hidden and can't be added or removed. Your binder and page folders are not changed. "
+        'Put back a readable copy of the file, or rename it to start a new list and open your binders and page '
+        'folders again.';
 
     List<String> heldNotes(Notebook nb) => [
       for (final n in nb.discoveryNotes)
@@ -1377,6 +1379,9 @@ void main() {
     for (final (name, bytes) in [
       ('{oops', utf8.encode('{oops')),
       ('invalid UTF-8', [0xff, 0xfe, 0x7b]),
+      ('empty', <int>[]),
+      ('cut short', utf8.encode('{"format":1,"binders":["')),
+      ('zeroed', List.filled(64, 0)),
     ]) {
       test('2: a damaged list ($name) is never renamed or replaced, and discovery records nothing', () async {
         await binderAt('binders/U', a1);
@@ -1386,8 +1391,8 @@ void main() {
         expect(nb.settingsHoldForTest, 'damaged');
         expect(nb.binders, isEmpty);
         expect(heldNotes(nb), [damagedNote()]);
-        await refused(() => nb.createBinder());
-        await refused(() => nb.addBinder(at('other/B2')));
+        await refused(() => nb.createBinder(), damagedNote());
+        await refused(() => nb.addBinder(at('other/B2')), damagedNote());
         await Future<void>.delayed(const Duration(milliseconds: 150)); // folder ticks
         await nb.discoverBinders();
         expect(nb.binders, isEmpty);
@@ -1410,6 +1415,10 @@ void main() {
         for (final word in ['reinstall', 'not changed', 'unchanged', 'kept', 'safe']) {
           expect(text, isNot(contains(word)));
         }
+        await refused(
+          () => nb.createBinder(),
+          "Noted can't read its binder list, so binders and extra page folders can't be added or removed.",
+        );
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }
@@ -1722,15 +1731,16 @@ void main() {
       expect(settingsFile().readAsBytesSync(), before);
     });
 
-    test('9: the cause changes between retries: the notice follows it, the refusal stays', () async {
+    test('9: the cause changes between retries: the notice follows it, and so does the refusal', () async {
       settingsFile().writeAsStringSync('{"format":1,"binders":[]}');
       final (nb, hooks) = await startHeld();
       expect(heldNotes(nb), [lockedNote]);
+      await refused(() => nb.addBinder(at('other/B2')));
       hooks.locked = false;
       settingsFile().writeAsStringSync('{oops');
       expect(await nb.retrySettings(), isFalse);
       expect(heldNotes(nb), [damagedNote()]);
-      await refused(() => nb.addBinder(at('other/B2')));
+      await refused(() => nb.addBinder(at('other/B2')), damagedNote());
       settingsFile().writeAsStringSync('{"format":1,"binders":[]}');
       expect(await nb.retrySettings(), isTrue);
       expect(heldNotes(nb), isEmpty);

@@ -22,6 +22,7 @@ import 'ai/ai_merge_service.dart';
 import 'ai/approval_attention.dart';
 import 'app_settings.dart';
 import 'attachment_copy.dart';
+import 'autosave_timer.dart';
 import 'device_storage.dart';
 import 'export/exclusive_create.dart';
 import 'icloud_folders.dart';
@@ -36,6 +37,7 @@ import 'working_copies.dart';
 part 'notebook_inbox.dart';
 part 'notebook_steward.dart';
 part 'notebook_tracker.dart';
+part 'notebook_unfinished.dart';
 
 /// Where page files live in Prototype 1: one local folder (0007).
 ///
@@ -1106,6 +1108,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     this.store,
     this.modules, {
     this.saveDelay = const Duration(milliseconds: 500),
+    this.longestSaveWait = const Duration(seconds: 5),
     this.bindersFile,
     this.pickFolder,
     this.storeFactory = PageStore.new,
@@ -2755,6 +2758,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final ModuleRegistry modules;
   final Duration saveDelay;
 
+  /// How long an unsaved change waits for its autosave at most, while typing
+  /// never pauses for [saveDelay] (never less than that).
+  final Duration longestSaveWait;
+
   /// Where the list of binder folders is kept; null keeps it in memory only.
   final File? bindersFile;
 
@@ -2973,7 +2980,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   NotedPage? _pendingSave;
   int _pendingSeq = 0;
-  Timer? _saveTimer;
+  AutosaveTimer? _saveTimer;
   final List<String> _unfinished = []; // queued writes not yet done, for unsavedDescription
   DeletedPages? _lastDeleted;
 
@@ -4053,6 +4060,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return true;
   }
 
+  // What the notice and a refused change say while the list [f] is damaged. The
+  // file is renamed, not deleted: its extra page folders are listed nowhere else.
+  static String _damagedListText(File f) =>
+      "Noted's binder list (binders.json in ${f.parent.path}) is damaged, so binders and extra page folders "
+      "are hidden and can't be added or removed. Your binder and page folders are not changed. Put back a readable "
+      'copy of the file, or rename it to start a new list and open your binders and page folders again.';
+
   // The notice for the "Can't open" list while the list is held.
   List<UnreadablePage> get _heldNotes {
     final held = _readHold;
@@ -4073,10 +4087,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else if (isMobilePlatform) {
       text = "Noted can't read its binder list. Binders and extra page folders stay hidden until it can be read.";
     } else {
-      text =
-          "Noted's binder list (binders.json in ${f.parent.path}) is damaged, so binders and extra page folders "
-          "are hidden and can't be added or removed. Put back a readable copy, or delete the file to start a new "
-          'list; your binder and page folders are not changed.';
+      text = _damagedListText(f);
     }
     return [UnreadablePage(f.path, text)];
   }
@@ -9775,6 +9786,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw const NotebookException('Noted is still loading its binder list. Try again in a moment.');
     }
     unawaited(retrySettings());
+    // A damaged list stays so until the file is put right: trying again is no help
+    // (one that is being looked for, or was read since, is).
+    final f = bindersFile;
+    if (held == _SettingsHold.damaged && _absentSince == null && !_adoptBlocked && f != null) {
+      throw NotebookException(
+        isMobilePlatform
+            ? "Noted can't read its binder list, so binders and extra page folders can't be added or removed."
+            : _damagedListText(f),
+      );
+    }
     throw const NotebookException("Noted can't read its binder list right now. Try again in a moment.");
   }
 
@@ -11409,8 +11430,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (_disposed || !identical(_binders[path], section)) return;
     }
-    // A held folder's kept changes stay in recovery; the user is told first.
-    final keptPages = section._hold != null ? heldPagesFor(path) : 0;
+    // The changes kept for a folder that is held or away stay in recovery; the user
+    // is told first.
+    final keptPages = section._hold != null || !section.available ? heldPagesFor(path) : 0;
     if (keptPages > 0) {
       if (!await _ask(UserQuestion.removeWithKeptChanges, '$keptPages')) throw const LeaveCancelled();
       if (_disposed || !identical(_binders[path], section)) return;
@@ -11656,10 +11678,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   /// The app is being hidden (on a phone, the last chance): takes what the open
-  /// cover has typed, tries each pending cover change once, then writes
-  /// unsaved edits as [flush] does.
+  /// cover has typed and the drafts of the open page, tries each pending cover change
+  /// once, then writes unsaved edits as [flush] does.
   Future<void> coverHidden() async {
     _takeCoverTyping();
+    _current?.commitOpenEditors();
     _queueCoverTries(force: true);
     await flush();
   }
@@ -17327,9 +17350,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _rebuildTree();
     }
     _setConflict(page.id, hasConflicts(page));
-    _saveTimer?.cancel();
     // Made outside any job that changed the page: the job doesn't wait for it.
-    _saveTimer = _spawnOutside(() => Timer(saveDelay, () => unawaited(flush())));
+    _spawnOutside(() {
+      final t = _saveTimer;
+      if (t != null) return t.changed();
+      _saveTimer = AutosaveTimer(pause: saveDelay, longest: longestSaveWait, onDue: () => unawaited(_autosave()));
+    });
+  }
+
+  // The autosave is due. It waits for the jobs running now, so saves slower than
+  // the typing never pile up: one save takes all that was typed meanwhile.
+  Future<void> _autosave() async {
+    if (!_chain.isIdle) await _chain.idle;
+    if (!_disposed) await flush();
   }
 
   /// A test seam (tracing only): told, for each save, how it was queued and
@@ -18312,7 +18345,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // result has been read back and checked. An entry that can't be applied
   // stays. A busy page, and a page being edited, are skipped (R-1 v5): its
   // own session holds its edits.
-  Future<void> _recoverPending({String? onlyLoc}) => _inFlight('recoverPending', () => _recoverPendingInner(onlyLoc: onlyLoc));
+  Future<void> _recoverPending({String? onlyLoc}) => _inFlight('recoverPending', () async {
+    await _recoverPendingInner(onlyLoc: onlyLoc);
+    _lookAtUnfinished(onlyLoc: onlyLoc);
+  });
+
+  // Page temps found by the scans, and those listed (notebook_unfinished.dart).
+  final Set<String> _pageTemps = {};
+  final Set<String> _pageTempAsides = {};
+  final Set<String> _pageCopies = {};
+  final Map<String, _SeenPage> _seenPages = {};
+  List<_Unfinished> _unfinishedSaves = const [];
+  final Map<String, Future<void>> _unfinishedRuns = {}, _unfinishedWaiting = {};
+  bool _keepingUnfinished = false;
 
   Future<void> _recoverPendingInner({String? onlyLoc}) async {
     final rec = _recovery;
@@ -18447,6 +18492,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final key = _entryKey(e);
     final path = _entryPath(e);
     try {
+      if (!await _tempGoneFor(rec, e)) return false;
       if (await _recoverEntry(rec, e, loc)) {
         _replayProblems.remove(key);
         _replayHardFailure.remove(e.pageId);
@@ -20811,15 +20857,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (oc != null && of != null && _orphanLoc != null && !registered.containsKey(oc) && _key(File(of).parent.path) == dir) {
         registered[oc] = of;
       }
-      // The coordination check is taken in the step that decides to sweep (t2c):
-      // the arguments below are evaluated with no await between. The scan asks
-      // the check again after each await and before each OS call of the sweep.
+      // The coordination check is taken in the step that decides to sweep (t2c),
+      // with no await between. The scan asks the check again after each await and
+      // before each OS call of the sweep.
+      final maySweep = sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? ''));
+      final expect = captureCoordinationCheck([st.directory.path]);
+      if (_mayTouch(st.directory.path)) await _findUnfinished(st, sweep: maySweep, expect: expect);
       final entries = await st.scan(
         createFolder: createFolder && !_pullOnly(st.directory.path),
         stamps: true,
-        sweep: sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? '')),
+        sweep: maySweep,
         registered: registered,
-        expect: captureCoordinationCheck([st.directory.path]),
+        expect: expect,
         stillAllowed: () => !_disposed,
       );
       // A chosen file that now holds another page: the open or a busy page

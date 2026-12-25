@@ -366,6 +366,10 @@ enum UserQuestion {
   /// them too.
   deleteKept,
 
+  /// Throwing away the changes of the open page that couldn't be saved (its bar's
+  /// Discard changes). True: discard.
+  discardChanges,
+
   /// Discarding the changes kept for a page that can't be saved. True: discard.
   discardKept,
 
@@ -397,6 +401,10 @@ enum UserQuestion {
   /// Deleting an AI write held back, from its row under "Can't open". True:
   /// delete.
   discardHeldAiWrite,
+
+  /// Deleting a page save that was never finished, from its row under "Can't
+  /// open". True: delete.
+  deleteUnfinishedSave,
 }
 
 /// A page whose edits were put in recovery on leaving it: the window shows a

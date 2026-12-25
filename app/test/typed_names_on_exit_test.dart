@@ -1,0 +1,248 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// A name being typed is taken when its field is left without losing the focus:
+// the window closes or hides, or the page's folder goes away. The names typed
+// in a box (a sheet's, a flow item's) are in the drafts tests of their boxes.
+
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/notebook_folder.dart';
+import 'support/settle_saves.dart';
+import 'support/trouble_world.dart';
+
+void main() {
+  const titleKey = ValueKey('page-title-field');
+  final sep = Platform.pathSeparator;
+  late Directory root, work;
+  late FailStore store;
+  late Notebook nb;
+
+  Future<void> start(WidgetTester t, {bool binder = false}) async {
+    await t.runAsync(() async {
+      root = await Directory.systemTemp.createTemp('noted_typed_names');
+      work = await Directory('${root.path}${sep}Work').create();
+      store = FailStore(await Directory('${root.path}${sep}pages').create());
+      nb = Notebook(
+        store,
+        buildModules(),
+        // Nothing is saved by the clock, so only the way out itself saves.
+        saveDelay: const Duration(minutes: 10),
+        bindersFile: File('${root.path}${sep}binders.json'),
+        recoveryDirectory: Directory('${root.path}${sep}recovery'),
+        backoffFirst: const Duration(minutes: 10),
+        folderCheckInterval: Duration.zero,
+      );
+      await nb.load();
+      if (binder) await nb.addBinder(work.path);
+    });
+    await t.pumpWidget(NotedApp(notebook: nb));
+    await t.pump();
+  }
+
+  // Runs [action] to its end with frames and real file work.
+  Future<T> run<T>(WidgetTester t, Future<T> Function() action) async {
+    T? value;
+    var done = false;
+    final future = action().then((v) {
+      value = v;
+      done = true;
+    });
+    for (var i = 0; i < 1000 && !done; i++) {
+      await t.pump(const Duration(milliseconds: 10));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+    }
+    await future;
+    return value as T;
+  }
+
+  Future<void> typeIn(WidgetTester t, Key field, String text) async {
+    await t.enterText(find.byKey(field), text);
+    await t.pump();
+  }
+
+  String shown(WidgetTester t, Key field) => t.widget<TextField>(find.byKey(field)).controller!.text;
+
+  Future<void> end(WidgetTester t) async {
+    await t.pumpWidget(const SizedBox());
+    await settleSaves(t, nb);
+    await t.runAsync(() async {
+      nb.dispose();
+      await deleteTestFolder(root);
+    });
+  }
+
+  Future<String> titleOnDisk(WidgetTester t, String id) async =>
+      (await t.runAsync(() async => (await PageStore(nb.store.directory).load(id)).meta.title))!;
+
+  testWidgets('a page title being typed is saved when the window closes', (t) async {
+    await start(t);
+    final id = nb.currentId!;
+    await typeIn(t, titleKey, 'Alpha');
+    expect(await run(t, () => saveBeforeExit(nb)), isTrue);
+    expect(await titleOnDisk(t, id), 'Alpha');
+    await end(t);
+  });
+
+  testWidgets('an empty title leaves the page\'s title when the window closes, and is put back on focus loss', (t) async {
+    await start(t);
+    final id = nb.currentId!;
+    await run(t, () => nb.rename(id, 'Old'));
+    await run(t, nb.flush);
+    await typeIn(t, titleKey, '  ');
+    expect(await run(t, () => saveBeforeExit(nb)), isTrue);
+    expect(await titleOnDisk(t, id), 'Old');
+    FocusManager.instance.primaryFocus!.unfocus();
+    await t.pump();
+    expect(shown(t, titleKey), 'Old');
+    await end(t);
+  });
+
+  testWidgets('hiding the app leaves a title that is empty for the moment as it is', (t) async {
+    await start(t);
+    final id = nb.currentId!;
+    await run(t, () => nb.rename(id, 'Old'));
+    await typeIn(t, titleKey, '');
+    await run(t, nb.coverHidden);
+    await t.pump();
+    expect(shown(t, titleKey), '');
+    expect(await titleOnDisk(t, id), 'Old');
+    await typeIn(t, titleKey, 'New');
+    await run(t, nb.coverHidden);
+    expect(await titleOnDisk(t, id), 'New');
+    await end(t);
+  });
+
+  // A page renamed on another device while its title field has the focus.
+  group('renamed outside while the title has the focus,', () {
+    late String id;
+
+    Future<void> renamedOutside(WidgetTester t, {String? typed}) async {
+      await start(t);
+      id = nb.currentId!;
+      await run(t, () => nb.rename(id, 'Old'));
+      await run(t, nb.flush);
+      await t.pump();
+      await t.tap(find.byKey(titleKey));
+      await t.pump();
+      if (typed != null) await typeIn(t, titleKey, typed);
+      final f = File(store.pathFor(id));
+      await t.runAsync(() async => f.writeAsStringSync((await f.readAsString()).replaceFirst('Old', 'Theirs')));
+      await run(t, () => nb.checkFile(f.path));
+      expect(nb.current!.page.meta.title, 'Theirs');
+      expect(shown(t, titleKey), typed ?? 'Old');
+    }
+
+    final ways = <String, Future<void> Function(WidgetTester)>{
+      'the window closes': (t) => run(t, () => saveBeforeExit(nb)),
+      'the app hides': (t) => run(t, nb.coverHidden),
+      'another page is opened': (t) => run(t, nb.createPage),
+      'the field loses the focus': (t) async {
+        FocusManager.instance.primaryFocus!.unfocus();
+        await t.pump();
+        expect(shown(t, titleKey), isNot('Old'));
+      },
+    };
+    for (final MapEntry(key: way, value: leave) in ways.entries) {
+      testWidgets('an untouched title does not undo it when $way', (t) async {
+        await renamedOutside(t);
+        await leave(t);
+        await t.pump();
+        await run(t, nb.flush);
+        expect(await titleOnDisk(t, id), 'Theirs');
+        await end(t);
+      });
+
+      testWidgets('a title typed wins when $way', (t) async {
+        await renamedOutside(t, typed: 'Mine');
+        await leave(t);
+        await t.pump();
+        await run(t, nb.flush);
+        expect(await titleOnDisk(t, id), 'Mine');
+        await end(t);
+      });
+    }
+  });
+
+  testWidgets('a page title being typed is saved when the app hides', (t) async {
+    await start(t);
+    final id = nb.currentId!;
+    await typeIn(t, titleKey, 'Alpha');
+    await run(t, nb.coverHidden);
+    expect(await titleOnDisk(t, id), 'Alpha');
+    await end(t);
+  });
+
+  testWidgets('a page title being typed stays in the page when its folder goes away, and lands when it is back', (t) async {
+    await start(t, binder: true);
+    await run(t, () => nb.createPage(binderPath: nb.binders.single.path));
+    await run(t, nb.flush);
+    await t.pump();
+    await typeIn(t, titleKey, 'Alpha');
+    await t.runAsync(() => work.rename('${root.path}${sep}Elsewhere'));
+    await run(t, nb.checkFolders);
+    expect(nb.readOnlyReason, isNotNull);
+    expect(nb.current!.page.meta.title, 'Alpha');
+    expect(shown(t, titleKey), 'Alpha');
+    await t.runAsync(() => Directory('${root.path}${sep}Elsewhere').rename(work.path));
+    await run(t, nb.checkFolders);
+    await run(t, nb.flush);
+    expect(File('${work.path}$sep${nb.currentId}.canvas').readAsStringSync(), contains('Alpha'));
+    await end(t);
+  });
+
+  testWidgets('after a quit that was cancelled, what is typed next is taken too', (t) async {
+    await start(t);
+    final id = nb.currentId!;
+    await typeIn(t, titleKey, 'Alpha');
+    // Neither the page nor recovery can be written, and the user stays.
+    store.failWith = accessDenied();
+    final recovery = File('${root.path}${sep}recovery');
+    await t.runAsync(() async {
+      if (Directory(recovery.path).existsSync()) await Directory(recovery.path).delete(recursive: true);
+      await recovery.writeAsString('in the way');
+    });
+    nb.questioner = (_, _) async => false;
+    expect(await run(t, nb.prepareToExit), isFalse);
+    store.failWith = null;
+    await t.runAsync(recovery.delete);
+    await typeIn(t, titleKey, 'Alpha beta');
+    expect(nb.current!.hasOpenEditorCommits, isTrue);
+    expect(await run(t, nb.prepareToExit), isTrue);
+    expect(await titleOnDisk(t, id), 'Alpha beta');
+    expect(nb.current!.hasOpenEditorCommits, isFalse);
+    await end(t);
+  });
+
+  testWidgets('a title only looked at, or typed and taken back, is no draft', (t) async {
+    await start(t);
+    await t.tap(find.byKey(titleKey));
+    await t.pump();
+    expect(nb.current!.hasOpenEditorCommits, isFalse);
+    final title = shown(t, titleKey);
+    await typeIn(t, titleKey, 'Alpha');
+    expect(nb.current!.hasOpenEditorCommits, isTrue);
+    await typeIn(t, titleKey, title);
+    expect(nb.current!.hasOpenEditorCommits, isFalse);
+    await end(t);
+  });
+
+  for (final field in ['title', 'description', 'owner']) {
+    testWidgets('a binder\'s $field being typed on its cover is saved when the window closes', (t) async {
+      await start(t, binder: true);
+      nb.showCover(nb.binders.single.path);
+      await t.pump();
+      await typeIn(t, ValueKey('cover-$field'), 'Alpha');
+      expect(await run(t, () => saveBeforeExit(nb)), isTrue);
+      expect(File('${work.path}$sep$binderFileName').readAsStringSync(), contains('"$field":"Alpha"'));
+      await end(t);
+    });
+  }
+}

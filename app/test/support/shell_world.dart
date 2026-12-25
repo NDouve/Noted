@@ -44,6 +44,7 @@ class ShellWorld {
     WindowChannel? window,
     MicrosoftAccount? microsoft,
     FilePicker? picker,
+    Duration saveDelay = Duration.zero,
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -57,7 +58,7 @@ class ShellWorld {
       nb = Notebook(
         PageStore(Directory('${dir.path}/pages')..createSync()),
         buildModules(),
-        saveDelay: Duration.zero,
+        saveDelay: saveDelay,
         bindersFile: picker == null ? null : File('${dir.path}/app/binders.json'),
         attachmentPicker: picker,
       );
