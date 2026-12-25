@@ -255,7 +255,7 @@ final class OrderedRow {
 
 /// A list whose rows move: by a drag of their handle, with Alt and the arrows,
 /// from their menu, and by a screen reader's actions. A sliver.
-class OrderedRows extends StatelessWidget {
+class OrderedRows extends StatefulWidget {
   const OrderedRows({super.key, required this.rows, required this.onMove});
 
   final List<OrderedRow> rows;
@@ -263,20 +263,37 @@ class OrderedRows extends StatelessWidget {
   /// Moves the row [id] right before or after another.
   final void Function(String id, {String? before, String? after}) onMove;
 
+  @override
+  State<OrderedRows> createState() => _OrderedRowsState();
+}
+
+class _OrderedRowsState extends State<OrderedRows> {
+  // A moved row is built again. With its own node it keeps the keyboard.
+  final Map<String, FocusNode> _focus = {};
+
+  @override
+  void dispose() {
+    for (final node in _focus.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
   void _move(int from, int to) {
+    final rows = widget.rows;
     if (to < 0 || to >= rows.length || to == from) return;
     final id = rows[from].id;
-    to < from ? onMove(id, before: rows[to].id) : onMove(id, after: rows[to].id);
+    to < from ? widget.onMove(id, before: rows[to].id) : widget.onMove(id, after: rows[to].id);
   }
 
   @override
   Widget build(BuildContext context) => SliverReorderableList(
-    itemCount: rows.length,
+    itemCount: widget.rows.length,
     onReorderItem: _move,
     proxyDecorator: (child, _, _) => Material(color: NotedColors.of(context).surfaceHover, child: child),
     itemBuilder: (context, i) => KeyedSubtree(
-      key: ValueKey(rows[i].id),
-      child: _row(context, rows[i], i),
+      key: ValueKey(widget.rows[i].id),
+      child: _row(context, widget.rows[i], i),
     ),
   );
 
@@ -305,6 +322,7 @@ class OrderedRows extends StatelessWidget {
                   onTap: row.onTap,
                   child: InkWell(
                     key: ValueKey('collection-row-${row.id}'),
+                    focusNode: _focus[row.id] ??= FocusNode(debugLabel: row.label),
                     borderRadius: metrics.borderMd,
                     onTap: row.onTap,
                     child: ConstrainedBox(
@@ -379,7 +397,7 @@ class OrderedRows extends StatelessWidget {
         label: 'Move down',
         icon: Icons.arrow_downward_rounded,
         shortcut: 'Alt+Down',
-        enabled: i < rows.length - 1,
+        enabled: i < widget.rows.length - 1,
       ),
       for (final item in row.more.where((item) => item.isDestructive))
         NotedMenuItem(value: item.run, label: item.label, icon: item.icon, destructive: true),
