@@ -147,6 +147,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_core/lib/src/ai/locked_file.dart::withFileLock::openSync': (count: 1, reason: _writeOnly),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.appendLog::open': (count: 1, reason: _writeOnly),
   'packages/noted_connector/lib/src/data_folder.dart::DataFolder.DataFolder.open::openSync': (count: 1, reason: _writeOnly), // the lock file
+  'packages/noted_connector/lib/src/data_folder.dart::DataFolder.isLockRefused::openSync': (count: 1, reason: _writeOnly), // the lock file
   'packages/noted_connector/lib/src/data_folder.dart::StoreFiles.append::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/attachment_copy.dart::_streamCopy::open': (count: 1, reason: _writeOnly),
   'app/lib/src/attachment_copy.dart::_createExclusive::open': (count: 1, reason: _writeOnly),
@@ -201,6 +202,10 @@ const Map<String, _Allowed> _allowed = {
   // An owner session, opened with the owner key.
   'packages/noted_connector/lib/src/consent.dart::ConsentPages.answer::open': (count: 1, reason: _notFile),
   'packages/noted_connector/lib/src/setup.dart::SetupPages.answer::open': (count: 1, reason: _notFile),
+  // The field this.open of a page's constructor, under the declaration before it.
+  'packages/noted_connector/lib/src/setup.dart::SetupPages._settings::open': (count: 1, reason: _notFile),
+  // The field of a record: which copy of a folder an answer comes from.
+  'packages/noted_connector/lib/src/onedrive.dart::OneDriveStorage._read::copy': (count: 5, reason: _notFile),
 
 };
 

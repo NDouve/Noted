@@ -292,6 +292,32 @@ const List<Site> deleteSites = [
   ),
   (
     'packages/noted_connector/lib/src/data_folder.dart',
+    'if (isReached && _isFolder(path) && Directory(path).listSync(followLinks: false).isEmpty) Directory(path).deleteSync();',
+    1,
+    'the remote server\'s folder of a copy it ended, below cache in its own locked data folder: $_emptyDir',
+  ),
+  ('packages/noted_connector/lib/src/microsoft.dart', 'await _store.delete(AuthSession.refreshKey(key));', 1, _call),
+  (
+    'packages/noted_sync/lib/src/retire.dart',
+    'await File(path).delete();',
+    2,
+    'a file of an ended copy that its journal lists, in place and with the recorded content, in a folder only the caller writes; anything else stays and is reported',
+  ),
+  (
+    'packages/noted_sync/lib/src/retire.dart',
+    'await File(beside).delete();',
+    1,
+    'the journal\'s own temporary file beside it, of an ended copy',
+  ),
+  (
+    'packages/noted_sync/lib/src/retire.dart',
+    'if (!inUse) await store.file.delete();',
+    1,
+    'the journal of an ended copy, once none of the files it lists is left',
+  ),
+  ('packages/noted_sync/lib/src/retire.dart', 'await Directory(path).delete();', 1, _emptyDir),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
     'if (exists(name)) folder.file(name).deleteSync();',
     1,
     'dropTemporary: a `.new` file the journal left in the connector\'s own locked data folder when it was stopped before its rename; any other name is refused just before, and it never took a file\'s place, so what it was to replace is still there',
@@ -651,6 +677,18 @@ const List<Site> writeSites = [
     "file = File('\$real/\$lockName').openSync(mode: FileMode.append);",
     1,
     '$_outsideMark: the lock file in the connector\'s own data folder; nothing is written to it',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    "file = File('\$path/\$lockName').openSync(mode: FileMode.append);",
+    1,
+    '$_outsideMark: isLockRefused tries the lock file in the connector\'s own data folder; nothing is written to it',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) Directory(path).createSync();',
+    1,
+    '$_outsideMark: the empty folders of a new copy, below cache in the connector\'s own data folder',
   ),
   ('packages/noted_connector/lib/src/data_folder.dart', 'folder.file(name).createSync(exclusive: true);', 1, '$_outsideMark: a new file of the journal in the connector\'s own data folder; fails when the name is there'),
   (

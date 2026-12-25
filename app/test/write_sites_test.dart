@@ -531,6 +531,13 @@ const List<Site> writeSites = [
     1,
     _private,
   ),
+  // The same file, opened to see whether its lock is refused, never written.
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    "file = File('\$path/\$lockName').openSync(mode: FileMode.append);",
+    1,
+    _private,
+  ),
   // A new file of its journal; fails when the name is there.
   (
     'packages/noted_connector/lib/src/data_folder.dart',
