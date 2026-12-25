@@ -179,7 +179,8 @@ final class ModelCommands {
 
   /// Makes [view] what the page shows. [picture] is of it.
   ModelOutcome keepView(ModelView view, {ModelPicture? picture}) =>
-      _edit(() => _finishLook({'view': changedJson(_objectOf('view'), view.toJson())}, picture));
+      // A shape that was kept before doesn't stay with a view without one.
+      _edit(() => _finishLook({'view': changedJson(_objectOf('view'), {'aspect': null, ...view.toJson()})}, picture));
 
   /// Fits everything on the page. [picture] is of that.
   ModelOutcome forgetView({ModelPicture? picture}) => _edit(() => _finishLook({'view': null}, picture));

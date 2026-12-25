@@ -10,6 +10,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
+import 'package:noted_box_model/src/ui/model_viewport.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'model_ui_support.dart';
@@ -44,14 +45,7 @@ Future<ModelCamera> _keep(ModelWorld w) async {
 
 /// Expects all that [seen] showed to be in a picture of [shape].
 void _holds(ModelWorld w, ModelCamera seen, Size shape) {
-  final view = w.saved.view!;
-  final kept = ModelCamera(
-    turn: ModelTurn.of(view.turn.x, view.turn.y, view.turn.z, view.turn.w)!,
-    center: view.center,
-    span: view.span,
-    width: shape.width,
-    height: shape.height,
-  );
+  final kept = modelCamera(w.control.loader.description!, w.saved, shape);
   for (final (x, y) in [(0.0, 0.0), (seen.width, seen.height)]) {
     final at = kept.toScreen(seen.toModel(x, y));
     expect(at.x, inInclusiveRange(-0.01, shape.width + 0.01), reason: '$shape');
@@ -111,6 +105,43 @@ void main() {
       _holds(w, seen, shape);
       await _pictured(w);
     }
+  });
+
+  for (final (shape, box, isFocus) in const [
+    ('the page\'s', Size(480, 360), false),
+    ('a tall', Size(300, 640), false),
+    ('a wide', Size(480, 360), true),
+  ]) {
+    testWidgets('a view kept in $shape drawing comes back as it was there', (t) async {
+      final w = await _selected(t);
+      w.c.requestBounds(w.id, Bounds(40, 40, box.width, box.height));
+      await w.settle();
+      if (isFocus) await w.enter();
+      final seen = await _keep(w);
+      w.control.viewport.forget();
+      await w.settle();
+      final back = w.control.viewport.camera!;
+      expect((back.width, back.height), (seen.width, seen.height));
+      expect(back.turn, seen.turn);
+      expect(back.center, seen.center);
+      expect(back.span, closeTo(seen.span, 1e-9));
+    });
+  }
+
+  testWidgets('in a drawing of another shape the kept view is another one until it is followed', (t) async {
+    final w = await _selected(t);
+    await _keep(w);
+    final view = w.saved.view!;
+    w.c.requestBounds(w.id, const Bounds(40, 40, 300, 640));
+    await w.settle();
+    expect(w.control.viewport.isKept(w.saved), isFalse, reason: 'the ends are out of this drawing');
+    w.control.viewport.forget();
+    await w.settle();
+    expect(w.control.viewport.isKept(w.saved), isTrue);
+    // Kept again here, it is the view it was.
+    w.control.keepView();
+    await w.settle();
+    expect(w.saved.view, view);
   });
 
   testWidgets('kept from Focus view', (t) async {

@@ -9,7 +9,7 @@ import 'package:noted_box_model/model_model.dart';
 
 import 'model_files.dart';
 
-const List<(String, String)> _cases = [
+final List<(String, String)> _cases = [
   (r'C:\Users\someone\part.stl', 'part.stl'),
   ('c:/work/things/part.stl', 'part.stl'),
   ('/home/someone/cad/part.stl', 'part.stl'),
@@ -22,6 +22,9 @@ const List<(String, String)> _cases = [
   ('exported from C:\\Users\\someone\\part.stl', 'part.stl'),
   ('mesh of /home/someone/part.stl', 'part.stl'),
   (r'C:\Users\John Smith\my part.stl', 'my part.stl'),
+  (r'Users\x\part.stl', 'part.stl'),
+  for (final ending in ['3MF', 'step', 'stp', 'f3d', 'scad', 'obj', 'amf', 'iges', 'igs', 'SLDPRT', 'FCStd'])
+    ('someone/things/part.$ending', 'part.$ending'),
   // A folder has nothing to show.
   ('C:\\Users\\someone\\', ''),
   // No paths.
@@ -31,6 +34,8 @@ const List<(String, String)> _cases = [
   ('profile: 20/20', 'profile: 20/20'),
   ('rev. 2/3', 'rev. 2/3'),
   ('Part 1', 'Part 1'),
+  ('A/B part.stl holder', 'A/B part.stl holder'),
+  ('lid.stl', 'lid.stl'),
 ];
 
 /// A part whose name leaves nothing is numbered.
