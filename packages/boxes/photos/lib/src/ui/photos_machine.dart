@@ -12,6 +12,8 @@ import '../../photos_model.dart';
 import 'active_photos.dart';
 import 'photo_navigation.dart';
 import 'photo_pane.dart';
+import 'photos_line_up.dart';
+import 'photos_session.dart';
 
 /// What a press on a photo does.
 enum PhotosTool {
@@ -62,13 +64,17 @@ enum PhotoAim {
 
 /// A press that isn't over.
 final class _Press {
-  _Press(this.event, this.aim, {required this.adds});
+  _Press(this.event, this.aim, {required this.adds, this.side});
 
   final PointerDownEvent event;
   final PhotoAim aim;
 
   /// Adds to the selection.
   final bool adds;
+
+  /// The photo of a comparison it is on, when that isn't the one that is worked
+  /// on; or any one, while two are lined up.
+  PhotoSide? side;
 
   /// Its drag made the start of a line, which goes with it.
   bool startsLine = false;
@@ -109,6 +115,18 @@ final class _Freehand extends _Drag {
   _Freehand(PhotoPoint from) : points = [from];
 
   final List<PhotoPoint> points;
+}
+
+/// A point of a line-up that is dragged.
+final class _MoveLineUpPoint extends _Drag {
+  _MoveLineUpPoint(this.side, this.index, this.to, this.grabbed);
+
+  final PhotoSide side;
+  final int index;
+  PhotoPoint to;
+
+  /// From the pointer to the point, on the screen: it doesn't jump.
+  final Offset grabbed;
 }
 
 /// Turns pointers and keys into the work of [ActivePhotos.tool] on the photo in
@@ -157,6 +175,31 @@ final class PhotosMachine extends ChangeNotifier {
   /// The id of the mark under the pointer, in the Select tool.
   String? get hovered => _hovered;
 
+  /// The line-up under way; null for none.
+  PhotosLineUp? get lineUp => _lineUp;
+  PhotosLineUp? _lineUp;
+
+  /// The point of the line-up the arrow keys move.
+  ({PhotoSide side, int index})? get lineUpPoint => _lineUpPoint;
+  ({PhotoSide side, int index})? _lineUpPoint;
+
+  /// The point of the line-up that is dragged, and where it is now.
+  ({PhotoSide side, int index, PhotoPoint to})? get draggedLineUpPoint => switch (_drag) {
+    _MoveLineUpPoint(:final side, :final index, :final to) => (side: side, index: index, to: to),
+    _ => null,
+  };
+
+  /// Where the keys have the next point of the line-up, on the photo that waits
+  /// for it.
+  PhotoPoint? get lineUpCrosshair => _lineUp?.next == null ? null : _cursor;
+
+  /// Asks for the same places on both photos of the comparison.
+  void beginLineUp() {
+    reset();
+    _lineUp = PhotosLineUp();
+    notifyListeners();
+  }
+
   /// The line that waits for its real length.
   (PhotoPoint, PhotoPoint)? get scaleLine => _scaleLine;
 
@@ -164,10 +207,10 @@ final class PhotosMachine extends ChangeNotifier {
   bool get isDrawing => _placed.isNotEmpty;
 
   /// Whether something would be lost.
-  bool get isBusy => _drag != null || isDrawing || _scaleLine != null;
+  bool get isBusy => _drag != null || isDrawing || _scaleLine != null || !(_lineUp?.isEmpty ?? true);
 
   /// Where the keys have the tool.
-  PhotoPoint? get crosshair => _pointer == null && box.tool.draws ? _cursor : null;
+  PhotoPoint? get crosshair => _pointer == null && _lineUp == null && box.tool.draws ? _cursor : null;
 
   /// What isn't written yet.
   List<MarkShape> get previews {
@@ -198,7 +241,7 @@ final class PhotosMachine extends ChangeNotifier {
         ];
       case _Freehand(:final points):
         return [drawn(MarkKind.outline, points)];
-      case null:
+      case _MoveLineUpPoint() || null:
         break;
     }
     final cursor = _cursor, tool = box.tool;
@@ -223,6 +266,11 @@ final class PhotosMachine extends ChangeNotifier {
 
   /// Drops everything that is under way.
   void reset() {
+    if (_lineUp != null) {
+      _lineUp = null;
+      box.refresh();
+    }
+    _lineUpPoint = null;
     _placed = [];
     _scaleLine = null;
     _hovered = null;
@@ -248,6 +296,17 @@ final class PhotosMachine extends ChangeNotifier {
 
   /// Ends the innermost thing that is under way; false when there is none.
   bool escape() {
+    if (_lineUp != null && _drag == null) {
+      if (_cursor == null && _lineUpPoint == null) {
+        reset();
+      } else {
+        // First what the keys have there.
+        _cursor = null;
+        _lineUpPoint = null;
+        notifyListeners();
+      }
+      return true;
+    }
     if (_press == null && !isBusy) return false;
     if (_press == null && _drag == null) isDrawing ? _placed = [] : _scaleLine = null;
     suspend();
@@ -258,6 +317,8 @@ final class PhotosMachine extends ChangeNotifier {
 
   /// Whether a press pans that no modifier or button makes a pan.
   bool pans(PointerDownEvent event) =>
+      // On two photos over each other there is nothing else for it to do.
+      !box.mode.takesMarks ||
       event.kind != PointerDeviceKind.invertedStylus &&
       (box.tool == PhotosTool.pan || event.kind == PointerDeviceKind.touch && box.pencilOnly && box.tool.draws);
 
@@ -269,7 +330,8 @@ final class PhotosMachine extends ChangeNotifier {
     return _pen != null || (seen != null && event.timeStamp >= seen && event.timeStamp - seen < palmTime);
   }
 
-  void down(PointerDownEvent event) {
+  /// [side] is the photo of a comparison it is on.
+  void down(PointerDownEvent event, {PhotoSide? side}) {
     if (event.kind == PointerDeviceKind.touch) {
       if (_isPalm(event)) {
         _palms.add(event.pointer);
@@ -294,14 +356,29 @@ final class PhotosMachine extends ChangeNotifier {
     if (_press != null) return;
     settle();
     box.dismissNotice();
+    if (_lineUp != null) {
+      if (event.buttons == kPrimaryButton) _press = _Press(event, PhotoAim.of(event), adds: false, side: side);
+      return;
+    }
+    // Which one is worked on changes when it is a press, and no pinch.
+    final elsewhere = side == box.sight.side ? null : side;
     if (event.buttons & kSecondaryButton != 0 || _isContextClick(event)) {
-      if (box.tool == PhotosTool.select) _selectUnder(event.localPosition, PhotoAim.of(event));
+      if (box.tool == PhotosTool.select && _goTo(elsewhere)) _selectUnder(event.localPosition, PhotoAim.of(event));
       return;
     }
     if (event.buttons != kPrimaryButton || box.photo == null) return;
-    final press = _Press(event, PhotoAim.of(event), adds: box.adds || HardwareKeyboard.instance.isShiftPressed);
+    final adds = box.adds || HardwareKeyboard.instance.isShiftPressed;
+    final press = _Press(event, PhotoAim.of(event), adds: adds, side: elsewhere);
     _press = press;
-    if (box.text == null && box.tool.draws && !press.isEraser) _pointAt(event.localPosition, press.aim);
+    if (elsewhere == null && box.text == null && box.tool.draws && !press.isEraser) _pointAt(event.localPosition, press.aim);
+  }
+
+  // Works on the photo of [side] from now on; false when something that is typed
+  // is refused.
+  bool _goTo(PhotoSide? side) {
+    if (side == null || side == box.sight.side) return true;
+    box.goToOtherSide();
+    return side == box.sight.side;
   }
 
   // The system's secondary click there.
@@ -319,7 +396,7 @@ final class PhotosMachine extends ChangeNotifier {
     if (!press.isDrag) {
       if ((event.localPosition - press.event.localPosition).distance <= press.aim.slop) return;
       press.isDrag = true;
-      _beginDrag(press, event);
+      _lineUp == null ? _beginDrag(press, event) : _dragLineUp(press, event);
     }
     if (_press != null && !press.isEraser) _dragTo(event.localPosition, press.aim);
   }
@@ -329,9 +406,20 @@ final class PhotosMachine extends ChangeNotifier {
     final press = _press;
     if (press == null || press.event.pointer != event.pointer) return;
     final at = event.localPosition;
+    if (_lineUp != null) {
+      final drag = _drag;
+      _press = null;
+      _drag = null;
+      if (drag is _MoveLineUpPoint) {
+        _lineUp!.move(drag.side, drag.index, drag.to);
+      } else if (!press.isDrag) {
+        _tapLineUp(press, at);
+      }
+      return notifyListeners();
+    }
     if (press.isEraser) {
       suspend();
-      if (_selectUnder(at, press.aim)) box.offerDelete();
+      if (_goTo(press.side) && _selectUnder(at, press.aim)) box.offerDelete();
       return;
     }
     if (press.isDrag && box.text != null) {
@@ -374,8 +462,10 @@ final class PhotosMachine extends ChangeNotifier {
     return navigation.up(event);
   }
 
-  void hover(PointerHoverEvent event) {
+  void hover(PointerHoverEvent event, {PhotoSide? side}) {
     if (_isPen(event)) _penSeen = event.timeStamp;
+    if (_lineUp != null) return;
+    if (side != null && side != box.sight.side) return leave();
     if (_press != null || _drag != null || box.text != null) return;
     _pointAt(event.localPosition, PhotoAim.of(event));
   }
@@ -397,7 +487,7 @@ final class PhotosMachine extends ChangeNotifier {
   /// The view moved under the pointer.
   void refresh() {
     final at = _pointer, press = _press;
-    if (at == null || box.text != null) return;
+    if (at == null || box.text != null || _lineUp != null) return;
     if (press != null && press.isDrag) {
       _dragTo(at, press.aim);
     } else if (_drag == null) {
@@ -428,14 +518,15 @@ final class PhotosMachine extends ChangeNotifier {
 
   // Whether something can be placed at [at]; else says why. A press beside the
   // photo's edge is on it.
-  bool _isOnPhoto(Offset at) {
-    final pane = box.pane!, point = pane.toPhoto(at);
+  bool _isOnPhoto(Offset at, [PhotoPane? of]) {
+    final pane = of ?? box.pane!, point = pane.toPhoto(at);
     if (pane.photo.nearest(point).distanceTo(point) * pane.scale <= PhotoAim.coarse.hit) return true;
     box.refuse(photosRefusalMessage(PhotosRefusalReason.outsidePhoto));
     return false;
   }
 
   void _tap(_Press press, Offset at, Duration time) {
+    if (!_goTo(press.side)) return;
     final last = _tapTime;
     final isDouble = last != null && time - last < kDoubleTapTimeout && (at - _tapAt).distance <= 2 * press.aim.slop;
     _tapTime = isDouble ? null : time;
@@ -461,6 +552,12 @@ final class PhotosMachine extends ChangeNotifier {
   void _beginDrag(_Press press, PointerMoveEvent event) {
     // A drag beside a field ends it, once it is no pinch and isn't cancelled.
     if (press.isEraser || box.text != null) return;
+    if (press.side != null) {
+      // What was half made on the other one goes, and the press with it.
+      _press = _goTo(press.side) ? press : null;
+      if (_press == null) return;
+      press.side = null;
+    }
     final at = press.event.localPosition, pane = box.pane!, tool = box.tool;
     if (tool == PhotosTool.select) {
       _hovered = null;
@@ -494,7 +591,12 @@ final class PhotosMachine extends ChangeNotifier {
   }
 
   void _dragTo(Offset at, PhotoAim aim) {
-    if (box.text != null) return;
+    if (_drag case final _MoveLineUpPoint drag) {
+      final pane = box.paneOf(drag.side)!;
+      drag.to = pane.photo.nearest(pane.toPhoto(at + drag.grabbed));
+      return notifyListeners();
+    }
+    if (box.text != null || _lineUp != null) return;
     final pane = box.pane!, to = pane.toPhoto(at), inside = pane.photo.nearest(to);
     _pointer = at;
     switch (_drag) {
@@ -505,7 +607,7 @@ final class PhotosMachine extends ChangeNotifier {
       case _Freehand(:final points):
         // Nothing is seen of less than a pixel.
         if (points.last.distanceTo(inside) * pane.scale >= 1) points.add(inside);
-      case null:
+      case null || _MoveLineUpPoint():
         _cursor = inside;
     }
     notifyListeners();
@@ -521,6 +623,8 @@ final class PhotosMachine extends ChangeNotifier {
         box.movePoint(mark.id, index, to);
       case _Freehand(:final points):
         _finishFreehand(points, press.aim);
+      case _MoveLineUpPoint():
+        break;
       case null:
         if (box.tool.isLine && _isNear(_placed.first, _cursor!, press.aim.slop)) {
           // Back where it began it is no line.
@@ -542,6 +646,108 @@ final class PhotosMachine extends ChangeNotifier {
       tolerance: thinScreenPixels / scale,
     );
     if (thin.length > 1) box.addMark(MarkKind.outline, thin, isClosed: isClosed);
+  }
+
+  // Lining up -------------------------------------------------------------------
+
+  // The point of the line-up at [at] of [side].
+  int? _lineUpPointAt(PhotoSide side, Offset at, PhotoAim aim) {
+    final pane = box.paneOf(side)!;
+    int? best;
+    var least = aim.hit;
+    for (final (index, point) in _lineUp!.of(side).indexed) {
+      final distance = (pane.toScreen(point) - at).distance;
+      if (distance > least) continue;
+      best = index;
+      least = distance;
+    }
+    return best;
+  }
+
+  void _dragLineUp(_Press press, PointerMoveEvent event) {
+    final side = press.side ?? box.sight.side, at = press.event.localPosition;
+    if (_lineUpPointAt(side, at, press.aim) case final index?) {
+      final point = _lineUp!.of(side)[index];
+      _cursor = null;
+      _lineUpPoint = null;
+      _drag = _MoveLineUpPoint(side, index, point, box.paneOf(side)!.toScreen(point) - at);
+      return;
+    }
+    _press = null;
+    navigation
+      ..take(event)
+      ..view.panBy(event.localPosition - at);
+  }
+
+  void _tapLineUp(_Press press, Offset at) {
+    final side = press.side ?? box.sight.side, pane = box.paneOf(side)!;
+    if (!box.commitOrRecall()) return;
+    _cursor = null;
+    // One that is there is dragged, or moved by the arrow keys.
+    if (_lineUpPointAt(side, at, press.aim) case final index?) {
+      _lineUpPoint = (side: side, index: index);
+    } else if (_isOnPhoto(at, pane)) {
+      _putLineUp(side, pane.photo.nearest(pane.toPhoto(at)));
+    }
+  }
+
+  void _putLineUp(PhotoSide side, PhotoPoint at) {
+    _lineUpPoint = null;
+    if (_lineUp!.put(side, at)) box.announce(_lineUp!.textFor(isTouch: box.isTouch));
+  }
+
+  /// Selects the next point of the line-up, or the one before. False past the
+  /// last one.
+  bool nextLineUpPoint({bool isBack = false}) {
+    final all = [
+      for (var index = 0; index < PhotosLineUp.most; index++)
+        for (final side in PhotoSide.values)
+          if (index < _lineUp!.of(side).length) (side: side, index: index),
+    ];
+    final last = _lineUpPoint == null ? -1 : all.indexOf(_lineUpPoint!);
+    final next = isBack ? (last < 0 ? all.length : last) - 1 : last + 1;
+    _cursor = null;
+    _lineUpPoint = next < 0 || next >= all.length ? null : all[next];
+    if (_lineUpPoint case final point?) {
+      box.announce('Point ${point.index + 1} on ${point.side.label}');
+      _revealLineUp(point.side, _lineUp!.of(point.side)[point.index]);
+    }
+    notifyListeners();
+    return _lineUpPoint != null;
+  }
+
+  void _revealLineUp(PhotoSide side, PhotoPoint point) =>
+      box.sight.viewOf(side).reveal(Rect.fromCircle(center: box.paneOf(side)!.toScreen(point), radius: 1));
+
+  void _arrowLineUp(PhotoPoint by, double times) {
+    final lineUp = _lineUp!, moved = _lineUpPoint, side = moved?.side ?? lineUp.next;
+    if (side == null) return box.sight.view.panBy(Offset(-by.x, -by.y) * 16 * times);
+    final pane = box.paneOf(side)!, pixels = moved == null ? crosshairStep : nudgeStep;
+    final from = moved == null ? _cursor ?? _middleOf(pane) : lineUp.of(side)[moved.index];
+    final screen = pane.toScreen(from) + Offset(by.x, by.y) * pixels * times;
+    final to = pane.photo.nearest(pane.toPhoto(screen));
+    moved == null ? _cursor = to : lineUp.move(side, moved.index, to);
+    _revealLineUp(side, to);
+    notifyListeners();
+  }
+
+  void _enterLineUp() {
+    final lineUp = _lineUp!, side = lineUp.next;
+    if (_lineUpPoint != null) {
+      _lineUpPoint = null;
+    } else if (_cursor case final at? when side != null) {
+      _putLineUp(side, at);
+      // On to the other photo, about where it was on this one.
+      final next = lineUp.next == side.other && lineUp.of(side).length > lineUp.pairs ? side.other : null;
+      final screen = box.paneOf(side)!.toScreen(at);
+      _cursor = next == null ? null : box.paneOf(next)!.photo.nearest(box.paneOf(next)!.toPhoto(screen));
+    } else if (lineUp.pairs > 1) {
+      box.finishLineUp();
+      return;
+    } else {
+      _cursor = _middleOf(box.paneOf(side!)!);
+    }
+    notifyListeners();
   }
 
   // Points ----------------------------------------------------------------------
@@ -658,10 +864,15 @@ final class PhotosMachine extends ChangeNotifier {
     final pane = box.pane;
     if (pane == null) return;
     final by = PhotoPoint(x, y), times = isLarge ? 10.0 : 1.0;
-    PhotoPoint on(double pixels) => PhotoPoint(by.x * pixels * times / pane.scale, by.y * pixels * times / pane.scale);
+    PhotoPoint on(double pixels) {
+      final from = pane.toPhoto(Offset.zero);
+      return pane.toPhoto(Offset(by.x, by.y) * pixels * times) - from;
+    }
+
+    if (_lineUp != null) return _arrowLineUp(by, times);
     if (box.tool.draws) return _crosshairTo((_cursor ?? _middle) + on(crosshairStep));
     if (box.tool != PhotosTool.select || box.selection.isEmpty) {
-      return navigation.view.panBy(Offset(-x, -y) * 16 * times);
+      return box.sight.view.panBy(Offset(-x, -y) * 16 * times);
     }
     if (_press != null) return;
     final drag = _drag ??= _Move(box.selectedMarks, pane.photo, const PhotoPoint(0, 0));
@@ -671,15 +882,15 @@ final class PhotosMachine extends ChangeNotifier {
     notifyListeners();
   }
 
-  PhotoPoint get _middle {
-    final pane = box.pane!;
-    return pane.photo.nearest(pane.toPhoto(pane.viewport.size.center(Offset.zero)));
-  }
+  PhotoPoint get _middle => _middleOf(box.pane!);
+
+  static PhotoPoint _middleOf(PhotoPane pane) =>
+      pane.photo.nearest(pane.toPhoto(pane.viewport.size.center(Offset.zero)));
 
   void _crosshairTo(PhotoPoint to) {
     _pointer = null;
     _cursor = box.photo!.nearest(to);
-    navigation.view.reveal(Rect.fromCircle(center: box.pane!.toScreen(_cursor!), radius: 1));
+    box.sight.view.reveal(Rect.fromCircle(center: box.pane!.toScreen(_cursor!), radius: 1));
     notifyListeners();
   }
 
@@ -709,6 +920,11 @@ final class PhotosMachine extends ChangeNotifier {
   bool enter() {
     settle();
     if (box.photo == null) return false;
+    if (_lineUp != null) {
+      _enterLineUp();
+      return true;
+    }
+    if (!box.mode.takesMarks) return false;
     if (box.tool == PhotosTool.select) return box.editSelection();
     if (!box.tool.draws) return false;
     // The pointer places corners by its own press.

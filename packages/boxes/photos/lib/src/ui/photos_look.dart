@@ -59,6 +59,22 @@ final class PhotosLook {
     );
   }
 
+  /// For a picture that is exported. The text size of this device is for its
+  /// screen.
+  factory PhotosLook.ofPicture(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    return PhotosLook(
+      background: scheme.surface,
+      empty: scheme.surfaceContainerHighest,
+      surface: scheme.surface,
+      text: scheme.onSurface,
+      muted: scheme.onSurfaceVariant,
+      accent: scheme.primary,
+      small: (theme.extension<NotedTypography>() ?? NotedTypography.withColor(scheme.onSurface)).small,
+      scaler: TextScaler.noScaling,
+    );
+  }
+
   final Color background;
 
   /// Where a photo has no picture.

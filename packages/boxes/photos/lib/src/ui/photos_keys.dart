@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 
 import 'active_photos.dart';
 import 'photos_machine.dart';
+import 'photos_session.dart';
 
 /// The letters that pick a tool.
 final Map<LogicalKeyboardKey, PhotosTool> photosToolKeys = {
@@ -20,6 +21,19 @@ final Map<LogicalKeyboardKey, PhotosTool> photosToolKeys = {
   LogicalKeyboardKey.keyS: PhotosTool.setScale,
   LogicalKeyboardKey.keyH: PhotosTool.pan,
 };
+
+/// The digits that pick how the photos show.
+final Map<LogicalKeyboardKey, CompareMode> photosModeKeys = {
+  LogicalKeyboardKey.digit1: CompareMode.single,
+  LogicalKeyboardKey.digit2: CompareMode.sideBySide,
+  LogicalKeyboardKey.digit3: CompareMode.slider,
+  LogicalKeyboardKey.digit4: CompareMode.overlay,
+};
+
+/// The letters of what is done with a comparison.
+const LogicalKeyboardKey photosSwapKey = LogicalKeyboardKey.keyX;
+const LogicalKeyboardKey photosOtherSideKey = LogicalKeyboardKey.keyB;
+const LogicalKeyboardKey photosLineUpKey = LogicalKeyboardKey.keyU;
 
 final Map<LogicalKeyboardKey, (double, double)> _arrows = {
   LogicalKeyboardKey.arrowUp: (0, -1),
@@ -48,6 +62,7 @@ KeyEventResult photosKey(ActivePhotos box, KeyEvent event) {
   final isDone = switch (key) {
     LogicalKeyboardKey.escape => isRepeat || box.escape(),
     LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter => isRepeat || input.enter(),
+    LogicalKeyboardKey.tab when input.lineUp != null => input.nextLineUpPoint(isBack: shift),
     LogicalKeyboardKey.tab => box.tool == PhotosTool.select && box.selectNext(isBack: shift),
     _ => switch (event.character) {
       '+' || '=' => _do(() => box.zoomBy(ActivePhotos.zoomStep)),
@@ -81,7 +96,7 @@ KeyEventResult photosKeyBeside(
   }
   if (!_shared(box, key, shift: shift, isRepeat: isRepeat)) return KeyEventResult.ignored;
   // Something refused in a field has the keyboard then.
-  if (photosToolKeys.containsKey(key) && box.text == null) toPhoto();
+  if ((photosToolKeys.containsKey(key) || key == photosLineUpKey) && box.text == null) toPhoto();
   return KeyEventResult.handled;
 }
 
@@ -100,10 +115,17 @@ bool _shared(ActivePhotos box, LogicalKeyboardKey key, {required bool shift, req
       box.stepPhoto(-1);
     case LogicalKeyboardKey.pageDown when !shift:
       box.stepPhoto(1);
+    case photosSwapKey when !shift:
+      if (!isRepeat) box.swap();
+    case photosOtherSideKey when !shift:
+      if (!isRepeat) box.goToOtherSide();
+    case photosLineUpKey when !shift:
+      if (!isRepeat) box.toggleLineUp();
     default:
-      final tool = photosToolKeys[key];
-      if (tool == null || shift) return false;
-      if (!isRepeat) box.setTool(tool);
+      final tool = photosToolKeys[key], mode = photosModeKeys[key];
+      if (tool == null && mode == null || shift) return false;
+      if (isRepeat) break;
+      tool == null ? box.setMode(mode!) : box.setTool(tool);
   }
   return true;
 }

@@ -19,7 +19,8 @@ import 'photo_viewport.dart';
 final class PhotoNavigation {
   PhotoNavigation(this.view, {required this.dragPans});
 
-  final PhotoViewController view;
+  /// The view under the pointers. It is another one only while there is none.
+  PhotoViewController view;
 
   /// Whether a press pans that no modifier or button makes a pan.
   final bool Function(PointerDownEvent event) dragPans;
@@ -28,6 +29,9 @@ final class PhotoNavigation {
   final Map<int, Offset> _fingers = {};
 
   bool _isPinch = false;
+
+  /// Whether something moves the view now.
+  bool get isBusy => _panning != null || _fingers.isNotEmpty;
 
   /// Whether two fingers were down, and one still is.
   bool get isPinch => _isPinch;

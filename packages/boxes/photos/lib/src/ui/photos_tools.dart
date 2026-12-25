@@ -14,6 +14,7 @@ import 'photos_keys.dart';
 import 'photos_look.dart';
 import 'photos_machine.dart';
 import 'photos_module.dart';
+import 'photos_session.dart';
 
 /// The ids of the module's commands.
 abstract final class PhotosCommandIds {
@@ -44,6 +45,11 @@ abstract final class PhotosCommandIds {
   static const String delete = '$_prefix.delete';
   static const String selectAll = '$_prefix.selectAll';
   static const String selectSeveral = '$_prefix.selectSeveral';
+  static String mode(CompareMode mode) => '$_prefix.${mode.name}';
+  static const String swap = '$_prefix.swap';
+  static const String otherSide = '$_prefix.otherSide';
+  static const String lineUp = '$_prefix.lineUp';
+  static const String resetLineUp = '$_prefix.resetLineUp';
   static const String details = '$_prefix.details';
   static const String zoomOut = '$_prefix.zoomOut';
   static const String zoomIn = '$_prefix.zoomIn';
@@ -59,6 +65,14 @@ const Map<PhotosTool, (String, IconData)> _tools = {
   PhotosTool.text: ('Text on the photo', Icons.title_rounded),
   PhotosTool.setScale: ('Set scale', Icons.straighten_rounded),
   PhotosTool.pan: ('Pan the photo', Icons.back_hand_outlined),
+};
+
+/// How each way to show the photos looks in a menu and the toolbar.
+const Map<CompareMode, (String, IconData)> photosModes = {
+  CompareMode.single: ('One photo', Icons.crop_original_rounded),
+  CompareMode.sideBySide: ('Side by side', Icons.vertical_split_outlined),
+  CompareMode.slider: ('Slider', Icons.compare_rounded),
+  CompareMode.overlay: ('Overlay', Icons.opacity_rounded),
 };
 
 /// What a kind of mark is shown with.
@@ -114,9 +128,10 @@ List<Command> photosCommands(PhotosModule module, CommandHost host) {
     },
   );
 
+  final modeKeys = {for (final MapEntry(:key, :value) in photosModeKeys.entries) value: key};
   final toolKeys = {for (final MapEntry(:key, :value) in photosToolKeys.entries) value: key};
   bool hasPhoto(ActivePhotos box) => box.photo != null;
-  int placeOf(ActivePhotos box) => box.photos.indexWhere((photo) => photo.id == box.photo?.id);
+  bool isComparing(ActivePhotos box) => box.mode != CompareMode.single;
   return [
     Command(
       id: PhotosCommandIds.insert,
@@ -137,6 +152,48 @@ List<Command> photosCommands(PhotosModule module, CommandHost host) {
         checked: (box) => box.tool == tool,
         key: toolKeys[tool],
       ),
+    for (final MapEntry(key: mode, value: (label, icon)) in photosModes.entries)
+      command(
+        PhotosCommandIds.mode(mode),
+        label,
+        icon,
+        (box) => box.setMode(mode),
+        when: (box) => mode == CompareMode.single ? hasPhoto(box) : box.canCompare,
+        checked: (box) => box.mode == mode,
+        key: modeKeys[mode],
+      ),
+    command(
+      PhotosCommandIds.swap,
+      'Swap Before and After',
+      Icons.swap_horiz_rounded,
+      (box) => box.swap(),
+      when: isComparing,
+      key: photosSwapKey,
+    ),
+    command(
+      PhotosCommandIds.otherSide,
+      'Work on the other photo',
+      Icons.multiple_stop_rounded,
+      (box) => box.goToOtherSide(),
+      when: isComparing,
+      key: photosOtherSideKey,
+    ),
+    command(
+      PhotosCommandIds.lineUp,
+      'Line up two photos',
+      Icons.join_inner_rounded,
+      (box) => box.toggleLineUp(),
+      when: (box) => box.canCompare,
+      checked: (box) => box.input.lineUp != null,
+      key: photosLineUpKey,
+    ),
+    command(
+      PhotosCommandIds.resetLineUp,
+      'Reset line-up',
+      Icons.layers_clear_outlined,
+      (box) => box.resetLineUp(),
+      when: (box) => box.photo?.align != null,
+    ),
     command(
       PhotosCommandIds.color,
       'Color of the marks',
@@ -168,7 +225,7 @@ List<Command> photosCommands(PhotosModule module, CommandHost host) {
       'Earlier photo',
       Icons.navigate_before_rounded,
       (box) => box.stepPhoto(-1),
-      when: (box) => placeOf(box) > 0,
+      when: (box) => box.sight.stepped(-1, box.data) != null,
       key: LogicalKeyboardKey.pageUp,
     ),
     command(
@@ -176,7 +233,7 @@ List<Command> photosCommands(PhotosModule module, CommandHost host) {
       'Later photo',
       Icons.navigate_next_rounded,
       (box) => box.stepPhoto(1),
-      when: (box) => placeOf(box) < box.photos.length - 1,
+      when: (box) => box.sight.stepped(1, box.data) != null,
       key: LogicalKeyboardKey.pageDown,
     ),
     command(
@@ -245,7 +302,7 @@ List<Command> photosCommands(PhotosModule module, CommandHost host) {
       'Select all marks',
       Icons.select_all_rounded,
       (box) => box.selectAll(),
-      when: (box) => box.marks.isNotEmpty,
+      when: (box) => box.mode.takesMarks && box.marks.isNotEmpty,
       key: LogicalKeyboardKey.keyA,
       hasControl: true,
     ),

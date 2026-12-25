@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 
 import 'active_photos.dart';
 import 'photo_pane.dart';
+import 'photos_look.dart';
 
 /// Draws over [pane] what is selected, what is under way and where the keys
 /// have the tool. A move of the pointer draws this alone.
@@ -49,19 +50,8 @@ final class PhotosOverlayPainter extends CustomPainter {
           ..drawCircle(at, radius, Paint()..color = look.surface);
       }
     }
-    if (input.crosshair case final point?) _crosshair(canvas, pane.toScreen(point));
+    if (input.crosshair case final point?) paintCrosshair(canvas, look, pane.toScreen(point));
     canvas.restore();
-  }
-
-  void _crosshair(Canvas canvas, Offset at) {
-    for (final (color, width) in [(pane.look.surface, 5.0), (pane.look.accent, 2.0)]) {
-      final paint = Paint()
-        ..color = color
-        ..strokeWidth = width;
-      canvas
-        ..drawLine(at - const Offset(12, 0), at + const Offset(12, 0), paint)
-        ..drawLine(at - const Offset(0, 12), at + const Offset(0, 12), paint);
-    }
   }
 
   // It is made anew when what the box tells of has changed.
@@ -70,4 +60,16 @@ final class PhotosOverlayPainter extends CustomPainter {
 
   @override
   bool? hitTest(Offset position) => null;
+}
+
+/// Where the keys have the tool.
+void paintCrosshair(Canvas canvas, PhotosLook look, Offset at) {
+  for (final (color, width) in [(look.surface, 5.0), (look.accent, 2.0)]) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = width;
+    canvas
+      ..drawLine(at - const Offset(12, 0), at + const Offset(12, 0), paint)
+      ..drawLine(at - const Offset(0, 12), at + const Offset(0, 12), paint);
+  }
 }

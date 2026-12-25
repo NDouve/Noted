@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_photos/src/ui/photos_controls.dart';
+import 'package:noted_box_photos/src/ui/photos_picture.dart';
 
 import 'photos_test_support.dart';
 import 'photos_ui_support.dart';
@@ -222,6 +223,101 @@ void main() {
       await matches(t, 'phone_sheet_$look');
     }, skip: skip);
   }
+
+  // The two photos were taken from places a little apart.
+  PhotosData linedUp(MemoryStore store) {
+    final house = _house(store);
+    return decoded({
+      ...house.json,
+      'photos': [
+        for (final photo in house.json['photos']! as List)
+          {
+            ...photo as Map<String, Object?>,
+            if (photo['id'] == 'a') ...frame,
+            if (photo['id'] == 'c')
+              ...alignOf([
+                ([220, 60], [214, 70]),
+                ([500, 330], [499, 325]),
+                ([90, 380], [92, 384]),
+              ]),
+          },
+      ],
+    });
+  }
+
+  for (final brightness in Brightness.values) {
+    for (final isPhone in [false, true]) {
+      final look = '${isPhone ? 'phone' : 'wide'}_${brightness.name}';
+      for (final mode in CompareMode.values.skip(1)) {
+        testWidgets('${mode.name}, $look', (t) async {
+          final store = MemoryStore();
+          final w = await open(t, brightness, isPhone: isPhone, details: !isPhone, data: linedUp(store), files: store);
+          w.active.setMode(mode);
+          await w.load();
+          await t.pumpAndSettle();
+          await matches(t, '${mode.name}_$look');
+        }, skip: skip);
+      }
+
+      testWidgets('a line-up under way, $look', (t) async {
+        final w = await open(t, brightness, isPhone: isPhone, details: false);
+        w.active.toggleLineUp();
+        await w.load();
+        final kind = isPhone ? PointerDeviceKind.touch : PointerDeviceKind.mouse;
+        for (final (x, y, dx, dy) in const [(214, 70, 6, -10), (499, 325, 1, 5), (92, 384, -2, -4)]) {
+          await w.click(w.placeOn(PhotoSide.before, x, y), kind: kind);
+          await w.click(w.placeOn(PhotoSide.after, x + dx, y + dy), kind: kind);
+        }
+        final press = await t.startGesture(w.placeOn(PhotoSide.after, 500, 330), kind: kind);
+        await press.moveBy(const Offset(-20, 0));
+        await press.moveBy(const Offset(18, 2));
+        await t.pumpAndSettle();
+        await matches(t, 'line_up_$look');
+        await press.up();
+      }, skip: skip);
+    }
+  }
+
+  testWidgets('a comparison at 200 %, and a line-up on a phone', (t) async {
+    final w = await open(t, Brightness.light, textScale: 2, isPhone: true, details: false);
+    w.active.setMode(CompareMode.overlay);
+    await w.load();
+    await t.pumpAndSettle();
+    await matches(t, 'overlay_phone_200');
+    w.active.toggleLineUp();
+    await w.load();
+    await t.pumpAndSettle();
+    await matches(t, 'line_up_phone_200');
+  }, skip: skip);
+
+  group('an export', () {
+    for (final (mode, size) in const [
+      (CompareMode.single, newPhotosBoxSize),
+      (CompareMode.sideBySide, newPhotosBoxSize),
+      (CompareMode.slider, newPhotosBoxSize),
+      (CompareMode.overlay, newPhotosBoxSize),
+      (CompareMode.sideBySide, Size(300, 600)),
+    ]) {
+      final name = 'export_${mode.name}${size == newPhotosBoxSize ? '' : '_tall'}';
+      testWidgets(name, (t) async {
+        final store = MemoryStore(), data = linedUp(store), module = PhotosModule();
+        module.sessionOf('b')
+          ..mode = mode
+          ..sides[PhotoSide.before] = 'a'
+          ..sides[PhotoSide.after] = 'c'
+          ..divider.value = 0.4;
+        for (final id in ['a', 'c']) {
+          await t.runAsync(() => module.exported.hold(data.photo(id)!, store, longSide: 960));
+          addTearDown(() => module.exported.release(data.photo(id)!, longSide: 960));
+        }
+        await pumpPicture(t, data, module: module, size: size);
+        final whole = t.binding.renderViews.first.debugLayer! as OffsetLayer;
+        final image = whole.toImageSync(t.getRect(find.byType(PhotosPicture)), pixelRatio: 2);
+        addTearDown(image.dispose);
+        await expectLater(image, matchesGoldenFile('goldens/photos_$name.png'));
+      }, skip: skip);
+    }
+  });
 
   testWidgets('text at 200 %', (t) async {
     final w = await open(t, Brightness.light, textScale: 2);

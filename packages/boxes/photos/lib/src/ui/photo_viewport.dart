@@ -55,6 +55,11 @@ final class PhotoViewport {
 /// Where the user left a surface, whatever the size of its view.
 typedef PhotoPlaceInView = ({PhotoPoint center, double scale});
 
+/// Where a view is on its surface, whatever the size of either: the middle of
+/// the view as a share of the width and the height, and how many times as large
+/// as fitted it is.
+typedef PhotoShareInView = ({double x, double y, double zoom});
+
 /// The pan and zoom of one surface. It is fitted until the user moves it, and
 /// an edit never moves it.
 final class PhotoViewController extends ChangeNotifier {
@@ -69,19 +74,28 @@ final class PhotoViewController extends ChangeNotifier {
 
   PhotoViewport? _viewport;
   Rect _content = const Rect.fromLTWH(0, 0, 1, 1);
+  double _largest = largestPhotoScale;
   PhotoPlaceInView? _start;
+  PhotoShareInView? _startShare;
   bool _isMoved = false;
 
   /// The view. It is there once [layout] was called.
   PhotoViewport get viewport => _viewport!;
   bool get isLaidOut => _viewport != null;
 
-  /// Shows another surface, whose bounds are [content], at [place] or fitted.
-  /// It tells no listener.
-  void show(Rect content, PhotoPlaceInView? place) {
+  /// Shows another surface, whose bounds are [content], at [place] or [share], or
+  /// fitted. It tells no listener.
+  void show(
+    Rect content,
+    PhotoPlaceInView? place, {
+    PhotoShareInView? share,
+    double largest = largestPhotoScale,
+  }) {
     _content = content;
+    _largest = largest;
     _start = place;
-    _isMoved = place != null;
+    _startShare = share;
+    _isMoved = place != null || share != null;
     final size = _viewport?.size;
     _viewport = null;
     if (size != null) layout(size);
@@ -92,13 +106,39 @@ final class PhotoViewController extends ChangeNotifier {
   void layout(Size size) {
     final now = _viewport;
     if (now != null && now.size == size) return;
-    final place = now == null ? _start : (center: now.center, scale: now.scale);
+    final place = now == null ? _start ?? _placeAt(_startShare, size) : (center: now.center, scale: now.scale);
     _viewport = _isMoved && place != null
         ? PhotoViewport(size: size, center: place.center, scale: place.scale)
-        : PhotoViewport.fitted(size, _content, space: space);
+        : _fitted(size);
   }
 
-  double get _fittedScale => PhotoViewport.fitted(viewport.size, _content, space: space).scale;
+  PhotoViewport _fitted(Size size) => PhotoViewport.fitted(size, _content, space: space);
+
+  PhotoPlaceInView? _placeAt(PhotoShareInView? share, Size size) => share == null
+      ? null
+      : (
+          center: PhotoPoint(_content.left + share.x * _content.width, _content.top + share.y * _content.height),
+          scale: share.zoom * _fitted(size).scale,
+        );
+
+  /// Where the view is; null while it is fitted.
+  PhotoShareInView? get share => !_isMoved
+      ? null
+      : (
+          x: (viewport.center.x - _content.left) / _content.width,
+          y: (viewport.center.y - _content.top) / _content.height,
+          zoom: viewport.scale / _fittedScale,
+        );
+
+  /// Goes with another view to its [share], in a view of [size]. It tells
+  /// nobody.
+  void follow(PhotoShareInView? share, Size size) {
+    final place = _placeAt(share, size);
+    _isMoved = place != null;
+    _viewport = place == null ? _fitted(size) : PhotoViewport(size: size, center: place.center, scale: place.scale);
+  }
+
+  double get _fittedScale => _fitted(viewport.size).scale;
 
   void panBy(Offset delta) {
     final now = viewport;
@@ -110,7 +150,7 @@ final class PhotoViewController extends ChangeNotifier {
   void scaleTo(double scale, [Offset? focal]) {
     if (!scale.isFinite) return;
     if (scale <= _fittedScale) return fit();
-    final now = viewport, to = math.min(scale, largestPhotoScale);
+    final now = viewport, to = math.min(scale, math.max(_largest, now.scale));
     final at = focal ?? now.size.center(Offset.zero), kept = now.toSurface(at);
     _move(PhotoPoint(kept.x - (at.dx - now.size.width / 2) / to, kept.y - (at.dy - now.size.height / 2) / to), to);
   }
@@ -120,7 +160,7 @@ final class PhotoViewController extends ChangeNotifier {
   /// Shows the whole surface.
   void fit() {
     _isMoved = false;
-    final next = PhotoViewport.fitted(viewport.size, _content, space: space);
+    final next = _fitted(viewport.size);
     if (next == _viewport) return;
     _viewport = next;
     onMoved?.call(null);

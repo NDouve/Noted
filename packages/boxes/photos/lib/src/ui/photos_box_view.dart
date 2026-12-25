@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -19,6 +20,7 @@ import 'photo_pane.dart';
 import 'photo_pictures.dart';
 import 'photo_viewport.dart';
 import 'photos_adding.dart';
+import 'photos_compare.dart';
 import 'photos_controls.dart';
 import 'photos_details.dart';
 import 'photos_keys.dart';
@@ -28,6 +30,7 @@ import 'photos_module.dart';
 import 'photos_overlay.dart';
 import 'photos_session.dart';
 import 'photos_strip.dart';
+import 'photos_tools.dart' show photosModes;
 
 /// The key of the photo that is worked on.
 const Key photosSurfaceKey = ValueKey('photos-surface');
@@ -44,6 +47,9 @@ const Key photosFinishKey = ValueKey('photos-finish');
 /// The key of `Compare photos`, or of `Add photos` in an empty box.
 const Key photosOpenButtonKey = ValueKey('photos-open');
 const Key photosFitButtonKey = ValueKey('photos-fit');
+
+/// The key of the menu that picks how photos show where they are only looked at.
+const Key photosModeMenuKey = ValueKey('photos-mode');
 
 /// The key of the button under the photo that opens and closes the details.
 const Key photosDetailsButtonKey = ValueKey('photos-details-button');
@@ -84,6 +90,12 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   // What is drawn.
   final PhotoTexts _texts = PhotoTexts(), _previewTexts = PhotoTexts();
   PhotoPane? _pane;
+  PhotoPane? _otherPane;
+
+  // Where each photo of a comparison is, and the one the pointers are on.
+  Map<PhotoSide, Rect> _areas = const {};
+  PhotoSide? _pointed;
+  final Set<int> _pointers = {};
 
   // The pictures that are asked for: of the pane and of the tiles in view.
   final PhotoPictures _pictures = PhotoPictures();
@@ -113,6 +125,16 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   /// What was drawn last.
   @visibleForTesting
   PhotoPane? get pane => _pane;
+
+  /// The other photo of a comparison, as it was drawn last.
+  @visibleForTesting
+  PhotoPane? get otherPane => _otherPane;
+
+  /// Where each photo of a comparison is on the surface.
+  @visibleForTesting
+  Map<PhotoSide, Rect> get areas => _areas;
+  @visibleForTesting
+  PhotosSession get session => _sight.session;
   @visibleForTesting
   FocusNode get surfaceFocus => _surface;
   @visibleForTesting
@@ -129,7 +151,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   @override
   void initState() {
     super.initState();
-    _sight.view.addListener(_moved);
+    _sight.addListener(_moved);
     _lifecycle = AppLifecycleListener(
       onInactive: () {
         _letGoOfSpace();
@@ -171,7 +193,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     _endActive();
     _endAdding();
     _lifecycle.dispose();
-    _sight.view.dispose();
+    _sight.dispose();
     _pictures.dispose();
     _field.dispose();
     _surface.dispose();
@@ -187,6 +209,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     if (now == _inFocusView) return;
     _inFocusView = now;
     _navigation.reset();
+    _pointers.clear();
     _spaceHeld = false;
     if (now) {
       _sight.sync(_data);
@@ -346,7 +369,15 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     _active?.input.refresh();
   }
 
-  void _compare() => _canvas?.enterFocusView(widget.box.boxId);
+  // Side by side, unless the user left another comparison.
+  void _compare() {
+    final session = _sight.session;
+    if (session.mode == CompareMode.single && _data.shown.photos.length > 1) session.mode = CompareMode.sideBySide;
+    _canvas?.enterFocusView(widget.box.boxId);
+  }
+
+  // Where nothing can be changed the photos can still be compared.
+  void _look(CompareMode mode) => setState(() => _sight.setMode(mode, _data));
 
   bool get _canCompare => !_inFocusView && !widget.box.readOnly && _canvas != null && !_canvas!.readOnly;
 
@@ -368,27 +399,67 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     if (mounted && _inFocusView && _active?.text == null) _surface.requestFocus();
   });
 
-  void _onDown(PointerDownEvent event) {
-    _focusSurface();
-    final active = _active;
-    active == null ? _navigation.down(event) : active.input.down(event);
+  PhotoSide? _sideAt(Offset at) {
+    for (final MapEntry(key: side, value: area) in _areas.entries) {
+      if (area.contains(at)) return side;
+    }
+    return _sight.pair == null ? null : _sight.side;
   }
 
-  void _onMove(PointerMoveEvent event) {
+  // An event has its place on the photo it is on, whose view moves with it: a
+  // finger that comes to others is on theirs.
+  T _on<T extends PointerEvent>(PhotoSide? side, T event) {
+    if (!_navigation.isBusy) _navigation.view = side == null ? _sight.view : _sight.viewOf(side);
+    final from = _areas[side]?.topLeft ?? Offset.zero;
+    if (from == Offset.zero) return event;
+    final place = Matrix4.translationValues(-from.dx, -from.dy, 0);
+    if (event.transform case final transform?) place.multiply(transform);
+    return event.transformed(place) as T;
+  }
+
+  void _onDown(PointerDownEvent event) {
+    _focusSurface();
+    // A pen counts more than the hand beside it.
+    final isPen = event.kind == PointerDeviceKind.stylus || event.kind == PointerDeviceKind.invertedStylus;
+    if (_pointers.isEmpty || isPen) _pointed = _sideAt(event.localPosition);
+    _pointers.add(event.pointer);
+    final active = _active, on = _on(_pointed, event);
+    active == null ? _navigation.down(on) : active.input.down(on, side: _pointed);
+  }
+
+  void _onMove(PointerMoveEvent whole) {
+    final event = _on(_pointed, whole);
     final active = _active;
     active == null ? _navigation.move(event) : active.input.move(event);
   }
 
-  void _onUp(PointerUpEvent event) {
+  void _onUp(PointerUpEvent whole) {
+    final event = _on(_pointed, whole);
+    _pointers.remove(whole.pointer);
     final active = _active;
     final wasOpen = active?.text?.isInPanel ?? false;
     active == null ? _navigation.up(event) : active.input.up(event);
     if (wasOpen) _focusSurface();
   }
 
-  void _onCancel(PointerCancelEvent event) {
+  void _onCancel(PointerCancelEvent whole) {
+    final event = _on(_pointed, whole);
+    _pointers.remove(whole.pointer);
     final active = _active;
     active == null ? _navigation.up(event) : active.input.cancel(event);
+  }
+
+  void _onHover(PointerHoverEvent event) {
+    final side = _sideAt(event.localPosition);
+    _active?.input.hover(_on(side, event), side: side);
+  }
+
+  void _onSignal(PointerSignalEvent event) =>
+      _navigation.signal(_on(_pointers.isEmpty ? _sideAt(event.localPosition) : _pointed, event));
+
+  void _onTrackpadStart(PointerPanZoomStartEvent event) {
+    if (_pointers.isEmpty) _pointed = _sideAt(event.localPosition);
+    _navigation.trackpadStart(_on(_pointed, event));
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -406,10 +477,8 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       LogicalKeyboardKey.pageDown => 1,
       _ => 0,
     };
-    final photos = _data.shown.photos;
-    final to = photos.indexWhere((photo) => photo.id == _sight.photo?.id) + by;
-    if (by == 0 || photos.isEmpty) return KeyEventResult.ignored;
-    if (to >= 0 && to < photos.length) _choose(photos[to].id);
+    if (by == 0 || _data.shown.photos.isEmpty) return KeyEventResult.ignored;
+    if (_sight.stepped(by, _data) case final photo?) _choose(photo.id);
     return KeyEventResult.handled;
   }
 
@@ -447,9 +516,9 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   // Asks for what is on the screen, when that isn't what was asked for last.
   void _askForPictures() {
     if (!mounted) return;
-    final ratio = MediaQuery.devicePixelRatioOf(context), pane = _pane, store = widget.box.attachments;
+    final ratio = MediaQuery.devicePixelRatioOf(context), store = widget.box.attachments;
     final sizes = {for (final photo in _inStrip) photo: PhotosStripSize.longSide(photo, ratio)};
-    if (pane != null) {
+    for (final pane in [?_pane, ?_otherPane]) {
       final photo = pane.photo, step = (pane.longSide(ratio) / 256).ceil() * 256;
       sizes[photo] = math.min(math.max(step, sizes[photo] ?? 0), math.max(photo.width, photo.height));
     }
@@ -546,16 +615,27 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
         (_active != null || _isBusy || _photo != null) &&
         size.height >= (_active == null ? 3 : 2) * line &&
         size.width >= 120;
-    final strip = PhotosStripSize.of(context), below = hasLine ? line : 0.0;
+    final lineUp = _active?.input.lineUp, isLiningUp = lineUp != null;
+    final hasStrength = _inFocusView && _sight.mode == CompareMode.overlay && size.height >= 4 * line;
+    final strip = PhotosStripSize.of(context), below = (hasLine ? line : 0.0) + (hasStrength ? line : 0.0);
+    // Another photo would end a line-up.
     final hasStrip =
+        !isLiningUp &&
         _data.shown.photos.isNotEmpty && size.height >= below + strip.height + _leastWithStrip && size.width >= 120;
     if (!hasStrip || !_inFocusView) _inStrip = const [];
-    final view = Size(size.width, size.height - below - (hasStrip ? strip.height : 0));
-    final pane = _paneOf(view, look);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(child: _view(pane, look)),
+        if (isLiningUp) PhotosLineUpBar(box: _active!),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              _layPanes(constraints.biggest, look);
+              return _view(_pane, look);
+            },
+          ),
+        ),
+        if (hasStrength) SizedBox(height: line, child: PhotosStrengthBar(strength: _sight.session.strength)),
         if (hasLine) SizedBox(height: line, child: _line(context, look, size.width)),
         if (hasStrip)
           SizedBox(
@@ -566,6 +646,10 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
                   ? PhotosStrip(
                       data: _data,
                       chosen: _photo?.id,
+                      sides: {
+                        if (_sight.pair case final pair?)
+                          for (final side in PhotoSide.values) pair[side].id: side,
+                      },
                       pictures: _pictures,
                       onChosen: _choose,
                       onAdd: _active == null || !_canAdd ? null : _active!.addPhotos,
@@ -611,9 +695,19 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     );
   }
 
-  PhotoPane? _paneOf(Size size, PhotosLook look) {
-    final photo = _photo;
-    if (photo == null) return _pane = null;
+  void _layPanes(Size whole, PhotosLook look) {
+    _areas = const {};
+    final photo = _photo, pair = _inFocusView ? _sight.pair : null;
+    if (photo == null) {
+      _pane = _otherPane = null;
+      return;
+    }
+    var size = whole;
+    if (pair != null && _sight.mode == CompareMode.sideBySide) {
+      final (:before, :after) = sideBySideAreas(whole);
+      _areas = {PhotoSide.before: before, PhotoSide.after: after};
+      size = before.size;
+    }
     final PhotoViewport viewport;
     if (_inFocusView) {
       // The panel or the keyboard came: what is worked on stays in view.
@@ -624,7 +718,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
           if (identical(active, _active)) active.showSelection();
         });
       }
-      view.layout(size);
+      _sight.layout(size);
       viewport = view.viewport;
     } else {
       viewport = PhotoViewport.fitted(size, Rect.fromLTWH(0, 0, photo.width.toDouble(), photo.height.toDouble()));
@@ -633,18 +727,36 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       active
         ..look = look
         ..isTouch = NotedMetrics.of(context).touch;
-      return _pane = active.pane;
+      _pane = active.pane;
+      _otherPane = active.otherPane;
+      return;
     }
-    final next = PhotoPane(
-      photo: photo,
-      marks: _data.shown.marksOf(photo),
-      unit: _data.unit,
-      viewport: viewport,
-      look: look,
-      texts: _texts,
-    );
-    return _pane?.isLike(next) ?? false ? _pane : _pane = next;
+    PhotoPane pane(PhotoPane? last, Photo photo, PhotoViewport viewport, PhotoTexts texts, PhotoSide side) {
+      final next = PhotoPane(
+        photo: photo,
+        marks: _data.shown.marksOf(photo),
+        unit: _data.unit,
+        viewport: viewport,
+        look: look,
+        texts: texts,
+        place: pair?.placeOf(side) ?? PhotoTransform.identity,
+        isDashed: pair != null && _sight.mode == CompareMode.overlay && side == PhotoSide.before,
+      );
+      return last?.isLike(next) ?? false ? last! : next;
+    }
+
+    final side = _sight.side;
+    _pane = pane(_pane, photo, viewport, _texts, side);
+    _otherPane = pair == null
+        ? null
+        : pane(_otherPane, pair[side.other], _sight.otherView.viewport, _previewTexts, side.other);
   }
+
+  // The panes by their sides; empty when one photo shows alone.
+  Map<PhotoSide, PhotoPane> get _compared => {
+    if (_otherPane case final other?)
+      for (final side in PhotoSide.values) side: side == _sight.side ? _pane! : other,
+  };
 
   // The field and the notice are beside the photo's one node for assistive
   // technology, not in it.
@@ -655,12 +767,60 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       children: [
         ColoredBox(color: look.background),
         _surfaceOf(pane, look),
+        ..._overTheSurface(look),
         if (pane == null && _canAdd && !_isBusy) _empty(look),
         if (text != null && pane != null)
-          PhotosTextField(key: ObjectKey(text), box: active!, entry: text, pane: pane, focus: _field),
+          Positioned.fromRect(
+            rect: _areas[_sight.side] ?? Offset.zero & pane.viewport.size,
+            child: Stack(
+              children: [PhotosTextField(key: ObjectKey(text), box: active!, entry: text, pane: pane, focus: _field)],
+            ),
+          ),
         if (notice != null) PhotosNoticeCard(box: active!, notice: notice),
       ],
     );
+  }
+
+  // The names of the photos that are compared, and the divider.
+  List<Widget> _overTheSurface(PhotosLook look) {
+    final pair = _inFocusView ? _sight.pair : null, isLiningUp = _active?.input.lineUp != null;
+    if (pair == null) return const [];
+    Widget label(PhotoSide side) => PhotosSideLabel(
+      side: side,
+      photo: pair[side],
+      isChosen: side == _sight.side && !isLiningUp,
+      onTap: isLiningUp ? null : () => _choose(pair[side].id),
+    );
+    final space = NotedMetrics.of(context).space2;
+    if (_areas.isNotEmpty) {
+      return [
+        for (final MapEntry(key: side, value: area) in _areas.entries)
+          Positioned.fromRect(
+            rect: area.deflate(math.min(space, area.shortestSide / 2)),
+            child: Align(alignment: Alignment.topLeft, child: label(side)),
+          ),
+      ];
+    }
+    return [
+      if (_sight.mode == CompareMode.slider) PhotosDivider(divider: _sight.session.divider),
+      Positioned(
+        top: space,
+        left: space,
+        right: space,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: space,
+          children: [
+            Expanded(
+              child: Align(alignment: Alignment.topLeft, heightFactor: 1, child: label(PhotoSide.before)),
+            ),
+            Expanded(
+              child: Align(alignment: Alignment.topRight, heightFactor: 1, child: label(PhotoSide.after)),
+            ),
+          ],
+        ),
+      ),
+    ];
   }
 
   bool get _isBusy => _adding?.isBusy.value ?? false;
@@ -708,7 +868,9 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     );
   }
 
-  MouseCursor get _cursor => _spaceHeld
+  MouseCursor get _cursor => _active?.input.lineUp != null && !_spaceHeld
+      ? SystemMouseCursors.precise
+      : _spaceHeld || !_sight.mode.takesMarks
       ? SystemMouseCursors.grab
       : switch (_active?.tool) {
           null => widget.isEditing ? MouseCursor.defer : SystemMouseCursors.grab,
@@ -717,33 +879,100 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
           _ => SystemMouseCursors.precise,
         };
 
+  Widget _picture(PhotoPane pane, [PhotoLayer layer = PhotoLayer.all]) => RepaintBoundary(
+    child: CustomPaint(
+      size: Size.infinite,
+      painter: PhotoPanePainter(pane, (photo) => _pictures.of(photo).image, pictures: _pictures, layer: layer),
+    ),
+  );
+
+  Widget _drawnOver(CustomPainter painter) => RepaintBoundary(
+    child: IgnorePointer(
+      child: CustomPaint(size: Size.infinite, painter: painter),
+    ),
+  );
+
+  // The photos as the user compares them.
+  List<Widget> _photosOf(PhotoPane pane) {
+    final active = _active, compared = _compared, session = _sight.session;
+    final before = compared[PhotoSide.before], after = compared[PhotoSide.after];
+    if (before == null || after == null) {
+      return [
+        _picture(pane),
+        if (active != null) _drawnOver(PhotosOverlayPainter(active, pane, _previewTexts)),
+      ];
+    }
+    return switch (_sight.mode) {
+      CompareMode.slider => [
+        for (final MapEntry(key: side, value: pane) in compared.entries)
+          ClipRect(clipper: PhotosDividerClip(session.divider, side), child: _picture(pane)),
+      ],
+      CompareMode.overlay => [
+        _picture(before, PhotoLayer.picture),
+        ValueListenableBuilder(
+          valueListenable: session.strength,
+          builder: (context, strength, picture) => Opacity(opacity: strength, child: picture),
+          child: _picture(after, PhotoLayer.picture),
+        ),
+        // However faint a photo is, its marks show.
+        _picture(before, PhotoLayer.marks),
+        _picture(after, PhotoLayer.marks),
+      ],
+      CompareMode.single || CompareMode.sideBySide => [
+        for (final MapEntry(key: side, value: area) in _areas.entries)
+          Positioned.fromRect(
+            key: ValueKey('photos-area-${side.name}'),
+            rect: area,
+            child: _side(side, compared[side]!),
+          ),
+        // Between them.
+        Positioned.fromRect(
+          rect: _areas.values.last.left > 0
+              ? Rect.fromLTRB(_areas.values.first.right, 0, _areas.values.last.left, _areas.values.last.bottom)
+              : Rect.fromLTRB(0, _areas.values.first.bottom, _areas.values.last.right, _areas.values.last.top),
+          child: ColoredBox(color: Theme.of(context).colorScheme.outline),
+        ),
+      ],
+    };
+  }
+
+  Widget _side(PhotoSide side, PhotoPane pane) {
+    final active = _active, isChosen = side == _sight.side, input = active?.input;
+    Widget ring({required bool shows}) => IgnorePointer(
+      child: shows
+          ? DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2),
+              ),
+              child: const SizedBox.expand(),
+            )
+          : const SizedBox.shrink(),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _picture(pane),
+        if (active != null && isChosen && input!.lineUp == null)
+          _drawnOver(PhotosOverlayPainter(active, pane, _previewTexts)),
+        if (active != null && input!.lineUp != null) ...[
+          _drawnOver(PhotosLineUpPainter(active, pane, side, (photo) => _pictures.of(photo).image)),
+          // On the photo the next point is asked on.
+          ListenableBuilder(listenable: input, builder: (context, _) => ring(shows: input.lineUp?.next == side)),
+        ] else
+          ring(shows: isChosen),
+      ],
+    );
+  }
+
   Widget _surfaceOf(PhotoPane? pane, PhotosLook look) {
-    final active = _active;
     Widget view = Stack(
       key: photosSurfaceKey,
       fit: StackFit.expand,
       children: [
-        if (pane != null) ...[
-          RepaintBoundary(
-            child: CustomPaint(
-              size: Size.infinite,
-              painter: PhotoPanePainter(pane, (photo) => _pictures.of(photo).image, pictures: _pictures),
-            ),
-          ),
-          if (active != null)
-            RepaintBoundary(
-              child: IgnorePointer(
-                child: CustomPaint(size: Size.infinite, painter: PhotosOverlayPainter(active, pane, _previewTexts)),
-              ),
-            ),
-        ],
+        if (pane != null) ..._photosOf(pane),
         IgnorePointer(
           child: ExcludeSemantics(
-            child: ListenableBuilder(
-              listenable: _pictures,
-              builder: (context, _) =>
-                  _Said(look, pane == null ? _whyEmpty ?? '' : _stateOf(pane), isInMiddle: pane == null),
-            ),
+            child: ListenableBuilder(listenable: _pictures, builder: (context, _) => _saidOf(pane, look)),
           ),
         ),
       ],
@@ -755,10 +984,10 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
         onPointerMove: _onMove,
         onPointerUp: _onUp,
         onPointerCancel: _onCancel,
-        onPointerHover: (event) => _active?.input.hover(event),
-        onPointerSignal: pane == null ? null : _navigation.signal,
-        onPointerPanZoomStart: pane == null ? null : _navigation.trackpadStart,
-        onPointerPanZoomUpdate: pane == null ? null : _navigation.trackpadUpdate,
+        onPointerHover: _onHover,
+        onPointerSignal: pane == null ? null : _onSignal,
+        onPointerPanZoomStart: pane == null ? null : _onTrackpadStart,
+        onPointerPanZoomUpdate: pane == null ? null : (event) => _navigation.trackpadUpdate(_on(_pointed, event)),
         child: MouseRegion(cursor: _cursor, onExit: (_) => _active?.input.leave(), child: view),
       );
     } else if (_canCompare) {
@@ -783,6 +1012,29 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       ? null
       : 'There are no photos yet';
 
+  // Why a picture isn't there, on the photo it is of.
+  Widget _saidOf(PhotoPane? pane, PhotosLook look) {
+    final compared = _compared;
+    if (pane == null) return _Said(look, _whyEmpty ?? '', isInMiddle: true);
+    if (compared.isEmpty) return _Said(look, _stateOf(pane));
+    if (_areas.isEmpty) {
+      return _Said(
+        look,
+        [
+          for (final MapEntry(key: side, value: pane) in compared.entries)
+            if (_stateOf(pane) case final state when state.isNotEmpty) '${side.label}: $state',
+        ].join('\n'),
+        isUnderLabels: true,
+      );
+    }
+    return Stack(
+      children: [
+        for (final MapEntry(key: side, value: area) in _areas.entries)
+          Positioned.fromRect(rect: area, child: _Said(look, _stateOf(compared[side]!), isUnderLabels: true)),
+      ],
+    );
+  }
+
   // Why there is no picture; empty when there is one.
   String _stateOf(PhotoPane pane) => _pictures.of(pane.photo.id).state.text;
 
@@ -790,14 +1042,35 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       ? 'Photo comparison. ${_whyEmpty ?? 'There are no photos yet'}'
       : [
           'Photo comparison',
-          photoWordsOf(pane.photo, _data),
-          switch (pane.marks.length) {
-            0 => 'No marks',
-            1 => '1 mark',
-            final count => '$count marks',
-          },
-          if (_stateOf(pane) case final state when state.isNotEmpty) state,
+          if (_compared case final compared when compared.isNotEmpty) ...[
+            _sight.mode.label,
+            for (final MapEntry(key: side, value: pane) in compared.entries) '${side.label}: ${_wordsOf(pane)}',
+            'Worked on: ${_sight.side.label}',
+            _lineUpWords(),
+          ] else
+            _wordsOf(pane),
         ].join('. ');
+
+  String _wordsOf(PhotoPane pane) => [
+    photoWordsOf(pane.photo, _data),
+    switch (pane.marks.length) {
+      0 => 'No marks',
+      1 => '1 mark',
+      final count => '$count marks',
+    },
+    if (_stateOf(pane) case final state when state.isNotEmpty) state,
+  ].join('. ');
+
+  // Whether the two photos show the same place at the same place, and how well.
+  String _lineUpWords() {
+    final pair = _sight.pair!;
+    if (!pair.isLinedUp) return 'Not lined up';
+    final fits = [
+      for (final photo in [pair.before, pair.after])
+        if (!photo.align!.isFrame) '${photo.alignText(_data.unit)}',
+    ];
+    return ['Lined up', ...fits.toSet()].join('. ');
+  }
 
   // What the photo is, or what the tool waits for.
   String get _lineText {
@@ -815,6 +1088,10 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       PhotosTool.setScale => 'Scale: draw along a known length. The unit is for the whole box.',
       PhotosTool.select || PhotosTool.pan || null => null,
     };
+    if (step == null && _sight.pair != null) {
+      if (active?.input.lineUp != null) return 'The same spots, for viewing only: lengths stay as they are';
+      return [if (_sight.mode == CompareMode.overlay) 'Dashed marks are of Before', _lineUpWords()].join(' · ');
+    }
     final caption = oneLine(photo.caption, PhotosLimits.captionLength);
     return step ?? [photo.date?.text ?? noDateText, if (caption.isNotEmpty) caption].join(' · ');
   }
@@ -855,6 +1132,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
                 ),
               ),
             ),
+            if (active == null && _inFocusView && _data.shown.photos.length > 1) _modeMenu(context),
             if (_canCompare && _photo != null) _openButton(context, isNarrow: width < 280),
             if (active != null && metrics.touch)
               ListenableBuilder(
@@ -886,6 +1164,19 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     );
   }
 
+  // The toolbar has these where the box can be changed.
+  Widget _modeMenu(BuildContext context) => PopupMenuButton<CompareMode>(
+    key: photosModeMenuKey,
+    tooltip: 'Compare photos',
+    icon: Icon(photosModes[_sight.mode]!.$2, size: NotedMetrics.of(context).icon),
+    initialValue: _sight.mode,
+    onSelected: _look,
+    itemBuilder: (context) => [
+      for (final MapEntry(key: mode, value: (label, _)) in photosModes.entries)
+        NotedMenuItem(value: mode, label: label, leading: MenuCheckMark(checked: mode == _sight.mode)),
+    ],
+  );
+
   // The keyboard gets to Focus view by the canvas's own command.
   Widget _openButton(BuildContext context, {required bool isNarrow}) {
     final metrics = NotedMetrics.of(context);
@@ -909,11 +1200,14 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
 
 /// Words on a view that has no picture.
 class _Said extends StatelessWidget {
-  const _Said(this.look, this.text, {required this.isInMiddle});
+  const _Said(this.look, this.text, {this.isInMiddle = false, this.isUnderLabels = false});
 
   final PhotosLook look;
   final String text;
   final bool isInMiddle;
+
+  /// The names of the photos are at the top.
+  final bool isUnderLabels;
 
   @override
   Widget build(BuildContext context) => text.isEmpty
@@ -922,7 +1216,7 @@ class _Said extends StatelessWidget {
           // Over what is marked as little as can be.
           alignment: isInMiddle ? Alignment.center : Alignment.topCenter,
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(20).copyWith(top: isUnderLabels ? 20 + NotedMetrics.of(context).controlSize : 20),
             child: Text(
               text,
               textAlign: TextAlign.center,

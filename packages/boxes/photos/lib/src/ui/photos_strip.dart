@@ -13,6 +13,7 @@ import 'active_photos.dart' show photoWordsOf;
 import 'canvas_focus_hold.dart';
 import 'photo_pictures.dart';
 import 'photos_detail_controls.dart' show PhotosFocusRing;
+import 'photos_session.dart' show PhotoSide;
 
 const Key photosStripKey = ValueKey('photos-strip');
 const Key photosAddTileKey = ValueKey('photos-add-tile');
@@ -56,6 +57,7 @@ class PhotosStrip extends StatefulWidget {
     super.key = photosStripKey,
     required this.data,
     required this.chosen,
+    this.sides = const {},
     required this.pictures,
     required this.onChosen,
     required this.onAdd,
@@ -66,6 +68,9 @@ class PhotosStrip extends StatefulWidget {
 
   /// The id of the photo in sight.
   final String? chosen;
+
+  /// Which photos are compared, by their ids.
+  final Map<String, PhotoSide> sides;
   final PhotoPictures pictures;
   final void Function(String id) onChosen;
 
@@ -172,6 +177,7 @@ class _PhotosStripState extends State<PhotosStrip> {
                 photo: photo,
                 data: widget.data,
                 isChosen: photo.id == widget.chosen,
+                side: widget.sides[photo.id],
                 pictures: widget.pictures,
                 onTap: () => widget.onChosen(photo.id),
               );
@@ -190,6 +196,7 @@ class PhotosTile extends StatelessWidget {
     required this.photo,
     required this.data,
     required this.isChosen,
+    this.side,
     required this.pictures,
     this.onTap,
   });
@@ -197,6 +204,9 @@ class PhotosTile extends StatelessWidget {
   final Photo photo;
   final PhotosData data;
   final bool isChosen;
+
+  /// Which one of the comparison it is; null for neither.
+  final PhotoSide? side;
   final PhotoPictures pictures;
 
   /// Null where it is only looked at.
@@ -205,7 +215,7 @@ class PhotosTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final metrics = NotedMetrics.of(context), colors = Theme.of(context).colorScheme;
-    final style = NotedTypography.of(context).small, words = photoWordsOf(photo, data);
+    final style = NotedTypography.of(context).small, words = [?side?.label, photoWordsOf(photo, data)].join(', ');
     final tile = Padding(
       padding: const EdgeInsets.all(PhotosStripSize.around),
       child: Column(
@@ -220,7 +230,7 @@ class PhotosTile extends StatelessWidget {
               borderRadius: metrics.borderMd,
               child: SizedBox.fromSize(
                 size: PhotosStripSize.picture,
-                child: Stack(fit: StackFit.expand, children: [_picture(context), _badges(context)]),
+                child: Stack(fit: StackFit.expand, children: [_picture(context), _badges(context), if (side case final side?) _sideOf(context, side)]),
               ),
             ),
           ),
@@ -268,6 +278,30 @@ class PhotosTile extends StatelessWidget {
           PhotoPictureState.loading || PhotoPictureState.shown => CustomPaint(painter: _TilePainter(photo.id, pictures)),
           _ => Icon(Icons.broken_image_outlined, color: colors.onSurfaceVariant),
         },
+      ),
+    );
+  }
+
+  Widget _sideOf(BuildContext context, PhotoSide side) {
+    final metrics = NotedMetrics.of(context), colors = Theme.of(context).colorScheme;
+    return Align(
+      alignment: AlignmentDirectional.topStart,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: isChosen ? colors.primary : colors.surface,
+          borderRadius: BorderRadiusDirectional.only(bottomEnd: metrics.borderMd.bottomRight),
+          border: isChosen ? null : Border.all(color: colors.outline),
+        ),
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: metrics.space1),
+          child: Text(
+            side.label,
+            maxLines: 1,
+            style: NotedTypography.of(
+              context,
+            ).small.copyWith(color: isChosen ? colors.onPrimary : colors.onSurface, fontWeight: FontWeight.w600),
+          ),
+        ),
       ),
     );
   }

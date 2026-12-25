@@ -34,7 +34,13 @@ final class MarkShape {
 
   /// [mark] of [photo], with its label and its length. [points] are where it is
   /// dragged to.
-  factory MarkShape.of(PhotoMark mark, Photo photo, PhotosUnit unit, {List<PhotoPoint>? points}) {
+  factory MarkShape.of(
+    PhotoMark mark,
+    Photo photo,
+    PhotosUnit unit, {
+    List<PhotoPoint>? points,
+    bool isDashed = false,
+  }) {
     final length = points == null
         ? photo.lengthOf(mark)
         : PhotoLength(pathLength(points, closed: mark.isClosed), photo.scale?.metersPerPixel);
@@ -44,6 +50,7 @@ final class MarkShape {
       color: mark.color,
       isClosed: mark.isClosed,
       number: mark.number,
+      isDashed: isDashed,
       tag: [
         oneLine(mark.label, PhotosLimits.labelLength),
         if (mark.kind.isMeasured) lengthTag(length, unit),
@@ -115,7 +122,13 @@ final class LaidMark {
           : null,
       tag = shape.tag.isEmpty ? null : texts.of(pane.look, shape.tag, shape.color.edge, room),
       _corner = Offset(pane.look.scaler.scale(6), pane.look.scaler.scale(2)),
-      _view = Offset.zero & pane.viewport.size;
+      _view = Offset.zero & pane.viewport.size {
+    made++;
+  }
+
+  /// How many were laid out, for the tests that count work.
+  @visibleForTesting
+  static int made = 0;
 
   final MarkShape shape;
 
@@ -256,6 +269,12 @@ final class LaidMark {
       canvas
         ..drawCircle(points.first, radius + _edge, Paint()..color = edge)
         ..drawCircle(points.first, radius, Paint()..color = fill);
+      if (shape.isDashed) {
+        final ring = Path()..addOval(Rect.fromCircle(center: points.first, radius: radius + 3));
+        canvas
+          ..drawPath(_dashed(ring), line(edge, 4))
+          ..drawPath(_dashed(ring), line(fill, 2));
+      }
       final text = number!;
       text.paint(canvas, points.first - Offset(text.width / 2, text.height / 2));
     } else if (shape.kind != MarkKind.text) {
@@ -272,6 +291,13 @@ final class LaidMark {
       if (halo != null) plate(_edge + 3, halo);
       plate(1, edge);
       plate(0, fill);
+      // The scale's line is dashed too, and is no mark.
+      if (shape.isDashed && mark != null) {
+        final around = Path()..addRRect(RRect.fromRectAndRadius(area.inflate(2), corner));
+        canvas
+          ..drawPath(_dashed(around), line(edge, 4))
+          ..drawPath(_dashed(around), line(fill, 2));
+      }
       tag!.paint(canvas, area.topLeft + _corner);
     }
   }
@@ -301,6 +327,7 @@ final class PhotoPane {
     required this.look,
     required this.texts,
     this.place = PhotoTransform.identity,
+    this.isDashed = false,
   });
 
   final Photo photo;
@@ -316,6 +343,9 @@ final class PhotoPane {
   /// that is lined up in the frame, where its line-up puts it.
   final PhotoTransform place;
 
+  /// Its marks are told apart from those of the photo over it.
+  final bool isDashed;
+
   /// The marks with their places on the screen, the topmost last.
   late final List<LaidMark> laid = List.unmodifiable(_lay());
 
@@ -323,7 +353,7 @@ final class PhotoPane {
   static const int _mostApart = 60;
 
   List<LaidMark> _lay() {
-    final laid = [for (final mark in marks) LaidMark(this, MarkShape.of(mark, photo, unit), mark: mark)];
+    final laid = [for (final mark in marks) LaidMark(this, MarkShape.of(mark, photo, unit, isDashed: isDashed), mark: mark)];
     final view = Offset.zero & viewport.size;
     final shown = [
       for (final mark in laid)
@@ -369,25 +399,35 @@ final class PhotoPane {
   /// Whether [other] looks the same.
   bool isLike(PhotoPane other) =>
       identical(this, other) ||
-      identical(photo, other.photo) &&
+      // An edit makes every photo anew, of the same data where it changed nothing.
+      identical(photo.json, other.photo.json) &&
           listEquals(marks, other.marks) &&
           unit == other.unit &&
           viewport == other.viewport &&
           look == other.look &&
-          identical(place, other.place);
+          isDashed == other.isDashed &&
+          place.offset == other.place.offset &&
+          place.turn == other.place.turn &&
+          place.scale == other.place.scale;
 }
 
 /// The picture of a photo now.
 typedef PhotoPictureOf = ui.Image? Function(String photoId);
 
+/// What of a [PhotoPane] is drawn: where one photo is over another, the marks of
+/// both are over both pictures.
+enum PhotoLayer { all, picture, marks }
+
 /// Draws a [PhotoPane]: the picture, and the marks on it.
 final class PhotoPanePainter extends CustomPainter {
   /// [pictures] tells when a picture came. It is asked for one while it is
   /// drawn, so a picture that was freed is never used.
-  PhotoPanePainter(this.pane, this.picture, {Listenable? pictures}) : super(repaint: pictures);
+  PhotoPanePainter(this.pane, this.picture, {Listenable? pictures, this.layer = PhotoLayer.all})
+    : super(repaint: layer == PhotoLayer.marks ? null : pictures);
 
   final PhotoPane pane;
   final PhotoPictureOf picture;
+  final PhotoLayer layer;
 
   /// How often one was drawn, for the tests that count work.
   @visibleForTesting
@@ -396,37 +436,48 @@ final class PhotoPanePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     paints++;
-    final view = pane.viewport, photo = pane.photo, image = picture(photo.id);
-    final area = Rect.fromLTWH(0, 0, photo.width.toDouble(), photo.height.toDouble());
     canvas
       ..save()
-      ..clipRect(Offset.zero & size)
-      ..save()
-      ..translate(view.size.width / 2, view.size.height / 2)
-      ..scale(view.scale)
-      ..translate(pane.place.offset.x - view.center.x, pane.place.offset.y - view.center.y)
-      ..rotate(pane.place.turn)
-      ..scale(pane.place.scale);
-    if (image == null) {
-      canvas.drawRect(area, Paint()..color = pane.look.empty);
-    } else {
-      canvas.drawImageRect(
-        image,
-        Offset.zero & Size(image.width.toDouble(), image.height.toDouble()),
-        area,
-        Paint()..filterQuality = FilterQuality.medium,
-      );
-    }
-    canvas.restore();
-    for (final mark in pane.laid) {
-      mark.paint(canvas, pane.look);
-    }
+      ..clipRect(Offset.zero & size);
+    if (layer != PhotoLayer.marks) paintPhoto(canvas, pane, picture(pane.photo.id));
+    if (layer != PhotoLayer.picture) _paintMarks(canvas);
     canvas.restore();
   }
 
+  void _paintMarks(Canvas canvas) {
+    for (final mark in pane.laid) {
+      mark.paint(canvas, pane.look);
+    }
+  }
+
   @override
-  bool shouldRepaint(PhotoPanePainter oldDelegate) => !identical(oldDelegate.pane, pane);
+  bool shouldRepaint(PhotoPanePainter oldDelegate) => !identical(oldDelegate.pane, pane) || oldDelegate.layer != layer;
 
   @override
   bool? hitTest(Offset position) => null;
+}
+
+/// Draws the photo of [pane] where it is in its view, or what stands for it
+/// while there is no [image].
+void paintPhoto(Canvas canvas, PhotoPane pane, ui.Image? image) {
+  final view = pane.viewport, photo = pane.photo;
+  final area = Rect.fromLTWH(0, 0, photo.width.toDouble(), photo.height.toDouble());
+  canvas
+    ..save()
+    ..translate(view.size.width / 2, view.size.height / 2)
+    ..scale(view.scale)
+    ..translate(pane.place.offset.x - view.center.x, pane.place.offset.y - view.center.y)
+    ..rotate(pane.place.turn)
+    ..scale(pane.place.scale);
+  if (image == null) {
+    canvas.drawRect(area, Paint()..color = pane.look.empty);
+  } else {
+    canvas.drawImageRect(
+      image,
+      Offset.zero & Size(image.width.toDouble(), image.height.toDouble()),
+      area,
+      Paint()..filterQuality = FilterQuality.medium,
+    );
+  }
+  canvas.restore();
 }

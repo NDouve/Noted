@@ -9,5 +9,5 @@ export 'photos_model.dart';
 export 'src/ui/active_photos.dart';
 export 'src/ui/photos_machine.dart' show PhotosMachine, PhotosTool;
 export 'src/ui/photos_module.dart';
-export 'src/ui/photos_session.dart' show PhotosDetails, PhotosDetailsTab;
+export 'src/ui/photos_session.dart' show CompareMode, PhotoSide, PhotosDetails, PhotosDetailsTab;
 export 'src/ui/photos_tools.dart' show PhotosCommandIds;

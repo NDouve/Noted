@@ -9,10 +9,13 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show BoxCodec, BoxRecord, RawJson;
 
 import '../../photos_model.dart';
+import '../model/json_value.dart' show jsonEquals;
 import '../model/photos_data.dart' show PhotosChanges;
 import 'live_record.dart';
 import 'photo_navigation.dart';
 import 'photo_pane.dart';
+import 'photo_viewport.dart';
+import 'photos_line_up.dart';
 import 'photos_look.dart';
 import 'photos_machine.dart';
 import 'photos_session.dart';
@@ -200,10 +203,10 @@ final class ActivePhotos extends ChangeNotifier {
   // Asks for files; null where the page keeps none.
   final VoidCallback? Function()? _onAdd;
 
-  final PhotoTexts _texts = PhotoTexts();
+  final Map<PhotoSide, PhotoTexts> _texts = {for (final side in PhotoSide.values) side: PhotoTexts()};
   PhotosData _data;
   PhotosLook? _look;
-  PhotoPane? _pane;
+  final Map<PhotoSide, PhotoPane> _panes = {};
   bool _isWriting = false;
   bool _isDisposed = false;
 
@@ -224,19 +227,30 @@ final class ActivePhotos extends ChangeNotifier {
   bool isTouch = false;
 
   /// What the view shows now; null without a photo, and before it is laid out.
-  PhotoPane? get pane {
-    final photo = this.photo, look = _look;
-    if (photo == null || look == null || !sight.view.isLaidOut) return _pane = null;
+  PhotoPane? get pane => _paneAt(photo, sight.view, sight.side);
+
+  /// The other photo of a comparison, as it shows now.
+  PhotoPane? get otherPane => _paneAt(sight.pair?[sight.side.other], sight.otherView, sight.side.other);
+
+  PhotoPane? _paneAt(Photo? photo, PhotoViewController view, PhotoSide side) {
+    final look = _look;
+    if (photo == null || look == null || !view.isLaidOut) return null;
     final next = PhotoPane(
       photo: photo,
       marks: _data.shown.marksOf(photo),
       unit: _data.unit,
-      viewport: sight.view.viewport,
+      viewport: view.viewport,
       look: look,
-      texts: _texts,
+      texts: _texts[side]!,
+      place: sight.pair?.placeOf(side) ?? PhotoTransform.identity,
+      isDashed: mode == CompareMode.overlay && side == PhotoSide.before,
     );
-    return _pane?.isLike(next) ?? false ? _pane : _pane = next;
+    final last = _panes[side];
+    return last != null && last.isLike(next) ? last : _panes[side] = next;
   }
+
+  /// What shows of [side] of a comparison.
+  PhotoPane? paneOf(PhotoSide side) => side == sight.side ? pane : otherPane;
 
   /// The followed marks with their lengths.
   List<TrackLengths> get table => _table ??= trackTable(_data);
@@ -341,7 +355,7 @@ final class ActivePhotos extends ChangeNotifier {
 
   // The box changed under the user.
   void _loaded(PhotosData data) {
-    var dropped = input.isBusy ? 'what you were drawing' : null;
+    var dropped = input.isBusy ? (input.lineUp == null ? 'what you were drawing' : 'the line-up you began') : null;
     _take(data);
     input.reset();
     if (_text case final entry? when entry.target.isNumber || !_isThere(entry.target)) {
@@ -357,12 +371,16 @@ final class ActivePhotos extends ChangeNotifier {
     _data = data;
     _table = null;
     if (sight.sync(data)) input.reset();
+    _dropSelectionElsewhere();
+    _offerRemoval();
+  }
+
+  void _dropSelectionElsewhere() {
     final photo = this.photo;
     _selection = {
       for (final id in _selection)
-        if (photo != null && data.photoOfMark(id)?.id == photo.id) id,
+        if (photo != null && _data.photoOfMark(id)?.id == photo.id) id,
     };
-    _offerRemoval();
   }
 
   /// Runs [change] on the page's data and writes what comes of it as one undo
@@ -512,8 +530,9 @@ final class ActivePhotos extends ChangeNotifier {
     if (undated != null) _show(PhotosDetailsTab.photo);
   }
 
-  /// Goes to the photo with [id]. What is half made is dropped, and a text is
-  /// written.
+  /// Goes to the photo with [id]; in a comparison it comes in the place of the
+  /// one that is worked on, or that one is the other one now. What is half made is
+  /// dropped, and a text is written.
   void choosePhoto(String id) {
     if (id == photo?.id) return;
     if (!commitOrRecall()) return;
@@ -521,14 +540,13 @@ final class ActivePhotos extends ChangeNotifier {
     _dropQuestion();
     _selection = const {};
     sight.choose(id, _data);
-    announce(photoWords(photo!));
+    announce([if (mode != CompareMode.single) sight.side.label, photoWords(photo!)].join(', '));
     _tell();
   }
 
   /// Goes to the photo [by] places on, if there is one.
   void stepPhoto(int by) {
-    final at = photos.indexWhere((photo) => photo.id == this.photo?.id) + by;
-    if (at >= 0 && at < photos.length) choosePhoto(photos[at].id);
+    if (sight.stepped(by, _data) case final photo?) choosePhoto(photo.id);
   }
 
   /// The next photo without a date, after the one in sight or from the start.
@@ -585,6 +603,132 @@ final class ActivePhotos extends ChangeNotifier {
 
   bool deleteUnusable(UnusableItem item) => _act((commands) => commands.deleteUnusable(item), done: 'Item deleted');
 
+  // Comparing -------------------------------------------------------------------
+
+  /// How the photos show: one alone while there is no second one.
+  CompareMode get mode => sight.mode;
+
+  bool get canCompare => photos.length > 1;
+
+  /// Shows the photos as [mode] does. What is half made is dropped, and a text is
+  /// written.
+  void setMode(CompareMode mode) {
+    if (mode != CompareMode.single && !canCompare || !_ready()) return;
+    _notice = null;
+    _showMode(mode);
+    announce(mode.label);
+    _tell();
+  }
+
+  void _showMode(CompareMode mode) {
+    input.reset();
+    _dropQuestion();
+    sight.setMode(mode, _data);
+    // A press there is on two photos.
+    if (!mode.takesMarks) {
+      _selection = const {};
+      if (_tool != PhotosTool.pan) _tool = PhotosTool.select;
+    }
+    _dropSelectionElsewhere();
+  }
+
+  /// Has Before and After change places.
+  void swap() {
+    if (mode == CompareMode.single || !_ready()) return;
+    input.reset();
+    _dropQuestion();
+    sight.swap(_data);
+    announce('Before and After swapped');
+    _tell();
+  }
+
+  /// Works on the other photo of the comparison.
+  void goToOtherSide() {
+    if (sight.pair case final pair?) choosePhoto(pair[sight.side.other].id);
+  }
+
+  /// Asks for the same places on both photos, or stops asking.
+  void toggleLineUp() {
+    if (input.lineUp != null) return cancelLineUp();
+    if (!canCompare || !_ready()) return;
+    _notice = null;
+    _showMode(CompareMode.sideBySide);
+    _tool = PhotosTool.select;
+    _selection = const {};
+    input.beginLineUp();
+    announce(input.lineUp!.textFor(isTouch: isTouch));
+    _tell();
+  }
+
+  void cancelLineUp() {
+    input.reset();
+    _tell();
+  }
+
+  PhotosOutcome _lineUp(PhotosCommands commands) {
+    final pair = sight.pair!, points = input.lineUp!;
+    return commands.lineUp(pair.after.id, pair.before.id, [
+      for (var i = 0; i < points.pairs; i++) (at: points.after[i], to: points.before[i]),
+    ]);
+  }
+
+  /// What the line-up would come to with the points there are now: how good its
+  /// fit is, or why there is none. Null while there are too few.
+  String? get lineUpText {
+    final points = input.lineUp;
+    if (points == null || points.pairs < 2 || sight.pair == null) return null;
+    // It is asked for at every move of the pointer.
+    final key = (points, points.revision, _data);
+    if (_lineUpFit case (final last, final text) when last == key) return text;
+    final text = _textOfLineUp;
+    _lineUpFit = (key, text);
+    return text;
+  }
+
+  ((PhotosLineUp, int, PhotosData), String)? _lineUpFit;
+
+  String get _textOfLineUp {
+    return switch (_lineUp(PhotosCommands(_data))) {
+      PhotosRefused(:final message) => message,
+      PhotosChanged(:final data) => _alignTextOf(data),
+      PhotosUnchanged() => _alignTextOf(_data),
+    };
+  }
+
+  // Of the photo that isn't the frame, or was moved now.
+  String _alignTextOf(PhotosData data) {
+    final pair = sight.pair!;
+    final moved = [pair.after, pair.before].map((photo) => data.photo(photo.id)!).firstWhere(
+      (photo) => !photo.align!.isFrame && !jsonEquals(photo.json['align'], _data.photo(photo.id)?.json['align']),
+      orElse: () => data.photo((pair.after.align?.isFrame ?? false ? pair.before : pair.after).id)!,
+    );
+    return moved.alignText(data.unit)!;
+  }
+
+  /// Lines the photos up by the points that were placed. They stay when that is
+  /// refused.
+  bool finishLineUp() {
+    if ((input.lineUp?.pairs ?? 0) < 2 || sight.pair == null || !commitOrRecall()) return false;
+    final fit = lineUpText;
+    String? note;
+    final outcome = _edit((commands) {
+      final outcome = _lineUp(commands);
+      if (outcome is PhotosChanged) note = outcome.note;
+      return outcome;
+    }, tells: (_) => PhotosNotice(['Lined up.', ?note, if (fit != null) _sentence(fit)].join(' ')));
+    if (outcome == null || outcome is PhotosRefused) return false;
+    cancelLineUp();
+    return true;
+  }
+
+  static String _sentence(String text) => text.endsWith('.') ? text : '$text.';
+
+  /// Takes the photo in sight out of the line-up.
+  bool resetLineUp() => switch (photo?.id) {
+    null => false,
+    final id => _act((commands) => commands.resetAlign(id), done: 'Line-up reset'),
+  };
+
   // Tools -----------------------------------------------------------------------
 
   PhotosTool _tool = PhotosTool.select;
@@ -601,6 +745,17 @@ final class ActivePhotos extends ChangeNotifier {
     _doomed = null;
     input.reset();
     if (tool != PhotosTool.select) _selection = const {};
+    final compared = mode;
+    if (tool.draws && !compared.takesMarks) {
+      _showMode(CompareMode.single);
+      say(
+        PhotosNotice(
+          'Marks are made on one photo, so ${_data.nameOf(photo!)} shows alone.',
+          actionLabel: 'Back to ${compared.label}',
+          action: () => setMode(compared),
+        ),
+      );
+    }
     if (tool != _tool) announce('${toolName(tool)} tool');
     _tool = tool;
     _tell();
@@ -688,6 +843,7 @@ final class ActivePhotos extends ChangeNotifier {
   /// Selects a mark from a list, in any tool, on any photo.
   void pick(String photo, String mark, {bool toggles = false}) {
     if (!_ready()) return;
+    if (!mode.takesMarks) _showMode(CompareMode.single);
     choosePhoto(photo);
     if (_tool != PhotosTool.select) setTool(PhotosTool.select);
     dismissNotice();
@@ -696,7 +852,7 @@ final class ActivePhotos extends ChangeNotifier {
   }
 
   void selectAll() {
-    if (!_ready()) return;
+    if (!mode.takesMarks || !_ready()) return;
     if (_tool != PhotosTool.select) setTool(PhotosTool.select);
     select([for (final mark in marks) mark.id]);
   }
@@ -704,7 +860,7 @@ final class ActivePhotos extends ChangeNotifier {
   /// Selects the next mark alone, or the one before. False past the last one:
   /// nothing is selected then.
   bool selectNext({bool isBack = false}) {
-    if (!_ready()) return false;
+    if (!mode.takesMarks || !_ready()) return false;
     final all = marks,
         last = isBack
             ? all.indexWhere((mark) => _selection.contains(mark.id))

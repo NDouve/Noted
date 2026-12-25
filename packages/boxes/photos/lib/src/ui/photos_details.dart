@@ -185,6 +185,7 @@ class PhotosDetailsPanel extends StatelessWidget {
         ),
         const PhotosDetailText('The unit is for all photos of this box.'),
         ..._scale(photo),
+        ..._lineUp(photo),
       ],
       if (photo != null) PhotosDetailButton(text: 'Delete photo', onPressed: box.deletePhoto),
       if (data.shown.morePhotos > 0) PhotosDetailText(PhotosShown.moreText(data.shown.morePhotos)),
@@ -244,6 +245,23 @@ class PhotosDetailsPanel extends StatelessWidget {
           },
         ),
       if (scale != null && line == null) PhotosDetailButton(text: 'Remove scale', onPressed: box.clearScale),
+    ];
+  }
+
+  List<Widget> _lineUp(Photo photo) {
+    final text = photo.alignText(box.data.unit);
+    return [
+      if (text != null || box.canCompare) const PhotosDetailHeading('Line-up'),
+      if (text != null) PhotosDetailText(text) else if (box.canCompare) const PhotosDetailText('Not lined up'),
+      if (box.canCompare && box.input.lineUp == null)
+        PhotosDetailButton(
+          text: 'Line up two photos',
+          onPressed: () {
+            box.toggleLineUp();
+            if (box.input.lineUp != null) onLeave();
+          },
+        ),
+      if (photo.align != null) PhotosDetailButton(text: 'Reset line-up', onPressed: box.resetLineUp),
     ];
   }
 

@@ -262,7 +262,20 @@ final class PhotosWorld {
   Offset get middle => t.getCenter(surface);
 
   /// The place in the window of a point of the photo.
-  Offset place(num x, num y) => t.getTopLeft(surface) + pane.toScreen(PhotoPoint(x.toDouble(), y.toDouble()));
+  Offset place(num x, num y) =>
+      t.getTopLeft(surface) + (state.areas.isEmpty ? Offset.zero : state.areas[active.sight.side]!.topLeft) +
+      pane.toScreen(PhotoPoint(x.toDouble(), y.toDouble()));
+
+  /// The same of the photo on [side] of a comparison.
+  Offset placeOn(PhotoSide side, num x, num y) =>
+      t.getTopLeft(surface) +
+      (state.areas[side]?.topLeft ?? Offset.zero) +
+      active.paneOf(side)!.toScreen(PhotoPoint(x.toDouble(), y.toDouble()));
+
+  Future<void> mode(CompareMode mode) async {
+    active.setMode(mode);
+    await settle();
+  }
 
   Future<void> tool(PhotosTool tool) async {
     active.setTool(tool);
@@ -303,6 +316,45 @@ final class PhotosWorld {
   void outside(PhotosData data) => c.applyExternal(
     c.page.replaceNode(commitBox(record!, module.codec, data, device: 'other', at: 1900000000000)),
     save: false,
+  );
+}
+
+/// Shows the picture of [data] in a box of [size], the box `b` of [module], as the
+/// host does to export it.
+Future<void> pumpPicture(
+  WidgetTester t,
+  PhotosData data, {
+  required PhotosModule module,
+  Size size = newPhotosBoxSize,
+}) async {
+  t.view.physicalSize = const Size(6000, 6000);
+  t.view.devicePixelRatio = 1;
+  addTearDown(t.view.reset);
+  await t.pumpWidget(
+    MaterialApp(
+      theme: notedThemeData(Brightness.light),
+      home: Center(
+        child: SizedBox.fromSize(
+          size: size,
+          child: Builder(
+            builder: (context) => module.hostBuild(
+              context,
+              BoxBinding(
+                boxId: 'b',
+                data: data,
+                bounds: Offset.zero & size,
+                readOnly: true,
+                autoHeight: false,
+                autofocus: false,
+                commit: (_) {},
+                requestBounds: (_) {},
+                offscreen: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
   );
 }
 
