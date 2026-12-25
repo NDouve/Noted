@@ -36,7 +36,7 @@ void main() {
   for (final (name, end) in [('Windows', '\r\n'), ('old Mac', '\r'), ('Unix', '\n')]) {
     for (final plain in [false, true]) {
       testWidgets('$name line ends paste as lines, nothing left of them (${plain ? 'as text' : 'Ctrl+V'})', (t) async {
-        final p = await pasted(t, 'one${end}two${end}${end}three', plain: plain);
+        final p = await pasted(t, 'one${end}two$end${end}three', plain: plain);
         expect(lines(p), ['start one', 'two', '', 'three']);
         expect(p.stored, isNot(contains(r'\r')));
       }, variant: onWindows);
