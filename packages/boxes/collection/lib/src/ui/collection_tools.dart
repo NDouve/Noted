@@ -19,16 +19,16 @@ enum CollectionTool {
   clearCells('Clear cells', Icons.backspace_outlined),
   addRecord('Add record', Icons.playlist_add_rounded, text: 'Add record'),
   duplicateRecords('Duplicate records', Icons.control_point_duplicate_rounded),
-  deleteRecords('Delete records', Icons.playlist_remove_rounded),
+  deleteRecords('Delete records', Icons.delete_outline_rounded),
   openRecord('Open record', Icons.open_in_full_rounded),
-  moveRecordUp('Move records up', Icons.arrow_upward_rounded),
-  moveRecordDown('Move records down', Icons.arrow_downward_rounded),
+  moveRecordUp('Move records up', Icons.move_up_rounded),
+  moveRecordDown('Move records down', Icons.move_down_rounded),
   addField('Add field', Icons.add_box_outlined, text: 'Add field'),
   renameField('Rename field', Icons.drive_file_rename_outline_rounded),
   fieldSettings('Field settings', Icons.tune_rounded),
-  deleteField('Delete field', Icons.delete_outline_rounded),
-  moveFieldLeft('Move field left', Icons.keyboard_arrow_left_rounded),
-  moveFieldRight('Move field right', Icons.keyboard_arrow_right_rounded),
+  deleteField('Delete field', Icons.indeterminate_check_box_outlined),
+  moveFieldLeft('Move field left', Icons.west_rounded),
+  moveFieldRight('Move field right', Icons.east_rounded),
   hideField('Hide field', Icons.visibility_off_outlined),
   sortAscending('Sort ascending', Icons.north_rounded, checks: true),
   sortDescending('Sort descending', Icons.south_rounded, checks: true),
@@ -45,7 +45,7 @@ enum CollectionTool {
   renameView('Rename view', Icons.edit_note_rounded),
   moveViewLeft('Move view left', Icons.chevron_left_rounded),
   moveViewRight('Move view right', Icons.chevron_right_rounded),
-  deleteView('Delete view', Icons.delete_sweep_outlined);
+  deleteView('Delete view', Icons.cancel_presentation_rounded);
 
   const CollectionTool(this.label, this.icon, {this.checks = false, this.text});
 
