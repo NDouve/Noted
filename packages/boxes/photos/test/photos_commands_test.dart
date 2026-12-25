@@ -218,22 +218,128 @@ void main() {
     unchanged(box, (edit) => edit.moveMarks(const [], 5, 5));
     refused(box, PhotosRefusalReason.outsidePhoto, (edit) => edit.moveMarks(['pin'], double.nan, 0));
     refused(box, PhotosRefusalReason.notFound, (edit) => edit.moveMarks(['pin', 'z'], 1, 1));
-    // A mark a file has outside its photo comes back in.
-    final outside = boxOf(
+  });
+
+  group('points a file has outside the photo', () {
+    PhotosData holding(List<num> point) => boxOf(
       photos: [
         photo(
           'p',
           marks: [
-            mark('m', 'pin', [
-              [-20, 5],
+            mark('m', 'pin', [point]),
+            mark('o', 'outline', [
+              [5, 5],
+              point,
             ]),
-            line('wide', 500),
           ],
         ),
       ],
     );
-    expect(points(changed(outside, (edit) => edit.moveMarks(['m'], 1, 0)).data, 'm').single, at(0, 5));
-    refused(outside, PhotosRefusalReason.outsidePhoto, (edit) => edit.moveMarks(['wide'], 1, 0));
+    List<Object?> stored(PhotosData data, [String id = 'm']) => data.mark(id)!.json['points']! as List<Object?>;
+    List<Object?> move(PhotosData data, double dx, double dy) =>
+        stored(changed(data, (edit) => edit.moveMarks(['m'], dx, dy)).data);
+
+    test('a move leaves the other axis as it is, whatever is on it', () {
+      for (final other in <num>[1e307, -1e307, 1e15, 500, -20, 12.345678]) {
+        expect(move(holding([other, 10]), 0, 1), [
+          [other, 11],
+        ]);
+        expect(move(holding([10, other]), 1, 0), [
+          [11, other],
+        ]);
+      }
+    });
+
+    test('a move goes inwards, never further out', () {
+      expect(move(holding([500, 10]), -30, 0), [
+        [470, 10],
+      ]);
+      expect(move(holding([-20, 10]), 1, 0), [
+        [-19, 10],
+      ]);
+      expect(move(holding([500, 10]), -900, 0), [
+        [0, 10],
+      ]);
+      expect(move(holding([-20, 10]), 900, 0), [
+        [400, 10],
+      ]);
+      expect(move(holding([500, 10]), 5, 1), [
+        [500, 11],
+      ]);
+      for (final (x, dx) in [(500, 5.0), (-20, -5.0), (1e307, 5.0), (1e307, -5.0), (-1e307, 5.0)]) {
+        unchanged(holding([x, 10]), (edit) => edit.moveMarks(['m'], dx, 0));
+      }
+      // On both sides: neither way.
+      final wide = boxOf(
+        photos: [
+          photo(
+            'p',
+            marks: [
+              mark('w', 'line', [
+                [-20, 5],
+                [500, 5],
+              ]),
+            ],
+          ),
+        ],
+      );
+      unchanged(wide, (edit) => edit.moveMarks(['w'], 5, 0));
+      unchanged(wide, (edit) => edit.moveMarks(['w'], -5, 0));
+      expect(stored(changed(wide, (edit) => edit.moveMarks(['w'], 5, 1)).data, 'w'), [
+        [-20, 6],
+        [500, 6],
+      ]);
+    });
+
+    test('one point moves the same way, and leaves the others', () {
+      for (final x in <num>[1e307, 500, 400.006]) {
+        final data = holding([x, 10]);
+        PhotosChanged to(double toX, double y) => changed(data, (edit) => edit.movePoint('m', 0, PhotoPoint(toX, y)));
+        expect(stored(to(x.toDouble(), 11).data), [
+          [x, 11],
+        ]);
+        expect(stored(to(7.891, 10).data), [
+          [7.89, 10],
+        ]);
+        refused(data, PhotosRefusalReason.outsidePhoto, (edit) => edit.movePoint('m', 0, PhotoPoint(x * 1.001, 10)));
+        refused(data, PhotosRefusalReason.outsidePhoto, (edit) => edit.movePoint('m', 0, at(-1, 10)));
+        expect(stored(changed(data, (edit) => edit.movePoint('o', 0, at(6, 6))).data, 'o'), [
+          [6, 6],
+          [x, 10],
+        ]);
+      }
+      expect(stored(changed(holding([500, 10]), (edit) => edit.movePoint('m', 0, at(450, 10))).data), [
+        [450, 10],
+      ]);
+      // Rounding doesn't push it out either.
+      unchanged(holding([400.006, 10]), (edit) => edit.movePoint('m', 0, at(400.0055, 10)));
+    });
+
+    test('a scale keeps a point that isn\'t moved', () {
+      final data = boxOf(
+        photos: [
+          photo(
+            'p',
+            more: {
+              'scale': {
+                'a': [-20.12345, 1],
+                'b': [500, 1],
+                'meters': 1,
+              },
+            },
+          ),
+        ],
+      );
+      final longer = changed(data, (edit) => edit.setScale('p', at(-20.12345, 1), at(500, 1), 2)).data;
+      expect(longer.photos.single.json['scale'], {
+        'a': [-20.12345, 1],
+        'b': [500, 1],
+        'meters': 2,
+      });
+      changed(data, (edit) => edit.setScale('p', at(-20.12345, 1), at(450, 2), 1));
+      refused(data, PhotosRefusalReason.outsidePhoto, (edit) => edit.setScale('p', at(-21, 1), at(500, 1), 1));
+      refused(data, PhotosRefusalReason.outsidePhoto, (edit) => edit.setScale('p', at(500, 1), at(-20, 1), 1));
+    });
   });
 
   test('one point moves', () {

@@ -135,6 +135,39 @@ Lengths are right only on the surface the scale was set on.
     expect(text.replaceAll('\n', ''), isNot(matches('[\u0000-\u001f\u2028]')));
   });
 
+  test('a text can\'t turn the direction of what follows it', () {
+    const turns = '\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069', kept = '\u200e\u200f\u061c';
+    expect(oneLine('a${turns}b${kept}c', 100), 'ab${kept}c');
+    const text = '\u202e=SUM(A1)$turns';
+    final data = boxOf(
+      photos: [
+        photo(
+          'p',
+          more: {'caption': text},
+          marks: [
+            mark(
+              'l',
+              'line',
+              [
+                [1, 1],
+                [9, 1],
+              ],
+              {'label': text, 'track': 't'},
+            ),
+          ],
+        ),
+      ],
+      tracks: [track('t', text)],
+    );
+    for (final shown in [photosSnapshot(data), photosCsv(data), data.nameOf(data.photos.single)]) {
+      expect(shown, contains('=SUM(A1)'));
+      expect(shown, isNot(matches('[$turns]')));
+    }
+    // What a direction hid is still guarded.
+    expect(photosCsv(data), contains('\'=SUM(A1),No date,,\'=SUM(A1),'));
+    expect(newPhoto('\u202egpj').name, 'gpj.jpg');
+  });
+
   test('16 KB at most with every list full, and every cut list says how many more', () {
     final data = boxOf(
       photos: [

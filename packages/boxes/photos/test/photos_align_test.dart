@@ -273,6 +273,24 @@ void main() {
     refused(box(999800), PhotosRefusalReason.outsideFrame, (edit) => edit.lineUp('c', 'b', shift(0, 0)));
   });
 
+  test('a line-up through one whose places a file has far outside is refused, not broken', () {
+    final data = boxOf(
+      photos: [
+        photo('a', more: frame),
+        photo(
+          'b',
+          more: alignOf([
+            ([1e12, 0], [0, 0]),
+            ([1e12 + 100, 0], [100, 0]),
+          ]),
+        ),
+        photo('c'),
+      ],
+    );
+    expect(data.photo('b')!.align, isNotNull);
+    refused(data, PhotosRefusalReason.outsideFrame, (edit) => edit.lineUp('c', 'b', shift(1, 1)));
+  });
+
   test('a length never comes from the line-up', () {
     final data = boxOf(
       photos: [
