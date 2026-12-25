@@ -493,6 +493,19 @@ final class CollectionCommands {
     return _apply([SetField(id, unit: (given,))]);
   }
 
+  /// Sets the name and the unit of a field, as one step.
+  CollectionOutcome editField(String id, {required String name, required String? unit}) {
+    final field = data.field(id), given = name.trim(), of = _unitOf(unit);
+    if (field == null) return _gone;
+    final isRenamed = given != field.name, isOther = of != field.unit;
+    if (!isRenamed && !isOther) return const CollectionUnchanged();
+    if (isRenamed) {
+      if (_fieldNameProblem(given, id) case final reason?) return _refused(reason);
+    }
+    if (isOther && of != null && !isCollectionUnit(of)) return _refused(CollectionRefusalReason.badUnit);
+    return _apply([SetField(id, name: isRenamed ? given : null, unit: isOther ? (of,) : null)]);
+  }
+
   /// Moves a field in the box's own order, whose first field names the
   /// records.
   CollectionOutcome moveField(String id, {String? after, String? before}) =>

@@ -584,7 +584,10 @@ void main() {
       final w = await open(t, small);
       await w.click('r1', 'text');
       await t.tap(find.byKey(const ValueKey('collection-add-view')), kind: PointerDeviceKind.mouse);
-      await w.settle();
+      await t.pumpAndSettle();
+      expect(find.byKey(ValueKey('menu-${CollectionTool.addFormView.id}')), findsOneWidget);
+      await t.tap(find.byKey(ValueKey('menu-${CollectionTool.addView.id}')));
+      await t.pumpAndSettle();
       List<String> names() => [for (final view in w.saved.views) view.name];
       expect(names(), ['Table', 'Table 2']);
       expect(w.editor.view!.name, 'Table 2');

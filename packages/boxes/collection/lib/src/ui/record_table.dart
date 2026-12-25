@@ -15,6 +15,7 @@ import 'cell_editor.dart';
 import 'collection_cell_view.dart';
 import 'collection_editor.dart';
 import 'collection_scrollbar.dart';
+import 'record_actions.dart';
 import 'table_geometry.dart';
 import 'table_selection.dart';
 import 'taken_press.dart';
@@ -23,19 +24,11 @@ import 'taken_press.dart';
 const Key recordTableKey = ValueKey('collection-table');
 
 /// What a table asks of its box.
-abstract interface class TableActions {
-  /// Opens an editor on the active cell.
-  void edit();
-
-  /// Turns a checkbox over, by the ids of its record and field.
-  void toggle(String record, String field);
-
-  /// Opens a cell's address or page; [canOpenLink] says whether it can.
-  void openLink(String record, String field);
-  bool canOpenLink(String record, String field);
-
-  void addRecord();
+abstract interface class TableActions implements RecordActions {
   void addField();
+
+  /// Shows a record as a form, over the table.
+  void openRecord(String record);
 
   /// Opens the menu of the active field, below [at] (global).
   void fieldMenu(Rect at);
@@ -47,13 +40,6 @@ abstract interface class TableActions {
   String? get moveProblem;
 
   void setWidth(String field, double width);
-
-  /// The draft is done: it is written, and the next record is active.
-  void draftDone();
-  void pickDate();
-  void pickPage();
-  void pickChoice(CollectionChoice choice);
-  void createChoice();
 }
 
 /// The records of a view as rows, and its fields as columns. Only the ones that
@@ -96,8 +82,10 @@ class RecordTable extends StatefulWidget {
   State<RecordTable> createState() => RecordTableState();
 }
 
-/// The link or the checkbox of a cell.
-typedef _CellButton = ({String record, String field, bool isLink});
+enum _ButtonKind { link, check, record }
+
+/// The link or the checkbox of a cell, or the button that opens a record.
+typedef _CellButton = ({_ButtonKind kind, String record, String field});
 
 /// What a built cell was built from.
 typedef _BuiltCell = ({
@@ -124,9 +112,6 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
   // The visible cells by record and field, kept while nothing in them changes,
   // so scrolling and selecting build only what is new.
   Map<(String, String), _BuiltCell> _cells = {};
-
-  // The field of the draft, for when it is deleted elsewhere.
-  CollectionField? _draftField;
 
   /// How many rows were built, all boxes together, for the tests that count
   /// work.
@@ -156,9 +141,11 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     super.didChangeDependencies();
     final metrics = NotedMetrics.of(context), scaler = MediaQuery.textScalerOf(context);
     final target = metrics.touch ? metrics.touchTarget : 0.0;
+    final open = widget.isPicture ? 0.0 : math.max(collectionOpenWidth, target);
     _sizes = (
       row: math.max(math.max(28, target), scaler.scale(18) + 10).ceilToDouble(),
-      heading: math.max(target, math.max(3, '${_editor.data.records.length}'.length) * scaler.scale(8) + 16),
+      heading: math.max(3, '${_editor.data.records.length}'.length) * scaler.scale(8) + 16 + open,
+      open: open,
       button: math.max(24, target),
     );
   }
@@ -258,17 +245,24 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
   // What a click or tap on [at] does besides selecting. It keeps the ids:
   // selecting can move the records.
   _CellButton? _buttonAt(TableHit hit, Offset at) {
+    if (hit case RowHeadingHit(:final row, isOpen: true)) {
+      return (kind: _ButtonKind.record, record: _editor.records[row], field: '');
+    }
     if (hit is! CellHit) return null;
     final record = _editor.records[hit.row], field = _editor.fields[hit.column].$1;
     if (hit.isOpen || (!widget.isEditing && _actions.canOpenLink(record, field.id))) {
-      return (record: record, field: field.id, isLink: true);
+      return (kind: _ButtonKind.link, record: record, field: field.id);
     }
-    return widget.isEditing && _isOnCheck(hit, at) ? (record: record, field: field.id, isLink: false) : null;
+    return widget.isEditing && _isOnCheck(hit, at)
+        ? (kind: _ButtonKind.check, record: record, field: field.id)
+        : null;
   }
 
-  void _runButton(_CellButton button) => button.isLink
-      ? _actions.openLink(button.record, button.field)
-      : _actions.toggle(button.record, button.field);
+  void _runButton(_CellButton button) => switch (button.kind) {
+    _ButtonKind.link => _actions.openLink(button.record, button.field),
+    _ButtonKind.check => _actions.toggle(button.record, button.field),
+    _ButtonKind.record => _actions.openRecord(button.record),
+  };
 
   TableHit _hit(Offset at, {bool borders = true}) => window.hit(at, borders: borders, open: _openCell);
 
@@ -286,8 +280,8 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     }
     _cursor.value = switch (hit) {
       ColumnBorderHit() => SystemMouseCursors.resizeColumn,
-      RowHeadingHit() => _actions.moveProblem == null ? SystemMouseCursors.grab : SystemMouseCursors.basic,
-      CellHit(isOpen: true) || AddRecordHit() || AddFieldHit() || ColumnHeadingHit() => SystemMouseCursors.click,
+      RowHeadingHit(isOpen: false) => _actions.moveProblem == null ? SystemMouseCursors.grab : SystemMouseCursors.basic,
+      RowHeadingHit() || CellHit(isOpen: true) || AddRecordHit() || AddFieldHit() || ColumnHeadingHit() => SystemMouseCursors.click,
       CellHit() => SystemMouseCursors.cell,
       _ => SystemMouseCursors.basic,
     };
@@ -332,7 +326,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       _resizeFrom = at.dx - window.geometry.widthOf(hit.column);
     } else if (HardwareKeyboard.instance.isShiftPressed) {
       _extendTo(hit);
-    } else if (hit is! RowHeadingHit || !_isInSelection(hit)) {
+    } else if (hit is! RowHeadingHit || hit.isOpen || !_isInSelection(hit)) {
       _selectHit(hit);
     }
   }
@@ -364,6 +358,8 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     _byHeading = hit is ColumnHeadingHit;
     return switch (hit) {
       CellHit(:final row, :final column) => _editor.select(TableSelection(row, column)),
+      // The field stays, to come back to.
+      RowHeadingHit(:final row, isOpen: true) => _editor.select(TableSelection(row, _editor.selection.column)),
       RowHeadingHit(:final row) => _editor.select(TableSelection.range(row, 0, row, _lastColumn), show: false),
       ColumnHeadingHit(:final column) ||
       ColumnBorderHit(:final column) => _editor.select(TableSelection.range(0, column, _lastRow, column), show: false),
@@ -518,7 +514,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       final view = _editor.view?.id;
       if (view != _view) {
         _view = view;
-        _scroll = Offset.zero;
+        _scroll = _editor.scrolls[view] ?? Offset.zero;
         _reveals = _editor.reveals - 1;
       }
       if (_reveals != _editor.reveals) {
@@ -528,6 +524,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       }
       final w = window;
       _scroll = w.scroll;
+      if (view != null) _editor.scrolls[view] = _scroll;
       return _table(context, w, box.biggest);
     },
   );
@@ -760,7 +757,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       excludeSemantics: true,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          border: Border(right: line, bottom: line),
+          border: Border(right: _sizes.open == 0 ? line : BorderSide.none, bottom: line),
         ),
         child: Center(
           child: Text(
@@ -775,9 +772,34 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       ),
     );
     final problem = widget.isEditing ? _actions.moveProblem : null;
-    return problem == null
+    final number = problem == null
         ? heading
         : Tooltip(message: problem, triggerMode: TooltipTriggerMode.manual, child: heading);
+    if (_sizes.open == 0) return number;
+    final id = _editor.records[row];
+    return Row(
+      children: [
+        Expanded(child: number),
+        Tooltip(
+          message: 'Open record (Ctrl+Enter)',
+          triggerMode: TooltipTriggerMode.manual,
+          excludeFromSemantics: true,
+          child: Semantics(
+            container: true,
+            button: true,
+            label: 'Open record ${row + 1}',
+            onTap: () => _actions.openRecord(id),
+            child: Container(
+              key: ValueKey('collection-open-$id'),
+              width: _sizes.open,
+              height: _sizes.row,
+              decoration: BoxDecoration(border: Border(right: line, bottom: line)),
+              child: Icon(Icons.open_in_full_rounded, size: 12, color: scheme.onSurfaceVariant),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   List<Widget> _visibleCells(TableWindow w, Offset origin, bool showSelection) {
@@ -877,12 +899,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     final scheme = Theme.of(context).colorScheme;
     final draft = _editor.draft!;
     final row = _editor.rowOf(draft.record), column = _editor.columnOf(draft.field);
-    if (_editor.data.field(draft.field) case final now?) {
-      _draftField = now;
-    } else if (_draftField?.id != draft.field) {
-      _draftField = CollectionField.of(CollectionFieldType.text, id: draft.field, name: 'Text');
-    }
-    final field = _draftField!, choices = field.type?.hasChoices ?? false;
+    final field = _editor.draftField!, choices = field.type?.hasChoices ?? false;
     final long = field.type == CollectionFieldType.longText;
     final Rect cell;
     if (row < 0 || column < 0) {
@@ -931,20 +948,13 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     );
     Widget content = input;
     if (choices) {
-      final chosen = switch (_editor.data.record(draft.record)) {
-        final record? when draft.isInPlace(_editor.data) => switch (cellOf(field, record)) {
-          ChoicesCell(:final choices) => {for (final choice in choices) choice.id},
-          _ => const <String>{},
-        },
-        _ => const <String>{},
-      };
       final list = ConstrainedBox(
         constraints: BoxConstraints(maxHeight: math.max(_sizes.row, math.min(240, (isUp ? above : below) - 4))),
         child: ChoiceList(
           field: field,
           text: _editor.text,
           highlight: widget.highlight,
-          chosen: chosen,
+          chosen: _editor.draftChoices,
           onPick: _actions.pickChoice,
           onCreate: _actions.createChoice,
         ),

@@ -15,13 +15,18 @@ import '../../collection_model.dart';
 const Key collectionSearchKey = ValueKey('collection-search');
 
 /// Below this width the header has one line for the views or the search, and
-/// the view's buttons go into one menu.
+/// the buttons go into one menu. It follows the text size and touch.
 const double collectionNarrowWidth = 400;
+
+/// A button of the shown view: its filter, sort or fields. [count] is how much
+/// of it is set; over 0 the button is marked, with the count, and [state] says
+/// it in words.
+typedef HeaderAction = ({String id, String label, IconData icon, int count, String state, VoidCallback onTap});
 
 /// The views of a box, its search and its record count, over the records.
 ///
-/// [actions] are the shown view's own buttons (filter, sort, fields), between
-/// the search and the count.
+/// [actions] are between the search and the count, or in the menu that [onMore]
+/// opens when the box is narrow.
 class CollectionHeader extends StatefulWidget {
   const CollectionHeader({
     super.key,
@@ -37,6 +42,7 @@ class CollectionHeader extends StatefulWidget {
     this.onRename,
     this.onMove,
     this.onMenu,
+    this.onMore,
     this.actions = const [],
   });
 
@@ -59,8 +65,9 @@ class CollectionHeader extends StatefulWidget {
   /// Enter or Escape in the search: the keyboard goes back to the records.
   final VoidCallback? onSearchLeft;
 
-  /// This and the next ones are null in a view.
-  final VoidCallback? onAdd;
+  /// Offers the kinds of a new view, below a place (global). This and the next
+  /// ones are null in a view.
+  final ValueChanged<Rect>? onAdd;
   final ValueChanged<String>? onRename;
 
   /// Moves the view [id] to the place of the view [to].
@@ -68,7 +75,12 @@ class CollectionHeader extends StatefulWidget {
 
   /// Opens the menu of the view that shows, below [at] (global).
   final ValueChanged<Rect>? onMenu;
-  final List<Widget> actions;
+
+  /// Opens the one menu of a narrow header, below a place (global): the search
+  /// ([CollectionHeaderState.openSearch]), [actions], and the view's and the
+  /// headings' menus.
+  final ValueChanged<Rect>? onMore;
+  final List<HeaderAction> actions;
 
   /// The height of the header for [context].
   static double heightOf(BuildContext context) {
@@ -77,7 +89,7 @@ class CollectionHeader extends StatefulWidget {
   }
 
   @override
-  State<CollectionHeader> createState() => _CollectionHeaderState();
+  State<CollectionHeader> createState() => CollectionHeaderState();
 }
 
 /// A view tab that is dragged; its own type, because page rows drag a String.
@@ -87,7 +99,7 @@ final class _ViewDrag {
   final String id;
 }
 
-class _CollectionHeaderState extends State<CollectionHeader> {
+class CollectionHeaderState extends State<CollectionHeader> {
   late final TextEditingController _search = TextEditingController(text: widget.search);
   final FocusNode _searchFocus = FocusNode(debugLabel: 'Collection search');
   Timer? _wait;
@@ -132,6 +144,19 @@ class _CollectionHeaderState extends State<CollectionHeader> {
     widget.onSearchLeft?.call();
   }
 
+  /// Gives the search the line of a narrow header, and the keyboard.
+  void openSearch() {
+    setState(() => _isOpen = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocus.requestFocus();
+    });
+  }
+
+  static double _narrowWidth(BuildContext context) =>
+      collectionNarrowWidth *
+      (NotedMetrics.of(context).touch ? 1.2 : 1) *
+      (MediaQuery.textScalerOf(context).scale(100) / 100).clamp(1, 1.5);
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -143,20 +168,25 @@ class _CollectionHeaderState extends State<CollectionHeader> {
       ),
       child: LayoutBuilder(
         builder: (context, box) {
-          final narrow = box.maxWidth < collectionNarrowWidth;
+          final narrow = box.maxWidth < _narrowWidth(context);
           final searching = narrow && (_isOpen || widget.search.isNotEmpty);
           return Row(
             children: [
-              Expanded(child: searching ? _searchField(context) : _tabs(context)),
-              if (widget.onSearch != null && !narrow) SizedBox(width: 180, child: _searchField(context)),
-              if (widget.onSearch != null && narrow && !searching)
-                _button(context, 'Search records', Icons.search_rounded, const ValueKey('collection-open-search'), () {
-                  setState(() => _isOpen = true);
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) _searchFocus.requestFocus();
-                  });
-                }),
-              ...widget.actions,
+              Expanded(child: searching ? _searchField(context) : _tabs(context, narrow: narrow)),
+              if (widget.onSearch != null && !narrow)
+                SizedBox(width: (box.maxWidth * 0.28).clamp(90, 180), child: _searchField(context)),
+              if (!narrow)
+                for (final action in widget.actions) _action(context, action)
+              else if (widget.onMore case final more?)
+                _more(context, more)
+              else if (widget.onSearch != null && !searching)
+                _button(
+                  context,
+                  'Search records',
+                  Icons.search_rounded,
+                  const ValueKey('collection-open-search'),
+                  openSearch,
+                ),
               _count(context),
             ],
           );
@@ -230,40 +260,106 @@ class _CollectionHeaderState extends State<CollectionHeader> {
     );
   }
 
-  Widget _button(BuildContext context, String label, IconData icon, Key key, VoidCallback onTap) {
-    final metrics = NotedMetrics.of(context);
+  // [count] over 0 marks the button.
+  Widget _button(
+    BuildContext context,
+    String label,
+    IconData icon,
+    Key key,
+    VoidCallback onTap, {
+    int count = 0,
+    bool showsCount = false,
+  }) {
+    final metrics = NotedMetrics.of(context), scheme = Theme.of(context).colorScheme;
+    final isSet = count > 0;
+    final size = metrics.touch ? metrics.touchTarget : 28.0;
     return Tooltip(
       message: label,
+      excludeFromSemantics: true,
       child: Semantics(
         button: true,
         label: label,
+        excludeSemantics: true,
+        onTap: onTap,
         child: InkWell(
           key: key,
           canRequestFocus: false,
           onTap: onTap,
-          child: SizedBox(
-            width: metrics.touch ? metrics.touchTarget : 28,
-            height: double.infinity,
-            child: Icon(icon, size: 16, color: Theme.of(context).colorScheme.onSurfaceVariant),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: size, minHeight: double.infinity),
+            child: Center(
+              widthFactor: 1,
+              child: Container(
+                padding: EdgeInsets.symmetric(horizontal: metrics.space1, vertical: 2),
+                decoration: BoxDecoration(
+                  color: isSet ? scheme.primaryContainer : null,
+                  borderRadius: metrics.borderSm,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 16, color: isSet ? scheme.onPrimaryContainer : scheme.onSurfaceVariant),
+                    if (isSet && showsCount)
+                      Text(
+                        '$count',
+                        style: NotedTypography.of(
+                          context,
+                        ).small.copyWith(color: scheme.onPrimaryContainer, fontWeight: FontWeight.w600),
+                      ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _tabs(BuildContext context) {
+  // A button that opens a menu below itself.
+  Widget _menuButton(String label, IconData icon, Key key, ValueChanged<Rect> open, {int count = 0}) => Builder(
+    builder: (context) => _button(context, label, icon, key, () {
+      final box = context.findRenderObject()! as RenderBox;
+      open(box.localToGlobal(Offset.zero) & box.size);
+    }, count: count),
+  );
+
+  Widget _action(BuildContext context, HeaderAction action) => _button(
+    context,
+    action.count == 0 ? action.label : '${action.label}: ${action.state}',
+    action.icon,
+    ValueKey('collection-${action.id}'),
+    action.onTap,
+    count: action.count,
+    showsCount: true,
+  );
+
+  // It is marked when anything in it is.
+  Widget _more(BuildContext context, ValueChanged<Rect> open) {
+    final set = widget.actions.where((action) => action.count > 0);
+    final states = set.map((action) => '${action.label}: ${action.state}').join(', ');
+    return _menuButton(
+      states.isEmpty ? 'Search and view' : 'Search and view. $states',
+      Icons.more_horiz_rounded,
+      const ValueKey('collection-more'),
+      open,
+      count: set.length,
+    );
+  }
+
+  Widget _tabs(BuildContext context, {required bool narrow}) {
     final add = widget.onAdd;
     return ListView(
       scrollDirection: Axis.horizontal,
       children: [
-        for (final view in widget.views) _tab(context, view),
-        if (add != null)
-          _button(context, 'Add table view', Icons.add_rounded, const ValueKey('collection-add-view'), add),
+        for (final view in widget.views) _tab(context, view, narrow: narrow),
+        if (add != null && !narrow)
+          _menuButton('Add view', Icons.add_rounded, const ValueKey('collection-add-view'), add),
       ],
     );
   }
 
-  Widget _tab(BuildContext context, CollectionView view) {
+  Widget _tab(BuildContext context, CollectionView view, {required bool narrow}) {
     final scheme = Theme.of(context).colorScheme;
     final type = NotedTypography.of(context), metrics = NotedMetrics.of(context);
     final shown = view.id == widget.shown, menu = widget.onMenu, move = widget.onMove;
@@ -324,18 +420,12 @@ class _CollectionHeaderState extends State<CollectionHeader> {
         ),
       );
     }
-    if (!shown || menu == null) return tab;
+    if (!shown || menu == null || narrow) return tab;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         tab,
-        Builder(
-          builder: (context) =>
-              _button(context, 'View menu', Icons.expand_more_rounded, const ValueKey('collection-view-menu'), () {
-                final box = context.findRenderObject()! as RenderBox;
-                menu(box.localToGlobal(Offset.zero) & box.size);
-              }),
-        ),
+        _menuButton('View menu', Icons.expand_more_rounded, const ValueKey('collection-view-menu'), menu),
       ],
     );
   }

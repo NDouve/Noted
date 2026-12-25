@@ -11,6 +11,9 @@ import '../../collection_model.dart';
 const double minCollectionColumnWidth = 40;
 const double maxCollectionColumnWidth = 1000;
 
+/// The width of the button that opens a record, but on touch.
+const double collectionOpenWidth = 22;
+
 /// The width of a column without one of its own.
 double defaultColumnWidth(CollectionField field) => switch (field.type) {
   CollectionFieldType.longText => 200,
@@ -61,8 +64,11 @@ typedef TableSizes = ({
   /// Every row, and the headings.
   double row,
 
-  /// The row numbers.
+  /// The row numbers, with the button that opens the record.
   double heading,
+
+  /// That button; 0 for none.
+  double open,
 
   /// The menu button of a heading, the open button of a cell, and "Add field".
   double button,
@@ -84,9 +90,12 @@ final class CellHit extends TableHit {
 }
 
 final class RowHeadingHit extends TableHit {
-  const RowHeadingHit(this.row);
+  const RowHeadingHit(this.row, {this.isOpen = false});
 
   final int row;
+
+  /// On the button that opens the record.
+  final bool isOpen;
 }
 
 final class ColumnHeadingHit extends TableHit {
@@ -203,7 +212,7 @@ final class TableWindow {
     }
     final row = ((point.dy - sizes.row + scroll.dy) / sizes.row).floor();
     if (row >= rows) return canAdd && row == rows ? const AddRecordHit() : const NothingHit();
-    if (point.dx < sizes.heading) return RowHeadingHit(row);
+    if (point.dx < sizes.heading) return RowHeadingHit(row, isOpen: point.dx >= sizes.heading - sizes.open);
     if (!inColumns) return const NothingHit();
     return CellHit(
       row,

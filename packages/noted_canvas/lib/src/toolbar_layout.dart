@@ -388,10 +388,18 @@ const ToolbarLayout collectionTools = [
     'noted.collection.moveRecordUp',
     'noted.collection.moveRecordDown',
   ],
-  ['noted.collection.openLink'],
-  ['noted.collection.sortAscending', 'noted.collection.sortDescending', 'noted.collection.clearSort'],
+  ['noted.collection.openRecord', 'noted.collection.openLink'],
+  [
+    'noted.collection.filter',
+    'noted.collection.sort',
+    'noted.collection.sortAscending',
+    'noted.collection.sortDescending',
+    'noted.collection.clearSort',
+    'noted.collection.fields',
+  ],
   [
     'noted.collection.addField',
+    'noted.collection.fieldSettings',
     'noted.collection.renameField',
     'noted.collection.moveFieldLeft',
     'noted.collection.moveFieldRight',
@@ -400,6 +408,7 @@ const ToolbarLayout collectionTools = [
   ],
   [
     'noted.collection.addView',
+    'noted.collection.addFormView',
     'noted.collection.renameView',
     'noted.collection.moveViewLeft',
     'noted.collection.moveViewRight',

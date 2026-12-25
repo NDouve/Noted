@@ -48,6 +48,7 @@ class CollectionValueEditor extends StatelessWidget {
     required this.focus,
     required this.onDone,
     required this.readOnly,
+    this.isMultiline = false,
     this.onPickDate,
     this.onPickPage,
   });
@@ -59,6 +60,9 @@ class CollectionValueEditor extends StatelessWidget {
   /// The keyboard's own Done key.
   final VoidCallback onDone;
   final bool readOnly;
+
+  /// Whether the keyboard's Enter makes a line break instead of [onDone].
+  final bool isMultiline;
 
   /// Opens the calendar of a date.
   final VoidCallback? onPickDate;
@@ -88,11 +92,12 @@ class CollectionValueEditor extends StatelessWidget {
         maxLines: null,
         minLines: long ? 4 : null,
         keyboardType: switch (type) {
+          _ when isMultiline => TextInputType.multiline,
           CollectionFieldType.number => const TextInputType.numberWithOptions(signed: true, decimal: true),
           CollectionFieldType.url => TextInputType.url,
           _ => TextInputType.text,
         },
-        textInputAction: TextInputAction.done,
+        textInputAction: isMultiline ? TextInputAction.newline : TextInputAction.done,
         autocorrect: long,
         enableSuggestions: long,
         smartDashesType: SmartDashesType.disabled,

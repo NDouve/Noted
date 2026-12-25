@@ -186,9 +186,11 @@ void main() {
     expect(find.byKey(collectionSearchKey), findsNothing);
     final tab = find.byKey(const ValueKey('collection-view-v'));
     expect(tab, findsOneWidget);
-    await t.tap(find.byKey(const ValueKey('collection-open-search')));
-    await t.pump();
-    await t.pump();
+    await t.tap(find.byKey(const ValueKey('collection-more')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('menu-collection-search')));
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(find.byKey(collectionSearchKey)).focusNode!.hasFocus, isTrue);
     expect(tab, findsNothing);
     await t.enterText(find.byKey(collectionSearchKey), 'lamp');
     await t.pump(const Duration(milliseconds: 200));
@@ -332,7 +334,9 @@ void main() {
       final module = CollectionModule();
       Size? size(CollectionData data) => module.templateSize(data, newCollectionBoxSize);
       expect(size(codec.create()), isNull);
-      expect(size(emptyStart()), const Size(408, 200));
+      expect(size(emptyStart()), const Size(430, 200));
+      final form = changed(on(small).addView('Form', CollectionViewKind.form));
+      expect(size(changed(on(form.data).deleteView('v')).data), const Size(420, 342));
       expect(size(large()), CollectionModule.maxTemplateSize);
     });
 

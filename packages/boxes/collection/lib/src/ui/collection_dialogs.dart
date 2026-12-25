@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
 import '../../collection_model.dart';
-import 'collection_cell_view.dart';
+import 'dialog_parts.dart';
 
 /// The name typed in a dialog.
 const Key collectionNameFieldKey = ValueKey('collection-name-field');
@@ -20,19 +20,22 @@ Future<String?> askCollectionName(
   required String? Function(String name) problem,
   String name = '',
 }) async {
-  final answer = await showDialog<(String, CollectionFieldType)>(
+  final answer = await showDialog<NewField>(
     context: context,
     builder: (_) =>
-        _NameDialog(title: title, action: action, name: name, hasType: false, problem: (name, _) => problem(name)),
+        _NameDialog(title: title, action: action, name: name, hasType: false, problem: (name, _, _) => problem(name)),
   );
   return answer?.$1;
 }
 
-/// Asks for the name and the type of a new field.
-Future<(String, CollectionFieldType)?> askNewField(
+/// The name, the type and the unit of a new field. Only a number has a unit.
+typedef NewField = (String name, CollectionFieldType type, String? unit);
+
+/// Asks for a [NewField].
+Future<NewField?> askNewField(
   BuildContext context, {
-  required String? Function(String name, CollectionFieldType type) problem,
-}) => showDialog<(String, CollectionFieldType)>(
+  required String? Function(String name, CollectionFieldType type, String? unit) problem,
+}) => showDialog<NewField>(
   context: context,
   builder: (_) => _NameDialog(title: 'Add field', action: 'Add', name: '', hasType: true, problem: problem),
 );
@@ -50,7 +53,7 @@ class _NameDialog extends StatefulWidget {
   final String action;
   final String name;
   final bool hasType;
-  final String? Function(String name, CollectionFieldType type) problem;
+  final String? Function(String name, CollectionFieldType type, String? unit) problem;
 
   @override
   State<_NameDialog> createState() => _NameDialogState();
@@ -59,19 +62,22 @@ class _NameDialog extends StatefulWidget {
 class _NameDialogState extends State<_NameDialog> {
   late final TextEditingController _name = TextEditingController(text: widget.name)
     ..selection = TextSelection(baseOffset: 0, extentOffset: widget.name.length);
+  final TextEditingController _unit = TextEditingController();
   CollectionFieldType _type = CollectionFieldType.text;
   String? _problem;
 
   @override
   void dispose() {
     _name.dispose();
+    _unit.dispose();
     super.dispose();
   }
 
   void _done() {
-    final problem = widget.problem(_name.text, _type);
+    final unit = _type == CollectionFieldType.number && _unit.text.trim().isNotEmpty ? _unit.text : null;
+    final problem = widget.problem(_name.text, _type, unit);
     if (problem == null) {
-      Navigator.pop(context, (_name.text, _type));
+      Navigator.pop(context, (_name.text, _type, unit));
     } else {
       setState(() => _problem = problem);
     }
@@ -79,7 +85,7 @@ class _NameDialogState extends State<_NameDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final metrics = NotedMetrics.of(context), type = NotedTypography.of(context);
+    final metrics = NotedMetrics.of(context);
     return AlertDialog(
       title: Text(widget.title),
       content: SizedBox(
@@ -101,28 +107,25 @@ class _NameDialogState extends State<_NameDialog> {
               ),
               if (widget.hasType) ...[
                 SizedBox(height: metrics.space3),
-                DropdownButtonFormField<CollectionFieldType>(
+                PickField<CollectionFieldType>(
                   key: const ValueKey('collection-type-field'),
-                  initialValue: _type,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Type'),
-                  items: [
-                    for (final each in CollectionFieldType.values)
-                      DropdownMenuItem(
-                        value: each,
-                        child: Row(
-                          children: [
-                            Icon(fieldTypeIcon(each), size: metrics.icon),
-                            SizedBox(width: metrics.space2),
-                            Flexible(
-                              child: Text(each.label, style: type.body, overflow: TextOverflow.ellipsis),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                  onChanged: (to) => setState(() => _type = to ?? _type),
+                  label: 'Type',
+                  value: _type,
+                  items: fieldTypeItems,
+                  onPicked: (to) => setState(() {
+                    _type = to;
+                    _problem = null;
+                  }),
                 ),
+                if (_type == CollectionFieldType.number) ...[
+                  SizedBox(height: metrics.space3),
+                  TextField(
+                    key: const ValueKey('collection-unit-field'),
+                    controller: _unit,
+                    decoration: const InputDecoration(labelText: 'Unit', hintText: 'For example kg'),
+                    onSubmitted: (_) => _done(),
+                  ),
+                ],
               ],
             ],
           ),

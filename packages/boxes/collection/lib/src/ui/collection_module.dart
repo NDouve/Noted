@@ -76,8 +76,14 @@ final class CollectionModule extends BoxModule<CollectionData> {
     final view = data.shownViews.firstOrNull;
     if (view == null) return null;
     const row = 28.0, header = 32.0;
-    final width = 48 + TableGeometry(data.fieldsIn(view)).width + collectionScrollbarSize;
-    final height = header + (data.records.length + 1) * row + collectionScrollbarSize;
+    final shown = data.fieldsIn(view);
+    final (width, height) = view.kind == CollectionViewKind.form
+        // The bar, and a label over each value.
+        ? (420.0, header + 30 + 24 + shown.length * 64)
+        : (
+            48 + collectionOpenWidth + TableGeometry(shown).width + collectionScrollbarSize,
+            header + (data.records.length + 1) * row + collectionScrollbarSize,
+          );
     return Size(
       width.clamp(minTemplateSize.width, maxTemplateSize.width),
       height.clamp(minTemplateSize.height, maxTemplateSize.height),

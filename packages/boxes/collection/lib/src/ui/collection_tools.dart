@@ -20,10 +20,12 @@ enum CollectionTool {
   addRecord('Add record', Icons.playlist_add_rounded, text: 'Add record'),
   duplicateRecords('Duplicate records', Icons.control_point_duplicate_rounded),
   deleteRecords('Delete records', Icons.playlist_remove_rounded),
+  openRecord('Open record', Icons.open_in_full_rounded),
   moveRecordUp('Move records up', Icons.arrow_upward_rounded),
   moveRecordDown('Move records down', Icons.arrow_downward_rounded),
   addField('Add field', Icons.add_box_outlined, text: 'Add field'),
   renameField('Rename field', Icons.drive_file_rename_outline_rounded),
+  fieldSettings('Field settings', Icons.tune_rounded),
   deleteField('Delete field', Icons.delete_outline_rounded),
   moveFieldLeft('Move field left', Icons.keyboard_arrow_left_rounded),
   moveFieldRight('Move field right', Icons.keyboard_arrow_right_rounded),
@@ -32,7 +34,11 @@ enum CollectionTool {
   sortDescending('Sort descending', Icons.south_rounded, checks: true),
   clearSort('Clear sort', Icons.filter_list_off_rounded),
   openLink('Open link', Icons.open_in_new_rounded),
+  filter('Filter', Icons.filter_alt_outlined, checks: true),
+  sort('Sort', Icons.swap_vert_rounded, checks: true),
+  fields('Fields', Icons.view_column_outlined, checks: true),
   addView('Add table view', Icons.post_add_rounded),
+  addFormView('Add form view', Icons.dvr_rounded),
   renameView('Rename view', Icons.edit_note_rounded),
   moveViewLeft('Move view left', Icons.chevron_left_rounded),
   moveViewRight('Move view right', Icons.chevron_right_rounded),
@@ -61,6 +67,7 @@ enum CollectionTool {
     copyCells => const SingleActivator(LogicalKeyboardKey.keyC, control: true),
     paste => const SingleActivator(LogicalKeyboardKey.keyV, control: true),
     addRecord => const SingleActivator(LogicalKeyboardKey.keyN, control: true, shift: true),
+    openRecord => const SingleActivator(LogicalKeyboardKey.enter, control: true),
     moveRecordUp => const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true),
     moveRecordDown => const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true),
     _ => null,
@@ -80,7 +87,7 @@ abstract interface class CollectionToolTarget {
 
   bool canRun(CollectionTool tool);
 
-  /// Whether [tool] is on for the active field.
+  /// Whether [tool] is on, for the active field or the shown view.
   bool isOn(CollectionTool tool);
 
   /// Why [tool] can't run now, when that isn't plain; else null.

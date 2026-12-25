@@ -11,7 +11,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show BoxRecord, RawJson, formatFlowDate, flowDayOf, notedPageLink;
+import 'package:noted_core/noted_core.dart'
+    show BoxRecord, RawJson, flowCsvUnguard, formatFlowDate, flowDayOf, notedPageLink;
 
 import '../../collection_model.dart';
 import 'cell_editor.dart';
@@ -21,9 +22,12 @@ import 'collection_editor.dart';
 import 'collection_header.dart';
 import 'collection_module.dart';
 import 'collection_tools.dart';
+import 'field_dialogs.dart';
+import 'record_form.dart';
 import 'record_table.dart';
 import 'starting_points.dart';
 import 'table_selection.dart';
+import 'view_dialogs.dart';
 
 /// The key of the strip for limits, refusals and what a paste kept.
 const Key collectionNoticeKey = ValueKey('collection-notice');
@@ -43,7 +47,8 @@ class CollectionBoxView extends StatefulWidget {
   State<CollectionBoxView> createState() => CollectionBoxViewState();
 }
 
-class CollectionBoxViewState extends State<CollectionBoxView> implements CollectionToolTarget, TableActions {
+class CollectionBoxViewState extends State<CollectionBoxView>
+    implements CollectionToolTarget, TableActions, FormActions {
   late final CollectionEditor _editor = CollectionEditor(
     module: widget.module,
     boxId: widget.box.boxId,
@@ -56,6 +61,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
   final FocusNode _grid = FocusNode(debugLabel: 'Collection records');
   final FocusNode _cellField = FocusNode(debugLabel: 'Collection cell');
   final GlobalKey<RecordTableState> _table = GlobalKey();
+  final GlobalKey<CollectionHeaderState> _headerKey = GlobalKey();
   final ValueNotifier<int> _highlight = ValueNotifier(-1);
 
   bool _active = false;
@@ -347,12 +353,13 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
   }
 
   @override
-  void draftDone() {
-    if (_isChoosing) {
-      _takeHighlighted(1, 0);
-    } else {
-      _commitAndMove(1, 0);
-    }
+  void draftDone() => _goOn(1, isTab: false);
+
+  // Enter, or Tab: the draft is written, and the next cell is active; in a form
+  // that is the next field for both.
+  void _goOn(int step, {required bool isTab}) {
+    final (rows, columns) = isTab || _editor.isForm ? (0, step) : (step, 0);
+    _isChoosing ? _takeHighlighted(rows, columns, isTab: isTab) : _commitAndMove(rows, columns);
   }
 
   bool get _isChoosing {
@@ -361,11 +368,11 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
   }
 
   // Enter or Tab in a list of choices: takes the one that is highlighted.
-  void _takeHighlighted(int rows, int columns) {
+  void _takeHighlighted(int rows, int columns, {required bool isTab}) {
     final draft = _editor.draft!, field = _editor.data.field(draft.field)!;
     final options = ChoiceOptions(field, _editor.text.text), at = _highlight.value;
     if (at < 0 || at >= options.length) return _commitAndMove(rows, columns);
-    final isMore = field.type == CollectionFieldType.choices && rows != 0;
+    final isMore = field.type == CollectionFieldType.choices && !isTab;
     final done = at < options.choices.length ? _pick(options.choices[at], isAdding: true) : _create();
     if (!done) return;
     if (isMore) return _again(draft);
@@ -483,7 +490,10 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     // A new box's starting points are ordinary buttons.
     if (!_grid.hasPrimaryFocus || _editor.view == null) return KeyEventResult.ignored;
     final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
-    if (_gridKey(event.logicalKey, keys, command)) return KeyEventResult.handled;
+    final isDone = _editor.isForm
+        ? _formKey(event.logicalKey, keys, command)
+        : _gridKey(event.logicalKey, keys, command);
+    if (isDone || _anyKey(event.logicalKey, keys, command)) return KeyEventResult.handled;
     final typed = event.character;
     // AltGr is Ctrl and Alt on Windows.
     final plain = keys.isControlPressed == keys.isAltPressed || (_mac && !keys.isControlPressed);
@@ -491,8 +501,12 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
       return KeyEventResult.ignored;
     }
     if (!_canEdit) return KeyEventResult.ignored;
-    if (typed == ' ' && _editor.activeField?.type == CollectionFieldType.checkbox) {
+    final type = _editor.activeField?.type;
+    if (typed == ' ' && type == CollectionFieldType.checkbox) {
       edit();
+    } else if (_editor.isForm && type == CollectionFieldType.longText) {
+      // All of it shows there, so typing goes on from its end.
+      _beginDraft(typed: '${_editor.activeCell?.plainText ?? ''}$typed');
     } else {
       _beginDraft(typed: typed);
     }
@@ -505,8 +519,14 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     if (text.value.composing.isValid) return KeyEventResult.ignored;
     final key = event.logicalKey, shift = keys.isShiftPressed;
     final isPlain = !shift && !keys.isControlPressed && !keys.isMetaPressed && !keys.isAltPressed;
+    final isMultiline = _editor.isForm && _editor.draftField?.type == CollectionFieldType.longText;
     switch (key) {
-      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter when keys.isAltPressed:
+      // Open record's; it writes the draft first.
+      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter
+          when !_editor.isForm && (_mac ? keys.isMetaPressed : keys.isControlPressed):
+        run(CollectionTool.openRecord);
+      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter
+          when keys.isAltPressed || (isMultiline && isPlain):
         final value = text.value;
         final at = value.selection.isValid ? value.selection : TextSelection.collapsed(offset: value.text.length);
         text.value = TextEditingValue(
@@ -514,9 +534,9 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
           selection: TextSelection.collapsed(offset: at.start + 1),
         );
       case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
-        _isChoosing ? _takeHighlighted(shift ? -1 : 1, 0) : _commitAndMove(shift ? -1 : 1, 0);
+        _goOn(shift ? -1 : 1, isTab: false);
       case LogicalKeyboardKey.tab:
-        _isChoosing ? _takeHighlighted(0, shift ? -1 : 1) : _commitAndMove(0, shift ? -1 : 1);
+        _goOn(shift ? -1 : 1, isTab: true);
       case LogicalKeyboardKey.escape:
         _editor.dropDraft();
         _grid.requestFocus();
@@ -538,20 +558,43 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     return KeyEventResult.handled;
   }
 
-  // A key of the records themselves.
+  // A key of a form's fields.
+  bool _formKey(LogicalKeyboardKey key, HardwareKeyboard keys, bool command) {
+    final shift = keys.isShiftPressed, s = _editor.selection;
+    if (keys.isAltPressed) return false;
+    switch (key) {
+      case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.arrowDown:
+        _go(s.row, s.column + (key == LogicalKeyboardKey.arrowUp ? -1 : 1), extend: false);
+      case LogicalKeyboardKey.arrowLeft || LogicalKeyboardKey.arrowRight:
+        // Not the canvas's, which would move the box.
+        break;
+      case LogicalKeyboardKey.tab when !command:
+        _go(s.row, s.column + (shift ? -1 : 1), extend: false);
+      case LogicalKeyboardKey.home:
+        _go(command ? 0 : s.row, 0, extend: false);
+      case LogicalKeyboardKey.end:
+        _go(command ? _editor.records.length : s.row, _editor.fields.length, extend: false);
+      case LogicalKeyboardKey.pageUp when !command:
+        goToRecord(-1);
+      case LogicalKeyboardKey.pageDown when !command:
+        goToRecord(1);
+      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter when !command:
+        edit();
+      case LogicalKeyboardKey.escape when _editor.isRecordOpen:
+        _editor.closeRecord();
+      default:
+        return false;
+    }
+    return true;
+  }
+
+  // A key of a table's cells.
   bool _gridKey(LogicalKeyboardKey key, HardwareKeyboard keys, bool command) {
     final shift = keys.isShiftPressed, s = _editor.selection;
     final records = _editor.records, fields = _editor.fields;
     // Where an extended selection goes on from.
     final row = shift ? s.toRow : s.row, column = shift ? s.toColumn : s.column;
-    if (_arrows[key] case (final rows, final columns)) {
-      if (keys.isAltPressed) {
-        if (rows == 0 || shift || command) return false;
-        final tool = rows < 0 ? CollectionTool.moveRecordUp : CollectionTool.moveRecordDown;
-        if (reasonAgainst(tool) case final problem?) _editor.say(problem);
-        run(tool);
-        return true;
-      }
+    if (_arrows[key] case (final rows, final columns) when !keys.isAltPressed) {
       if (!command) {
         _go(row + rows, column + columns, extend: shift);
       } else {
@@ -570,23 +613,41 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
         _go(command ? 0 : row, 0, extend: shift);
       case LogicalKeyboardKey.end:
         _go(command ? records.length : row, fields.length, extend: shift);
-      case LogicalKeyboardKey.pageUp:
-        command ? _showViewBeside(-1) : _go(row - page, column, extend: shift);
-      case LogicalKeyboardKey.pageDown:
-        command ? _showViewBeside(1) : _go(row + page, column, extend: shift);
+      case LogicalKeyboardKey.pageUp when !command:
+        _go(row - page, column, extend: shift);
+      case LogicalKeyboardKey.pageDown when !command:
+        _go(row + page, column, extend: shift);
       case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter when !command:
         _go(s.row + (shift ? -1 : 1), s.column, extend: false);
       case LogicalKeyboardKey.tab when !command:
         _go(s.row, s.column + (shift ? -1 : 1), extend: false);
-      case LogicalKeyboardKey.f2:
-        edit();
-      case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace when !command:
-        run(CollectionTool.clearCells);
       case LogicalKeyboardKey.keyA when command && !shift:
         _editor.select(
           TableSelection.range(0, 0, math.max(0, records.length - 1), math.max(0, fields.length - 1)),
           show: false,
         );
+      default:
+        return false;
+    }
+    return true;
+  }
+
+  // A key that every kind of view has.
+  bool _anyKey(LogicalKeyboardKey key, HardwareKeyboard keys, bool command) {
+    final shift = keys.isShiftPressed;
+    switch (key) {
+      case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.arrowDown when keys.isAltPressed && !shift && !command:
+        final tool = key == LogicalKeyboardKey.arrowUp ? CollectionTool.moveRecordUp : CollectionTool.moveRecordDown;
+        if (reasonAgainst(tool) case final problem?) _editor.say(problem);
+        run(tool);
+      case LogicalKeyboardKey.pageUp when command:
+        _showViewBeside(-1);
+      case LogicalKeyboardKey.pageDown when command:
+        _showViewBeside(1);
+      case LogicalKeyboardKey.f2:
+        edit();
+      case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace when !command:
+        run(CollectionTool.clearCells);
       case LogicalKeyboardKey.keyC when command && !shift:
         run(CollectionTool.copyCells);
       case LogicalKeyboardKey.keyX when command && !shift:
@@ -644,12 +705,13 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     return switch (tool) {
       // While a text is typed the clipboard is its field's.
       CollectionTool.cut || CollectionTool.copyCells => _editor.draft == null && hasCells,
-      CollectionTool.paste => _editor.draft == null && field != null,
+      CollectionTool.paste => _editor.draft == null && field != null && (records.isNotEmpty || !_editor.isForm),
       CollectionTool.clearCells => _editor.draft == null && hasCells,
       CollectionTool.duplicateRecords || CollectionTool.deleteRecords => records.isNotEmpty,
       CollectionTool.moveRecordUp => _editor.draft == null && !_editor.isSorted && records.isNotEmpty && s.top > 0,
       CollectionTool.moveRecordDown => _editor.draft == null && !_editor.isSorted && s.bottom < records.length - 1,
-      CollectionTool.renameField => field != null,
+      CollectionTool.openRecord => !_editor.isForm && hasCells,
+      CollectionTool.renameField || CollectionTool.fieldSettings => field != null,
       CollectionTool.deleteField => field != null && _editor.data.fields.length > 1,
       CollectionTool.moveFieldLeft => field != null && s.column > 0,
       CollectionTool.moveFieldRight => s.column < fields.length - 1,
@@ -662,10 +724,22 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
       CollectionTool.deleteView => _editor.data.shownViews.length > 1,
       CollectionTool.addRecord ||
       CollectionTool.addField ||
+      CollectionTool.filter ||
+      CollectionTool.sort ||
+      CollectionTool.fields ||
       CollectionTool.addView ||
+      CollectionTool.addFormView ||
       CollectionTool.renameView => true,
     };
   }
+
+  // How many rules, sorted fields or hidden fields the shown view has.
+  int _countOf(CollectionTool tool) => switch (tool) {
+    CollectionTool.filter => _editor.view?.filter?.rules.length ?? 0,
+    CollectionTool.sort => _editor.view?.sort.length ?? 0,
+    CollectionTool.fields => _editor.hiddenFields.length,
+    _ => 0,
+  };
 
   @override
   bool isOn(CollectionTool tool) {
@@ -674,6 +748,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     return switch (tool) {
       CollectionTool.sortAscending => sort != null && !sort.descending,
       CollectionTool.sortDescending => sort != null && sort.descending,
+      CollectionTool.filter || CollectionTool.sort || CollectionTool.fields => _countOf(tool) > 0,
       _ => false,
     };
   }
@@ -695,7 +770,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
       case CollectionTool.copyCells:
         _copy(records, fields);
       case CollectionTool.paste:
-        unawaited(_paste());
+        unawaited(_editor.isForm ? _pasteInField() : _paste());
       case CollectionTool.clearCells:
         write((commands) => commands.clear(records, fields));
       case CollectionTool.addRecord:
@@ -735,9 +810,20 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
         _editor.reveal();
       case CollectionTool.openLink:
         openLink(_editor.activeRecord!, field!.id);
-      case CollectionTool.addView:
-        final name = freeName(CollectionViewKind.table.label, [for (final view in _editor.data.shownViews) view.name]);
-        final outcome = _editor.write((commands) => commands.addView(name, CollectionViewKind.table, after: view));
+      case CollectionTool.openRecord:
+        _editor.openRecord();
+      case CollectionTool.fieldSettings:
+        unawaited(_ask((context) => showFieldSettings(context, _editor, field!.id)));
+      case CollectionTool.filter:
+        unawaited(_ask((context) => showFilterDialog(context, _editor, view)));
+      case CollectionTool.sort:
+        unawaited(_ask((context) => showSortDialog(context, _editor, view)));
+      case CollectionTool.fields:
+        unawaited(_ask((context) => showFieldsDialog(context, _editor, view)));
+      case CollectionTool.addView || CollectionTool.addFormView:
+        final kind = tool == CollectionTool.addView ? CollectionViewKind.table : CollectionViewKind.form;
+        final name = freeName(kind.label, [for (final view in _editor.data.shownViews) view.name]);
+        final outcome = _editor.write((commands) => commands.addView(name, kind, after: view));
         if (outcome case CollectionChanged(item: final id?)) _editor.showView(id);
       case CollectionTool.renameView:
         unawaited(_renameView(view));
@@ -812,6 +898,56 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     }
   }
 
+  // A form shows one record, so the copied text goes into an editor there, to be
+  // seen before it is written, and never over records that don't show.
+  Future<void> _pasteInField() async {
+    final record = _editor.activeRecord, field = _editor.activeField?.id;
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (text == null || text.isEmpty || !mounted || !_canEdit || _isTooLong(text)) return;
+    if (_editor.draft != null || _editor.activeRecord != record || _editor.activeField?.id != field) return;
+    final rows = parseTabbedText(text);
+    _beginDraft(
+      typed: rows.length == 1 && rows.single.length == 1
+          ? flowCsvUnguard(rows.single.single)
+          : text.replaceFirst(RegExp(r'\r?\n$'), ''),
+    );
+  }
+
+  @override
+  void openRecord(String record) {
+    final row = _editor.rowOf(record);
+    if (row < 0) return;
+    if (_editor.activeRecord != record && !_editor.select(TableSelection(row, _editor.selection.column))) return;
+    if (widget.editable) _grid.requestFocus();
+    _editor.openRecord();
+  }
+
+  @override
+  void closeRecord() {
+    if (widget.editable) _grid.requestFocus();
+    _editor.closeRecord();
+  }
+
+  @override
+  void goToRecord(int step) {
+    final s = _editor.selection;
+    _editor.select(_placeAt(s.row + step, s.column));
+  }
+
+  @override
+  void deleteRecord() => _runHere(CollectionTool.deleteRecords);
+
+  @override
+  void clearFilter() {
+    if (!_editor.commitDraft()) return;
+    final view = _editor.view?.id;
+    if (view != null) _editor.write((commands) => commands.setFilter(view, null), isNewOrder: true);
+    _grid.requestFocus();
+  }
+
+  @override
+  void clearSearch() => _editor.setSearch('');
+
   @override
   void addRecord() => _runHere(CollectionTool.addRecord);
 
@@ -833,11 +969,14 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
   Future<void> _addField() async {
     final view = _editor.view!.id;
     final answer = await _ask(
-      (context) => askNewField(context, problem: (name, type) => _problemOf(_editor.commands.addField(name, type))),
+      (context) => askNewField(
+        context,
+        problem: (name, type, unit) => _problemOf(_editor.commands.addField(name, type, unit: unit)),
+      ),
     );
     if (answer == null || !mounted) return;
-    final (name, type) = answer;
-    final outcome = _editor.write((commands) => commands.addField(name, type, inView: view));
+    final (name, type, unit) = answer;
+    final outcome = _editor.write((commands) => commands.addField(name, type, unit: unit, inView: view));
     if (outcome case CollectionChanged(item: final id?)) {
       final column = _editor.columnOf(id);
       if (column >= 0) _editor.select(TableSelection(_editor.selection.row, column));
@@ -930,12 +1069,17 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     if (id != null && mounted) chosen(id);
   }
 
-  PopupMenuEntry<String> _item(CollectionTool tool, {String? label, bool isDestructive = false}) => NotedMenuItem(
+  PopupMenuEntry<String> _item(
+    CollectionTool tool, {
+    String? label,
+    bool isDestructive = false,
+    bool hasIcon = false,
+  }) => NotedMenuItem(
     key: ValueKey('menu-${tool.id}'),
     value: tool.name,
     label: label ?? tool.label,
-    icon: tool.checks ? null : tool.icon,
-    leading: tool.checks ? MenuCheckMark(checked: isOn(tool)) : null,
+    icon: tool.checks && !hasIcon ? null : tool.icon,
+    leading: tool.checks && !hasIcon ? MenuCheckMark(checked: isOn(tool)) : null,
     destructive: isDestructive,
     enabled: canRun(tool),
   );
@@ -957,6 +1101,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
             _item(CollectionTool.clearSort),
             const NotedMenuDivider(),
             _item(CollectionTool.renameField),
+            _item(CollectionTool.fieldSettings),
             _item(CollectionTool.moveFieldLeft),
             _item(CollectionTool.moveFieldRight),
             _item(CollectionTool.hideField),
@@ -977,25 +1122,64 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     if (view != null) _editor.write((commands) => commands.setHidden(view, field, hidden: false));
   }
 
-  void _viewMenu(Rect at) {
+  void _headerMenu(Rect at, List<PopupMenuEntry<String>> Function() items) {
+    if (!_editor.commitDraft()) return;
     _grid.requestFocus();
     _afterFrame(() {
       _syncActive();
       unawaited(
         _menu(
           at,
-          () => [
-            _item(CollectionTool.renameView),
-            _item(CollectionTool.moveViewLeft),
-            _item(CollectionTool.moveViewRight),
-            const NotedMenuDivider(),
-            _item(CollectionTool.deleteView, isDestructive: true),
-          ],
-          (id) => run(CollectionTool.values.byName(id)),
+          items,
+          (id) => id == _search ? _headerKey.currentState?.openSearch() : run(CollectionTool.values.byName(id)),
         ),
       );
     });
   }
+
+  static const String _search = 'search';
+
+  // The kinds of a new view.
+  List<PopupMenuEntry<String>> _newViews({required bool isAlone}) => [
+    for (final (tool, kind) in const [
+      (CollectionTool.addView, CollectionViewKind.table),
+      (CollectionTool.addFormView, CollectionViewKind.form),
+    ])
+      _item(tool, label: isAlone ? kind.label : null),
+  ];
+
+  List<PopupMenuEntry<String>> get _viewItems => [
+    _item(CollectionTool.renameView),
+    _item(CollectionTool.moveViewLeft),
+    _item(CollectionTool.moveViewRight),
+    const NotedMenuDivider(),
+    _item(CollectionTool.deleteView, isDestructive: true),
+  ];
+
+  void _addViewMenu(Rect at) => _headerMenu(at, () => _newViews(isAlone: true));
+
+  void _viewMenu(Rect at) => _headerMenu(at, () => _viewItems);
+
+  // Everything of a narrow header, and the settings of the active field.
+  void _moreMenu(Rect at) => _headerMenu(
+    at,
+    () => [
+      const NotedMenuItem(
+        key: ValueKey('menu-collection-search'),
+        value: _search,
+        label: 'Search records',
+        icon: Icons.search_rounded,
+      ),
+      for (final tool in const [CollectionTool.filter, CollectionTool.sort, CollectionTool.fields])
+        _item(tool, label: _countOf(tool) == 0 ? null : '${tool.label}: ${_stateOf(tool)}', hasIcon: true),
+      const NotedMenuDivider(),
+      _item(CollectionTool.fieldSettings, label: 'Settings of "${_editor.activeField?.name ?? ''}"'),
+      _item(CollectionTool.addField),
+      const NotedMenuDivider(),
+      ..._newViews(isAlone: false),
+      ..._viewItems,
+    ],
+  );
 
   // Start --------------------------------------------------------------------------
 
@@ -1079,6 +1263,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
   Widget _header(CollectionView view, bool isEditing) {
     final isWorking = isEditing && _active;
     return CollectionHeader(
+      key: _headerKey,
       views: _editor.data.shownViews,
       shown: view.id,
       count: _editor.records.length,
@@ -1090,7 +1275,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
       },
       onSearch: widget.box.offscreen ? null : _editor.setSearch,
       onSearchLeft: isEditing ? _grid.requestFocus : null,
-      onAdd: isWorking ? () => run(CollectionTool.addView) : null,
+      onAdd: isWorking ? _addViewMenu : null,
       onRename: isWorking
           ? (id) {
               if (_editor.showView(id)) run(CollectionTool.renameView);
@@ -1098,7 +1283,29 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
           : null,
       onMove: isWorking ? _moveView : null,
       onMenu: isWorking ? _viewMenu : null,
+      onMore: isEditing ? _moreMenu : null,
+      actions: [
+        if (isEditing)
+          for (final tool in const [CollectionTool.filter, CollectionTool.sort, CollectionTool.fields])
+            (
+              id: tool.name,
+              label: tool.label,
+              icon: tool.icon,
+              count: _countOf(tool),
+              state: _stateOf(tool),
+              onTap: () => _runHere(tool),
+            ),
+      ],
     );
+  }
+
+  String _stateOf(CollectionTool tool) {
+    final count = _countOf(tool);
+    return switch (tool) {
+      CollectionTool.filter => count == 1 ? '1 rule' : '$count rules',
+      CollectionTool.sort => count == 1 ? '1 field' : '$count fields',
+      _ => '$count hidden',
+    };
   }
 
   Widget _new(bool isEditing) => isEditing
@@ -1110,9 +1317,22 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
           ),
         );
 
-  // The records as the view shows them. Every kind is a table so far.
+  // The records as the view shows them, or the one that is open. Cards are a
+  // table so far.
   Widget _bodyOf(CollectionView view, bool isEditing) => _editor.fields.isEmpty
       ? _allHidden(isEditing)
+      : _editor.isForm
+      ? RecordForm(
+          editor: _editor,
+          actions: this,
+          isEditing: isEditing,
+          isActive: _active,
+          isPicture: widget.box.offscreen,
+          grid: _grid,
+          cellField: _cellField,
+          highlight: _highlight,
+          canPickPage: _canPickPage,
+        )
       : RecordTable(
           key: _table,
           editor: _editor,

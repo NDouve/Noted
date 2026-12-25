@@ -33,21 +33,29 @@ String _short(String text) => (text.length > 300 ? text.substring(0, 300) : text
 
 /// What a cell shows, without its place. Forms and cards can show it too.
 class CollectionValue extends StatelessWidget {
-  const CollectionValue({super.key, required this.field, required this.cell});
+  const CollectionValue({super.key, required this.field, required this.cell, this.isWhole = false});
 
   final CollectionField field;
   final CollectionCell cell;
+
+  /// Whether all of it shows, on as many lines as it takes, as in a form.
+  final bool isWhole;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final metrics = NotedMetrics.of(context);
     final style = collectionCellStyle(context);
-    Widget line(String text, {TextStyle? as, TextAlign? align}) =>
-        Text(_short(text), maxLines: 1, overflow: TextOverflow.ellipsis, style: as ?? style, textAlign: align);
+    Widget line(String text, {TextStyle? as, TextAlign? align}) => isWhole
+        ? Text(text, style: as ?? style)
+        : Text(_short(text), maxLines: 1, overflow: TextOverflow.ellipsis, style: as ?? style, textAlign: align);
     Widget marked(IconData icon, Color color, Widget child) => Row(
+      crossAxisAlignment: isWhole ? CrossAxisAlignment.start : CrossAxisAlignment.center,
       children: [
-        Icon(icon, size: 14, color: color),
+        Padding(
+          padding: EdgeInsets.only(top: isWhole ? 2 : 0),
+          child: Icon(icon, size: 14, color: color),
+        ),
         SizedBox(width: metrics.space1),
         Expanded(child: child),
       ],
@@ -60,6 +68,11 @@ class CollectionValue extends StatelessWidget {
       UnreadableCell() => line('?', as: style.copyWith(color: scheme.onSurfaceVariant)),
       NumberCell(:final text) => line(text, align: TextAlign.end),
       CheckboxCell(:final isOn) => _check(context, isOn: isOn, isSet: true),
+      ChoicesCell(:final choices) when isWhole => Wrap(
+        spacing: metrics.space1,
+        runSpacing: metrics.space1,
+        children: [for (final choice in choices) _Chip(choice.name, style: style)],
+      ),
       ChoicesCell(:final choices) => ClipRect(
         child: OverflowBox(
           alignment: Alignment.centerLeft,

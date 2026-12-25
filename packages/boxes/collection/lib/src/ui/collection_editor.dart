@@ -19,6 +19,9 @@ import 'table_selection.dart';
 /// Said when a write can't reach the page now.
 const String collectionBlockedNotice = "This collection can't be changed now.";
 
+/// Said in a dialog whose box isn't on the screen any more.
+const String collectionLeftNotice = "The collection isn't open any more, so nothing was changed.";
+
 /// Said when a text went to a new record, because its own cell is gone or was
 /// changed.
 const String collectionRecoveredNotice =
@@ -165,6 +168,20 @@ final class CollectionEditor extends ChangeNotifier {
     }
   }
 
+  /// [write] for a dialog, which can outlive the box: what to say there when
+  /// nothing was done, and null when it was.
+  String? writeFromDialog(CollectionOutcome Function(CollectionCommands commands) change, {bool isNewOrder = false}) {
+    if (_hasLeft) return collectionLeftNotice;
+    final outcome = write(change, isNewOrder: isNewOrder);
+    if (outcome is CollectionChanged || outcome is CollectionUnchanged) return null;
+    final problem = _notice?.text ?? collectionBlockedNotice;
+    clearNotice();
+    return problem;
+  }
+
+  // The box is gone from the screen.
+  bool _hasLeft = false;
+
   static final String _changedNotice = collectionRefusalMessage(CollectionRefusalReason.gone, const CollectionLimits());
 
   // The titles of the pages that can be linked, by id.
@@ -225,7 +242,11 @@ final class CollectionEditor extends ChangeNotifier {
   bool get isSorted => view?.sort.any((sort) => _data.field(sort.field)?.type != null) ?? false;
 
   void _query() {
-    if (_viewId == null || this.view == null) _viewId = module.shownView(_data, boxId)?.id;
+    if (_viewId == null || this.view == null) {
+      _viewId = module.shownView(_data, boxId)?.id;
+      _isOpen = false;
+    }
+    if (_draft case final draft?) _draftField = _data.field(draft.field) ?? _draftField;
     final view = this.view, before = _records, ids = _ids;
     if (view == null) {
       _records = const [];
@@ -257,6 +278,7 @@ final class CollectionEditor extends ChangeNotifier {
     if (!commitDraft() || _data.view(id) == null) return false;
     if (id == _viewId) return true;
     _leftAt[_viewId!] = _selection;
+    _isOpen = false;
     _viewId = id;
     module.showsView(boxId, id);
     _staying = const {};
@@ -269,6 +291,38 @@ final class CollectionEditor extends ChangeNotifier {
 
   /// Which record and field were active in each view, this session.
   final Map<String, TableSelection> _leftAt = {};
+
+  /// How far each view is scrolled, this session.
+  final Map<String, Offset> scrolls = {};
+
+  // Form ---------------------------------------------------------------------------
+
+  /// Whether one record shows, the active one, as a form.
+  bool get isForm => _isOpen || view?.kind == CollectionViewKind.form;
+
+  /// Whether that is over a view of another kind.
+  bool get isRecordOpen => _isOpen;
+  bool _isOpen = false;
+
+  // The field that was active when the record was opened.
+  String? _openedAt;
+
+  /// Shows the active record as a form, over the view.
+  void openRecord() {
+    if (!commitDraft() || isForm || activeRecord == null) return;
+    _openedAt = activeField?.id;
+    _isOpen = true;
+    select(_selection);
+  }
+
+  /// Goes back to the view, to the cell the record was opened at; in the row
+  /// of the record that shows now.
+  void closeRecord() {
+    if (!_isOpen || !commitDraft()) return;
+    _isOpen = false;
+    final column = columnOf(_openedAt ?? '');
+    select(TableSelection(_selection.row, column < 0 ? _selection.column : column));
+  }
 
   void setSearch(String text) {
     if (text == _search) return;
@@ -359,6 +413,8 @@ final class CollectionEditor extends ChangeNotifier {
   /// Selects [to], a place among the records shown now, after the draft is
   /// written. False when that isn't selected, as [commitDraft] says.
   bool select(TableSelection to, {bool show = true}) {
+    // A form shows one record, and what is done to the selection shows there.
+    if (isForm) to = TableSelection(to.row, to.column);
     final ids = _idsOf(to), before = _records;
     if (!commitDraft()) return false;
     // The write may have moved or taken what was meant.
@@ -393,6 +449,20 @@ final class CollectionEditor extends ChangeNotifier {
   CollectionDraft? get draft => _draft;
   CollectionDraft? _draft;
 
+  /// The field of the draft; as it was last, when it was deleted elsewhere.
+  CollectionField? get draftField => _draftField;
+  CollectionField? _draftField;
+
+  /// The ids of the choices the draft's cell has.
+  Set<String> get draftChoices {
+    final draft = _draft;
+    if (draft == null || !draft.isInPlace(_data)) return const {};
+    return switch (cellOf(_data.field(draft.field)!, _data.record(draft.record)!)) {
+      ChoicesCell(:final choices) => {for (final choice in choices) choice.id},
+      _ => const {},
+    };
+  }
+
   /// What is typed in the draft. The editors of a cell show it; typing changes
   /// nothing else.
   final TextEditingController text = TextEditingController();
@@ -415,7 +485,9 @@ final class CollectionEditor extends ChangeNotifier {
       return false;
     }
     _draft = draft;
-    isTyping = typed != null;
+    _draftField = field;
+    // In a form the arrows are the text's.
+    isTyping = typed != null && !isForm;
     final start = typed ?? draft.startText;
     text.value = TextEditingValue(
       text: start,
@@ -506,6 +578,7 @@ final class CollectionEditor extends ChangeNotifier {
   /// The box goes from the screen: an open draft is written once the frame is
   /// over. When the box can't be written any more, [messenger] offers its text.
   void leave(ScaffoldMessengerState? messenger) {
+    _hasLeft = true;
     final draft = _draft, canvas = this.canvas;
     canvas?.removeEditorCommit(_hostCommit);
     if (draft == null || canvas == null) return;
