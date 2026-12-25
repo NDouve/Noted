@@ -36,7 +36,8 @@ void showTypedTextNotice(ScaffoldMessengerState? messenger, {required String mes
       builder: (context) => ConstrainedBox(
         // Large text over an open keyboard scrolls: Copy and Close stay in sight.
         constraints: BoxConstraints(maxHeight: (MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom) * _mostOfRoom),
-        child: SingleChildScrollView(
+        child: ScrollCue(
+          cueKey: const ValueKey('typed-text-scroll-cue'),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,

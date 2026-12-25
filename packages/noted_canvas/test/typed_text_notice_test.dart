@@ -115,6 +115,21 @@ void main() {
     expect(copied, [long]);
   });
 
+  testWidgets('a notice that scrolls says so until its end is reached; one that fits does not', (t) async {
+    double cue() => t.widget<AnimatedOpacity>(find.byKey(const ValueKey('typed-text-scroll-cue'))).opacity;
+    t.view.viewInsets = const FakeViewPadding(bottom: 336);
+    final messenger = await show(t, 'x = 1 + 2 ' * 100, scale: 2, message: 'This note was changed elsewhere, so cancelling left it as it is now. You typed:');
+    expect(cue(), 1);
+    await t.drag(notice, const Offset(0, -2000));
+    await t.pumpAndSettle();
+    expect(cue(), 0);
+    await t.tap(find.byIcon(Icons.close));
+    await t.pumpAndSettle();
+    showTypedTextNotice(messenger, message: 'Not saved.', text: 'two');
+    await t.pumpAndSettle();
+    expect(cue(), 0);
+  });
+
   testWidgets('a clear drops the bars that wait, never a notice', (t) async {
     final messenger = await show(t, 'one');
     showTypedTextNotice(messenger, message: 'Not saved.', text: 'two');
