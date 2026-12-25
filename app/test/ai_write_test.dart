@@ -4081,6 +4081,24 @@ void main() {
         expect(t.nb.heldAiWrites, isEmpty);
       });
 
+      test('its page moved, and the drive of the old folder stops: it is not read synchronously, and the write stays', () async {
+        final t = await damaged();
+        final b = await t.nb.addBinder(folder.path);
+        await t.nb.moveToLocation(t.a, binderPath: b.path);
+        t.nb.questioner = (q, title) async => true;
+        final rec = t.nb.recoveryStoreForTest!;
+        // New edits that wait end the look, so nothing says that it doesn't answer.
+        final io = _StoppedPath(t.file.path, () => unawaited(rec.transaction(edits: true, (tx) async {})));
+        t.nb.syncHook = (point, path) async {
+          if (point == 'delete-before-unlink') io.stopped = true;
+        };
+
+        await IOOverrides.runWithIOOverrides(() => t.nb.delete(t.a), io);
+
+        expect((io.asked, io.blocked), (1, 0));
+        expect(t.entry.readAsBytesSync(), t.entryBytes);
+      });
+
       test('its page moved before a restart: nothing says so any more, so the write stays and nothing is asked', () async {
         final t = await damaged();
         final b = await t.nb.addBinder(folder.path);
@@ -6645,3 +6663,27 @@ class _NeverNamesHost implements AiLinkHost {
 ModuleRegistry _modules() => buildModules()
   ..register(const _Module(_Codec('test.ai')))
   ..register(const _Module(_Codec('test.noai', writes: false)));
+
+/// Once [stopped], a question about [path] never ends; one asked synchronously,
+/// which would hang the app, is counted.
+base class _StoppedPath extends IOOverrides {
+  _StoppedPath(this.path, this.onAsk);
+  final String path;
+  final void Function() onAsk;
+  bool stopped = false;
+  int asked = 0, blocked = 0;
+
+  @override
+  Future<FileSystemEntityType> fseGetType(String p, bool followLinks) {
+    if (!stopped || p != path) return super.fseGetType(p, followLinks);
+    asked++;
+    scheduleMicrotask(onAsk);
+    return Completer<FileSystemEntityType>().future;
+  }
+
+  @override
+  FileSystemEntityType fseGetTypeSync(String p, bool followLinks) {
+    if (stopped && p == path) blocked++;
+    return super.fseGetTypeSync(p, followLinks);
+  }
+}

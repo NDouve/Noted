@@ -874,6 +874,7 @@ void main() {
           (folder: pages.path, pageId: k.page, page: writePage(embedded), base: null),
           null,
           () => const [],
+          FolderLooks(const Duration(seconds: 5), () => clock.elapsed, Timer.new),
         ))(),
         io,
       );

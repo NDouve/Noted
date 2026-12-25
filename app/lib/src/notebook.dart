@@ -1118,6 +1118,11 @@ String _normalizePath(String path) {
   return p;
 }
 
+// A check that reads the page file at [path] and its folder synchronously, for the
+// moment before an entry it justifies is unlinked: only through [_ifAnswers] in a
+// recovery transaction.
+typedef _PageCheck = ({String path, bool Function() holds});
+
 /// The location of standalone pages; binder pages use the binder's path.
 const String _standalone = '';
 
@@ -5305,17 +5310,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // [page] with the files of [risk] embedded again that its folder in [loc]
   // doesn't hold, or null when it holds them all (or nothing could be put back).
-  // [within]: as in [_unheldAttachments]. [onFailed] hears which names the
-  // folder doesn't hold.
+  // [onFailed] hears which names the folder doesn't hold.
   Future<_AttachmentRepair?> _repairPage(
     String loc,
     NotedPage page,
     AttachmentRisk risk, {
-    Duration? within,
     void Function(Set<String> failed)? onFailed,
   }) async {
-    final failed = await _unheldAttachments(_assetsPath(loc, page.id), risk.names, within: within);
+    final failed = await _unheldAttachments(_assetsPath(loc, page.id), risk.names);
     onFailed?.call(failed);
+    return _repairOf(page, risk, failed);
+  }
+
+  // [_repairPage], when the folder is known not to hold the names in [failed].
+  _AttachmentRepair? _repairOf(NotedPage page, AttachmentRisk risk, Set<String> failed) {
     if (risk.heldBesides(failed)) return null;
     final back = repairAttachments(
       page,
@@ -5331,23 +5339,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The names in [expected] whose file in the assets folder [folder] does not
   // hold its identity, each read whole, without blocking this isolate: a drive
   // that doesn't answer is given half of [leaveSaveLimit] for a file, and then
-  // counts as not holding any of the rest ([within], if given, bounds them
-  // all). A name that fails here is only embedded again, never lost.
-  Future<Set<String>> _unheldAttachments(String folder, Map<String, ContentIdentity> expected, {Duration? within}) async {
+  // counts as not holding any of the rest. A name that fails here is only
+  // embedded again, never lost.
+  Future<Set<String>> _unheldAttachments(String folder, Map<String, ContentIdentity> expected) async {
     if (expected.isEmpty) return const {};
     final failed = expected.keys.toSet();
     final limit = leaveSaveLimit ~/ 2;
-    final clock = Stopwatch()..start();
-    Future<T> bounded<T>(Future<T> f) {
-      final left = within == null ? limit : within - clock.elapsed;
-      return f.timeout(left < limit ? left : limit);
-    }
-
     try {
-      if (await bounded(FileSystemEntity.type(folder, followLinks: false)) != FileSystemEntityType.directory || _isPlaceholder(folder)) return failed;
+      if (await FileSystemEntity.type(folder, followLinks: false).timeout(limit) != FileSystemEntityType.directory || _isPlaceholder(folder)) return failed;
       for (final e in expected.entries) {
         if (!isAttachmentFileName(e.key) || e.value.length > embedLimitBytes) continue;
-        if (await bounded(_attachmentHeld('$folder${Platform.pathSeparator}${e.key}', e.value))) failed.remove(e.key);
+        if (await _attachmentHeld('$folder${Platform.pathSeparator}${e.key}', e.value).timeout(limit)) failed.remove(e.key);
       }
     } on Object {
       // Not answering in time, or not readable: the rest stay failed.
@@ -7039,7 +7041,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       try {
         gone = agreed.contains(d.key) &&
             _lockProblem() == null &&
-            await rec.transaction((tx) => tx.deleteDamagedAi(d, stillAllowed: () => _goesWithPage(d, folder)));
+            await rec.transaction((tx) async {
+              // Kept for this folder, it needs no look.
+              final from = _keptFor(d.folder, folder) ? null : PageStore(Directory(d.folder)).pathFor(d.pageId);
+              final goes = from == null ? () => true : await _ifAnswers(tx.looks, (path: from, holds: () => _goesWithPage(d, folder)));
+              return tx.deleteDamagedAi(d, stillAllowed: goes);
+            });
       } on Object catch (ex) {
         debugPrint('Deleting a held AI write failed: $ex');
       }
@@ -18263,10 +18270,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (baseText == null && snapshotBase == null && !exactBase && b != null && session != null) baseText = writePage(b);
     final folder = _normalizePath(st.directory.path);
     try {
-      return await rec.transaction((tx) async {
+      return await rec.transaction(edits: true, (tx) async {
         if (_relist) {
           _relist = false;
-          await tx.list();
+          await tx.list(beforeEdits: true);
         }
         final entries = rec.entriesFor(folder, page.id);
         // An AI write goes to a slot of its own and folds and deletes nothing.
@@ -18311,6 +18318,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (gen == null) {
         final folder = _normalizePath(st.directory.path);
         final written = await rec.transaction(
+          edits: true,
           (tx) => tx.write(folder: folder, page: page, baseText: null, time: DateTime.now(), freshSlot: true),
         );
         gen = written.gen;
@@ -18324,11 +18332,84 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // [page], about to be kept over base [baseText] in place of [entries], with
-  // the files embedded again that only those hold: they can go then. One that
-  // can't be put back stays with its entry, which the store passes over
-  // ([_entryMayGo]).
-  Future<NotedPage> _repairKept(String folder, NotedPage page, String? baseText, List<RecoveryEntry> entries) async {
+  // Writes the edits of [page] over base [baseText], and only then looks at the
+  // page's folder: when it isn't known to hold the files that only [entries] hold,
+  // the entry is written again with those embedded.
+  //
+  // An older entry never lies beside the new one with edits to replay: after a
+  // crash both would be merged, and bring back what the newer took out. So what
+  // only it holds goes into kept copies first, and the new entry takes its place;
+  // the copies go once a look, or the new entry, shows that they may. A file that
+  // can't be put back stays with them. The edits come first, though: when the
+  // copies fail, take too long or leave no room, the entry is written beside.
+  //
+  // [canvasHeld]: entries that are passed over as well, but whose edits are in
+  // [page]. [onGen] hears each generation before it is written; [older] deletes the
+  // other entries, before any look. The entry written last.
+  Future<RecoveryEntry> _writeKept(
+    RecoveryStore rec,
+    RecoveryTx tx,
+    String folder,
+    NotedPage page,
+    String? baseText,
+    List<RecoveryEntry> entries, {
+    required Set<String> replaceable,
+    required Set<String> passOver,
+    Set<String> canvasHeld = const {},
+    void Function(String gen)? onGen,
+    required Future<void> Function(RecoveryEntry written) older,
+  }) async {
+    final copies = <RecoveryEntry, RecoveryEntry>{}; // each with the entry it is of
+    Future<RecoveryEntry> write(NotedPage page) {
+      final time = DateTime.now().toUtc();
+      final gen = rec.generationFor(folder, time, baseText, writePage(page));
+      onGen?.call(gen);
+      replaceable.add(gen);
+      return tx.write(folder: folder, page: page, baseText: baseText, time: time, replaceable: replaceable, passOver: {...passOver, ...canvasHeld, for (final x in copies.keys) x.gen});
+    }
+
+    final by = (folder: folder, pageId: page.id, page: writePage(page), base: baseText);
+    for (final e in entries) {
+      if (!replaceable.contains(e.gen) || passOver.contains(e.gen) || _isKeptCopy(e)) continue;
+      final made = <RecoveryEntry>[];
+      try {
+        if (!await tx.mayGo(e, by: by)) await _copyVersions(rec, tx, e, made, by: by);
+      } on RecoveryTimeout {
+        rethrow;
+      } on Object catch (ex) {
+        // Then the store passes it over: it holds a file, and the edits are kept.
+        debugPrint('Keeping a copy of a kept entry before it is replaced failed: $ex');
+      }
+      for (final x in made) {
+        copies[x] = e;
+      }
+    }
+    // Lets the copies go that nothing needs any more; the rest wait for a replay.
+    Future<RecoveryEntry> end(RecoveryEntry last) async {
+      for (final x in copies.keys) {
+        try {
+          await tx.delete(x);
+        } on Object catch (ex) {
+          debugPrint('A kept copy stays: $ex');
+        }
+      }
+      return last;
+    }
+
+    RecoveryEntry first;
+    try {
+      first = await write(page);
+    } on RecoveryRefused {
+      rethrow;
+    } on FileSystemException {
+      if (copies.isEmpty) rethrow;
+      // They may have taken the room.
+      tx.endCopying();
+      await _dropCopies(rec, tx, copies);
+      copies.clear();
+      first = await write(page);
+    }
+    await older(first);
     final base = baseText == null ? null : _tryRead(baseText);
     final risk = _attachmentRisk(
       [
@@ -18337,9 +18418,33 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ],
       [page, ?base],
     );
-    if (risk.isEmpty) return page;
-    final repair = await _repairPage(_loc[page.id] ?? _locOfFolder(folder) ?? folder, page, risk, within: leaveSaveLimit ~/ 2);
-    return repair?.page ?? page;
+    if (risk.isEmpty) return end(first);
+    final loc = _loc[page.id] ?? _locOfFolder(folder) ?? folder;
+    final failed = await tx.looks.soon(_pageFolder(page.id, folder), leaveSaveLimit ~/ 2, () => _unheldAttachments(_assetsPath(loc, page.id), risk.names));
+    final repair = _repairOf(page, risk, failed ?? risk.names.keys.toSet());
+    if (repair == null) return end(first);
+    final RecoveryEntry last;
+    try {
+      last = await write(repair.page);
+    } on Object catch (e) {
+      // The edits are kept, and so is what holds the files.
+      debugPrint('Embedding the files of page ${page.id} in its kept entry failed: $e');
+      return first;
+    }
+    return end(last);
+  }
+
+  // The folder page [id] is in, for [FolderLooks]; [folder]: the one its entry names.
+  String _pageFolder(String id, String folder) => _storeOrFolder(_loc[id] ?? _locOfFolder(folder) ?? folder).directory.path;
+
+  // [check], which reads the file at [check.path] and its folder synchronously, for
+  // a transaction with [looks]: the folder is asked first, without blocking. Only
+  // while it answered in this transaction, and may still be asked, does the check
+  // run; otherwise the answer is no.
+  Future<bool Function()> _ifAnswers(FolderLooks looks, _PageCheck check) async {
+    final folder = File(check.path).parent.path;
+    final answered = await looks.soon(folder, leaveSaveLimit ~/ 2, () => FileSystemEntity.type(check.path, followLinks: false)) != null;
+    return () => answered && (looks.now(folder, check.holds) ?? false);
   }
 
   // The pages an entry holds: its page and its base, once if they are the same.
@@ -18357,9 +18462,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // it may hold a file, and is judged again when the type can be read
   // ([_wakeForTypes]).
   //
-  // The page file is read without blocking, within the limit of the folder's
-  // look; only a file that answered is read again, synchronously, at the unlink.
-  Future<bool Function()> _entryMayGo(HeldPage going, HeldPage? by, List<HeldPage> Function() others) async {
+  // The page's folder is asked through [looks], so within their budget. Its file is
+  // read without blocking; only one that answered is read again, synchronously, at
+  // the unlink.
+  Future<bool Function()> _entryMayGo(HeldPage going, HeldPage? by, List<HeldPage> Function() others, FolderLooks? looks) async {
     final id = going.pageId;
     final older = _pagesHeld(going.page, going.base);
     if (older.isEmpty) return () => true;
@@ -18381,21 +18487,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
 
     final within = leaveSaveLimit ~/ 2;
-    final clock = Stopwatch()..start();
-    final file = await _pageFileSoon(loc, id, within);
+    final folder = _pageFolder(id, going.folder);
+    const unknown = (page: null, known: false);
+    // Nothing to look for when the other entries embed it all.
+    final file = look(unknown) != null ? unknown : await looks?.soon(folder, within, () => _pageFileSoon(loc, id)) ?? unknown;
     final risk = look(file);
     if (risk == null) return () => false;
     if (!risk.isEmpty) {
-      final left = within - clock.elapsed;
-      final failed = await _unheldAttachments(_assetsPath(loc ?? going.folder, id), risk.names, within: left.isNegative ? Duration.zero : left);
-      if (!risk.heldBesides(failed)) {
+      final failed = await looks?.soon(folder, within, () => _unheldAttachments(_assetsPath(loc ?? going.folder, id), risk.names));
+      if (failed == null || !risk.heldBesides(failed)) {
         if (by == null && loc != null) _giveBackLater(loc, id, older, copy: copy);
         return () => false;
       }
     }
     return () {
-      final now = look(file.known ? _pageFileNow(loc, id) : file);
-      return now != null && (now.isEmpty || _attachmentsHeldNow(loc ?? going.folder, id, now));
+      final now = look(file.known ? looks?.now(folder, () => _pageFileNow(loc, id)) ?? unknown : file);
+      return now != null && (now.isEmpty || (looks?.now(folder, () => _attachmentsHeldNow(loc ?? going.folder, id, now)) ?? false));
     };
   }
 
@@ -18423,32 +18530,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // As [_pageFileNow], without blocking: not known when the drive doesn't answer
-  // within [limit].
-  Future<({NotedPage? page, bool known})> _pageFileSoon(String? loc, String id, Duration limit) async {
+  // As [_pageFileNow], without blocking. Throws when the location is gone.
+  Future<({NotedPage? page, bool known})> _pageFileSoon(String? loc, String id) async {
     const unknown = (page: null, known: false);
     if (loc == null) return unknown;
-    Future<({NotedPage? page, bool known})> read() async {
-      final st = _storeOf(loc);
-      final path = st.pathFor(id);
-      // The first question to the drive; the synchronous looks come after it.
-      await FileSystemEntity.type(path, followLinks: false);
-      if (_isPlaceholder(path)) return unknown;
-      switch (await _read(path)) {
-        case final StoredBytes b:
-          final p = _tryRead(b.pageText);
-          return p == null || p.id != id ? unknown : (page: p, known: true);
-        case StoredMissing():
-          return (page: null, known: _loc[id] == null && await st.directory.exists());
-        default:
-          return unknown;
-      }
-    }
-
-    try {
-      return await read().timeout(limit);
-    } on Object {
-      return unknown;
+    final st = _storeOf(loc);
+    final path = st.pathFor(id);
+    // The first question to the drive; the synchronous looks come after it.
+    await FileSystemEntity.type(path, followLinks: false);
+    if (_isPlaceholder(path)) return unknown;
+    switch (await _read(path)) {
+      case final StoredBytes b:
+        final p = _tryRead(b.pageText);
+        return p == null || p.id != id ? unknown : (page: p, known: true);
+      case StoredMissing():
+        return (page: null, known: _loc[id] == null && await st.directory.exists());
+      default:
+        return unknown;
     }
   }
 
@@ -18467,18 +18565,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> _keepAsCopy(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e, {bool Function()? stillHeld}) async {
     if (_isKeptCopy(e)) return true;
     if (e.isDone) return false; // only ever deleted
+    final made = <RecoveryEntry>[];
     try {
       if (await tx.mayGo(e)) return false; // something else kept it
-      final base = e.baseText == null ? null : _tryRead(e.baseText!);
-      // Each version is judged under the headers of both, as [e] is: a type one of
-      // them disallows is not decoded (0166). Only a copy, once it is there, is
-      // judged without its own old header ([_attachmentRisk]).
-      final off = _typesOffUnder(e.pageId, [e.page.meta, ?base?.meta]);
-      for (final p in [e.page, ?base]) {
-        final asked = p.withMeta(off.fold(p.meta, (m, t) => m.withBoxType(t, false)));
-        // Not what the page, its folder or another copy holds already.
-        if (!await tx.pageMayGo(e, writePage(asked))) await _writeCopy(rec, tx, e.folder, p, e.time);
-      }
+      await _copyVersions(rec, tx, e, made);
       if (stillHeld == null) {
         await tx.delete(e);
         return true;
@@ -18493,12 +18583,49 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return stillHeld();
     } on Object catch (ex) {
       debugPrint('Keeping a copy of a kept entry failed: $ex');
+      await _dropCopies(rec, tx, {for (final x in made) x: e});
       return false;
     }
   }
 
+  // Writes kept copies of the versions [e] holds, of those that hold something no
+  // other place does. [by]: as in [RecoveryTx.mayGo]. [made] takes in the copies
+  // that are new. Throws when they can't all be written soon ([RecoveryTx.copying]).
+  Future<void> _copyVersions(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e, List<RecoveryEntry> made, {HeldPage? by}) async {
+    final base = e.baseText == null ? null : _tryRead(e.baseText!);
+    // Each version is judged under the headers of both, as [e] is: a type one of
+    // them disallows is not decoded (0166). Only a copy, once it is there, is
+    // judged without its own old header ([_attachmentRisk]).
+    final off = _typesOffUnder(e.pageId, [e.page.meta, ?base?.meta]);
+    final had = {for (final x in rec.indexEntries) x.gen};
+    for (final p in [e.page, ?base]) {
+      final asked = p.withMeta(off.fold(p.meta, (m, t) => m.withBoxType(t, false)));
+      // Not what the page, its folder or another copy holds already.
+      if (await tx.pageMayGo(e, writePage(asked), by: by)) continue;
+      await tx.copying((stillWanted) async {
+        final copy = await _writeCopy(rec, tx, e.folder, p, e.time, stillWanted: stillWanted);
+        if (had.add(copy.gen)) made.add(copy);
+      });
+    }
+  }
+
+  // Removes [copies], each while the entry it was made of still holds it all.
+  Future<void> _dropCopies(RecoveryStore rec, RecoveryTx tx, Map<RecoveryEntry, RecoveryEntry> copies) async {
+    for (final MapEntry(key: x, value: of) in copies.entries) {
+      rec.guardRetire(x.gen, () => rec.holdsNow(of));
+      try {
+        // That entry stands for it: no look.
+        await tx.delete(x, guarded: true, byUser: true);
+      } on Object catch (ex) {
+        debugPrint('A kept copy stays: $ex');
+      } finally {
+        rec.takeRetire(x.gen);
+      }
+    }
+  }
+
   // A kept copy of [page] ([_isKeptCopy]), written unless there is one.
-  Future<RecoveryEntry> _writeCopy(RecoveryStore rec, RecoveryTx tx, String folder, NotedPage page, DateTime time) async {
+  Future<RecoveryEntry> _writeCopy(RecoveryStore rec, RecoveryTx tx, String folder, NotedPage page, DateTime time, {bool Function()? stillWanted}) async {
     final text = writePage(page);
     for (final x in rec.entriesFor(folder, page.id)) {
       if (_isKeptCopy(x) && x.pageText == text) return x;
@@ -18510,6 +18637,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       time: time,
       freshSlot: true,
       landed: RecoveryLanded.settle(out: text, superseded: true),
+      stillWanted: stillWanted,
     );
   }
 
@@ -18522,10 +18650,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (rec == null || _lockProblem() != null) return null;
     final folder = _normalizePath(_storeOrFolder(loc).directory.path);
     try {
-      return await rec.transaction((tx) async {
+      return await rec.transaction(edits: true, (tx) async {
         if (_relist) {
           _relist = false;
-          await tx.list();
+          await tx.list(beforeEdits: true);
         }
         for (final x in rec.entriesFor(folder, replaced.id)) {
           if (_isKeptCopy(x) && holds(x.page)) return x;
@@ -18538,10 +18666,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // [_keepAsCopy] for a caller outside any transaction.
-  Future<bool> _keepAsCopyApart(RecoveryStore rec, RecoveryEntry e, {bool Function()? stillHeld}) async {
+  // [_keepAsCopy] for a caller outside any transaction, only while [stillHeld]
+  // holds.
+  Future<bool> _keepAsCopyApart(RecoveryStore rec, RecoveryEntry e, {_PageCheck? stillHeld}) async {
     try {
-      return await rec.transaction((tx) => _keepAsCopy(rec, tx, e, stillHeld: stillHeld));
+      return await rec.transaction((tx) async {
+        final held = stillHeld == null ? null : await _ifAnswers(tx.looks, stillHeld);
+        return (held?.call() ?? true) && await _keepAsCopy(rec, tx, e, stillHeld: held);
+      });
     } on Object {
       return false;
     }
@@ -18704,11 +18836,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         why: 'the recovery folder holds changes for this page that this window did not write',
       );
     }
-    page = await _repairKept(folder, page, baseText, entries);
-    final time = DateTime.now().toUtc();
-    final gen = rec.generationFor(folder, time, baseText, writePage(page));
-    // Recorded before writing: a tmp file that gets promoted is recognised.
-    session.own[gen] = seq;
     // A consumed copy's entry, and a superseded one (its guarded delete is only
     // kept), is never replaced: its slot is passed over. So is a settle entry
     // and a twin marked done (kept for its old-form aliases): the mark lives in
@@ -18722,39 +18849,53 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ...session.own.keys.where((g) => !_superseded.containsKey(g)),
       for (final e in entries) if (!consumed.contains(e.gen)) e.gen,
     };
-    final written = await tx.write(
-      folder: folder,
-      page: page,
-      baseText: baseText,
-      time: time,
+    // Older generations in other slots go; one that can't be deleted is marked
+    // landed (deleted, never merged, later). The done ones last: they may take a
+    // look at the page's folder, and hold no edits.
+    Future<void> older(RecoveryEntry written) async {
+      session.newestWritten = seq;
+      final rest = [
+        for (final last in const [false, true])
+          for (final e in rec.entriesFor(folder, page.id))
+            if (done.contains(e.gen) == last) e,
+      ];
+      for (final e in rest) {
+        if (e.gen == written.gen) continue;
+        if (!session.own.containsKey(e.gen) && !rec.isLanded(e.gen)) continue;
+        if (e.ai != null && !done.contains(e.gen)) continue; // an AI-origin entry is never deleted by a keep
+        if (_superseded.containsKey(e.gen)) continue; // only its guarded delete removes it
+        if ((_landedText.containsKey(e.gen) || _unadoptable.contains(e.gen)) && !done.contains(e.gen)) continue; // a settle entry is kept
+        try {
+          await tx.delete(e);
+        } on Object catch (ex) {
+          debugPrint('Deleting an older kept generation failed: $ex');
+          if (!await _keepAsCopy(rec, tx, e)) {
+            rec.markLanded(e.gen);
+            await _markDone(tx, e);
+          }
+        }
+        session.own.remove(e.gen);
+      }
+    }
+
+    final written = await _writeKept(
+      rec,
+      tx,
+      folder,
+      page,
+      baseText,
+      entries,
       replaceable: replaceable,
       passOver: consumed,
+      // Recorded before writing: a tmp file that gets promoted is recognised.
+      onGen: (g) => session.own[g] = seq,
+      older: older,
     );
-    session.newestWritten = seq;
-    // Older generations in other slots go; one that can't be deleted is marked
-    // landed (deleted, never merged, later).
-    for (final e in rec.entriesFor(folder, page.id)) {
-      if (e.gen == written.gen) continue;
-      if (!session.own.containsKey(e.gen) && !rec.isLanded(e.gen)) continue;
-      if (e.ai != null && !done.contains(e.gen)) continue; // an AI-origin entry is never deleted by a keep
-      if (_superseded.containsKey(e.gen)) continue; // only its guarded delete removes it
-      if ((_landedText.containsKey(e.gen) || _unadoptable.contains(e.gen)) && !done.contains(e.gen)) continue; // a settle entry is kept
-      try {
-        await tx.delete(e);
-      } on Object catch (ex) {
-        debugPrint('Deleting an older kept generation failed: $ex');
-        if (!await _keepAsCopy(rec, tx, e)) {
-          rec.markLanded(e.gen);
-          await _markDone(tx, e);
-        }
-      }
-      session.own.remove(e.gen);
-    }
     // A generation the write replaced is gone from the disk (a tmp left by an
     // earlier failed rename is older than this one and is deleted at the next
     // listing), so only the new one is still ours.
-    session.own.removeWhere((g, _) => g != gen && !rec.indexEntries.any((e) => e.gen == g));
-    return KeepOutcome(KeepKind.kept, gen: gen);
+    session.own.removeWhere((g, _) => g != written.gen && !rec.indexEntries.any((e) => e.gen == g));
+    return KeepOutcome(KeepKind.kept, gen: written.gen);
   }
 
   // 3.4.2: a closed writer merges into the entries of the page, never
@@ -18839,7 +18980,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       np = result;
     }
-    np = await _repairKept(folder, np, baseText, entries);
     // A pending entry whose text a legacy `.canvas` holds is passed
     // over by the write (it would be replaced in its slot with no done mark);
     // it is folded above and retired below, which writes the done mark.
@@ -18848,28 +18988,34 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (consumed.contains(e.gen)) continue;
       if (await tx.legacyCanvasHolds(e.pageText)) heldByCanvas.add(e.gen);
     }
-    final time = DateTime.now().toUtc();
-    final written = await tx.write(
-      folder: folder,
-      page: np,
-      baseText: baseText,
-      time: time,
-      replaceable: {for (final e in entries) if (!consumed.contains(e.gen)) e.gen},
-      passOver: {...consumed, ...heldByCanvas},
-    );
-    for (final e in entries) {
-      if (e.gen == written.gen || e.file.path == written.file.path || _isKeptCopy(e)) continue;
-      if (consumed.contains(e.gen) && !done.contains(e.gen)) continue;
-      try {
-        await tx.delete(e);
-      } on Object catch (ex) {
-        debugPrint('Deleting a merged kept generation failed: $ex');
-        if (!await _keepAsCopy(rec, tx, e)) {
-          rec.markLanded(e.gen);
-          await _markDone(tx, e);
+    Future<void> older(RecoveryEntry written) async {
+      for (final e in [...entries.where((e) => !done.contains(e.gen)), ...entries.where((e) => done.contains(e.gen))]) {
+        if (e.gen == written.gen || e.file.path == written.file.path || _isKeptCopy(e)) continue;
+        if (consumed.contains(e.gen) && !done.contains(e.gen)) continue;
+        try {
+          await tx.delete(e);
+        } on Object catch (ex) {
+          debugPrint('Deleting a merged kept generation failed: $ex');
+          if (!await _keepAsCopy(rec, tx, e)) {
+            rec.markLanded(e.gen);
+            await _markDone(tx, e);
+          }
         }
       }
     }
+
+    final written = await _writeKept(
+      rec,
+      tx,
+      folder,
+      np,
+      baseText,
+      entries,
+      replaceable: {for (final e in entries) if (!consumed.contains(e.gen)) e.gen},
+      passOver: consumed,
+      canvasHeld: heldByCanvas,
+      older: older,
+    );
     return KeepOutcome(KeepKind.kept, gen: written.gen);
   }
 
@@ -18957,7 +19103,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // page reopened before the lock returns opens as a preview and replays them.
   // [only]: of two entries with one generation, those that go. [byUser]: those
   // the user agreed to lose.
-  Future<void> _deleteGens(RecoveryStore rec, Iterable<String> gens, SaveSession? session, {bool Function()? pageHolds, bool Function(RecoveryEntry e)? only, bool Function(RecoveryEntry e)? byUser}) async {
+  Future<void> _deleteGens(RecoveryStore rec, Iterable<String> gens, SaveSession? session, {_PageCheck? pageHolds, bool Function(RecoveryEntry e)? only, bool Function(RecoveryEntry e)? byUser}) async {
     final justified = pageHolds != null;
     final entries = [
       for (final g in gens)
@@ -18987,8 +19133,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       await rec.transaction((tx) async {
         for (final e in entries) {
+          final held = pageHolds == null ? null : await _ifAnswers(tx.looks, pageHolds);
           try {
-            if (pageHolds != null) rec.guardRetire(e.gen, pageHolds);
+            if (held != null) rec.guardRetire(e.gen, held);
             await tx.delete(e, guarded: pageHolds != null, byUser: byUser?.call(e) ?? false);
           } on Object catch (ex) {
             debugPrint('Deleting a kept generation failed: $ex');
@@ -18997,12 +19144,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               await _markDone(tx, e);
             }
           } finally {
-            if (pageHolds != null) {
+            if (held != null) {
               final o = rec.takeRetire(e.gen);
               if (o == RetireOutcome.deleted ||
                   o == RetireOutcome.gone ||
                   o == RetireOutcome.newer ||
-                  o == RetireOutcome.kept && pageHolds() && await _keepAsCopy(rec, tx, e, stillHeld: pageHolds)) {
+                  o == RetireOutcome.kept && held() && await _keepAsCopy(rec, tx, e, stillHeld: held)) {
                 session?.own.remove(e.gen);
                 _superseded.remove(e.gen);
               }
@@ -19265,7 +19412,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // nothing is marked landed or forgotten: with no lock (a page reopened before
   // the lock returns opens as a preview and replays, settling from
   // [_landedText], instead of opening editable), on a throw, or when refused.
-  Future<bool> _deleteEntry(RecoveryStore rec, RecoveryEntry e, [bool Function()? stillHeld]) async {
+  Future<bool> _deleteEntry(RecoveryStore rec, RecoveryEntry e, [_PageCheck? stillHeld]) async {
     final guarded = stillHeld != null;
     if (!guarded) {
       _landedText.remove(e.gen);
@@ -19277,8 +19424,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     RetireOutcome? outcome;
     try {
-      if (stillHeld != null) rec.guardRetire(e.gen, stillHeld);
-      await rec.transaction((tx) => tx.delete(e, guarded: stillHeld != null));
+      await rec.transaction((tx) async {
+        if (stillHeld != null) rec.guardRetire(e.gen, await _ifAnswers(tx.looks, stillHeld));
+        return tx.delete(e, guarded: guarded);
+      });
     } on Object catch (ex) {
       debugPrint('Deleting a replayed recovery entry failed: $ex');
       if (!guarded && !await _keepAsCopyApart(rec, e)) {
@@ -19297,7 +19446,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (outcome != RetireOutcome.deleted &&
         outcome != RetireOutcome.gone &&
         outcome != RetireOutcome.newer &&
-        !(outcome == RetireOutcome.kept && stillHeld() && await _keepAsCopyApart(rec, e, stillHeld: stillHeld))) {
+        !(outcome == RetireOutcome.kept && await _keepAsCopyApart(rec, e, stillHeld: stillHeld))) {
       return false;
     }
     _landedText.remove(e.gen);
@@ -19322,8 +19471,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // a delete that relies on it. The read is the stored-read funnel between two
   // stamps; anything but the bytes (a placeholder, a stub, a failed or changed
   // read) is not held. A check never deletes anything itself.
-  bool Function() _pageHolds(String path, String text) =>
-      () => _checkPageHolds(path, text).holds;
+  _PageCheck _pageHolds(String path, String text) => (path: path, holds: () => _checkPageHolds(path, text).holds);
 
   // [_pageHolds], asked now. [retry]: not held only because a file that is there
   // couldn't be read (or stamped) at this moment, which no event may follow.
@@ -19347,14 +19495,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The same for a page that is gone: no file and no stub, the folder there.
-  bool Function() _pageGone(String path, String folder) => () {
-    try {
-      if (_isPlaceholder(path)) return false;
-      return _readSync(path) is StoredMissing && Directory(folder).existsSync();
-    } on Object {
-      return false;
-    }
-  };
+  _PageCheck _pageGone(String path, String folder) => (
+    path: path,
+    holds: () {
+      try {
+        if (_isPlaceholder(path)) return false;
+        return _readSync(path) is StoredMissing && Directory(folder).existsSync();
+      } on Object {
+        return false;
+      }
+    },
+  );
 
   // Consumed conflict copies (R-1 of the 2026-11-16 data-integrity audit) --------
   //
@@ -19389,6 +19540,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       final folder = _normalizePath(st.directory.path);
       final written = await rec.transaction(
+        edits: true,
         (tx) => tx.write(folder: folder, page: copy, baseText: null, time: DateTime.now(), freshSlot: true, consumed: m.record),
       );
       gen = written.gen;
@@ -20580,7 +20732,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         StoredRead? earlierRead;
         if (earlier != null) {
           try {
-            earlierRead = _readSync(earlier);
+            earlierRead = await _read(earlier);
           } on Object {
             earlierRead = null;
           }
@@ -20588,7 +20740,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             wait("the saved page of $label can't be checked just now", "the copy beside the file can't be read");
           }
         }
-        if (earlier != null && earlierRead is StoredBytes && _pageHolds(earlier, mergedText)()) {
+        if (earlier != null && earlierRead is StoredBytes && earlierRead.pageText == mergedText) {
           copy = earlier;
         } else {
           copy = await _publishConflictCopy(st, merged, basePath: st.pathFor(merged.id));
