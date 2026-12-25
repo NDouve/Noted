@@ -104,11 +104,28 @@ void main() {
     expect(f.files, containsPair('$page1.canvas', null));
   });
 
+  test('a page that is a link to a page elsewhere is not read', () async {
+    final outside = File('${temp.path}/outside.canvas')..writeAsStringSync(writePage(page(page1, 'Outside')));
+    put('One', 'b1');
+    try {
+      Link('$root/One/$page1.canvas').createSync(outside.path);
+    } on FileSystemException {
+      // Windows without the right to make one.
+      return markTestSkipped('This account can\'t make a link to a file.');
+    }
+    expect((await one('One', 'b1')).files, containsPair('$page1.canvas', null));
+  });
+
   test('a file that is only in the cloud is not fetched', () async {
     put('One', 'b1', pages: [page(page1, 'Page')]);
+    // As iCloud leaves it on older systems: a stub in its place.
+    const stub = '.a000000000000002.canvas.icloud';
+    File('$root/One/$stub').writeAsStringSync('');
     debugMarkDataless('$root/One/$page1.canvas');
     addTearDown(() => debugUnmarkDataless('$root/One/$page1.canvas'));
-    expect((await one('One', 'b1')).files, containsPair('$page1.canvas', null));
+    final files = (await one('One', 'b1')).files;
+    expect(files, containsPair('$page1.canvas', null));
+    expect(files, containsPair(stub, null), reason: 'a page is there that can\'t be read');
   });
 
   test('a file that changes while it is read is read again', () async {

@@ -39,10 +39,13 @@ void main() {
   });
 
   test('a long box is cut, says so, and half a character is never left', () {
-    final json = cut('read_box', 'a${'\u{1F600}' * 100000}');
-    expect(json['note'], contains('too long to read here'));
-    final text = json['data']! as String;
-    expect(text.codeUnitAt(text.length - 1) & 0xfc00, 0xdc00);
+    // The cut falls inside a character in one of the two.
+    for (final before in ['', 'a']) {
+      final json = cut('read_box', '$before${'\u{1F600}' * 100000}');
+      expect(json['note'], contains('too long to read here'));
+      final text = json['data']! as String;
+      expect(text.codeUnitAt(text.length - 1) & 0xfc00, 0xdc00);
+    }
   });
 
   test('text that grows when written as JSON still fits', () {
