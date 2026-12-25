@@ -1150,10 +1150,14 @@ void main() {
             if (rec.existsSync()) rec.deleteSync(recursive: true);
             File(rec.path).writeAsStringSync('no folder');
           }
-          final moved = x.f.node(x.box)! as BoxRecord;
-          expect(nb.current!.putBoxRecord(moved), isTrue, reason: 'set-up');
+          // Moved in this session, then changed: its older data can't go back whole.
+          await toFolder(nb, x.page);
+          final ref = refs(nb)[x.box]!;
+          nb.current!.commit(x.box, FileData(ref: AttachmentRef(name: 'renamed.txt', size: ref.size, hash: ref.hash, file: ref.file)));
+          final moved = nb.current!.page.node(x.box)! as BoxRecord;
           nb.current!.delete(other.id);
           await nb.setBoxType(x.page, 'noted.file', false);
+          asset(x.page, bytes).deleteSync();
           await nb.flush();
           final saved = readPage(pageFile(x.page).readAsStringSync());
           expect((saved.node(x.box)! as BoxRecord).data!.text, moved.data!.text, reason: 'set-up: saved');
@@ -1166,6 +1170,54 @@ void main() {
           expect(readPage(pageFile(x.page).readAsStringSync()).node(other.id), isNull, reason: 'the deleted box is back');
         });
       }
+
+      int copies() => rec.existsSync() ? rec.listSync().where((f) => f.path.endsWith('.entry')).length : 0;
+
+      test('a deleted one leaves no copy', () async {
+        final (nb, a) = await embeddedPage();
+        final id = await attach(nb, bytes);
+        await attach(nb, second, name: 'b.txt');
+        await nb.flush();
+        await nb.setBoxType(a, 'noted.file', false);
+        await nb.flush();
+        nb.current!.delete(id);
+        await nb.flush();
+        await nb.recoverNowForTest();
+        expect(copies(), 0);
+        expect(holders(bytes), isEmpty);
+        expect(nb.current!.page.node(id), isNull);
+      });
+
+      test('newer versions of a box that arrive by sync leave no copies', () async {
+        final (nb, a) = await embeddedPage();
+        final id = await attach(nb, bytes);
+        await nb.flush();
+        await nb.open(await nb.createPage());
+        for (var i = 0; i < 5; i++) {
+          final base = readPage(pageFile(a).readAsStringSync());
+          final box = (base.node(id)! as BoxRecord).withContent(data: RawJson.encode({'n': i}), dataVersion: 9, snapshotText: '$i', newRev: 'r$i');
+          final r = await nb.mergeRemote(pageFile(a).path, utf8.encode(writePage(base)), utf8.encode(writePage(base.replaceNode(box))));
+          expect((r.outcome, copies()), (RemoteMergeOutcome.merged, 0), reason: 'version $i');
+        }
+      });
+
+      test('two entries with one version of it leave one copy, which goes with the box', () async {
+        final x = await forms();
+        pageFile(x.page).writeAsStringSync(writePage(off(x.f)));
+        await keep(off(x.f), off(x.e));
+        await keep(off(x.f.withMeta(x.f.meta.withTitle('Later'))), off(x.e), at: 5);
+        await start(x);
+        await start(x);
+        expect(copies(), 1);
+        final file = readPage(pageFile(x.page).readAsStringSync());
+        final other = file.replaceNode((file.node(x.box)! as BoxRecord).withContent(data: RawJson.encode({'n': 1}), dataVersion: 1, snapshotText: '', newRev: 'r1'));
+        await keep(other, other, landed: RecoveryLanded.settle(out: writePage(other), superseded: true));
+        await start(x);
+        expect(copies(), 2, reason: 'other data');
+        pageFile(x.page).writeAsStringSync(writePage(file.removeNode(x.box)));
+        await start(x);
+        expect(copies(), 0, reason: 'a copy does not keep another');
+      });
     });
   });
 }

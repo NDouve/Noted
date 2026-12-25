@@ -5256,17 +5256,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The files that the pages [older] embed and the pages [remaining], versions
-  // of the same page, refer to and embed nowhere, with their boxes that can't be
-  // decoded now: of a type that the header of any of them disallows, or of [under]
-  // alone if given and not empty.
-  AttachmentRisk _attachmentRisk(List<NotedPage> older, List<NotedPage> remaining, {List<NotedPage>? under}) {
+  // of the same page, refer to and embed nowhere. [entry]: [older] is a kept
+  // entry, [copies] what other kept copies hold; it lands nowhere, so the types
+  // are read that the headers of [under], if not empty, allow.
+  AttachmentRisk _attachmentRisk(
+    List<NotedPage> older,
+    List<NotedPage> remaining, {
+    bool entry = false,
+    List<NotedPage> under = const [],
+    List<NotedPage> copies = const [],
+  }) {
     final id = (remaining.isEmpty ? older : remaining).first.id;
     return attachmentsAtRisk(
       older: older,
       remaining: remaining,
       // A box the page can't show is never decoded (0166).
-      codecs: older.isEmpty ? modules.codecs : _mergeCodecs(id, under == null || under.isEmpty ? [...older, ...remaining] : under),
+      codecs: older.isEmpty ? modules.codecs : _mergeCodecs(id, under.isEmpty ? [...older, ...remaining] : under),
       moves: _attachmentMoves[id] ?? const [],
+      copies: copies,
+      entry: entry,
     );
   }
 
@@ -18359,8 +18367,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // other entries refer to counts as the page's own: they land in it.
   //
   // So does one with a box whose data can't be decoded now (its type disallowed,
-  // its module off, a newer version) and is nowhere else: it may hold a file, and
-  // is judged again when the type can be read ([_wakeForTypes]).
+  // its module off, a newer version) and is nowhere else, while the box is there:
+  // it may hold a file, and is judged again when the type can be read
+  // ([_wakeForTypes]).
   //
   // The page file is read without blocking, within the limit of the folder's
   // look; only a file that answered is read again, synchronously, at the unlink.
@@ -18368,19 +18377,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final id = going.pageId;
     final older = _pagesHeld(going.page, going.base);
     if (older.isEmpty) return () => true;
-    final copy = going.base == going.page;
     final moves = _attachmentMoves[id] ?? const <AttachmentMove>[];
     if (stillEmbedded(older: older, remaining: const [], codecs: _mergeCodecs(id, older), moves: moves)) return () => true;
     final loc = _loc[id] ?? _locOfFolder(going.folder);
     final instead = by == null ? const <NotedPage>[] : _pagesHeld(by.page, by.base);
     // What is at risk with the page's file as [now]; null when it can't be read
-    // and nothing else embeds everything. A kept copy lands nowhere, so a type
-    // that only its own old header, or another entry's, disallows is read.
+    // and nothing else embeds everything.
     AttachmentRisk? look(({NotedPage? page, bool known}) now) {
       final (:page, :known) = now;
-      final kept = [for (final o in others()) ..._pagesHeld(o.page, o.base)];
-      if (known) return _attachmentRisk(older, [...instead, ?page, ...kept], under: copy ? [...instead, ?page] : null);
-      return stillEmbedded(older: older, remaining: [...instead, ...kept], codecs: _mergeCodecs(id, older), moves: moves) ? _attachmentRisk(const [], older) : null;
+      final kept = <NotedPage>[], copies = <NotedPage>[];
+      for (final o in others()) {
+        o.page == o.base ? copies.addAll(_pagesHeld(o.page, null)) : kept.addAll(_pagesHeld(o.page, o.base));
+      }
+      if (known) return _attachmentRisk(older, [...instead, ?page, ...kept], entry: true, under: [...instead, ?page], copies: copies);
+      return stillEmbedded(older: older, remaining: [...instead, ...kept, ...copies], codecs: _mergeCodecs(id, older), moves: moves) ? _attachmentRisk(const [], older) : null;
     }
 
     final within = leaveSaveLimit ~/ 2;
@@ -18392,7 +18402,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final left = within - clock.elapsed;
       final failed = await _unheldAttachments(_assetsPath(loc ?? going.folder, id), risk.names, within: left.isNegative ? Duration.zero : left);
       if (!risk.heldBesides(failed)) {
-        if (by == null && loc != null) _giveBackLater(loc, id, older, copy: copy);
+        if (by == null && loc != null) _giveBackLater(loc, id, older);
         return () => false;
       }
     }
@@ -18472,13 +18482,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (e.isDone) return false; // only ever deleted
     try {
       if (await tx.mayGo(e)) return false; // something else kept it
-      final moves = _attachmentMoves[e.pageId] ?? const <AttachmentMove>[];
-      bool embedsMore(NotedPage page, List<NotedPage> than) =>
-          !stillEmbedded(older: [page], remaining: than, codecs: _mergeCodecs(e.pageId, [page, ...than]), moves: moves);
-      final page = e.page;
       final base = e.baseText == null ? null : _tryRead(e.baseText!);
-      for (final p in [if (embedsMore(page, const [])) page, if (base != null && embedsMore(base, [page])) base]) {
-        await _writeCopy(rec, tx, e.folder, p, e.time);
+      for (final p in [e.page, ?base]) {
+        // Not what the page, its folder or another copy holds already.
+        if (!await tx.pageMayGo(e, writePage(p))) await _writeCopy(rec, tx, e.folder, p, e.time);
       }
       if (stillHeld == null) {
         await tx.delete(e);
@@ -18516,9 +18523,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // A kept copy of [replaced], the version of a page file about to be replaced
   // that holds what the page can't take back. Left beside the page instead
-  // (0131), it would be merged into it, and undo what the page changed. Null:
-  // not kept.
-  Future<RecoveryEntry?> _keepReplaced(String loc, NotedPage replaced) async {
+  // (0131), it would be merged into it, and undo what the page changed. A copy
+  // that [holds] it all already is taken. Null: not kept.
+  Future<RecoveryEntry?> _keepReplaced(String loc, NotedPage replaced, bool Function(NotedPage copy) holds) async {
     final rec = _recovery;
     if (rec == null || _lockProblem() != null) return null;
     final folder = _normalizePath(_storeOrFolder(loc).directory.path);
@@ -18527,6 +18534,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (_relist) {
           _relist = false;
           await tx.list();
+        }
+        for (final x in rec.entriesFor(folder, replaced.id)) {
+          if (_isKeptCopy(x) && holds(x.page)) return x;
         }
         return _writeCopy(rec, tx, folder, replaced, DateTime.now().toUtc());
       });
@@ -18597,11 +18607,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // [_giveBack], once at a time for a page and outside the job that asks.
-  void _giveBackLater(String loc, String id, List<NotedPage> older, {bool copy = false}) {
+  void _giveBackLater(String loc, String id, List<NotedPage> older) {
     if (_disposed || _exiting || _backGivenUp.containsKey(id) || !_givingBack.add(id)) return;
     _spawnOutside(
       () => unawaited(
-        _track('files given back to page $id', _giveBack(loc, id, older, copy)).catchError((Object e) {
+        _track('files given back to page $id', _giveBack(loc, id, older)).catchError((Object e) {
           debugPrint('Embedding the files of page $id again failed: $e');
           return true;
         }).then((again) {
@@ -18614,16 +18624,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Embeds again in page [id] the files that only the kept versions [older]
-  // hold ([copy]: a kept copy), on screen or in its file, and saves it. False
-  // when that changed nothing and trying again would not either.
-  Future<bool> _giveBack(String loc, String id, List<NotedPage> older, bool copy) async {
+  // hold, on screen or in its file, and saves it. False when that changed
+  // nothing and trying again would not either.
+  Future<bool> _giveBack(String loc, String id, List<NotedPage> older) async {
     givesBackForTest++;
     // Whether the folder holds the files now, so that the entries can go.
     Future<bool> held(AttachmentRisk risk) async =>
         !risk.isEmpty && risk.heldBesides(await _unheldAttachments(_assetsPath(loc, id), risk.names));
     final c = _current;
     if (c != null && c.page.id == id) {
-      final risk = _attachmentRisk(older, [c.page], under: copy ? [c.page] : null);
+      final risk = _attachmentRisk(older, [c.page], entry: true, under: [c.page]);
       final repair = await _repairPage(loc, c.page, risk);
       if (!identical(_current, c)) return true;
       if (repair == null) return held(risk);
@@ -18637,14 +18647,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final text = await _storeOf(loc).readText(id);
     final page = _tryRead(text);
     if (page == null || page.id != id) return false;
-    final risk = _attachmentRisk(older, [page], under: copy ? [page] : null);
+    final risk = _attachmentRisk(older, [page], entry: true, under: [page]);
     final repair = await _repairPage(loc, page, risk);
     if (repair == null) return held(risk);
     String? was;
     final next = await _updateClosedPage(loc, id, (p) {
       final back = repairAttachments(
         p,
-        _attachmentRisk(older, [p], under: copy ? [p] : null),
+        _attachmentRisk(older, [p], entry: true, under: [p]),
         repair.failed,
         _mergeCodecs(id, [p]),
         device: deviceName,
@@ -21778,7 +21788,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // anything is published, for a caller that must know it after a throw. The
   // folder is asked again right before the replaced file is unlinked; one that
   // no longer holds the files keeps that version beside the page (0131). What
-  // can't be put back at all (a damaged box, one that can't be decoded now) goes
+  // can't be put back at all (a damaged box, a moved one that can't be decoded now) goes
   // into recovery first, as a kept copy ([_keepReplaced]).
   //
   // [marked]: the page's last file started with a byte order mark (0306). With no
@@ -21821,7 +21831,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // entries, which go through a check of their own.
       final left = _attachmentRisk([?replaced], [page]);
       if (!left.isEmpty) {
-        final copy = left.heldBesides(failed) ? null : await _keepReplaced(loc, replaced!);
+        final copy = left.heldBesides(failed) ? null : await _keepReplaced(loc, replaced!, (x) => _attachmentRisk([replaced], [page], copies: [x]).isEmpty);
         stillRedundant = () =>
             (callers?.call() ?? true) && (copy != null && (_recovery?.holdsNow(copy) ?? false) || _attachmentsHeldNow(loc, page.id, left));
       }

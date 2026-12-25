@@ -112,14 +112,22 @@ final class _OpaqueBox {
 /// conflicts, so a pasted copy with a new id counts. A file that no remaining
 /// page refers to (its box was deleted, or given another file) is not at risk.
 ///
-/// Data that [codecs] can't decode is at risk as a whole while its box stays
-/// with other data; [moves] can tell which file it held. An embedded file is
-/// too when its box now holds such data, or such data names it.
+/// Of data that [codecs] can't decode, a box in [moves] counts by the file it
+/// held. Nothing else does for a page that is replaced: this device can't change
+/// such a box, so the change was made, and checked, elsewhere. For a kept
+/// [entry], which holds what this device had, such data is at risk as a whole
+/// while its box stays with other data, and an embedded file while its box now
+/// holds such data.
+///
+/// [copies] are pages that land nowhere: they hold what they embed, but a box or
+/// a reference that only they have is of a deleted box.
 AttachmentRisk attachmentsAtRisk({
   required Iterable<NotedPage> older,
   required Iterable<NotedPage> remaining,
   required CodecRegistry codecs,
   Iterable<AttachmentMove> moves = const [],
+  Iterable<NotedPage> copies = const [],
+  bool entry = false,
 }) {
   final embedded = <String, Uint8List>{};
   final from = <String, Set<String>>{}; // the ids of the boxes that embed each
@@ -127,7 +135,7 @@ AttachmentRisk attachmentsAtRisk({
   for (final page in older) {
     for (final n in page.nodes) {
       if (n is! BoxRecord) continue;
-      if (remaining.any((p) => _sameContent(n, p.node(n.id)))) continue;
+      if (remaining.followedBy(copies).any((p) => _sameContent(n, p.node(n.id)))) continue;
       _walk(n, codecs, (a) {
         final bytes = a.bytes;
         if (bytes == null) return;
@@ -140,7 +148,7 @@ AttachmentRisk attachmentsAtRisk({
   if (embedded.isEmpty && unread.isEmpty) return AttachmentRisk._(files, const [], unread: false);
 
   final held = <String>{};
-  final there = <String, Set<String>>{}; // by type, the data that can't be decoded
+  final there = <String>{}; // the data that can't be decoded, by its form
   for (final page in remaining) {
     for (final n in page.nodes) {
       if (n is! BoxRecord) continue;
@@ -155,29 +163,34 @@ AttachmentRisk attachmentsAtRisk({
         final name = a.file;
         name == null ? f.unnamed = true : f.names.add(name);
       }, unread: (v) {
-        (there[v.typeId] ??= {}).add(AttachmentMove._formOf(v));
+        there.add(AttachmentMove._formOf(v));
+        if (!entry) return;
         for (final e in embedded.entries) {
-          if (!from[e.key]!.contains(n.id) && !v.data!.text.contains(e.key)) continue;
-          (files[e.key] ??= _RiskedFile(e.key, e.value)).unnamed = true;
+          if (from[e.key]!.contains(n.id)) (files[e.key] ??= _RiskedFile(e.key, e.value)).unnamed = true;
         }
       });
+    }
+  }
+  for (final page in copies) {
+    for (final n in page.nodes) {
+      if (n is! BoxRecord) continue;
+      _walk(n, codecs, (a) {
+        if (a.isEmbedded) held.add(a.hash);
+      }, unread: (v) => there.add(AttachmentMove._formOf(v)));
     }
   }
   held.forEach(files.remove);
 
   final opaque = <_OpaqueBox>[];
   var lost = false;
-  final forms = {for (final v in unread.values) AttachmentMove._formOf(v)};
   for (final was in unread.values) {
     final form = AttachmentMove._formOf(was);
-    final now = there[was.typeId] ?? const <String>{};
-    if (now.contains(form) || moves.any((m) => m.boxId == was.id && m._folder == form)) continue; // still there, or it embeds nothing
+    if (there.contains(form) || moves.any((m) => m.boxId == was.id && m._folder == form)) continue; // still there, or it embeds nothing
     final nodes = [for (final p in remaining) ?p.node(was.id)];
-    // Its box was deleted, and no copy of it was pasted.
-    if (nodes.isEmpty && forms.containsAll(now)) continue;
+    if (nodes.isEmpty) continue; // its box was deleted
     final move = moves.where((m) => m.boxId == was.id && m._embedded == form).firstOrNull;
     if (move == null) {
-      lost = true;
+      lost |= entry;
       continue;
     }
     final formsNow = {for (final n in nodes) AttachmentMove._formOf(n)};

@@ -160,15 +160,15 @@ class _Run {
       );
 
   // By the page, or by a kept entry that is still to land in it. A kept copy
-  // (its page is its own base) lands nowhere: what it alone refers to is of a
-  // box the user deleted.
+  // (its page is its own base) lands nowhere, nor does one marked done: what it
+  // alone refers to is of a box the user deleted.
   bool referred(_Attached a) =>
       pageFile.readAsStringSync().contains(a.hash) ||
       entries.any((f) {
         final text = f.readAsStringSync();
         if (!text.contains(a.hash)) return false;
         final e = jsonDecode(text) as Map<String, Object?>;
-        return e['page'] != e['base'];
+        return e['page'] != e['base'] && (e['landed'] as Map?)?['done'] != true;
       });
 
   NotedPage get saved => readPage(pageFile.readAsStringSync());

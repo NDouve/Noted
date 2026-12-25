@@ -48,8 +48,8 @@ void main() {
   }
 
   AttachmentRef refOf(NotedPage p, String id) => (codec.decode((p.node(id)! as BoxRecord).data!.decode(), 1)!).ref;
-  AttachmentRisk risk(List<BoxRecord> older, List<BoxRecord> now, {CodecRegistry? by, Iterable<AttachmentMove> moves = const []}) =>
-      attachmentsAtRisk(older: [page(older)], remaining: [page(now)], codecs: by ?? codecs(), moves: moves);
+  AttachmentRisk risk(List<BoxRecord> older, List<BoxRecord> now, {CodecRegistry? by, Iterable<AttachmentMove> moves = const [], bool entry = false, List<BoxRecord>? copy}) =>
+      attachmentsAtRisk(older: [page(older)], remaining: [page(now)], codecs: by ?? codecs(), moves: moves, entry: entry, copies: [if (copy != null) page(copy)]);
 
   test('a file moved to the folder is at risk until the folder holds it, and goes back', () {
     final r = risk([box('a', embedded)], [box('a', folder, rev: 'r2')]);
@@ -126,23 +126,24 @@ void main() {
       expect(risk([now], [was], by: off, moves: [move]).isEmpty, isTrue);
     });
 
-    test('is at risk as a whole while other data stands in its place, whatever the folder holds', () {
+    test('is at risk as a whole for a kept entry, while other data stands in its place', () {
       for (final older in [
         was,
         box('a', folder, rev: 'r0').withConflicts([BoxConflict.other(node: was.toRaw(), at: 1)]),
       ]) {
-        final r = attachmentsAtRisk(older: [page([older])], remaining: [page([now])], codecs: off);
+        final r = attachmentsAtRisk(older: [page([older])], remaining: [page([now])], codecs: off, entry: true);
         expect((r.isEmpty, r.names.isEmpty, r.heldBesides({})), (false, true, false));
         final p = page([now]);
         expect(identical(repairAttachments(p, r, {}, off), p), isTrue);
       }
-      expect(risk([was], [box('a', embedded, rev: 'r9')], by: off).isEmpty, isTrue, reason: 'the same data');
-      expect(risk([was], [now.withConflicts([BoxConflict.other(node: was.toRaw(), at: 1)])], by: off).isEmpty, isTrue, reason: 'recorded');
-      expect(risk([was], [], by: off).isEmpty, isTrue, reason: 'deleted');
-      expect(risk([was], [box('b', folder)], by: off).isEmpty, isFalse, reason: 'deleted, with a pasted copy');
+      expect(risk([was], [box('a', embedded, rev: 'r9')], by: off, entry: true).isEmpty, isTrue, reason: 'the same data');
+      expect(risk([was], [now.withConflicts([BoxConflict.other(node: was.toRaw(), at: 1)])], by: off, entry: true).isEmpty, isTrue, reason: 'recorded');
+      expect(risk([was], [now], by: off, entry: true, copy: [was]).isEmpty, isTrue, reason: 'another copy');
+      expect(risk([was], [box('b', folder)], by: off, entry: true, copy: [now]).isEmpty, isTrue, reason: 'deleted');
+      expect(risk([was], [now], by: off).isEmpty, isTrue, reason: 'a replaced page: changed elsewhere');
     });
 
-    test('puts an embedded file at risk when it stands in its box, or names the file', () {
+    test('puts an embedded file of a kept entry at risk when it stands in its box', () {
       BoxRecord newer(String id, AttachmentRef ref) => BoxRecord.create(
         id: id,
         typeId: FileCodec.id,
@@ -153,12 +154,11 @@ void main() {
         rev: 'r2',
       );
       final other = AttachmentRef(name: 'b.txt', size: 1, hash: contentHash([1]), file: '${contentHash([1])}.txt');
-      for (final now in [newer('a', other), newer('b', folder)]) {
-        final r = risk([was], [now]);
-        expect((r.isEmpty, r.heldBesides({})), (false, false));
-      }
-      expect(risk([was], [newer('b', other)]).isEmpty, isTrue);
-      expect(risk([was], [newer('a', folder), box('b', embedded)]).isEmpty, isTrue, reason: 'embedded in another box');
+      final r = risk([was], [newer('a', other)], entry: true);
+      expect((r.isEmpty, r.heldBesides({})), (false, false));
+      expect(risk([was], [newer('a', other)]).isEmpty, isTrue, reason: 'a replaced page: changed elsewhere');
+      expect(risk([was], [newer('b', other)], entry: true).isEmpty, isTrue);
+      expect(risk([was], [newer('a', folder), box('b', embedded)], entry: true).isEmpty, isTrue, reason: 'embedded in another box');
     });
 
     test('is still there only as the same data', () {
