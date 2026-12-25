@@ -310,3 +310,14 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: each cell searched all cells (when the table was checked, built,
   measured and asked for its path) and each row that was measured committed
   the whole document. Adding an imported table of 100 by 20 cells took seconds.
+
+## 23. Lines pasted into a list item
+
+- File: `lib/src/editor/editor_component/service/shortcuts/command/copy_paste_extension.dart`
+  (`pasteMultiLineNodes`).
+- What: the line's sub-items are copied under the last pasted line, and the
+  caret is after what was pasted.
+- Why: they were moved out of the line before its deletion was recorded, so Undo
+  brought the line back without them: the text was gone. The caret went into the
+  last sub-item.
+- Test: `packages/boxes/note/test/note_paste_test.dart`.
