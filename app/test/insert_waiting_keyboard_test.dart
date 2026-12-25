@@ -1,0 +1,234 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// A command that waits (a file dialog, a file to store, a passphrase) hands the
+// keyboard over at its end only if the user is still where they were.
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/encrypted_access_service.dart';
+import 'package:noted/src/secure_clipboard.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/shell_world.dart';
+import 'support/typing.dart';
+
+final Uint8List _png = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+);
+
+IncomingFile _file(String name, [List<int> bytes = const [97]]) => IncomingFile(name, Uint8List.fromList(bytes));
+
+// The window, with an open dialog that answers when the test says.
+class _World {
+  _World(this.w, this.picks);
+
+  final ShellWorld w;
+  final List<Completer<List<IncomingFile>>> picks;
+
+  CanvasController get c => w.nb.current!;
+  Set<String?> get ids => {for (final n in c.page.nodes) n.id};
+  String saved(String id) => (c.page.node(id) as BoxRecord).snapshotText;
+
+  // Runs [command] as its button does; it waits for [answer].
+  Future<void> start(WidgetTester t, String command) async {
+    unawaited(w.canvas(t).commands.invoke(command));
+    await t.pump();
+  }
+
+  Future<void> answer(WidgetTester t, List<IncomingFile> files) async {
+    final before = ids.length;
+    picks.removeAt(0).complete(files);
+    await pumpFrames(t);
+    // Storing a file takes a few turns of real and pumped time.
+    for (var i = 0; i < 40 && files.isNotEmpty && !c.readOnly && ids.length == before; i++) {
+      await pumpFrames(t, 2);
+    }
+    await pumpFrames(t);
+  }
+}
+
+Future<_World> _open(WidgetTester t, {bool note = true}) async {
+  final picks = <Completer<List<IncomingFile>>>[];
+  final w = await ShellWorld.open(
+    t,
+    picker: ({required imagesOnly}) {
+      picks.add(Completer());
+      return picks.last.future;
+    },
+  );
+  final world = _World(w, picks);
+  if (note) {
+    await w.addNote(t, 'n', 'NOTE');
+    await w.editNote(t, 'n');
+    expect(world.c.editingId, 'n');
+    await pumpFrames(t);
+  }
+  return world;
+}
+
+final Finder _title = find.byKey(const ValueKey('page-title-field'));
+
+String _fieldText(WidgetTester t, Finder field) =>
+    t.widget<EditableText>(find.descendant(of: field, matching: find.byType(EditableText))).controller.text;
+
+String? _keyboardBox() => FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<BoxHost>()?.node.id;
+
+void main() {
+  for (final command in ['noted.textfile.insert', 'noted.image.insert']) {
+    final name = command.contains('image') ? 'a.png' : 'a.txt';
+    final bytes = command.contains('image') ? _png : const [97];
+
+    testWidgets('$command: nothing done while it waits, the new box takes the keyboard', (t) async {
+      final s = await _open(t);
+      final before = s.ids;
+      await s.start(t, command);
+      await s.answer(t, [_file(name, bytes)]);
+      final id = s.ids.difference(before).single!;
+      expect(s.c.selectedId, id);
+      expect(s.c.editingId, isNull);
+      expect(_keyboardBox(), isNot('n'));
+      await s.w.close(t);
+    });
+
+    testWidgets('$command: the title typed in while it waits keeps the keyboard', (t) async {
+      final s = await _open(t);
+      await s.start(t, command);
+      await t.tap(_title);
+      await t.pump();
+      await typeText(t, 'Gro');
+      final typed = _fieldText(t, _title);
+      await s.answer(t, [_file(name, bytes)]);
+      await typeText(t, 'w');
+      expect(_fieldText(t, _title).length, typed.length + 1);
+      expect(s.c.page.meta.title, 'Alpha', reason: 'a half typed title was committed');
+      expect(s.saved('n'), 'NOTE');
+      await s.w.close(t);
+    });
+
+    testWidgets('$command: another note typed in while it waits keeps the keyboard', (t) async {
+      final s = await _open(t);
+      await s.w.addNote(t, 'm', 'OTHER', at: const Bounds(100, 300, 300, 40));
+      final before = s.ids;
+      await s.start(t, command);
+      await s.w.editNote(t, 'm');
+      await s.answer(t, [_file(name, bytes)]);
+      final id = s.ids.difference(before).single!;
+      await typeText(t, 'xyz');
+      expect(s.c.editingId, 'm');
+      expect(s.saved('m'), contains('xyz'));
+      expect(s.saved('n'), 'NOTE');
+      expect(s.saved(id), isNot(contains('xyz')));
+      await s.w.close(t);
+    });
+
+    testWidgets('$command: the same note typed in while it waits keeps the keyboard', (t) async {
+      final s = await _open(t);
+      await s.start(t, command);
+      await typeText(t, 'ab');
+      await s.answer(t, [_file(name, bytes)]);
+      await typeText(t, 'cd');
+      expect(s.c.editingId, 'n');
+      expect(s.saved('n'), contains('ab'));
+      expect(s.saved('n'), contains('cd'));
+      await s.w.close(t);
+    });
+
+    testWidgets('$command: a cancelled dialog leaves the note its caret', (t) async {
+      final s = await _open(t);
+      final before = s.ids;
+      final caret = noteSelection(t);
+      await s.start(t, command);
+      await s.answer(t, const []);
+      expect(s.ids, before);
+      expect(s.c.editingId, 'n');
+      expect(noteSelection(t), caret);
+      await typeText(t, 'xyz');
+      expect(s.saved('n'), contains('xyz'));
+      await s.w.close(t);
+    });
+  }
+
+  testWidgets('in Focus view an insert ends it and the new editor gets the keyboard', (t) async {
+    final s = await _open(t);
+    expect(s.c.enterFocusView('n'), isTrue);
+    await pumpFrames(t);
+    await s.w.editNote(t, 'n');
+    final before = s.ids;
+    await s.start(t, 'noted.code.insert');
+    await pumpFrames(t);
+    final id = s.ids.difference(before).single!;
+    expect(s.c.focusViewId, isNull);
+    expect(_keyboardBox(), id);
+    await typeText(t, 'KEYS');
+    expect(s.saved('n'), 'NOTE');
+    await s.w.close(t);
+  });
+
+  testWidgets('the encrypted box, after its passphrase dialog, gets what is typed next', (t) async {
+    late final ShellWorld w;
+    final access = EncryptedAccessService(
+      currentPageId: () => w.nb.currentId,
+      binderIdOfPage: (_) => null,
+      binderTitle: (_) => null,
+      searchScope: () => w.nb.searchScope(),
+      disallowedBoxTypes: (id) => w.nb.disallowedBoxTypesFor(id),
+      setCaptureExcluded: (_) async {},
+      clipboard: SecureClipboard(platform: ClipboardPlatform.linux),
+      platform: TargetPlatform.linux,
+      web: false,
+    );
+    // The window gives the encrypted box's dialogs their place.
+    appEncryptedAccess = access;
+    addTearDown(() => appEncryptedAccess = null);
+    w = await ShellWorld.open(t, modules: (_) => buildModules(encryptedAccess: access));
+    await w.addNote(t, 'n', 'NOTE');
+    await w.editNote(t, 'n');
+    await pumpFrames(t);
+    final c = w.nb.current!;
+    Set<String?> ids() => {for (final n in c.page.nodes) n.id};
+    final before = ids();
+    unawaited(w.canvas(t).commands.invoke('noted.encrypted.insert'));
+    final first = find.byKey(const ValueKey('enc-passphrase'));
+    for (var i = 0; i < 40 && first.evaluate().isEmpty; i++) {
+      await pumpFrames(t, 2);
+    }
+    await t.enterText(first, 'correct horse battery');
+    await t.enterText(find.byKey(const ValueKey('enc-passphrase-confirm')), 'correct horse battery');
+    await t.tap(find.byKey(const ValueKey('enc-ok')));
+    for (var i = 0; i < 40 && ids().length == before.length; i++) {
+      await pumpFrames(t, 2);
+    }
+    await pumpFrames(t);
+    final id = ids().difference(before).single!;
+    expect(c.editingId, id);
+    expect(_keyboardBox(), id);
+    final sealed = (c.page.node(id) as BoxRecord).data!.decode().toString();
+    await typeText(t, 'KEYS');
+    FocusManager.instance.primaryFocus!.unfocus();
+    await pumpFrames(t);
+    expect((c.page.node(id) as BoxRecord).data!.decode().toString(), isNot(sealed), reason: 'it sealed what was typed');
+    expect((c.page.node('n') as BoxRecord).snapshotText, 'NOTE');
+    // Its auto-lock timer ends with it.
+    access.dispose();
+    await w.close(t);
+  });
+
+  testWidgets('a page that turns read-only while an insert waits gets nothing', (t) async {
+    final s = await _open(t);
+    final before = s.ids;
+    await s.start(t, 'noted.image.insert');
+    s.c.readOnly = true;
+    await pumpFrames(t);
+    await s.answer(t, [_file('a.png', _png)]);
+    expect(s.ids, before);
+    await s.w.close(t);
+  });
+}
