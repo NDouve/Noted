@@ -131,6 +131,23 @@ void main() {
     final rels = swapWords(relationships('/3D/3dmodel.model'), random);
     return (threeMf(model, more: more, rels: rels), length);
   });
+  final prusa = prusaSettings(1, 'Prism', [(0, 3, 'a', 'ModelPart'), (4, 5, 'b', 'ParameterModifier')]);
+  fuzz('3MF, words of PrusaSlicer’s settings', ModelFormat.threeMf, (random) {
+    final settings = {...more, 'Metadata/Slic3r_PE_model.config': swapWords(prusa, random)};
+    // Settings alone never refuse a file, so now and then its model is hit.
+    final text = random.nextInt(4) == 0 ? swapWords(model, random) : model;
+    return (threeMf(text, more: settings), length);
+  });
+  final miniz = minizZip([
+    ('3D/3dmodel.model', bytesOf(model)),
+    for (final MapEntry(:key, :value) in more.entries) (key, bytesOf(value)),
+  ], zip64: true);
+  fuzz('3MF, bytes of a zip64’s records', ModelFormat.threeMf, (random) {
+    // The central directory and what follows: the last 500 bytes or so.
+    final from = miniz.length - 500;
+    final tail = damage(Uint8List.sublistView(miniz, from), random);
+    return (Uint8List.fromList([...miniz.sublist(0, from), ...tail]), length);
+  });
   final whole = threeMf(model, more: more, deflate: false);
   fuzz('3MF, bytes of the zip', ModelFormat.threeMf, (random) => (damage(whole, random), whole.length));
 }
