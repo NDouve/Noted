@@ -22,8 +22,33 @@ BoxRecord _w(BoxRecord b, String text, String rev, int? at) =>
     b.withContent(data: _d, dataVersion: 7, snapshotText: text, newRev: rev, device: 'B', at: at);
 NotedPage _p(BoxRecord b) =>
     NotedPage.fromParts(RawObject.parse('{}'), PageMeta.create(id: 'p', title: 'T', order: 0), [b]);
-PageMerge _m(NotedPage o, NotedPage c) => mergeConflictCopy(o, c, CodecRegistry(), copyTime: 9, topOfChain: true);
+PageMerge _m(NotedPage o, NotedPage c, [CodecRegistry? codecs]) =>
+    mergeConflictCopy(o, c, codecs ?? CodecRegistry(), copyTime: 9, topOfChain: true);
 BoxRecord _box(NotedPage p) => p.node('v')! as BoxRecord;
+
+/// The type of the random boxes, when it says its saved text is derived.
+class _Derived extends BoxCodec<Object?> {
+  @override
+  String get typeId => 't.t';
+  @override
+  int get dataVersion => 7;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  Object? create() => null;
+  @override
+  Object? decode(Object? json, int storedVersion) => json;
+  @override
+  Object? encode(Object? data) => data;
+  @override
+  String snapshotText(Object? data) => '';
+  @override
+  AiExposure aiExposure(Object? data) => const AiHidden();
+  @override
+  bool get savedTextIsDerived => true;
+}
 
 void main() {
   test('unknown type: a text edit by another app is not dropped', () {
@@ -47,38 +72,54 @@ void main() {
     }
   });
 
-  test('random: order, three devices, idempotence, verify', () {
-    final rnd = Random(20261225);
-    final fails = <String>[];
-    for (var n = 0; n < 3000; n++) {
-      final base = _base('t.t');
-      var i = 0;
-      NotedPage dev() {
-        var b = base;
-        for (var k = rnd.nextInt(3); k > 0; k--) {
-          b = _w(b, 't${rnd.nextInt(3)}', 'r$n-${i++}-${rnd.nextInt(99)}', rnd.nextBool() ? rnd.nextInt(4) : null);
+  for (final derived in [true, false]) {
+    test('random: order, three devices, idempotence, verify, ${derived ? 'derived text' : 'no codecs'}', () {
+      final codecs = CodecRegistry();
+      if (derived) codecs.register(_Derived());
+      final rnd = Random(20261225);
+      final fails = <String>[];
+      // How often each comparison of two merges' texts was reached.
+      var ordered = 0, three = 0;
+      for (var n = 0; n < 3000; n++) {
+        final base = _base('t.t');
+        var i = 0;
+        NotedPage dev() {
+          var b = base;
+          for (var k = rnd.nextInt(3); k > 0; k--) {
+            // Mostly after the base's time (1); at times without one or before.
+            final at = rnd.nextInt(8) > 0 ? 2 + rnd.nextInt(3) : (rnd.nextBool() ? rnd.nextInt(2) : null);
+            b = _w(b, 't${rnd.nextInt(3)}', 'r$n-${i++}-${rnd.nextInt(99)}', at);
+          }
+          return _p(b);
         }
-        return _p(b);
-      }
 
-      final a = dev(), b = dev(), c = dev();
-      final ab = _m(a, b), ba = _m(b, a);
-      for (final (o, cp, m) in [(a, b, ab), (b, a, ba)]) {
-        final v = verifyConflictCopyMerge(m.page, o, cp, topOfChain: true);
-        if (v != null) fails.add('$n verify $v');
-        final h = consumedCopyHeld(m.page, cp, topOfChain: true);
-        if (h != null) fails.add('$n held $h');
-        final again = _m(m.page, cp);
-        if (_box(again.page).toRaw() != _box(m.page).toRaw()) fails.add('$n not idempotent');
+        final a = dev(), b = dev(), c = dev();
+        final ab = _m(a, b, codecs), ba = _m(b, a, codecs);
+        for (final (o, cp, m) in [(a, b, ab), (b, a, ba)]) {
+          final v = verifyConflictCopyMerge(m.page, o, cp, topOfChain: true, codecs: codecs);
+          if (v != null) fails.add('$n verify $v');
+          final h = consumedCopyHeld(m.page, cp, topOfChain: true, codecs: codecs);
+          if (h != null) fails.add('$n held $h');
+          final again = _m(m.page, cp, codecs);
+          if (_box(again.page).toRaw() != _box(m.page).toRaw()) fails.add('$n not idempotent');
+        }
+        if (ab.conflictedIds.isEmpty) {
+          if (_box(a).snapshotText != _box(b).snapshotText) ordered++;
+          if (_box(ab.page).snapshotText != _box(ba.page).snapshotText) fails.add('$n order');
+        }
+        final x = _m(_m(a, b, codecs).page, c, codecs), y = _m(a, _m(b, c, codecs).page, codecs);
+        // Grouping can matter after a write without a later time than the base's
+        // (no time, or a clock behind): a direct descendant beats the base by
+        // revision, a later one only by time.
+        final skewed = [a, b, c].any((p) => _box(p).rev != base.rev && (_box(p).editedAt ?? 0) <= 1);
+        if (!skewed && x.conflictedIds.isEmpty && y.conflictedIds.isEmpty) {
+          if ({for (final p in [a, b, c]) _box(p).snapshotText}.length > 1) three++;
+          if (_box(x.page).snapshotText != _box(y.page).snapshotText) fails.add('$n three');
+        }
       }
-      if (ab.conflictedIds.isEmpty && _box(ab.page).snapshotText != _box(ba.page).snapshotText) fails.add('$n order');
-      final x = _m(_m(a, b).page, c), y = _m(a, _m(b, c).page);
-      if (x.conflictedIds.isEmpty &&
-          y.conflictedIds.isEmpty &&
-          _box(x.page).snapshotText != _box(y.page).snapshotText) {
-        fails.add('$n three');
-      }
-    }
-    expect(fails, isEmpty, reason: fails.take(10).join('\n'));
-  });
+      expect(fails, isEmpty, reason: fails.take(10).join('\n'));
+      // With derived text, differing texts merge, so the comparisons can fail.
+      if (derived) expect(min(ordered, three), greaterThan(500), reason: '$ordered $three');
+    });
+  }
 }
