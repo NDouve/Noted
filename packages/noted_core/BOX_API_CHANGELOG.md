@@ -15,6 +15,8 @@ Versions are listed newest first.
 - 0.31 to 0.34 are reserved for other lanes.
 - Additive: the members have defaults, so no other module has to change. Under 0.x `canHost` matches the exact version, so every 0.30 module must be rebuilt for 0.35. Decided by the PM under delegated authority.
 
+Host-only (not the Box API), lane data-safety, class 2: `CanvasController.putRepairedBoxes(Iterable<BoxRecord> boxes)` in noted_canvas (additive): shows boxes as a save wrote them after it embedded their files again. No undo step, no step goes stale, and `onChanged` is not called; listeners are told. False on a read-only page. No version bump.
+
 ## 0.30 — 2026-12-24
 - `BoxCodec.mergeFrame({base, baseBounds, mine, mineBounds, theirs, theirsBounds, merged, mergedBounds, positionFromLayout})` (lane bugs-files, task 3, data-integrity R-7), default null: the page merge's own choice stands. `mergePage` chooses a box's content and its bounds apart; a type whose data depends on its bounds answers both, fitted to each other. It is called after both are chosen, only for an unsealed box with a base, when both sides changed the box (at least one of them its content) and this device decodes every version. Changed data is committed through the codec under a new revision; an exception counts as null. While the managed layout still places the box, the host keeps the position it chose and takes the size and the data. The drawing box answers it.
 - Additive: the member has a default, so no module has to change. Under 0.x `canHost` matches the exact version, so every 0.29 module must be rebuilt for 0.30. Decided by the PM under delegated authority.

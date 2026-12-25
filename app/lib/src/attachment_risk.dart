@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:noted_core/noted_core.dart';
@@ -12,7 +13,7 @@ import 'package:noted_core/noted_core.dart';
 
 /// A box that this session moved between the folder and the page, for a box
 /// that can't be decoded when it is asked about later (its type disallowed, its
-/// module off): such a box is compared by its stored record, never decoded
+/// module off): such a box is compared by its stored data, never decoded
 /// (0166).
 final class AttachmentMove {
   AttachmentMove({required BoxRecord embedded, required BoxRecord folder, required this.name, required this.identity})
@@ -26,11 +27,12 @@ final class AttachmentMove {
   final String name;
   final ContentIdentity identity;
 
-  // The two records, by hash: a record holds the whole file.
+  // The box's data in each form, by hash: one of them holds the whole file.
   final String _embedded;
   final String _folder;
 
-  static String _formOf(CanvasNode n) => contentHash(n.toRaw().text.codeUnits);
+  static String _formOf(CanvasNode? n) =>
+      n is BoxRecord ? contentHash(utf8.encode('${n.typeId} ${n.dataVersion} ${n.data?.text}')) : '';
 }
 
 /// What is at risk when versions of a page go: files they embed that what
@@ -94,7 +96,7 @@ final class _OpaqueBox {
   final AttachmentMove move;
   final BoxRecord older;
 
-  // Both records are the ones the move made: the older one can go back whole.
+  // The data now is what the move made: the older data can go back whole.
   final bool exact;
 }
 
@@ -115,9 +117,7 @@ AttachmentRisk attachmentsAtRisk({
   for (final page in older) {
     for (final n in page.nodes) {
       if (n is! BoxRecord) continue;
-      // A box that is there as it was holds what it held.
-      final text = n.toRaw().text;
-      if (remaining.any((p) => p.node(n.id)?.toRaw().text == text)) continue;
+      if (remaining.any((p) => _sameContent(n, p.node(n.id)))) continue;
       olderChanged.add(n);
       _walk(n, codecs, (a) {
         final bytes = a.bytes;
@@ -150,13 +150,13 @@ AttachmentRisk attachmentsAtRisk({
   for (final move in moves) {
     for (final was in olderChanged) {
       if (was.id != move.boxId || codecs.resolve(was) is LiveBox) continue;
-      final wasForm = AttachmentMove._formOf(was);
-      if (wasForm == move._folder) continue;
-      final now = [for (final p in remaining) ?p.node(was.id)];
-      if (now.isEmpty) continue; // deleted
-      final forms = {for (final n in now) AttachmentMove._formOf(n)};
-      if (forms.contains(move._embedded)) continue;
-      opaque.add(_OpaqueBox(move, was, exact: wasForm == move._embedded && forms.length == 1 && forms.single == move._folder));
+      if (AttachmentMove._formOf(was) != move._embedded) continue;
+      final forms = {
+        for (final p in remaining)
+          if (p.node(was.id) case final n?) AttachmentMove._formOf(n),
+      };
+      if (forms.isEmpty || forms.contains(move._embedded)) continue; // deleted, or still embedded
+      opaque.add(_OpaqueBox(move, was, exact: forms.length == 1 && forms.single == move._folder));
     }
   }
   return AttachmentRisk._(files, opaque);
@@ -194,10 +194,21 @@ NotedPage repairAttachments(
   }
   for (final o in risk._opaque) {
     if (!o.exact || risk._nameHeld(o.move.name, failed)) continue;
-    if (AttachmentMove._formOf(out.node(o.move.boxId)!) == o.move._folder) out = out.replaceNode(o.older);
+    final now = out.node(o.move.boxId);
+    if (now is! BoxRecord || now.isSealed || AttachmentMove._formOf(now) != o.move._folder) continue;
+    final was = o.older;
+    out = out.replaceNode(
+      now.withContent(data: was.data!, dataVersion: was.dataVersion, snapshotText: was.snapshotText, newRev: newId(), device: device, at: at),
+    );
   }
   return out;
 }
+
+// Whether [b] holds what [a] holds, wherever it was moved to.
+bool _sameContent(BoxRecord a, CanvasNode? b) =>
+    b is BoxRecord &&
+    (a.toRaw().text == b.toRaw().text ||
+        a.conflicts.isEmpty && a.typeId == b.typeId && a.dataVersion == b.dataVersion && a.data?.text == b.data?.text);
 
 /// The files that [box] refers to, and those of the versions in its conflicts,
 /// where [codecs] can decode them.

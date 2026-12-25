@@ -905,6 +905,26 @@ class CanvasController extends ChangeNotifier {
     return true;
   }
 
+  /// Puts [boxes], as the page file holds them after a save embedded their
+  /// files again, in place of the boxes with their ids. Host only. Not an undo
+  /// step, and no step goes stale: it is this window's own unrecorded change, as
+  /// [commit] is (0204). Nothing is left to save, so [onChanged] is not called.
+  /// False when nothing was applied: a read-only page, or no such box.
+  bool putRepairedBoxes(Iterable<BoxRecord> boxes) {
+    if (_readOnly || _disposed) return false;
+    var page = _page;
+    for (final b in boxes) {
+      final now = page.node(b.id);
+      if (now is! BoxRecord || now.isSealed || b.isSealed) continue;
+      page = page.replaceNode(b);
+      _mayShrink.add(b.id);
+    }
+    if (identical(page, _page)) return false;
+    _page = page;
+    _notify();
+    return true;
+  }
+
   /// Commits [settings] as the `settings` object of box [id] (0239: a code
   /// issued or revoked, a Writer setting changed, a migration), outside the
   /// undo history: settings are never an undo step, and undo or redo of any

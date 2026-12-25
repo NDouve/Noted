@@ -16,7 +16,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/io_trace.dart' show IoTrace, TracingFile;
 import 'support/notebook_folder.dart';
-import 'support/trouble_world.dart' show FailStore;
+import 'support/trouble_world.dart' show FailStore, accessDenied;
 
 // The bytes of an embedded image or file after "Move attachments to folder":
 // some file on disk must hold them after a restart, whatever sync does to the
@@ -64,6 +64,7 @@ void main() {
     return nb;
   }
 
+  File pageFile(String id) => File('${pages.path}/$id.canvas');
   File asset(String id, Uint8List b) => File('${pages.path}/$id.assets/${contentHash(b)}.txt');
 
   Future<String> attach(Notebook nb, Uint8List b, {String name = 'a.txt'}) async {
@@ -87,6 +88,11 @@ void main() {
     await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
     await nb.flush();
     return (nb, a);
+  }
+
+  Future<void> toFolder(Notebook nb, String a, {int changed = 1}) async {
+    final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+    expect((r.changed, r.failed), (changed, 0), reason: 'set-up: the conversion was committed');
   }
 
   // The files that hold [b], raw or as base64 (a page, a conflict or recovered
@@ -117,6 +123,49 @@ void main() {
       expect(holders(e.value), isNotEmpty, reason: 'no file holds the bytes of ${e.key} after a restart');
     }
   }
+
+  group('the save after a conversion', () {
+    test('control: the folder file removed before the save, nothing else', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      expect(holders(bytes), [pageFile(a).path], reason: 'set-up');
+      await toFolder(nb, a);
+      asset(a, bytes).deleteSync();
+      await survivesRestart(nb, a, {id: bytes});
+    });
+
+    test('the type disallowed after the conversion (verification 2026-12-20 R-2)', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      await toFolder(nb, a);
+      await nb.setBoxType(a, 'noted.file', false);
+      asset(a, bytes).deleteSync();
+      await nb.flush();
+      await nb.setBoxType(a, 'noted.file', null);
+      await survivesRestart(nb, a, {id: bytes});
+    });
+
+    test('the box type written with an escape (verification 2026-12-20 R-4)', () async {
+      var (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      opened.remove(nb);
+      nb.dispose();
+      final text = pageFile(a).readAsStringSync();
+      final escaped = text.replaceAll('noted.file', r'noted\u002efile');
+      expect(escaped, isNot(text), reason: 'set-up');
+      pageFile(a).writeAsStringSync(escaped);
+      nb = make();
+      await nb.load();
+      await nb.open(a);
+      expect(refs(nb).keys, [id], reason: 'set-up: the parser reads the type');
+      await toFolder(nb, a);
+      asset(a, bytes).deleteSync();
+      await survivesRestart(nb, a, {id: bytes});
+    });
+  });
 
   group('the last check of the folder files', () {
     // Two embedded boxes on the saved page.
@@ -163,6 +212,96 @@ void main() {
       expect(same, isTrue, reason: 'set-up: the stamp did not change');
       await survivesRestart(nb, a, ids);
       expect((r.changed, r.failed), (1, 1), reason: 'the damaged file never counts');
+    });
+  });
+
+  group('undo and redo', () {
+    test('redo of a move whose folder file has gone (discovery 2026-12-20 R-6)', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      await toFolder(nb, a);
+      nb.current!.undo();
+      await nb.flush();
+      expect(refs(nb)[id]!.isEmbedded, isTrue, reason: 'set-up');
+      expect(pageFile(a).readAsStringSync(), contains(base64Encode(bytes)), reason: 'set-up');
+      asset(a, bytes).deleteSync();
+      nb.current!.redo();
+      await survivesRestart(nb, a, {id: bytes});
+    });
+
+    test('undo of Embed attachments whose folder file has gone', () async {
+      final nb = make();
+      await nb.load();
+      final a = nb.currentId!;
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      expect((await nb.convertAttachments(a, AttachmentStorage.embedded)).changed, 1);
+      await nb.flush();
+      asset(a, bytes).deleteSync();
+      expect(holders(bytes), [pageFile(a).path], reason: 'set-up');
+      nb.current!.undo();
+      await survivesRestart(nb, a, {id: bytes});
+    });
+  });
+
+  group('other retirements', () {
+    test('an embedded conflict copy merged into a page whose folder file has gone', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      final embedded = pageFile(a).readAsStringSync();
+      await toFolder(nb, a);
+      await nb.flush();
+      asset(a, bytes).deleteSync();
+      final copy = File('${pages.path}/$a-conflict-0a1b2c3d.canvas')..writeAsStringSync(embedded);
+      await nb.checkFile(copy.path);
+      await survivesRestart(nb, a, {id: bytes});
+    });
+
+    test('a closed writer over the only embedded recovery entry, from the page before the attachment', () async {
+      final (nb, a) = await embeddedPage();
+      final before = nb.current!.page;
+      store.failWith = accessDenied();
+      await attach(nb, bytes);
+      await nb.flush();
+      final embedded = nb.current!.page;
+      expect(holders(bytes).single, contains('/rec/'), reason: 'set-up: recovery holds the only copy');
+      await toFolder(nb, a);
+      final moved = nb.current!.page;
+      asset(a, bytes).deleteSync();
+      final out = await nb.keepClosedForTest(moved, before, pages.path);
+      expect(out.safe, isTrue, reason: 'set-up: kept (${out.why})');
+      expect(before.nodes.length + 1, embedded.nodes.length, reason: 'set-up');
+      expect(holders(bytes), isNotEmpty, reason: 'the closed writer replaced the only copy');
+    });
+
+    test('a closed writer over the only embedded recovery entry, from the embedded page', () async {
+      final (nb, a) = await embeddedPage();
+      final before = nb.current!.page;
+      store.failWith = accessDenied();
+      await attach(nb, bytes);
+      await nb.flush();
+      final embedded = nb.current!.page;
+      expect(holders(bytes).single, contains('/rec/'), reason: 'set-up: recovery holds the only copy');
+      await toFolder(nb, a);
+      final moved = nb.current!.page;
+      asset(a, bytes).deleteSync();
+      final out = await nb.keepClosedForTest(moved, embedded, pages.path);
+      expect(out.safe, isTrue, reason: 'set-up: kept (${out.why})');
+      expect(before.nodes.length + 1, embedded.nodes.length, reason: 'set-up');
+      expect(holders(bytes), isNotEmpty, reason: 'the closed writer replaced the only copy');
+    });
+
+    test('the page left right after the conversion', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      final b = await nb.createPage();
+      await nb.open(a);
+      await toFolder(nb, a);
+      asset(a, bytes).deleteSync();
+      await nb.open(b);
+      await survivesRestart(nb, a, {id: bytes});
     });
   });
 }

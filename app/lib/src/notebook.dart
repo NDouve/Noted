@@ -7,6 +7,7 @@ import 'dart:collection' show MapBase;
 import 'dart:convert' show jsonDecode, jsonEncode, utf8;
 import 'dart:io';
 import 'dart:math' show Random;
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
@@ -23,6 +24,7 @@ import 'ai/ai_merge_service.dart';
 import 'ai/approval_attention.dart';
 import 'app_settings.dart';
 import 'attachment_copy.dart';
+import 'attachment_risk.dart';
 import 'device_storage.dart';
 import 'export/exclusive_create.dart';
 import 'icloud_folders.dart';
@@ -276,7 +278,7 @@ class PendingReconcile {
 // published (null when nobody asked and the feed wasn't live), and whether
 // nothing was written because the page's file is at another path.
 class _WriteOutcome {
-  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false, this.denied, this.unconfirmed = false, this.mayBeInstalled = false});
+  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false, this.denied, this.unconfirmed = false, this.mayBeInstalled = false, this.written, this.repair});
   final bool landed;
   // Not landed, and if the last check said yes in this write, the page may have
   // been installed all the same: another file was found at the page's place
@@ -299,6 +301,21 @@ class _WriteOutcome {
   final bool held;
   // The published file's stamp, for a write at a path (atPath).
   final FileStamp? stamp;
+  // Landed: the page that was written, which every caller goes on with. It is
+  // the page asked for, unless files the folder doesn't hold were embedded
+  // again ([repair]).
+  final NotedPage? written;
+  final _AttachmentRepair? repair;
+}
+
+// What a page write embedded again: the files of [risk] in [failed], which the
+// page's folder didn't hold, in the page [asked] for.
+class _AttachmentRepair {
+  const _AttachmentRepair(this.asked, this.page, this.risk, this.failed);
+  final NotedPage asked;
+  final NotedPage page;
+  final AttachmentRisk risk;
+  final Set<String> failed;
 }
 
 // Why a recovery entry could not be applied; it is kept and listed.
@@ -2266,16 +2283,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Replay's publish of an origin entry: over exactly the file that was merged
-  // against, with the whole check run again in the publish guard. False: the
+  // against, with the whole check run again in the publish guard. Returns what was
+  // written ([_WriteOutcome.written]). Null: the
   // file changed (merge again). A refusal holds the entry (never retried); a
   // codes file that can't be read is a transient problem.
-  Future<bool> _publishAi(RecoveryEntry e, String loc, NotedPage page, String? expected, String label) async {
-    final w = await _writeIfUnchangedFull(loc, page, expected, authorize: () => _aiReplayGuard(e, page, loc));
+  Future<NotedPage?> _publishAi(RecoveryEntry e, String loc, NotedPage page, String? expected, String label, {List<NotedPage> older = const []}) async {
+    final w = await _writeIfUnchangedFull(loc, page, expected, authorize: () => _aiReplayGuard(e, page, loc), older: older);
     // Published but unconfirmed: the entry and its generation stay; a later
     // replay reconciles it with the saved file (discovery R-3..R-6).
     if (w.unconfirmed) throw _unconfirmedReplay(label);
     final denied = w.denied;
-    if (denied == null) return w.landed;
+    if (denied == null) return w.written;
     if (denied == AiLinkCode.busy) {
       if (!_disposed) _backoff.schedule();
       throw _ReplayFailure(
@@ -5086,7 +5104,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         (_loc[id] ?? _standalone) == loc &&
         !_isLocked(loc) &&
         !c.readOnly;
-    return convertPageAttachments(
+    final before = c.page;
+    final r = await convertPageAttachments(
       c,
       store,
       to,
@@ -5094,6 +5113,36 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       stillCurrent: still,
       failedDestinations: (expected) => _failedAttachmentDestinations(folder, expected),
     );
+    if (r.changed > 0) _rememberMoves(before, c.page);
+    return r;
+  }
+
+  // Notes each file that a conversion moved between the page ([before], [after])
+  // and its folder, either way: an undo makes the other move.
+  void _rememberMoves(NotedPage before, NotedPage after) {
+    final codecs = _mergeCodecs(after.id, [after]);
+    for (final now in after.nodes) {
+      final was = before.node(now.id);
+      if (now is! BoxRecord || was is! BoxRecord || now.isSealed || was.isSealed || now.data == was.data) continue;
+      final a = codecs.resolve(was), b = codecs.resolve(now);
+      if (a is! LiveBox || b is! LiveBox) continue;
+      void note(BoxRecord embedded, LiveBox inPage, BoxRecord folder, LiveBox inFolder) {
+        for (final x in inPage.codec.attachments(inPage.data)) {
+          final bytes = x.bytes;
+          if (bytes == null) continue;
+          for (final y in inFolder.codec.attachments(inFolder.data)) {
+            final name = y.file;
+            if (y.hash != x.hash || y.isEmbedded || name == null) continue;
+            (_attachmentMoves[after.id] ??= []).add(
+              AttachmentMove(embedded: embedded, folder: folder, name: name, identity: ContentIdentity(bytes.length, x.hash)),
+            );
+          }
+        }
+      }
+
+      note(was, a, now, b);
+      note(now, b, was, a);
+    }
   }
 
   /// A test seam: runs synchronously in the check of the folder files, after
@@ -5112,7 +5161,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // plus one byte ([_attachmentHeldSync]), so at most 2 x N x (5 MiB + 1) per
   // call for N names. The race with another process after the last read stays
   // open: no storage transaction closes it.
-  static Set<String> _failedAttachmentDestinations(String folder, Map<String, ContentIdentity> expected) {
+  //
+  // [sweepOnly]: they were read a moment ago, so only the sweep is made.
+  static Set<String> _failedAttachmentDestinations(String folder, Map<String, ContentIdentity> expected, {bool sweepOnly = false}) {
     bool folderHeld() {
       try {
         return FileSystemEntity.typeSync(folder, followLinks: false) == FileSystemEntityType.directory &&
@@ -5126,7 +5177,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final failed = <String>{};
     bool held(MapEntry<String, ContentIdentity> e) => _attachmentHeldSync('$folder${Platform.pathSeparator}${e.key}', e.value);
     for (final e in expected.entries) {
-      if (!isAttachmentFileName(e.key) || e.value.length > embedLimitBytes || !held(e)) failed.add(e.key);
+      if (!isAttachmentFileName(e.key) || e.value.length > embedLimitBytes || !sweepOnly && !held(e)) failed.add(e.key);
     }
     attachmentBeforeSweepForTest?.call();
     // The final sweep: a file changed while the others were read fails.
@@ -5177,6 +5228,156 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return false;
     }
   }
+
+  // The files that the pages [older] embed and the pages [remaining], versions
+  // of the same page, refer to and embed nowhere.
+  AttachmentRisk _attachmentRisk(List<NotedPage> older, List<NotedPage> remaining) {
+    final id = remaining.first.id;
+    return attachmentsAtRisk(
+      older: older,
+      remaining: remaining,
+      // A box the page can't show is never decoded (0166).
+      codecs: older.isEmpty ? modules.codecs : _mergeCodecs(id, [...older, ...remaining]),
+      moves: _attachmentMoves[id] ?? const [],
+    );
+  }
+
+  // The moves between a page's file and its folder this session made, by page
+  // id: what is known of a box that can't be decoded later.
+  final Map<String, List<AttachmentMove>> _attachmentMoves = {};
+
+  // [text], a file of page [id] about to be replaced, as a page: the open page's
+  // base when it is that. Null: no file, or none that reads as this page.
+  NotedPage? _pageOfText(String id, String? text) {
+    if (text == null) return null;
+    final b = _base;
+    if (b != null && b.id == id && _baseFileText(b, text) == text) return b;
+    try {
+      final p = readPage(text);
+      return p.id == id ? p : null;
+    } on Object {
+      return null;
+    }
+  }
+
+  // [page] with the files of [risk] embedded again that its folder in [loc]
+  // doesn't hold, or null when it holds them all (or nothing could be put back).
+  // [within]: as in [_unheldAttachments].
+  Future<_AttachmentRepair?> _repairPage(String loc, NotedPage page, AttachmentRisk risk, {Duration? within}) async {
+    final failed = await _unheldAttachments(_assetsDir(loc, page.id).path, risk.names, within: within);
+    if (risk.heldBesides(failed)) return null;
+    final back = repairAttachments(
+      page,
+      risk,
+      failed,
+      _mergeCodecs(page.id, [page]),
+      device: deviceName,
+      at: deviceName == null ? null : DateTime.now().millisecondsSinceEpoch,
+    );
+    return identical(back, page) ? null : _AttachmentRepair(page, back, risk, failed);
+  }
+
+  // The names in [expected] whose file in the assets folder [folder] does not
+  // hold its identity, each read whole, without blocking this isolate: a drive
+  // that doesn't answer is given half of [leaveSaveLimit] for a file, and then
+  // counts as not holding any of the rest ([within], if given, bounds them
+  // all). A name that fails here is only embedded again, never lost.
+  Future<Set<String>> _unheldAttachments(String folder, Map<String, ContentIdentity> expected, {Duration? within}) async {
+    if (expected.isEmpty) return const {};
+    final failed = expected.keys.toSet();
+    final limit = leaveSaveLimit ~/ 2;
+    final clock = Stopwatch()..start();
+    Future<T> bounded<T>(Future<T> f) {
+      final left = within == null ? limit : within - clock.elapsed;
+      return f.timeout(left < limit ? left : limit);
+    }
+
+    try {
+      if (await bounded(FileSystemEntity.type(folder, followLinks: false)) != FileSystemEntityType.directory || _isPlaceholder(folder)) return failed;
+      for (final e in expected.entries) {
+        if (!isAttachmentFileName(e.key) || e.value.length > embedLimitBytes) continue;
+        if (await bounded(_attachmentHeld('$folder${Platform.pathSeparator}${e.key}', e.value))) failed.remove(e.key);
+      }
+    } on Object {
+      // Not answering in time, or not readable: the rest stay failed.
+    }
+    return failed;
+  }
+
+  // As [_attachmentHeldSync], without blocking. Never throws.
+  static Future<bool> _attachmentHeld(String path, ContentIdentity identity) async {
+    try {
+      Future<bool> there() async =>
+          await FileSystemEntity.type(path, followLinks: false) == FileSystemEntityType.file &&
+          !_isPlaceholder(path) &&
+          await File(path).length() == identity.length;
+      if (!await there()) return false;
+      final stamp = fileStamp(path);
+      final stream = switch (await openStoredRead(path)) {
+        StoredOpened(:final value) => value,
+        StoredRefused() => null,
+      };
+      if (stream == null) return false;
+      final read = BytesBuilder(copy: false);
+      await for (final part in stream) {
+        read.add(part);
+        if (read.length > identity.length) return false;
+      }
+      return ContentIdentity.ofBytes(read.takeBytes()) == identity && await there() && fileStamp(path) == stamp;
+    } on Object {
+      return false;
+    }
+  }
+
+  // Whether the folder of page [id] in [loc] holds everything of [risk] right
+  // now: one synchronous read of each file, right before the last embedded copy
+  // is unlinked.
+  bool _attachmentsHeldNow(String loc, String id, AttachmentRisk risk) {
+    if (risk.isEmpty) return true;
+    try {
+      return risk.heldBesides(_failedAttachmentDestinations(_assetsDir(loc, id).path, risk.names, sweepOnly: true));
+    } on Object {
+      return false; // the location is gone
+    }
+  }
+
+  // The open page takes in what the save of [repair] embedded again, with every
+  // edit made since kept, and one notice says so. A page that is being left, or
+  // read-only, isn't changed on screen: what is written is what counts, and the
+  // next save embeds it again.
+  void _showRepaired(_AttachmentRepair? repair) {
+    final c = _current;
+    if (repair == null || c == null || c.page.id != repair.page.id || _disposed || _exiting || _leaving > 0 || c.readOnly) return;
+    var next = c.page;
+    for (final n in repair.page.nodes) {
+      final asked = repair.asked.node(n.id);
+      if (identical(asked, n) || next.node(n.id)?.toRaw() != asked?.toRaw()) continue;
+      next = next.replaceNode(n);
+    }
+    // A box edited since the save began, and one pasted since.
+    next = repairAttachments(next, repair.risk, repair.failed, _mergeCodecs(next.id, [next]), device: deviceName, at: DateTime.now().millisecondsSinceEpoch);
+    final before = c.page;
+    final boxes = [
+      for (final n in next.nodes)
+        if (n is BoxRecord && !identical(before.node(n.id), n)) n,
+    ];
+    if (!c.putRepairedBoxes(boxes)) return;
+    if (_pendingSave?.id == c.page.id) _pendingSave = c.page;
+    _noteOwnEdits(c.page.id, before, c.page);
+    _noteOwnRevisions(c.page.id, before, c.page);
+    _shownPage = c.page;
+    final told = _repairTold[c.page.id] ??= {};
+    final fresh = repair.failed.where(told.add).length;
+    if (fresh == 0 || _notices.isClosed) return;
+    _notices.add(
+      fresh == 1
+          ? 'An attached file was missing from the folder, so it stays in the page.'
+          : '$fresh attached files were missing from the folder, so they stay in the page.',
+    );
+  }
+
+  // The folder files a repair was told about, by page id: once each.
+  final Map<String, Set<String>> _repairTold = {};
 
   Directory _assetsDir(String loc, String id) =>
       Directory('${_storeOf(loc).directory.path}${Platform.pathSeparator}${assetsFolderName(id)}');
@@ -16871,8 +17072,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         device: deviceName,
         at: deviceName == null ? null : DateTime.now().millisecondsSinceEpoch,
       );
-      final candidate = saved.replaceNode(next);
-      final out = pageFileText(candidate, text);
+      var candidate = saved.replaceNode(next);
+      var out = pageFileText(candidate, text);
+      _AttachmentRepair? repair;
       ({AiLinkCode code, AiLinkResponse answer})? no;
       try {
         // Over exactly the file that was judged; asked again right before the
@@ -16884,7 +17086,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           onlyAtPath: path,
           holdFor: pageId,
           authorize: () => (no = judge(saved))?.code,
+          onWriting: (written) {
+            if (identical(written, candidate)) return;
+            candidate = written;
+            out = pageFileText(written, text);
+          },
         );
+        repair = w.repair;
         if (w.denied != null) return no?.answer ?? AiLinkResponse.error(w.denied!);
         if (w.held || w.pathMoved) return AiLinkResponse.error(AiLinkCode.busy, _stewardBusyText);
         // Published but unconfirmed: never judged again against the original
@@ -16926,6 +17134,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _superseded[g] = out; // the published text moved on by this write alone
       }
       _showReplaced(c, session!, saved, candidate, next, out);
+      _showRepaired(repair);
       _touch(loc);
       for (final g in carried) {
         await _persistLanded(rec!, g);
@@ -17199,6 +17408,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // request (verification R-4).
         if (w.unconfirmed) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed, aiPublicationUnsureText), entry: null);
         if (!w.landed) continue;
+        toSave = w.written!;
       } on FolderUnavailableException {
         throw await _keptAnswer(loc, st, toSave, recoveryBase, origin);
       } on NotebookException {
@@ -17479,6 +17689,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final key = _key(path);
       var landed = false;
       ContentIdentity? identity;
+      _AttachmentRepair? repair;
       for (var attempt = 0; !landed; attempt++) {
         if (attempt >= _maxWriteTries) {
           // The file changed under every attempt: the edits are kept.
@@ -17550,6 +17761,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final w = await _writeIfUnchangedFull(loc, toSave, known, wantIdentity: wantIdentity, onlyAtPath: _deleteHolds(page.id) ? path : null, marked: _isMarked(snapshotBase.text));
           landed = w.landed;
           identity = w.identity;
+          toSave = w.written ?? toSave;
+          repair = w.repair;
         } on FolderUnavailableException {
           return await _saveFailed(loc, st, toSave, savedSeq, session, folderGone: true, baseText: snapshotBase);
         } on FileSystemException catch (e) {
@@ -17590,6 +17803,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_current?.page.id == toSave.id && (session == null || identical(session, _session))) {
         _base = toSave;
         _baseMarked = _isMarked(_known[_key(st.pathFor(toSave.id))]);
+        _showRepaired(repair);
       }
       _settleIssuing(toSave.id);
       _touch(loc);
@@ -19694,7 +19908,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // is taken as it is, so a repeat replay over it changes nothing.
       final noBase = e.baseText == null;
       final settled = theirs == null || noBase ? null : settledInFile(base, mine, theirs);
-      final merged = theirs == null
+      var merged = theirs == null
           ? mine
           : noBase
           ? mergeConflictCopy(
@@ -19713,7 +19927,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               theirsTime: time,
               markLanded: false,
             ).page;
-      final out = pageFileText(merged, theirsText ?? e.baseText);
+      var out = pageFileText(merged, theirsText ?? e.baseText);
       // Checked before anything is published: a merge that would drop a version
       // of either side leaves the file as it is and the entry kept.
       final dropped = theirs == null
@@ -19735,18 +19949,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // An AI write is published only through the guard that runs the whole
         // check again, over exactly the file that was merged against.
         final published = ai != null
-            ? await _publishAi(e, loc, merged, theirsText, label)
+            ? await _publishAi(e, loc, merged, theirsText, label, older: [base, mine])
             : theirsText == null
-            ? await _writeNew(loc, merged, over: e.baseText)
-            : await _writeIfUnchanged(loc, merged, theirsText, onUnconfirmed: () => throw _unconfirmedReplay(label));
-        if (!published) continue; // the file changed since it was read
+            ? (await _writeNew(loc, merged, over: e.baseText) ? merged : null)
+            : await _writeIfUnchanged(loc, merged, theirsText, onUnconfirmed: () => throw _unconfirmedReplay(label), older: [base, mine]);
+        if (published == null) continue; // the file changed since it was read
+        final repaired = !identical(published, merged);
+        if (repaired) {
+          merged = published;
+          out = pageFileText(merged, theirsText ?? e.baseText);
+        }
         // The page has landed (the publish only succeeds over exactly what was
         // merged against). Kept in memory from here, before anything is read
         // back, so a retry settles instead of merging again.
         _landedText[e.gen] = (out: out, theirs: theirs, copyPath: null);
         await _persistLanded(rec, e.gen);
         await syncHook?.call('recover-published', path);
-        return _settleLanded(rec, e, loc, st, path, base, mine, theirs, merged, out, label);
+        return _settleLanded(rec, e, loc, st, path, base, mine, theirs, merged, out, label, repaired: repaired);
       }
       // Nothing of ours was written: the merge changed nothing. Read back; the
       // file must still be what was merged.
@@ -19810,8 +20029,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     NotedPage? theirs,
     NotedPage merged,
     String out,
-    String label,
-  ) async {
+    String label, {
+    bool repaired = false,
+  }) async {
     final id = e.pageId;
     final key = _key(path);
     final noBase = e.baseText == null;
@@ -19933,8 +20153,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (back == out) {
         // The page reads back as written: it must pass the check too. If not,
-        // the entry is merged again (0124's "landed and verified").
-        final why = theirs != null && noBase
+        // the entry is merged again (0124's "landed and verified"). One with
+        // files embedded again ([repaired]) was checked before that.
+        final why = repaired
+            ? null
+            : theirs != null && noBase
             ? verifyConflictCopyMerge(now, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
             : verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: now);
         if (why != null) {
@@ -19974,7 +20197,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       try {
         // Preserves a version that is already published, so it is not a new AI
         // edit: no code or target check (an AI entry still never creates a page).
-        published = await _writeIfUnchanged(loc, r.page, back);
+        published = await _writeIfUnchanged(loc, r.page, back, older: [base, mine]) != null;
       } on Object catch (ex) {
         wait("the saved page of $label can't be written just now", '$ex');
       }
@@ -20689,13 +20912,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _spawnOutside(() => unawaited(checkFile(st.pathFor(id))));
         throw const NotebookException("This page's file holds a different page, so the change was not saved.");
       }
-      final next = change(read);
+      var next = change(read);
       if (next == null) return null;
       if (authorize == null) {
         final w = await _writeIfUnchangedFull(loc, next, text);
         // Published but unconfirmed: never changed again (discovery R-3).
         if (w.unconfirmed) throw const _UnconfirmedSave();
         if (!w.landed) continue;
+        next = w.written!;
       } else {
         // A steward's change (0239): its authority is asked again inside the
         // lock job and right before the replace (B2), and a delete hold that
@@ -20719,12 +20943,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // (discovery R-3, R-5).
         if (w.unconfirmed) throw const _UnconfirmedSave();
         if (!w.landed) continue;
+        next = w.written!;
       }
       // The page may have been opened meanwhile, from the file as it was before
       // this write: its editor takes the change too, or its next autosave would
       // put the old header back.
       final c = _current;
-      if (adoptMeta && c != null && c.page.id == id && c.page.meta != next.meta) _applyOutside(c, next.meta, () => c.applyExternalMeta(next.meta));
+      final meta = next.meta;
+      if (adoptMeta && c != null && c.page.id == id && c.page.meta != meta) _applyOutside(c, meta, () => c.applyExternalMeta(meta));
       return next;
     }
     throw const NotebookException(
@@ -21035,18 +21261,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Writes [page] only if its file still holds exactly [expectedText] (null: no
   // file) at the moment of replacing, the only way a page file that may have
-  // changed is written: false, with nothing written, when it does not (see
+  // changed is written: null, with nothing written, when it does not (see
   // PageStore.saveIfUnchanged; the caller rereads, merges and tries again).
-  // A publication that may have landed is never a false (the caller would apply
+  // A publication that may have landed is never a null (the caller would apply
   // its change again): it calls [onUnconfirmed], which throws, or throws an
   // [_UnconfirmedSave] (discovery R-3..R-6).
-  Future<bool> _writeIfUnchanged(String loc, NotedPage page, String? expectedText, {Never Function()? onUnconfirmed}) async {
-    final w = await _writeIfUnchangedFull(loc, page, expectedText);
+  //
+  // Returns the page that was written ([_WriteOutcome.written]), or null.
+  Future<NotedPage?> _writeIfUnchanged(String loc, NotedPage page, String? expectedText, {Never Function()? onUnconfirmed, List<NotedPage> older = const []}) async {
+    final w = await _writeIfUnchangedFull(loc, page, expectedText, older: older);
     if (w.unconfirmed) {
       onUnconfirmed?.call();
       throw const _UnconfirmedSave();
     }
-    return w.landed;
+    return w.written;
   }
 
   // As [_writeIfUnchanged], and reports the identity of what was published
@@ -21071,6 +21299,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // write check, and again synchronously right before the replace: non-null
   // writes nothing ([_WriteOutcome.denied]).
   //
+  // Every page write that replaces a file goes through here, so none drops the
+  // last embedded copy of a picture or file: one that [expectedText] (or one of
+  // [older], versions the caller retires on this write) embeds and [page] only
+  // refers to is embedded again unless the page's folder holds it, read whole.
+  // The page written is [_WriteOutcome.written]; [onWriting] hears it before
+  // anything is published, for a caller that must know it after a throw. The
+  // folder is asked again right before the replaced file is unlinked; one that
+  // no longer holds the files keeps that version beside the page (0131).
+  //
   // [marked]: the page's last file started with a byte order mark (0306). With no
   // [expectedText] the page is written again with it, still only where no file is.
   Future<_WriteOutcome> _writeIfUnchangedFull(
@@ -21087,12 +21324,30 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool Function()? stillRedundant,
     void Function(FileStamp?)? onPublishedStamp,
     bool marked = false,
+    List<NotedPage> older = const [],
+    void Function(NotedPage written)? onWriting,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
     assert(!marked || expectedText != null || holdFor == null && authorize == null, 'a refusal is not told apart there');
     _assertWritable(loc);
     final st = _storeOf(loc);
     final again = marked && expectedText == null;
+    final asked = page;
+    final was = [...older, ?_pageOfText(page.id, expectedText)];
+    var risk = _attachmentRisk(was, [page]);
+    _AttachmentRepair? repair;
+    // Nothing is awaited, and no file looked at, for a page that drops nothing.
+    if (!risk.isEmpty) {
+      repair = await _repairPage(loc, page, risk);
+      if (repair != null) {
+        page = repair.page;
+        risk = _attachmentRisk(was, [page]);
+      }
+      final callers = stillRedundant;
+      final left = risk;
+      if (!left.isEmpty) stillRedundant = () => (callers?.call() ?? true) && _attachmentsHeldNow(loc, page.id, left);
+    }
+    onWriting?.call(page);
     String text() => pageFileText(page, again ? '\uFEFF' : expectedText);
     final published = wantIdentity || _feedLive ? identityOfForTest(utf8.encode(text())) : null;
     var pathMoved = false;
@@ -21218,7 +21473,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _spawnOutside(() => unawaited(checkFile(kept, nested: true)));
       }
     }
-    return _WriteOutcome(landed: true, identity: published, stamp: pubStamp);
+    assert(repair != null || identical(page, asked));
+    return _WriteOutcome(landed: true, identity: published, stamp: pubStamp, written: page, repair: repair);
   }
 
   // Merging a remote version (sync stage 1) ----------------------------------
@@ -21367,7 +21623,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // It may have landed: worked out again from the file next round.
       if (w.unconfirmed) return const RemoteMergeResult.changed();
       if (!w.landed) continue; // the file changed: read and merge again
-      _metas[id] = merged.meta;
+      _metas[id] = w.written!.meta;
       _touch(loc);
       _rebuildTree();
       return RemoteMergeResult.merged(w.identity, wrote: true);
@@ -23610,7 +23866,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // nothing is merged or written (the copy is kept and listed).
       if (original.id != id) throw _OriginalBad('the page file holds another page');
       final top = _topOfChain(loc, original);
-      final merged = (conflictMergeHook ?? (p) => p)(
+      var merged = (conflictMergeHook ?? (p) => p)(
         mergeConflictCopy(
           original,
           copy,
@@ -23619,7 +23875,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           topOfChain: top,
         ).page,
       );
-      final out = pageFileText(merged, text);
+      var out = pageFileText(merged, text);
       if (out == text) {
         return (open: false, failure: verifyConflictCopyMerge(readPage(text), original, copy, topOfChain: top));
       }
@@ -23638,6 +23894,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (w.held) throw _DeleteHeld(id);
       // Not landed, or not confirmed: the copy is never consumed on it.
       if (!w.landed) throw const _SourceChanged();
+      if (w.repair != null) {
+        merged = w.written!;
+        out = pageFileText(merged, text);
+      }
       // A read-back that is missing or can't be read is transient (0208).
       final String back;
       switch (await _read(originalPath)) {
@@ -23651,7 +23911,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           throw error;
       }
       if (back != out) throw _readBackDiffers(back, id);
-      final failure = verifyConflictCopyMerge(readPage(back), original, copy, topOfChain: top);
+      // The merge was checked before the write; files embedded again since are
+      // no part of it.
+      final failure = w.repair != null ? null : verifyConflictCopyMerge(readPage(back), original, copy, topOfChain: top);
       if (failure == null) {
         final ok = _key(originalPath);
         if (_loc[id] != loc) {
@@ -23932,7 +24194,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final snapshot = c.page;
       final snapSeq = s.seq;
       final top = _topOfChain(loc, snapshot);
-      final merged = (conflictMergeHook ?? (p) => p)(
+      var merged = (conflictMergeHook ?? (p) => p)(
         mergeConflictCopy(
           snapshot,
           original,
@@ -23941,7 +24203,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           topOfChain: top,
         ).page,
       );
-      final out = pageFileText(merged, originalText);
+      var out = pageFileText(merged, originalText);
       final dropped = _copyMergeProblem(merged, out, snapshot, original, topOfChain: top);
       if (dropped != null) {
         debugPrint('Merging $originalPath into the open page was refused ($dropped): not merged');
@@ -23962,6 +24224,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // page: the original is not published as it (0143, 0216).
       if (_deleteHolds(id) && !_heldPath(id, originalPath)) return false;
       FileStamp? stamp;
+      _AttachmentRepair? repair;
       if (out != originalText) {
         final w = await _writeIfUnchangedFull(loc, merged, originalText, atPath: originalPath, holdFor: id);
         if (w.held) return false; // began while the write waited for the lock
@@ -23969,6 +24232,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (w.unconfirmed) return false;
         if (!w.landed) continue; // the original changed: merge again
         stamp = w.stamp;
+        repair = w.repair;
+        if (repair != null) {
+          merged = w.written!;
+          out = pageFileText(merged, originalText);
+        }
       }
       // 6. Read it back.
       final back = _bytesText(await _read(originalPath));
@@ -23979,7 +24247,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } on PageFormatException {
         return false;
       }
-      if (backPage.id != id || verifyConflictCopyMerge(backPage, snapshot, original, topOfChain: top) != null) return false;
+      if (backPage.id != id || repair == null && verifyConflictCopyMerge(backPage, snapshot, original, topOfChain: top) != null) return false;
       await syncHook?.call('own-copy-published', originalPath);
       // 7. Revalidate: the original holds the snapshot's content and the copy
       // is intact, so stopping here loses nothing.

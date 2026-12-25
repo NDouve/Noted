@@ -108,17 +108,18 @@ void main() {
     final was = box('a', embedded), now = box('a', folder, rev: 'r2');
     final move = AttachmentMove(embedded: was, folder: now, name: name, identity: identity);
 
-    test('counts by the move this session made, and its record goes back whole', () {
+    test('counts by the move this session made, and its data goes back whole, where the box is now', () {
       expect(risk([was], [now], by: off).isEmpty, isTrue, reason: 'nothing is known of it');
-      final r = risk([was], [now], by: off, moves: [move]);
+      final moved = now.withBounds(const Bounds(5, 5, 100, 50));
+      final r = risk([was], [moved], by: off, moves: [move]);
       expect(r.names, {name: identity});
-      final back = repairAttachments(page([now]), r, {name}, off);
-      expect(back.node('a')!.toRaw().text, was.toRaw().text);
+      final back = repairAttachments(page([moved]), r, {name}, off).node('a')! as BoxRecord;
+      expect((back.data, back.bounds), (was.data, moved.bounds));
       expect(risk([now], [was], by: off, moves: [move]).isEmpty, isTrue);
     });
 
     test('that changed since the move is not touched, and stays at risk', () {
-      final moved = now.withBounds(const Bounds(5, 5, 100, 50));
+      final moved = box('a', folder.inFolder('other-$name'), rev: 'r3');
       final r = risk([was], [moved], by: off, moves: [move]);
       expect(r.heldBesides({name}), isFalse);
       final p = page([moved]);
