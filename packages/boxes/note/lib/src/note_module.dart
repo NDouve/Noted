@@ -214,6 +214,9 @@ class _NoteEditorState extends State<_NoteEditor>
   late EditorScrollController _scroll;
   late StreamSubscription<EditorTransactionValue> _sub;
   final FocusNode _focus = FocusNode(debugLabel: 'note');
+
+  /// How the keyboard opens the note: the light view has no editor to focus.
+  late final _NoteDoor _door = _NoteDoor(_openAtEnd);
   final GlobalKey _rootKey = GlobalKey();
   final GlobalKey _headerKey = GlobalKey();
   final GlobalKey _footerKey = GlobalKey();
@@ -461,7 +464,22 @@ class _NoteEditorState extends State<_NoteEditor>
   // A drag or a resize records its own step: what was typed before it goes
   // below that.
   void _canvasChanged() {
+    _focusViewChanged();
     if (_sessionOpen && _canvas!.isInteracting) _endSession();
+  }
+
+  bool _shownInFocusView = false;
+
+  // Focus view that starts with this note not being edited gives it the caret:
+  // nothing else on the screen could take what is typed.
+  void _focusViewChanged() {
+    final shown = _canvas?.focusViewId == widget.box.boxId;
+    if (shown == _shownInFocusView) return;
+    _shownInFocusView = shown;
+    if (!shown || _canvas?.editingId == widget.box.boxId) return;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _shownInFocusView && !_focus.hasFocus) _openAtEnd();
+    });
   }
 
   // The selection at [s], held to what the document still has.
@@ -734,6 +752,19 @@ class _NoteEditorState extends State<_NoteEditor>
     });
   }
 
+  // The caret at the end of the note: opened from the keyboard, no point was
+  // chosen.
+  void _openAtEnd() {
+    if (!mounted || !widget.editable) return;
+    final last = _document.root.children.lastOrNull;
+    _activate(
+      selection: Selection.collapsed(
+        last == null ? Position(path: [0]) : Position(path: last.path, offset: last.delta?.length ?? 0),
+      ),
+    );
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
   /// Back to the light view once the editor lost the focus, unless one of
   /// its own menus or dialogs is open or a change is being applied.
   void _scheduleDemote() {
@@ -889,6 +920,7 @@ class _NoteEditorState extends State<_NoteEditor>
     _disposeEditor();
 
     _focus.dispose();
+    _door.dispose();
     super.dispose();
   }
 
@@ -1106,9 +1138,15 @@ class _NoteEditorState extends State<_NoteEditor>
                       ..onCancel = _lightDragEnd,
                   ),
             },
-            child: NoteFindScope(
-              find: _currentFind(),
-              child: _editing ? _editorView(scheme) : _lightView(scheme),
+            child: Focus(
+              focusNode: _door,
+              canRequestFocus: widget.editable,
+              skipTraversal: true,
+              includeSemantics: false,
+              child: NoteFindScope(
+                find: _currentFind(),
+                child: _editing ? _editorView(scheme) : _lightView(scheme),
+              ),
             ),
           ),
         ),
@@ -1265,6 +1303,18 @@ class _NoteEditorState extends State<_NoteEditor>
         ),
     );
   }
+}
+
+/// The node the canvas finds in a note when the keyboard opens the box. Asked
+/// for the focus it opens the editor, which takes the focus; it never has it
+/// itself, so the focus never comes back to it.
+class _NoteDoor extends FocusNode {
+  _NoteDoor(this._open) : super(debugLabel: 'note door');
+
+  final VoidCallback _open;
+
+  @override
+  void requestFocus([FocusNode? node]) => _open();
 }
 
 /// A pan that only starts on a note without its editor; while the editor

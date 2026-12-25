@@ -925,7 +925,22 @@ class AppMenuBarState extends State<AppMenuBar> {
       CanvasCommands.sendBackward,
       CanvasCommands.sendToBack,
     ]),
+    ..._insert(),
   ];
+
+  // Edit › Insert: the boxes that can be added to the open page. The toolbar's
+  // commands, which the keyboard can't reach there (0097), and Note.
+  List<_Entry> _insert() {
+    final live = _liveRegistry;
+    if (live == null) return const [];
+    return [
+      const _Divider(),
+      _Sub('Insert', [
+        for (final id in insertBoxTools)
+          if (live[id] case final c? when !isPlaceholderCommand(c)) _fromCommand(_Kind.canvas, c),
+      ]),
+    ];
+  }
 
   List<_Entry> _view() => [
     ..._canvas([

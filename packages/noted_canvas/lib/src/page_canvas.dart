@@ -356,6 +356,28 @@ class PageCanvasState extends State<PageCanvas>
     return free;
   }
 
+  // A new note in the middle of the view, or the nearest free place, open for
+  // typing.
+  void _insertNote() {
+    final centre = _viewCentre;
+    if (centre == null || _readOnly) return;
+    final at = Bounds(centre.dx - newBoxWidth / 2, centre.dy - newBoxHeight / 2, newBoxWidth, newBoxHeight);
+    final free = _placesFreely ? freePlaceFor(_c.page, at) : at;
+    final box = _c.createBoxAt(free);
+    if (free != at) _panTo(box.id);
+  }
+
+  // A box the keyboard opened comes into view; one already in view, or that
+  // covers it, leaves the view alone.
+  void _showOpened(String id) {
+    final (g, v, rect) = (_geometry, _view, _c.page.node(id)?.bounds?.rect);
+    if (g == null || v == null || rect == null) return;
+    final screen = Rect.fromPoints(v.toScreen(rect.topLeft), v.toScreen(rect.bottomRight));
+    final view = Offset.zero & g.viewport;
+    final fits = screen.width <= view.width && screen.height <= view.height;
+    if (fits || !screen.overlaps(view)) _panTo(id);
+  }
+
   /// After the next frame, pans by the least that shows box [id] (its start, if
   /// it is larger than the view). The zoom stays.
   void _panTo(String id) {
@@ -778,6 +800,14 @@ class PageCanvasState extends State<PageCanvas>
           whileEditing: true,
           enabled: () => !_readOnly && _issues.isNotEmpty,
           invoke: () => unawaited(openIssues()),
+        ),
+        Command(
+          id: CanvasCommands.insertNote,
+          label: 'Note',
+          icon: Icons.notes_rounded,
+          enabled: () => !_readOnly,
+          listenable: _c,
+          invoke: _insertNote,
         ),
       ])
       ..registerAll(_moduleCommands())
@@ -2454,6 +2484,7 @@ class PageCanvasState extends State<PageCanvas>
               typeName: widget.boxTypeName,
               toolActive: () => _tools.active != null,
               onGripTap: _focus.requestFocus,
+              onKeyboardOpen: () => _showOpened(node.id),
               readOnly: readOnly,
               find: _find,
               attachments: widget.attachments,

@@ -29,6 +29,12 @@ const Map<String, (String, IconData, {bool showLabel})> toolbarPlaceholders = {
   'noted.drawing.lasso': ('Lasso select', Icons.gesture_rounded, showLabel: false),
 };
 
+const String _later = '(coming later)';
+
+/// Whether [c] is one of [placeholderCommands]: nothing to run yet, so a menu
+/// leaves it out.
+bool isPlaceholderCommand(Command c) => toolbarPlaceholders.containsKey(c.id) && c.label.endsWith(_later);
+
 /// Disabled "coming later" commands for the [toolbarPlaceholders] that
 /// [registry] doesn't have.
 List<Command> placeholderCommands(CommandRegistry registry) => [
@@ -37,7 +43,7 @@ List<Command> placeholderCommands(CommandRegistry registry) => [
     if (registry[id] == null)
       Command(
         id: id,
-        label: '$label (coming later)',
+        label: '$label $_later',
         icon: icon,
         text: showLabel ? () => label : null,
         enabled: () => false,

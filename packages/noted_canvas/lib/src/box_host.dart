@@ -52,6 +52,7 @@ class BoxHost extends StatefulWidget {
     required this.childOrigin,
     required this.scaleOf,
     required this.onGripTap,
+    this.onKeyboardOpen,
     this.readOnly = false,
     this.find,
     this.attachments,
@@ -114,6 +115,9 @@ class BoxHost extends StatefulWidget {
 
   /// Called when the grip is clicked, so the canvas can take focus.
   final VoidCallback onGripTap;
+
+  /// Called when Enter on the strip opened the box, so the canvas can show it.
+  final VoidCallback? onKeyboardOpen;
 
   /// The page's images and files, handed to the module (Box API 0.7).
   final AttachmentStore? attachments;
@@ -503,7 +507,8 @@ class _BoxHostState extends State<BoxHost> {
                 width: w,
                 height: boxGripHeight,
                 // The chrome is keyboard reachable: Ctrl+Shift+Space (Cmd+Shift
-                // on macOS) adds the box to the multi-selection or removes it.
+                // on macOS) adds the box to the multi-selection or removes it,
+                // Enter opens it.
                 child: Focus(
                   focusNode: _chromeFocus,
                   onKeyEvent: (_, e) => _chromeKey(e),
@@ -513,8 +518,8 @@ class _BoxHostState extends State<BoxHost> {
                       ? (widget.typeName?.call(node.typeId) ?? 'Box')
                       : 'Box',
                   hint: defaultTargetPlatform == TargetPlatform.macOS
-                      ? 'Command Shift Space adds it to the selection'
-                      : 'Control Shift Space adds it to the selection',
+                      ? 'Enter opens it, Command Shift Space adds it to the selection'
+                      : 'Enter opens it, Control Shift Space adds it to the selection',
                   selected: member,
                   child: MouseRegion(
                   key: ValueKey('box-chrome-${node.id}'),
@@ -754,9 +759,20 @@ class _BoxHostState extends State<BoxHost> {
     );
   }
 
-  // The grip: Ctrl+Shift+Space (Cmd+Shift+Space on macOS).
+  // The grip: Enter, and Ctrl+Shift+Space (Cmd+Shift+Space on macOS).
   KeyEventResult _chromeKey(KeyEvent e) {
     final k = HardwareKeyboard.instance;
+    if (e is KeyDownEvent &&
+        (e.logicalKey == LogicalKeyboardKey.enter || e.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+        !k.isShiftPressed &&
+        !k.isControlPressed &&
+        !k.isAltPressed &&
+        !k.isMetaPressed) {
+      // A click with a tool in hand opens no box either.
+      if (widget.toolActive?.call() ?? false) return KeyEventResult.ignored;
+      _open();
+      return KeyEventResult.handled;
+    }
     final mac = defaultTargetPlatform == TargetPlatform.macOS;
     if (e is! KeyDownEvent ||
         e.logicalKey != LogicalKeyboardKey.space ||
@@ -769,6 +785,36 @@ class _BoxHostState extends State<BoxHost> {
     return widget.controller.toggleMulti(widget.node.id)
         ? KeyEventResult.handled
         : KeyEventResult.ignored;
+  }
+
+  // Opens the box from the keyboard: its editor takes the focus. A box with
+  // nothing to type in (a picture, a locked encrypted box) is only selected, as
+  // a click on it does.
+  void _open() {
+    final editor = _editorNode();
+    if (editor == null) {
+      widget.onGripTap();
+      widget.controller.select(widget.node.id);
+    } else {
+      editor.requestFocus();
+    }
+    widget.onKeyboardOpen?.call();
+  }
+
+  // The outermost node in the content that takes the focus and is no button:
+  // Enter never presses a button the box shows (Unlock, Lock), nor leaves the
+  // focus on one, where the key still held would.
+  FocusNode? _editorNode() {
+    var level = _contentFocus.children.toList();
+    while (level.isNotEmpty) {
+      for (final n in level) {
+        final at = n.context;
+        if (at == null || !n.canRequestFocus || n is FocusScopeNode) continue;
+        if (Actions.maybeFind<ActivateIntent>(at) == null) return n;
+      }
+      level = [for (final n in level) ...n.children];
+    }
+    return null;
   }
 
   void _begin(Offset global) {
