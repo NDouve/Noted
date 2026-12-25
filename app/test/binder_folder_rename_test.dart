@@ -10,7 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/foundation.dart' show TargetPlatform, ValueNotifier, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart' show Uint8List;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
@@ -18,7 +18,9 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/notebook_link_host.dart';
 import 'package:noted/src/save_trouble.dart';
+import 'package:noted_canvas/noted_canvas.dart' show NotedLinkResult;
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/exclusive_move.dart' show debugNoReplaceErrno;
@@ -846,6 +848,31 @@ void main() {
       await asked;
       expect(h.nb.currentId, h.page);
     });
+
+    // A link, a map or plan pin and a collection's page cell all open through the host.
+    for (final kind in ['page', 'box']) {
+      test('a link to a $kind of it, followed while it moves, waits and does not call it gone', () async {
+        final nb = await started();
+        final b = await nb.createBinder();
+        final page = await nb.createPage(binderPath: b.path);
+        final box = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0)).id;
+        await nb.open(standalone(nb));
+        final go = Completer<void>(), held = Completer<void>();
+        nb.binderHook = (point, path) async {
+          if (point != 'rename-moved' || held.isCompleted) return;
+          held.complete();
+          await go.future;
+        };
+        await nb.updateBinder(b.path, title: 'Work');
+        await held.future;
+        final host = NotebookLinkHost(nb, reveals: ValueNotifier(null));
+        final followed = host.open(kind == 'page' ? NotedLink(NotedLinkKind.page, page) : NotedLink(NotedLinkKind.box, box));
+        await pumpEventQueue();
+        go.complete();
+        expect(await followed, NotedLinkResult.opened);
+        expect(nb.currentId, page);
+      });
+    }
 
     test('typed on the cover: a change sent for the old path, before and after the move, lands in the binder', () async {
       final h = await held('rename-moved');

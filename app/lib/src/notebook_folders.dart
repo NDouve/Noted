@@ -1495,6 +1495,10 @@ extension NotebookFolders on Notebook {
     });
   }
 
+  /// The end of the folder rename that runs now, or null. While it runs the pages of
+  /// that binder are not listed for a moment: ask again after it before calling one gone.
+  Future<void>? get folderRenameEnd => _renaming?.done.future;
+
   // The end of the rename that is moving the page [page], or the folder [path]; null
   // when there is none to wait for.
   Future<void>? _renameEnd({String? page, String? path}) {
