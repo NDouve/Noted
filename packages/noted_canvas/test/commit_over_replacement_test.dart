@@ -61,6 +61,12 @@ class _SetText implements BoxEdit {
   (Object?, BoxEdit) apply(Object? data) => (before, _SetText(data! as String));
 }
 
+class _Untold implements BoxEdit {
+  const _Untold();
+  @override
+  (Object?, BoxEdit) apply(Object? data) => throw StateError('untold');
+}
+
 final Map<String, void Function(String)> _commits = {};
 
 void _commit(String data, [String id = _id]) => _commits[id]!(data);
@@ -220,6 +226,32 @@ void main() {
       expect(t.takeException(), isNull);
     });
 
+    testWidgets('an edit, a change back to the content before it, then a commit of the module: both are kept', (t) async {
+      await open(t);
+      for (final byCommit in [false, true]) {
+        final mine = byCommit ? 'two' : 'one typed';
+        byCommit ? c.commit(_id, mine) : edit(text(live()), mine);
+        final theirs = _box('one', byCommit ? 'r3' : 'r2');
+        replace(theirs);
+        _commit('$mine more');
+        holdsBoth(c.page, '$mine more', theirs);
+        replace(_box('one', 'r9'));
+        await t.pumpAndSettle();
+      }
+    });
+
+    testWidgets('undo gives back the replacement as it came', (t) async {
+      await open(t);
+      final theirs = _box('theirs', 'r2');
+      replace(theirs);
+      edit('one', 'one typed');
+      await t.pumpAndSettle();
+      c.undo();
+      expect(live().toRaw(), theirs.toRaw());
+      c.redo();
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+
     testWidgets('two replacements of the same frame: the edit is told from the last', (t) async {
       await open(t);
       replace(_box('two', 'r2'));
@@ -263,6 +295,57 @@ void main() {
       c.commit(_id, 'mine');
       edit('theirs', 'theirs again');
       expect((text(live()), live().isConflicted), ('theirs again', false));
+    });
+
+    testWidgets('an undo, a sync and typing in one frame: nothing is written over the sync', (t) async {
+      await open(t);
+      edit('one', 'two');
+      await t.pumpAndSettle();
+      c.undo();
+      final theirs = _box('theirs', 'r2');
+      replace(theirs);
+      edit('two', 'two typed');
+      holdsBoth(c.page, 'two typed', theirs);
+      holdsBoth(saved.last, 'two typed', theirs);
+      edit('two typed', 'two typed more');
+      holdsBoth(c.page, 'two typed more', theirs);
+    });
+
+    testWidgets('a box deleted here that a sync brings back changed: nothing is written over it', (t) async {
+      await open(t);
+      final page = c.page;
+      c.delete(_id);
+      final theirs = _box('theirs', 'r2');
+      c.applyExternal(page.replaceNode(theirs), save: false);
+      edit('one', 'one typed');
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+
+    testWidgets('data whose version before can not be told: both are kept', (t) async {
+      await open(t);
+      final theirs = _box('theirs', 'r2');
+      replace(theirs);
+      c.editBox(_id, 'one typed', undo: const _Untold());
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+
+    testWidgets('while the app is hidden, one version of a box is remembered however often it is synced', (t) async {
+      await open(t);
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      for (var i = 0; i < 20; i++) {
+        replace(_box('sync $i', 's$i'));
+      }
+      expect(c.debugReplacedVersions, 1);
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      // Typed before the first frame, in the version that was last shown.
+      edit('one', 'one typed');
+      holdsBoth(c.page, 'one typed', _box('sync 19', 's19'));
+      await t.pumpAndSettle();
+      expect(c.debugReplacedVersions, 0);
     });
 
     testWidgets('a view taken away in the frame writes its text after it: both are kept', (t) async {

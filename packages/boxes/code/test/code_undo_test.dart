@@ -99,7 +99,7 @@ void main() {
   });
 
   group('3.8.1 LiveBlocked: a session over a record the module can no longer write', () {
-    codeTest('a box sealed by a sync, then read-only before a frame: no step, editor blocked', (t) async {
+    codeTest('a box sealed by a sync, then read-only before a frame: no step, nothing written', (t) async {
       final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
       await h.focusEditor(t);
       await h.type(t, 'a');
@@ -108,8 +108,10 @@ void main() {
       h.c.applyExternal(h.c.page.replaceNode(sealed));
       h.c.readOnly = true;
       expect(h.c.canUndo, isFalse);
-      expect(h.editor(t).blocked, isTrue);
       expect(h.c.hasOpenEditorCommits, isFalse);
+      h.controllerIn(t).replaceSelection('z');
+      expect(identical(h.c.page.node(h.id), sealed), isTrue);
+      expect(h.editor(t).blocked, isTrue);
     });
   });
 

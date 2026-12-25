@@ -113,8 +113,8 @@ const Map<String, (int, String)> _callers = {
   ),
   // --- noted_canvas --------------------------------------------------------
   'packages/noted_canvas/lib/src/canvas_controller.dart|commitBox': (
-    7,
-    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record; so does _commitRemoved (two calls), for a box an outside change removed; _editOver makes the edit from the version before the seal, which commitOver only records in the sealed box',
+    8,
+    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record; so does _commitRemoved (two calls), for a box an outside change removed; _editOver makes the edit from the version before the seal, which commitOver only records in the sealed box; _madeFrom makes that version, which is put on no page, from a record that isn\'t sealed',
   ),
   'packages/noted_canvas/lib/src/canvas_controller.dart|withLabel': (
     1,
@@ -159,8 +159,8 @@ const Map<String, (int, String)> _callers = {
     'the box of an imported copy (createBox): never sealed',
   ),
   'packages/boxes/attachments/lib/src/image_module.dart|commit': (
-    2,
-    'BoxContext.commit: read-only binding; CanvasController.commit refuses',
+    3,
+    'BoxContext.commit: read-only binding, and over a box sealed since, the host records the edit in it (commitOver); CanvasController.commit refuses',
   ),
   'packages/boxes/attachments/lib/src/image_module.dart|commitBox': (
     1,
@@ -171,8 +171,8 @@ const Map<String, (int, String)> _callers = {
     'BoxContext.commit: read-only binding; CanvasController.commit refuses (null: the editor reports the refusal and keeps its text, _write)',
   ),
   'packages/boxes/code/lib/src/code_editor_box.dart|editBox': (
-    2,
-    'editBox refuses a sealed record (null): the editor reports it (_refused) and ends the session without an undo step; a sealed box opens no editor (read-only binding)',
+    3,
+    'editBox refuses a sealed record (null), or records in it an edit made before the seal: the editor reports it (_refused) and ends the session without an undo step; a sealed box opens no editor (read-only binding)',
   ),
   'packages/boxes/code/lib/src/text_file_module.dart|commitBox': (
     1,

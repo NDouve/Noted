@@ -249,10 +249,12 @@ class _MathDialogState extends State<_MathDialog> {
     if (_isDone || first == null || first.trim() == _stored) return;
     final canvas = widget.draft!.canvas;
     if (!canvas.readOnly && (widget.draft!.store(first) || _putBoxBack(canvas))) return;
-    final why = canvas.readOnly && !canvas.isDisposed ? 'This page is locked' : 'This note was changed elsewhere';
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text('$why, so the equation you cancelled is still in the note: $_stored')),
-    );
+    // Said to be in the note only while the box holds just what the drafts made.
+    final isLocked = canvas.readOnly && !canvas.isDisposed && _box != null && _box?.data == _after?.data;
+    final text = isLocked
+        ? 'This page is locked, so the equation you cancelled is still in the note: $_stored'
+        : 'This note was changed elsewhere, so cancelling left it as it is now.';
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
   }
 
   // The note's editor is gone (its page was locked meanwhile): the box goes back

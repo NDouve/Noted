@@ -449,6 +449,7 @@ class CanvasController extends ChangeNotifier {
     final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
     _replacedOutside.remove(id);
+    moduleEditsOf(this)[id] = next;
     _page = _page.replaceNode(next);
     _tellChanged();
     return next;
@@ -496,6 +497,10 @@ class CanvasController extends ChangeNotifier {
   // frame, hands it the new one.
   final Map<String, List<BoxRecord>> _replacedOutside = {};
 
+  /// How many versions of replaced boxes are remembered.
+  @visibleForTesting
+  int get debugReplacedVersions => _replacedOutside.values.fold(0, (sum, was) => sum + was.length);
+
   void _noteReplaced(NotedPage before, NotedPage after) {
     if (!hasListeners) return; // no canvas shows the page
     final noted = <String, List<BoxRecord>>{};
@@ -504,6 +509,16 @@ class CanvasController extends ChangeNotifier {
       final now = after.node(n.id);
       if (identical(now, n) || now is! BoxRecord) continue;
       if (!now.isSealed && now.typeId == n.typeId && now.dataVersion == n.dataVersion && now.data == n.data) continue;
+      // Hidden, no frame ends the memory: the first version, which the module
+      // still shows, is enough.
+      if (_isAppHidden && _replacedOutside.containsKey(n.id)) continue;
+      noted[n.id] = (_replacedOutside[n.id] ??= [])..add(n);
+    }
+    // A box that is back may have been deleted here in this frame: its module, still
+    // on screen, shows a version no page holds now ([_madeFrom]).
+    for (final n in after.nodes) {
+      if (n is! BoxRecord || n.isSealed || before.node(n.id) != null) continue;
+      if (_isAppHidden && _replacedOutside.containsKey(n.id)) continue;
       noted[n.id] = (_replacedOutside[n.id] ??= [])..add(n);
     }
     if (noted.isEmpty) return;
@@ -523,30 +538,48 @@ class CanvasController extends ChangeNotifier {
     }
   }
 
-  // The version in [_replacedOutside] that [data] was made from, or null when it
-  // was made from [now], the box as it is: [undo] tells what [data] was before.
+  // The version of a box replaced in this frame that [data] was made from, or
+  // null when it was made from [now], the box as it is: [undo] tells what [data]
+  // was before. When that is none of [_replacedOutside] (an undo came between), it
+  // is a version made of it, so that [data] is never written over [now].
   BoxRecord? _madeFrom(BoxRecord now, Object? data, BoxEdit? undo) {
     final was = _replacedOutside[now.id];
     if (was == null || undo == null) return null;
-    final Object? before;
+    Object? before;
+    var isKnown = true;
     try {
       before = undo.apply(data).$1;
     } on Object {
-      return null;
+      isKnown = false;
     }
-    bool holds(BoxRecord r) {
+    bool holds(BoxRecord r, Object? data) {
       if (_disallowed.contains(r.typeId)) return false;
       final live = modules.codecs.resolve(r);
       if (live is! LiveBox) return false;
       try {
-        return jsonSame(live.codec.encode(before), live.codec.encode(live.data));
+        return jsonSame(live.codec.encode(data), live.codec.encode(live.data));
       } on Object {
         return false; // another module's data
       }
     }
 
-    if (!now.isSealed && holds(now)) return null;
-    return was.reversed.where(holds).firstOrNull;
+    if (isKnown) {
+      if (!now.isSealed && holds(now, before)) return null;
+      final from = was.reversed.where((r) => holds(r, before)).firstOrNull;
+      if (from != null) return from;
+    }
+    if (!now.isSealed && holds(now, data)) return null;
+    for (final r in was.reversed) {
+      final codec = modules.codecs.codecFor(r.typeId);
+      if (codec == null || r.dataVersion > codec.dataVersion || _disallowed.contains(r.typeId)) continue;
+      try {
+        codec.encode(data);
+        return commitBox(r, codec, isKnown ? before : codec.create());
+      } on Object {
+        continue; // another module's data
+      }
+    }
+    return null;
   }
 
   // [editBox] with [data] made from [base], which box [id] no longer holds.
@@ -556,15 +589,19 @@ class CanvasController extends ChangeNotifier {
     var mine = commitBox(base, codec, data, device: deviceName, at: _stampTime);
     if (bounds != null) mine = mine.withBounds(bounds);
     final page = _page;
-    commitOver(this, base, mine, codec, now: now);
-    // The caller's next edit may be made from this one.
-    _replacedOutside[id] = [mine];
+    final copy = commitOver(this, base, mine, codec, now: now);
+    moduleEditsOf(this)[id] = mine;
+    // The caller's next edit may be made from this one. The same list, which the
+    // end of the frame forgets.
+    _replacedOutside[id]!
+      ..clear()
+      ..add(mine);
     final live = _page.node(id);
     if (live is! BoxRecord) return null;
     if (undo != null && !identical(_page, page) && !live.isSealed && live.typeId == mine.typeId) {
-      _history.record(PageChange.content(id, undo, boundsBefore: bounds == null ? null : base.bounds));
-      // Merged with the other change, the step expects what the box doesn't hold.
-      if (live.data != mine.data) _history.changedElsewhere(page.replaceNode(mine), _page);
+      // Undo takes back this edit only: the box is as the other change left it, or
+      // the copy placed beside it is gone.
+      _history.record(copy == null ? PageChange.replaced(page.node(id)!) : PageChange.added(copy.id));
       _notify();
     }
     return live;
@@ -942,7 +979,7 @@ class CanvasController extends ChangeNotifier {
     var next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
     if (bounds != null) next = next.withBounds(bounds);
-    if (undo != null) {
+    if (undo != null && !_shutting.contains(id)) {
       _history.record(
         PageChange.content(
           id,
@@ -951,6 +988,7 @@ class CanvasController extends ChangeNotifier {
         ),
       );
     }
+    moduleEditsOf(this)[id] = next;
     _set(_page.replaceNode(next));
     return next;
   }
@@ -1217,12 +1255,15 @@ class CanvasController extends ChangeNotifier {
   /// ([addEditorCommit] with its id, or the box in Focus view), the draft is
   /// committed first and merged with [page], so the box is kept with what was
   /// typed and flagged (0020). What a module commits to a box that is gone from
-  /// [page] before the next frame ends is kept the same way ([commit]).
+  /// [page] before the next frame ends is kept the same way ([commit]). A draft
+  /// in a box that [page] has sealed, of another type or at a newer data version
+  /// than its codec reads is committed too, and recorded with it (0051): its
+  /// editor could write nothing after.
   void applyExternal(NotedPage page, {bool save = true}) {
     if (_disposed) return;
-    final kept = _withDrafts(page);
-    if (kept != null) {
-      page = kept;
+    final (:kept, :shut) = _withDrafts(page);
+    if (kept != null || shut.isNotEmpty) {
+      page = kept ?? page;
       save = true;
       // The notebook marks the page's tab from the page it passed in, right
       // after this call: told again after it, it reads the mark from this one.
@@ -1245,35 +1286,69 @@ class CanvasController extends ChangeNotifier {
       _editingId = null;
     }
     _pruneMulti();
+    for (final (:base, :mine) in shut) {
+      commitOver(this, base, mine, modules.codecs.codecFor(base.typeId)!, now: _clock());
+    }
     if (save && !_readOnly) _tellChanged();
     _notify();
   }
 
-  // [page] merged with the drafts open in the boxes it deletes; null when there
-  // is nothing to keep.
-  NotedPage? _withDrafts(NotedPage page) {
-    if (_readOnly || !hasOpenEditorCommits) return null;
-    final gone = {
-      for (final id in _draftBoxes)
-        if (_page.node(id) != null && page.node(id) == null) id,
-    };
-    if (gone.isEmpty) return null;
+  // Commits the drafts open in the boxes [page] deletes or shuts to their
+  // editors. `kept` is [page] merged with those of the deleted ones, null when
+  // there is nothing to keep; `shut` are the others that a draft changed, each
+  // before and after it.
+  ({NotedPage? kept, List<({BoxRecord base, BoxRecord mine})> shut}) _withDrafts(NotedPage page) {
+    if (_readOnly || !hasOpenEditorCommits) return (kept: null, shut: const []);
+    final gone = <String>{}, shutting = <String>{};
+    for (final id in _draftBoxes) {
+      final box = _page.node(id), next = page.node(id);
+      if (box == null) continue;
+      if (next == null) {
+        gone.add(id);
+      } else if (box is BoxRecord && !box.isSealed && _isShutBy(box, next)) {
+        shutting.add(id);
+      }
+    }
+    if (gone.isEmpty && shutting.isEmpty) return (kept: null, shut: const []);
     final before = _page;
     _holdChanged = true;
+    _shutting = shutting;
     try {
-      _commitEditorsOf(gone);
+      _commitEditorsOf({...gone, ...shutting});
     } finally {
       _holdChanged = false;
+      _shutting = const {};
     }
-    if (identical(_page, before)) return null;
+    final shut = <({BoxRecord base, BoxRecord mine})>[];
+    var mine = _page;
+    for (final id in shutting) {
+      final was = before.node(id)! as BoxRecord, now = mine.node(id);
+      if (now is! BoxRecord) continue;
+      if (now.data != was.data) shut.add((base: was, mine: now));
+      mine = mine.replaceNode(was);
+    }
+    return (kept: _keepingGone(gone, before, mine, page), shut: shut);
+  }
+
+  // Whether an editor of [box] can write nothing once [next] is in its place.
+  bool _isShutBy(BoxRecord box, CanvasNode next) {
+    final codec = modules.codecs.codecFor(box.typeId);
+    if (codec == null || next is! BoxRecord) return false;
+    return next.isSealed || next.typeId != box.typeId || next.dataVersion > codec.dataVersion;
+  }
+
+  // [page] merged with what the drafts of [mine] changed in [before], the boxes
+  // [gone] deleted by [page] among it; null when that is nothing.
+  NotedPage? _keepingGone(Set<String> gone, NotedPage before, NotedPage mine, NotedPage page) {
+    if (mine.nodes.length == before.nodes.length && before.nodes.every((n) => identical(mine.node(n.id), n))) return null;
     // A type either page disallows is never decoded (0166).
     final off = {..._blocked, ...fileDisallowedBoxTypes([_page.meta]), ...fileDisallowedBoxTypes([page.meta])};
     final codecs = CodecRegistry();
     for (final c in modules.codecs.codecs) {
       codecs.register(c, enabled: modules.codecs.isEnabled(c.typeId) && !off.contains(c.typeId));
     }
-    final merged = mergePage(before, _page, page, codecs, theirsTime: _clock()).page;
-    return _withRecordsOf(gone, before, _page, page, merged);
+    final merged = mergePage(before, mine, page, codecs, theirsTime: _clock()).page;
+    return _withRecordsOf(gone, before, mine, page, merged);
   }
 
   // [merged], with the boxes [ids] that [mine] edited and [theirs] deleted as
@@ -1292,6 +1367,10 @@ class CanvasController extends ChangeNotifier {
   // True while [_withDrafts] commits: the page it makes is told, not the
   // one in between.
   bool _holdChanged = false;
+
+  // The boxes [_withDrafts] commits for although their next version takes no
+  // edit: such a commit is no undo step, which could never be undone.
+  Set<String> _shutting = const {};
 
   void _tellChanged() {
     if (!_holdChanged) onChanged?.call(_page);

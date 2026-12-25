@@ -3,11 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The live-record guard on the code editor (run-diff-2 R-1, R-2): a write is
-// never made over a record that changed under the editor, and never for a
-// record the module can't write. The guard's cost: ordinary typing decodes
+// never made over a record that changed under the editor: what the user just
+// typed is merged with it, so both are kept (0051), and anything else is dropped. The guard's cost: ordinary typing decodes
 // nothing.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_code/noted_box_code.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -101,6 +102,12 @@ CodeData _dataOf(CanvasController c, String id) =>
 NotedPage _withData(CanvasController c, String id, CodeData data) =>
     c.page.replaceNode(commitBox(c.page.node(id)! as BoxRecord, const CodeCodec(), data));
 
+/// The text of the one other version recorded in box [id].
+String _recorded(CanvasController c, String id) {
+  final raw = (c.page.node(id)! as BoxRecord).conflicts.single.node!;
+  return const CodeCodec().decode((readNode(raw, fallbackId: id) as BoxRecord).data!.decode(), 1).text;
+}
+
 void main() {
   group('R-1: an outside change the widget has not seen yet is never written over', () {
     codeTest('commitOpenEditors', (t) async {
@@ -122,13 +129,66 @@ void main() {
       await h.focusEditor(t);
       await h.type(t, 'a');
       h.c.applyExternal(_withData(h.c, h.id, const CodeData(text: 'other')));
-      h.controllerIn(t).replaceSelection('z');
-      expect(h.saved.text, 'other', reason: 'the keystroke was typed over text the box no longer holds');
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect((h.saved.text, _recorded(h.c, h.id)), ('starta\n', 'other'), reason: 'both versions are kept');
+      await t.pump();
+      expect(h.controllerIn(t).text, 'starta\n');
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      h.c.commitOpenEditors();
+      expect((h.saved.text, _recorded(h.c, h.id)), ('starta\n\n', 'other'));
+      h.c.undo();
+      expect((h.saved.text, _recorded(h.c, h.id)), ('starta\n', 'other'), reason: 'what was typed since is one step');
+      h.c.undo();
+      expect((h.saved.text, (h.c.page.node(h.id)! as BoxRecord).isConflicted), ('other', false), reason: 'the merged key is one');
+    });
+
+    codeTest('a keystroke, a change back to the text before it, and another keystroke, all in one frame', (t) async {
+      final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+      await h.focusEditor(t);
+      final before = h.c.page;
+      for (final outside in [before, _withData(h.c, h.id, const CodeData(text: 'start'))]) {
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        final typed = h.saved.text;
+        h.c.applyExternal(outside);
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        expect((h.saved.text, _recorded(h.c, h.id)), ('$typed\n', 'start'));
+        await t.pump();
+      }
+    });
+
+    codeTest('a change, a keystroke and the end of the session in one frame: Undo takes back only the key', (t) async {
+      final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+      await h.focusEditor(t);
+      h.c.applyExternal(_withData(h.c, h.id, const CodeData(text: 'other')));
+      final theirs = h.c.page.node(h.id)! as BoxRecord;
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      h.c.commitOpenEditors();
+      expect((h.saved.text, _recorded(h.c, h.id), h.c.canUndo), ('start\n', 'other', true));
+      h.c.undo();
+      expect(h.c.page.node(h.id)!.toRaw().text, theirs.toRaw().text);
       await t.pump();
       expect(h.controllerIn(t).text, 'other');
-      h.c.commitOpenEditors();
-      expect(h.saved.text, 'other');
+      h.c.redo();
+      expect((h.saved.text, _recorded(h.c, h.id), h.c.canUndo), ('start\n', 'other', true));
+      h.c.undo();
       expect(h.c.canUndo, isFalse);
+    });
+
+    codeTest('two keystrokes and a second change, all in one frame', (t) async {
+      final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+      await h.focusEditor(t);
+      h.c.applyExternal(_withData(h.c, h.id, const CodeData(text: 'other')));
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect((h.saved.text, _recorded(h.c, h.id)), ('start\n\n', 'other'));
+      h.c.applyExternal(_withData(h.c, h.id, const CodeData(text: 'third')));
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(h.saved.text, 'start\n\n\n');
+      final kept = [
+        for (final k in (h.c.page.node(h.id)! as BoxRecord).conflicts)
+          (readNode(k.node!, fallbackId: h.id) as BoxRecord).data!.text,
+      ];
+      expect(kept.join(), allOf(contains('other'), contains('third')));
     });
 
     codeTest('a language change', (t) async {
@@ -137,20 +197,16 @@ void main() {
       await h.type(t, 'a');
       h.c.applyExternal(_withData(h.c, h.id, const CodeData(text: 'other')));
       h.editor(t).editData((d) => d.copyWith(language: 'dart'));
-      expect(h.saved.text, 'other');
-      expect(h.saved.language, 'plain', reason: 'the change is not applied to data the editor did not hold');
-      expect(h.c.canUndo, isFalse);
+      expect((h.saved.text, h.saved.language, _recorded(h.c, h.id)), ('starta', 'dart', 'other'));
       await t.pump();
-      expect(h.controllerIn(t).text, 'other');
+      expect((h.controllerIn(t).text, h.editor(t).data.language), ('starta', 'dart'));
     });
 
     codeTest('a language change with no session open', (t) async {
       final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
       h.c.applyExternal(_withData(h.c, h.id, const CodeData(text: 'other')));
       h.editor(t).editData((d) => d.copyWith(language: 'dart'));
-      expect(h.saved.text, 'other');
-      expect(h.saved.language, 'plain');
-      expect(h.c.canUndo, isFalse);
+      expect((h.saved.text, h.saved.language, _recorded(h.c, h.id)), ('start', 'dart', 'other'));
     });
 
     codeTest('losing focus', (t) async {
@@ -250,7 +306,7 @@ void main() {
       );
     });
 
-    codeTest('a record saved at a newer data version is not downgraded', (t) async {
+    codeTest('a record saved at a newer data version is kept as it is, beside what is typed', (t) async {
       final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
       await h.focusEditor(t);
       await h.type(t, 'a');
@@ -265,22 +321,25 @@ void main() {
         rev: 'v2rev',
       );
       h.c.applyExternal(h.c.page.replaceNode(v2));
-      h.controllerIn(t).replaceSelection('z');
       h.c.commitOpenEditors();
-      expect(identical(h.c.page.node(h.id), v2), isTrue, reason: 'the newer record stays as it is');
+      expect(identical(h.c.page.node(h.id), v2), isTrue, reason: 'nothing was typed since: it stays as it is');
       expect(h.c.canUndo, isFalse);
-      expect(readPage(writePage(h.c.page)).node(h.id)!.toRaw().text, v2.toRaw().text);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(h.saved.text, 'starta\n');
+      final kept = readPage(writePage(h.c.page)).node(h.id)! as BoxRecord;
+      expect(kept.conflicts.single.node!.text, v2.toRaw().text);
     });
 
-    codeTest('a sealed record is not written; the editor goes read-only', (t) async {
+    codeTest('a sealed record stays as certified, with what is typed recorded; the editor goes read-only', (t) async {
       final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
       await h.focusEditor(t);
       await h.type(t, 'a');
       final old = h.c.page.node(h.id)! as BoxRecord;
       final sealed = old.withSeal(BoxSeal(rev: old.rev, at: 1, by: 'steward'));
       h.c.applyExternal(h.c.page.replaceNode(sealed));
-      h.controllerIn(t).replaceSelection('z');
-      expect(identical(h.c.page.node(h.id), sealed), isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect((h.c.page.node(h.id)! as BoxRecord).isCertifiedSeal, isTrue);
+      expect((h.saved.text, _recorded(h.c, h.id)), ('starta', 'starta\n'));
       expect(h.editor(t).blocked, isTrue);
     });
   });
