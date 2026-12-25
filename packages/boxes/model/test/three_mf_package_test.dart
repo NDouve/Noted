@@ -82,9 +82,12 @@ void main() {
   });
 
   test('encrypted: an entry, the key store, however it is written', () {
-    final entries = [('3D/3dmodel.model', bytesOf(_model))];
-    for (final flag in [0x801, 0x841]) {
-      expect(() => _read(buildZip(entries, flags: flag)), refuses('is encrypted'));
+    final entries = [('3D/3dmodel.model', bytesOf(_model)), ('3D/other.model', bytesOf('?'))];
+    for (final mark in [0x801, 0x841]) {
+      // Also one that isn't used: what it is can't be known.
+      for (final (name, _) in entries) {
+        expect(() => _read(buildZip(entries, encrypted: {name}, mark: mark)), refuses('is encrypted'));
+      }
     }
     for (final name in ['Secure/keystore.xml', 'secure/KeyStore.xml']) {
       expect(() => _read(buildZip([...entries, (name, bytesOf('<a/>'))])), refuses('is encrypted'));

@@ -74,6 +74,9 @@ void main() {
     });
 
     test('never falls between two triangles', () {
+      // Just on the line across a side.
+      final hit = pickPoint(_meshOf([box(20, 20, 20)]), _camera(ModelTurn.top), 110, 90);
+      expect(hit?.point, (x: 10, y: 10, z: 20));
       // Turned so that no number is round; places on the edges between them.
       final mesh = _meshOf([box(50, 50, 50, -25, -25, -25)]);
       final random = Random(3);
@@ -126,6 +129,10 @@ void main() {
             ? [
                 ...[ModelTurn.front, ModelTurn.back, ModelTurn.left, ModelTurn.right, ModelTurn.top, ModelTurn.bottom],
               ][i]
+            : i < 60
+            // From the front with the head to one side: four sides are looked at
+            // from their edges, but for rounding.
+            ? ModelTurn.of(-cos(i), -sin(i), sin(i), cos(i))!
             : ModelTurn.of(random.nextDouble() - .5, random.nextDouble() - .5, random.nextDouble() - .5, .6)!;
         final viewer = turn.toViewer;
         for (final x in [-20.0, 20.0]) {
@@ -133,10 +140,10 @@ void main() {
             for (final z in [-20.0, 20.0]) {
               // A corner is seen when one of its three sides faces the viewer.
               final facing = [x * viewer.x, y * viewer.y, z * viewer.z].reduce(max);
-              if (facing.abs() < 0.1 && facing != 0) continue;
+              if (facing.abs() < 0.1 && facing.abs() > 1e-9) continue;
               final camera = _camera(turn), place = camera.toScreen((x: x, y: y, z: z));
               final hit = _snap(mesh, camera, place.x, place.y, radius: 0.5);
-              if (facing > 0) {
+              if (facing > 1e-9) {
                 expect(hit?.point, (x: x, y: y, z: z), reason: '$turn');
               } else {
                 expect(hit?.point, isNot((x: x, y: y, z: z)), reason: '$turn');

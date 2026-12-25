@@ -223,9 +223,15 @@ String bambuSettings(int object, String name, List<(int, String, String)> parts)
     '${[for (final (id, name, subtype) in parts) '<part id="$id" subtype="$subtype">\n<metadata key="name" value="$name"/>\n</part>\n'].join()}'
     '</object>\n</config>\n';
 
-/// A zip. [claimed] replaces the unpacked sizes in the headers, [flags] the
-/// general-purpose flags.
-Uint8List buildZip(List<(String, List<int>)> entries, {bool deflate = true, int? claimed, int flags = 0x0800}) {
+/// A zip. [claimed] replaces the unpacked sizes in the headers; [encrypted]
+/// entries say so in their flags, which are [mark].
+Uint8List buildZip(
+  List<(String, List<int>)> entries, {
+  bool deflate = true,
+  int? claimed,
+  Set<String> encrypted = const {},
+  int mark = 0x0801,
+}) {
   final out = BytesBuilder(), central = BytesBuilder();
   for (final (name, data) in entries) {
     final nameBytes = utf8.encode(name);
@@ -233,7 +239,7 @@ Uint8List buildZip(List<(String, List<int>)> entries, {bool deflate = true, int?
     final offset = out.length;
     // From the flags to the length of the extra field, the two headers agree.
     final common = ByteData(24)
-      ..setUint16(0, flags, Endian.little)
+      ..setUint16(0, encrypted.contains(name) ? mark : 0x0800, Endian.little)
       ..setUint16(2, deflate ? 8 : 0, Endian.little)
       ..setUint32(8, zipCrc32(data), Endian.little)
       ..setUint32(12, packed.length, Endian.little)
