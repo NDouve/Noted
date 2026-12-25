@@ -981,6 +981,7 @@ extension NotebookFolders on Notebook {
       }
       final open = _openIn(from);
       final places = _placesIn(from);
+      _relisting = Completer<void>(); // ended below, however this goes
       if (open != null) _disposeCurrent(); // it has no edits but kept ones; it is opened again below
       _listAt(section, to, id, chosen: chosen);
       _syncReadOnly();
@@ -1001,6 +1002,9 @@ extension NotebookFolders on Notebook {
       _cloudReleased(from);
       if (open != null) await _openAgainAt(open, to);
     } finally {
+      final relisted = _relisting;
+      _relisting = null;
+      relisted?.complete();
       claim.release();
     }
     if (!_disposed) notifyListeners();
@@ -1495,9 +1499,18 @@ extension NotebookFolders on Notebook {
     });
   }
 
-  /// The end of the folder rename that runs now, or null. While it runs the pages of
-  /// that binder are not listed for a moment: ask again after it before calling one gone.
-  Future<void>? get folderRenameEnd => _renaming?.done.future;
+  /// The end of the move or relisting of a binder's folder that runs now, or null.
+  /// While it runs that binder's pages are not listed and it can't be written: ask
+  /// again after it before calling one gone or refusing a change.
+  Future<void>? get folderMoveEnd => _renaming?.done.future ?? _relisting?.future;
+
+  // Until there is none. As [_noRename], never awaited in a save-chain or folder job.
+  Future<void> _folderMoved() async {
+    while (folderMoveEnd != null) {
+      _assertMayAwaitRename();
+      await folderMoveEnd;
+    }
+  }
 
   // The end of the rename that is moving the page [page], or the folder [path]; null
   // when there is none to wait for.
