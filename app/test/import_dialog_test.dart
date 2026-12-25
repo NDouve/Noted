@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/import/import_dialog.dart';
 import 'package:noted/src/import/import_format.dart';
@@ -98,6 +99,31 @@ void main() {
     await t.pumpAndSettle();
     expect(got!.choice, ImportChoice.asTable, reason: 'the off choice did not take');
     expect(got!.useForAll, isFalse);
+  });
+
+  testWidgets('Enter imports with the choice shown; Tab still reaches the choices', (t) async {
+    ImportDecision? got;
+    await open(t, (d) => got = d, importOptions(ImportFormat.sheet, none));
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(got?.choice, ImportChoice.asTable);
+    expect(find.byKey(const ValueKey('import-dialog')), findsNothing);
+
+    got = null;
+    await open(t, (d) => got = d, importOptions(ImportFormat.sheet, none));
+    bool onFile() =>
+        FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<ListTile>()?.key ==
+        const ValueKey('import-choice-asFile');
+    for (var i = 0; i < 8 && !onFile(); i++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.pump();
+    }
+    expect(onFile(), isTrue);
+    await t.sendKeyEvent(LogicalKeyboardKey.space);
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('import-ok')));
+    await t.pumpAndSettle();
+    expect(got?.choice, ImportChoice.asFile);
   });
 
   testWidgets('another choice, and Use for all only with more files', (t) async {
