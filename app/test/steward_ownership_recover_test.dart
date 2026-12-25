@@ -506,7 +506,7 @@ void main() {
     // Closes the panel and lets its scans end (they hold files on real IO).
     Future<void> drain(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
-      for (var i = 0; i < 8; i++) {
+      for (var i = 0; i < 8 || (i < 400 && nb.inFlightForTest != null); i++) {
         await t.runAsync(() => realIoPause(50));
         await t.pump(const Duration(milliseconds: 50));
       }

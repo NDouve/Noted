@@ -197,6 +197,18 @@ void suite() {
       expect(File(p('a.bin')).existsSync(), isTrue);
     });
 
+    // The runtime can overwrite the error code between the call and the read.
+    test('a missing target folder throws although the error code was lost', () async {
+      File(p('a.bin')).writeAsBytesSync([1]);
+      debugNoReplaceErrno = -1;
+      await expectLater(
+        () => moveExclusive(p('a.bin'), p('nodir/b.bin')),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await moveExclusive(p('a.bin'), p('b.bin')), MoveOutcome.busy, reason: 'the folder is there');
+      expect(File(p('a.bin')).existsSync(), isTrue);
+    });
+
     test('a sharing violation code with a missing target folder throws (Windows)', () async {
       if (!Platform.isWindows) return;
       File(p('a.bin')).writeAsBytesSync([1]);
