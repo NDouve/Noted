@@ -502,6 +502,28 @@ BoxRecord? _fitFrame(
   }
 }
 
+/// [m] with the merged [data]. When a side already stores exactly that, its
+/// saved text and stamps are kept: the device that wrote it may have built the
+/// text with what isn't in the data (a chart's rows), which [commitBox] here
+/// would lose.
+BoxRecord _committed(BoxRecord m, BoxRecord t, BoxCodec<Object?> codec, Object? data) {
+  final raw = RawJson.encode(codec.encode(data));
+  final same = [
+    for (final x in [m, t])
+      if (x.dataVersion == codec.dataVersion && x.data == raw) x,
+  ];
+  if (same.isEmpty) return commitBox(m, codec, data, device: m.device, at: m.editedAt);
+  final side = same.reduce(laterSavedText);
+  return m.withContent(
+    data: raw,
+    dataVersion: codec.dataVersion,
+    snapshotText: side.snapshotText,
+    newRev: newId(),
+    device: side.device,
+    at: side.editedAt,
+  );
+}
+
 /// Merges the content of a box both sides changed, through its codec; null
 /// if this device can't or the codec reports a conflict. It has the stamp of
 /// [m], the version written here (0052).
@@ -521,7 +543,7 @@ BoxRecord? _mergeContent(BoxRecord? b, BoxRecord m, BoxRecord t, _Versions versi
       if (x.snapshotText != codec.snapshotText(data)) return sameBoxContent(m, t) ? m : null;
     }
     final result = codec.merge(rb.data, rm.data, rt.data);
-    if (result is Merged<Object?>) return commitBox(m, codec, result.data, device: m.device, at: m.editedAt);
+    if (result is Merged<Object?>) return _committed(m, t, codec, result.data);
   } on Object {
     return null;
   }
