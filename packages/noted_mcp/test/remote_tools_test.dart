@@ -101,6 +101,25 @@ final class _Copies extends _Folders implements CopiedFolderSource {
   Future<({List<BinderFolder> folders, String? warning})> readCopy(List<Grant> grants) async => (folders: await read(grants), warning: warning);
 }
 
+// A store that says why, and that has an earlier call's receipt when [holds].
+final class _Explained implements ExplainedInboxStore {
+  _Explained({required this.holds});
+  final bool holds;
+  int filed = 0;
+
+  @override
+  bool mayHold(String connectionId, String entryId) => holds && (connectionId, entryId) == ('c1', 'e');
+
+  @override
+  Future<({InboxOutcome outcome, String? why})> file(InboxRequest request) async {
+    filed++;
+    return (outcome: InboxOutcome.notFiled, why: 'Fixed words.');
+  }
+
+  @override
+  Future<InboxOutcome> append(InboxRequest request) => throw StateError('file says more');
+}
+
 final class _Audit implements AuditSink {
   _Audit(this.world);
   final _World world;
@@ -704,6 +723,43 @@ void main() {
       expect(w.inboxOf(a), startsWith('my notes\n## 2026-12-24'));
     });
 
+    test('says why nothing was filed, when the store does', () async {
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      final store = _Explained(holds: false);
+      final tools = RemoteTools(_Grants(w), _Folders(w), store, _Audit(w));
+      final out = await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': 'e'});
+      expect((out.text, out.isError), ('{"status":"not_filed","data":"Fixed words."}', true));
+      expect(store.filed, 1);
+      expect(w.log.map((e) => jsonEncode(e.toJson())).join(), isNot(contains('Fixed words.')));
+    });
+
+    test('by an old copy of the folders isn\'t sent, and is unknown when an earlier call may have landed', () async {
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      for (final holds in [false, true]) {
+        final store = _Explained(holds: holds);
+        final tools = RemoteTools(_Grants(w), _Copies(w, 'Old.'), store, _Audit(w));
+        for (final (entry, status) in [('e', holds ? 'unknown' : 'not_filed'), ('other', 'not_filed')]) {
+          final out = await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': entry});
+          final json = jsonDecode(out.text) as Map;
+          expect(json['status'], status, reason: '$holds $entry');
+          expect(json['data'], contains('nothing was sent'));
+        }
+        expect(store.filed, 0);
+      }
+    });
+
+    test('while the storage can\'t be read is unknown when an earlier call may have landed', () async {
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      w.onFolders = () => throw const StorageUnavailable('Later.');
+      for (final holds in [false, true]) {
+        final tools = RemoteTools(_Grants(w), _Folders(w), _Explained(holds: holds), _Audit(w));
+        for (final (entry, status) in [('e', holds ? 'unknown' : 'not_filed'), ('other', 'not_filed')]) {
+          final out = await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': entry});
+          expect(out.text, '{"status":"$status","data":"Later."}', reason: '$holds');
+        }
+      }
+    });
+
     test('without a store that can write answers not_filed', () async {
       w.grants = [w.grant(a, Permission.readAndFile)];
       final tools = RemoteTools(_Grants(w), _Folders(w), const NoInboxStore(), _Audit(w), deriveKey: (p, s) async => w.key(p));
@@ -1054,7 +1110,9 @@ void main() {
       expect(read['warning'], 'Old.');
       expect(await call('Old.', 'read_page', {'page_id': 'gone'}), containsPair('warning', 'Old.'));
       expect((await call(null, 'read_page', {'page_id': _page})).keys, ['status', 'data']);
-      expect((await call('Old.', 'file_to_inbox', {'text': 'x', 'entry_id': '6f9d1f0e-0000-4000-8000-000000000001'})).keys, ['status']);
+      final filing = await call('Old.', 'file_to_inbox', {'text': 'x', 'entry_id': '6f9d1f0e-0000-4000-8000-000000000001'});
+      expect(filing.keys, ['status', 'data']);
+      expect(filing['status'], 'not_filed');
     });
 
     test('is in no answer, error, log line or filed entry', () async {
@@ -1158,7 +1216,7 @@ void main() {
   });
 
   test('a server that can\'t file says so, and offers the same tools', () {
-    for (final (canFile, says) in [(true, 'inbox, where the user files it'), (false, 'can\'t file to an inbox yet')]) {
+    for (final (canFile, says) in [(true, 'inbox, where the user files it'), (false, 'can\'t file to an inbox now')]) {
       expect(RemoteTools.instructionsFor(canFile: canFile), contains(says));
       expect(RemoteTools.toolsFor(canFile: canFile).map((t) => t.name), RemoteTools.tools.map((t) => t.name));
     }

@@ -71,6 +71,18 @@ abstract interface class InboxStore {
   Future<InboxOutcome> append(InboxRequest request);
 }
 
+/// An [InboxStore] that says why an entry wasn't filed.
+abstract interface class ExplainedInboxStore implements InboxStore {
+  /// As [append]. `why` is a fixed sentence for the AI, or null when the outcome
+  /// says it all.
+  Future<({InboxOutcome outcome, String? why})> file(InboxRequest request);
+
+  /// Whether an earlier call of the connection with [entryId] may have put its
+  /// entry in an inbox. A call that never gets as far as [file] is then
+  /// [InboxOutcome.unknown], and can't be called [InboxOutcome.notFiled].
+  bool mayHold(String connectionId, String entryId);
+}
+
 /// Files nothing, for a connector without a store that can write.
 final class NoInboxStore implements InboxStore {
   const NoInboxStore();
@@ -151,7 +163,7 @@ enum InboxProgress {
   landed,
 
   /// Its only write was refused for certain: the storage answered that the file
-  /// had changed.
+  /// had changed, or the write was never sent.
   refused,
 }
 
@@ -217,6 +229,9 @@ final class InboxDone extends InboxStep {
 /// - anything else (no answer, a time-out, an error that doesn't say which): keep
 ///   the receipt as it is, and the outcome is [InboxOutcome.unknown]. Never
 ///   write again without deciding again.
+///
+/// A store that knows for certain that it never sent the request that changes the
+/// file keeps [ifRefused] too: nothing of this write can land.
 ///
 /// One filing is decided and written at a time for each folder, so the receipts
 /// [nextInboxStep] is given are all there are.
