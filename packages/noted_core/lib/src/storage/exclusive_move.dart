@@ -641,7 +641,7 @@ const int _eexist = -2; // lstatRename found the target
 
 // --- Creating a folder without taking an existing one -----------------------
 
-/// What [createFolderExclusive] did.
+/// What [createFolderExclusiveMade] did.
 enum CreateOutcome {
   /// The folder was made by this call.
   created,
@@ -659,36 +659,13 @@ typedef _MkdirWinD = int Function(Pointer<Uint16>, Pointer<Void>);
 typedef _MkdirC = Int32 Function(Pointer<Uint8>, Uint32);
 typedef _MkdirD = int Function(Pointer<Uint8>, int);
 
-/// A test seam: makes the OS call of [createFolderExclusive] fail with this
+/// A test seam: makes the OS call of [createFolderExclusiveMade] fail with this
 /// error code without calling. Null in production. Not exported by
 /// `noted_core.dart`.
 int? debugCreateFolderErrno;
 
-/// Makes the folder [path] only if nothing is there at the moment of the call:
-/// an existing folder, file or link is [CreateOutcome.exists] and is never
-/// touched (`Directory.create` succeeds on an existing folder, so it can't
-/// tell). The parent must exist; a missing parent throws a
-/// [FileSystemException], as does a name Windows can't use.
-///
-/// Windows: `CreateDirectoryW`. POSIX: `mkdir(2)`. One coordinated call (a
-/// write on the parent's folder), made in the caller's isolate; a
-/// [StorageBusy] is [CreateOutcome.busy].
-///
-/// Host-only, like [moveExclusive]: it is outside the MCP server's import
-/// graph.
-Future<CreateOutcome> createFolderExclusive(String path) async {
-  try {
-    return await coordinated(
-      CoordinatedWrite([CoordinationIntent(folderOf(path), CoordinationKind.write)]),
-      () async => createFolderExclusiveUncoordinated(path),
-    );
-  } on StorageBusy {
-    return CreateOutcome.busy;
-  }
-}
-
-/// [createFolderExclusive] without the coordination hook. Not exported by the
-/// package's libraries.
+/// The OS call of [createFolderExclusiveMade], without the coordination hook. Not
+/// exported by the package's libraries.
 CreateOutcome createFolderExclusiveUncoordinated(String path) {
   if (Platform.isWindows) checkWindowsName(path);
   if (_taken(path)) return CreateOutcome.exists;
@@ -768,7 +745,7 @@ int _mkdirOs(String path) {
 /// system that gives none (FAT, exFAT). Not exported by `noted_core.dart`.
 bool debugNoFolderIdentity = false;
 
-/// A folder [createFolderExclusive] made, with the identity (volume and file
+/// A folder [createFolderExclusiveMade] made, with the identity (volume and file
 /// id) it had right after, when the platform and file system give one. A volume
 /// may give a removed folder's id to the next one made (ext4), so a folder
 /// deleted and made again can pass for this one.
@@ -787,7 +764,7 @@ final class MadeFolder {
   bool get hasIdentity => fileId != null;
 }
 
-/// The folder at [path] as [createFolderExclusive] just made it: called right
+/// The folder at [path] as [createFolderExclusiveMade] just made it: called right
 /// after [CreateOutcome.created]. Never throws.
 MadeFolder madeFolder(String path) {
   if (debugNoFolderIdentity) return MadeFolder._(path, null, null);
@@ -828,7 +805,20 @@ bool madeFolderIntact(MadeFolder made, {Set<String> allow = const {}}) {
 
 String _leaf(String p) => p.split(RegExp(r'[\\/]')).last;
 
-/// [createFolderExclusive], with the made folder's identity read inside the
+/// Makes the folder [path] only if nothing is there at the moment of the call:
+/// an existing folder, file or link is [CreateOutcome.exists] and is never
+/// touched (`Directory.create` succeeds on an existing folder, so it can't
+/// tell). The parent must exist; a missing parent throws a
+/// [FileSystemException], as does a name Windows can't use.
+///
+/// Windows: `CreateDirectoryW`. POSIX: `mkdir(2)`. One coordinated call (a
+/// write on the parent's folder), made in the caller's isolate; a
+/// [StorageBusy] is [CreateOutcome.busy].
+///
+/// Host-only, like [moveExclusive]: it is outside the MCP server's import
+/// graph.
+///
+/// The made folder's identity is read inside the
 /// same coordinated body, immediately after the OS call succeeded: a folder put
 /// in its place while the coordinator returns is not taken for it. `folder` is
 /// set only for [CreateOutcome.created].

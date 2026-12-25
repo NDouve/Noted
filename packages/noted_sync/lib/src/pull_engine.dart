@@ -149,7 +149,7 @@ class PullEngine {
 
   /// When given (by a host), a pull writes only into a binder folder that the
   /// journal had when the round began, or that the round made itself with
-  /// [createFolderExclusive] under the claim this returns for its absolute
+  /// [createFolderExclusiveMade] under the claim this returns for its absolute
   /// path, or that holds the binder's own file with the remote's bytes (the
   /// journal was lost): the files in that one follow the usual rules for files
   /// with no record. Anything else at that name is refused with an issue (move
