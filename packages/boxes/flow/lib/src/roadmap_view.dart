@@ -176,11 +176,25 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   void didUpdateWidget(RoadmapView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.box.data, oldWidget.box.data) && !identical(widget.box.data, _data)) {
+      final was = _data;
       _data = widget.box.data;
       _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
-      final e = _edit;
-      if (e is _EditTitle && !_data.itemsById.containsKey(e.id)) _edit = null;
-      if (e is _AddStep && !_data.itemsById.containsKey(e.phase)) _edit = null;
+      // The item being edited, or the phase a step is typed in, was deleted
+      // elsewhere: what was typed brings it back.
+      final text = _editor.text;
+      switch (_edit) {
+        case _EditTitle(:final id) when !_data.itemsById.containsKey(id):
+          _edit = null;
+          loseDraft(
+            was.itemsById[id]?.title == text
+                ? null
+                : FlowPutBack.item(was, _data, id, FlowWireOp.updateItem(id, {'title': text}), text),
+          );
+        case _AddStep(:final phase) when !_data.itemsById.containsKey(phase):
+          _edit = null;
+          loseDraft(text.trim().isEmpty ? null : FlowPutBack.step(was, _data, phase, text));
+        case _:
+      }
     }
     if (!identical(widget.only, oldWidget.only)) _dropHidden();
   }
@@ -210,17 +224,29 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   /// Applies [ops] as one undo step. False (with a notice) when refused.
   bool apply(List<FlowOp> ops) {
     if (!widget.editable || ops.isEmpty) return false;
+    final why = commitDraftOps(ops);
+    if (why == null) return true;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(why)));
+    return false;
+  }
+
+  @override
+  String? commitDraftOps(List<FlowOp> ops) {
+    if (!widget.editable) return 'This box can\'t be changed.';
     final r = commitFlowOps(context, widget.box, _data, ops);
-    if (r is FlowOpError) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(r.message)));
-      return false;
-    }
+    if (r is FlowOpError) return r.message;
     setState(() {
       _data = (r as FlowOpsApplied).data;
       _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
     });
-    return true;
+    return null;
   }
+
+  @override
+  String get draftBoxId => widget.box.boxId;
+
+  @override
+  bool get draftOpen => _edit != null;
 
   /// Hides or shows [id]'s children. View state: not saved, no undo step.
   void toggleCollapsed(String id) {
@@ -620,6 +646,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   /// committed now. A saved step doesn't open the next one.
   @override
   void commitDraft() {
+    commitLost();
     final e = _edit;
     if (e == null) return;
     final text = _editor.text;

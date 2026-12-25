@@ -340,11 +340,26 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.module, oldWidget.module)) _listenRecords();
     if (!identical(widget.box.data, oldWidget.box.data) && !identical(widget.box.data, _data)) {
+      final was = _data;
       _data = widget.box.data;
       _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
       if (_focusCell != null && !_data.itemsById.containsKey(_focusCell!.itemId)) _focusCell = null;
-      if (_editing != null && !_data.itemsById.containsKey(_editing!.itemId)) _editing = null;
-      if (_fcEditing != null && !_data.itemsById.containsKey(_fcEditing)) _fcEditing = null;
+      // The item being edited was deleted elsewhere: what was typed brings it back.
+      final cell = _editing;
+      if (cell != null && !_data.itemsById.containsKey(cell.itemId)) {
+        _editing = null;
+        loseDraft(_lostCell(was, cell));
+      }
+      final node = _fcEditing;
+      if (node != null && !_data.itemsById.containsKey(node)) {
+        _fcEditing = null;
+        final text = _fcEditor.text;
+        loseDraft(
+          was.itemsById[node]?.title == text
+              ? null
+              : FlowPutBack.item(was, _data, node, FlowWireOp.updateItem(node, {'title': text}), text),
+        );
+      }
       _dropGoneScope();
     }
   }
@@ -943,9 +958,31 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   /// title or step) is committed now (R-2). The Roadmap commits its own.
   @override
   void commitDraft() {
+    commitLost();
     if (_editing != null) _editDone(commit: true, move: 0, refocus: false);
     if (_fcEditing != null) _fcEditDone(commit: true, refocus: false);
     _rmKey?.currentState?.commitDraft();
+  }
+
+  @override
+  String get draftBoxId => widget.box.boxId;
+
+  @override
+  bool get draftOpen => _editing != null || _fcEditing != null;
+
+  @override
+  String? commitDraftOps(List<FlowOp> ops) => _commit(ops);
+
+  // What was typed in [cell], whose item [was] had; null when nothing was. A
+  // value the column can't take is said, as when the editor closes.
+  FlowPutBack? _lostCell(FlowData was, FlowCell cell) {
+    final text = _editor.text;
+    try {
+      final op = cellEditOp(was, cell, text);
+      return op == null ? null : FlowPutBack.item(was, _data, cell.itemId, op, text);
+    } on FlowOpError catch (e) {
+      return FlowPutBack.refused(text, e.message);
+    }
   }
 
   Offset _cellGlobal(FlowCell cell) {
