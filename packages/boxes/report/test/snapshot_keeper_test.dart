@@ -202,8 +202,10 @@ void main() {
       rig.editSheet(regions.sublist(0, 2));
       await rig.wait();
       expect((settle('w'), settle('v')), (true, true));
-      // Another device sees other rows.
-      rig.replace(visual('w', sumJson(), text: shownRows));
+      // Another device sees other rows, and its Sheet comes in the same turn.
+      rig
+        ..replace(visual('w', sumJson(), text: shownRows))
+        ..replace(sheet(regions, rev: 'r2'));
       await rig.wait();
       expect((settle('w'), settle('v')), (false, false));
       expect(rig.snapshot('w'), shownRows);
@@ -287,6 +289,12 @@ void main() {
       rig.editSheet(regions);
       await rig.wait();
       expect(await visit(), isTrue);
+      expect(await visit(), isFalse);
+      // Something else here, then the Sheet from another device.
+      rig.editSheet(north, id: 'other');
+      await rig.wait();
+      rig.replace(sheet(north, rev: 'r2'));
+      await rig.wait();
       expect(await visit(), isFalse);
     });
   });
@@ -421,7 +429,10 @@ void main() {
       owner,
       ofFile,
     ], (rig) async => expect(await settle(rig), isEmpty));
-    reportTest('not when its file is gone', [ofFile], (rig) async => expect(await settle(rig), isEmpty));
+    reportTest('not when its file is gone and no Visual is encrypted', [
+      visual('v', sumJson()),
+      ofFile,
+    ], (rig) async => expect(await settle(rig), isEmpty));
     reportTest('not for any other reason', [
       slicer('f', regionSlicer(values(['North']))),
     ], (rig) async => expect(await settle(rig), isEmpty));
