@@ -352,7 +352,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     _range.isHeld = false;
     switch (action) {
       case _MenuAction.rename:
-        _commitDrafts();
+        // The title takes the focus from the range, which writes its draft.
         _rename();
       case _MenuAction.field || _MenuAction.source:
         // What is typed was for the range that is being replaced.
