@@ -2153,7 +2153,7 @@ class IcloudFolders extends ChangeNotifier {
             }
           } else {
             final res = await replaceIfUnchanged(tmp, file.path, r.bytes, beforeFinalCheck: beforeListFinalCheck);
-            if (res.outcome == ReplaceOutcome.publishedUnconfirmed) {
+            if (res.outcome == ReplaceOutcome.publishedUnconfirmed || res.mayBeInstalled) {
               published = bytes;
               from = r.bytes;
             }
@@ -2251,7 +2251,8 @@ class IcloudFolders extends ChangeNotifier {
       final res = await replaceIfUnchanged(t2, file.path, bytes);
       // The unreadable list is in [copy]: the ones kept with the same bytes may go.
       await dropEqualKept([copy.path, ?res.keptPath, ...res.alsoKept]);
-      if (res.outcome == ReplaceOutcome.publishedUnconfirmed && !again) {
+      if ((res.outcome == ReplaceOutcome.publishedUnconfirmed || res.mayBeInstalled) && !again) {
+        if (res.mayBeInstalled) await _dropTemp(t2, fresh);
         final now = await _readList(again: true);
         if (now.bytes != null && _bytesEqual(now.bytes!, fresh)) _listState = CloudListState.restarted;
         return now;

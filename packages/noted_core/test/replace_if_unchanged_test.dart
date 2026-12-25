@@ -1234,6 +1234,28 @@ void sharingTests() {
       });
     }
 
+    for (final (code, may) in [(32, false), (64, true)]) {
+      test('a try failed ($code), another file there at the next: the result says whether the new one may have been installed', () async {
+        debugSharingAsWindows = true;
+        var tries = 0;
+        final r = await failure((from, to) {
+          if (tries++ > 0) return;
+          File(to).writeAsBytesSync([5]);
+          throw _busy(to, code);
+        }, stillAllowed: () => true);
+        expect(tries, 2);
+        expect(
+          r,
+          isA<ReplaceResult>()
+              .having((r) => r.outcome, 'outcome', ReplaceOutcome.supersededKept)
+              .having((r) => r.refused, 'refused', isFalse)
+              .having((r) => r.mayBeInstalled, 'mayBeInstalled', may),
+        );
+        expect(File(p('a.bin')).readAsBytesSync(), [5]);
+        expect(File((r! as ReplaceResult).keptPath!).readAsBytesSync(), [1, 2, 3]);
+      });
+    }
+
     // What the real publishers pass on.
     test('Windows: a new file held by another handle is a definite refusal, with the OS code', () async {
       File(p('a.bin')).writeAsBytesSync([1, 2, 3]);

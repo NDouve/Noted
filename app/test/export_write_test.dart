@@ -16,6 +16,8 @@ import 'package:noted/src/export/exclusive_create.dart';
 import 'package:noted/src/export/export_names.dart';
 import 'package:noted/src/export/export_write.dart';
 import 'package:noted_core/noted_core.dart';
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 
 import 'support/held_file.dart';
 
@@ -401,6 +403,31 @@ void main() {
       final r = await write(writer(replace: (tmp, to, id) async => throw lost), 'new');
       expect(r.message, 'Could not write out.txt. Nothing was exported.');
       expect(names(), ['out.txt']);
+    });
+
+    test('one that landed, failed and was replaced before the next try may have been exported', () async {
+      File(target).writeAsStringSync('old');
+      addTearDown(() => debugPublishAsAndroid = nonLinkPublisher = null);
+      debugPublishAsAndroid = true;
+      var publishes = 0;
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+        hook?.call();
+        // The first call, for the taken name, is not the replace's.
+        final file = asked.isNotEmpty && to == target && !from.contains('.cas-');
+        if (file) publishes++;
+        if (File(to).existsSync()) return false;
+        File(from).renameSync(to);
+        if (!file || publishes > 1) return true;
+        File(to).writeAsStringSync('theirs');
+        throw const FileSystemException('lost', null, OSError('', 64));
+      };
+      final r = await write(writer(), 'new');
+      expect(publishes, 2);
+      expect(
+        r.message,
+        startsWith('out.txt may have been exported, but another app changed it or has it open. Check it before exporting again. Your previous out.txt is kept as '),
+      );
+      expect(File(target).readAsStringSync(), 'theirs');
     });
 
     test('so is one whose second try found the first there, and the old file goes', () async {

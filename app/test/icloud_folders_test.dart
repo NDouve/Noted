@@ -16,6 +16,8 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/held_file.dart';
@@ -380,6 +382,52 @@ void main() {
         expect(publishes, same ? 1 : 2);
       });
     }
+
+    test('a list whose publish landed, failed and was replaced before the next try: a newer entry of the same folder stays', () async {
+      final f = make();
+      final a = dir('A'), b = dir('B');
+      await f.pick(pickDirectory: () async => a.path);
+      final newer = listOf({real(a): entries().single['bookmark']! as String, real(b): 'newer'});
+      addTearDown(() => debugPublishAsAndroid = nonLinkPublisher = null);
+      debugPublishAsAndroid = true;
+      var publishes = 0;
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+        hook?.call();
+        final file = to == access.path && !from.contains('.cas-');
+        if (file) publishes++;
+        if (File(to).existsSync()) return false;
+        File(from).renameSync(to);
+        if (!file || publishes > 1) return true;
+        access.writeAsStringSync(newer);
+        throw const FileSystemException('lost', null, OSError('', 64));
+      };
+      await f.pick(pickDirectory: () async => b.path);
+      expect(publishes, 2);
+      expect(access.readAsStringSync(), newer);
+    });
+
+    test('a new list for an unreadable one whose publish landed and failed: a new list, not an unavailable one', () async {
+      access.parent.createSync(recursive: true);
+      access.writeAsStringSync('{ not json');
+      addTearDown(() => debugPublishAsAndroid = nonLinkPublisher = null);
+      debugPublishAsAndroid = true;
+      var publishes = 0;
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+        hook?.call();
+        final file = to == access.path && !from.contains('.cas-');
+        if (file) publishes++;
+        if (File(to).existsSync()) return false;
+        File(from).renameSync(to);
+        if (!file || publishes > 1) return true;
+        throw const FileSystemException('lost', null, OSError('', 64));
+      };
+      final f = make();
+      await f.start();
+      expect(publishes, 2);
+      expect(f.listState, CloudListState.restarted);
+      expect(keptLists(), isEmpty);
+      expect([for (final e in access.parent.listSync()) if (e.path.endsWith('.tmp')) e.path], isEmpty);
+    });
 
     for (final step in ['before the read', 'compared', 'moved', 'published']) {
       test('a list replaced once, $step: the other folders of the newer list stay', () async {

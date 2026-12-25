@@ -144,9 +144,10 @@ class ReplaceResult {
   /// the file: the caller should not reread and retry.
   final bool refused;
 
-  /// With [refused]: an earlier OS call of the same publish failed in a way that
-  /// does not rule out that it installed the new file (see
-  /// [PublishNotInstalled]), whatever is at the target now.
+  /// With [refused] or [ReplaceOutcome.supersededKept]: an earlier OS call of the
+  /// same publish failed in a way that does not rule out that it installed the
+  /// new file (see [PublishNotInstalled]), whatever is at the target now. False
+  /// for every other outcome.
   final bool mayBeInstalled;
 
   /// The write was refused by `stillAllowed`; the original is kept at
@@ -156,6 +157,12 @@ class ReplaceResult {
       keptPath = keptPath,
       alsoKept = const [],
       refused = true;
+
+  /// [ReplaceOutcome.supersededKept], with the original at [keptPath].
+  const ReplaceResult.superseded(this.keptPath, {this.mayBeInstalled = false})
+    : outcome = ReplaceOutcome.supersededKept,
+      alsoKept = const [],
+      refused = false;
 
   bool get replaced => outcome == ReplaceOutcome.replaced;
 
@@ -730,7 +737,7 @@ Future<ReplaceResult> _replaceIfUnchanged(
   // copy next to the target, which the conflict-copy merge picks up.
   if (!ok) {
     final copy = await _keepAsConflictCopy(aside, target, 'conflict', allowed: holds);
-    return ReplaceResult(ReplaceOutcome.supersededKept, copy ?? aside.path);
+    return ReplaceResult.superseded(copy ?? aside.path, mayBeInstalled: tries.uncertain);
   }
   // Verified equal to what the caller expected: drop it, re-checked under a
   // name only this call knows (see [_dropAside]); anything in doubt is kept.

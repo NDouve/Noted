@@ -637,6 +637,12 @@ class BinderStore {
         case ReplaceOutcome.changedKept || ReplaceOutcome.supersededKept:
           if (r.keptPath != null) kept.add(r.keptPath!);
           kept.addAll(r.alsoKept);
+          if (r.mayBeInstalled) {
+            // A try that failed may have put the change there: in doubt, as above.
+            run.published = written;
+            run.from = bytes;
+            return last;
+          }
           last = BinderRefused(
             BinderRefusal.keepsChanging,
             'The binder file keeps changing',

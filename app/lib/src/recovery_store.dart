@@ -2505,7 +2505,7 @@ class RecoveryStore {
       return no(LandedMarkOutcome.failed);
     }
     final f = entry.file;
-    _Env? publishedOver; // what a try that couldn't be confirmed was made from
+    _Env? publishedOver; // what a try that may have landed was made from
     for (var attempt = 0; attempt < 2; attempt++) {
       final List<int> bytes;
       try {
@@ -2607,7 +2607,7 @@ class RecoveryStore {
       final now = await _peek(f);
       if (now == null) return no(_occupied(f) ? LandedMarkOutcome.failed : LandedMarkOutcome.gone);
       if (!_holds(now, entry)) return no(LandedMarkOutcome.newer);
-      if (r.outcome == ReplaceOutcome.publishedUnconfirmed) publishedOver = env;
+      if (r.outcome == ReplaceOutcome.publishedUnconfirmed || r.mayBeInstalled) publishedOver = env;
     }
     return no(LandedMarkOutcome.failed);
   }

@@ -11,6 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'support/held_file.dart';
 import 'support/notebook_folder.dart';
@@ -1934,6 +1936,30 @@ void main() {
       );
       expect(await other.writeLandedMark(e, done), LandedMarkOutcome.failed);
       expect(publishes, 1);
+      expect(e.file.readAsStringSync(), text);
+    });
+
+    test('nor is one that came after a mark whose publish landed and failed', () async {
+      final (_, e) = await one();
+      final s = store();
+      expect(await s.writeLandedMark(e, settle), LandedMarkOutcome.published);
+      final text = e.file.readAsStringSync();
+      expect(await s.writeLandedMark(e, null), LandedMarkOutcome.published);
+      addTearDown(() => debugPublishAsAndroid = nonLinkPublisher = null);
+      debugPublishAsAndroid = true;
+      var publishes = 0;
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+        hook?.call();
+        final file = to == e.file.path && !from.contains('.cas-');
+        if (file) publishes++;
+        if (File(to).existsSync()) return false;
+        File(from).renameSync(to);
+        if (!file || publishes > 1) return true;
+        File(to).writeAsStringSync(text);
+        throw const FileSystemException('lost', null, OSError('', 64));
+      };
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.failed);
+      expect(publishes, 2);
       expect(e.file.readAsStringSync(), text);
     });
 

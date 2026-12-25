@@ -349,7 +349,7 @@ class ExportWriter {
         // The file there may be this export: a publish whose answer was lost.
         final left = await _lookAgain(target, exported, identity, [?r.keptPath, ...r.alsoKept]);
         if (left != null) return _exportedKeeping(name, left);
-        if (await _unreadable(target)) return _unconfirmed(name, '${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also');
+        if (r.mayBeInstalled || await _unreadable(target)) return _unconfirmed(name, '${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also');
         return ExportWriteResult(
           ExportWriteKind.failed,
           '$name was replaced by another app meanwhile. Nothing was exported.${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also',
