@@ -112,6 +112,51 @@ void main() {
       expect(await file(second, 'Trips'), ['filed', ['b1/Moved']]);
     });
 
+    test('while each is served from its own folder the setup page says so, takes a phrase, and allows no other connection', () async {
+      final second = await connected(), third = await connected();
+      await done('grant', {'connection': second.connectionId, 'binder': 'b1', 'permission': 'readAndFile'});
+      await done('default', {'binder': 'b1', 'permission': 'none'});
+      await done('grant', {'connection': third.connectionId, 'binder': 'b1', 'permission': 'none'});
+      await done('label', {'connection': first.connectionId, 'label': 'First'});
+      await done('label', {'connection': second.connectionId, 'label': 'Second'});
+      bench.putBinder('b1', 'Trips');
+      expect([await file(first, 'Trips'), await file(second, 'Trips')], [
+        ['filed', ['b1/Trips']],
+        ['filed', ['b1/Moved']],
+      ]);
+      final body = (await owner.page()).body;
+      expect(body, isNot(contains('so it can&#39;t be given')));
+      expect(body, allOf(contains('Two folders hold this binder: Moved, Trips.'), contains('<li>First: Trips</li>'), contains('<li>Second: Moved</li>')));
+
+      for (final folder in ['b1/Trips', 'b1/Moved']) {
+        for (final (action, fields) in [('grant', {'connection': third.connectionId}), ('default', const <String, String>{})]) {
+          final a = await owner.act(action, {'binder': 'b1', 'folder': folder, 'permission': 'read', ...fields});
+          expect((a.status, a.body.contains('Two folders hold that binder.')), (400, true), reason: '$action $folder');
+        }
+      }
+      expect(body, contains('value="bind"'));
+      await done('bind', {'binder': 'b1', 'phrase': 'a phrase', 'fallback': 'nothing'});
+      expect(await file(first, 'Trips'), [isNot('filed'), nowhere]);
+      expect(await file(second, 'Trips'), [isNot('filed'), nowhere]);
+    });
+
+    test('while its default\'s folder can\'t be read, the connection of another folder is still shown, and a phrase can be set', () async {
+      final second = await connected();
+      await done('grant', {'connection': second.connectionId, 'binder': 'b1', 'permission': 'readAndFile'});
+      await done('label', {'connection': second.connectionId, 'label': 'Second'});
+      await done('label', {'connection': first.connectionId, 'label': 'First'});
+      bench.putBinder('b1', 'Trips');
+      const own = '<li>Second: Moved</li>';
+      expect((await owner.page()).body, allOf(contains('Another folder holds a copy of this binder: Moved.'), contains(own)));
+      File('${bench.root}/Trips/$binderFileName').renameSync('${bench.root}/Trips/.$binderFileName.icloud');
+      expect((await file(second, 'Trips'))[0], 'filed');
+      final body = (await owner.page()).body;
+      expect(body, allOf(contains('<h3>Trips</h3>'), contains('<li>First: nothing now. Allowed in Trips.</li>'), contains(own)));
+      expect((await owner.act('default', {'binder': 'b1', 'permission': 'read'})).status, 400);
+      await done('bind', {'binder': 'b1', 'phrase': 'a phrase', 'fallback': 'nothing'});
+      expect(await file(second, 'Trips'), [isNot('filed'), nowhere]);
+    });
+
     test('taking it away or revoking changes that connection only', () async {
       final second = await connected();
       for (final c in [first, second]) {

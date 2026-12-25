@@ -211,11 +211,12 @@ String binderName(ConnectorState state, String id, String? found, {bool status =
   return status ? '$name (can\'t be read now)' : name;
 }
 
-/// That [place]'s binder can't be given, which folders hold it, and what to do. As
-/// HTML.
-String twoFolders(BinderPlace place) {
+/// That several folders hold [place]'s binder, which, and what to do. It can't be given,
+/// or with [isRead] only to no other connection than those that have it. As HTML.
+String twoFolders(BinderPlace place, {bool isRead = false}) {
   final two = place.holding.length == 2;
-  return '${two ? 'Two' : '${place.holding.length}'} folders hold this binder, so it can&#39;t be given: ${foldersOf(place.holding)}. '
+  return '${two ? 'Two' : '${place.holding.length}'} folders hold this binder${isRead ? '' : ', so it can&#39;t be given'}: ${foldersOf(place.holding)}. '
+      '${isRead ? 'Each connection keeps the folder it was allowed in, and no other can be allowed the binder now. For that: ' : ''}'
       '${place.areChosen ? 'Keep one of them and remove the other${two ? '' : 's'} from the chosen folders' : 'Keep one of them in the storage folder, move the other${two ? '' : 's'} out of it'}, and load this page again.';
 }
 
