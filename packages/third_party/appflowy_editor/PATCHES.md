@@ -370,7 +370,8 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Files: `lib/src/editor/command/selection_commands.dart` (`deleteSelection`,
   `_deleteFromBlock`) and, in `lib/src/editor/editor_component/service/`,
   `keyboard_service_widget.dart` (`_getCurrentTextEditingValue`),
-  `shortcuts/character/insert_newline.dart` and `slash_command.dart`.
+  `shortcuts/character/insert_newline.dart` and `slash_command.dart`; and
+  `lib/src/service/internal_key_event_handlers/copy_paste_handler.dart` (Cut).
 - What: a selection that starts at a block without text (a divider, equation,
   image or table) leaves the caret at the start of the first line that is left
   of it, else of the line that comes in its place, else of an empty line, added
