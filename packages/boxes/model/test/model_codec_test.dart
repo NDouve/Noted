@@ -397,13 +397,14 @@ void main() {
   });
 
   test('two boxes are equal by value, an embedded file compared last', () {
-    ModelData withData(String data, [String title = 'a']) => decoded({'title': title, 'file': embeddedRef(data)});
+    ModelData withData(String data, [String title = 'a']) => decoded({'file': embeddedRef(data), 'title': title});
     final big = 'A' * 1000000, data = withData(big);
     debugLongCompared = 0;
     expect(data == withData(big, 'b'), isFalse);
     expect(debugLongCompared, 0);
     expect(data == withData('${big.substring(1)}B'), isFalse);
     expect(data == withData(big), isTrue);
+    expect(debugLongCompared, 2000000);
     expect(data.hashCode, withData(big).hashCode);
     final json = full();
     expect(decoded(json), decoded({for (final key in json.keys.toList().reversed) key: json[key]}));
