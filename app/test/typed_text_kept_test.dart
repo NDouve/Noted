@@ -19,6 +19,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/icloud_world.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/trouble_world.dart';
 
 /// Opens a draft in [c], as an editor does; it ends when it is committed.
@@ -192,6 +193,29 @@ void main() {
       expect(boxCount(readPage(file.readAsStringSync())), 1);
       expect(kept(), isEmpty);
     });
+  });
+
+  test('typed while the edits of an unreadable page are kept: it is in recovery too', () async {
+    final w = TroubleWorld();
+    await w.init();
+    addTearDown(w.dispose);
+    final nb = w.make();
+    await nb.load();
+    await nb.flush();
+    final c = nb.current!;
+    openDraft(c, addBox(c, 300));
+    final gate = Completer<void>();
+    final held = nb.recoveryStoreForTest!.transaction((_) => gate.future);
+    final file = w.pageFile(c.page.id)..writeAsStringSync('garbage');
+    final checking = nb.checkFile(file.path);
+    await realIoUntil(() => !c.hasOpenEditorCommits, 'the draft to be committed');
+    addBox(c, 600)(); // typed in a note: in the page at once, never a draft
+    gate.complete();
+    await held;
+    await checking;
+    expect((c.readOnly, boxCount(c.page)), (true, 2));
+    await nb.createPage();
+    expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [2]);
   });
 
   test('typed in a box in the frame after another device deleted it: it is on disk, flagged, after a restart', () async {

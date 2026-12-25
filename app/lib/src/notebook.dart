@@ -22964,14 +22964,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c == null || c.page.id != openId) return true;
     // An open draft goes in the page first, so it is kept with the edits.
     c.commitOpenEditors();
+    final kept = c.page;
     final known = _known[key];
-    final text = pageFileText(c.page, known);
+    final text = pageFileText(kept, known);
     // Already blocked: the page is read-only, so its entry is still current.
     // (A pull-only page has no edits to keep.)
     if (_diskBlockId != openId && text != known && !_pullOnly(loc)) {
       final st = _storeOf(loc);
       final s = _session;
-      final keep = _blockKeep = await _keepForRecovery(loc, st, c.page, session: s, seq: s?.seq ?? 0);
+      final keep = _blockKeep = await _keepForRecovery(loc, st, kept, session: s, seq: s?.seq ?? 0);
       // A recovery write that failed is the loud state, so leaving asks.
       if (s != null && identical(s, _session) && !keep.safe) {
         _troubleFrom(s, c.page, keep, reason: why == _downloadingWhy ? 'the page file is still downloading' : "its file couldn't be read", folderGone: false);
@@ -22979,18 +22980,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (_disposed) return true;
     if (_current?.page.id != openId) return true;
-    // A draft opened while that was kept is kept as well.
-    final before = c.page;
+    // What was typed while that was kept, in the page or in a draft, is kept as
+    // well: the page now is the one that must be in recovery.
     c.commitOpenEditors();
-    if (!identical(c.page, before)) return _blockOpen(loc, key, why, openId);
+    if (!identical(c.page, kept)) return _blockOpen(loc, key, why, openId);
     _diskBlockId = openId;
     _diskBlockWhy = why;
-    final kept = _blockKeep?.safe ?? true;
+    final safe = _blockKeep?.safe ?? true;
     _diskBlockReason = why == _downloadingWhy
-        ? (kept
+        ? (safe
               ? 'This page is read-only while its file downloads. Your edits are kept in recovery.'
               : 'This page is read-only while its file downloads. Your edits could not be kept in recovery, so they exist only on screen. Use Save a copy elsewhere or Copy page text.')
-        : kept
+        : safe
         ? 'This page is read-only: its file was replaced and $why. '
               'Your edits are kept in recovery. Put back a readable version, or open another page.'
         : 'This page is read-only: its file was replaced and $why. '
