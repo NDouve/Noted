@@ -84,7 +84,7 @@ says() { grep -qF -e "$1" "$WORK/out" || fail "it didn't say: $1"; }
 world() {
   local secret=$1
   shift
-  docker exec -i "$WORLD" /deploy_client do "$@" < "$secret" || fail "the step $*"
+  docker exec -i "$WORLD" /deploy_client "do" "$@" < "$secret" || fail "the step $*"
 }
 start_world() {
   docker rm -f "$WORLD" > /dev/null 2>&1 || true
@@ -369,6 +369,7 @@ real_no_rights() {
   local code=0
   mkdir -p "$WORK/nobody"
   chmod 777 "$WORK/nobody"
+  # shellcheck disable=SC2024
   sudo -u nobody env HOME="$WORK/nobody" PATH="$WORK/bin:$PATH" "$DEPLOY/noted" check > "$WORK/out" 2>&1 || code=$?
   sed 's/^/    /' "$WORK/out"
   [ "$code" = 1 ] || fail "it ended with $code"

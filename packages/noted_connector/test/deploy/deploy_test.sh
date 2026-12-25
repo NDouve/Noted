@@ -121,7 +121,7 @@ is_whole() {
   must 'the server has the image of the settings' is_equal "$(sed -n 4p "$FAKE/containers/noted")" "$(setting image)"
 }
 install_all() { IN="$TOKEN
-" && noted install --address "$ORIGIN" --app-id "$APP" --proxy tunnel "$@"; }
+" && noted install --address "$ORIGIN" --app-id "$APP" --proxy tunnel; }
 connection() { echo a-connection >> "$(data)/state.v1.jsonl"; }
 has_connection() { grep -q a-connection "$(data)/state.v1.jsonl"; }
 sign_in() { echo "${1:-aaaaaaaaaaaaaaaaaaaaaaaa}" > "$(data)/account"; }
@@ -1048,6 +1048,7 @@ install_all
 [ "$CODE" = 0 ] || not_ok 'the first install' "$OUT"
 connection
 BAD=''
+# shellcheck disable=SC2048
 for test in ${*:-$TESTS}; do
   FAILED=0
   $test

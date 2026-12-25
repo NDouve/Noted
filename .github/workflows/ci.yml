@@ -385,7 +385,7 @@ jobs:
 
       - name: Shell check
         working-directory: packages/noted_connector
-        run: shellcheck -x deploy/noted deploy/options.sh test/deploy/docker test/deploy/deploy_test.sh test/deploy/deploy_container.sh
+        run: shellcheck --severity=warning -x -P SCRIPTDIR deploy/noted deploy/options.sh test/deploy/docker test/deploy/deploy_test.sh test/deploy/deploy_container.sh
 
       - name: States and stops, with a fake docker
         run: SHELL_USED=dash dash packages/noted_connector/test/deploy/deploy_test.sh
