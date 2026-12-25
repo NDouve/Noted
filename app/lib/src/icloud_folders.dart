@@ -899,12 +899,13 @@ class IcloudFolders extends ChangeNotifier {
 
   /// Removes every entry that is none of [retained] (the paths of the binder
   /// folders, the standalone folders, the default page folder and the default
-  /// binder folder) and not an ancestor of one, by real path. The caller calls
+  /// binder folder) and not an ancestor of one, by real path. A folder picked or
+  /// made since the app started stays: what it was picked for may not be listed
+  /// yet; an unused one goes at the next launch. The caller calls
   /// it only once the 0164 hold lifted and `settings.json` and `binders.json`
   /// both read. Nothing is removed while `folder-access.json` is unreadable.
   Future<void> prune(Iterable<String> Function() retained) async {
     if (!active) return;
-    final seen = Map<String, int>.of(_generation);
     await start();
     final gone = <CloudFolderEntry>[];
     final ok = await _mutate((list) {
@@ -914,7 +915,7 @@ class IcloudFolders extends ChangeNotifier {
       final keep = <CloudFolderEntry>[];
       for (final e in list) {
         final ek = _k(e.path);
-        if (keys.any((k) => _isUnderKey(k, ek)) || (_generation[ek] ?? 0) != (seen[ek] ?? 0)) {
+        if (keys.any((k) => _isUnderKey(k, ek)) || _generation.containsKey(ek)) {
           keep.add(e);
         } else {
           gone.add(e);
