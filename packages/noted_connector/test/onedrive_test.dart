@@ -348,6 +348,8 @@ void main() {
   test('accountSwitch: another account gets none of the first one\'s folders, grants or copies', () async {
     final c = await connected();
     expect((await read(c)).$1, 'ok');
+    await done('bind', {'binder': 'b1', 'phrase': 'blue heron', 'fallback': 'nothing'});
+    expect((await read(c)).$1, isNot('ok'), reason: 'without the phrase');
     await done('microsoft-signout');
     microsoft.account = 'account-2';
     await signInToMicrosoft();
@@ -358,6 +360,9 @@ void main() {
     // The same folder, but of another account: it has to be given again.
     await choose('Noted/Trips');
     expect((await read(c)).$1, isNot('ok'));
+    // And without the first one's project phrase.
+    await done('grant', {'connection': bench.store.state.connections.keys.single, 'binder': 'b1', 'permission': 'read'});
+    expect((await read(c)).$1, 'ok');
   });
 
   test('a restricted copy that went from folder to folder during the call isn\'t missed', () async {

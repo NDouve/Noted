@@ -395,11 +395,14 @@ final class ConnectorState {
     }
   }
 
-  // For another storage or account: whatever was allowed was for the binders of the
-  // one before, and a binder there can have the id of one here.
+  // For another storage or account: whatever was set was for the binders of the one
+  // before, and a binder there can have the id of one here. The [filings] stay: each
+  // is of one folder of one account, and says when that comes back what was filed.
   ConnectorState get _withoutBinders => _with(
     folders: const {},
+    names: const {},
     defaults: const {},
+    bindings: const {},
     connections: {for (final c in connections.values) c.id: c._with(grants: const {})},
   );
 

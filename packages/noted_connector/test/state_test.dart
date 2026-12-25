@@ -136,6 +136,30 @@ void main() {
     );
     const text = 'QnV5IG1pbGsK'; // Buy milk
 
+    for (final (what, change) in [
+      ('another account', account('b')),
+      ('another storage', ('storage', {'kind': 'local'})),
+    ]) {
+      test('$what has no name, project phrase or fallback of the binders before it; the receipts stay', () {
+        final before = after([
+          ...chosen, ('bind', {'binder': 'b1', 'name': 'One', 'salt': 's', 'hash': 'h', 'fallback': 'nothing'}), //
+          filing('e1', 'pending', text: text), filing('e2', 'landed'),
+        ]);
+        expect([before.names, before.bindings], everyElement(contains('b1')));
+        final s = ConnectorState.after(before, 99, change.$1, change.$2);
+        expect([s.folders, s.names, s.defaults, s.bindings, s.connections['c1']!.grants], everyElement(isEmpty));
+        // Each is of one folder of one account, and keeps an entry from landing twice
+        // when that comes back.
+        expect(s.filings['c1']!.keys, ['e1', 'e2']);
+        // Nothing else says anything of that binder. The folders chosen on OneDrive
+        // are the account's, and go with it.
+        final json = (jsonDecode(jsonEncode(s.toJson())) as Map<String, Object?>)
+          ..remove('filings')
+          ..remove('oneDrive');
+        expect(jsonEncode(json), allOf(isNot(contains('b1')), isNot(contains('One'))));
+      });
+    }
+
     test('the receipts are kept in a snapshot, with a text only while the entry may still land', () {
       final s = after([...chosen, filing('e1', 'pending', text: text), filing('e2', 'pending', text: text), filing('e2', 'landed')]);
       final json = jsonDecode(jsonEncode(s.toJson())) as Map<String, Object?>;
