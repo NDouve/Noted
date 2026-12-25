@@ -38,7 +38,9 @@ final class DataFolder {
   factory DataFolder.open(String path, {bool create = false, String? binders}) {
     if (_posix) _umask(0x3f); // 0077
     final folder = Directory(path).absolute;
-    if (!_check(folder.path, create: create, binders: binders)) folder.createSync(recursive: true);
+    if (!_check(folder.path, create: create, binders: binders)) {
+      folder.createSync(recursive: true);
+    }
     final real = folder.resolveSymbolicLinksSync();
     // A lock of macOS and Linux doesn't exclude its own process.
     if (!_held.add(real)) throw const DataFolderProblem(_inUse);

@@ -434,7 +434,7 @@ final List<Site> renameSites = [
   ),
   (
     'packages/noted_connector/lib/src/data_folder.dart',
-    'void replace(String from, String to) => folder.file(from).renameSync(folder.file(to).path);',
+    'folder.file(from).renameSync(folder.file(to).path);',
     1,
     'the journal\'s own `.new` file, read back and compared just before, over its state, heads or previous file in the connector\'s own data folder, whose lock one process holds; a repair or a compaction first keeps the state and heads it replaces under another name (a compaction in place of the ones kept before)',
   ),
