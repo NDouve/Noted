@@ -1817,11 +1817,13 @@ extension NotebookSteward on Notebook {
       );
 
   /// The note boxes File may target in binder [binderPath]: plain note boxes,
-  /// not encrypted, conflicted or read-only, on pages that aren't locked, as
-  /// (page, box, first line).
+  /// not encrypted, conflicted or read-only, on pages that aren't locked, and
+  /// whose content reads as a note, as (page, box, first line). With [route] (which
+  /// writes nothing into the box) one that doesn't read is a target too.
   Future<List<({String page, String box, String name})>> stewardFileTargets(
-    String binderPath,
-  ) async {
+    String binderPath, {
+    bool route = false,
+  }) async {
     final s = _stewardSection(binderPath);
     if (s == null) return const [];
     final out = <({String page, String box, String name})>[];
@@ -1850,7 +1852,8 @@ extension NotebookSteward on Notebook {
             n.typeId != 'noted.note' ||
             blocksAiWrite(n) ||
             isEncryptedBox(n) ||
-            n.dataVersion != 1) {
+            n.dataVersion != 1 ||
+            (!route && !_noteTakesBlocks(n))) {
           continue;
         }
         final first =
@@ -1870,9 +1873,30 @@ extension NotebookSteward on Notebook {
     return out;
   }
 
+  // Whether blocks can be appended to note box [n]: it decodes, and its document
+  // has the shape a note has (0303). Only for a box whose type is allowed there, at
+  // the version this build reads.
+  bool _noteTakesBlocks(BoxRecord n) {
+    final r = modules.codecs.resolve(n);
+    if (r is! LiveBox) return false;
+    final json = r.codec.encode(r.data);
+    return json is Map && unrecognizedDocumentShape(json.cast<String, Object?>()) == null;
+  }
+
+  // Whether a block marked with entry [entryId] is anywhere in [json], whatever
+  // its shape ([noteDocumentHasEntry] looks only where a note has blocks).
+  static bool _holdsEntryMark(Object? json, String entryId) => switch (json) {
+    final Map<Object?, Object?> m => m[stewardEntryAttribute] == entryId || m.values.any((v) => _holdsEntryMark(v, entryId)),
+    final List<Object?> l => l.any((v) => _holdsEntryMark(v, entryId)),
+    _ => false,
+  };
+
   /// Test seam: runs after File step (i) or (ii) lands; a throw stops File
   /// there (a crash).
   static Future<void> Function(String step)? fileStepHookForTest;
+
+  /// Test seam: told each note box whose data File decodes.
+  static void Function(BoxRecord box)? fileReadsNoteForTest;
 
   /// File entry [entryId] into note box [box] on page [page] (B6 of 0249's
   /// write, N6): (i) `filing` is set; (ii) every page of the binder is
@@ -1928,22 +1952,43 @@ extension NotebookSteward on Notebook {
         "A page of this binder can't be read now; try again.",
       );
     }
+    // The target is judged only in the file the append writes to: another file
+    // with its page id (a conflict copy, a copied folder) says nothing of it. The
+    // marker is looked for in every file.
+    final targetFile = Notebook._key(_storeOf(binderPath).pathFor(target.page));
     var marked = false;
     var targetThere = false;
+    var targetUnreadable = false;
+    var targetHeld = false; // there, but this build may not decode it now
+    var targetEncrypted = false;
+    var damagedHolds = false; // a note that doesn't read as one holds the marker
     for (final f in inputs.files) {
       // Note boxes are decoded only where the type is available, at the version
       // this build reads (invariant 2, 0166).
-      if (!_stewardTypeAllowedOn(f.page!, 'noted.note')) continue;
+      final allowed = _stewardTypeAllowedOn(f.page!, 'noted.note');
       for (final n in f.page!.nodes) {
-        if (n is! BoxRecord || n.typeId != 'noted.note' || isEncryptedBox(n)) {
+        if (n is! BoxRecord) continue;
+        final isTarget = f.page!.id == target.page && n.id == target.box && Notebook._key(f.path) == targetFile;
+        if (isEncryptedBox(n)) {
+          if (isTarget) targetEncrypted = true;
           continue;
         }
-        if (n.dataVersion != 1) continue;
-        if (f.page!.id == target.page && n.id == target.box) targetThere = true;
+        if (n.typeId != 'noted.note') continue;
+        if (!allowed || n.dataVersion != 1) {
+          if (isTarget) targetHeld = true;
+          continue;
+        }
+        fileReadsNoteForTest?.call(n);
+        if (isTarget) {
+          targetThere = true;
+          targetUnreadable = !_noteTakesBlocks(n);
+        }
         try {
           final d = n.data?.decode();
           if (d is Map && noteDocumentHasEntry(d['document'], entryId)) {
             marked = true;
+          } else if (_holdsEntryMark(d, entryId)) {
+            damagedHolds = true;
           }
         } on Object {
           // Not a note it can read.
@@ -1951,18 +1996,40 @@ extension NotebookSteward on Notebook {
       }
     }
     if (!marked) {
-      if (!targetThere) {
-        // The target is gone and no block has the marker: the user picks again.
+      // It may hold the entry already, and can read again: the marker stays.
+      if (targetHeld) {
+        throw const NotebookException(
+          "The note box it was being filed into can't be read now. Try again later.",
+        );
+      }
+      // The marker goes: the user picks again.
+      Future<Never> pickAnother(String why) async {
         await _stewardInboxWrite(
           binderPath,
           (d) => d.findEntry(entryId)?.filing == null
               ? null
               : d.withoutFiling(entryId),
         );
-        throw const NotebookException(
-          'The box it was being filed into is gone. Pick another.',
+        throw NotebookException('$why Pick another.');
+      }
+
+      if (!targetThere) {
+        // An encrypted note never reads here, so keeping the marker would hold
+        // the entry for good: it may be filed twice, but is never lost.
+        await pickAnother(
+          targetEncrypted
+              ? 'The note box it was being filed into is encrypted.'
+              : 'The box it was being filed into is gone.',
         );
       }
+      // It may be filed already, in a note that can't be read: appended again it
+      // would be there twice. The marker stays until that note reads.
+      if (damagedHolds) {
+        throw const NotebookException("The note box couldn't be changed.");
+      }
+      // The refusal is certain and the entry is in no note.
+      const refused = "The note box couldn't be changed.";
+      if (targetUnreadable) await pickAnother(refused);
       final blocks = stewardEntryBlocks(entry);
       // Set only when the closure refused the box's shape: nothing was
       // published, so the marker can go (any other failure may have landed).
@@ -1977,7 +2044,7 @@ extension NotebookSteward on Notebook {
         if (json is! Map) return null;
         // Content of a shape it doesn't recognize is never replaced: refused.
         if (unrecognizedDocumentShape(json.cast<String, Object?>()) != null) {
-          shapeRefused = true;
+          shapeRefused = !_holdsEntryMark(json, entryId);
           return null;
         }
         final doc = json['document'] is Map
@@ -1994,17 +2061,7 @@ extension NotebookSteward on Notebook {
         }, 1);
       });
       if (!ok) {
-        if (shapeRefused) {
-          await _stewardInboxWrite(
-            binderPath,
-            (d) => d.findEntry(entryId)?.filing == null
-                ? null
-                : d.withoutFiling(entryId),
-          );
-          throw const NotebookException(
-            "The note box couldn't be changed. Pick another.",
-          );
-        }
+        if (shapeRefused) await pickAnother(refused);
         throw const NotebookException("The note box couldn't be changed.");
       }
       await fileStepHookForTest?.call('ii');

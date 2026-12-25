@@ -12,11 +12,14 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
+import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/busy_retry.dart';
+import 'support/spy_ai_module.dart';
 import 'support/spy_modules.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
@@ -30,11 +33,11 @@ void main() {
   late ModuleRegistry modules;
   final sep = Platform.pathSeparator;
 
-  Future<void> start() async {
+  Future<void> start({ModuleRegistry? use}) async {
     root = await Directory.systemTemp.createTemp('noted_disallowed_merge');
     dir = await Directory('${root.path}${sep}pages').create();
     binderDir = await Directory('${root.path}${sep}Work').create();
-    modules = spyModules();
+    modules = use ?? spyModules();
     nb = Notebook(
       PageStore(dir),
       modules,
@@ -222,6 +225,71 @@ void main() {
       expectMergedHeader(saved);
       expect(SpyCalls.total(spyDrawing), 0);
     });
+  });
+
+  // ------------------------------------------------------------------------
+  // 3. With an undo step on the page, the history compares the page before and
+  // after an outside change, and asks a box type with settings whether only
+  // those differ. The change that disallows the type is compared under its own
+  // restrictions (R-4 of the 2026-12-23 invariants review).
+
+  for (final by in ['the watcher', 'mergeRemote']) {
+    for (final disallow in [true, false]) {
+      test('3 an undo step, and by $by a new version of an AI box${disallow ? ', disallowed with it: never decoded' : ' (guard: compared when allowed)'}', () async {
+        final spy = SpyAiCodec();
+        await start(
+          use: ModuleRegistry()
+            ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+            ..register(SpyAiModule(spy)),
+        );
+        final id = nb.currentId!;
+        final c = nb.current!;
+        const codec = AiCodec();
+        c.insertBox(createBox(codec, const Bounds(20, 20, 300, 200)).withId(boxId));
+        await nb.flush();
+        final base = readFile(pathIn(dir, id));
+        final next = commitBox(boxOf(base), codec, codec.decode({...codec.encode(codec.create())! as Map<String, Object?>, 'x': 1}, 1));
+        var theirs = base.replaceNode(next);
+        if (disallow) theirs = theirs.withMeta(theirs.meta.withBoxType(aiBoxTypeId, false));
+        spy.decodes = 0;
+        if (by == 'mergeRemote') {
+          final r = await nb.mergeRemote(pathIn(dir, id), bytes(base), bytes(theirs));
+          expect(r.outcome, RemoteMergeOutcome.merged, reason: '$r');
+        } else {
+          await busyRetry(() => other.save(theirs));
+          await nb.checkFile(pathIn(dir, id));
+        }
+        await pump();
+        expect(boxOf(c.page).rev, next.rev, reason: 'taken in');
+        expect(c.disallowedTypes, disallow ? {aiBoxTypeId} : isEmpty, reason: 'the exact set after it');
+        expect(spy.decodes, disallow ? 0 : greaterThan(0));
+      });
+    }
+  }
+
+  test('3 an outside change that fails on the open page leaves the exact set in force, not the union with its header', () async {
+    final spy = SpyAiCodec();
+    await start(
+      use: ModuleRegistry()
+        ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+        ..register(DrawingModule())
+        ..register(SpyAiModule(spy)),
+    );
+    final id = nb.currentId!;
+    final c = nb.current!;
+    const codec = AiCodec();
+    c.insertBox(createBox(codec, const Bounds(20, 20, 300, 200)).withId(boxId));
+    await nb.flush();
+    final base = readFile(pathIn(dir, id));
+    final next = commitBox(boxOf(base), codec, codec.decode({...codec.encode(codec.create())! as Map<String, Object?>, 'x': 1}, 1));
+    final page = base.replaceNode(next);
+    final theirs = page.withMeta(page.meta.withBoxType(DrawingCodec.id, false));
+    spy.failSettings = true;
+    final r = await nb.mergeRemote(pathIn(dir, id), bytes(base), bytes(theirs));
+    expect(r.outcome, RemoteMergeOutcome.refused, reason: '$r');
+    expect(boxOf(c.page).rev, boxOf(base).rev, reason: 'nothing was taken in');
+    expect(c.disallowedTypes, isEmpty, reason: 'the page allows the drawing still');
+    spy.failSettings = false;
   });
 
   // ------------------------------------------------------------------------

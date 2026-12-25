@@ -15,6 +15,19 @@ BoxRecord withRawRecords(BoxRecord b, String field) {
   return BoxRecord.tryRead(fields, fields.toRaw())!;
 }
 
+/// A box of a type this build doesn't know whose data is [depth] nested arrays.
+/// At 506 a page with it reads, and one that records it as another box's
+/// conflicting version is nested deeper than the page reader goes.
+BoxRecord nestedBox(String id, String rev, {int depth = 506}) => BoxRecord.create(
+  id: id,
+  typeId: 'test.unknown',
+  dataVersion: 1,
+  bounds: const Bounds(600, 10, 100, 40),
+  data: RawJson.trusted('${'[' * depth}1${']' * depth}'),
+  snapshotText: rev,
+  rev: rev,
+);
+
 /// The `conflicts` of box [id] of the page in [file], as written.
 String? rawRecords(File file, String id) =>
     (readPage(file.readAsStringSync()).node(id)! as BoxRecord).noted['conflicts']?.text;

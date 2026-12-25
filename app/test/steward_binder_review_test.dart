@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -233,25 +234,269 @@ void main() {
         writeInto(away, [damaged]);
         await nb.reopenForTest(binderPath);
         final before = pageFile(away).readAsStringSync();
+        final steps = <String>[];
+        NotebookSteward.fileStepHookForTest = (step) async => steps.add(step);
+        addTearDown(() => NotebookSteward.fileStepHookForTest = null);
         await expectLater(
           nb.fileStewardEntry(binderPath, entry.id, page: away, box: damaged.id),
-          throwsA(isA<NotebookException>().having((x) => x.message, 'message', contains("couldn't be changed"))),
+          throwsA(isA<NotebookException>()),
         );
+        NotebookSteward.fileStepHookForTest = null;
+        // File doesn't offer it; Route, which writes nothing there, does.
+        expect([for (final x in await nb.stewardFileTargets(binderPath)) x.box], isNot(contains(damaged.id)));
+        expect([for (final x in await nb.stewardFileTargets(binderPath, route: true)) x.box], contains(damaged.id));
         expect(pageFile(away).readAsStringSync(), before);
         expect(before, contains('recover me'));
         final left = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!;
         expect(left.status, isNot('filed'));
         // Not stuck on the damaged box: the user picks another, and it files once.
-        // (A document that is not an object never reaches the closure: the box
-        // doesn't decode, so that refusal keeps the marker, as any other failure.)
-        if (!e.key.startsWith('children')) return;
         expect(left.filing, isNull);
+        expect(steps, isEmpty, reason: 'refused before the marker is recorded');
         await nb.fileStewardEntry(binderPath, entry.id, page: home, box: healthy.id);
         final done = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!;
         expect(done.status, 'filed');
         expect(pageFile(away).readAsStringSync(), before);
       });
+
+      // 2026-12-21 run-diff-2 R-5: the target is damaged after the marker was recorded.
+      for (final holds in [false, true]) {
+        test('a target whose ${e.key} once it was chosen${holds ? ', holding the entry already: it stays chosen, and is never filed twice' : ': another can be chosen, and the entry is filed once'}', () async {
+          final code = await nb.connectBinderSteward(binderPath, 'Mine');
+          expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
+          final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
+          final healthy = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+          nb.current!.insertBox(healthy);
+          final away = await nb.createPage(binderPath: binderPath);
+          await nb.open(home);
+          await nb.flush();
+          final target = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 300, 40));
+          writeInto(away, [target]);
+          await nb.reopenForTest(binderPath);
+          // The marker is recorded, and Noted stops there.
+          NotebookSteward.fileStepHookForTest = (step) async => throw StateError(step);
+          addTearDown(() => NotebookSteward.fileStepHookForTest = null);
+          await expectLater(nb.fileStewardEntry(binderPath, entry.id, page: away, box: target.id), throwsStateError);
+          NotebookSteward.fileStepHookForTest = null;
+          final blocks = stewardEntryBlocks(entry);
+          final data = !holds
+              ? e.value
+              : e.key.startsWith('children')
+              ? {
+                  'document': {'type': 'page', 'children': {'0': blocks.first}},
+                }
+              : {'document': blocks};
+          final p = disk(away);
+          pageFile(away).writeAsStringSync(
+            writePage(p.replaceNode((p.node(target.id)! as BoxRecord).withContent(data: RawJson.encode(data), dataVersion: 1, snapshotText: '', newRev: 'r-damaged'))),
+          );
+          await nb.reopenForTest(binderPath);
+          final before = pageFile(away).readAsStringSync();
+
+          await expectLater(
+            nb.fileStewardEntry(binderPath, entry.id),
+            throwsA(isA<NotebookException>().having((x) => x.message, 'message', contains("couldn't be changed"))),
+          );
+
+          expect(pageFile(away).readAsStringSync(), before);
+          final left = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!;
+          expect(left.status, isNot('filed'));
+          if (holds) {
+            expect(left.filing, (page: away, box: target.id));
+            return;
+          }
+          expect(left.filing, isNull);
+          await nb.fileStewardEntry(binderPath, entry.id, page: home, box: healthy.id);
+          expect((await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!.status, 'filed');
+          expect(stewardEntryAttribute.allMatches(disk(home).node(healthy.id)!.toRaw().toString()), hasLength(1));
+          expect(pageFile(away).readAsStringSync(), before);
+        });
+      }
     }
+  });
+
+  // The entry is in the target, and Noted stopped before it was marked filed.
+  group('File finishes into a target this build may not decode', () {
+    Map<String, dynamic> nodeOf(Map<String, dynamic> top, String box) =>
+        (top['nodes'] as List).cast<Map<String, dynamic>>().firstWhere((n) => n['id'] == box);
+
+    const held = "The note box it was being filed into can't be read now. Try again later.";
+    const encrypted = 'The note box it was being filed into is encrypted. Pick another.';
+    const gone = 'The box it was being filed into is gone. Pick another.';
+    for (final (what, message, change) in <(String, String, void Function(Map<String, dynamic> top, String box))>[
+      ('is of a newer data version', held, (top, box) => (nodeOf(top, box)['noted'] as Map)['v'] = 99),
+      ('is on a page that disallows notes', held, (top, box) => (top['noted'] as Map)['boxTypes'] = {'noted.note': false}),
+      ('is encrypted', encrypted, (top, box) => (nodeOf(top, box)['noted'] as Map)['encrypted'] = true),
+      ('is encrypted, on a page that disallows notes', encrypted, (top, box) {
+        (nodeOf(top, box)['noted'] as Map)['encrypted'] = true;
+        (top['noted'] as Map)['boxTypes'] = {'noted.note': false};
+      }),
+      ('is gone', gone, (top, box) => (top['nodes'] as List).removeWhere((n) => (n as Map)['id'] == box)),
+      ('is no longer a note box', gone, (top, box) => (nodeOf(top, box)['noted'] as Map)['type'] = 'x.unknown'),
+    ]) {
+      test('a target that $what: ${message == held ? 'it stays chosen, and is filed once when it reads again' : 'the user is told, and another can be chosen'}; it is never decoded', () async {
+        final code = await nb.connectBinderSteward(binderPath, 'Mine');
+        expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
+        final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
+        final healthy = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+        nb.current!.insertBox(healthy);
+        final away = await nb.createPage(binderPath: binderPath);
+        await nb.open(home);
+        await nb.flush();
+        final target = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 300, 40));
+        writeInto(away, [target]);
+        await nb.reopenForTest(binderPath);
+        NotebookSteward.fileStepHookForTest = (step) async {
+          if (step == 'ii') throw StateError(step);
+        };
+        addTearDown(() => NotebookSteward.fileStepHookForTest = null);
+        await expectLater(nb.fileStewardEntry(binderPath, entry.id, page: away, box: target.id), throwsStateError);
+        NotebookSteward.fileStepHookForTest = null;
+        final readable = pageFile(away).readAsStringSync();
+        expect(stewardEntryAttribute.allMatches(readable), hasLength(1), reason: 'the entry is in the target');
+        final top = jsonDecode(readable) as Map<String, dynamic>;
+        change(top, target.id);
+        pageFile(away).writeAsStringSync(jsonEncode(top));
+        await nb.reopenForTest(binderPath);
+        final before = pageFile(away).readAsStringSync();
+        final read = <String>[];
+        NotebookSteward.fileReadsNoteForTest = (b) => read.add(b.id);
+        addTearDown(() => NotebookSteward.fileReadsNoteForTest = null);
+
+        await expectLater(
+          nb.fileStewardEntry(binderPath, entry.id),
+          throwsA(isA<NotebookException>().having((x) => x.message, 'message', message)),
+        );
+
+        expect(read, contains(healthy.id));
+        expect(read, isNot(contains(target.id)));
+        expect(pageFile(away).readAsStringSync(), before);
+        Future<StewardEntry> now() async => (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!;
+        expect((await now()).status, isNot('filed'));
+        expect((await now()).filing, message == held ? (page: away, box: target.id) : null);
+        if (message == held) {
+          pageFile(away).writeAsStringSync(readable);
+          await nb.reopenForTest(binderPath);
+          await nb.fileStewardEntry(binderPath, entry.id);
+          expect((await now()).filed, (page: away, box: target.id));
+          expect(pageFile(away).readAsStringSync(), readable, reason: 'not appended again');
+        } else {
+          await nb.fileStewardEntry(binderPath, entry.id, page: home, box: healthy.id);
+          expect((await now()).status, 'filed');
+        }
+      });
+    }
+
+    // The target page's file is one, copies of it with the same page id others:
+    // only the one File writes to says whether the target reads.
+    Future<({StewardEntry entry, BoxRecord healthy, BoxRecord target, String away, File copy})> withTarget() async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
+      final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
+      final healthy = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(healthy);
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      final target = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 300, 40));
+      writeInto(away, [target]);
+      await nb.reopenForTest(binderPath);
+      return (entry: entry, healthy: healthy, target: target, away: away, copy: File('$binderPath/Copy of a page.canvas'));
+    }
+
+    String changed(String text, void Function(Map<String, dynamic> top) change) {
+      final top = jsonDecode(text) as Map<String, dynamic>;
+      change(top);
+      return jsonEncode(top);
+    }
+
+    Future<StewardEntry> entryNow(String id) async => (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(id)!;
+
+    // Records the marker and stops.
+    Future<void> choose(String entry, String page, String box) async {
+      NotebookSteward.fileStepHookForTest = (step) async => throw StateError(step);
+      addTearDown(() => NotebookSteward.fileStepHookForTest = null);
+      await expectLater(nb.fileStewardEntry(binderPath, entry, page: page, box: box), throwsStateError);
+      NotebookSteward.fileStepHookForTest = null;
+    }
+
+    for (final (what, change) in <(String, void Function(Map<String, dynamic> top, String box))>[
+      ('holds the box at a newer version', (top, box) => (nodeOf(top, box)['noted'] as Map)['v'] = 99),
+      ('disallows notes', (top, box) => (top['noted'] as Map)['boxTypes'] = {'noted.note': false}),
+      ('holds the box encrypted', (top, box) => (nodeOf(top, box)['noted'] as Map)['encrypted'] = true),
+      ('holds the box damaged', (top, box) => (nodeOf(top, box)['noted'] as Map)['data'] = {'document': <Object?>[]}),
+    ]) {
+      test('a copy of the target\'s page that $what: the entry is filed once, in the target', () async {
+        final t = await withTarget();
+        final copied = changed(pageFile(t.away).readAsStringSync(), (top) => change(top, t.target.id));
+        t.copy.writeAsStringSync(copied);
+
+        await nb.fileStewardEntry(binderPath, t.entry.id, page: t.away, box: t.target.id);
+
+        expect((await entryNow(t.entry.id)).filed, (page: t.away, box: t.target.id));
+        expect(stewardEntryAttribute.allMatches(pageFile(t.away).readAsStringSync()), hasLength(1));
+        expect(t.copy.readAsStringSync(), copied);
+      });
+    }
+
+    test('a readable copy of the page of a target that can\'t be read now: the target stays chosen, nothing is written', () async {
+      final t = await withTarget();
+      await choose(t.entry.id, t.away, t.target.id);
+      final readable = pageFile(t.away).readAsStringSync();
+      final held99 = changed(readable, (top) => (nodeOf(top, t.target.id)['noted'] as Map)['v'] = 99);
+      pageFile(t.away).writeAsStringSync(held99);
+      t.copy.writeAsStringSync(readable);
+
+      await expectLater(
+        nb.fileStewardEntry(binderPath, t.entry.id),
+        throwsA(isA<NotebookException>().having((x) => x.message, 'message', held)),
+      );
+
+      expect((await entryNow(t.entry.id)).filing, (page: t.away, box: t.target.id));
+      expect(pageFile(t.away).readAsStringSync(), held99);
+      expect(t.copy.readAsStringSync(), readable);
+    });
+
+    test('only a copy of the target\'s page is left: the user picks again, and the entry is filed there', () async {
+      final t = await withTarget();
+      await choose(t.entry.id, t.away, t.target.id);
+      final text = pageFile(t.away).readAsStringSync();
+      t.copy.writeAsStringSync(text);
+      pageFile(t.away).deleteSync();
+
+      await expectLater(
+        nb.fileStewardEntry(binderPath, t.entry.id),
+        throwsA(isA<NotebookException>().having((x) => x.message, 'message', gone)),
+      );
+
+      expect((await entryNow(t.entry.id)).filing, isNull);
+      await nb.fileStewardEntry(binderPath, t.entry.id, page: home, box: t.healthy.id);
+      expect((await entryNow(t.entry.id)).filed, (page: home, box: t.healthy.id));
+      expect(t.copy.readAsStringSync(), text);
+    });
+
+    test('the entry is in another note while the target can\'t be read now: it is finished as filed, and nothing is appended', () async {
+      final t = await withTarget();
+      await choose(t.entry.id, t.away, t.target.id);
+      pageFile(t.away).writeAsStringSync(
+        changed(pageFile(t.away).readAsStringSync(), (top) => (nodeOf(top, t.target.id)['noted'] as Map)['v'] = 99),
+      );
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      writeInto(other, [
+        rawBox('noted.note', 1, {
+          'document': {'type': 'page', 'children': stewardEntryBlocks(t.entry)},
+        }),
+      ]);
+      await nb.reopenForTest(binderPath);
+      final before = [for (final p in [t.away, other]) pageFile(p).readAsStringSync()];
+
+      await nb.fileStewardEntry(binderPath, t.entry.id);
+
+      expect((await entryNow(t.entry.id)).status, 'filed');
+      expect([for (final p in [t.away, other]) pageFile(p).readAsStringSync()], before);
+      expect(disk(home).node(t.healthy.id)!.toRaw().toString(), isNot(contains(stewardEntryAttribute)));
+    });
   });
 
   // Area 2, R-6: a recorded version this build can't read holds what a conflict

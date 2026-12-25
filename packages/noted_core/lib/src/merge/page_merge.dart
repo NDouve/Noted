@@ -57,7 +57,7 @@ final class PageMerge {
 ///
 /// A recorded version this build can't read is never combined: before the
 /// result is published or shown, the caller asks [mergeLosesRecord] and refuses
-/// a merge that drops one.
+/// a merge that drops one, or that nests deeper than the page reader goes.
 PageMerge mergePage(
   NotedPage base,
   NotedPage mine,
