@@ -32,7 +32,7 @@ final class TestStorage implements ConnectorStorage {
   bool canFile = true;
 
   @override
-  Future<List<FoundBinder>> discover() => _local.discover();
+  Future<FoundBinders> discover() => _local.discover();
 
   @override
   Future<List<BinderFolder>> read(List<Grant> grants) async {

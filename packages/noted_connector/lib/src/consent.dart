@@ -8,6 +8,8 @@ import 'authority.dart';
 import 'clients.dart';
 import 'owner_sessions.dart';
 import 'pages.dart';
+import 'state.dart';
+import 'storage.dart';
 import 'store.dart';
 import 'tokens.dart';
 import 'web.dart';
@@ -32,14 +34,16 @@ Map<String, String> setCookie(String name, String value) => {'set-cookie': '$nam
 /// `GET` and `POST /authorize`: the owner signs in and allows a client, or not.
 /// A `GET` never gives anything.
 final class ConsentPages {
-  ConsentPages(this._store, this._authority, this._sessions, this._binderNames);
+  ConsentPages(this._store, this._authority, this._sessions, this._discover);
 
   final ConnectorStore _store;
   final Authority _authority;
   final OwnerSessions _sessions;
 
-  /// The names of the binders that can be read now, by id.
-  final Future<Map<String, String>> Function() _binderNames;
+  final Future<FoundBinders> Function() _discover;
+
+  // What each page said the AI gets.
+  final Expando<String> _shown = Expando();
 
   Future<Reply> show(WebRequest request) async {
     final (:visit, :headers) = visitOf(request);
@@ -58,7 +62,7 @@ final class ConsentPages {
     final pending = _authority.pendingOf(form['transaction'] ?? '', visit);
     final csrf = form['csrf'] ?? '';
     if (pending == null) {
-      return ownerPage('Can\'t connect', notice('This page is no longer valid. Start again in the app you were connecting.'), status: 400);
+      return ownerPage('Can\'t connect', notice(_gone), status: 400);
     }
     final session = _sessions.of(request.cookie(ownerCookie));
     final action = form['action'];
@@ -72,12 +76,21 @@ final class ConsentPages {
     if (session == null) return _signIn(pending, visit, problem: _expired, status: 403);
     if (!session.useForm(csrf)) return _consent(pending, session, problem: _expired, status: 403);
     if (action == 'deny') return _leave(_authority.deny(pending));
+    final found = await _discover();
+    // From here to the change nothing else runs.
+    if (_authority.pendingOf(pending.id, visit) == null) {
+      return ownerPage('Can\'t connect', notice(_gone), status: 400);
+    }
+    if (_sessions.of(request.cookie(ownerCookie)) == null) return _signIn(pending, visit, problem: _expired, status: 403);
     // The owner allows what the page showed, not what was changed since.
-    if (form['revision'] != '${_store.state.revision}') {
+    final now = _gets(_store.state, found);
+    if (form['revision'] != '${_store.state.revision}' || !now.canAllow || now.list != _shown[pending]) {
       return _consent(pending, session, problem: 'The settings changed. This is what the AI gets now.', status: 409);
     }
     return _leave(_authority.allow(pending));
   }
+
+  static const String _gone = 'This page is no longer valid. Start again in the app you were connecting.';
 
   /// What a wrong owner key is answered.
   static const String wrongKey = 'That isn\'t the owner key.';
@@ -105,34 +118,47 @@ final class ConsentPages {
     int status = 200,
     Map<String, String> headers = const {},
   }) async {
-    final names = await _binderNames();
+    final found = await _discover();
     // Read after the wait, with the revision the form carries.
     final state = _store.state;
+    final (:list, :canAllow) = _gets(state, found);
+    _shown[p] = list;
+    return ownerPage(
+      'Connect an AI to Noted',
+      '${problem == null ? '' : notice(problem)}${_who(p)}'
+          '<h2>What it gets</h2>'
+          '${list.isEmpty ? '<p>No binder yet. Choose binders in <a href="/setup">setup</a>.</p>' : '<ul>$list</ul>'}'
+          '${canAllow ? '' : notice('Nothing can be allowed while two folders hold one binder. Take the copy away, or remove the binder in setup.')}'
+          '<p class="muted">You can change this or revoke the connection in <a href="/setup">setup</a> at any time.</p>'
+          '<form method="post" action="/authorize" class="row">'
+          '${hiddenFields({'transaction': p.id, 'csrf': session.newForm(), 'revision': '${state.revision}'})}'
+          '<button name="action" value="deny">Deny</button>'
+          '${canAllow ? '<button class="main" name="action" value="allow">Allow</button>' : ''}</form>',
+      status: status,
+      formTarget: _targetOf(p),
+      headers: headers,
+    );
+  }
+
+  // What a new connection gets, as list items, and whether all of it can be given.
+  static ({String list, bool canAllow}) _gets(ConnectorState state, FoundBinders found) {
+    var canAllow = true;
     String binder(String id, Permission permission) {
+      final place = found.placeOf(id, state.folders[id]);
+      if (place.isAmbiguous) {
+        canAllow = false;
+        return '<li>${shownName(place.holding.first.name)}: ${twoFolders(place)}</li>';
+      }
       final without = switch (state.bindings[id]?.fallback) {
         null => '',
         Fallback.nothing => ', only in chats with your project phrase',
         Fallback.readOnly when permission == Permission.read => '',
         Fallback.readOnly => ', without your project phrase only read',
       };
-      return '<li>${shownName(names[id] ?? '', fallback: 'A binder that can\'t be read now')}: ${permissionText(permission)}$without</li>';
+      return '<li>${shownName(place.at?.name ?? '', fallback: 'A binder that can\'t be read now')}: ${permissionText(permission)}$without</li>';
     }
 
-    final list = [for (final d in state.defaults.entries) binder(d.key, d.value)].join();
-    return ownerPage(
-      'Connect an AI to Noted',
-      '${problem == null ? '' : notice(problem)}${_who(p)}'
-          '<h2>What it gets</h2>'
-          '${list.isEmpty ? '<p>No binder yet. Choose binders in <a href="/setup">setup</a>.</p>' : '<ul>$list</ul>'}'
-          '<p class="muted">You can change this or revoke the connection in <a href="/setup">setup</a> at any time.</p>'
-          '<form method="post" action="/authorize" class="row">'
-          '${hiddenFields({'transaction': p.id, 'csrf': session.newForm(), 'revision': '${state.revision}'})}'
-          '<button name="action" value="deny">Deny</button>'
-          '<button class="main" name="action" value="allow">Allow</button></form>',
-      status: status,
-      formTarget: _targetOf(p),
-      headers: headers,
-    );
+    return (list: [for (final d in state.defaults.entries) binder(d.key, d.value)].join(), canAllow: canAllow);
   }
 
   static String _targetOf(PendingConsent p) => Uri.parse(p.redirectUri).origin;
@@ -151,6 +177,14 @@ final class ConsentPages {
         'If someone sent you this link, choose Deny or close the page.</p>';
   }
 }
+
+/// That [place]'s binder can't be given, and which folders hold it. As HTML.
+String twoFolders(BinderPlace place) =>
+    '${place.holding.length == 2 ? 'Two' : '${place.holding.length}'} folders hold this binder, so it can&#39;t be given: '
+    '${foldersOf(place.holding)}. Keep one of them in the storage folder and move the others out of it.';
+
+/// The names of the folders of [binders], as HTML.
+String foldersOf(Iterable<FoundBinder> binders) => (binders.map((b) => shownName(folderNameOf(b.folderId))).toList()..sort()).join(', ');
 
 /// What [permission] allows, in words.
 String permissionText(Permission permission) => switch (permission) {

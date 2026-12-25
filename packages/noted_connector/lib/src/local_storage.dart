@@ -3,22 +3,21 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:noted_core/noted_core_read.dart' show AiAccess, Binder, binderFileName, isStewardCopyName;
 // Not exported by noted_core_read.dart, as in noted_mcp's library.dart.
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show stubTargetName;
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/stored_read.dart' show StoredBytes, StoredNotDownloaded, readStored;
+import 'package:noted_core/src/storage/stored_read.dart' show StoredBytes, readStored;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'storage.dart';
 
 /// Binder folders directly in one folder of this computer. It only reads.
 ///
-/// A folder id is `<binder id>/<folder name>`. A binder is found in that folder,
-/// or by its id where it was renamed to.
+/// A binder is found in the folder it was granted in, or by its id where that was
+/// renamed to ([folderFor]).
 final class LocalStorage implements ConnectorStorage {
   LocalStorage(this.root, {this.afterRead});
 
@@ -40,12 +39,13 @@ final class LocalStorage implements ConnectorStorage {
   InboxStore inbox(bool Function(InboxRequest request) stillGranted) => const NoInboxStore();
 
   @override
-  Future<List<FoundBinder>> discover() async {
+  Future<FoundBinders> discover() async {
     final out = <FoundBinder>[];
-    for (final f in await _readAll() ?? const <_Folder>[]) {
+    final folders = await _readAll() ?? const <_Folder>[];
+    for (final f in folders) {
       final binder = f.binder;
       if (binder == null) continue;
-      final folderId = '${binder.id}/${f.name}';
+      final folderId = f.id;
       final library = NotedLibrary.fromFolders([BinderFolder(binder.id, folderId, FolderState.listed, f.files ?? const {})]);
       out.add((
         binderId: binder.id,
@@ -54,34 +54,36 @@ final class LocalStorage implements ConnectorStorage {
         allGuarded: library.pages.isNotEmpty && library.pages.every((p) => p.locked || p.access == AiAccess.guarded),
       ));
     }
-    return out..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return FoundBinders(out, unreadable: _unreadable(folders));
   }
+
+  static Set<String> _unreadable(List<_Folder> folders) => {
+    for (final f in folders)
+      if (f.binder == null) f.name,
+  };
 
   @override
   Future<List<BinderFolder>> read(List<Grant> grants) async {
     final all = await _readAll();
     if (all == null) return [for (final g in grants) BinderFolder(g.binderId, g.folderId, FolderState.failed, const {})];
+    final ids = [
+      for (final f in all)
+        if (f.binder != null) f.id,
+    ];
+    final unreadable = _unreadable(all);
     final used = <_Folder>{};
     final out = <BinderFolder>[];
     for (final g in grants) {
-      final pinned = g.folderId.substring(g.folderId.lastIndexOf('/') + 1);
-      final at = all.where((f) => f.name == pinned).firstOrNull;
-      final holding = [
-        for (final f in all)
-          if (f.binder?.id == g.binderId) f,
-      ];
-      final _Folder? found;
-      if (at != null && holding.contains(at)) {
-        found = at;
-      } else if (holding.isEmpty) {
-        // Its binder file can't be read now: the pages still count as copies.
-        found = at != null && at.binder == null ? at : null;
-      } else if (holding.length == 1) {
-        found = holding.single;
-      } else {
+      final (:folderId, :holding) = folderFor(g.binderId, g.folderId, ids, unreadable);
+      if (folderId == null && holding.length > 1) {
         out.add(BinderFolder(g.binderId, g.folderId, FolderState.failed, const {}));
         continue;
       }
+      // With no folder that can be read, the granted one: it serves nothing without
+      // its binder file, and its pages count as copies.
+      final name = folderNameOf(folderId ?? g.folderId);
+      final found = all.where((f) => f.name == name && (folderId != null || f.binder == null)).firstOrNull;
       if (found == null || !used.add(found)) {
         out.add(BinderFolder(g.binderId, g.folderId, FolderState.absent, const {}));
         continue;
@@ -96,7 +98,9 @@ final class LocalStorage implements ConnectorStorage {
     return out;
   }
 
-  // Every folder in the root with a binder file, or null when it can't be listed.
+  // Every folder in the root with a binder file or pages, or null when it can't be
+  // listed. One without a binder file that can be read serves nothing, and its
+  // pages still count as copies.
   Future<List<_Folder>?> _readAll() async {
     try {
       final out = <_Folder>[];
@@ -105,7 +109,7 @@ final class LocalStorage implements ConnectorStorage {
         if (e is! Directory) continue;
         final name = _nameOf(e.path);
         final files = await _readFolder(e.path);
-        if (files != null && !files.containsKey(binderFileName)) continue;
+        if (files != null && files.isEmpty) continue;
         out.add(_Folder(name, files));
       }
       return out..sort((a, b) => a.name.compareTo(b.name));
@@ -115,22 +119,34 @@ final class LocalStorage implements ConnectorStorage {
   }
 
   // The page and binder files of a folder at one moment, or null when it can't be
-  // listed or never holds still.
+  // listed or never holds still. Read whole twice: what two passes in a row agree
+  // on was all there at once, between them. A file at a time wouldn't say
+  // that: an old binder file could come with a page saved under a new one.
   Future<Map<String, List<int>?>?> _readFolder(String path) async {
     try {
-      var before = await _namesIn(path);
+      var before = await _pass(path);
       for (var i = 0; i < _tries; i++) {
-        final files = <String, List<int>?>{
-          for (final n in before.entries) n.key: n.value ? await _readFile('$path${Platform.pathSeparator}${n.key}') : null,
-        };
-        final after = await _namesIn(path);
-        if (after.length == before.length && after.entries.every((n) => before[n.key] == n.value)) return files;
-        before = after;
+        final now = await _pass(path);
+        if (_same(before, now)) return now;
+        before = now;
       }
     } on FileSystemException {
       // Below.
     }
     return null;
+  }
+
+  // The files that count, by name, each read once. Null for one that can't be read
+  // now or isn't here: that one isn't fetched.
+  Future<Map<String, List<int>?>> _pass(String path) async {
+    final out = <String, List<int>?>{};
+    for (final n in (await _namesIn(path)).entries) {
+      final file = '$path${Platform.pathSeparator}${n.key}';
+      final read = n.value ? await readStored(file) : null;
+      out[n.key] = read is StoredBytes ? read.bytes : null;
+      if (read is StoredBytes) afterRead?.call(file);
+    }
+    return out;
   }
 
   // The files that count, by name; false for one that isn't a plain file.
@@ -149,22 +165,11 @@ final class LocalStorage implements ConnectorStorage {
 
   static bool _counts(String name) => name.endsWith('.canvas') || name == binderFileName || isStewardCopyName(name);
 
-  // The bytes of a file that was the same twice, or null.
-  Future<List<int>?> _readFile(String path) async {
-    for (var i = 0; i < _tries; i++) {
-      final first = await readStored(path);
-      if (first is StoredNotDownloaded) return null;
-      // Being replaced, or not ours to read.
-      if (first is! StoredBytes) continue;
-      afterRead?.call(path);
-      final second = await readStored(path);
-      if (second is StoredNotDownloaded) return null;
-      if (second is StoredBytes && _same(first.bytes, second.bytes)) return second.bytes;
-    }
-    return null;
-  }
+  static bool _same(Map<String, List<int>?> a, Map<String, List<int>?> b) =>
+      a.length == b.length && a.entries.every((f) => b.containsKey(f.key) && _sameBytes(f.value, b[f.key]));
 
-  static bool _same(Uint8List a, Uint8List b) {
+  static bool _sameBytes(List<int>? a, List<int>? b) {
+    if (a == null || b == null) return a == b;
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
       if (a[i] != b[i]) return false;
@@ -181,4 +186,7 @@ final class _Folder {
   final String name;
   final Map<String, List<int>?>? files;
   final Binder? binder;
+
+  /// Its folder id, when its binder can be read.
+  String get id => '${binder!.id}/$name';
 }

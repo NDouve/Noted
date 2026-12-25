@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
@@ -268,13 +269,33 @@ void main() {
       expect(body.indexOf(says), greaterThan(0));
     });
 
+    test('names the folder that is read, not a copy of it, and changes keep to that folder', () async {
+      await done('default', {'binder': 'b1', 'permission': 'read'});
+      bench.putBinder('b1', 'A copy', folder: 'A copy');
+      final body = (await owner.page()).body;
+      expect(body, allOf(contains('<h3>Trips</h3>'), isNot(contains('<h3>A copy</h3>'))));
+      expect(body, contains('Another folder holds a copy of this binder: A copy. Pages that are in both are given to no AI.'));
+      await done('default', {'binder': 'b1', 'permission': 'readAndFile'});
+      expect(bench.store.state.folders['b1'], 'b1/Trips');
+    });
+
+    test('doesn\'t take a copy for a chosen folder whose binder file can\'t be read for now', () async {
+      await done('default', {'binder': 'b1', 'permission': 'read'});
+      bench.putBinder('b1', 'A copy', folder: 'A copy');
+      final file = '${bench.root}/Trips/$binderFileName';
+      File(file).renameSync('${bench.root}/Trips/.$binderFileName.icloud');
+      expect((await owner.act('default', {'binder': 'b1', 'permission': 'readAndFile'})).status, 400);
+      expect((await owner.page()).body, isNot(contains('<h3>A copy</h3>')));
+    });
+
     test('shows two folders of one binder as a problem and offers neither; a binder that is gone can be removed', () async {
       await done('default', {'binder': 'b1', 'permission': 'read'});
       await done('default', {'binder': 'b2', 'permission': 'read'});
+      bench.binderFolder('Trips').renameSync('${bench.root}/Trips old');
       bench.putBinder('b1', 'Trips', folder: 'Trips copy');
       bench.binderFolder('Taxes').deleteSync(recursive: true);
       final body = (await owner.page()).body;
-      expect(body, contains('2 folders hold this binder: Trips, Trips copy.'));
+      expect(body, contains('Two folders hold this binder, so it can&#39;t be given: Trips copy, Trips old.'));
       expect(body, contains('A binder that can&#39;t be read now (Taxes)'));
       expect(body, isNot(anyOf(contains('value="default"'), contains('value="bind"'))));
       expect((await owner.act('default', {'binder': 'b1', 'permission': 'readAndFile'})).status, 400);

@@ -54,7 +54,11 @@ void main() {
     Directory('$root/Other').createSync();
     Directory('$root/Other/Deeper').createSync();
     File('$root/file.txt').writeAsStringSync('x');
-    expect(await storage.discover(), [
+    Directory('$root/Pages').createSync();
+    File('$root/Pages/$page1.canvas').writeAsStringSync('x');
+    final found = await storage.discover();
+    expect(found.unreadable, {'Pages'});
+    expect(found.all, [
       (binderId: 'b1', folderId: 'b1/One', name: 'Name of b1', allGuarded: false),
       (binderId: 'b2', folderId: 'b2/Two', name: 'Name of b2', allGuarded: true),
       (binderId: 'b3', folderId: 'b3/Empty', name: 'Name of b3', allGuarded: false),
@@ -95,7 +99,7 @@ void main() {
     final b = Binder.create(id: 'b9', title: 'Outside', color: binderPalette.first).withAiAccess(AiAccess.open);
     File('${outside.path}/$binderFileName').writeAsStringSync(b.write());
     await link('$root/Linked', outside.path);
-    expect(await storage.discover(), isEmpty);
+    expect((await storage.discover()).all, isEmpty);
     expect((await one('Linked', 'b9')).state, FolderState.absent);
 
     put('One', 'b1');
@@ -126,6 +130,80 @@ void main() {
     final files = (await one('One', 'b1')).files;
     expect(files, containsPair('$page1.canvas', null));
     expect(files, containsPair(stub, null), reason: 'a page is there that can\'t be read');
+  });
+
+  group('a page is not given out while a copy may be in a folder that can\'t be read for now:', () {
+    const copyIn = 'Two';
+    Future<bool> given(List<Grant> grants) async {
+      final tools = NotedTools.remote(NotedLibrary.fromFolders(await storage.read(grants)), {for (final g in grants) g.binderId: g.permission});
+      return !tools.readPage(page1).isError;
+    }
+
+    setUp(() {
+      put('One', 'b1', pages: [page(page1, 'Page')]);
+      put(copyIn, 'b2', pages: [page(page1, 'Page')]);
+    });
+    final binderFile = '$copyIn/$binderFileName';
+
+    test('its binder file is a stub', () async {
+      File('$root/$binderFile').deleteSync();
+      File('$root/$copyIn/.$binderFileName.icloud').writeAsStringSync('');
+      expect(await given([grant('One', 'b1')]), isFalse);
+      expect(await given([grant('One', 'b1'), grant(copyIn, 'b2')]), isFalse);
+    });
+
+    test('its binder file is not downloaded', () async {
+      debugMarkDataless('$root/$binderFile');
+      addTearDown(() => debugUnmarkDataless('$root/$binderFile'));
+      expect(await given([grant('One', 'b1')]), isFalse);
+    });
+
+    test('its binder file is missing, for this connection\'s grant and for another\'s', () async {
+      File('$root/$binderFile').deleteSync();
+      expect(await given([grant('One', 'b1'), grant(copyIn, 'b2')]), isFalse);
+      expect(await given([grant('One', 'b1')]), isFalse);
+      expect((await one(copyIn, 'b2')).state, FolderState.listed);
+      expect(await given([grant(copyIn, 'b2')]), isFalse, reason: 'it serves nothing itself');
+    });
+
+    test('it goes when that folder does', () async {
+      Directory('$root/$copyIn').deleteSync(recursive: true);
+      expect(await given([grant('One', 'b1'), grant(copyIn, 'b2')]), isTrue);
+    });
+  });
+
+  test('a copy isn\'t read in place of a granted folder whose binder file can\'t be read for now', () async {
+    put('One', 'b1');
+    put('One copy', 'b1', pages: [page(page1, 'Page')]);
+    File('$root/One/$binderFileName').renameSync('$root/One/.$binderFileName.icloud');
+    final read = await storage.read([grant('One', 'b1')]);
+    expect(NotedLibrary.fromFolders(read).page(page1), isNull);
+  });
+
+  test('a folder is read as it was at one moment: no old AI access beside newer pages', () async {
+    // In a file that a list gives last, so what decides its access is read before.
+    const child = 'a000000000000002';
+    for (final how in ['binder', 'parent page']) {
+      put('One', 'b1', pages: [page(page1, 'Parent')]);
+      final at = File('$root/One/z.canvas')..writeAsStringSync(writePage(page(child, 'Old', parent: page1)));
+      var changed = false;
+      storage = LocalStorage(
+        root,
+        afterRead: (path) {
+          if (changed || !path.endsWith('z.canvas')) return;
+          changed = true;
+          if (how == 'binder') {
+            put('One', 'b1', access: AiAccess.guarded);
+          } else {
+            put('One', 'b1', pages: [page(page1, 'Parent', ai: 'guarded')]);
+          }
+          at.writeAsStringSync(writePage(page(child, 'Said after Guarded', parent: page1)));
+        },
+      );
+      final p = NotedLibrary.fromFolders(await storage.read([grant('One', 'b1')])).page(child);
+      expect(changed, isTrue);
+      expect((how, p?.access, p?.title), anyOf((how, AiAccess.open, 'Old'), (how, AiAccess.guarded, 'Said after Guarded')));
+    }
   });
 
   test('a file that leaves this computer between its two reads is not fetched again', () async {
@@ -169,13 +247,13 @@ void main() {
     storage = LocalStorage(root, afterRead: (path) => File(path).writeAsStringSync('${n++}'));
     Directory('$root/One').deleteSync(recursive: true);
     put('One', 'b1');
-    expect((await storage.read([grant('One', 'b1')])).first.files[binderFileName], isNull);
+    expect((await one('One', 'b1')).state, FolderState.failed);
   });
 
   test('a root that can\'t be listed fails every grant', () async {
     Directory(root).deleteSync(recursive: true);
     expect((await one('One', 'b1')).state, FolderState.failed);
-    expect(await storage.discover(), isEmpty);
+    expect((await storage.discover()).all, isEmpty);
   });
 
   test('its inbox files nothing', () async {

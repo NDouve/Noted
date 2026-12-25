@@ -59,7 +59,7 @@ final class Connector {
     final server = await ConnectorServer.start(
       store: store,
       authority: authority,
-      consent: ConsentPages(store, authority, sessions, () async => {for (final b in await storage.discover()) b.binderId: b.name}),
+      consent: ConsentPages(store, authority, sessions, storage.discover),
       mcp: endpoint.handle,
       setup: (show: setup.show, answer: setup.answer),
       problem: problem,

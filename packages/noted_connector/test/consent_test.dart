@@ -66,6 +66,36 @@ void main() {
     expect(bench.store.state.connections.values.single.grants.keys, ['b1', 'b2']);
   });
 
+  group('a binder with two folders:', () {
+    setUp(() => bench.store.change('default', {'binder': 'b1', 'folder': 'b1/Trips', 'permission': 'read'}));
+    Future<Answer> asked() async => browser.post('/authorize', signIn(await browser.get(Client(bench).target())));
+
+    test('the page names the folder that is read, not a copy', () async {
+      bench.putBinder('b1', 'Zeta', folder: 'Zeta');
+      expect((await asked()).body, allOf(contains('<li>Trips: read</li>'), isNot(contains('Zeta'))));
+    });
+
+    test('neither is read, so the page says so and allows nothing', () async {
+      bench.binderFolder('Trips').renameSync('${bench.root}/Trips A');
+      bench.putBinder('b1', 'Zeta', folder: 'Trips B');
+      final page = await asked();
+      expect(page.body, contains('Two folders hold this binder, so it can&#39;t be given: Trips A, Trips B.'));
+      expect(page.body, isNot(contains('value="allow"')));
+      expect((await browser.post('/authorize', press(page, 'allow'))).status, 409);
+      expect(connections(), 0);
+    });
+
+    test('the second comes while the page is shown: nothing is allowed until it was shown again', () async {
+      bench.binderFolder('Trips').renameSync('${bench.root}/Trips A');
+      final page = await asked();
+      expect(page.body, contains('<li>Trips: read</li>'));
+      bench.putBinder('b1', 'Zeta', folder: 'Trips B');
+      final again = await browser.post('/authorize', press(page, 'allow'));
+      expect((again.status, connections()), (409, 0));
+      expect(again.body, contains('Two folders hold this binder'));
+    });
+  });
+
   test('settings changed since the page was shown: nothing is given, and the page is shown again', () async {
     final page = await browser.post('/authorize', signIn(await browser.get(Client(bench).target())));
     bench.store.change('default', {'binder': 'b2', 'folder': 'Taxes', 'permission': 'read'});
@@ -90,7 +120,7 @@ void main() {
   test('one answer per request: a second press gives nothing', () async {
     final page = await browser.post('/authorize', signIn(await browser.get(Client(bench).target())));
     final both = await Future.wait([browser.post('/authorize', press(page, 'allow')), browser.post('/authorize', press(page, 'allow'))]);
-    expect(both.map((a) => a.status), unorderedEquals([303, 400]));
+    expect(both.map((a) => a.status), unorderedEquals([303, anyOf(400, 403)]));
     expect(connections(), 1);
   });
 

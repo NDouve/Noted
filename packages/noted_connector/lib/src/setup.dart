@@ -73,15 +73,9 @@ final class SetupPages {
         Permission.values.where((p) => p.name == form['permission']).firstOrNull ?? (throw const _Problem('Choose what is allowed.'));
     Future<String> folder() async {
       if (state.storage == null) throw const _Problem('Choose the storage first.');
-      final found = [
-        for (final b in await _storage.discover())
-          if (b.binderId == binder) b.folderId,
-      ];
-      return switch (found) {
-        [final one] => one,
-        [] => throw const _Problem('That binder can\'t be read now.'),
-        _ => throw const _Problem('Two folders hold that binder.'),
-      };
+      final place = (await _storage.discover()).placeOf(binder, state.folders[binder]);
+      if (place.at case final at?) return at.folderId;
+      throw _Problem(place.isAmbiguous ? 'Two folders hold that binder.' : 'That binder can\'t be read now.');
     }
 
     switch (form['action']) {
@@ -154,7 +148,7 @@ final class SetupPages {
   );
 
   Future<Reply> _settings(OwnerSession session, {String? problem, int status = 200}) async {
-    final found = _store.state.storage == null ? const <FoundBinder>[] : await _storage.discover();
+    final found = _store.state.storage == null ? FoundBinders.none : await _storage.discover();
     // Read after the wait, with the revision the forms carry.
     final page = _Page(_store.state, session.newForm(), found, _storage);
     return ownerPage('Set up AI access', '${problem == null ? '' : notice(problem)}${page.body}', status: status);
@@ -169,26 +163,27 @@ final class _Problem implements Exception {
 
 /// The settings as one page shows them.
 final class _Page {
-  _Page(this.state, this.csrf, List<FoundBinder> all, this.storage)
-    : found = {
-        for (final b in all)
-          if (all.where((o) => o.binderId == b.binderId).length == 1) b.binderId: b,
-      },
-      doubled = {
-        for (final b in all)
-          if (all.where((o) => o.binderId == b.binderId).length > 1)
-            b.binderId: [
-              for (final o in all)
-                if (o.binderId == b.binderId) o,
-            ],
-      };
+  _Page(this.state, this.csrf, FoundBinders all, this.storage) {
+    for (final id in {for (final b in all.all) b.binderId}) {
+      final place = all.placeOf(id, state.folders[id]);
+      if (place.at case final at?) {
+        found[id] = at;
+        copies[id] = [...place.holding]..remove(at);
+      } else if (place.isAmbiguous) {
+        doubled[id] = place;
+      }
+    }
+  }
 
   final ConnectorState state;
   final String csrf;
-  final Map<String, FoundBinder> found;
 
-  // The binders whose id two folders have.
-  final Map<String, List<FoundBinder>> doubled;
+  // The binders that are read, each with the other folders that hold it.
+  final Map<String, FoundBinder> found = {};
+  final Map<String, List<FoundBinder>> copies = {};
+
+  // The binders several folders hold, none of them the one that was chosen.
+  final Map<String, BinderPlace> doubled = {};
   final ConnectorStorage storage;
   int _ids = 0;
 
@@ -219,11 +214,9 @@ final class _Page {
   static final Map<String, String> _permissions = {for (final p in Permission.values) p.name: permissionText(p)};
 
   String _nameOf(String binderId) => shownName(
-    found[binderId]?.name ?? doubled[binderId]?.first.name ?? '',
+    found[binderId]?.name ?? doubled[binderId]?.holding.first.name ?? '',
     fallback: 'A binder that can\'t be read now (${state.folders[binderId]?.split('/').last ?? binderId})',
   );
-
-  static String _folderOf(FoundBinder b) => shownName(b.folderId.substring(b.folderId.lastIndexOf('/') + 1));
 
   String get _storageSection {
     const local = 'Binder folders on this computer';
@@ -239,9 +232,8 @@ final class _Page {
     final cards = [
       for (final b in found.values) _binder(b),
       for (final d in doubled.values)
-        '<section class="card"><h3>${shownName(d.first.name)}</h3>'
-            '<p class="notice">${d.length} folders hold this binder: ${d.map(_folderOf).join(', ')}. '
-            'Keep one of them here to choose it.</p>${_taken(d.first.binderId)}</section>',
+        '<section class="card"><h3>${shownName(d.holding.first.name)}</h3>'
+            '<p class="notice">${twoFolders(d)}</p>${_taken(d.holding.first.binderId)}</section>',
       for (final id in gone) '<section class="card"><h3>${_nameOf(id)}</h3>${_taken(id)}</section>',
     ];
     return '<h2>Binders</h2>'
@@ -253,7 +245,10 @@ final class _Page {
   String _binder(FoundBinder b) {
     final name = shownName(b.name), id = b.binderId;
     final chosen = state.defaults[id];
-    return '<section class="card"><h3>$name</h3><p class="muted">Folder: ${_folderOf(b)}</p>'
+    final others = copies[id]!;
+    return '<section class="card"><h3>$name</h3><p class="muted">Folder: ${foldersOf([b])}</p>'
+        '${others.isEmpty ? '' : '<p class="notice">${others.length == 1 ? 'Another folder holds a copy' : 'Other folders hold copies'} of this binder: ${foldersOf(others)}. '
+                  'Pages that are in both are given to no AI.</p>'}'
         '${b.allGuarded ? '<p class="notice">All pages are Guarded, so AIs see nothing in this binder. Change that in Noted.</p>' : ''}'
         '${_form('default', {'binder': id}, '${_choice('New connections may', 'permission', _permissions, chosen: chosen?.name)}'
             '${_button(chosen == null ? 'Allow' : 'Change', about: name, main: chosen == null)}')}'
@@ -302,7 +297,7 @@ final class _Page {
 
   // The name for a label, which is escaped there.
   String _plain(String binderId) {
-    final name = cleanName(found[binderId]?.name ?? doubled[binderId]?.first.name ?? '');
+    final name = cleanName(found[binderId]?.name ?? doubled[binderId]?.holding.first.name ?? '');
     return name.isEmpty ? 'A binder that can\'t be read now' : name;
   }
 

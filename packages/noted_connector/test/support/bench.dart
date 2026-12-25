@@ -16,6 +16,7 @@ import 'package:noted_connector/src/data_folder.dart';
 import 'package:noted_connector/src/owner_sessions.dart';
 import 'package:noted_connector/src/server.dart';
 import 'package:noted_connector/src/local_storage.dart';
+import 'package:noted_connector/src/storage.dart';
 import 'package:noted_connector/src/store.dart';
 import 'package:noted_connector/src/tokens.dart';
 import 'package:noted_connector/src/web.dart';
@@ -161,7 +162,7 @@ final class Bench {
     _other = await ConnectorServer.start(
       store: store,
       authority: authority,
-      consent: ConsentPages(store, authority, sessions, () async => const {}),
+      consent: ConsentPages(store, authority, sessions, () async => FoundBinders.none),
       mcp: mcp,
       setup: (show: none, answer: none),
       problem: problems.add,
