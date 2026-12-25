@@ -260,11 +260,10 @@ List<Map<String, Object?>> _decodeText(String markdown, _FileImport? file) {
     ).parse(_formatMarkdown(markdown));
   } else {
     final document = md.Document(
-      extensionSet: _fileSyntaxes,
+      extensionSet: _fileSyntaxes(_FileTableSyntax(file)),
       inlineSyntaxes: [_FormulaSyntax(), _UnderlineSyntax(), _FootnoteRefSyntax(file)],
       encodeHtml: false,
     );
-    file.lookAtTables(markdown);
     nodes = file.keep(document.parse(markdown), document);
   }
   return [
@@ -275,10 +274,10 @@ List<Map<String, Object?>> _decodeText(String markdown, _FileImport? file) {
 }
 
 /// The parser's footnotes work within one group and drop the ones without a
-/// reference, so a file's are taken out before ([_split]).
-final md.ExtensionSet _fileSyntaxes = md.ExtensionSet([
+/// reference, so a file's are taken out before ([_split]). [table] reads tables.
+md.ExtensionSet _fileSyntaxes(md.TableSyntax table) => md.ExtensionSet([
   for (final s in md.ExtensionSet.gitHubFlavored.blockSyntaxes)
-    if (s is! md.FootnoteDefSyntax) s,
+    if (s is md.TableSyntax) table else if (s is! md.FootnoteDefSyntax) s,
 ], md.ExtensionSet.gitHubFlavored.inlineSyntaxes);
 
 // ---- The block mapping, ported from appflowy_editor's markdown decoder ----
@@ -662,9 +661,10 @@ List<_Part> _split(String markdown, [_FileImport? file, bool footnotes = true]) 
 
   var blankBefore = true;
   var i = 0;
+  final code = file == null ? const <int>{} : _footnotesInCode(lines);
   while (i < lines.length) {
     final line = lines[i];
-    final note = file != null && footnotes ? _footnoteOpen.firstMatch(line) : null;
+    final note = file != null && footnotes && !code.contains(i) ? _footnoteOpen.firstMatch(line) : null;
     if (note != null && (note[1]!.length < 4 || inList)) {
       final body = [note[3]!];
       var blank = false;
@@ -734,7 +734,8 @@ List<_Part> _split(String markdown, [_FileImport? file, bool footnotes = true]) 
         _blockTag.hasMatch(line) ||
         (startsBlock && _lineTag.hasMatch(line));
     // Indented under a list item, HTML belongs to the item.
-    if (html && line.trim().isNotEmpty && !(inList && line.startsWith(' '))) {
+    final inItem = inList && (line.startsWith(' ') || (file != null && line.startsWith('\t')));
+    if (html && line.trim().isNotEmpty && !inItem) {
       final body = <String>[];
       if (end == null) {
         while (i < lines.length && lines[i].trim().isNotEmpty) {
@@ -752,9 +753,12 @@ List<_Part> _split(String markdown, [_FileImport? file, bool footnotes = true]) 
       blankBefore = false;
       continue;
     }
-    rest.add(file == null ? line : line.replaceFirstMapped(_innerFootnote, (m) => '${m[1]}\\${m[2]}'));
+    rest.add(
+      file == null || code.contains(i) ? line : line.replaceFirstMapped(_innerFootnote, (m) => '${m[1]}\\${m[2]}'),
+    );
     if (line.trim().isNotEmpty && !line.startsWith(' ') && !line.startsWith('\t')) {
-      inList = _listItem.hasMatch(line);
+      // A line of the item's own paragraph may stand at the edge.
+      inList = _listItem.hasMatch(line) || (file != null && inList && !blankBefore && !_opensBlock(line));
     }
     blankBefore = line.trim().isEmpty;
     i++;
@@ -995,32 +999,30 @@ class _FileImport {
     return md.Text(text.isEmpty ? address : '$text ($address)');
   }
 
-  /// Notes whether a table in [markdown] has rows longer than its header: the
-  /// parser takes the cells past it away.
-  void lookAtTables(String markdown) {
-    final lines = markdown.split('\n');
-    for (var i = 1; i < lines.length; i++) {
-      if (!_tableRule(lines[i])) continue;
-      final columns = _cellCount(lines[i]);
-      if (_cellCount(lines[i - 1]) != columns) continue;
-      for (i++; i < lines.length && lines[i].trim().isNotEmpty; i++) {
-        if (_cellCount(lines[i]) > columns) _left.add(_Left.cells);
-      }
-    }
-  }
+  void loseCells() => _left.add(_Left.cells);
+}
 
-  static bool _tableRule(String line) {
-    var dash = false, pipe = false;
-    for (final c in line.codeUnits) {
-      if (c == 0x2D) {
-        dash = true;
-      } else if (c == 0x7C) {
-        pipe = true;
-      } else if (c != 0x3A && c != 0x20 && c != 0x09) {
-        return false;
-      }
+/// A table, noting when a row is longer than its header: the parser takes the
+/// cells past it away.
+class _FileTableSyntax extends md.TableSyntax {
+  const _FileTableSyntax(this._file);
+
+  final _FileImport _file;
+
+  @override
+  md.Node? parse(md.BlockParser parser) {
+    final table = super.parse(parser);
+    if (table is! md.Element) return table;
+    final parts = table.children!.cast<md.Element>();
+    final columns = _cellsOf(parts, 'thead', 'th').length;
+    final rows = parts.length > 1 ? parts.last.children!.length : 0;
+    // Back over the rows it read.
+    parser.retreatBy(rows);
+    for (var i = 0; i < rows; i++) {
+      if (_cellCount(parser.current.content) > columns) _file.loseCells();
+      parser.advance();
     }
-    return dash && pipe;
+    return table;
   }
 
   static int _cellCount(String line) {
@@ -1066,3 +1068,83 @@ bool _opensBlock(String line) =>
 /// A footnote inside a quote or a list item, which stays where it is. Without
 /// the backslash the parser takes it for the address of a link.
 final RegExp _innerFootnote = RegExp(r'^((?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*)(\[\^[^\]\s]+\]:)');
+
+/// Which of [lines] look like a footnote but are the text of a code block, of
+/// inline code that began on a line before, or of HTML.
+///
+/// The parser says it, as it reads the lines in the end: each such line gets
+/// a mark, and this looks where the marks come out.
+Set<int> _footnotesInCode(List<String> lines) {
+  const open = '\ue000', close = '\ue001';
+  final own = RegExp('[$open$close]');
+  var isAny = false;
+  final marked = [
+    for (final (i, line) in lines.indexed)
+      if (_tooDeep(line))
+        // Kept as it is by [_decode], which bounds the parser's nesting so.
+        '${_leading.stringMatch(line)}x'
+      else
+        line.replaceAll(own, 'x').replaceFirstMapped(_innerFootnote, (m) {
+          isAny = true;
+          return '${m[1]}$open$i$close${m[2]}';
+        }),
+  ];
+  if (!isAny) return const {};
+
+  final found = <int>{};
+  final mark = RegExp('$open(\\d+)$close');
+  void visit(md.Node node) {
+    if (node is md.Element) {
+      node.children?.forEach(visit);
+    } else if (node is md.UnparsedContent) {
+      // A footnote ends the paragraph, and with it any code begun there.
+      var end = 0;
+      for (final (from, to) in _inlineCode(node.textContent)) {
+        final before = mark.allMatches(node.textContent.substring(end, from));
+        if (before.isNotEmpty) return;
+        for (final m in mark.allMatches(node.textContent.substring(from, to))) {
+          found.add(int.parse(m[1]!));
+        }
+        end = to;
+      }
+    } else {
+      for (final m in mark.allMatches(node.textContent)) {
+        found.add(int.parse(m[1]!));
+      }
+    }
+  }
+
+  try {
+    // Only the blocks: reading what is in them takes much longer.
+    final document = md.Document(extensionSet: _fileSyntaxes(const md.TableSyntax()), encodeHtml: false);
+    md.BlockParser([for (final l in marked) md.Line(l)], document).parseLines().forEach(visit);
+  } on Object {
+    return const {}; // [_decode] keeps what the parser fails on as text.
+  }
+  return found;
+}
+
+final RegExp _leading = RegExp('^ {0,$_maxIndent}');
+
+/// Where the inline code of [text] begins and ends, in order: from a run of
+/// backticks to the next one as long.
+Iterable<(int, int)> _inlineCode(String text) sync* {
+  final runs = RegExp('`+').allMatches(text).toList();
+  // The runs of each length still ahead, the nearest last.
+  final ahead = <int, List<Match>>{};
+  for (final run in runs.reversed) {
+    (ahead[run.end - run.start] ??= []).add(run);
+  }
+  var end = 0;
+  for (final run in runs) {
+    final same = ahead[run.end - run.start]!..removeLast();
+    if (run.start < end || same.isEmpty) continue;
+    var slashes = 0;
+    while (run.start > slashes && text.codeUnitAt(run.start - slashes - 1) == 0x5C) {
+      slashes++;
+    }
+    if (slashes.isOdd) continue;
+    end = same.last.end;
+    yield (run.start, end);
+  }
+}

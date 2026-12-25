@@ -6,6 +6,7 @@
 // What an AI writes keeps its own rules (0104).
 
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
@@ -122,6 +123,107 @@ void main() {
     });
   });
 
+  group('code is left alone', () {
+    /// [markdown] with [_word] for the code comes out the same with [code] there.
+    void expectAsWord(String markdown, String code) {
+      final plain = markdownFileToNoteBlocks(markdown);
+      final made = markdownFileToNoteBlocks(markdown.replaceAll(_word, code));
+      expect(jsonEncode(plain.blocks), contains(_word), reason: markdown);
+      expect(
+        jsonEncode(made.blocks),
+        jsonEncode(plain.blocks).replaceAll(_word, jsonEncode(code).replaceAll(RegExp(r'^"|"$'), '')),
+        reason: markdown.replaceAll(_word, code),
+      );
+      expect(made.left, plain.left, reason: markdown.replaceAll(_word, code));
+    }
+
+    test('in a fence in a list, a quote and both', () {
+      for (final markdown in [
+        '- item\n\n  ```\n  $_word\n  ```',
+        '- a\n  - b\n\n    ```\n    $_word\n\n    $_word\n    ```\n\nEnd.',
+        '10. a\n    ```\n    $_word\n    ```',
+        '- ```\n  $_word\n  ```',
+        '- a\nand on\n  - b\n\n    ```\n    $_word\n    ```',
+        '> ```\n> $_word\n> ```',
+        '> - a\n>\n>   ~~~\n>   $_word\n>   ~~~',
+        '- > ```\n  > $_word\n  > ```',
+        '- a\n\n  ````\n  ```\n  $_word\n  ````',
+        '- a\n\n  ```\n  $_word',
+        '- a\n\n      $_word',
+        '- a\n\n\t```\n\t$_word\n\t```',
+        '```\n$_word\n```',
+      ]) {
+        for (final code in _codes) {
+          expectAsWord(markdown, code);
+        }
+      }
+    });
+
+    test('inline, over one line and two', () {
+      for (final code in ['[^a]: literal', '![p](q.png)', '[x]: https://e.com']) {
+        for (final markdown in ['See `$_word` here.', 'See `one\n$_word` here.', '> ``a`\n> $_word`` b', '- `a\n  $_word`']) {
+          expectAsWord(markdown, code);
+        }
+      }
+    });
+
+    test('pin: a footnote after code is still one, and one backtick begins no code', () {
+      expect(_texts('- a[^1]\n\n  ```\n  [^1]: no\n  ```\n\n[^1]: yes').last, '[1] yes');
+      expect(_texts('The ` key[^1].\n[^1]: yes'), ['The ` key[1].', '[1] yes']);
+      expect(_texts(r'The \` key[^1].' '\n[^1]: a ` b'), ['The ` key[1].', '[1] a ` b']);
+      expect(_texts('A[^1].\n\n[^1]: One `\n[^2]: Two `').skip(1), ['[1] One `', '[2] Two `']);
+    });
+
+    test('in 3,000 random documents', () {
+      var tried = 0;
+      for (var seed = 0; seed < 3000; seed++) {
+        final random = Random(seed);
+        T any<T>(List<T> from) => from[random.nextInt(from.length)];
+        final lines = <String>[];
+        for (var left = random.nextInt(4); left >= 0; left--) {
+          // What the lines of the innermost container begin with.
+          var first = '', next = '';
+          for (var depth = random.nextInt(4); depth > 0; depth--) {
+            final marker = any(['- ', '* ', '1. ', '12. ', '> ']);
+            first += marker;
+            next += marker == '> ' ? marker : ' ' * marker.length;
+          }
+          final isInline = random.nextInt(4) == 0;
+          if (random.nextBool()) {
+            lines.addAll(['${first}text[^1]', next.trimRight()]);
+            first = next;
+          }
+          if (isInline) {
+            final mark = any(['`', '``']);
+            lines.addAll(['${first}see ${mark}a', '$next${any(['', 'b '])}$_word$mark on']);
+          } else {
+            final mark = any(['```', '~~~', '`````', '~~~~']);
+            lines.add('$first$mark${any(['', 'dart'])}');
+            for (var n = random.nextInt(4); n >= 0; n--) {
+              lines.add(any(['$next$_word', '$next  $_word', next.trimRight(), '${next}x $_word', '$next$_word']));
+            }
+            lines.add('$next$_word');
+            // One left open at the edge would take in what follows.
+            if (left > 0 || random.nextInt(4) > 0) lines.add('$next$mark');
+          }
+          lines.add('');
+          if (random.nextBool()) lines.addAll(['Between[^2].', '']);
+        }
+        lines.insertAll(0, ['[^1]: Real.', '[^2]: Real too.', '']);
+        final markdown = lines.join('\n');
+        final plain = jsonEncode(markdownFileToNoteBlocks(markdown).blocks);
+        // The parser may take a line for something else than code; then the word is gone.
+        if (!plain.contains(_word)) continue;
+        tried++;
+        final code = any(['[^a]: literal', '[^1]: literal']);
+        expectAsWord(markdown, code);
+        // At the start of a line these end a paragraph, so are no inline code.
+        if (!RegExp('see `').hasMatch(markdown)) expectAsWord(markdown, any(_codes));
+      }
+      expect(tried, greaterThan(2900));
+    });
+  });
+
   // Pin: holds without markdownFileToNoteBlocks's change too.
   test('pin: a file without any of these is what an AI write gives', () {
     const text = '# T\n\n- a\n  1. b\n- [x] c\n\n> q\n\n| a |\n|---|\n| **1** |\n\n---\n\n```\ncode\n```\n\n\$\$x^2\$\$\n\n<b>h</b>';
@@ -140,7 +242,14 @@ void main() {
 
   // Pin: holds for markdownToNoteBlocks too.
   test('pin: a hostile file is bounded', () {
-    for (final text in ['[^1]: # x\n' * 100000, '[^' * 500000, '- ' * 300000, '[^1]: [^1]: ' * 90000, '|-' * 500000, '![a](b) ' * 130000]) {
+    for (final text in [
+      '[^1]: # x\n' * 100000, '[^' * 500000, '- ' * 300000, '[^1]: [^1]: ' * 90000, '|-' * 500000, '![a](b) ' * 130000, //
+      '- [^1]: x\n' * 100000, '> [^1]: x\n' * 100000, 'a\n[^1]: `x\n' * 80000, '  - [^1]: `x\n\n' * 70000, //
+      '- a\n  ```\n  [^1]: x\n' * 40000, '[^1]:\n' * 160000, '${'`a``b```c' * 100000}\n[^1]: x', //
+      '| a |\n|---|\n${'| 1 | 2 |\n' * 90000}', //
+      [for (var i = 0; i < 40; i++) '${'  ' * i}- [^1]: x'].join('\n') * 700, //
+      '- a\n${'\n  [^1]: x' * 90000}', '> - > - > - [^1]: x\n' * 45000, //
+    ]) {
       final watch = Stopwatch()..start();
       markdownFileToNoteBlocks(text);
       expect(watch.elapsed, lessThan(const Duration(seconds: 30)), reason: text.substring(0, 12));
@@ -148,3 +257,17 @@ void main() {
     }
   });
 }
+
+/// Stands for the code in a document.
+const String _word = 'qzxword';
+
+/// Lines that mean something outside code.
+const List<String> _codes = [
+  '[^a]: literal',
+  '<!-- c',
+  '<div>',
+  '![p](q.png)',
+  '- b',
+  '[x]: https://e.com "T"',
+  '| 1 | 2 | 3 |',
+];
