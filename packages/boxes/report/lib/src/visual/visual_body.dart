@@ -275,7 +275,7 @@ class VisualSentence extends StatelessWidget {
     FieldMissing() || CannotDraw() => (null, _Action.setUp),
     NothingMatches(:final filters) when filters.active.isNotEmpty => ('Pick something else in a slicer.', null),
     NothingMatches() => ('The source has no rows.', _Action.replace),
-    NoSource() || Calculating() || VisualReady() => (null, null),
+    NoSource() || ReadingFailed() || Calculating() || VisualReady() => (null, null),
   };
 }
 

@@ -11,11 +11,13 @@ import 'package:noted_core/noted_core.dart';
 
 import '../data/refusal.dart';
 import '../data/source_table.dart' show TableColumn;
+import '../model/json_value.dart' show jsonEquals;
 import '../model/report_box.dart';
 import '../model/report_source.dart';
 import '../model/visual_codec.dart';
 import '../model/visual_commands.dart';
 import '../model/visual_data.dart';
+import '../source/source_reader.dart' show SourceFields;
 import '../source/visual_reader.dart';
 
 /// What the user does to one Visual. Each change is made to what the page holds
@@ -37,6 +39,7 @@ final class VisualEdits extends ChangeNotifier {
 
   // The last source asked for: an answer for an older one changes nothing.
   int _asked = 0;
+  int _picks = 0;
 
   /// Why the last thing the user did changed nothing; null when it did.
   String? get problem => _problem;
@@ -58,11 +61,52 @@ final class VisualEdits extends ChangeNotifier {
     };
   }
 
+  // The columns that the source has now, the source they are of, and the content
+  // of its Sheet.
+  SourceFields? _columns;
+  ReportSource? _lookedAt;
+  Object? _lookedIn;
+
+  VisualData? _offeredFor, _offered;
+
+  /// Reads which columns the source of [data] has now: it can have got some since
+  /// it was picked. For [offered].
+  Future<void> look(VisualData data) async {
+    final source = data.source, sheet = source is SheetRef ? canvas.boxes[source.box]?.data : null;
+    // A pick that is under way would be given up for it.
+    if (source == null || _picks > 0) return;
+    if (jsonEquals(source.json, _lookedAt?.json) && identical(sheet, _lookedIn)) return;
+    _lookedAt = source;
+    _lookedIn = sheet;
+    _columns = _offeredFor = _offered = null;
+    final fields = await reader.readFields(source, attachments: files());
+    if (_isDisposed || !identical(source, _lookedAt)) return;
+    if (fields == null || fields.problem != null) {
+      _lookedAt = null;
+      return;
+    }
+    _columns = fields;
+    _tell();
+  }
+
+  /// [data] with the fields that its source has now, to choose from. They are kept
+  /// with the first [change].
+  VisualData offered(VisualData data) {
+    final columns = _columns;
+    if (columns == null || !jsonEquals(data.source?.json, _lookedAt?.json)) return data;
+    if (data != _offeredFor) {
+      _offeredFor = data;
+      _offered = VisualCommands.pickSource(data, columns.source, columns.columns, columns.types);
+    }
+    return _offered!;
+  }
+
   /// Makes [edit] one undo step. Whether the page has it now.
   bool change(VisualData Function(VisualData now) edit) {
     final now = live;
     if (now == null) return _refuse('This chart can\'t be changed now.');
-    final step = ReportChange.of(now, edit(now));
+    final from = offered(now), next = edit(from);
+    final step = ReportChange.of(now, next == from ? now : next);
     if (step == null) return _accept();
     if (step.refusal case final refusal?) return _refuse(refusal);
     if (canvas.editBox(boxId, step.data, undo: step.undo) == null) {
@@ -113,7 +157,15 @@ final class VisualEdits extends ChangeNotifier {
 
   Future<bool> _pick(ReportSource ref, Future<ReportSource?> Function() keep) async {
     final asked = ++_asked;
-    final fields = await reader.readFields(ref, attachments: files());
+    // Gives up a [look] that is under way.
+    _lookedAt = _columns = null;
+    final SourceFields? fields;
+    _picks++;
+    try {
+      fields = await reader.readFields(ref, attachments: files());
+    } finally {
+      _picks--;
+    }
     if (fields == null || _isDisposed || asked != _asked) return false;
     if (fields.problem case final problem?) return _refuse(problem.text ?? '');
     if (fields.columns.isEmpty) return _refuse('There is nothing in it yet.');
@@ -134,7 +186,7 @@ final class VisualEdits extends ChangeNotifier {
       ),
       (_, final read) => read,
     };
-    return change((now) => VisualCommands.pickSource(now, source, fields.columns, fields.types));
+    return change((now) => VisualCommands.pickSource(now, source, fields!.columns, fields.types));
   }
 
   /// Makes [ref], another part of the same sheet, the source without reading it:
@@ -144,7 +196,7 @@ final class VisualEdits extends ChangeNotifier {
     (now) => VisualCommands.pickSource(
       now,
       ref,
-      [for (final field in now.fields) TableColumn(field.name, field.nth)],
+      [for (final field in now.fields) TableColumn(field.name, field.nth, field.of)],
       [for (final field in now.fields) field.type],
     ),
   );

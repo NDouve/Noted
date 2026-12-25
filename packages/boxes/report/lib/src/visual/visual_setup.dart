@@ -58,7 +58,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
   // The field whose type and unit show.
   String? _field;
 
-  VisualData get _data => widget.data;
+  VisualData get _data => _edits.offered(widget.data);
   VisualChart get _chart => widget.data.chart;
   VisualEdits get _edits => widget.edits;
 

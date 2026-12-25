@@ -140,7 +140,9 @@ class _VisualBoxViewState extends State<VisualBoxView> {
     _isSettling = true;
     scheduleMicrotask(() {
       _isSettling = false;
-      if (mounted) _settle();
+      if (!mounted) return;
+      _settle();
+      if (_showsSetup) unawaited(_edits?.look(_data));
     });
   }
 
