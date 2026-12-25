@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -121,8 +122,16 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
   // Runs [ops] as one undo step and shows the refusal, if any.
   void _run(List<FlowOp> ops) {
     if (!_on) return;
-    final why = widget.apply(ops);
+    final why = _apply(ops);
     setState(() => _error = why);
+  }
+
+  bool get _isLocked => widget.canvas?.readOnly ?? false;
+
+  // Applies [ops]: null when done, else why not, which on a locked page is the lock.
+  String? _apply(List<FlowOp> ops) {
+    final why = widget.apply(ops);
+    return why != null && _isLocked ? 'This page is locked.' : why;
   }
 
   void _runBuilt(TrackerOpsResult r) {
@@ -135,10 +144,13 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
 
   String? _text(TextEditingController c) => c.text.trim().isEmpty ? null : c.text;
 
-  // The text typed in the dialog and not saved.
+  static bool _isText(_Field f) => !const {'type', 'priority', 'suggestedPhase', 'size'}.contains(f.key);
+
+  // The text typed in the dialog: what is in its text fields and wasn't in the item
+  // when it opened.
   String get _typed => [
     for (final f in _fields(_first))
-      if (_changed(f) && f.mine is String && !const {'type', 'priority', 'suggestedPhase', 'size'}.contains(f.key)) f.mine! as String,
+      if (f.mine != f.of(_first) && f.mine is String && _isText(f)) f.mine! as String,
   ].join('\n');
 
   // The fields the dialog has for [i], as they are in the editor.
@@ -204,19 +216,32 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     }
     final clashes = [
       for (final f in changed)
-        if (f.of(i) != _opened(f)) f.label,
+        if (f.of(i) != _opened(f)) f,
     ];
     if (clashes.isNotEmpty) {
-      setState(() => _error = '${clashes.join(', ')} changed elsewhere since you opened this. Nothing was saved and your text is kept; close this and open the item again to see the new value.');
+      setState(() => _error = '${_labels(clashes)} changed elsewhere, so nothing was saved. ${_reopen(clashes)}');
       return;
     }
     if (changed.isNotEmpty) {
       _run(_opsOf(i.id, changed));
-      if (_error != null || !mounted) return;
+      if (!mounted) return;
+      if (_error case final why?) {
+        final said = _isLocked ? 'This page is locked, so nothing was saved.' : why;
+        setState(() => _error = changed.any(_isText) ? '$said $_copyFirst' : said);
+        return;
+      }
     }
     _isSaved = true;
     Navigator.of(context).maybePop();
   }
+
+  static const String _copyFirst = 'Copy your text before you close this.';
+
+  static String _labels(List<_Field> fields) => [for (final f in fields) f.label].join(', ');
+
+  // What to do about [clashes], fields that were changed elsewhere.
+  static String _reopen(List<_Field> clashes) =>
+      clashes.any(_isText) ? 'Copy your text, close this and open the item again.' : 'Close this and open the item again.';
 
   // The page is about to be saved, closed or locked: what can be stored of the
   // changes is committed now, and the dialog stays. What can't be (the field was
@@ -226,31 +251,42 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     if (!mounted) return;
     final i = _item;
     final left = <String>[];
+    final stored = <_Field>[];
     if (i != null) {
       final ready = <_Field>[];
+      final clashes = <_Field>[];
       for (final f in _fields(i).where(_changed)) {
         if (_badCap(f)) {
-          left.add('${f.label}: it is a whole number.');
+          left.add("${f.label} isn't a whole number, so it wasn't saved.");
         } else if (f.of(i) != _opened(f)) {
-          left.add('${f.label}: it changed elsewhere since you opened this.');
+          clashes.add(f);
         } else {
           ready.add(f);
         }
       }
-      void saved(_Field f) => _saved[f.label] = f.mine;
+      if (clashes.isNotEmpty) {
+        left.add("${_labels(clashes)} changed elsewhere, so ${clashes.length == 1 ? "it wasn't" : "they weren't"} saved. ${_reopen(clashes)}");
+      }
+      void saved(_Field f) {
+        _saved[f.label] = f.mine;
+        stored.add(f);
+      }
+
       if (ready.isNotEmpty) {
-        if (widget.apply(_opsOf(i.id, ready)) == null) {
+        if (_apply(_opsOf(i.id, ready)) == null) {
           ready.forEach(saved);
         } else {
           // Refused together: each by itself.
           for (final f in ready) {
-            final why = widget.apply(_opsOf(i.id, [f]));
-            why == null ? saved(f) : left.add('${f.label}: $why');
+            final why = _apply(_opsOf(i.id, [f]));
+            why == null ? saved(f) : left.add("${f.label} wasn't saved. $why");
           }
+          if (ready.any((f) => _isText(f) && !stored.contains(f))) left.add(_copyFirst);
         }
       }
     }
-    setState(() => _error = left.isEmpty ? null : 'Not saved yet, your text is kept here. ${left.join(' ')}');
+    if (left.isNotEmpty && stored.isNotEmpty) left.add('Saved: ${_labels(stored)}.');
+    setState(() => _error = left.isEmpty ? null : left.join(' '));
     if (left.isEmpty) _unregister();
   }
 
@@ -261,28 +297,49 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
   void _takeBack() {
     if (_isSaved || _saved.isEmpty) return;
     final i = _item;
+    if (i == null) {
+      // Already said, with the text, by the dialog itself.
+      if (!_isGoneShown) showTypedTextNotice(ScaffoldMessenger.maybeOf(context), message: _goneText, text: _typed);
+      return;
+    }
     final back = <_Field>[];
-    final left = <String>[];
+    final elsewhere = <_Field>[];
     for (final f in _fields(_first)) {
       if (!_saved.containsKey(f.label) || _saved[f.label] == f.of(_first)) continue;
-      if (i == null || f.of(i) != _saved[f.label]) {
-        left.add(f.label);
+      if (f.of(i) != _saved[f.label]) {
+        elsewhere.add(f);
       } else {
         back.add((label: f.label, key: f.key, brief: f.brief, of: f.of, mine: f.of(_first)));
       }
     }
-    var why = i == null ? 'the item is gone' : 'it changed elsewhere';
-    if (back.isNotEmpty) {
-      final refused = widget.apply(_opsOf(widget.itemId, back));
-      if (refused != null) {
-        left.addAll([for (final f in back) f.label]);
-        why = refused;
-      }
-    }
-    if (left.isEmpty) return;
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text('${left.join(', ')}: not put back as before you opened the item ($why).')),
+    final refused = back.isEmpty ? null : _apply(_opsOf(widget.itemId, back));
+    if (elsewhere.isEmpty && refused == null) return;
+    final text = [
+      for (final f in elsewhere)
+        if (_isText(f) && f.mine != null) '${f.mine}',
+      if (refused != null)
+        for (final f in back)
+          if (_isText(f) && _saved[f.label] != null) '${_saved[f.label]}',
+    ].join('\n');
+    showTypedTextNotice(
+      ScaffoldMessenger.maybeOf(context),
+      message: [
+        if (elsewhere.isNotEmpty) '${_labels(elsewhere)} changed elsewhere, so closing left ${elsewhere.length == 1 ? 'it as it is' : 'them as they are'} now.',
+        if (refused != null) '$refused What you entered is still in the item: ${_labels(back)}.',
+        if (text.isNotEmpty) 'You typed:',
+      ].join(' '),
+      text: text,
     );
+  }
+
+  bool _isGoneShown = false;
+  bool _isCopied = false;
+
+  String get _goneText => _typed.isEmpty ? 'The item is gone.' : "The item is gone, so what you typed isn't saved. Copy it if you need it:";
+
+  Future<void> _copyTyped() async {
+    await Clipboard.setData(ClipboardData(text: _typed));
+    if (mounted) setState(() => _isCopied = true);
   }
 
   Widget _chips<T>(String keyPrefix, List<(T?, String, String)> entries, T? current, ValueChanged<T?> onPick) => Wrap(
@@ -322,18 +379,24 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     final d = widget.data();
     final i = _item;
     if (i == null) {
+      _isGoneShown = true;
       return AlertDialog(
         key: const ValueKey('flow-item-dialog'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('The item is gone.', key: ValueKey('flow-item-gone')),
-            // What was typed can still be copied.
-            if (_typed.isNotEmpty) SelectableText(_typed, key: const ValueKey('flow-item-typed')),
+            Semantics(container: true, liveRegion: true, child: Text(_goneText, key: const ValueKey('flow-item-gone'))),
+            if (_typed.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Flexible(child: SingleChildScrollView(child: SelectableText(_typed, key: const ValueKey('flow-item-typed')))),
+            ],
           ],
         ),
-        actions: [TextButton(key: const ValueKey('flow-item-close'), onPressed: () => Navigator.of(context).maybePop(), child: const Text('Close'))],
+        actions: [
+          if (_typed.isNotEmpty) TextButton(key: const ValueKey('flow-item-copy'), onPressed: _copyTyped, child: Text(_isCopied ? 'Copied' : 'Copy')),
+          TextButton(key: const ValueKey('flow-item-close'), onPressed: () => Navigator.of(context).maybePop(), child: const Text('Close')),
+        ],
       );
     }
     final isPhase = i.trackerKind == FlowItemKind.phase;
@@ -351,18 +414,17 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     } else {
       children.add(const Text('A section has no Type or Priority.'));
     }
-    if (_error != null) {
-      children.add(Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Text(_error!, key: const ValueKey('flow-item-error'), style: TextStyle(color: Theme.of(context).colorScheme.error)),
-      ));
-    }
     return AlertDialog(
       key: const ValueKey('flow-item-dialog'),
       title: Text(flowOneLine(_first.title.isEmpty ? 'Untitled' : _first.title), maxLines: 2, overflow: TextOverflow.ellipsis),
       content: SizedBox(
         width: 420,
-        child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: children)),
+        child: DialogBodyWithNotice(
+          notice: _error,
+          noticeKey: const ValueKey('flow-item-error'),
+          noticeStyle: TextStyle(color: Theme.of(context).colorScheme.error),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: children),
+        ),
       ),
       actions: [
         TextButton(key: const ValueKey('flow-item-close'), onPressed: () => Navigator.of(context).maybePop(), child: const Text('Close')),

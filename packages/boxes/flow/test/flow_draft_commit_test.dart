@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -296,11 +297,32 @@ void main() {
       expect([for (final i in d.items) i.title], ['Design', 'Typed draft', 'Review']);
     });
 
-    testWidgets('a value the column can not take: said, with what was typed', (t) async {
-      final (c, id) = await typeCell(t, 'a-progress', 'half');
+    testWidgets('a value the column can not take: said with the item, until it is copied whole', (t) async {
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+        return null;
+      });
+      final typed = 'half ' * 200;
+      final (c, id) = await typeCell(t, 'a-progress', typed);
       await outside(t, c, id, [FlowWireOp.removeItem('a')]);
       expect(saved(c, id).itemsById.containsKey('a'), isFalse);
-      expect(find.textContaining("what you typed isn't saved: half"), findsOneWidget);
+      t.view.physicalSize = const Size(390, 844);
+      await t.pump(const Duration(minutes: 5));
+      await t.pumpAndSettle();
+      expect(find.textContaining('"Design" was deleted elsewhere, so what you typed in it isn\'t saved. ').hitTestable(), findsOneWidget);
+      final shown = find.textContaining('half half');
+      expect(t.widget<Text>(shown).data!.length, lessThan(typed.length));
+      expect(t.getRect(find.byType(SnackBar)).height, lessThan(400));
+      await t.tap(find.text('Copy'));
+      await t.pumpAndSettle();
+      expect((copied, find.byType(SnackBar).evaluate().length), (typed, 0));
+    });
+
+    testWidgets('why it is not saved is said without the name of the op', (t) async {
+      final (c, id) = await typeCell(t, 'a-start', 'soon');
+      await outside(t, c, id, [FlowWireOp.removeItem('a')]);
+      expect(find.text('"Design" was deleted elsewhere, so what you typed in it isn\'t saved. "start" is not a date (yyyy-mm-dd).'), findsOneWidget);
     });
 
     testWidgets('a flowchart title: the item is back with it', (t) async {

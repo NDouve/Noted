@@ -1015,7 +1015,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       final op = cellEditOp(was, cell, text);
       return op == null ? null : FlowPutBack.item(was, _data, cell.itemId, op, text);
     } on FlowOpError catch (e) {
-      return FlowPutBack.refused(text, e.message);
+      return FlowPutBack.refused(was.itemsById[cell.itemId]!, text, e.message);
     }
   }
 

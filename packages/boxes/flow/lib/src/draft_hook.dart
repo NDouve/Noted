@@ -73,24 +73,28 @@ mixin DraftCommitHook<T extends StatefulWidget> on State<T> {
       why = commitDraftOps(ops);
       if (why == null) return;
     }
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text("${why ?? lost.refusal} It was deleted elsewhere, and what you typed isn't saved: ${lost.text}")),
+    // Without the op's name that a refusal starts with, and with a full stop.
+    final reason = (why ?? lost.refusal ?? '').replaceFirst(RegExp(r'^[a-z]+[A-Z][A-Za-z]*: '), '').replaceFirst(RegExp(r'\.?$'), '.');
+    showTypedTextNotice(
+      ScaffoldMessenger.maybeOf(context),
+      message: "${lost.item} was deleted elsewhere, so what you typed in it isn't saved. ${reason[0].toUpperCase()}${reason.substring(1)}",
+      text: lost.text,
     );
   }
 }
 
 /// What was typed in an item that a change made elsewhere removed.
 class FlowPutBack {
-  FlowPutBack._(this.text, this.tries, [this.refusal]);
+  FlowPutBack._(FlowItem item, this.text, this.tries, [this.refusal]) : item = _named(item);
 
   /// Item [id] of [before] with [edit] applied, put back in [now]. If it can't
   /// come back as it was (its status is gone, or the tracker's rules refuse it), a
   /// new item with its title goes beside where it was. [text] is what was typed.
   factory FlowPutBack.item(FlowData before, FlowData now, String id, FlowOp edit, String text) {
     final r = applyFlowOps(before, [edit]);
-    if (r is! FlowOpsApplied) return FlowPutBack._(text, const [], (r as FlowOpError).message);
+    if (r is! FlowOpsApplied) return FlowPutBack._(before.itemsById[id]!, text, const [], (r as FlowOpError).message);
     final item = r.data.itemsById[id]!;
-    return FlowPutBack._(text, [
+    return FlowPutBack._(before.itemsById[id]!, text, [
       ?_restore(item, now),
       [FlowWireOp.addItem({'id': newId(), 'title': item.title, ..._place(before, now, id)})],
     ]);
@@ -100,20 +104,28 @@ class FlowPutBack {
   /// phase, put back, or beside where the phase was.
   factory FlowPutBack.step(FlowData before, FlowData now, String phase, String title) {
     final restored = _restore(before.itemsById[phase]!, now);
-    return FlowPutBack._(title, [
+    return FlowPutBack._(before.itemsById[phase]!, title, [
       if (restored != null) [...restored, FlowWireOp.addItem({'id': newId(), 'title': title, 'parent': phase})],
       [FlowWireOp.addItem({'id': newId(), 'title': title, ..._place(before, now, phase)})],
     ]);
   }
 
-  /// What was typed can't be stored, because of [why].
-  FlowPutBack.refused(String text, String why) : this._(text, const [], why);
+  /// What was typed in [item] can't be stored, because of [why].
+  FlowPutBack.refused(FlowItem item, String text, String why) : this._(item, text, const [], why);
 
+  /// The item that is gone, for the notice: its title as it was, in quotes.
+  final String item;
   final String text;
 
   /// The ops to try, in order; empty when [refusal] says why there are none.
   final List<List<FlowOp>> tries;
   final String? refusal;
+
+  static String _named(FlowItem item) {
+    final title = flowOneLine(item.title).characters;
+    if (title.isEmpty) return 'An item with no title';
+    return '"${title.length > 60 ? '${title.take(60)}…' : title}"';
+  }
 
   // [item] as it was, in [now]: without a parent or group that is gone too.
   static List<FlowOp>? _restore(FlowItem item, FlowData now) {
