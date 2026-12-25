@@ -17372,11 +17372,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// check of an attachment file. A test that deletes the notebook's folder
   /// waits for null first (`test/support/notebook_folder.dart`). A disposed
   /// notebook's timers are cancelled, so a change it never saved is not
-  /// running.
+  /// running; a write that started still is, also on a detached save chain.
   @visibleForTesting
   String? get inFlightForTest {
     final parts = <String>[
-      if (!_disposed) ?unsavedDescription,
+      if (!_disposed)
+        ?unsavedDescription
+      else
+        for (final w in _unfinished) '$w started and not finished',
       if (!_chain.isIdle) 'the save chain has a job queued or running',
       if (!_disposed && (_debounce.isNotEmpty || (_rootDebounce?.isActive ?? false))) 'a watcher debounce timer pending',
       for (final e in _flights.entries) '${e.key}${e.value > 1 ? ' x${e.value}' : ''} running',
