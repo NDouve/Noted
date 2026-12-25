@@ -181,6 +181,18 @@ void main() {
     expect((data.fields.length, data.records.length), (2, 1));
   });
 
+  test('a quote that is never closed is reported with its line', () {
+    String note(int line) => 'A quote on line $line is never closed, so everything after it is in one value.';
+    for (final end in ['\n', '\r\n', '\r']) {
+      final open = _import(['Name,Note', 'Saw,"two', 'lines"', 'Drill,"never', 'Lamp,x', ''].join(end));
+      expect(open.report, [note(4)], reason: '${end.codeUnits}');
+      expect(_data(open).records, hasLength(2));
+    }
+    expect(_import('"Name,Qty\nSaw,1\n').report, contains(note(1)));
+    // Closed, doubled or in the middle of a value: nothing to say.
+    expect(_import('Name,Note\nSaw,"a ""b"""\nDrill,5" bit\n').report, isEmpty);
+  });
+
   test('a file of delimiters, quotes or line breaks is read once, without a pile of fields', () {
     final size = 4 * 1024 * 1024;
     final watch = Stopwatch()..start();
@@ -188,7 +200,9 @@ void main() {
     expect(_import(',' * size, delimiter: CsvDelimiter.comma).error, 'has nothing to import');
     expect(_import('a\n${'\n' * size}', delimiter: CsvDelimiter.comma).report, hasLength(1));
     final open = _import('"${'a,\n' * (size ~/ 3)}', delimiter: CsvDelimiter.comma);
-    expect(open.report.single, startsWith('1 column name was cut'));
+    expect(open.report, hasLength(2));
+    expect(open.report.first, 'A quote on line 1 is never closed, so everything after it is in one value.');
+    expect(open.report.last, startsWith('1 column name was cut'));
     expect(open.file!.bytes.length, lessThan(2000));
     expect(watch.elapsed, lessThan(const Duration(seconds: 30)));
   });

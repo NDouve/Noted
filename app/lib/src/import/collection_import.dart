@@ -32,9 +32,9 @@ ConvertedBox convertToCollectionNow(
   CollectionLimits caps = const CollectionLimits(),
 }) {
   try {
-    final (build, unread) = _csvToCollection(bytes, delimiter ?? csvDelimiters(name, bytes).first, caps);
+    final (build, unread, openQuote) = _csvToCollection(bytes, delimiter ?? csvDelimiters(name, bytes).first, caps);
     switch (build) {
-      case null:
+      case null || CollectionBuilt(data: CollectionData(fields: [])):
         return const ConvertedBox(error: 'has nothing to import');
       case CollectionBuildRefused(:final message):
         // The notice puts its own full stop.
@@ -45,6 +45,8 @@ ConvertedBox convertToCollectionNow(
         return ConvertedBox(
           file: IncomingFile('$stem$collectionFileSuffix', encodeCollectionFile(data)),
           report: [
+            if (openQuote != null)
+              'A quote on line $openQuote is never closed, so everything after it is in one value.',
             ...notes,
             if (unread > 0)
               '${unread == 1 ? '1 value has' : '$unread values have'} characters that aren\'t UTF-8, shown as \ufffd.',
@@ -57,8 +59,9 @@ ConvertedBox convertToCollectionNow(
 }
 
 /// The first line that isn't empty has the names, the others are records. Null
-/// when no field has a text. With how many values weren't all UTF-8.
-(CollectionBuild?, int) _csvToCollection(Uint8List bytes, CsvDelimiter delimiter, CollectionLimits caps) {
+/// when no field has a text. With how many values weren't all UTF-8, and the
+/// line of a quote that is never closed.
+(CollectionBuild?, int, int?) _csvToCollection(Uint8List bytes, CsvDelimiter delimiter, CollectionLimits caps) {
   final builder = CollectionBuilder(limits: caps);
   String text;
   var isUtf8 = true;
@@ -70,7 +73,7 @@ ConvertedBox convertToCollectionNow(
   }
   var hasNames = false, isBlank = true, unread = 0;
   var row = <String>[];
-  scanCsv(
+  final openQuote = scanCsv(
     text,
     delimiter.character,
     field: (value, quoted) {
@@ -93,5 +96,5 @@ ConvertedBox convertToCollectionNow(
       return builder.addRow(done);
     },
   );
-  return (isBlank ? null : builder.finish(), unread);
+  return (isBlank ? null : builder.finish(), unread, openQuote);
 }
