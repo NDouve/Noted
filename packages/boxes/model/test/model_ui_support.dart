@@ -285,10 +285,13 @@ class ModelWorld {
     bool isReal = false,
     ModelLimits? limits,
     this.pick,
+    PickModelPage? pickPage,
+    OpenModelLink? openLink,
     this.isBrowser = false,
     this.toolbar = ToolbarStyle.tabs,
     Size size = const Size(480, 360),
     this.store,
+    String pageId = 'p',
     int boxes = 1,
   }) : folder = folder ?? ModelFolder(),
        fake = fake ?? FakeRenderers() {
@@ -296,9 +299,11 @@ class ModelWorld {
       renderer: isReal ? inlineRenderer : this.fake.call,
       limits: limits ?? ModelLimits.desktop,
       pickFile: pick,
+      pickPage: pickPage,
+      openLink: openLink,
       isBrowser: isBrowser,
     );
-    var page = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
+    var page = NotedPage.create(PageMeta.create(id: pageId, title: '', order: 0));
     for (var i = 0; i < boxes; i++) {
       final box = commitBox(
         createBox(module.codec, Bounds(40 + i * (size.width + 20), 40, size.width, size.height)),

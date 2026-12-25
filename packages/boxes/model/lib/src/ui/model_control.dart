@@ -159,6 +159,35 @@ final class ModelControl extends ChangeNotifier {
     _tell();
   }
 
+  /// Links the box to a web address or a page; empty for none.
+  void setLink(String link) => _edit((c, _) => c.setLink(link));
+
+  /// The address that is typed and not yet added: kept here, as the panel is
+  /// gone by the time a view that is left is asked for it.
+  String? linkDraft;
+  CanvasController? _drafting;
+
+  void draftLink(String text) {
+    linkDraft = text;
+    if (_drafting != null) return;
+    _drafting = canvas;
+    // It must not be lost with the view.
+    _drafting?.addEditorCommit(commitLink, boxId: boxId);
+  }
+
+  void dropLink() {
+    linkDraft = null;
+    _drafting?.removeEditorCommit(commitLink);
+    _drafting = null;
+  }
+
+  /// Adds the typed address, if it is one.
+  void commitLink() {
+    final typed = linkDraft;
+    dropLink();
+    if (typed != null && ModelLink.tryParse(typed) != null) setLink(typed);
+  }
+
   void removeMeasurement(String id) => _edit((c, _) => c.removeMeasurement(id));
 
   /// Makes what is seen what the page shows.
@@ -274,6 +303,7 @@ final class ModelControl extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    _drafting?.removeEditorCommit(commitLink);
     edits?.dispose();
     loader.dispose();
     measure.dispose();

@@ -9,6 +9,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import '../../model_model.dart';
 import 'model_control.dart';
 import 'model_controls.dart';
+import 'model_link_section.dart';
 import 'model_measure_painter.dart';
 import 'model_title_field.dart';
 import 'model_unit_dialog.dart';
@@ -164,6 +165,7 @@ class ModelPanel extends StatelessWidget {
       ],
       if (!data.isWritable && !data.hasUnwritableField)
         ModelTextButton(label: 'Remove what can\'t be saved', onPressed: control.removeUnwritable),
+      ModelLinkSection(control: control),
       if (data.file != null) ...[
         heading(count == 1 ? '1 part' : '${grouped(count)} parts'),
         // Always there: nothing under it moves when a part is hidden.

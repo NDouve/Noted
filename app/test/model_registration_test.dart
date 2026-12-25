@@ -351,4 +351,61 @@ void main() {
     expect(find.textContaining('Bracket'), findsWidgets);
     expect(_box(c.page).toRaw().text, box.toRaw().text);
   });
+
+  testWidgets('a link is opened by the app: a page, a web address, and a page that is not there', (t) async {
+    final launched = <String>[];
+    const channel = MethodChannel('plugins.flutter.io/url_launcher');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'launch') launched.add((call.arguments as Map)['url'] as String);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final w = await ShellWorld.open(t, size: const Size(1440, 900), picker: ({required imagesOnly}) async => []);
+    final page = w.nb.currentId!, other = w.first == page ? w.second : w.first;
+    await _addWedge(t, w);
+    final box = _box(w.nb.current!.page).id;
+    expect(w.nb.current!.enterFocusView(box), isTrue);
+    await w.settle(t);
+
+    Future<void> press(String words) async {
+      await t.ensureVisible(find.text(words));
+      await t.tap(find.text(words));
+      await w.settle(t);
+    }
+
+    Future<void> link(String address) async {
+      await press(find.text('Add link').evaluate().isEmpty ? 'Change' : 'Add link');
+      await t.enterText(find.widgetWithText(TextField, 'Web address'), address);
+      await press('Save link');
+      expect(_saved(w.nb.current!.page).linkText, address);
+    }
+
+    await link('https://example.org/rack');
+    await press('Open');
+    expect(launched, ['https://example.org/rack']);
+
+    await link('noted:page/ffffffffffffffff');
+    await press('Open');
+    expect(find.text(pageGoneNotice), findsOneWidget);
+    expect(w.nb.currentId, page);
+
+    await press('Change');
+    await t.enterText(find.widgetWithText(TextField, 'Web address'), 'file:///c/run.exe');
+    await press('Save link');
+    expect(find.text('Type an address that starts with http:// or https://, or pick a page.'), findsOneWidget);
+    expect(_saved(w.nb.current!.page).linkText, 'noted:page/ffffffffffffffff');
+    await press('Cancel');
+
+    await press('Change');
+    await press('Choose page');
+    await t.tap(find.byKey(ValueKey('link-picker-item-$other')));
+    await w.settle(t);
+    expect(_saved(w.nb.current!.page).linkText, 'noted:page/$other');
+    await press('Open');
+    await _until(t, () => w.nb.currentId == other, 'the linked page');
+    await w.settle(t);
+    expect(launched, hasLength(1));
+    await w.close(t);
+  });
 }

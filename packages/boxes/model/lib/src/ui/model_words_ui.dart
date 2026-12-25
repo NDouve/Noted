@@ -17,6 +17,16 @@ abstract final class ModelText {
   static const String syncing = 'Still syncing';
   static const String unavailable = 'The file isn\'t available';
   static const String damaged = 'The file is damaged';
+  static const String link = 'Link';
+  static const String address = 'Web address';
+  static const String addLink = 'Add link';
+  static const String saveLink = 'Save link';
+  static const String changeLink = 'Change';
+  static const String removeLink = 'Remove';
+  static const String choosePage = 'Choose page';
+  static const String pageLink = 'Linked to a page';
+  static const String notOpened = 'This isn\'t a link that can be opened.';
+  static const String badLink = 'Type an address that starts with http:// or https://, or pick a page.';
   static const String keptCopy = 'A copy is kept in the page\'s folder.';
   static const String selectToShow = 'Select to show the model';
   static const String keepView = 'Keep this view';

@@ -229,6 +229,8 @@ void main() {
     expect(find.text('Shown: 40 x 30 x 10 mm'), findsOneWidget);
     await w.tap(find.widgetWithText(ChoiceChip, 'in'));
     expect(w.saved.units, ModelUnits.inch);
+    await t.drag(find.byKey(modelPanelKey), const Offset(0, 2000));
+    await w.settle();
     expect(find.text('Width 1.575 in'), findsOneWidget);
     await _scroll(t, w, find.text('Show all'));
     await w.tap(find.text('Show all'));

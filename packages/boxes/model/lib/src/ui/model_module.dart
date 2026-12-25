@@ -25,6 +25,13 @@ const Size newModelBoxSize = Size(480, 360);
 /// Asks the user for one model file; null when none is picked.
 typedef PickModelFile = Future<OfferedFile?> Function();
 
+/// Asks the user for one of [host]'s pages; null when none is picked.
+typedef PickModelPage = Future<LinkablePage?> Function(BuildContext context, NotedLinkHost host);
+
+/// Opens a link with the checks of a note's: the question before a program's
+/// own, and the notices for a page that is gone or away.
+typedef OpenModelLink = Future<void> Function(String url, {BuildContext? context});
+
 /// The caps on files for [platform] (design section 4).
 ModelLimits modelLimitsFor(TargetPlatform platform) => switch (platform) {
   TargetPlatform.android || TargetPlatform.iOS => ModelLimits.phone,
@@ -65,6 +72,8 @@ final class ModelActive extends ChangeNotifier {
 final class ModelModule extends BoxModule<ModelData> {
   ModelModule({
     this.pickFile,
+    this.pickPage,
+    this.openLink,
     this.newUnits,
     ModelLimits? limits,
     this.renderer = createModelRenderer,
@@ -73,6 +82,12 @@ final class ModelModule extends BoxModule<ModelData> {
 
   /// Asks the user for a file. Without it none can be added.
   final PickModelFile? pickFile;
+
+  /// Asks for a page to link. Without it only an address can be typed.
+  final PickModelPage? pickPage;
+
+  /// Opens the box's link. Without it none is opened.
+  final OpenModelLink? openLink;
 
   /// The units a new box starts with.
   final ModelUnits Function()? newUnits;
