@@ -25,6 +25,8 @@ Host-only (not the Box API), same task: `CanvasController.fileTaker`, the taker 
 - `NotedLinkResult.cancelled` in noted_canvas (lane plan, task 3c): the user was asked about unsaved changes on leaving and stayed on the page. Nothing is shown for it. A `switch` over the enum needs the new case.
 - Additive: a new enum value, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.28 module must be rebuilt for 0.29. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
 
+Host-only (not the Box API), lane ai-reads, task T2a: a second library of noted_core, `package:noted_core/sheet.dart`, holds the Sheet box's formula engine and version 1 data, moved from the sheet package (which exports the names it did); `noted_core.dart` and `noted_core_read.dart` don't export it. New in it: `sheetAiText` and `sheetSearchPlaces`, the text and the search places of a sheet for the MCP server (0275), and `evaluateCells`, `CellEvaluator` and `WorkBudget`, which work out single formulas within a shared budget. `RawJson.length` is the length of a value's text, to check its size before decoding. The box's data and `SheetCodec` are unchanged. No module-facing change, no version bump.
+
 ## 0.28 — 2026-12-22
 - `ExportFormat.xlsx` in noted_canvas (lane sheet, task 3): the id a module lists for an Excel workbook.
 - `ExportedFile.notice`, an optional sentence about the file, such as what it leaves out. The host shows it after the file is saved, for a JPEG or PDF made from the PNG too, and never when nothing was saved.
@@ -55,6 +57,10 @@ Host-only (not the Box API), same task: in noted_core `nextBoxConflict` (the rec
 Host-only (not the Box API), run 2026-12-20-01, task 1 (attachments R-1, R-6): `convertPageAttachments(stillCurrent:, failedDestinations:)` in noted_canvas. `stillCurrent` is asked after every wait; a no commits nothing. `failedDestinations` checks the folder files again just before the commit; a move to the folder without it moves no box. No module-facing member changed; no version bump.
 
 Host-only (not the Box API), run 2026-12-19-03, task 2 (mobile recovery reservations): `BinderStore.create` gains an optional `beforeOsCall`, run inside the publish's coordination grant just before the file system call; a `FileSystemException` it throws is rethrown unchanged and the temporary file is removed. No module-facing change, no version bump.
+
+Host-only (not the Box API), lane mcp-code-read, task 1: in noted_core `codeBlockAiText` and `textFileAiText` (`src/format/code_box_text.dart`, exported by both libraries) give the MCP server the text of a code block and a text file box (0282, 0098); `formatByteSize` moved to `src/format/byte_size.dart` and is still exported by `attachments.dart`. In noted_mcp a read-only table (`boxReadOnlyVersions`) lets `boxType` show `noted.code` and `noted.textfile`; they stay out of `boxDataVersions`, so neither is written, decoded for revisions or merged. No module-facing change, no version bump.
+
+Host-only (not the Box API), lane ai-reads, task 1: in noted_core `snapshotAiText` (`src/format/snapshot_box_text.dart`, exported by both libraries) gives the MCP server a Plan or a Map box's stored snapshot as text, and `codeBlockAiText` and `textFileAiText` gain an optional link `filter` (`textFileAiText` also a `cutFilter`, for a preview that may be cut). No module-facing change, no version bump.
 
 ## 0.24 — 2026-12-16
 - `CanvasController.recordContentStep(String id, BoxEdit undo)` in noted_canvas (lane text-file-fixes, task 4): records a content undo step for box `id` whose change is already in the page. The page isn't changed and `onChanged` isn't called; it works on a read-only controller. Returns false (nothing recorded) for a box that is gone or not a record. The code editor uses it for a session that was open when the page turned read-only.

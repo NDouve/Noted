@@ -16,6 +16,10 @@ import 'fixture.dart';
 // was made from the commit before them. It holds what a remote connection is
 // not shown: a seal's source ids, a box link that could lead to two boxes, a
 // link to a hidden page in a flow's snapshot.
+// The 'code page' answers were made the same way from ed94dabc, before the server
+// showed Plan boxes and filtered links in code; the page has no `noted:` link.
+// Changed since, by design: the descriptions, and where a match in the code page
+// is (lane ai-reads).
 
 const _at = Bounds(0, 0, 100, 40);
 const _sealed = 'b0c0000000000001', _dup = 'b0c0000000000002', _far = 'b0c0000000000003';
@@ -87,6 +91,26 @@ NotedPage _secondPage() =>
 NotedPage _hiddenPage() =>
     page('f1c0000000000003', 'Links hidden', ai: 'guarded', nodes: [box(_far, 'noted.note', simpleNote('walrus far'), _at)]);
 
+NotedPage _codePage() => page(
+  'f1c0000000000004',
+  'Code',
+  ai: 'open',
+  nodes: [
+    box('code', 'noted.code', {'language': 'dart', 'text': 'final gnu = a[i](j); // [x](https://example.com) ```'}, _at),
+    box('text', 'noted.textfile', {
+      'file': {'name': 'R&D (1).txt', 'size': 9000, 'hash': 'h', 'file': 'h.txt'},
+      'preview': 'gnu preview',
+    }, const Bounds(0, 100, 100, 40)),
+    box('draft', 'noted.textfile', {
+      'file': {'name': 'b.md', 'size': 3, 'hash': 'h', 'data': 'YWJj'},
+      'preview': 'abc',
+      'draft': 'gnu draft [a](b)',
+      'draftBy': 'd',
+    }, const Bounds(0, 200, 100, 40)),
+    box('bad', 'noted.code', {'text': 'gnu'}, const Bounds(0, 300, 100, 40)),
+  ],
+);
+
 Future<Map<String, Object?>> _answers() async {
   final root = Directory.systemTemp.createTempSync('noted_mcp_local');
   try {
@@ -108,6 +132,16 @@ Future<Map<String, Object?>> _answers() async {
       for (final q in ['zebra', 'walrus', 'diary', Ids.hidden, 'giraffe', '"zebra socks"', '', 'nothingatall']) {
         put('$who search $q', tools.search(q));
       }
+    }
+    // A library of its own, so the answers above stay as they were recorded.
+    File('${data.path}/pages/f1c0000000000004.canvas').writeAsStringSync(writePage(_codePage()));
+    final tools = NotedTools(await NotedLibrary.load(data));
+    put('code page read_page', tools.readPage('f1c0000000000004'));
+    for (final id in ['code', 'text', 'draft', 'bad']) {
+      put('code page read_box $id', tools.readBox(id));
+    }
+    for (final q in ['gnu', 'R&D', 'example.com']) {
+      put('code page search $q', tools.search(q));
     }
     for (final t in [NotedMcpServer.listPagesTool, NotedMcpServer.readPageTool, NotedMcpServer.readBoxTool, NotedMcpServer.searchTool]) {
       out['tool ${t.name}'] = jsonEncode(t);

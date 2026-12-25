@@ -187,8 +187,14 @@ final class WallGraph {
   };
 }
 
-/// A face's key as one text.
-String keyText(List<String> key) => jsonEncode(key);
+/// How many keys were written as text, for the tests that count work.
+int debugKeyTexts = 0;
+
+/// A face's key as one text. An id can be long, so work it out once for a face.
+String keyText(List<String> key) {
+  debugKeyTexts++;
+  return jsonEncode(key);
+}
 
 bool isPointOutOfBounds(PlanPoint point) =>
     !(point.x.abs() <= PlanLimits.coordinate && point.y.abs() <= PlanLimits.coordinate);

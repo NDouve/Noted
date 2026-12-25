@@ -97,22 +97,27 @@ final class RemoteTools {
       'read_page',
       'Reads a page as markdown: its title, then each box top to bottom and left to right, each with its type and box id. '
           'Drawings, images and files are [drawing], [image: alt text], [file: name]. A flow box is an outline of its items, '
-          'then its data as JSON. What an AI wrote in an AI box is marked <ai-written>.',
+          'then its data as JSON. Code, text file, plan, map and sheet boxes are fenced text. What an AI wrote in an AI box is marked <ai-written>.',
       NotedMcpServer.pageArguments,
       const ['page_id'],
     ),
     _tool(
       'read_box',
-      'Reads one box by its id, as read_page shows it.',
+      'Reads one box by its id, as read_page shows it. A long sheet is given in parts: the answer lists the ranges it left out, '
+          'and range reads one of them; a formula follows its value in ⟦ ⟧.',
       {
         ...NotedMcpServer.boxArguments,
         'page_id': Schema.string(description: 'The page the box is on (box ids are only unique per page). Optional.'),
+        ...NotedMcpServer.rangeArguments,
       },
       const ['box_id'],
     ),
     _tool(
       'search',
-      'Finds pages whose title or text holds every word (put a phrase in quotes): page ids and a snippet of each match.',
+      'Finds pages whose title or text holds every word (put a phrase in quotes): page ids and a snippet of each match, '
+          'and in a code, text file, sheet, plan or map box where it is (a sheet\'s cell or row can be given to read_box as range). '
+          'Only whole words match, ignoring case and accents (tile does not find tiles), so try other forms of a word too. '
+          'A line in matches that says something was not searched is not a match.',
       NotedMcpServer.searchArguments,
       const ['query'],
     ),
@@ -267,7 +272,8 @@ final class RemoteTools {
         final on = args['page_id'] as String?;
         final page = tools.pageOfBox(id, pageId: on);
         if (page == null) return _Result('no_such_box');
-        return _Result('ok', tools.readBox(id, pageId: on).text, [AiCodeTarget.box(id, page: page)]);
+        final out = tools.readBox(id, pageId: on, range: args['range'] as String?);
+        return _Result(out.isError ? 'invalid_arguments' : 'ok', out.text, [AiCodeTarget.box(id, page: page)]);
     }
   }
 

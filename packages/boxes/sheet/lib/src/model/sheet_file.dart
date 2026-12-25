@@ -5,12 +5,10 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import '../engine/limits.dart';
-import '../engine/value.dart';
+import 'package:noted_core/sheet.dart';
+
 import 'encoded_size.dart';
 import 'sheet_codec.dart';
-import 'sheet_data.dart';
-import 'sheet_limits.dart';
 
 // The `.noted-sheet.json` file: `{"format": "noted-sheet", "v": 1, "data":
 // <the box's data>}`. An import makes it in memory for the module to read.

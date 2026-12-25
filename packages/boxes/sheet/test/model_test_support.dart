@@ -6,7 +6,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:noted_box_sheet/sheet_model.dart';
-import 'package:noted_box_sheet/src/model/sheet_rows.dart';
+import 'package:noted_core/sheet.dart';
 
 const SheetCodec codec = SheetCodec();
 
