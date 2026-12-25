@@ -1,0 +1,378 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:noted_core/noted_core.dart' show inboxFileMaxBytes;
+import 'package:noted_sync/noted_sync.dart';
+
+import 'fake_graph.dart';
+
+const at = 'Noted/Trips/Inbox.md';
+
+Uint8List text(String s) => Uint8List.fromList(utf8.encode(s));
+bool go() => true;
+
+void main() {
+  late FakeGraph fake;
+  late GraphInbox inbox;
+  late String folder;
+  var refreshes = 0;
+  setUp(() async {
+    fake = await FakeGraph.start();
+    folder = fake.addFolder('Noted/Trips');
+    refreshes = 0;
+    final client = http.Client();
+    addTearDown(client.close);
+    inbox = GraphInbox(
+      GraphClient(
+        origin: fake.origin,
+        client: client,
+        maxThrottleRetries: 0,
+        timeout: const Duration(milliseconds: 500),
+        token: ({bool forceRefresh = false}) async {
+          if (forceRefresh) {
+            refreshes++;
+            return fake.expectedToken;
+          }
+          return 'tok';
+        },
+      ),
+      FakeGraph.driveId,
+      client: client,
+    );
+  });
+  tearDown(() => fake.close());
+
+  Future<RemoteInboxFile> found() async =>
+      await inbox.read(folder) as RemoteInboxFile;
+  String now() => utf8.decode(fake.lookup(at)!.bytes);
+  const landed = (end: RemoteWriteEnd.landed, wasSent: true);
+
+  group('read', () {
+    test('a file comes whole, with the entity tag as its version', () async {
+      final id = fake.addFile(at, text('one'));
+      final f = await found();
+      expect((f.id, utf8.decode(f.bytes), f.version), (id, 'one', 'e$id.1'));
+    });
+
+    test('none, a folder, another case, a shortcut, one too large', () async {
+      expect(await inbox.read(folder), isA<RemoteInboxMissing>());
+      Future<RemoteInboxProblem> why() async =>
+          (await inbox.read(folder) as RemoteInboxUnusable).why;
+      fake.addFolder(at);
+      expect(await why(), RemoteInboxProblem.folder);
+      fake.delete(at);
+      fake.addFile('Noted/Trips/inbox.MD', text('x'));
+      expect(await why(), RemoteInboxProblem.otherCase);
+      fake.delete('Noted/Trips/inbox.MD');
+      fake.addSpecial(at, 'remoteItem');
+      expect(await why(), RemoteInboxProblem.notAFile);
+      fake.delete(at);
+      fake.addFile(at, Uint8List(inboxFileMaxBytes + 1));
+      expect(await why(), RemoteInboxProblem.tooLarge);
+      expect(fake.downloadCount, 0);
+    });
+
+    test('a copy that a sync client made beside it is passed over', () async {
+      fake.addFile('Noted/Trips/Inbox-PC.md', text('theirs'));
+      expect(await inbox.read(folder), isA<RemoteInboxMissing>());
+      fake.addFile(at, text('one'));
+      expect(utf8.decode((await found()).bytes), 'one');
+    });
+
+    test('beforeSession: what changes while it is read is not taken', () async {
+      final changes = <String, void Function()>{
+        'an edit': () => fake.replaceFile(at, text('two')),
+        'a new name': () => fake.rename(at, 'Other.md'),
+        'another folder': () => fake.move(at, 'Noted'),
+      };
+      for (final c in changes.entries) {
+        fake.addFile(at, text('one'));
+        var isDone = false;
+        fake.onRequest = (path) {
+          if (isDone || !path.startsWith('/storage/')) return;
+          isDone = true;
+          c.value();
+        };
+        await expectLater(
+          inbox.read(folder),
+          throwsA(isA<RemoteChanged>()),
+          reason: c.key,
+        );
+        for (final p in [at, 'Noted/Trips/Other.md', 'Noted/Inbox.md']) {
+          if (fake.lookup(p) != null) fake.delete(p);
+        }
+      }
+    });
+
+    test('bytes that are not those of the hash are not taken', () async {
+      fake
+        ..addFile(at, text('one'))
+        ..corruptContent = true;
+      await expectLater(inbox.read(folder), throwsA(isA<RemoteChanged>()));
+    });
+  });
+
+  test(
+    'a replacement is a session, the bytes and a commit, each conditional on '
+    'what was read',
+    () async {
+      final id = fake.addFile(at, text('one'));
+      expect(
+        await inbox.replace(folder, await found(), text('two'), go),
+        landed,
+      );
+      expect(now(), 'two');
+      final [session, upload, commit] = fake.writes();
+      expect(
+        (session.method, session.path),
+        ('POST', '/v1.0/drives/drv1/items/$id/createUploadSession'),
+      );
+      expect(session.ifMatch, 'e$id.1');
+      expect(session.json, {
+        'item': {
+          '@microsoft.graph.conflictBehavior': 'replace',
+          'name': 'Inbox.md',
+        },
+        'deferCommit': true,
+      });
+      expect((upload.method, upload.authorization), ('PUT', null));
+      expect(upload.contentRange, 'bytes 0-2/3');
+      expect(
+        (commit.method, Uri.decodeComponent(commit.path)),
+        ('PUT', '/v1.0/drives/drv1/items/$folder:/Inbox.md'),
+      );
+      expect(commit.ifMatch, 'e$id.1');
+      expect(commit.json!['@microsoft.graph.conflictBehavior'], 'replace');
+    },
+  );
+
+  test('create: a new file, only where there is none', () async {
+    expect(await inbox.create(folder, text('one'), go), landed);
+    expect(now(), 'one');
+    for (final r in fake.writes().where((r) => r.step != WriteStep.upload)) {
+      final json = r.json!;
+      expect(
+        ((json['item'] ?? json) as Map)['@microsoft.graph.conflictBehavior'],
+        'fail',
+      );
+      expect(r.ifMatch, isNull);
+    }
+    expect(await inbox.create(folder, text('two'), go), (
+      end: RemoteWriteEnd.changed,
+      wasSent: false,
+    ));
+    expect(now(), 'one');
+  });
+
+  for (final step in WriteStep.values) {
+    test('an edit just before the ${step.name} survives, and so does a file '
+        'that appears', () async {
+      fake.addFile(at, text('one'));
+      final f = await found();
+      void Function()? then = () => fake.replaceFile(at, text('theirs'));
+      fake.onWrite = (s, _) async {
+        if (s != step) return;
+        then?.call();
+        then = null;
+      };
+      final changed = (
+        end: RemoteWriteEnd.changed,
+        wasSent: step != WriteStep.session,
+      );
+      expect(await inbox.replace(folder, f, text('two'), go), changed);
+      expect(now(), 'theirs');
+      fake.delete(at);
+      then = () => fake.addFile(at, text('theirs too'));
+      expect(await inbox.create(folder, text('two'), go), changed);
+      expect(now(), 'theirs too');
+    });
+
+    test('nothing goes out from the ${step.name} on once it may not', () async {
+      fake.addFile(at, text('one'));
+      final f = await found();
+      var asked = 0;
+      expect(
+        await inbox.replace(folder, f, text('two'), () => asked++ < step.index),
+        (end: RemoteWriteEnd.stopped, wasSent: false),
+      );
+      expect(fake.writes(), hasLength(step.index));
+      expect(now(), 'one');
+    });
+  }
+
+  group('the commit is sent once', () {
+    late RemoteInboxFile f;
+    setUp(() async {
+      fake.addFile(at, text('one'));
+      f = await found();
+    });
+    Future<RemoteWrite> write() => inbox.replace(folder, f, text('two'), go);
+
+    test('lostReply: it landed and nobody said so', () async {
+      fake.loseAnswer[WriteStep.commit] = 1;
+      expect(await write(), (end: RemoteWriteEnd.unanswered, wasSent: true));
+      expect(now(), 'two');
+      expect(fake.writes(WriteStep.commit), hasLength(1));
+    });
+
+    test('a time-out', () async {
+      final held = Completer<void>();
+      addTearDown(held.complete);
+      fake.onWrite = (s, _) =>
+          s == WriteStep.commit ? held.future : Future.value();
+      expect(await write(), (end: RemoteWriteEnd.unanswered, wasSent: true));
+      expect(fake.writes(WriteStep.commit), hasLength(1));
+    });
+
+    for (final (status, code, end) in [
+      (401, 'InvalidAuthenticationToken', RemoteWriteEnd.refused),
+      (403, 'accessDenied', RemoteWriteEnd.refused),
+      (404, 'itemNotFound', RemoteWriteEnd.refused),
+      (408, 'timeout', RemoteWriteEnd.unanswered),
+      (409, 'nameAlreadyExists', RemoteWriteEnd.changed),
+      (409, 'other', RemoteWriteEnd.refused),
+      (412, 'preconditionFailed', RemoteWriteEnd.changed),
+      (423, 'resourceLocked', RemoteWriteEnd.refused),
+      (429, 'activityLimitReached', RemoteWriteEnd.unanswered),
+      (302, 'x', RemoteWriteEnd.unanswered),
+      (202, 'x', RemoteWriteEnd.unanswered),
+      (500, 'x', RemoteWriteEnd.unanswered),
+      (503, 'x', RemoteWriteEnd.unanswered),
+      (507, 'insufficientStorage', RemoteWriteEnd.full),
+    ]) {
+      test('$status $code: ${end.name}', () async {
+        fake.refuse[WriteStep.commit] = [(status, code)];
+        expect(await write(), (end: end, wasSent: true));
+        expect(fake.writes(WriteStep.commit), hasLength(1));
+        expect(now(), 'one');
+      });
+    }
+  });
+
+  test(
+    'before the commit: what each answer comes to, and nothing is written',
+    () async {
+      fake.addFile(at, text('one'));
+      final f = await found();
+      for (final step in [WriteStep.session, WriteStep.upload]) {
+        for (final (status, code, end) in [
+          (403, 'accessDenied', RemoteWriteEnd.refused),
+          (507, 'insufficientStorage', RemoteWriteEnd.full),
+          (412, 'preconditionFailed', RemoteWriteEnd.changed),
+        ]) {
+          fake.refuse[step] = [(status, code)];
+          expect(await inbox.replace(folder, f, text('two'), go), (
+            end: end,
+            wasSent: false,
+          ), reason: '$step $status');
+        }
+        for (final (status, error) in [
+          (429, isA<RemoteThrottled>()),
+          (503, isA<RemoteThrottled>()),
+          (500, isA<GraphException>()),
+          (302, isA<GraphException>()),
+        ]) {
+          fake.refuse[step] = [(status, 'x')];
+          await expectLater(
+            inbox.replace(folder, f, text('two'), go),
+            throwsA(error),
+            reason: '$step $status',
+          );
+        }
+        fake.loseAnswer[step] = 1;
+        await expectLater(
+          inbox.replace(folder, f, text('two'), go),
+          throwsA(isA<RemoteTransport>()),
+        );
+      }
+      expect(fake.writes(WriteStep.commit), isEmpty);
+      expect(now(), 'one');
+    },
+  );
+
+  test(
+    'an old token is renewed once for the session, never for the commit',
+    () async {
+      fake.addFile(at, text('one'));
+      final f = await found();
+      fake.refuse[WriteStep.session] = [(401, 'x')];
+      expect(await inbox.replace(folder, f, text('two'), go), landed);
+      expect(refreshes, 1);
+      final next = await found();
+      fake.refuse[WriteStep.session] = [(401, 'x'), (401, 'x')];
+      await expectLater(
+        inbox.replace(folder, next, text('three'), go),
+        throwsA(isA<RemoteUnauthorized>()),
+      );
+      expect(now(), 'two');
+    },
+  );
+
+  test(
+    'allowedOrigins: an upload address in the clear on another host, or none, '
+    'gets nothing',
+    () async {
+      fake.addFile(at, text('one'));
+      final f = await found();
+      for (final address in [
+        'http://files.example.com/upload',
+        'https://name:word@files.example.com/upload',
+        'ftp://files.example.com/x',
+        'upload/1',
+        '::',
+      ]) {
+        fake.uploadAt = (_) => address;
+        await expectLater(
+          inbox.replace(folder, f, text('two'), go),
+          throwsA(
+            isA<GraphRefusedLink>().having(
+              (e) => '$e',
+              'text',
+              isNot(contains('example')),
+            ),
+          ),
+          reason: address,
+        );
+      }
+      expect(fake.writes(WriteStep.upload), isEmpty);
+      expect(fake.writes(WriteStep.commit), isEmpty);
+    },
+  );
+
+  test(
+    'bytes a store published before it was told to are not written again',
+    () async {
+      fake
+        ..addFile(at, text('one'))
+        ..ignoresDefer = true;
+      expect(await inbox.replace(folder, await found(), text('two'), go), (
+        end: RemoteWriteEnd.unanswered,
+        wasSent: true,
+      ));
+      expect(fake.writes(WriteStep.commit), isEmpty);
+    },
+  );
+
+  test('onlyInboxWrites: the fake server fails a test that writes elsewhere', () async {
+    final other = await FakeGraph.start();
+    other.addFile('Noted/Trips/page.canvas', [1]);
+    final client = HttpClient();
+    addTearDown(client.close);
+    final r = await client.postUrl(
+      other.origin.resolve(
+        '/v1.0/drives/drv1/items/${other.idOf('Noted/Trips/page.canvas')}/createUploadSession',
+      ),
+    );
+    r.write('{"item":{}}');
+    await (await r.close()).drain<void>();
+    await expectLater(other.close(), throwsStateError);
+  });
+}

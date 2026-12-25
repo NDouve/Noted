@@ -12,8 +12,30 @@ import 'remote_fake.dart';
 
 /// A request the fake server saw.
 class SeenRequest {
-  SeenRequest(this.path, this.query, this.authorization, this.at, {this.method = 'GET'});
+  SeenRequest(
+    this.path,
+    this.query,
+    this.authorization,
+    this.at, {
+    this.method = 'GET',
+    this.ifMatch,
+    this.contentRange,
+  });
   final String method;
+  final String? ifMatch;
+  final String? contentRange;
+
+  /// The JSON of a session or a commit, once it was read.
+  Map<String, dynamic>? json;
+
+  /// Which part of a write it is, or null for one that only reads.
+  WriteStep? get step => method == 'GET'
+      ? null
+      : path.endsWith('/createUploadSession')
+      ? WriteStep.session
+      : path.startsWith('/upload/')
+      ? WriteStep.upload
+      : WriteStep.commit;
   final String path;
   final Map<String, String> query;
   final String? authorization;
@@ -21,6 +43,17 @@ class SeenRequest {
   @override
   String toString() =>
       '$path ${query.isEmpty ? '' : query} auth=${authorization != null}';
+}
+
+/// The three requests a write is made of.
+enum WriteStep { session, upload, commit }
+
+class _Session {
+  _Session(this.parent, this.name, this.isDeferred);
+  final String parent;
+  final String name;
+  final bool isDeferred;
+  List<int>? bytes;
 }
 
 class FakeItem {
@@ -89,7 +122,12 @@ class FakeGraph implements RemoteFake {
   /// Asked first about every request; true when it answered it.
   Future<bool> Function(HttpRequest req)? before;
   @override
-  Future<void> close() => _server.close(force: true);
+  Future<void> close() async {
+    await _server.close(force: true);
+    if (foreignWrites.isNotEmpty) {
+      throw StateError('written on OneDrive beside Inbox.md: $foreignWrites');
+    }
+  }
 
   @override
   int get requestCount => requests.length;
@@ -156,6 +194,39 @@ class FakeGraph implements RemoteFake {
 
   /// Extra redirects before the content (to test the hop limit).
   int extraRedirects = 0;
+
+  /// A drive without room: 507 for every commit.
+  bool isFull = false;
+
+  /// Publishes the bytes of a session as they come, though it was told to wait.
+  bool ignoresDefer = false;
+
+  /// The upload address given out, for the path of a session; null is this
+  /// server's own.
+  String Function(String path)? uploadAt;
+
+  /// Awaited before a write request is answered, with the request as it came: a
+  /// test changes the drive then, or holds the request open.
+  Future<void> Function(WriteStep step, SeenRequest seen)? onWrite;
+
+  /// The answers of the next writes: a status and Graph's code, instead of doing
+  /// what they ask.
+  final Map<WriteStep, List<(int, String)>> refuse = {};
+
+  /// How many answers are lost after the request did its work.
+  final Map<WriteStep, int> loseAnswer = {};
+  final Map<String, _Session> _sessions = {};
+  int _madeSessions = 0;
+
+  /// Every write request there was.
+  List<SeenRequest> writes([WriteStep? step]) => [
+    for (final r in requests)
+      if (r.step != null && (step == null || r.step == step)) r,
+  ];
+
+  /// The writes that were not for an `Inbox.md`. [close] fails on them, so every
+  /// test on this server also shows that there are none.
+  final List<SeenRequest> foreignWrites = [];
 
   final List<SeenRequest> requests = [];
   int _epoch = 0;
@@ -377,15 +448,16 @@ class FakeGraph implements RemoteFake {
   Future<void> _handle(HttpRequest req) async {
     final path = req.uri.path;
     if (before != null && await before!(req)) return;
-    requests.add(
-      SeenRequest(
-        path,
-        req.uri.queryParameters,
-        req.headers.value('authorization'),
-        ++_clock,
-        method: req.method,
-      ),
+    final seen = SeenRequest(
+      path,
+      req.uri.queryParameters,
+      req.headers.value('authorization'),
+      ++_clock,
+      method: req.method,
+      ifMatch: req.headers.value('if-match'),
+      contentRange: req.headers.value('content-range'),
     );
+    requests.add(seen);
     onRequest?.call(path);
     if (slow != null && !path.startsWith('/storage/')) await slow!(path);
     try {
@@ -405,7 +477,9 @@ class FakeGraph implements RemoteFake {
           return;
         }
       }
-      if (path.startsWith('/storage/')) {
+      if (seen.step case final step?) {
+        await _write(req, seen, step);
+      } else if (path.startsWith('/storage/')) {
         await _storage(req);
       } else if (path.startsWith('/redirect/')) {
         final n = int.parse(
@@ -428,6 +502,146 @@ class FakeGraph implements RemoteFake {
       } catch (_) {
         // Already closed.
       }
+    }
+  }
+
+  Future<void> _write(HttpRequest req, SeenRequest seen, WriteStep step) async {
+    final bytes = [await for (final part in req) ...part];
+    if (step != WriteStep.upload) {
+      seen.json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+    }
+    // Where it goes: a folder and the name in it.
+    final seg = req.uri.pathSegments;
+    String? parent, name;
+    if (step == WriteStep.upload) {
+      final s = _sessions[seg.last];
+      (parent, name) = (s?.parent, s?.name);
+    } else if (seg.length > 5 && seg[3] == 'items' && seg[4].endsWith(':')) {
+      parent = seg[4].substring(0, seg[4].length - 1);
+      name = seg[5].endsWith(':')
+          ? seg[5].substring(0, seg[5].length - 1)
+          : seg[5];
+    } else if (seg.length > 4 && step == WriteStep.session) {
+      final i = items[seg[4]];
+      (parent, name) = (i?.parent, i?.name);
+    }
+    if (name != 'Inbox.md') foreignWrites.add(seen);
+    await onWrite?.call(step, seen);
+
+    final wrong = refuse[step];
+    if (wrong != null && wrong.isNotEmpty) {
+      final (status, code) = wrong.removeAt(0);
+      await _error(req, status, code);
+      return;
+    }
+    if (step == WriteStep.upload) {
+      if (seen.authorization != null) {
+        await _error(req, 400, 'invalidAuthenticationToken');
+        return;
+      }
+    } else if (seen.authorization != 'Bearer $expectedToken') {
+      await _error(req, 401, 'InvalidAuthenticationToken');
+      return;
+    }
+    if (parent == null || name == null || (items[parent]?.gone ?? true)) {
+      await _error(req, 404, 'itemNotFound');
+      return;
+    }
+    final (status, body) = _done(req, seen, step, parent, name, bytes);
+    final losing = loseAnswer[step] ?? 0;
+    if (losing > 0) {
+      loseAnswer[step] = losing - 1;
+      final s = await req.response.detachSocket(writeHeaders: false);
+      s.destroy();
+      return;
+    }
+    if (status >= 400) {
+      await _error(req, status, '$body');
+    } else {
+      await _body(req, body, status: status);
+    }
+  }
+
+  // Does what a write asks for, in one step: its status, and an answer or the
+  // code of an error.
+  (int, Object) _done(
+    HttpRequest req,
+    SeenRequest seen,
+    WriteStep step,
+    String parent,
+    String name,
+    List<int> bytes,
+  ) {
+    FakeItem? there;
+    for (final i in items.values) {
+      if (!i.gone &&
+          i.parent == parent &&
+          i.name.toLowerCase() == name.toLowerCase()) {
+        there = i;
+      }
+    }
+    // What a session and a commit check alike.
+    (int, Object)? stale(Map<String, dynamic> json) {
+      final match = seen.ifMatch;
+      if (match != null &&
+          (there == null || match != 'e${there.id}.${there.ver}')) {
+        return (412, 'preconditionFailed');
+      }
+      if (there != null &&
+          json['@microsoft.graph.conflictBehavior'] != 'replace') {
+        return (409, 'nameAlreadyExists');
+      }
+      return null;
+    }
+
+    Map<String, dynamic> publish(List<int> bytes) {
+      final f = there ?? FakeItem(_newId(), parent, name);
+      f.bytes = bytes;
+      if (there != null) f.ver++;
+      items[f.id] = f;
+      _record(f);
+      return _json(f);
+    }
+
+    switch (step) {
+      case WriteStep.session:
+        final item = seen.json!['item'] as Map<String, dynamic>;
+        final no = stale(item);
+        if (no != null) return no;
+        final id = 'S${++_madeSessions}';
+        _sessions[id] = _Session(
+          parent,
+          name,
+          seen.json!['deferCommit'] == true,
+        );
+        final path = '/upload/$id';
+        return (
+          200,
+          {'uploadUrl': uploadAt?.call(path) ?? '$origin$path?tempauth=secret'},
+        );
+      case WriteStep.upload:
+        final s = _sessions[req.uri.pathSegments.last]!;
+        if (seen.contentRange !=
+                'bytes 0-${bytes.length - 1}/${bytes.length}' ||
+            req.headers.contentLength != bytes.length) {
+          return (416, 'invalidRange');
+        }
+        s.bytes = bytes;
+        return s.isDeferred && !ignoresDefer
+            ? (202, {'nextExpectedRanges': <String>[]})
+            : (201, publish(bytes));
+      case WriteStep.commit:
+        final json = seen.json!;
+        final no = stale(json);
+        if (no != null) return no;
+        if (isFull) return (507, 'insufficientStorage');
+        final from = Uri.parse(json['@microsoft.graph.sourceUrl'] as String);
+        final s = _sessions[from.pathSegments.last];
+        if (s?.bytes == null || s!.parent != parent || s.name != name) {
+          return (404, 'itemNotFound');
+        }
+        _sessions.remove(from.pathSegments.last);
+        return (there == null ? 201 : 200, publish(s.bytes!));
     }
   }
 

@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -74,7 +75,7 @@ class GraphThrottled extends GraphException implements RemoteThrottled {
   GraphThrottled(super.message) : super(statusCode: 429);
 }
 
-/// Microsoft Graph, the few calls the pull needs.
+/// Microsoft Graph, the few calls the pull needs. It only reads.
 ///
 /// - The access token goes only to [origin] (Graph itself; the fake server in
 ///   tests). Next links, delta links and a 410's `Location` on another origin
@@ -297,7 +298,38 @@ class GraphClient {
 
   /// Downloads the content of [itemId] into [dest] (written fresh). The
   /// redirect to the storage host is followed by hand, without the token.
-  Future<void> download(String driveId, String itemId, File dest) async {
+  Future<void> download(String driveId, String itemId, File dest) =>
+      _content(driveId, itemId, (r) async {
+        final sink = dest.openWrite();
+        try {
+          await sink.addStream(r.stream.timeout(timeout));
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+      });
+
+  /// The content of [itemId], of [limit] bytes at most.
+  Future<Uint8List> downloadBytes(
+    String driveId,
+    String itemId, {
+    required int limit,
+  }) async {
+    final out = BytesBuilder(copy: false);
+    await _content(driveId, itemId, (r) async {
+      await for (final part in r.stream.timeout(timeout)) {
+        out.add(part);
+        if (out.length > limit) throw GraphException('The file is too large');
+      }
+    });
+    return out.takeBytes();
+  }
+
+  Future<void> _content(
+    String driveId,
+    String itemId,
+    Future<void> Function(http.StreamedResponse r) onBody,
+  ) async {
     var uri = _api([..._drive(driveId), 'items', itemId, 'content']);
     var auth = true;
     for (var hop = 0; hop <= maxRedirects; hop++) {
@@ -321,13 +353,7 @@ class GraphClient {
           if (r.statusCode != 200) {
             throw _error(r.statusCode, await _bytes(r), r.headers);
           }
-          final sink = dest.openWrite();
-          try {
-            await sink.addStream(r.stream.timeout(timeout));
-            await sink.flush();
-          } finally {
-            await sink.close();
-          }
+          await onBody(r);
           return null;
         },
       );

@@ -1,0 +1,278 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+import 'package:noted_core/noted_core.dart'
+    show QuickXorHash, inboxFileMaxBytes, inboxFileName;
+
+import 'graph_client.dart';
+import 'remote_driver.dart';
+import 'remote_inbox.dart';
+import 'remote_item.dart';
+
+/// [RemoteInbox] on OneDrive, the only code here that writes there.
+///
+/// A write is an upload session that is told not to publish what it gets, one
+/// `PUT` of all the bytes to the address Graph gives for it (another host, which
+/// gets no token), and a commit under the file's name. The session and the
+/// commit carry the version that was read as `If-Match`, or `fail` for a name
+/// that is taken. No request is repeated, except one for a session that was
+/// refused for an old token.
+final class GraphInbox implements RemoteInbox {
+  /// [graph] reads, and gives the token; [client] sends the writes and must not
+  /// repeat a request by itself.
+  GraphInbox(this._graph, this.driveId, {required this._client});
+
+  final GraphClient _graph;
+  final String driveId;
+  final http.Client _client;
+
+  static const String _behavior = '@microsoft.graph.conflictBehavior';
+
+  Uri _at(String path) => _graph.origin.resolve(
+    '/v1.0/drives/${Uri.encodeComponent(driveId)}/items/$path',
+  );
+
+  Uri _named(String folderId) =>
+      _at('${Uri.encodeComponent(folderId)}:/$inboxFileName');
+
+  @override
+  Future<RemoteInboxState> read(String folderId) async {
+    final named = [
+      for (final i in await _graph.children(driveId, folderId))
+        if (!i.deleted &&
+            (i.name ?? '').toLowerCase() == inboxFileName.toLowerCase())
+          i,
+    ];
+    if (named.isEmpty) return const RemoteInboxMissing();
+    final item = named.where((i) => i.name == inboxFileName).firstOrNull;
+    if (item == null || named.length > 1) {
+      return const RemoteInboxUnusable(RemoteInboxProblem.otherCase);
+    }
+    if (item.isFolder) {
+      return const RemoteInboxUnusable(RemoteInboxProblem.folder);
+    }
+    if (item.isSpecial) {
+      return const RemoteInboxUnusable(RemoteInboxProblem.notAFile);
+    }
+    if (item.size > inboxFileMaxBytes) {
+      return const RemoteInboxUnusable(RemoteInboxProblem.tooLarge);
+    }
+    final version = item.eTag;
+    if (version == null || version.isEmpty) {
+      throw GraphException('OneDrive sent a file without its version');
+    }
+    final bytes = await _graph.downloadBytes(
+      driveId,
+      item.id,
+      limit: inboxFileMaxBytes,
+    );
+    // The bytes are those of the listed version only if it is still there, in
+    // this folder and under this name.
+    final RemoteItem after = await _graph.getItem(driveId, item.id);
+    if (after.deleted ||
+        after.eTag != version ||
+        after.name != inboxFileName ||
+        after.parentId != folderId ||
+        after.size != bytes.length) {
+      throw RemoteChanged('The inbox changed while it was read');
+    }
+    final hash = after.quickXorHash;
+    if (hash != null && hash != QuickXorHash.ofBytes(bytes)) {
+      throw RemoteChanged('The inbox did not arrive whole');
+    }
+    return RemoteInboxFile(id: item.id, bytes: bytes, version: version);
+  }
+
+  @override
+  Future<RemoteWrite> create(
+    String folderId,
+    Uint8List bytes,
+    bool Function() mayGo,
+  ) => _write(
+    session: _named(folderId)
+        .replace(path: '${_named(folderId).path}:/createUploadSession'),
+    folderId: folderId,
+    behavior: 'fail',
+    version: null,
+    bytes: bytes,
+    mayGo: mayGo,
+  );
+
+  @override
+  Future<RemoteWrite> replace(
+    String folderId,
+    RemoteInboxFile found,
+    Uint8List bytes,
+    bool Function() mayGo,
+  ) => _write(
+    session: _at('${Uri.encodeComponent(found.id)}/createUploadSession'),
+    folderId: folderId,
+    behavior: 'replace',
+    version: found.version,
+    bytes: bytes,
+    mayGo: mayGo,
+  );
+
+  Future<RemoteWrite> _write({
+    required Uri session,
+    required String folderId,
+    required String behavior,
+    required String? version,
+    required Uint8List bytes,
+    required bool Function() mayGo,
+  }) async {
+    const stopped = (end: RemoteWriteEnd.stopped, wasSent: false);
+
+    // 1. The session.
+    _Answer? made;
+    for (final refresh in [false, true]) {
+      final token = await _graph.token(forceRefresh: refresh);
+      if (!mayGo()) return stopped;
+      made = await _before(
+        _request('POST', session, token: token, ifMatch: version)
+          ..headers['Content-Type'] = 'application/json'
+          ..body = jsonEncode({
+            'item': {_behavior: behavior, 'name': inboxFileName},
+            'deferCommit': true,
+          }),
+      );
+      if (made.status != 401) break;
+    }
+    if (made!.status != 200 && made.status != 201) {
+      return (end: _refusal(made), wasSent: false);
+    }
+    final upload = _uploadAddress(made.json['uploadUrl']);
+
+    // 2. The bytes. They are published by the commit only.
+    if (!mayGo()) return stopped;
+    final sent = await _before(
+      _request('PUT', upload)
+        ..headers['Content-Range'] =
+            'bytes 0-${bytes.length - 1}/${bytes.length}'
+        ..bodyBytes = bytes,
+    );
+    if (sent.status < 200 || sent.status > 299) {
+      return (end: _refusal(sent), wasSent: false);
+    }
+    // An answer with an item says that they were published already, against what
+    // was asked for: only a look at the inbox can tell what is there now.
+    if (sent.json['id'] != null) {
+      return (end: RemoteWriteEnd.unanswered, wasSent: true);
+    }
+
+    // 3. The commit, sent once whatever the answer is.
+    final token = await _graph.token();
+    if (!mayGo()) return stopped;
+    final _Answer done;
+    try {
+      done = await _send(
+        _request('PUT', _named(folderId), token: token, ifMatch: version)
+          ..headers['Content-Type'] = 'application/json'
+          ..body = jsonEncode({
+            'name': inboxFileName,
+            _behavior: behavior,
+            '@microsoft.graph.sourceUrl': '$upload',
+          }),
+      );
+    } on Exception {
+      return (end: RemoteWriteEnd.unanswered, wasSent: true);
+    }
+    final end = switch (done.status) {
+      200 || 201 => RemoteWriteEnd.landed,
+      507 => RemoteWriteEnd.full,
+      // A time-out or a throttle of a gateway doesn't say how far it came.
+      408 || 429 => RemoteWriteEnd.unanswered,
+      // Refused before anything was done, and not asked again.
+      401 => RemoteWriteEnd.refused,
+      >= 400 && < 500 => _refusal(done),
+      _ => RemoteWriteEnd.unanswered,
+    };
+    return (end: end, wasSent: true);
+  }
+
+  // What an answer that refuses says. Throws when it says nothing about the
+  // write: throttled, out of order, a redirect.
+  RemoteWriteEnd _refusal(_Answer a) => switch (a.status) {
+    412 => RemoteWriteEnd.changed,
+    409 when a.code == 'nameAlreadyExists' => RemoteWriteEnd.changed,
+    507 => RemoteWriteEnd.full,
+    401 => throw GraphUnauthorized('Unauthorized'),
+    429 || 503 => throw GraphThrottled('Throttled'),
+    >= 400 && < 500 && != 408 => RemoteWriteEnd.refused,
+    _ => throw GraphException('HTTP ${a.status}', statusCode: a.status),
+  };
+
+  // Where the bytes go: a pre-authorised address, so it is never in a message.
+  Uri _uploadAddress(Object? json) {
+    final uri = json is String ? Uri.tryParse(json) : null;
+    if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
+      throw GraphRefusedLink('An upload address was refused');
+    }
+    return uri.isScheme('https') ? uri : _graph.checkLink(uri);
+  }
+
+  http.Request _request(
+    String method,
+    Uri uri, {
+    String? token,
+    String? ifMatch,
+  }) {
+    final r = http.Request(method, uri)..followRedirects = false;
+    if (token != null) r.headers['Authorization'] = 'Bearer $token';
+    if (ifMatch != null) r.headers['If-Match'] = ifMatch;
+    return r;
+  }
+
+  // A request before the commit: without an answer nothing has changed.
+  Future<_Answer> _before(http.Request request) async {
+    try {
+      return await _send(request);
+    } on Exception catch (e) {
+      // It can hold the address.
+      throw GraphTransportException(e);
+    }
+  }
+
+  Future<_Answer> _send(http.Request request) async {
+    final r = await _client.send(request).timeout(_graph.timeout);
+    final body = <int>[];
+    try {
+      await for (final part in r.stream.timeout(_graph.timeout)) {
+        body.addAll(part);
+        if (body.length > _maxAnswer) break;
+      }
+    } on Exception {
+      // The status has said it; a missing address is found where it is needed.
+    }
+    Object? json;
+    try {
+      json = jsonDecode(utf8.decode(body, allowMalformed: true));
+    } on FormatException {
+      json = null;
+    }
+    return _Answer(
+      r.statusCode,
+      json is Map<String, dynamic> ? json : const {},
+    );
+  }
+
+  static const int _maxAnswer = 1024 * 1024;
+}
+
+final class _Answer {
+  const _Answer(this.status, this.json);
+
+  final int status;
+  final Map<String, dynamic> json;
+
+  String? get code => switch (json['error']) {
+    {'code': final String code} => code,
+    _ => null,
+  };
+}
