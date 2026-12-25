@@ -1,0 +1,104 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// What is typed in an unlocked box in the frame after another device sealed or
+// deleted it is kept, sealed as every edit is (0020, 0051).
+
+import 'dart:convert';
+
+import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_encrypted/noted_box_encrypted.dart';
+import 'package:noted_box_encrypted/src/seal.dart';
+import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support.dart';
+
+const _pass = 'first passphrase';
+
+void main() {
+  late CanvasController c;
+  late List<NotedPage> saved;
+  late EditorState editor;
+  late BoxRecord record;
+
+  // The page with one box, unlocked, its caret after 'mine'.
+  Future<void> open(WidgetTester t) async {
+    debugAllowWeakKdf = true;
+    t.view.physicalSize = const Size(1400, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final key = GlobalKey<PageCanvasState>();
+    final modules = ModuleRegistry()
+      ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+      ..register(EncryptedModule(access: FakeEncryptedAccess(context: () => key.currentContext), derive: fakeDerive));
+    final (data, _) = await sealedData(passphrase: _pass, inner: noteInner('mine'));
+    record = encryptedRecord('e', data);
+    saved = [];
+    c = CanvasController(pageOf([record]), modules, onChanged: saved.add);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: notedThemeData(Brightness.light),
+        localizationsDelegates: noteLocalizationsDelegates,
+        home: Scaffold(body: PageCanvas(key: key, controller: c)),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('enc-unlock')).first);
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('enc-passphrase')), _pass);
+    await t.tap(find.byKey(const ValueKey('enc-ok')));
+    await t.pumpAndSettle();
+    final inner = find.byType(AppFlowyEditor);
+    if (inner.evaluate().isEmpty) {
+      await t.tap(find.byType(NoteEditorView));
+      await t.pump(const Duration(milliseconds: 250));
+    }
+    editor = t.widget<AppFlowyEditor>(inner).editorState;
+    editor.selection = Selection.collapsed(Position(path: [0], offset: 4));
+    await t.pump();
+    saved.clear();
+  }
+
+  // The note text of [box], opened as a new run would.
+  Future<String> textOf(BoxRecord box) async {
+    final d = const EncryptedCodec().decode(box.data!.decode(), 1);
+    return jsonEncode(openBody(unwrapDataKey(await fakeKek(_pass, d.kdf), d), d.body!, d.kid));
+  }
+
+  // The box as a new run reads it from the last save; nothing saved has text.
+  BoxRecord reread() {
+    for (final page in saved) {
+      expect(writePage(page), isNot(anyOf(contains('mine'), contains('TYPED'))));
+    }
+    return readPage(writePage(saved.last)).node('e')! as BoxRecord;
+  }
+
+  testWidgets('over a deletion: the box stays with it, flagged', (t) async {
+    await open(t);
+    c.applyExternal(c.page.removeNode('e'), save: false);
+    await editor.insertTextAtCurrentSelection('TYPED');
+    await t.pumpAndSettle();
+    expect(reread().conflicts.single.deleted, isTrue);
+    expect(await textOf(reread()), contains('mineTYPED'));
+  });
+
+  testWidgets('over the same content sealed: it is recorded beside what was certified', (t) async {
+    await open(t);
+    c.applyExternal(
+      c.page.replaceNode(record.withSeal(BoxSeal(rev: record.rev, at: 5, by: 'steward'))),
+      save: false,
+    );
+    await editor.insertTextAtCurrentSelection('TY');
+    await editor.insertTextAtCurrentSelection('PED');
+    await t.pumpAndSettle();
+    final box = reread();
+    expect(box.isCertifiedSeal, isTrue);
+    expect(box.data!.text, record.data!.text);
+    expect(await textOf(readNode(box.conflicts.single.node!, fallbackId: 'e') as BoxRecord), contains('mineTYPED'));
+  });
+}
