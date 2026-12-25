@@ -110,6 +110,12 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   // The id of the sheet whose name is being changed, and the text typed for it.
   String? _renaming;
   final TextEditingController _name = TextEditingController();
+  // Whether the name's field is about to get the keyboard, so the grid's keys
+  // are its; and which rename waits.
+  bool _nameComing = false;
+  int _renames = 0;
+  // The tap region of the grid, shared with the name's field.
+  final Object _nameRegion = Object();
 
   late final AnimationController _fling = AnimationController.unbounded(vsync: this)..addListener(_flung);
   Offset _flingFrom = Offset.zero;
@@ -333,6 +339,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     final canvas = _canvas;
     if (canvas == null || canvas.editorFocusHeld.value || _appAway) return;
     _commitDraft();
+    _endRename();
     _afterFrame(_syncActive);
   }
 
@@ -479,6 +486,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _select(SheetSelection selection, {bool show = true}) {
     if (!_commitDraft()) return;
+    _endRename();
     if (selection != _selection) {
       _selection = selection;
       _syncText();
@@ -516,6 +524,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   void _showSheet(int sheet) {
     if (!_commitDraft()) return;
     if (sheet == _sheet || sheet < 0 || sheet >= _data.sheets.length) return;
+    _endRename();
     _left[_sheetId] = (_selection, _scroll);
     _sheet = sheet;
     _sheetId = _shownSheet.id;
@@ -530,7 +539,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _rename(int sheet) {
     if (!_canEdit) return;
-    if (_renaming != null) _renamed(write: true);
+    _endRename();
     _showSheet(sheet);
     if (_draft != null) return;
     final name = _shownSheet.name;
@@ -540,6 +549,19 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     );
     _update(() => _renaming = _sheetId);
     _canvas!.addEditorCommit(_hostName, boxId: _id);
+    _nameComing = true;
+    _awaitName(++_renames, 4);
+  }
+
+  // A field that hasn't got the keyboard after [frames] isn't going to.
+  void _awaitName(int rename, int frames) => _afterFrame(() {
+    if (rename != _renames || !_nameComing) return;
+    frames > 1 ? _awaitName(rename, frames - 1) : _endRename();
+  });
+
+  // As leaving the name's field does.
+  void _endRename() {
+    if (_renaming != null) _renamed(write: true);
   }
 
   // The typed name ends: it is written, or left with Escape.
@@ -564,6 +586,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _endName() {
     _renaming = null;
+    _nameComing = false;
     _canvas?.removeEditorCommit(_hostName);
   }
 
@@ -571,6 +594,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _beginDraft({String? text, bool bar = false}) {
     if (!_canEdit) return;
+    _endRename();
     if (_draft == null) {
       _draft = SheetDraft.begin(_data, CellAddress(_sheet, _selection.row, _selection.column));
       _typing = text != null;
@@ -672,7 +696,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
     if (_cellField.hasPrimaryFocus || _barField.hasPrimaryFocus) return _draftKey(event, keys);
     if (!_grid.hasPrimaryFocus) return KeyEventResult.ignored;
-    if (_renaming != null) return _nameKey(event, keys);
+    if (_nameComing) return _nameKey(event, keys);
     // The cell's field has the keyboard only some time after its draft opens.
     if (_draft != null && !_inBar) return _earlyKey(event, keys);
     if (_gridKey(event.logicalKey, keys.isShiftPressed, command)) return KeyEventResult.handled;
@@ -1181,6 +1205,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _onDown(PointerDownEvent event) {
     _fling.stop();
+    _endRename();
     if (event.kind != PointerDeviceKind.mouse) {
       _fingers.add(event.pointer);
       return;
@@ -1343,7 +1368,10 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
               child: Focus(
                 focusNode: _grid,
                 canRequestFocus: editing,
-                child: LayoutBuilder(builder: (context, box) => _gridOf(context, box.biggest, editing)),
+                child: TapRegion(
+                  groupId: _nameRegion,
+                  child: LayoutBuilder(builder: (context, box) => _gridOf(context, box.biggest, editing)),
+                ),
               ),
             ),
             if (notice != null) _strip(context, notice),
@@ -1357,8 +1385,10 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
                 },
                 renaming: _renaming,
                 name: _name,
+                nameRegion: _nameRegion,
                 onRename: working ? _rename : null,
                 onRenamed: working ? _renamed : null,
+                onNameFocused: () => _nameComing = false,
                 onMove: working ? (sheet, to) => _write((commands) => commands.moveSheet(sheet, to)) : null,
                 onAdd: working ? () => run(SheetTool.addSheet) : null,
               ),
