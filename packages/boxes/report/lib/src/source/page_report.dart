@@ -89,7 +89,6 @@ final class PageReport {
   PageSource use(ReportSource ref, SourceReader reader) {
     var source = _sources.where((source) => source.serves(ref)).firstOrNull;
     if (source == null) {
-      if (ref is SheetRef) _inputs?.watchSheet(ref.box);
       _sources.add(source = PageSource(this, ref));
     } else {
       source.offer(ref);
