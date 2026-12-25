@@ -297,10 +297,15 @@ class _TableBlockComponentWidgetState extends State<TableBlockComponentWidget>
   Position getPositionInOffset(Offset start) {
     SelectableMixin? nearest;
     var nearestDistance = double.infinity;
-    for (final cell in widget.node.children) {
-      final block = cell.children.firstOrNull;
-      final box = cell.renderBox;
-      final selectable = block?.selectable;
+    final blocks = [
+      for (final cell in widget.node.children) ...cell.children,
+    ];
+    for (final block in blocks) {
+      // The whole cell counts for its only block.
+      final box = block.parent!.children.length == 1
+          ? block.parent!.renderBox
+          : block.renderBox;
+      final selectable = block.selectable;
       if (box == null || !box.hasSize || selectable == null) {
         continue;
       }
@@ -314,7 +319,7 @@ class _TableBlockComponentWidgetState extends State<TableBlockComponentWidget>
       );
       // A cell with text before one that holds an equation.
       final distance =
-          (inside - start).distance + (block?.delta == null ? 1e6 : 0);
+          (inside - start).distance + (block.delta == null ? 1e6 : 0);
       if (distance < nearestDistance) {
         nearestDistance = distance;
         nearest = selectable;

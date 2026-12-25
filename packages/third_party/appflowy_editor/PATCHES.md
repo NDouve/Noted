@@ -198,3 +198,14 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: upstream threw away the result of the call that was to drop the `\r`, so
   each line kept one, unseen, in the saved text. Its phone rule made links of
   years, prices and order numbers.
+
+## 15. Nothing pasted into a table cell is hidden
+
+- Files: `copy_paste_extension.dart` (`pasteMultiLineNodes`),
+  `table_cell_block_component.dart`, `table_node.dart`, `table_col.dart`.
+- What: lines pasted into a cell go in its one block of text, with line breaks
+  as Shift+Enter makes them; blocks that are no text go below the table. A cell
+  that holds several blocks already shows all of them, and the row's height
+  counts them.
+- Why: each pasted line became a block of the cell, and a cell showed and
+  measured only its first block.

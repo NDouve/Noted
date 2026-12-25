@@ -60,6 +60,12 @@ extension EditorCopyPaste on EditorState {
       return;
     }
 
+    // Noted patch: a table cell holds one block, so the lines go in its text,
+    // as Shift+Enter breaks them. As blocks of their own they were not shown.
+    if (node.parent?.type == TableCellBlockKeys.type) {
+      return _pasteLinesInCell(node, selection.startIndex, nodes);
+    }
+
     final transaction = this.transaction;
 
     // check if the first node is a non-delta node,
@@ -118,6 +124,41 @@ extension EditorCopyPaste on EditorState {
       ),
     );
 
+    await apply(transaction);
+  }
+
+  Future<void> _pasteLinesInCell(Node node, int offset, List<Node> nodes) async {
+    final lines = <Delta>[];
+    var onlyText = true;
+    void collect(Node block) {
+      final delta = block.delta;
+      delta == null ? onlyText = false : lines.add(delta);
+      block.children.forEach(collect);
+    }
+
+    nodes.forEach(collect);
+    final transaction = this.transaction;
+    if (!onlyText) {
+      // A block that is no text can't be in the cell's text: below the table.
+      final table = node.findParent((n) => n.type == TableBlockKeys.type)!;
+      transaction.insertNodes(table.path.next, nodes);
+      await apply(transaction);
+
+      return;
+    }
+
+    final inserted = Delta();
+    for (var i = 0; i < lines.length; i++) {
+      if (i > 0) {
+        inserted.insert('\n');
+      }
+      inserted.addAll(lines[i]);
+    }
+    transaction
+      ..insertTextDelta(node, offset, inserted)
+      ..afterSelection = Selection.collapsed(
+        Position(path: node.path, offset: offset + inserted.length),
+      );
     await apply(transaction);
   }
 
