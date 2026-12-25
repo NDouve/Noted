@@ -452,7 +452,7 @@ void main() {
       expect(readPage(pageFile(a).readAsStringSync()).node(ids.single)!.toRaw(), nb.current!.page.node(ids.single)!.toRaw());
       await attach(nb, foreign, name: 'c.txt');
       await nb.flush();
-      expect(notices, [contains('missing from the folder')]);
+      expect(notices, ["Noted couldn't confirm an attached file in the folder, so it stays in the page."]);
       // Moved, lost and embedded once more: said already.
       await toFolder(nb, a, changed: 3);
       asset(a, bytes).deleteSync();
@@ -482,7 +482,7 @@ void main() {
       final (nb, a, ids, notices) = await lost(boxes: 2);
       await nb.flush();
       expect([for (final id in ids) refs(nb)[id]!.bytes], [bytes, bytes]);
-      expect(notices, [startsWith('An attached file was')]);
+      expect(notices, [contains('an attached file')]);
       await survivesRestart(nb, a, {for (final id in ids) id: bytes});
     });
 

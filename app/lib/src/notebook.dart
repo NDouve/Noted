@@ -5394,8 +5394,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (fresh == 0 || _notices.isClosed) return;
     _notices.add(
       fresh == 1
-          ? 'An attached file was missing from the folder, so it stays in the page.'
-          : '$fresh attached files were missing from the folder, so they stay in the page.',
+          ? "Noted couldn't confirm an attached file in the folder, so it stays in the page."
+          : "Noted couldn't confirm $fresh attached files in the folder, so they stay in the page.",
     );
   }
 
