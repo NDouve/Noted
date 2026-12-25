@@ -496,14 +496,14 @@ class CanvasController extends ChangeNotifier {
     // The stored text may be written another way than the codec writes it.
     if (next.data == box.data || next.data == commitBox(box, codec, live.data).data) return null;
     if (bounds != null) next = next.withBounds(bounds);
-    final merged = mergePage(
+    final edited = before.replaceNode(next);
+    final merged = _withRecordsOf(
+      {id},
       before,
-      before.replaceNode(next),
+      edited,
       _page,
-      modules.codecs,
-      theirsTime: _clock(),
-      markLanded: false,
-    ).page;
+      mergePage(before, edited, _page, modules.codecs, theirsTime: _clock(), markLanded: false).page,
+    );
     _removedOutside.remove(id);
     commitMerged(merged);
     if (undo != null) {
@@ -984,11 +984,15 @@ class CanvasController extends ChangeNotifier {
   bool canDelete(String id) {
     if (_disposed || _readOnly) return false;
     final box = _page.node(id);
-    return box is BoxRecord && modules.codecs.codecFor(box.typeId) != null;
+    if (box is! BoxRecord) return false;
+    final codec = modules.codecs.codecFor(box.typeId);
+    if (codec == null) return false;
+    return box.dataVersion <= codec.dataVersion || _disallowed.contains(box.typeId);
   }
 
   /// Deletes box [id]. Only boxes this device can run can be deleted;
-  /// unsupported and foreign nodes are left alone (0035).
+  /// unsupported ones (saved at a newer data version too) and foreign nodes are
+  /// left alone (0035), except one of a type the page disallows (0166).
   ///
   /// Undo puts the box back as it is now, or as [undoTo] if given: a tool
   /// that emptied a box before deleting it passes the box as it was before,
@@ -1145,7 +1149,21 @@ class CanvasController extends ChangeNotifier {
     for (final c in modules.codecs.codecs) {
       codecs.register(c, enabled: modules.codecs.isEnabled(c.typeId) && !off.contains(c.typeId));
     }
-    return mergePage(before, _page, page, codecs, theirsTime: _clock()).page;
+    final merged = mergePage(before, _page, page, codecs, theirsTime: _clock()).page;
+    return _withRecordsOf(gone, before, _page, page, merged);
+  }
+
+  // [merged], with the boxes [ids] that [mine] edited and [theirs] deleted as
+  // they are in [mine] when the merge would drop a recorded version this build
+  // can't read (invariant 2): marking the deletion writes their records again.
+  NotedPage _withRecordsOf(Set<String> ids, NotedPage before, NotedPage mine, NotedPage theirs, NotedPage merged) {
+    if (mergeLosesRecord(base: before, mine: mine, theirs: theirs, merged: merged) == null) return merged;
+    for (final id in ids) {
+      final box = mine.node(id);
+      if (box is! BoxRecord || merged.node(id) is! BoxRecord || !box.hasRecordedConflicts) continue;
+      merged = merged.replaceNode(box);
+    }
+    return merged;
   }
 
   // True while [_withDrafts] commits: the page it makes is told, not the

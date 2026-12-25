@@ -242,6 +242,14 @@ void main() {
       expect(c.page.node(_id), isNull);
     });
 
+    testWidgets('its recorded version this build cannot read is kept', (t) async {
+      await open(t, boxes: [_box('one', 'r1', unreadable: true)]);
+      remove();
+      _commit('one typed');
+      expect(text(live()), 'one typed');
+      expect(writePage(c.page), contains('{"newer":"entry"}'));
+    });
+
     testWidgets('what was added and moved meanwhile stays, unmarked', (t) async {
       await open(t, boxes: [_box('one', 'r1'), _box('two', 'q1', id: _id2)]);
       remove();
