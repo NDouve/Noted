@@ -1,0 +1,17 @@
+[
+  {
+    "timestamp": "2024-02-28T00:00:00Z",
+    "kwh": 1.2,
+    "temperature_c": 18
+  },
+  {
+    "timestamp": "2024-02-29T00:00:00Z",
+    "kwh": 2.1,
+    "temperature_c": 19
+  },
+  {
+    "timestamp": "2024-03-01T00:00:00Z",
+    "kwh": 0.7,
+    "temperature_c": 20
+  }
+]

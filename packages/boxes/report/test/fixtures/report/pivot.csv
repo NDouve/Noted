@@ -1,0 +1,6 @@
+day,zone,category,kwh
+2024-02-28,A,lighting,1
+2024-02-28,B,heating,4
+2024-02-29,A,lighting,2
+2024-02-29,B,heating,5
+2024-02-29,A,heating,3

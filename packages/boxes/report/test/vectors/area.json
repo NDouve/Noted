@@ -1,0 +1,1734 @@
+[
+  {
+    "id": "area-001",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 8.0
+        },
+        {
+          "dimension": "B",
+          "m": 14.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          14.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-002",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0
+        },
+        {
+          "dimension": "B",
+          "m": 8.0
+        },
+        {
+          "dimension": "C",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0.0,
+          8.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "area-003",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -3.0
+        },
+        {
+          "dimension": "B",
+          "m": -6.0
+        },
+        {
+          "dimension": "C",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -6.0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-004",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2.6666666666666665
+        },
+        {
+          "dimension": "B",
+          "m": 7.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          7.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-005",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0
+        },
+        {
+          "dimension": "B",
+          "m": 4.0
+        },
+        {
+          "dimension": "C",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0.0,
+          4.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "area-006",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -1.5
+        },
+        {
+          "dimension": "B",
+          "m": -3.0
+        },
+        {
+          "dimension": "C",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -3.0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-007",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 3
+        },
+        {
+          "dimension": "B",
+          "m": 2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-008",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "m": 2
+        },
+        {
+          "dimension": "C",
+          "m": 0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-009",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "m": 2
+        },
+        {
+          "dimension": "C",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-010",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "m": 2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-011",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "m": 1
+        },
+        {
+          "dimension": "C",
+          "m": 0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-012",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "m": 2
+        },
+        {
+          "dimension": "C",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-013",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "m": 6
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          6
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-014",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0
+        },
+        {
+          "dimension": "B",
+          "m": 4
+        },
+        {
+          "dimension": "C",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          4
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "area-015",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -8
+        },
+        {
+          "dimension": "B",
+          "m": -4
+        },
+        {
+          "dimension": "C",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -8,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-016",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 4
+        },
+        {
+          "dimension": "B",
+          "m": 8
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          8
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-017",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0
+        },
+        {
+          "dimension": "B",
+          "m": 4
+        },
+        {
+          "dimension": "C",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          4
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "area-018",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5
+        },
+        {
+          "dimension": "B",
+          "m": -2
+        },
+        {
+          "dimension": "C",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -2,
+          5
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-019",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "m": 7.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          7.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "area-020",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0
+        },
+        {
+          "dimension": "B",
+          "m": 4.0
+        },
+        {
+          "dimension": "C",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          4.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "area-021",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -1.5
+        },
+        {
+          "dimension": "B",
+          "m": -3.0
+        },
+        {
+          "dimension": "C",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -3.0,
+          3
+        ]
+      },
+      "notes": []
+    }
+  }
+]

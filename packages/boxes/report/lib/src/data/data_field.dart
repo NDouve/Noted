@@ -1,0 +1,181 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'source_table.dart';
+import 'data_value.dart';
+import 'report_limits.dart';
+import 'run_token.dart';
+
+/// What the values of a field are read as.
+enum FieldType {
+  text,
+  number,
+  integer,
+  boolean,
+
+  /// A civil date.
+  date,
+
+  /// An instant; its text needs an offset from UTC.
+  datetime;
+
+  bool get isNumeric => this == number || this == integer;
+
+  bool get isTemporal => this == date || this == datetime;
+}
+
+/// A column of a table, and the type its values are read as.
+final class DataField {
+  const DataField({required this.id, required this.name, required this.type, this.nth = 0, this.unit});
+
+  final String id;
+
+  /// [TableColumn.name] and [TableColumn.nth].
+  final String name;
+  final int nth;
+  final FieldType type;
+  final String? unit;
+
+  /// The index of the field's column in [table], or null when the table
+  /// doesn't have it.
+  int? columnIn(SourceTable table) {
+    final index = table.columns.indexOf(TableColumn(name, nth));
+    return index < 0 ? null : index;
+  }
+}
+
+/// [value] as a value of [type]: null when there is none, a [DataFault] when
+/// it doesn't fit.
+///
+/// Text converts by fixed rules, never those of the device: numbers in ASCII
+/// digits with a point and an exponent, `true` and `false` in any case, ISO
+/// dates. Empty text is no value, except in a text field. Any value converts to
+/// text.
+Object? convertValue(FieldType type, Object? value) {
+  if (value == null || value is DataFault) return value;
+  if (value is String && type != FieldType.text) {
+    if (value.isEmpty) return null;
+    return switch (type) {
+      FieldType.boolean => switch (value.toLowerCase()) {
+        'true' => true,
+        'false' => false,
+        _ => _misfit,
+      },
+      FieldType.date => DataDate.parse(value) ?? _misfit,
+      FieldType.datetime => DataTime.parse(value) ?? _misfit,
+      _ => _numberIn(value, type),
+    };
+  }
+  return switch (type) {
+    FieldType.text => value is String ? value : valueText(value),
+    FieldType.number => value is double && value.isFinite ? unsignedZero(value) : _misfit,
+    FieldType.integer => value is double && _isInteger(value) ? unsignedZero(value) : _misfit,
+    FieldType.boolean => value is bool ? value : _misfit,
+    FieldType.date => value is DataDate ? value : _misfit,
+    FieldType.datetime => value is DataTime ? value : _misfit,
+  };
+}
+
+/// The type of each column of [table]: the one that all its values have, else
+/// text. Null when the run was cancelled.
+///
+/// Text counts as a number only in a table that [SourceTable.isUntyped], and
+/// not with a leading zero or plus sign: those are identifiers, and would lose
+/// it.
+Future<List<FieldType>?> inferTypes(
+  SourceTable table, {
+  RunToken? token,
+  ReportLimits limits = const ReportLimits(),
+}) async {
+  final run = token ?? RunToken();
+  final width = table.columns.length, rows = table.rowCount;
+  limits.checkTable(rows, width);
+  if (run.isCancelled) return null;
+  final guesses = [for (var i = 0; i < width; i++) _Guess(table.isUntyped)];
+  for (var row = 0; row < rows; row++) {
+    if (row > 0 && row % ReportLimits.rowsPerSlice == 0 && !await run.pause()) return null;
+    for (var column = 0; column < width; column++) {
+      guesses[column].add(table.valueAt(row, column));
+    }
+    run.work += width;
+  }
+  return [for (final guess in guesses) guess.type];
+}
+
+const DataFault _misfit = DataFault('type');
+
+/// The types that every value so far fits.
+final class _Guess {
+  _Guess(this.untyped);
+
+  final bool untyped;
+  FieldType? _type;
+
+  FieldType get type => _type ?? FieldType.text;
+
+  void add(Object? value) {
+    final before = _type;
+    if (before == FieldType.text || value == null || value == '' || value is DataFault) return;
+    final next = _typeOf(value);
+    if (before == null || before == next) {
+      _type = next;
+    } else {
+      _type = before.isNumeric && next.isNumeric ? FieldType.number : FieldType.text;
+    }
+  }
+
+  FieldType _typeOf(Object value) {
+    if (value is! String) {
+      return switch (value) {
+        final double number => _isInteger(number) ? FieldType.integer : FieldType.number,
+        bool() => FieldType.boolean,
+        DataDate() => FieldType.date,
+        DataTime() => FieldType.datetime,
+        _ => FieldType.text,
+      };
+    }
+    if (DataDate.parse(value) != null) return FieldType.date;
+    if (DataTime.parse(value) != null) return FieldType.datetime;
+    if (!untyped || value.length > longestNumber) return FieldType.text;
+    if (convertValue(FieldType.boolean, value) is bool) return FieldType.boolean;
+    if (_identifier.hasMatch(value) || convertValue(FieldType.number, value) is! double) return FieldType.text;
+    return _wholeDigits.hasMatch(value) ? FieldType.integer : FieldType.number;
+  }
+
+  static final RegExp _identifier = RegExp(r'^ *(?:\+|-?0[0-9])');
+  static final RegExp _wholeDigits = RegExp(r'^ *-?[0-9]+ *$');
+}
+
+/// The characters a number can have. A pattern that runs over megabytes of
+/// digits exhausts the stack of the expression engine.
+const int longestNumber = 1000;
+
+final RegExp _number = RegExp(r'^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$');
+
+Object? _numberIn(String text, FieldType type) {
+  var start = 0, end = text.length;
+  while (start < end && text.codeUnitAt(start) == 0x20) {
+    start++;
+  }
+  while (end > start && text.codeUnitAt(end - 1) == 0x20) {
+    end--;
+  }
+  if (start == end) return null;
+  if (end - start > longestNumber) return _misfit;
+  final digits = text.substring(start, end);
+  final match = _number.firstMatch(digits);
+  final value = match == null ? null : exactNumber(digits, hasExponent: match[1] != null);
+  return value == null || (type == FieldType.integer && !_isInteger(value)) ? _misfit : value;
+}
+
+/// The number that [digits] write, or null when a double can't hold it: it
+/// isn't finite, or it is written out in full and beyond [maxExactInteger], where a
+/// double would change its last digits without a word. With an exponent it is
+/// taken as rounded already.
+double? exactNumber(String digits, {required bool hasExponent}) {
+  final value = double.parse(digits);
+  return value.isFinite && (hasExponent || value.abs() <= maxExactInteger) ? unsignedZero(value) : null;
+}
+
+bool _isInteger(double value) => value.abs() <= maxExactInteger && value == value.truncateToDouble();

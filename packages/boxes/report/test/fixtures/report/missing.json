@@ -1,0 +1,17 @@
+[
+  {
+    "time": "2024-02-28",
+    "sensor": "A",
+    "value": 0
+  },
+  {
+    "time": "2024-02-29",
+    "sensor": "A",
+    "value": null
+  },
+  {
+    "time": "2024-03-01",
+    "sensor": "A",
+    "value": 4
+  }
+]

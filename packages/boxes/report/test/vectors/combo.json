@@ -1,0 +1,1979 @@
+[
+  {
+    "id": "combo-001",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 8.0,
+          "m2": 4.666666666666667
+        },
+        {
+          "dimension": "B",
+          "m": 14.0,
+          "m2": 2.5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          14.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-002",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0,
+          "m2": 1.0
+        },
+        {
+          "dimension": "B",
+          "m": 8.0,
+          "m2": 1.0
+        },
+        {
+          "dimension": "C",
+          "m": null,
+          "m2": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0.0,
+          8.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "combo-003",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -3.0,
+          "m2": 0.5
+        },
+        {
+          "dimension": "B",
+          "m": -6.0,
+          "m2": -0.5
+        },
+        {
+          "dimension": "C",
+          "m": 3.0,
+          "m2": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -6.0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-004",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2.6666666666666665,
+          "m2": 4.666666666666667
+        },
+        {
+          "dimension": "B",
+          "m": 7.0,
+          "m2": 2.5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          7.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-005",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0,
+          "m2": 1.0
+        },
+        {
+          "dimension": "B",
+          "m": 4.0,
+          "m2": 1.0
+        },
+        {
+          "dimension": "C",
+          "m": null,
+          "m2": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0.0,
+          4.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "combo-006",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -1.5,
+          "m2": 0.5
+        },
+        {
+          "dimension": "B",
+          "m": -3.0,
+          "m2": -0.5
+        },
+        {
+          "dimension": "C",
+          "m": 3.0,
+          "m2": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -3.0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-007",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 3,
+          "m2": 4.666666666666667
+        },
+        {
+          "dimension": "B",
+          "m": 2,
+          "m2": 2.5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          4.666666666666667
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-008",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 1,
+          "m2": 1.0
+        },
+        {
+          "dimension": "B",
+          "m": 2,
+          "m2": 1.0
+        },
+        {
+          "dimension": "C",
+          "m": 0,
+          "m2": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-009",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2,
+          "m2": 0.5
+        },
+        {
+          "dimension": "B",
+          "m": 2,
+          "m2": -0.5
+        },
+        {
+          "dimension": "C",
+          "m": 1,
+          "m2": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -0.5,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-010",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2,
+          "m2": 4.666666666666667
+        },
+        {
+          "dimension": "B",
+          "m": 2,
+          "m2": 2.5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          4.666666666666667
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-011",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 1,
+          "m2": 1.0
+        },
+        {
+          "dimension": "B",
+          "m": 1,
+          "m2": 1.0
+        },
+        {
+          "dimension": "C",
+          "m": 0,
+          "m2": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-012",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2,
+          "m2": 0.5
+        },
+        {
+          "dimension": "B",
+          "m": 2,
+          "m2": -0.5
+        },
+        {
+          "dimension": "C",
+          "m": 1,
+          "m2": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -0.5,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-013",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2,
+          "m2": 4.666666666666667
+        },
+        {
+          "dimension": "B",
+          "m": 6,
+          "m2": 2.5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          6
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-014",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0,
+          "m2": 1.0
+        },
+        {
+          "dimension": "B",
+          "m": 4,
+          "m2": 1.0
+        },
+        {
+          "dimension": "C",
+          "m": null,
+          "m2": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          4
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "combo-015",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -8,
+          "m2": 0.5
+        },
+        {
+          "dimension": "B",
+          "m": -4,
+          "m2": -0.5
+        },
+        {
+          "dimension": "C",
+          "m": 3,
+          "m2": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -8,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-016",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 4,
+          "m2": 4.666666666666667
+        },
+        {
+          "dimension": "B",
+          "m": 8,
+          "m2": 2.5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          8
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-017",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0,
+          "m2": 1.0
+        },
+        {
+          "dimension": "B",
+          "m": 4,
+          "m2": 1.0
+        },
+        {
+          "dimension": "C",
+          "m": null,
+          "m2": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          4
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "combo-018",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5,
+          "m2": 0.5
+        },
+        {
+          "dimension": "B",
+          "m": -2,
+          "m2": -0.5
+        },
+        {
+          "dimension": "C",
+          "m": 3,
+          "m2": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -2,
+          5
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-019",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2,
+          "m2": 4.666666666666667
+        },
+        {
+          "dimension": "B",
+          "m": 7.0,
+          "m2": 2.5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          7.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "combo-020",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0,
+          "m2": 1.0
+        },
+        {
+          "dimension": "B",
+          "m": 4.0,
+          "m2": 1.0
+        },
+        {
+          "dimension": "C",
+          "m": null,
+          "m2": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          4.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "combo-021",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -1.5,
+          "m2": 0.5
+        },
+        {
+          "dimension": "B",
+          "m": -3.0,
+          "m2": -0.5
+        },
+        {
+          "dimension": "C",
+          "m": 3,
+          "m2": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -3.0,
+          3
+        ]
+      },
+      "notes": []
+    }
+  }
+]
