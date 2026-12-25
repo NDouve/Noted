@@ -6293,6 +6293,98 @@ void main() {
       expect(copies(savedText(t.a)), 1, reason: 'the append is in the file again, once');
     });
 
+    // The race of V-3, held still: the older page that sync puts back leaves a
+    // conflict copy, and the retry comes while the merged copy is being kept in
+    // recovery, before it has its mark. That copy counts as an edit held back
+    // only when its box may hold the entry.
+    for (final (holds, what) in [
+      ('nothing', 'with the box as the file has it: the retry restores the append'),
+      ('box', 'holding the entry: unsure, and never written twice'),
+      ('version', 'recording the entry as another version: unsure, and never written twice'),
+    ]) {
+      test('V-3: closed page: a retry while recovery takes in a merged conflict copy $what', () async {
+        final t = await page(true);
+        final before = fileOf(t.a).readAsStringSync();
+        final rec = t.nb.recoveryStoreForTest!;
+        addTearDown(() {
+          t.nb.asideFinalReadHookForTest = null;
+          storedReadObserver = null;
+          noFileStampsForTest = false;
+          rec.hook = null;
+        });
+        late String published;
+        t.nb.asideFinalReadHookForTest = (_) async {
+          t.nb.asideFinalReadHookForTest = null;
+          published = fileOf(t.a).readAsStringSync();
+          noFileStampsForTest = true;
+          storedReadObserver = (_) {
+            storedReadObserver = null;
+            noFileStampsForTest = false;
+          };
+        };
+        final first = await append(t.nb, t.code);
+        noFileStampsForTest = false;
+        storedReadObserver = null;
+        expectError(first, AiLinkCode.saveFailed, aiPublicationUnsureText);
+        bool copyThere() => pages.listSync().any((e) => e.path.contains('-conflict-'));
+        // The copy the first append left is merged and marked before the next.
+        await until(() => !copyThere() && t.nb.consumedCopiesForTest.length == 1);
+        final marked = t.nb.consumedCopiesForTest.keys.toSet();
+
+        final retried = Completer<AiLinkResponse>();
+        rec.hook = (point) async {
+          if (point != 'verify') return;
+          rec.hook = null;
+          expect(
+            [for (final e in rec.indexEntries) if (e.consumed != null && !marked.contains(e.gen)) e.pageId],
+            [t.a],
+            reason: 'the copy is in recovery',
+          );
+          expect(t.nb.consumedCopiesForTest.keys.toSet(), marked, reason: 'and has no mark yet');
+          File('${fileOf(t.a).path}.older')
+            ..writeAsStringSync(before)
+            ..renameSync(fileOf(t.a).path);
+          retried.complete(append(t.nb, t.code));
+          await retried.future;
+        };
+        final old = readPage(before);
+        final copyText = switch (holds) {
+          'box' => published,
+          'version' => writePage(
+            old.replaceNode(
+              (old.node('ba')! as BoxRecord).withConflicts([
+                BoxConflict.other(node: (readPage(published).node('ba')! as BoxRecord).toRaw(), at: 1),
+              ]),
+            ),
+          ),
+          _ => before,
+        };
+        final copy = File('${pages.path}/${t.a}-conflict-0a0b0c0d.canvas')..writeAsStringSync(copyText);
+        await t.nb.checkFile(copy.path);
+        expect(retried.isCompleted, isTrue, reason: 'the retry met the copy');
+        final second = await retried.future;
+        if (holds == 'nothing') {
+          expectLanded(second);
+          expect(states(), ['started', 'started', 'landed']);
+          await t.nb.recheckConsumedCopiesForTest();
+          expect(savedText(t.a), 'old$entry', reason: 'the append is in the file, once');
+          return;
+        }
+        expectError(second, AiLinkCode.saveFailed, aiEntryUnsureText);
+        expect(states(), ['started']);
+        expect(savedText(t.a), 'old');
+        // The app holds the entry, and puts it back itself.
+        await t.nb.recheckConsumedCopiesForTest();
+        final box = savedBox(t.a);
+        expect(copies(box.data!.text) + copies(box.conflicts.map((c) => c.raw.text).join()), greaterThan(0), reason: 'not lost');
+        if (holds == 'box') {
+          expect(savedText(t.a), 'old$entry');
+          expectDuplicate(await append(t.nb, t.code));
+          expect(savedText(t.a), 'old$entry', reason: 'the append is in the file, once');
+        }
+      });
+    }
+
     // Verification R-4 (V-4): the original bytes are back when the publication
     // is checked, and the published candidate returns at the next reread,
     // unreadable for now. No second round after an unconfirmed publication:
