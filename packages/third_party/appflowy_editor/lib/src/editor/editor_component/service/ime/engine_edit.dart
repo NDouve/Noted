@@ -107,12 +107,15 @@ TextEditingValue rebaseEngineEdit({
   }
 
   var edit = engineEditBetween(base, value);
+  // Where the text put in begins in [value].
+  var from = edit.start;
   if (_isRange(base.composing) && !_isRange(onto.composing)) {
     // The engine went back to a step of a composition that is over: what it
     // replaced that with is new text, and so is what it added to it.
     final whole = _composedOver(base, value);
     if (whole != null && !(edit.start == edit.end && edit.start == whole.end)) {
       edit = (start: whole.end, end: whole.end, inserted: whole.inserted);
+      from = whole.start;
     }
   }
   int start;
@@ -120,6 +123,7 @@ TextEditingValue rebaseEngineEdit({
   final composed = _compositionStep(base, value, onto, compositionLasts);
   if (composed != null) {
     edit = composed;
+    from = edit.start;
     start = onto.composing.start;
     end = onto.composing.end;
   } else if (_isRange(onto.selection)) {
@@ -147,11 +151,6 @@ TextEditingValue rebaseEngineEdit({
   }
 
   final text = onto.text.replaceRange(start, end, edit.inserted);
-  // Where the text put in begins in [value].
-  final from = edit.start + edit.inserted.length <= value.text.length &&
-          value.text.startsWith(edit.inserted, edit.start)
-      ? edit.start
-      : math.max(0, value.selection.extentOffset - edit.inserted.length);
   final caret = start +
       (value.selection.extentOffset - from).clamp(0, edit.inserted.length);
   var composing = TextRange.empty;

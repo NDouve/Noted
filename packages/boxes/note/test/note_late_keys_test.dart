@@ -7,6 +7,7 @@
 // with the old line, and they belong in the new one.
 
 import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:appflowy_editor/src/editor/editor_component/service/ime/engine_edit.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/non_delta_input_service.dart';
 import 'package:flutter/material.dart' show FocusManager, Tooltip;
 import 'package:flutter/services.dart';
@@ -158,6 +159,25 @@ void main() {
       }
     });
   }
+
+  // The engine read a step of a composition that was over, and the next one
+  // replaced that step.
+  test('a new composition goes in at the caret, also before the same letter', () {
+    TextEditingValue value(String text, int from, int to) => TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: to),
+      composing: from == to ? TextRange.empty : TextRange(start: from, end: to),
+    );
+    expect(
+      rebaseEngineEdit(
+        base: value(' béhe', 2, 3),
+        value: value(' bhhe', 2, 3),
+        onto: value(' ahe', 2, 2),
+        compositionLasts: true,
+      ),
+      value(' ahhe', 2, 3),
+    );
+  });
 
   // A phone's keyboard is heard after 10 ms, so a busy app gets many keys at
   // once.
