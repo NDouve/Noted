@@ -589,6 +589,13 @@ class IcloudFolders extends ChangeNotifier {
   /// The entries now on record.
   List<CloudFolderEntry> get entries => List.unmodifiable(_entries);
 
+  /// Whether a folder inside [path] has an entry. By real paths: an entry holds one, and
+  /// [path] may go through a link.
+  bool hasEntryInside(String path) {
+    final k = _k(path);
+    return _entries.any((e) => _k(e.path) != k && _isUnderKey(_k(e.path), k));
+  }
+
   Future<void> _onEvent(String method, Map<Object?, Object?> args) async {
     if (method == 'changed') {
       final p = args['path'];

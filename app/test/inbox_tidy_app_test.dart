@@ -18,6 +18,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, de
 import 'package:noted_mcp/src/inbox_append.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 // The copies of `Inbox.md` and its clean-up in the running app (design
 // lane-binder-files-inbox). Every folder is a scratch one.
@@ -66,6 +67,20 @@ void main() {
     service.dispose();
     await deleteTestFolder(root);
   });
+
+  // Closes the Inbox page and lets the read it started end. That read is in the test's fake
+  // zone, so only pumps move it on; one queued behind it says when it has ended.
+  Future<void> leave(WidgetTester t) async {
+    await t.pumpWidget(const SizedBox());
+    var ended = false;
+    unawaited(nb.refreshInbox(binderPath).whenComplete(() => ended = true));
+    for (var i = 0; i < 400 && !ended; i++) {
+      // no-fixed-wait: a poll, until the read has ended
+      await t.runAsync(() => realIoPause(10));
+      await t.pump();
+    }
+    expect(ended, isTrue, reason: 'the page is done with its files');
+  }
 
   File at(String name) => File('$binderPath$sep$name');
   File main() => at(inboxFileName);
@@ -171,7 +186,7 @@ void main() {
       await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
       await t.pump();
       expect(find.text("Inbox-PC.md has 1 entry that isn't in Inbox.md yet."), findsOneWidget);
-      await t.pumpWidget(const SizedBox());
+      await leave(t);
     });
 
     testWidgets('the lines about files stand apart from each other and from the last card', (t) async {
@@ -192,7 +207,7 @@ void main() {
       final card = t.getRect(find.ancestor(of: find.text('File to page…'), matching: find.byType(DecoratedBox)).first);
       expect(first.top - card.bottom, greaterThanOrEqualTo(8));
       expect(second.top - first.bottom, 8);
-      await t.pumpWidget(const SizedBox());
+      await leave(t);
     });
   });
   // Ticks until tidy has had every wait it may ask for, moving only the clock.
@@ -817,7 +832,7 @@ void main() {
       await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
       await t.pump();
       expect(find.text(inboxCleanupText), findsOneWidget);
-      await t.pumpWidget(const SizedBox());
+      await leave(t);
     });
   });
 
