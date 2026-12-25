@@ -195,7 +195,7 @@ List<List<String>>? tabSeparatedGrid(String text) {
 List<Map<String, Object?>>? tabSeparatedBlocks(String text) {
   final grid = tabSeparatedGrid(text);
   if (grid == null) return null;
-  if (grid.first.length == 2 && grid.every((row) => _onlyMark.hasMatch(row.first))) {
+  if (_marksFirst(grid)) {
     final marks = [for (final row in grid) row.first.trim()];
     final bullets = marks.every((m) => !_numberMark.hasMatch(m));
     var next = 1;
@@ -216,8 +216,26 @@ List<Map<String, Object?>>? tabSeparatedBlocks(String text) {
   return [noteTable(grid)];
 }
 
+/// Whether [grid] is a list: two columns, the first only marks. An `o` is one
+/// (Word's second level) beside a bullet. `+` and `-` may be signs, so they are
+/// marks only if every row has the same one and no second cell is a number.
+bool _marksFirst(List<List<String>> grid) {
+  if (grid.first.length != 2) return false;
+  final marks = [for (final row in grid) row.first.trim()];
+  if (marks.any((m) => m == '+' || m == '-')) {
+    return marks.every((m) => m == marks.first) && !grid.any((row) => _isNumber(row.last));
+  }
+  final bullet = marks.any((m) => _onlyMark.hasMatch(m) && !_numberMark.hasMatch(m));
+  return marks.every((m) => _onlyMark.hasMatch(m) || bullet && m == 'o');
+}
+
+// A long cell is no number, and is not searched.
+bool _isNumber(String cell) => cell.length <= 60 && _number.hasMatch(cell.trim());
+
+final RegExp _number = RegExp(r"^[+\-−(]?\s*\p{Sc}?\s*[.,]?\d[\d.,'\s]*(?:[eE][+\-]?\d+)?[%\p{Sc})]?$", unicode: true);
+
 final RegExp _onlyMark = RegExp(
-  r'^\s*(?:[·•◦▪▫‣⁃●○■□§*+\-–\uF0A7\uF0B7]|\(?(?:\d{1,4}|[a-zA-Z]|[ivxlcIVXLC]{1,6})[.)])\s*$',
+  r'^\s*(?:[·•◦▪▫‣⁃●○■□§*–\uF0A7\uF0B7]|\(?(?:\d{1,4}|[a-zA-Z]|[ivxlcIVXLC]{1,6})[.)])\s*$',
 );
 final RegExp _numberMark = RegExp(r'[.)]$');
 

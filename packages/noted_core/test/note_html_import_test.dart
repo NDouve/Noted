@@ -385,10 +385,29 @@ Some **bold** and _italic_ words, [a link](https://example.com/x).
         expect(list(other), 'text', reason: other);
       }
       expect(list('1\tFirst\n2\tSecond'), '| 1 | First |\n| 2 | Second |');
+      expect(list('•\tA\no\tsub\n•\tB'), '- A\n- sub\n- B', reason: "Word's second level");
+      expect(list('o\tA\no\tB'), '| o | A |\n| o | B |');
       expect(list('1.\ta\tb\n2.\tc\td'), '| 1. | a | b |\n| 2. | c | d |');
       expect(list('No.\tName\n1.\ta'), '| No. | Name |\n| 1. | a |');
       expect(list('\tif (x)\n\t\ty();'), 'text');
       expect(list('\ta\tb\n\tc\td'), 'text');
+    });
+
+    test('plus and minus are only marks if they can be no signs', () {
+      String list(String text) => show(tabSeparatedBlocks(text)).trimRight();
+      expect(list('-\tFirst\n-\tSecond'), '- First\n- Second');
+      expect(list('+\tFirst\n+\t2 more'), '- First\n- 2 more');
+      // Signs, not marks.
+      expect(list('+\tfast\n-\texpensive'), '| + | fast |\n| - | expensive |');
+      expect(list('•\ta\n-\tb'), '| • | a |\n| - | b |');
+      for (final n in ['5', '1,234.50', '€ 5', '12 %', '.5', '1e5']) {
+        expect(list('-\ta\n-\t$n'), '| - | a |\n| - | $n |', reason: n);
+      }
+      // A long cell takes no time.
+      final watch = Stopwatch()..start();
+      final long = '5${' ' * 200000}x';
+      expect(tabSeparatedBlocks('-\ta\n-\t$long'), hasLength(2));
+      expect(watch.elapsedMilliseconds, lessThan(1000));
     });
 
     test('is no grid with one row, one column, rows of different lengths, or as code', () {
