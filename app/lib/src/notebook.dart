@@ -18395,6 +18395,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, _SeenPage> _seenPages = {};
   List<_Unfinished> _unfinishedSaves = const [];
   final Map<String, Future<void>> _unfinishedRuns = {}, _unfinishedWaiting = {};
+  final Set<Future<void>> _unfinishedLooks = {};
   bool _keepingUnfinished = false;
 
   Future<void> _recoverPendingInner({String? onlyLoc}) async {
@@ -20851,6 +20852,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _dropStalePins(st);
     // Originals to look at once the folder's lock is released (E2).
     final lookAt = <String>[];
+    void Function()? look;
     return _underFolderLock(st, gate: false, () async {
       var verdict = BinderVerdict.none;
       Binder? other;
@@ -20956,17 +20958,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           }
         }
       }
-      // Last: nothing above may be parted from the scan it goes by.
-      if (_mayTouch(st.directory.path)) {
-        await _findUnfinished(st, sweep: maySweep && _sweepOff == 0 && (opening || !_heldAt(s?.path ?? '')), expect: expect);
-        entries.removeWhere(_tempWasPutBack);
-      }
+      look = () => _lookAfterScan(st, maySweep: () => maySweep && _sweepOff == 0 && !_heldAt(s?.path ?? ''), expect: expect);
       return (entries: entries, verdict: verdict, other: other);
     }).then((r) {
       if (!_disposed) {
         for (final o in lookAt) {
           _spawnOutside(() => unawaited(checkFile(o)));
         }
+        if (look case final look?) _spawnOutside(look);
       }
       return r;
     });

@@ -147,8 +147,8 @@ extension NotebookUnfinishedSaves on Notebook {
   /// Completes when the unfinished saves of every folder have been looked at.
   @visibleForTesting
   Future<void> get unfinishedIdleForTest async {
-    while (_unfinishedRuns.isNotEmpty) {
-      await Future.wait(_unfinishedRuns.values.toList());
+    while (_unfinishedLooks.isNotEmpty || _unfinishedRuns.isNotEmpty) {
+      await Future.wait([..._unfinishedLooks, ..._unfinishedRuns.values]);
     }
   }
 
@@ -173,11 +173,65 @@ extension NotebookUnfinishedSaves on Notebook {
     ].any((x) => Notebook._key(x.path) == file);
   }
 
-  // Lists the page temps of [st]'s folder, in the scan's turn at it, and the names
-  // of the page's copies. [sweep]: a temp whose own delete was cut short is put
-  // back first, under the coordination the scan decided with. After the scan's own
-  // work, never before it, and not at all once the notebook is disposed: a scan
-  // held up here would go on to make the folder or sweep it when it has ended.
+  // Looks for unfinished saves in [st]'s folder after a scan of it, in a turn of
+  // its own: the scan's caller applies what it found first, and nothing awaits in
+  // between (a check would take up the choices the scan released).
+  void _lookAfterScan(
+    PageStore st, {
+    required bool Function() maySweep,
+    required CoordinationCheck expect,
+  }) {
+    final loc = _locOfFolder(st.directory.path);
+    late final Future<void> look;
+    look =
+        _inFlight(
+              'findUnfinished',
+              () => _underFolderLock(st, gate: false, () async {
+                if (_disposed || !_mayTouch(st.directory.path)) return;
+                await _findUnfinished(st, sweep: maySweep(), expect: expect);
+              }),
+            )
+            .then((_) {
+              if (_disposed) return;
+              _dropPutBack();
+              if (loc ?? _locOfFolder(st.directory.path) case final at?) {
+                _lookAtUnfinished(onlyLoc: at);
+              }
+            })
+            .catchError((Object e) {
+              debugPrint('Looking for unfinished saves failed: $e');
+            })
+            .whenComplete(() => _unfinishedLooks.remove(look));
+    _unfinishedLooks.add(look);
+  }
+
+  // Takes the set-aside files of page temps that were put back since a scan
+  // listed them from the files that can't be opened.
+  void _dropPutBack() {
+    var changed = false;
+    List<UnreadablePage> left(List<UnreadablePage> all) {
+      if (!all.any(_tempWasPutBack)) return all;
+      changed = true;
+      return [
+        for (final u in all)
+          if (!_tempWasPutBack(u)) u,
+      ];
+    }
+
+    _unreadable = left(_unreadable);
+    for (final f in _folders.values) {
+      f.unreadable = left(f.unreadable);
+    }
+    for (final b in _binders.values) {
+      b.unreadable = left(b.unreadable);
+    }
+    if (changed) notifyListeners();
+  }
+
+  // Lists the page temps of [st]'s folder, in a turn at it, and the names of the
+  // page's copies. [sweep]: a temp whose own delete was cut short is put back
+  // first, under the coordination the scan decided with. Not at all once the
+  // notebook is disposed: one held up here would go on to sweep the folder.
   Future<void> _findUnfinished(
     PageStore st, {
     required bool sweep,
@@ -610,6 +664,9 @@ extension NotebookUnfinishedSaves on Notebook {
   // failed save writes has the time it was written).
   Future<bool> _tempGoneFor(RecoveryStore rec, RecoveryEntry e) async {
     if (e.baseText != null || e.ai != null) return true;
+    // Its temp may be one that the last scans have still to look for.
+    await Future.wait(_unfinishedLooks.toList());
+    if (_disposed) return false;
     bool its(String path) =>
         _microsOf(path) == e.time.microsecondsSinceEpoch &&
         _tempIsOf(path, e.pageId);
