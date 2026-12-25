@@ -20,6 +20,7 @@ import 'json_value.dart';
 import 'sheet_cell.dart';
 import 'sheet_data.dart';
 import 'sheet_decode.dart';
+import 'sheet_limits.dart';
 import 'sheet_rows.dart';
 
 /// The most UTF-8 bytes of cells in one answer.
@@ -49,12 +50,26 @@ const int sheetTextSheetLines = 50;
 /// [WorkBudget]): with decoding, a full 2 MiB box takes about a second.
 const int sheetTextWork = 2000000;
 
+/// The most sheets, stored cells and 256-row blocks with a cell that are read.
+/// A box with no more filled cells than the app allows (see [SheetLimits]) is
+/// within them.
+///
+/// A few bytes of data can place a cell a million rows down, so the size of the
+/// data doesn't bound what it takes once decoded.
+const int sheetTextSheets = 200;
+const int sheetTextCells = 480000;
+const int sheetTextRowBlocks = 120000;
+
+/// The answer for data over one of these limits.
+const String sheetTextTooLarge = '[sheet too large to read]';
+
 /// A text for AI. [isError] marks a refused range.
 typedef SheetAiText = ({String text, bool isError});
 
 /// The text for AI of a Sheet box's saved data [json]: a line per sheet, then
 /// the first cells, or those of [range], and by exact range what was left out.
-/// Null when it isn't version 1 data.
+/// Null when it isn't version 1 data, and [sheetTextTooLarge] when it has too
+/// much in it, whatever the range.
 ///
 /// [range] is `Budget!A85:F400`, `'My sheet'!B2`, `A1:C9` (the first sheet) or
 /// `'First:Last'!A1:C9` (the sheets from one to the other).
@@ -68,6 +83,7 @@ SheetAiText? sheetAiText(
   DateTime Function() clock = DateTime.now,
   String Function(String text)? filter,
 }) {
+  if (_isTooLarge(json)) return (text: sheetTextTooLarge, isError: false);
   final data = _decoded(json);
   if (data == null) return null;
   final names = _shownNames(data);
@@ -81,29 +97,35 @@ SheetAiText? sheetAiText(
 }
 
 /// The texts of a Sheet box's saved data [json] for a search, or null when it
-/// isn't version 1 data. [filter] and [budget] are as for [sheetAiText].
+/// isn't version 1 data. [filter] and [budget] are as for [sheetAiText]. Data
+/// with too much in it gives no rows, and [SheetSearchTexts.tooLarge].
 SheetSearchTexts? sheetSearchPlaces(
   Object? json, {
   WorkBudget? budget,
   DateTime Function() clock = DateTime.now,
   String Function(String text)? filter,
 }) {
-  final data = _decoded(json);
+  final tooLarge = _isTooLarge(json);
+  final data = tooLarge ? SheetData(const []) : _decoded(json);
   if (data == null) return null;
   final cells = _CellTexts(
     CellEvaluator(data, clock: clock, budget: budget ?? WorkBudget(sheetTextWork)),
     filter ?? (text) => text,
   );
-  return SheetSearchTexts._(data, _shownNames(data), cells);
+  return SheetSearchTexts._(data, _shownNames(data), cells, tooLarge: tooLarge);
 }
 
 /// The texts of a whole Sheet box, row by row.
 final class SheetSearchTexts {
-  SheetSearchTexts._(this._data, this._names, this._cells);
+  SheetSearchTexts._(this._data, this._names, this._cells, {required this.tooLarge});
 
   final SheetData _data;
   final List<String> _names;
   final _CellTexts _cells;
+
+  /// Whether the data has too much in it to be read, so [rows] is empty and
+  /// only the box's snapshot can be searched.
+  final bool tooLarge;
 
   /// Every row with a filled cell, in tab order. Before a sheet's rows comes
   /// one whose only cell is the sheet's name, at the sheet's filled range.
@@ -124,8 +146,14 @@ final class SheetSearchTexts {
       final whole = '$name!${used == null ? 'A1' : _rangeText(used)}';
       yield SheetSearchRow._(whole, [SheetSearchCell._(whole, _names[sheet], null)]);
       if (used == null) continue;
+      final chunks = _data.sheets[sheet].chunks;
       for (var row = used.top; row <= used.bottom; row++) {
-        final stored = _data.sheets[sheet].rowAt(row);
+        final chunk = chunks[row ~/ RowChunk.size];
+        if (chunk == null) {
+          row += RowChunk.size - 1 - row % RowChunk.size;
+          continue;
+        }
+        final stored = chunk.rows[row % RowChunk.size];
         if (stored == null || stored.filled == 0) continue;
         final cells = <SheetSearchCell>[];
         for (var i = 0; i < stored.length; i++) {
@@ -180,6 +208,38 @@ final class SheetSearchCell {
 
   /// The value, and the formula on a line of its own.
   String get text => formula == null ? value : '$value\n$formula';
+}
+
+/// Whether version 1 data is over a limit of a read. It looks at the stored
+/// rows only, so it costs little; what isn't as it should be is the decoder's
+/// to refuse.
+bool _isTooLarge(Object? json) {
+  if (json is! Map || json['v'] != 1) return false;
+  final sheets = json['sheets'];
+  if (sheets is! List) return false;
+  if (sheets.length > sheetTextSheets) return true;
+  var cells = 0, blocks = 0;
+  for (final sheet in sheets) {
+    final rows = sheet is Map ? sheet['rows'] : null;
+    if (rows is! List) continue;
+    var at = 0, block = -1;
+    for (final entry in rows) {
+      if (entry is num) {
+        // Not a count: the decoder refuses it.
+        if (!(entry >= 1 && entry <= maxRows)) break;
+        at += entry.toInt();
+      } else if (entry is List) {
+        cells += entry.length;
+        if (entry.isNotEmpty && at ~/ RowChunk.size != block) {
+          block = at ~/ RowChunk.size;
+          blocks++;
+        }
+        if (cells > sheetTextCells || blocks > sheetTextRowBlocks) return true;
+        at++;
+      }
+    }
+  }
+  return false;
 }
 
 SheetData? _decoded(Object? json) {
@@ -342,11 +402,12 @@ final class _CellTexts {
   }
 
   /// [cell] as an answer shows it. [whole] is for the only cell of a range.
-  ({String text, bool pending}) show(SheetCell cell, CellAddress at, {required bool whole}) {
-    final (:value, :formula, :imported, :pending) = read(cell, at);
+  /// [formula] gives the formula too.
+  ({String text, bool pending}) show(SheetCell cell, CellAddress at, {bool whole = false, bool formula = true}) {
+    final (:value, formula: source, :imported, :pending) = read(cell, at);
     final text = StringBuffer(_cut(value, whole: whole));
     if (imported) text.write(' (from the imported file)');
-    if (formula != null) text.write(' ⟦${_cut(formula, whole: whole)}⟧');
+    if (formula && source != null) text.write(' ⟦${_cut(source, whole: whole)}⟧');
     return (text: text.toString(), pending: pending);
   }
 
@@ -480,7 +541,9 @@ final class _Answer {
     final shown = CellRange(part.sheet, part.top, part.left, bottom, right);
     _lines.addAll(['', _heading(shown), _columns(part.left, right)]);
     if (header != null) {
-      _lines.add(_line(sheet.rowAt(0)!, part.sheet, 0, part.left, right, values: true).text);
+      final line = _line(sheet.rowAt(0)!, part.sheet, 0, part.left, right, values: true);
+      _lines.add(line.text);
+      _pending += line.pending;
     }
     _lines.addAll(rows);
     for (final left in [
@@ -498,7 +561,7 @@ final class _Answer {
       [for (var column = left; column <= right; column++) '\t${columnLetters(column)}'].join();
 
   /// The cells of a row from [left] to [right], or as many as fit in [room]
-  /// bytes. [values] leaves formulas and their count out.
+  /// bytes. [values] leaves formulas out.
   _Line _line(
     SheetRow row,
     int sheet,
@@ -515,7 +578,7 @@ final class _Answer {
       final cell = row.cells[i];
       if (!cell.isFilled) continue;
       final address = CellAddress(sheet, at, row.columnAt(i));
-      final shown = values ? _headerCell(cell, address) : _texts.show(cell, address, whole: whole);
+      final shown = _texts.show(cell, address, whole: whole, formula: !values);
       bytes += utf8Bytes(shown.text) + address.column - column;
       if (room != null && bytes > room) return (text: line.toString(), last: address.column - 1, pending: pending);
       line
@@ -526,9 +589,6 @@ final class _Answer {
     }
     return (text: line.toString(), last: right, pending: pending);
   }
-
-  ({String text, bool pending}) _headerCell(SheetCell cell, CellAddress at) =>
-      (text: _CellTexts._cut(_texts.read(cell, at).value, whole: false), pending: false);
 
   /// Lists what the shown sheets left and [sheets], the parts not begun. Those
   /// that don't fit are one range over their sheets.

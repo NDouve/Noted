@@ -277,6 +277,63 @@ void main() {
     });
   });
 
+  group('data with too much in it is refused before it is decoded:', () {
+    void expectTooLarge(Object? json, {required bool tooLarge}) {
+      for (final range in [null, 'A1', 'nowhere!A1']) {
+        final built = RowChunk.built;
+        final answer = sheetAiText(json, range: range)!;
+        expect(answer == (text: '[sheet too large to read]', isError: false), tooLarge, reason: '$range');
+        expect(RowChunk.built == built, tooLarge);
+      }
+      final texts = sheetSearchPlaces(json)!;
+      expect((texts.tooLarge, texts.rows.isEmpty), (tooLarge, tooLarge));
+    }
+
+    test('sheets', () {
+      expect(sheetTextSheets, 200);
+      List<Object?> sheets(int count) => [
+        for (var i = 0; i < count; i++)
+          sheetOf('S$i', [
+            1048575,
+            [1],
+          ]),
+      ];
+      expectTooLarge(boxOf(sheets(200)), tooLarge: false);
+      expectTooLarge(boxOf(sheets(201)), tooLarge: true);
+      expect(sheetAiText({'v': 2, 'sheets': sheets(201)}), isNull);
+    });
+
+    test('cells', () {
+      expect(sheetTextCells, 480000);
+      final rows = List.filled(480, List.filled(1000, 1));
+      expectTooLarge(mainOf(rows), tooLarge: false);
+      expectTooLarge(
+        mainOf([
+          ...rows,
+          [1],
+        ]),
+        tooLarge: true,
+      );
+    });
+
+    test('blocks of rows', () {
+      expect(sheetTextRowBlocks, 120000);
+      // A cell in each of a sheet's 4,096 blocks.
+      final sparse = [
+        for (var i = 0; i < 4096; i++) ...[
+          [1],
+          255,
+        ],
+      ];
+      List<Object?> sheets(int last) => [
+        for (var i = 0; i < 29; i++) sheetOf('S$i', sparse),
+        sheetOf('Last', sparse.sublist(0, 2 * last)),
+      ];
+      expectTooLarge(boxOf(sheets(120000 - 29 * 4096)), tooLarge: false);
+      expectTooLarge(boxOf(sheets(120001 - 29 * 4096)), tooLarge: true);
+    });
+  });
+
   group('formulas over the budget', () {
     final json = mainOf([
       for (var row = 0; row < 1000; row++)
@@ -302,6 +359,27 @@ void main() {
       expect(rowsOf(json, range: 'C1', budget: budget), ['1\t2 ⟦=A2+1⟧']);
       expect(budget.used, lessThan(100));
     });
+  });
+
+  test('a repeated header marks imported values and counts formulas without a result', () {
+    final heavy = '=${List.filled(30, 'COUNTIF(A1:A1000,1)').join('+')}';
+    final json = mainOf([
+      [1, formula('=NOPE()', cached: 'Cost'), formula(heavy)],
+      for (var row = 1; row < 1000; row++) [row],
+    ], header: true);
+    final lines = linesOf(json, range: 'A2:C2', budget: WorkBudget(40000));
+    expect(lines.sublist(5), ['1\t1', '2\t1'], reason: 'only the columns shown count');
+    final wide = mainOf([
+      [1, formula('=NOPE()', cached: 'Cost'), formula(heavy)],
+      ['x', 'y', 'z'],
+      for (var row = 2; row < 1000; row++) [row],
+    ], header: true);
+    expect(linesOf(wide, range: 'A2:C2', budget: WorkBudget(40000)).sublist(5), [
+      '1\t1\tCost (from the imported file)\t…',
+      '2\tx\ty\tz',
+      '',
+      '1 formula shows …: it takes more work than one read allows.',
+    ]);
   });
 
   test('the filter sees each value and formula whole, before a cut', () {

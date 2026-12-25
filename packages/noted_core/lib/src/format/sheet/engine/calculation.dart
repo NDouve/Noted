@@ -205,6 +205,7 @@ final class CellEvaluator {
     if (node.value case final value?) return value;
     final meter = _graph._meter;
     final before = meter.work, share = budget.share;
+    if (share == 0) return null;
     meter.limit = before + share;
     try {
       meter.charge();
