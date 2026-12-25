@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/filing.dart';
+import 'package:noted_connector/src/journal.dart';
 import 'package:noted_core/noted_core.dart' show noFileStampsForTest;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart' show InboxProgress;
@@ -252,14 +253,15 @@ void main() {
     bool holds(String text) => utf8.decode(d.bytes!).contains(text);
 
     for (final (volume, stamps) in [('with file stamps', true), ('without them', false)]) {
-      for (final (point, crash, landed, then) in [
-        ('before the receipt', () => d.bench.files.failAt = (o) => o.startsWith('append state'), false, 'filed'),
+      for (final (point, crash, kept, landed, then) in [
+        ('before the receipt', () => d.bench.files.failAt = (o) => o.startsWith('append state'), null, false, 'filed'),
         (
           'after the receipt',
           () => at(WriteStep.session, () {
             die();
             d.graph.refuse[WriteStep.session] = [(503, 'x')];
           }),
+          InboxProgress.pending,
           false,
           'filed',
         ),
@@ -269,12 +271,14 @@ void main() {
             die();
             lose('/items/${d.folder}:/Inbox.md');
           }),
+          InboxProgress.pending,
           false,
           'filed',
         ),
         (
           'after the commit, before its outcome is kept',
           () => at(WriteStep.commit, die),
+          InboxProgress.pending,
           true,
           'already_filed',
         ),
@@ -284,6 +288,7 @@ void main() {
             var kept = 0;
             d.bench.files.failAt = (o) => o.startsWith('append access-log') && kept > 1 || o.startsWith('append state') && ++kept > 2;
           },
+          InboxProgress.landed,
           true,
           'already_filed',
         ),
@@ -297,6 +302,8 @@ void main() {
           expect(said, isNot('not_filed'));
           expect(holds('Ours'), landed);
           await d.restart();
+          // What was on the disk, before another call can find the entry.
+          expect(d.receipt('e')?.progress, kept);
           final writes = steps().length;
           expect((await d.file('Ours', 'e')).$1, then);
           expect(steps().length - writes, landed ? 0 : 3);
@@ -307,6 +314,23 @@ void main() {
         });
       }
     }
+
+    test('the text of an entry that landed stays in the journal\'s previous file until a start that follows another change', () async {
+      await start();
+      late final String text;
+      at(WriteStep.commit, () => text = base64.encode(d.receipt('e')!.entry));
+      expect((await d.file('Ours', 'e')).$1, 'filed');
+      String journal(String name) => File('${d.bench.dataPath}/$name').readAsStringSync();
+      expect(journal(Journal.stateName), contains(text));
+      for (var i = 0; i < 3; i++) {
+        await d.restart();
+        expect(journal(Journal.stateName), isNot(contains(text)));
+        expect(journal(Journal.previousState), contains(text), reason: 'start ${i + 1}');
+      }
+      expect((await d.file('Next', 'e2')).$1, 'filed');
+      await d.restart();
+      expect(journal(Journal.previousState), isNot(contains(text)));
+    });
 
     test('a receipt that can\'t be kept: no write request goes out', () async {
       await start();
