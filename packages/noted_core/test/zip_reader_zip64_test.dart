@@ -85,6 +85,31 @@ void main() {
     expect(_read(_archive(wide: false, change: (d, at) => d.setUint16(at.extra, 0x9999))), 'hello');
   });
 
+  test('an entry can ask for its zip64 field where the archive has no record', () {
+    final bytes = _archive(
+      wide: false,
+      change: (d, at) => d
+        ..setUint32(at.locator, 0)
+        ..setUint32(at.central + 24, 0xFFFFFFFF),
+    );
+    expect(_read(bytes), 'hello');
+    expect(() => ZipReader(bytes, _limits), refuses('can’t be read'));
+  });
+
+  test('two zip64 fields are refused, though each would do', () {
+    Uint8List archive(int second) => _archive(
+      wide: false,
+      change: (d, at) => d
+        ..setUint32(at.central + 24, 0xFFFFFFFF)
+        ..setUint16(at.extra + 2, 8, Endian.little)
+        ..setUint16(at.extra + 12, second, Endian.little)
+        ..setUint16(at.extra + 14, 12, Endian.little)
+        ..setUint32(at.extra + 16, 5, Endian.little),
+    );
+    expect(_read(archive(0x9999)), 'hello');
+    expect(() => _read(archive(1)), refuses('can’t be read'));
+  });
+
   test('only the values that are asked for are in the extra field', () {
     final bytes = _archive(
       wide: true,

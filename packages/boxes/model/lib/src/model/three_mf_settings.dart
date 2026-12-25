@@ -98,7 +98,7 @@ final class ThreeMfSettings implements XmlHandler {
   @override
   void start(String name, Map<String, String> attributes) {
     _open.add(name);
-    if (_open.first != 'config') throw _bad;
+    if (_open.first != 'config') return;
     _found = true;
     switch ((_open.length, name)) {
       case (2, 'object'):

@@ -222,7 +222,7 @@ void main() {
       final good = bambuSettings(4, 'Hook', []);
       for (final settings in [
         good.substring(0, good.length - 12),
-        good.replaceFirst('<object', '<object/>' * ModelLimits.objects + '<object'),
+        good.replaceFirst('<object', '<object id="9"/>' * ModelLimits.objects + '<object'),
         good.replaceFirst('</object>', '${'<part id="1"/>' * (ModelLimits.componentVisits + 1)}</object>'),
         '<!DOCTYPE a>$good',
         '',
@@ -282,6 +282,9 @@ void main() {
       expect([for (final part in mesh.parts) part.triangles], [12, 12, 36]);
       expect(boundsOf(mesh, shown: {'0'})!.max.x, 141);
       expect(mesh.notes, isEmpty);
+      // In any order in the file, which their keys keep.
+      final turned = read(prusaSettings(7, 'Rack', [(36, 47, 'b', 'ModelPart'), (12, 23, 'a', 'ModelPart')]));
+      expect([...namesOf(turned), ...turned.notes], ['b', 'a', 'Rack']);
     });
 
     test('that aren’t parts are left out and noted', () {
@@ -339,8 +342,9 @@ void main() {
       final settings = prusaSettings(7, 'Rack', [(0, 59, 'a', 'ModelPart')]);
       for (final place in ['Metadata/SuperSlicer_model.config', 'Metadata/Slic3r_model.config']) {
         expect(keysOf(read(settings, place: place)), ['0.v0']);
-        final both = _read(model, more: {'Metadata/Slic3r_PE_model.config': settings, place: settings});
-        expect([...keysOf(both), ...both.notes], ['0.v0']);
+        final other = settings.replaceFirst('value="a"', 'value="other"');
+        final both = _read(model, more: {'Metadata/Slic3r_PE_model.config': settings, place: other});
+        expect([...keysOf(both), ...namesOf(both), ...both.notes], ['0.v0', 'a']);
       }
     });
 

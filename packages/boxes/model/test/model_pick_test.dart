@@ -245,8 +245,9 @@ void main() {
     });
 
     /// Snaps to the tips of [count] cones of [sides] sides in a row, from the
-    /// first of them. A plate covers all but the last.
-    ModelHit? tips(int count, int sides) {
+    /// first of them, and says which it takes. They are one part, the last cone
+    /// first. With [covered] a plate is above all but the last.
+    int? tips(int count, int sides, {bool covered = true}) {
       List<double> cone(int i) => [
         for (var side = 0; side < sides; side++) ...[
           ...[i * 0.1, 0, 0],
@@ -257,21 +258,29 @@ void main() {
           ],
         ],
       ];
-      // The last cone comes first in the file.
-      final mesh = _meshOf([for (var i = count - 1; i >= 0; i--) cone(i), box(0.1 * count + 0.85, 2, 1, -1, -1, 5)]);
-      final places = [for (var part = 0; part < count; part++) mesh.corners[3 * mesh.parts[part].firstTriangle]];
+      final mesh = _meshOf([
+        [for (var i = count - 1; i >= 0; i--) ...cone(i)],
+        if (covered) box(0.1 * count + 0.85, 2, 1, -1, -1, 5),
+      ]);
       final corners = SnapCorners(
-        vertices: Uint32List.fromList(places),
-        parts: Uint32List.fromList([for (var part = 0; part < count; part++) part]),
+        vertices: Uint32List.fromList([for (var i = 0; i < count; i++) mesh.corners[3 * sides * i]]),
+        parts: Uint32List(count),
       );
-      return snapToCorner(mesh, corners, _camera(ModelTurn.top), 100, 100, radius: 20);
+      final hit = snapToCorner(mesh, corners, _camera(ModelTurn.top), 100, 100, radius: 20);
+      return hit == null ? null : (hit.point.x / 0.1).round();
     }
 
     test('looks at 4,096 sides, those of the nearest corners', () {
       // Fifteen covered corners take 3,840 sides, the sixteenth the rest.
-      expect(tips(16, 256)?.part, 0);
+      expect(tips(16, 256), 15);
       expect(tips(17, 256), isNull);
-      expect(tips(1, 256)?.part, 0);
+      // However late in the file the nearest one is.
+      expect(tips(17, 256, covered: false), 0);
+      expect(tips(40, 256, covered: false), 0);
+    });
+
+    test('looks at 256 sides of one corner', () {
+      expect(tips(16, 300), 15);
     });
 
     test('looks past many covered corners, up to a limit', () {
