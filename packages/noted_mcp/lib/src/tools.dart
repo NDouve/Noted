@@ -494,13 +494,16 @@ final class NotedTools {
 
   // The link filter of the read-only types, whose text may be code: only a page
   // or box address ([_address]) this caller can't follow is cut, and a markdown
-  // link to one keeps its label. Everything else stays as written. Linear in
+  // link that starts with one keeps its label. Everything else stays as written. Linear in
   // the length of [s].
   String _withoutHiddenAddresses(String s) {
     if (!_notedScheme.hasMatch(s)) return s;
     final asked = <String, bool>{};
     bool hidden(String href) => asked[href.toLowerCase()] ??= _linkTarget(href.toLowerCase()) == null;
-    final text = _keepLabels(s, (href) => _address.hasMatch(href) && hidden(href));
+    final text = _keepLabels(s, (href) => switch (_address.matchAsPrefix(href)?[0]) {
+      null => false,
+      final address => hidden(address),
+    });
     // Built one unit at a time and checked at its end, so an address that a cut
     // joins together is found too.
     final out = <int>[];

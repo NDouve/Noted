@@ -203,6 +203,7 @@ void main() {
       'a [noted:page/]($gone)${hidden}b': 'a b',
       '[x]($gone?q) [y](https://e.com/$gone)': 'x [y](https://e.com/)',
       '[x](${seen.toUpperCase()})': '[x](${seen.toUpperCase()})',
+      '[x]($seen?q) [y]($seen#top)': '[x]($seen?q) [y]($seen#top)',
     };
     test('only an address the AI can\'t follow is cut; code that holds noted: stays as written', () async {
       for (final MapEntry(key: text, value: shown) in cases.entries) {
