@@ -428,10 +428,37 @@ void main() {
     expect((await read(c)).$1, 'ok');
     final at = File(cached().singleWhere((p) => p.endsWith('$lisbon.canvas') && p.contains('work')));
     at.writeAsBytesSync(pageBytes(note(lisbon, 'Lisbon', 'Written here.')));
-    final (status, data) = await read(c);
-    expect(data, isNot(contains('Written here.')));
-    expect(status, 'ok');
-    expect(data, contains('The tram is yellow.'));
+    // Two at once: the one that finds it second waits for the new copy too.
+    for (final (status, data) in await Future.wait([read(c), read(c)])) {
+      expect(data, isNot(contains('Written here.')));
+      expect(status, 'ok');
+      expect(data, contains('The tram is yellow.'));
+    }
+  });
+
+  test('a folder that is removed while it is copied is not copied to its end', () async {
+    for (var i = 0; i < 40; i++) {
+      final id = 'c${'$i'.padLeft(15, '0')}';
+      microsoft.graph.addFile('Noted/Trips/$id.canvas', pageBytes(note(id, 'Day $i', 'x')));
+    }
+    await done('storage', {'kind': 'onedrive'});
+    await signInToMicrosoft();
+    final reached = Completer<void>(), go = Completer<void>();
+    microsoft.graph.slow = (path) async {
+      if (!path.endsWith('/content')) return;
+      if (!reached.isCompleted) reached.complete();
+      await go.future;
+    };
+    await choose('Noted/Trips');
+    final running = drive().discover();
+    await reached.future;
+    // As the setup page does it, which would wait for the copy first.
+    bench.store.change('folder_removed', {'item': microsoft.graph.idOf('Noted/Trips')});
+    drive().follow();
+    go.complete();
+    await running;
+    await _until(() => cached().isEmpty);
+    expect(microsoft.graph.requests.where((r) => r.path.endsWith('/content')).length, lessThan(20));
   });
 
   test('partialRound: a file of somebody else in a page\'s place doesn\'t hide the page', () async {

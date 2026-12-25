@@ -12,7 +12,9 @@ import 'journal.dart';
 /// the copy is never the only copy. Returns the paths of what it left.
 ///
 /// Only files the journal lists go, each only while it still holds the bytes the
-/// engine put there, and then the folders that are empty. A link is never
+/// engine put there, and with them what a round that was cut short leaves in the
+/// state folder: a numbered download in `tmp`, and a kept copy named by its own
+/// content. Then the folders that are empty. A link is never
 /// followed; one at the place of a folder leaves everything behind it. An
 /// unreadable journal leaves everything. A call that was cut short is simply
 /// made again: the journal goes last.
@@ -50,7 +52,7 @@ Future<List<String>> retireCopy({
     Journal? journal;
     if (typeOf(store.file.path) != FileSystemEntityType.link) {
       try {
-        journal = await store.load();
+        journal = await store.load() ?? Journal();
       } on JournalUnreadable {
         // Nothing is listed, so nothing goes.
       }
@@ -69,32 +71,38 @@ Future<List<String>> retireCopy({
         }
       }
 
-      Future<void> dropBlob(String folder, String sha) async {
-        final dir = '${stateDir.path}$sep$folder', path = '$dir$sep$sha';
-        try {
-          if (!isFolder(dir) || typeOf(path) != FileSystemEntityType.file) {
-            return;
+      // The engine's own files in the state folder, by the names it gives them.
+      Future<void> dropOwn(String folder, RegExp whole, RegExp partial) async {
+        final dir = '${stateDir.path}$sep$folder';
+        if (!isFolder(dir)) return;
+        for (final e in Directory(dir).listSync(followLinks: false)) {
+          final path = e.path, name = path.split(RegExp(r'[\\/]')).last;
+          try {
+            if (typeOf(path) != FileSystemEntityType.file) continue;
+            if (partial.hasMatch(name) ||
+                whole.hasMatch(name) &&
+                    (await ContentIdentity.ofFile(path)).sha256 == name) {
+              await File(path).delete();
+            }
+          } on FileSystemException {
+            // Left, and found below.
           }
-          if ((await ContentIdentity.ofFile(path)).sha256 == sha) {
-            await File(path).delete();
-          }
-        } on FileSystemException {
-          // Left, and found below.
         }
       }
 
       for (final rec in journal.files.values) {
         if (isReached(rec.path)) await drop(at(rec.path), rec.base);
-        if (rec.base case final base? when rec.blob) {
-          await dropBlob('base', base.sha256);
-        }
       }
       if (journal.moving case final moving?) {
         for (final path in [moving.oldPath, moving.newPath]) {
           if (isReached(path)) await drop(at(path), moving.identity);
         }
-        await dropBlob('keep', moving.keep);
       }
+      final blob = RegExp(r'^[0-9a-f]{64}$');
+      final part = RegExp(r'^[0-9a-f]{64}\.part-\d+$');
+      await dropOwn('base', blob, part);
+      await dropOwn('keep', blob, part);
+      await dropOwn('tmp', blob, RegExp(r'^\d+\.(dl|rs|cmp|rp)$'));
     }
     final beside = '${store.file.path}.tmp';
     try {

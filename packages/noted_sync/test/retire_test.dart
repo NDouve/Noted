@@ -2,9 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart' show contentHash;
 import 'package:noted_sync/noted_sync.dart';
 
 import 'harness.dart';
@@ -52,6 +54,32 @@ void main() {
     ]);
     expect(h.tree(), ['a.canvas', 'mine.txt', 'own/deep.txt']);
     expect(h.read('a.canvas'), 'changed');
+  });
+
+  test('what a round that was cut short leaves in the state goes too, and '
+      'nothing else there', () async {
+    final sha = contentHash(utf8.encode('late'));
+    for (final (name, text) in [
+      ('tmp/7.dl', 'half'),
+      ('tmp/mine.dl', 'mine'),
+      ('base/$sha', 'late'),
+      ('base/$sha.part-12', 'la'),
+      ('keep/$sha', 'other bytes'),
+    ]) {
+      File('${h.state.path}/$name')
+        ..parent.createSync()
+        ..writeAsStringSync(text);
+    }
+    expect(await retire(), ['mine.dl', sha]..sort());
+  });
+
+  test('a copy whose first round never kept a journal goes whole', () async {
+    await h.work.delete(recursive: true);
+    await h.work.create();
+    syncJournalFile(h.state).deleteSync();
+    File('${h.state.path}/tmp/1.dl').writeAsStringSync('half');
+    expect(await retire(), isEmpty);
+    expect(h.state.existsSync(), isFalse);
   });
 
   test('a journal that can not be read leaves everything', () async {

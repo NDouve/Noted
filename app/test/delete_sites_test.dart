@@ -301,7 +301,7 @@ const List<Site> deleteSites = [
     'packages/noted_sync/lib/src/retire.dart',
     'await File(path).delete();',
     2,
-    'a file of an ended copy that its journal lists, in place and with the recorded content, in a folder only the caller writes; anything else stays and is reported',
+    'a file of an ended copy that its journal lists, in place and with the recorded content, or one of the pull\'s own in its state folder (a numbered download, a kept copy that holds the content it is named by); anything else stays and is reported',
   ),
   (
     'packages/noted_sync/lib/src/retire.dart',

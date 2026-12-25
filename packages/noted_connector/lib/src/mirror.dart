@@ -207,7 +207,9 @@ final class FolderMirror {
       clock: _clock,
       binderRoot: true,
       onStep: (step) {
-        if (_stopped) throw const FileSystemException('The server is stopping.');
+        // Not between a file's place in the copy and its line in the journal: what
+        // isn't listed there stays behind.
+        if (_stopped && (step == 'deltaFetched' || step == 'downloaded')) throw const FileSystemException('The copy is ended.');
         if (step == 'deltaFetched') _listed = true;
       },
     );
