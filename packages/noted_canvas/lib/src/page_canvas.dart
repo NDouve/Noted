@@ -971,6 +971,7 @@ class PageCanvasState extends State<PageCanvas>
     super.initState();
     _c.addListener(_changed);
     _c.placeInserted = _placeInserted;
+    _c.areaShower = _showArea;
     _tools.addListener(_toolChanged);
     _find = _makeFind();
     _buildCommands();
@@ -1047,8 +1048,10 @@ class PageCanvasState extends State<PageCanvas>
       _cancelSession(on: oldWidget.controller);
       oldWidget.controller.removeListener(_changed);
       if (oldWidget.controller.placeInserted == _placeInserted) oldWidget.controller.placeInserted = null;
+      if (oldWidget.controller.areaShower == _showArea) oldWidget.controller.areaShower = null;
       widget.controller.addListener(_changed);
       widget.controller.placeInserted = _placeInserted;
+      widget.controller.areaShower = _showArea;
       _centreGiven = null;
       _emptied = null;
       _hadContent = false;
@@ -1121,6 +1124,7 @@ class PageCanvasState extends State<PageCanvas>
     // canvas being disposed must not rebuild.
     _c.removeListener(_changed);
     if (_c.placeInserted == _placeInserted) _c.placeInserted = null;
+    if (_c.areaShower == _showArea) _c.areaShower = null;
     _tools.removeListener(_toolChanged);
     _cancelSession();
     _autoPan?.dispose();
@@ -1582,6 +1586,34 @@ class PageCanvasState extends State<PageCanvas>
     if (g == null || v == null) return;
     setState(() => _view = f(g, v));
   }
+
+  /// Whether a trackpad gesture is moving the view.
+  bool _trackpadPans = false;
+
+  /// See [CanvasController.showArea].
+  bool _showArea(Rect area) {
+    final g = _geometry;
+    final v = _view;
+    final box = _areaKey.currentContext?.findRenderObject();
+    if (g == null || v == null || box is! RenderBox || !box.hasSize) return false;
+    if (_focusOn || _handsBusy || _trackpadPans) return false;
+    final at = Rect.fromPoints(box.globalToLocal(area.topLeft), box.globalToLocal(area.bottomRight));
+    // The start of an area larger than the view.
+    double by(double start, double end, double size) {
+      if (start < 0 || end - start > size - 2 * _areaMargin) return start < 0 || end > size ? _areaMargin - start : 0;
+      return end > size ? size - _areaMargin - end : 0;
+    }
+
+    final delta = Offset(by(at.left, at.right, g.viewport.width), by(at.top, at.bottom, g.viewport.height));
+    if (delta == Offset.zero) return false;
+    final next = g.pan(v, delta);
+    if (next.offset == v.offset) return false;
+    setState(() => _view = next);
+    return true;
+  }
+
+  // What is left between the edge of the view and an area that was brought in.
+  static const double _areaMargin = 16;
 
   /// What the view showed when the page's last box went away. The pan bounds
   /// surround it while the page stays empty, instead of the page's origin, so
@@ -2697,6 +2729,7 @@ class PageCanvasState extends State<PageCanvas>
                     }
                   },
                   onPointerPanZoomStart: (_) {
+                    _trackpadPans = true;
                     _pinchStartScale = _view?.scale ?? 1;
                     _pinchPan = Offset.zero;
                   },
@@ -2727,7 +2760,10 @@ class PageCanvasState extends State<PageCanvas>
                       ),
                     );
                   },
-                  onPointerPanZoomEnd: (e) => TrackpadClaims.release(e.pointer),
+                  onPointerPanZoomEnd: (e) {
+                    _trackpadPans = false;
+                    TrackpadClaims.release(e.pointer);
+                  },
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTapUp: _onBackgroundTap,

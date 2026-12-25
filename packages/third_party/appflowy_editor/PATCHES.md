@@ -322,3 +322,12 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   brought the line back without them: the text was gone. The caret went into the
   last sub-item.
 - Test: `packages/boxes/note/test/note_paste_test.dart`.
+
+## 24. The caret's place is told to the platform on request
+
+- Files: `lib/src/editor/editor_component/service/keyboard_service.dart` and
+  `keyboard_service_widget.dart` (`updateCaretPosition`).
+- What: the keyboard service can be asked to send the caret's place again.
+- Why: it is sent when the selection changes. Noted's page then pans to show the
+  caret, and the window of an input method stayed where the line had been.
+- Test: `packages/boxes/note/test/note_page_follow_test.dart`.

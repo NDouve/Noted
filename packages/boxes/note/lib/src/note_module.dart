@@ -766,7 +766,9 @@ class _NoteEditorState extends State<_NoteEditor>
     // listener below, so loading never counts as an edit).
     if (widget.editable) _formulas.initialize();
     _sub = editor.transactionStream.listen(_onTransaction);
-    editor.selectionNotifier.addListener(_scheduleReveal);
+    editor.selectionNotifier.addListener(_caretMoved);
+    HardwareKeyboard.instance.addHandler(_keyPressed);
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_pointerPressed);
     editor.selectionNotifier.addListener(_selectionChanged);
     editor.toggledStyleNotifier.addListener(_selectionChanged);
     _applyTheme(_scheme!, renderer: false);
@@ -790,7 +792,10 @@ class _NoteEditorState extends State<_NoteEditor>
   void _disposeEditor() {
     final editor = _editor;
     if (editor == null) return;
-    editor.selectionNotifier.removeListener(_scheduleReveal);
+    editor.selectionNotifier.removeListener(_caretMoved);
+    HardwareKeyboard.instance.removeHandler(_keyPressed);
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_pointerPressed);
+    _lastCaret = null;
     editor.selectionNotifier.removeListener(_selectionChanged);
     editor.toggledStyleNotifier.removeListener(_selectionChanged);
     _sub.cancel();
@@ -1172,7 +1177,52 @@ class _NoteEditorState extends State<_NoteEditor>
     });
   }
 
-  /// Keeps the caret in view when the box scrolls (its height is fixed).
+  // Whether the last thing the user did was a click or a tap (what they click is
+  // in view), and else the key they pressed last.
+  bool _clicked = false;
+  LogicalKeyboardKey? _lastKey;
+
+  // The selection before the latest change of it.
+  Selection? _lastCaret;
+
+  // How often the page may still be asked to show the caret of this change: once,
+  // and again when the box grew or scrolled for it.
+  int _follow = 0;
+
+  bool _keyPressed(KeyEvent event) {
+    if (event is! KeyUpEvent) {
+      _clicked = false;
+      _lastKey = event.logicalKey;
+    }
+    return false;
+  }
+
+  void _pointerPressed(PointerEvent event) {
+    if (event is PointerDownEvent) _clicked = true;
+  }
+
+  // The page follows the caret of an edit of the user's own and of a caret key.
+  // Not a click, Select all, or a caret given back after a change from outside
+  // ([_keepScroll]).
+  void _caretMoved() {
+    final editor = _editor;
+    final selection = editor?.selection;
+    if (editor != null && selection != null && !_syncing && !_keepScroll && _focus.hasFocus) {
+      final follows = switch (editor.selectionUpdateReason) {
+        SelectionUpdateReason.transaction => !_clicked || selection != _lastCaret,
+        SelectionUpdateReason.uiEvent => !_clicked && _lastKey != LogicalKeyboardKey.keyA,
+        _ => false,
+      };
+      if (follows) _follow = 2;
+      // Typing with a phone's keyboard, which sends no key.
+      if (editor.selectionUpdateReason == SelectionUpdateReason.transaction) _clicked = false;
+    }
+    _lastCaret = selection;
+    _scheduleReveal();
+  }
+
+  /// Keeps the caret in view: the box scrolls when its height is fixed, and the
+  /// page follows what the user types ([_followOnPage]).
   ///
   /// This replaces appflowy's auto-scroll, which is switched off. Its
   /// scroller keeps a 220 px square around the caret in view; in a viewport
@@ -1195,6 +1245,8 @@ class _NoteEditorState extends State<_NoteEditor>
     final editor = _editor;
     final keep = _keepScroll;
     _keepScroll = false;
+    final follow = _follow;
+    _follow = 0;
     if (editor == null || !_editing || keep) return;
     final selection = editor.selection;
     final header = _headerKey.currentContext;
@@ -1222,10 +1274,31 @@ class _NoteEditorState extends State<_NoteEditor>
           (rect.bottom - visible.bottom) / scale +
           _revealMargin;
     }
-    if (target == null) return;
+    if (target == null) {
+      if (follow > 0) _followOnPage(editor, rect);
+      return;
+    }
     position.jumpTo(
       target.clamp(position.minScrollExtent, position.maxScrollExtent),
     );
+    // Where the caret is once the box has scrolled, or grown to its text.
+    if (follow > 1) {
+      _follow = follow - 1;
+      _scheduleReveal();
+      SchedulerBinding.instance.ensureVisualUpdate();
+    } else if (follow > 0) {
+      _followOnPage(editor, rect);
+    }
+  }
+
+  // Has the page show the caret, at [rect] on the screen. Nothing is laid out
+  // for it: the caret is measured for the box already.
+  void _followOnPage(EditorState editor, Rect rect) {
+    if (_canvas?.showArea(rect) != true) return;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (editor.isDisposed || !identical(editor, _editor)) return;
+      editor.service.keyboardService?.updateCaretPosition();
+    });
   }
 
   /// The editor needs a finite height (it hosts its own Overlay), so it fills

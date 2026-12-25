@@ -221,9 +221,17 @@ Position? _positionAt(List<(Node, Rect)> blocks, Offset point) {
   return hit?.selectable?.getPositionInOffset(point);
 }
 
+/// How often [caretOnScreen] measured, for tests.
+@visibleForTesting
+int caretMeasures = 0;
+
 /// The caret's rectangle on screen and the zoom it is drawn at, measured
 /// from the caret's own block so it is right at any canvas zoom.
 (Rect, double)? caretOnScreen(EditorState editorState, Position position) {
+  assert(() {
+    caretMeasures++;
+    return true;
+  }());
   final selectable = editorState.document.nodeAtPath(position.path)?.selectable;
   if (selectable == null) return null;
   final local = selectable.getCursorRectInPosition(
