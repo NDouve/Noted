@@ -118,7 +118,6 @@ const Map<String, int> _baseline = {
   'noted_link_host_notebook_test.dart': 1,
   'onedrive_end_to_end_test.dart': 2,
   'onedrive_sync_test.dart': 4,
-  'onedrive_ui_test.dart': 1,
   'open_files_test.dart': 1,
   'open_mid_replace_kept_test.dart': 1,
   'open_mid_replace_test.dart': 4,

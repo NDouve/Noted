@@ -11,7 +11,6 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/page_tree_view.dart';
 import 'package:noted_core/noted_core.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
@@ -191,10 +190,7 @@ void main() {
     Finder row(String id) => find.byKey(ValueKey('page-row-$id'));
 
     Future<void> settle(WidgetTester tester) async {
-      for (var i = 0; i < 8; i++) {
-        await tester.pump(const Duration(milliseconds: 400));
-        await tester.runAsync(() => realIoPause(50));
-      }
+      await settleIdle(tester, [nb], turns: 8, step: const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
     }
 
@@ -249,10 +245,7 @@ void main() {
       // The move copies, verifies and deletes real files: wait for its result,
       // not for a fixed number of rounds of real IO.
       bool moved() => has(extra, a) && !has(pages, a) && nb.tree.childrenOf(x).any((p) => p.id == a) && !nb.isBusy(a);
-      for (var i = 0; i < 600 && !moved(); i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-        await tester.runAsync(() => realIoPause(50));
-      }
+      await pumpUntil(tester, moved, 'the move to end');
       await settle(tester);
 
       expect(nb.tree.childrenOf(x).map((p) => p.id), [a]);

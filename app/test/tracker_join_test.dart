@@ -23,7 +23,7 @@ import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
-import 'support/real_io.dart';
+import 'support/settle_saves.dart';
 
 const _idea = {
   'op': 'addItem',
@@ -60,14 +60,8 @@ void main() {
       (await t.runAsync(f)) as T;
 
   // Test-clock time and real IO taking turns until [done], with no fixed wait.
-  Future<void> until(WidgetTester t, bool Function() done, String what) async {
-    for (var i = 0; i < 300; i++) {
-      if (done()) return;
-      await t.pump(const Duration(milliseconds: 50));
-      await t.runAsync(() => realIoPause(10));
-    }
-    fail('timed out waiting for $what');
-  }
+  Future<void> until(WidgetTester t, bool Function() done, String what) =>
+      pumpUntil(t, done, what, step: const Duration(milliseconds: 50));
 
   Future<void> untilFound(WidgetTester t, Finder f, String what) =>
       until(t, () => f.evaluate().isNotEmpty, what);
@@ -327,11 +321,10 @@ void main() {
         'the count to go',
       );
       expect(key('flow-proposal-approve-$id'), findsNothing);
-      // One undo step took the ops and the id back together.
-      await t.runAsync(() async {
-        nb.current!.undo();
-        await nb.flush();
-      });
+      // One undo step took the ops and the id back together. Not flushed from
+      // runAsync: the save would wait 10 s for a reading that needs a pump.
+      nb.current!.undo();
+      await settleSaves(t, nb);
       await until(
         t,
         () => (onDisk()?.trackerAppliedIds.isEmpty ?? false),
