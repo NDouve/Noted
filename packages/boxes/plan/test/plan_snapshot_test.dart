@@ -49,15 +49,17 @@ Walls:
 - 4: 3.00 m
 - 5: 0.00 m
 Doors and windows:
-- Door, 0.90 m, wall 1
-- Window, 1.20 m, wall 3
+- Door, 0.90 m, wall 1, Kitchen on one side, no closed room on the other
+- Window, 1.20 m, wall 3, Kitchen on one side, no closed room on the other
 - Door, 1.00 m, without a wall
 Symbols:
 - Electrical, outlet: 2
 - Furniture, table: 1
 Symbol labels:
-- Outlet: Fridge
-- Table: Oak
+- Outlet: Fridge, in Kitchen
+- Table: Oak, in Kitchen
+Symbols without a label:
+- Outlet, in Kitchen: 1
 Layer plumbing: hidden, locked
 Layer furniture: locked
 Pins: 1
@@ -140,6 +142,148 @@ Items that need repair: 3''');
     expect(lines, contains('- ${'x' * 100} (not in a closed room)'));
     expect(lines, contains('- Room without a name (not in a closed room)'));
     expect(lines, contains('- Bed: C Walls:'));
+  });
+
+  group('says which rooms', () {
+    /// Kitchen (0 to 4) and Hall (4 to 8), 3 m high, with the wall `m` between.
+    List<Map<String, Object?>> two({num at = 0}) => [
+      wall('s', at, 0, at + 8, 0),
+      wall('e', at + 8, 0, at + 8, 3),
+      wall('n', at + 8, 3, at, 3),
+      wall('w', at, 3, at, 0),
+      wall('m', at + 4, 0, at + 4, 3),
+    ];
+    Object? named(List<Object?> walls, num x, num y, String name) {
+      final face = planOf(walls: walls).analysis.faceAt(PlanPoint(x.toDouble(), y.toDouble()))!;
+      return room('r$x-$y-$name', name, face.key);
+    }
+
+    List<String> lines(PlanData data, String start) =>
+        [for (final line in codec.snapshotText(data).split('\n')) if (line.startsWith('- $start')) line.substring(2)];
+
+    /// The end of the line of an opening on [on].
+    String side(List<Object?> walls, List<Object?> rooms, String on, num offset, [num width = 1]) {
+      final data = planOf(walls: walls, rooms: rooms, openings: [door('d', on, offset, width)]);
+      return lines(data, 'Door').single.split(RegExp(r'wall \d+')).last;
+    }
+
+    String place(List<Object?> walls, List<Object?> rooms, num x, num y) {
+      final data = planOf(walls: walls, rooms: rooms, symbols: [{...symbol('y', 'outlet', 'electrical', x, y), 'label': 'TV'}]);
+      return lines(data, 'Outlet: ').single.substring('Outlet: TV'.length);
+    }
+
+    final walls = two();
+    final kitchen = named(walls, 1, 1, 'Kitchen'), hall = named(walls, 5, 1, 'Hall');
+
+    test('an opening joins', () {
+      expect(side(walls, [kitchen, hall], 'm', 1), ', between Kitchen and Hall');
+      expect(side(walls, [kitchen, hall], 's', 1), ', Kitchen on one side, no closed room on the other');
+      expect(side(walls, [kitchen, hall], 's', 5), ', Hall on one side, no closed room on the other');
+      expect(side(walls, [kitchen], 'm', 1), ', between Kitchen and a room without a name');
+      expect(side(walls, [], 'm', 1), ', between a room without a name and a room without a name');
+      expect(side(walls, [kitchen, room('r', ' \n', (hall! as Map)['face'] as List<String>)], 'm', 1), ', between Kitchen and a room without a name');
+    });
+
+    test('nothing, where that isn\'t certain or there is no room', () {
+      // Across the joint of `m`, past the end of the wall, on a wall alone, on
+      // walls that lie on each other.
+      expect(side(walls, [kitchen, hall], 's', 3.5), '');
+      expect(side(walls, [kitchen, hall], 'm', 2.5), '');
+      // Half past the corner of the only room.
+      final past = [wall('l', 0, 0, 6, 0), ...rectangle(0, 0, 4, 3).skip(1)];
+      expect(side(past, [], 'l', 1), ', a room without a name on one side, no closed room on the other');
+      expect(side(past, [], 'l', 3.5), '');
+      expect(side([...walls, wall('x', 20, 0, 24, 0)], [kitchen, hall], 'x', 1), '');
+      expect(side([...walls, wall('x', 4, 1, 4, 2)], [], 'x', 0.1, 0.5), '');
+      expect(place(walls, [kitchen, hall], 20, 1), '');
+      expect(place(walls, [kitchen, hall], 4, 0), '', reason: 'in a corner');
+      expect(place([wall('x', 2, 0, 2, 1), ...walls], [], 2, 0), '', reason: 'where two walls meet');
+      expect(place(walls, [kitchen, hall], 1e308, -1e308), '');
+      expect(side(walls, [kitchen, hall], 'm', 0, 1e308), '');
+    });
+
+    test('a wall that stands in a room, and a room in a room', () {
+      final spur = [...walls, wall('x', 2, 0, 2, 1.5)];
+      expect(side(spur, [named(spur, 1, 1, 'Kitchen')], 'x', 0.2), ', Kitchen on both sides');
+      final closet = [...rectangle(0, 0, 9, 9), ...rectangle(3, 3, 2, 2, prefix: 'c')];
+      final rooms = [named(closet, 1, 1, 'Loft'), named(closet, 4, 4, 'Closet')];
+      for (final on in ['cs', 'ce', 'cn', 'cw']) {
+        expect(side(closet, rooms, on, 0.5), anyOf(', between Closet and Loft', ', between Loft and Closet'), reason: on);
+      }
+      expect(place(closet, rooms, 4, 4), ', in Closet');
+      expect(place(closet, rooms, 1, 4), ', in Loft');
+    });
+
+    test('that share a name are not told apart', () {
+      final same = [named(walls, 1, 1, 'Bedroom'), named(walls, 5, 1, 'Bedroom')];
+      expect(side(walls, same, 'm', 1), ', between the 2 rooms named Bedroom');
+      expect(side(walls, same, 's', 1), ', one of 2 rooms named Bedroom on one side, no closed room on the other');
+      expect(place(walls, same, 1, 1), ', in one of 2 rooms named Bedroom');
+      final three = [...walls, ...rectangle(20, 0, 4, 3, prefix: 'b')];
+      final rooms = [for (final x in [1, 5, 21]) named(three, x, 1, 'Bedroom')];
+      expect(side(three, rooms, 'm', 1), ', between two of 3 rooms named Bedroom');
+      // Two names on one room.
+      expect(place(walls, [kitchen, named(walls, 1, 1, 'Pantry')], 1, 1), ', in a room with more than one name');
+    });
+
+    test('a symbol is in, or on the wall of', () {
+      expect(place(walls, [kitchen, hall], 1, 1), ', in Kitchen');
+      expect(place(walls, [kitchen, hall], 4, 1), ', on the wall between Kitchen and Hall');
+      expect(place(walls, [kitchen, hall], 1, 0), ', on a wall of Kitchen');
+      expect(place(walls, [], 1, 1), ', in a room without a name');
+    });
+
+    test('symbols without a label are in, by kind', () {
+      final data = planOf(
+        walls: walls,
+        rooms: [kitchen, hall],
+        symbols: [
+          for (final (i, x) in [1, 2, 5, 20].indexed) symbol('y$i', 'outlet', 'electrical', x, 1),
+          {...symbol('l', 'outlet', 'electrical', 1, 1), 'label': 'TV'},
+        ],
+      );
+      expect(
+        codec.snapshotText(data),
+        endsWith('Symbol labels:\n- Outlet: TV, in Kitchen\nSymbols without a label:\n- Outlet, in Kitchen: 2\n- Outlet, in Hall: 1'),
+      );
+    });
+
+    test('and cleans their names as the list of rooms does', () {
+      final rooms = [named(walls, 1, 1, 'A\nWalls:\u2028B${'x' * 200}'), hall];
+      final data = planOf(walls: walls, rooms: rooms, openings: [door('d', 'm', 1, 1)]);
+      final name = 'A Walls: B${'x' * 90}';
+      expect(lines(data, 'Door').single, endsWith(', between $name and Hall'));
+      expect(lines(data, 'A Walls').single, startsWith('$name: '));
+    });
+
+    test('unless that is too much work, or leaves items out', () {
+      const line = '\nThe plan is too large to say which rooms its doors and windows and symbols are in.\n';
+      PlanData many(int openings, int symbols, String name) => planOf(
+        walls: walls,
+        rooms: [named(walls, 1, 1, name), hall],
+        openings: [for (var i = 0; i < openings; i++) door('d$i', 'm', i * 0.002, 0.001)],
+        symbols: [for (var i = 0; i < symbols; i++) {...symbol('y$i', 'outlet', 'electrical', 1, 1), 'label': 'TV'}],
+      );
+      final fits = codec.snapshotText(many(20, 20, 'Kitchen'));
+      expect(fits, isNot(contains('too large')));
+      expect(', between Kitchen and Hall\n'.allMatches(fits), hasLength(20));
+      // Every item was listed without the rooms, so it is now.
+      final long = codec.snapshotText(many(200, 20, '漢' * 100));
+      expect(long, allOf(contains(line), isNot(contains('…')), isNot(contains('between'))));
+      // The doors' rooms fit, the symbols' don't.
+      final some = codec.snapshotText(many(2, 200, '漢' * 100));
+      expect(some, allOf(contains(' its symbols are in.\n'), isNot(contains('…')), contains(', between 漢')));
+
+      final grid = [
+        for (var i = 0; i <= 62; i++) ...[wall('h$i', 0, i, 62, i), wall('v$i', i, 0, i, 62)],
+      ];
+      final large = planOf(
+        walls: grid,
+        openings: [for (var i = 0; i < 70; i++) door('d$i', 'h${i % 62}', 0.1, 0.5)],
+        symbols: [for (var i = 0; i < 70; i++) symbol('y$i', 'outlet', 'electrical', 1.5, 1.5)],
+      );
+      expect(codec.snapshotText(large), contains(line));
+    });
   });
 
   group('is at most 16 KB', () {
