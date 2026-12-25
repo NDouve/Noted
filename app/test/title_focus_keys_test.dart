@@ -283,4 +283,28 @@ void main() {
     await w.close(t);
     expect((inTitle, kept, inDialog), (true, true, true));
   });
+
+  testWidgets('W-2: Tab goes from a binder\'s Title to Description and on, Shift+Tab back', (t) async {
+    final w = await ShellWorld.open(t);
+    final binder = await w.addBinderWithPage(t, 'Plans');
+    w.nb.showCover(binder.path);
+    await w.settle(t);
+    await t.tap(find.byKey(const ValueKey('cover-title')));
+    await t.pump();
+    String? at() {
+      final field = FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<TextField>();
+      return (field?.key as ValueKey<String>?)?.value;
+    }
+
+    final seen = [at()];
+    for (final back in [false, false, true, true]) {
+      if (back) await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      if (back) await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await w.settle(t);
+      seen.add(at());
+    }
+    await w.close(t);
+    expect(seen, ['cover-title', 'cover-description', 'cover-owner', 'cover-description', 'cover-title']);
+  });
 }
