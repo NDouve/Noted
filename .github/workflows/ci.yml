@@ -1,5 +1,6 @@
 # Continuous integration: static checks and tests on every push and pull
-# request, plus release builds of the Windows and macOS apps.
+# request, plus release builds of the Windows and Android apps. The macOS and
+# iOS builds are in mac-builds.yml.
 #
 # Not run here: app/integration_test, except integration_test/android, which
 # the android-emulator job below runs on an emulator. The rest drive the real
@@ -78,7 +79,7 @@ jobs:
       # merged with main, as the PM will merge it: the full history is
       # fetched so that main can be merged in. Every other push and every
       # pull request is tested as it is.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # 0 (all history) for a run/* push, else 1. The condition is negated so the
           # expression never relies on 0, which is falsy, in the && / || chain.
@@ -119,7 +120,8 @@ jobs:
         run: flutter --version
 
       - name: Get dependencies (workspace root)
-        run: flutter pub get
+        shell: bash
+        run: bash .github/scripts/retry.sh flutter pub get
 
       # Every test file is in exactly one app shard: the shards' files, put
       # together, must equal a plain listing of app/test.
@@ -157,6 +159,7 @@ jobs:
           dart .github/scripts/test/test_annotations_test.dart
           dart .github/scripts/test/quarantine_test.dart
           dart .github/scripts/test/ci_base_test.dart
+          bash .github/scripts/test/retry_test.sh
 
       # The PowerShell scripts that package the app and register the MCP
       # server. Windows PowerShell 5.1 with the Pester 3 it ships.
@@ -285,7 +288,7 @@ jobs:
       # annotation cut.
       - name: Keep the test logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-logs-${{ matrix.os }}-${{ matrix.shard }}
           path: |
@@ -301,7 +304,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: subosito/flutter-action@v2
         with:
@@ -310,7 +313,8 @@ jobs:
           cache: true
 
       - name: Get dependencies (workspace root)
-        run: flutter pub get
+        shell: bash
+        run: bash .github/scripts/retry.sh flutter pub get
 
       # Builds app/ in release mode, adds the Visual C++ runtime DLLs from
       # System32 (present on the runner image) and writes the zip.
@@ -336,194 +340,10 @@ jobs:
         shell: pwsh
         run: ./app/scripts/test/held-file.smoke.ps1 -Server app/build/package/Noted/noted_mcp.exe
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Noted-windows-x64
           path: app/build/Noted-windows-x64.zip
-          if-no-files-found: error
-          retention-days: 14
-
-  macos-build:
-    name: macOS release build
-    # Apple Silicon. When GitHub has no machine free it gives up after about
-    # 15 minutes and marks the job cancelled; the Intel job below covers it.
-    runs-on: macos-latest
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: Get dependencies (workspace root)
-        run: flutter pub get
-
-      # Unsigned: no team or certificate is configured, so the app is for
-      # inspection and Gatekeeper will not open it without an override.
-      - name: Build
-        working-directory: app
-        run: flutter build macos --release --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
-
-      - name: Zip Noted.app
-        working-directory: app/build/macos/Build/Products/Release
-        run: ditto -c -k --keepParent Noted.app "$GITHUB_WORKSPACE/Noted-macos.zip"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Noted-macos
-          path: Noted-macos.zip
-          if-no-files-found: error
-          retention-days: 14
-
-      # iPad/iPhone test build, after the macOS upload so a failure here
-      # never costs the macOS artifact. Unsigned: no team or certificate is
-      # configured, so it must be re-signed before it can be installed.
-      # Mobile builds only on pushes to main and manual runs, not PRs.
-      - name: Build iOS (unsigned)
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        working-directory: app
-        run: flutter build ipa --release --no-codesign --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
-
-      # flutter build ipa --no-codesign leaves an .xcarchive; the app is the
-      # one .app inside it.
-      - name: Package unsigned .ipa
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        working-directory: app
-        run: |
-          set -e
-          apps=(build/ios/archive/Runner.xcarchive/Products/Applications/*.app)
-          if [ "${#apps[@]}" -ne 1 ] || [ ! -d "${apps[0]}" ]; then
-            echo "::error::Expected exactly one .app in the Runner.xcarchive, found: ${apps[*]}"
-            exit 1
-          fi
-          rm -rf Payload Noted-unsigned.ipa
-          mkdir Payload
-          ditto "${apps[0]}" "Payload/$(basename "${apps[0]}")"
-          zip -qry Noted-unsigned.ipa Payload
-
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        with:
-          name: Noted-unsigned-ipa
-          path: app/Noted-unsigned.ipa
-          if-no-files-found: error
-          retention-days: 14
-
-      # The Swift logic of the iCloud driver (hold and release order, cancel,
-      # the pending-version refusal, version copying and resolving) is tested
-      # in macos/RunnerTests with XCTest. After the uploads, so a failure here
-      # never costs an artifact. The debug build makes the Flutter files and
-      # Pods the test scheme needs; the signing identity is ad hoc, as the
-      # project's own default.
-      - name: Native tests (macOS RunnerTests)
-        working-directory: app
-        run: |
-          flutter build macos --debug --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
-          xcodebuild test \
-            -workspace macos/Runner.xcworkspace \
-            -scheme Runner \
-            -configuration Debug \
-            -destination 'platform=macOS' \
-            CODE_SIGN_IDENTITY=- \
-            -resultBundlePath "$RUNNER_TEMP/RunnerTests.xcresult"
-
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: RunnerTests-xcresult
-          path: ${{ runner.temp }}/RunnerTests.xcresult
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # ios/RunnerTests is the same file with other imports; it is compiled
-      # here (not run) so that it can't rot unseen.
-      - name: Compile the iOS RunnerTests
-        working-directory: app
-        run: |
-          flutter build ios --simulator --debug --no-codesign --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
-          xcodebuild build-for-testing \
-            -workspace ios/Runner.xcworkspace \
-            -scheme Runner \
-            -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO
-
-  macos-build-intel:
-    name: macOS release build (Intel fallback)
-    # Runs alongside the Apple Silicon job rather than after it: GitHub
-    # reports "no machine free" as a cancellation, which a dependent job
-    # can't tell apart from a run cancelled by a newer push. The Intel pool
-    # is separate; GitHub supports it until the macOS 15 image retires in
-    # fall 2027. Either job's zip is the same app.
-    runs-on: macos-15-intel
-    timeout-minutes: 100
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: Get dependencies (workspace root)
-        run: flutter pub get
-
-      # Unsigned: no team or certificate is configured, so the app is for
-      # inspection and Gatekeeper will not open it without an override.
-      - name: Build
-        working-directory: app
-        run: flutter build macos --release --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
-
-      - name: Zip Noted.app
-        working-directory: app/build/macos/Build/Products/Release
-        run: ditto -c -k --keepParent Noted.app "$GITHUB_WORKSPACE/Noted-macos.zip"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Noted-macos-intel-runner
-          path: Noted-macos.zip
-          if-no-files-found: error
-          retention-days: 14
-
-      # Same unsigned .ipa as the Apple Silicon job. continue-on-error: the
-      # Apple Silicon job is the one that must pass; an iOS failure that only
-      # shows on this older, scarcer Intel machine must not fail the run.
-      # Mobile builds only on pushes to main and manual runs, not PRs. The
-      # step timeout plus continue-on-error keeps a slow Intel build green.
-      - name: Build iOS (unsigned)
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        timeout-minutes: 30
-        continue-on-error: true
-        working-directory: app
-        run: flutter build ipa --release --no-codesign --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
-
-      - name: Package unsigned .ipa
-        id: ipa
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        continue-on-error: true
-        working-directory: app
-        run: |
-          set -e
-          apps=(build/ios/archive/Runner.xcarchive/Products/Applications/*.app)
-          if [ "${#apps[@]}" -ne 1 ] || [ ! -d "${apps[0]}" ]; then
-            echo "::error::Expected exactly one .app in the Runner.xcarchive, found: ${apps[*]}"
-            exit 1
-          fi
-          rm -rf Payload Noted-unsigned.ipa
-          mkdir Payload
-          ditto "${apps[0]}" "Payload/$(basename "${apps[0]}")"
-          zip -qry Noted-unsigned.ipa Payload
-
-      - uses: actions/upload-artifact@v4
-        if: steps.ipa.outcome == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
-        continue-on-error: true
-        with:
-          name: Noted-unsigned-ipa-intel-runner
-          path: app/Noted-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
 
@@ -536,16 +356,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
       # Gradle's downloaded dependencies and wrapper, so a build does not fetch
       # them again. Keyed on the Gradle files; an older cache is a fallback.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
@@ -559,13 +379,29 @@ jobs:
           cache: true
 
       - name: Get dependencies (workspace root)
-        run: flutter pub get
+        shell: bash
+        run: bash .github/scripts/retry.sh flutter pub get
+
+      # Gradle tries a download again after a timeout, a 429 or a 5xx, but by
+      # default only twice, within 3 seconds. These make it 5 times, over about
+      # a minute.
+      - name: Retry Gradle's downloads for longer
+        run: |
+          mkdir -p ~/.gradle
+          printf '%s\n' \
+            systemProp.org.gradle.internal.repository.max.tentatives=6 \
+            systemProp.org.gradle.internal.repository.initial.backoff=2000 \
+            >> ~/.gradle/gradle.properties
 
       - name: Build
         working-directory: app
-        run: flutter build apk --release --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
+        run: |
+          # The Gradle wrapper and its distribution, before the build.
+          bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" flutter build apk --config-only --release
+          (cd android && bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" ./gradlew --version)
+          flutter build apk --release --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Noted-android-apk
           path: app/build/app/outputs/flutter-apk/app-release.apk
@@ -598,9 +434,9 @@ jobs:
       DEBUG_APK: app/build/app/outputs/apk/debug/app-debug.apk
       TEST_APK: app/build/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -612,11 +448,12 @@ jobs:
           cache: true
 
       - name: Get dependencies (workspace root)
-        run: flutter pub get
+        shell: bash
+        run: bash .github/scripts/retry.sh flutter pub get
 
       # Gradle's downloaded dependencies and wrapper, so a build does not fetch
       # them again. Keyed on the Gradle files; an older cache is a fallback.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
@@ -630,6 +467,17 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # Gradle tries a download again after a timeout, a 429 or a 5xx, but by
+      # default only twice, within 3 seconds. These make it 5 times, over about
+      # a minute.
+      - name: Retry Gradle's downloads for longer
+        run: |
+          mkdir -p ~/.gradle
+          printf '%s\n' \
+            systemProp.org.gradle.internal.repository.max.tentatives=6 \
+            systemProp.org.gradle.internal.repository.initial.backoff=2000 \
+            >> ~/.gradle/gradle.properties
+
       # Built once, before the emulator starts: the debug apk with the
       # integration test as its Dart entry, and the instrumentation apk
       # (MainActivityTest, which runs it by `am instrument`). `flutter test -d`
@@ -638,6 +486,9 @@ jobs:
       - name: Build the apks
         working-directory: app
         run: |
+          # The Gradle wrapper and its distribution, before the build.
+          bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" flutter build apk --config-only --debug
+          (cd android && bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" ./gradlew --version)
           flutter build apk --debug
           cd android
           ./gradlew app:assembleAndroidTest
@@ -660,7 +511,7 @@ jobs:
           disable-animations: true
           script: bash .github/scripts/android_emulator_job.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: android-emulator-api${{ matrix.api }}

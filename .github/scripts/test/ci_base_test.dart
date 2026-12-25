@@ -7,6 +7,7 @@
 // of main, resolved once per workflow run by the `base` job. If every shard
 // fetched the moving main itself, a commit landing on main between shards
 // would move the sorted test files and some would run twice, some never.
+// Also checks that every workflow pins the same Flutter version.
 
 import 'dart:io';
 
@@ -47,6 +48,41 @@ void main() {
   check(RegExp(r'git merge\b.*"\$BASE_SHA"').hasMatch(text),
       'the merge step merges "\$BASE_SHA"');
 
+  checkFlutterVersions();
+
   if (failures > 0) exit(1);
   stdout.writeln('ci_base_test: ok');
+}
+
+/// Every `FLUTTER_VERSION` is ci.yml's, and every `flutter-version` is that
+/// version or an expression; `env.FLUTTER_VERSION` needs one in the same file.
+void checkFlutterVersions() {
+  final pin = RegExp(r'^\s*(FLUTTER_VERSION|flutter-version):\s*(.*?)\s*$',
+      multiLine: true);
+  final files = <String, String>{
+    for (final f in Directory('.github/workflows').listSync().whereType<File>())
+      if (f.path.endsWith('.yml') || f.path.endsWith('.yaml'))
+        f.uri.pathSegments.last: f.readAsStringSync(),
+  };
+  String unquoted(String v) => v.replaceAll(RegExp('["\']'), '');
+  final expected = [
+    for (final m in pin.allMatches(files['ci.yml'] ?? ''))
+      if (m[1] == 'FLUTTER_VERSION') unquoted(m[2]!),
+  ];
+  check(expected.length == 1, 'ci.yml has one FLUTTER_VERSION');
+  if (expected.length != 1) return;
+  for (final MapEntry(key: name, value: text) in files.entries) {
+    final pins = pin.allMatches(text).toList();
+    final defines = pins.any((m) => m[1] == 'FLUTTER_VERSION');
+    for (final m in pins) {
+      final value = unquoted(m[2]!);
+      if (value.startsWith(r'${{')) {
+        check(!value.contains('env.FLUTTER_VERSION') || defines,
+            '$name uses env.FLUTTER_VERSION without setting it');
+      } else {
+        check(value == expected.single,
+            '$name pins Flutter $value, ci.yml pins ${expected.single}');
+      }
+    }
+  }
 }

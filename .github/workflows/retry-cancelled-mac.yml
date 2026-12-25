@@ -1,5 +1,6 @@
-# Re-runs a CI run whose only problem is that GitHub had no Mac runner free
-# (the macOS/iOS jobs show as cancelled). Never re-runs a run with a real
+# Re-runs a run whose only problem is that GitHub had no Mac runner free (the
+# macOS/iOS jobs show as cancelled): a "Mac builds" run, or a CI run of a
+# branch that still has those jobs in ci.yml. Never re-runs a run with a real
 # failure, a cancelled non-Mac job, or one a newer push has replaced. At most
 # three automatic retries per run (run_attempt 1..3 may retry; 4 may not).
 #
@@ -8,7 +9,7 @@ name: Retry cancelled Mac jobs
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Mac builds]
     types: [completed]
 
 permissions:
@@ -34,13 +35,14 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           EVENT: ${{ github.event.workflow_run.event }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
           set -euo pipefail
-          echo "Run $RUN_ID, attempt $RUN_ATTEMPT, event $EVENT, conclusion $CONCLUSION"
+          echo "$WORKFLOW_NAME run $RUN_ID, attempt $RUN_ATTEMPT, event $EVENT, conclusion $CONCLUSION"
 
           if [ "$RUN_ATTEMPT" -ge 4 ]; then
             echo "Decision: no retry. Attempt $RUN_ATTEMPT; three automatic retries are used up."
@@ -89,12 +91,13 @@ jobs:
             exit 0
           fi
 
-          # Superseded: CI's concurrency group cancels an older run when a newer
-          # one starts on the same branch or pull request, whatever the event
-          # (push and workflow_dispatch share the group). If a newer run of CI
-          # exists on this branch, this one was replaced, not starved of
-          # runners. On main every commit has its own group and nothing is
-          # cancelled by a newer run, so the check is skipped there.
+          # Superseded: the workflow's concurrency group cancels an older run
+          # when a newer one starts on the same branch or pull request, whatever
+          # the event (push and workflow_dispatch share the group). If a newer
+          # run of the same workflow exists on this branch, this one was
+          # replaced, not starved of runners. On main every commit has its own
+          # group and nothing is cancelled by a newer run, so the check is
+          # skipped there.
           newer=0
           if [ "$HEAD_BRANCH" != "main" ]; then
             newer=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
@@ -102,7 +105,7 @@ jobs:
               --jq "[.workflow_runs[] | select(.id > $RUN_ID)] | length")
           fi
           if [ "$newer" -gt 0 ]; then
-            echo "Decision: no retry. $newer newer CI run(s) exist on this branch; this run was superseded."
+            echo "Decision: no retry. $newer newer $WORKFLOW_NAME run(s) exist on this branch; this run was superseded."
             exit 0
           fi
 
