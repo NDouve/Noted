@@ -403,7 +403,21 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets('the chart deleted, or sealed, with something typed', (t) async {
+  testWidgets('a chart that another device deletes stays, with what is typed in it; otherwise it goes', (t) async {
+    final w = await open(t);
+    final without = w.c.page.removeNode('v');
+    await w.type('title', 'Kept');
+    w.c.applyExternal(without, save: false);
+    await w.settle();
+    expect(w.saved.title, 'Kept');
+    w.c.applyExternal(without, save: false);
+    await w.settle();
+    expect(t.takeException(), isNull);
+    expect(w.record(), isNull);
+    expect(w.c.focusViewId, isNull);
+  });
+
+  testWidgets('the chart sealed with something typed', (t) async {
     final w = await open(t);
     await w.type('title', 'Lost');
     w.c.applyExternal(
@@ -411,12 +425,9 @@ void main() {
       save: false,
     );
     await w.settle();
+    expect(t.takeException(), isNull);
     expect(w.setup, findsNothing);
     expect(w.saved.title, '');
-    w.c.applyExternal(w.c.page.removeNode('v'), save: false);
-    await w.settle();
-    expect(t.takeException(), isNull);
-    expect(w.record(), isNull);
   });
 
   // Reach --------------------------------------------------------------------

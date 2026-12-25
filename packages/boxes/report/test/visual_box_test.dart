@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -227,8 +228,15 @@ void main() {
     await w.enter();
     await w.key(LogicalKeyboardKey.tab);
     expect(w.c.editingId, 'v');
-    FocusManager.instance.rootScope.requestFocus();
-    await w.settle();
+    // As the window that picks a file does.
+    unawaited(
+      showDialog<void>(
+        context: w.canvas.currentContext!,
+        builder: (_) => const Dialog(child: TextField(autofocus: true)),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(w.c.editingId, isNull);
     expect(w.record(), isNotNull);
   });
 
