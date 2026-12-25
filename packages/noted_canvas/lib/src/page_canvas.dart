@@ -1613,8 +1613,12 @@ class PageCanvasState extends State<PageCanvas>
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
     _trackKeyboard();
     if (_wentOn(start)) {
-      // Nor may the new box's editor ask for it when it is built.
-      if (_c.selectedId case final id?) _c.takeAutofocus(id);
+      // Nor may the new box's editor ask for it when it is built. Without a wait
+      // the user asked for this box just now (a click on empty canvas while the
+      // title has the keyboard): its editor takes it.
+      if (start?.waited ?? false) {
+        if (_c.selectedId case final id?) _c.takeAutofocus(id);
+      }
       return;
     }
     // The next box of the same insert finds it where this one leaves it.
