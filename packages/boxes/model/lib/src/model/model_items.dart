@@ -50,15 +50,23 @@ enum ModelBackground {
 
 /// A view of a model that was kept.
 final class ModelView {
-  const ModelView._(this.turn, this.center, this.span);
+  const ModelView._(this.turn, this.center, this.span, this.aspect);
 
   /// Null for numbers that aren't a view: [turn] has the length 1, to a
-  /// thousandth, and [span] is above 0.
-  static ModelView? tryOf({required ModelTurn turn, required ModelPoint center, required double span}) {
+  /// thousandth, and [span] is above 0. An [aspect] that is no number from
+  /// 1:100 to 100:1 is left out.
+  static ModelView? tryOf({
+    required ModelTurn turn,
+    required ModelPoint center,
+    required double span,
+    double? aspect,
+  }) {
     final length = math.sqrt(turn.x * turn.x + turn.y * turn.y + turn.z * turn.z + turn.w * turn.w);
     // Neither holds for a NaN.
     final isTurn = (length - 1).abs() <= 1e-3, isSpan = span > 0 && span.isFinite;
-    return isTurn && isSpan && _isPoint(center) ? ModelView._(turn, center, span) : null;
+    // Neither holds for a NaN.
+    final shape = aspect != null && aspect >= 1 / _mostAspect && aspect <= _mostAspect ? aspect : null;
+    return isTurn && isSpan && _isPoint(center) ? ModelView._(turn, center, span, shape) : null;
   }
 
   static ModelView? tryRead(Object? json) {
@@ -73,6 +81,10 @@ final class ModelView {
         turn: ModelTurn.stored(x.toDouble(), y.toDouble(), z.toDouble(), w.toDouble()),
         center: center,
         span: span.toDouble(),
+        aspect: switch ((json as Map)['aspect']) {
+          final num aspect => aspect.toDouble(),
+          _ => null,
+        },
       );
     }
     return null;
@@ -86,21 +98,41 @@ final class ModelView {
   /// The length across the shorter side of the drawing.
   final double span;
 
+  /// The width of that drawing over its height; null where it isn't known.
+  final double? aspect;
+
+  static const double _mostAspect = 100;
+
+  /// The [span] of a drawing of [width] by [height] that shows all of this
+  /// view in its middle, as large as it fits: [span] itself in the shape it was
+  /// kept from, and in any without an [aspect].
+  double spanIn(double width, double height) {
+    final shape = aspect;
+    if (shape == null || !(width > 0 && height > 0)) return span;
+    final across = span * math.max(shape, 1), high = span * math.max(1 / shape, 1);
+    return math.min(width, height) * math.max(across / width, high / height);
+  }
+
   Map<String, Object?> toJson() => {
     'turn': [jsonNumber(turn.x), jsonNumber(turn.y), jsonNumber(turn.z), jsonNumber(turn.w)],
     'center': pointJson(center),
     'span': jsonNumber(span),
+    if (aspect case final aspect?) 'aspect': jsonNumber(aspect),
   };
 
   @override
   bool operator ==(Object other) =>
-      other is ModelView && other.turn == turn && other.center == center && other.span == span;
+      other is ModelView &&
+      other.turn == turn &&
+      other.center == center &&
+      other.span == span &&
+      other.aspect == aspect;
 
   @override
-  int get hashCode => Object.hash(turn, center, span);
+  int get hashCode => Object.hash(turn, center, span, aspect);
 
   @override
-  String toString() => 'ModelView($turn, $center, $span)';
+  String toString() => 'ModelView($turn, $center, $span, $aspect)';
 }
 
 /// What a picture of a model shows. One made for another look is out of date.

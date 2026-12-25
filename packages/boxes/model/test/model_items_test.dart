@@ -28,6 +28,30 @@ void main() {
       expect(ModelView.tryRead(json()), view());
     });
 
+    test('keeps the shape it was kept from, and shows all of it in any other', () {
+      final wide = ModelView.tryOf(turn: ModelTurn.top, center: point(1, 2, 3), span: 100, aspect: 1 / 3)!;
+      expect(ModelView.tryRead(jsonDecode(jsonEncode(wide.toJson()))), wide);
+      expect(wide.toJson()['aspect'], 1 / 3);
+      final read = ModelView.tryRead({...json(), 'aspect': 2})!;
+      expect(read.aspect, 2);
+      // 1425 by 712.5 was seen.
+      expect(read.spanIn(200, 100), closeTo(712.5, 1e-9));
+      expect(read.spanIn(100, 100), closeTo(1425, 1e-9));
+      expect(read.spanIn(100, 200), closeTo(1425, 1e-9));
+      expect(read.spanIn(400, 100), closeTo(712.5, 1e-9));
+    });
+
+    test('without a shape that can be used is as its span says', () {
+      for (final bad in <Object?>[null, 'wide', 0, -2, 100.5, 0.0099, double.nan, double.infinity]) {
+        final read = ModelView.tryRead({...json(), 'aspect': ?bad})!;
+        expect(read.aspect, isNull, reason: '$bad');
+        expect(read.spanIn(100, 300), 712.5, reason: '$bad');
+        expect(read.toJson().containsKey('aspect'), isFalse, reason: '$bad');
+      }
+      expect(ModelView.tryRead({...json(), 'aspect': 100})!.aspect, 100);
+      expect(ModelView.tryRead({...json(), 'aspect': 0.01})!.aspect, 0.01);
+    });
+
     test('is absent when a number of it is no view', () {
       for (final bad in <Object?>[
         null,

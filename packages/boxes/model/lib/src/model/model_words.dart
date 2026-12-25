@@ -38,10 +38,16 @@ final RegExp _pathStart = RegExp(
   caseSensitive: false,
 );
 
+/// A name with a folder in it that ends as a model or drawing file does.
+final RegExp _fileInFolder = RegExp(
+  r'[\\/][^\\/]*\.(?:stl|3mf|step|stp|f3d|scad|obj|amf|iges|igs|sldprt|fcstd)\s*$',
+  caseSensitive: false,
+);
+
 /// [shownName] of a part called [name] in its file. Of a path only the last
 /// segment is kept, so that no folder of anyone's device goes into a page.
 String shownPartName(String name) {
-  if (!_pathStart.hasMatch(name)) return shownName(name);
+  if (!_pathStart.hasMatch(name) && !_fileInFolder.hasMatch(name)) return shownName(name);
   // A path that ends in a separator names a folder.
   return shownName(name.trimRight().split(_separator).last);
 }

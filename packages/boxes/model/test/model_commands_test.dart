@@ -155,6 +155,14 @@ void main() {
     expect(after(data, (c) => c.forgetView()).json.containsKey('view'), isFalse);
   });
 
+  test('a view without a shape leaves none of the one before, and unknown keys stay', () {
+    final one = decoded({
+      'view': {...view().toJson(), 'aspect': 2.5, 'later': true},
+    });
+    final written = after(one, (c) => c.keepView(view(9))).json['view']! as Map;
+    expect((written.containsKey('aspect'), written['later']), (false, true));
+  });
+
   test('hide and show change only the parts named, in any order', () {
     expect(after(data, (c) => c.setHidden(['0.1', '0.2', '0.0'], hidden: true)).json['hidden'], [
       '0.2',

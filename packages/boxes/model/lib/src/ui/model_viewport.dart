@@ -172,13 +172,6 @@ final class ModelViewport extends ChangeNotifier {
   /// Whether a turn may widen the view to keep everything in it.
   bool get _isFitted => place?.fitted ?? !_hasView;
 
-  /// The span a view is kept with, so that all of what a drawing of [width] by
-  /// [height] shows at [span] is in a drawing of any other shape, as the page's
-  /// picture can be: the length across its longer side, which every shape has
-  /// across both.
-  static double spanToKeep(double span, double width, double height) =>
-      width > 0 && height > 0 ? span * (math.max(width, height) / math.min(width, height)) : span;
-
   /// Whether what the box keeps as its view is what is seen. A view that was
   /// saved without its picture, as an edit that waited is, is not: keeping it
   /// again makes one.
@@ -187,14 +180,14 @@ final class ModelViewport extends ChangeNotifier {
     if (view == null || data.picture == null) return false;
     final at = place;
     if (at == null) return true;
-    final a = at.turn, b = view.turn, near = view.span * 1e-6;
+    final drawn = camera;
+    final kept = drawn == null ? view.span : view.spanIn(drawn.width, drawn.height);
+    final a = at.turn, b = view.turn, near = kept * 1e-6;
     return (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w).abs() > 1 - 1e-9 &&
         (at.center.x - view.center.x).abs() <= near &&
         (at.center.y - view.center.y).abs() <= near &&
         (at.center.z - view.center.z).abs() <= near &&
-        // As it was before it was kept, or as it is kept.
-        ((at.span - view.span).abs() <= near ||
-            (camera != null && (spanToKeep(at.span, camera!.width, camera!.height) - view.span).abs() <= near));
+        (at.span - kept).abs() <= near;
   }
 
   void _move(ModelTurn turn, ModelPoint center, double span, {required bool resting, required bool fitted}) {
@@ -336,7 +329,13 @@ ModelCamera modelCamera(ModelDescription description, ModelData data, Size size)
     final t = view.turn;
     final turn = ModelTurn.of(t.x, t.y, t.z, t.w);
     if (turn != null) {
-      return ModelCamera(turn: turn, center: view.center, span: view.span, width: size.width, height: size.height);
+      return ModelCamera(
+        turn: turn,
+        center: view.center,
+        span: view.spanIn(size.width, size.height),
+        width: size.width,
+        height: size.height,
+      );
     }
   }
   return ModelCamera.fit(
