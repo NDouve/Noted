@@ -16,6 +16,8 @@ import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/notebook_link_host.dart';
 import 'package:noted/src/save_trouble.dart' show KeptNotice;
+import 'package:noted_box_map/map_model.dart' show MapCodec;
+import 'package:noted_box_map/src/ui/map_box_view.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_note/src/note_link.dart' show openLink;
 import 'package:noted_box_plan/noted_box_plan.dart';
@@ -36,6 +38,7 @@ const _other = '1000000000000003';
 const _planBox = 'b100000000000001';
 const _badBox = 'b100000000000002';
 const _edited = 'b100000000000003';
+const _mapBox = 'b100000000000004';
 
 const _damaged = "That page can't be opened: its file is damaged.";
 const _locked = "That page can't be opened: its file can't be read (Access is denied).";
@@ -109,6 +112,25 @@ BoxRecord _plan() {
   );
 }
 
+BoxRecord _map() {
+  const codec = MapCodec();
+  final data = codec.decode({
+    'v': 1,
+    'pins': [
+      {'id': 'p', 'lon': -30.0, 'lat': 40.0, 'href': notedPageLink(_bad)},
+    ],
+  }, 1);
+  return BoxRecord.create(
+    id: _mapBox,
+    typeId: codec.typeId,
+    dataVersion: 1,
+    bounds: const Bounds(600, 200, 400, 300),
+    data: RawJson.encode(codec.encode(data)),
+    snapshotText: codec.snapshotText(data),
+    rev: 'r',
+  );
+}
+
 void main() {
   late Directory root;
   late _Store store;
@@ -119,10 +141,10 @@ void main() {
 
   void damage(String id) => file(id).writeAsStringSync('{"nodes": [');
 
-  Future<void> make({bool other = true}) async {
+  Future<void> make({bool other = true, bool map = false}) async {
     root = await Directory.systemTemp.createTemp('noted_unreadable');
     store = _Store(await Directory('${root.path}/pages').create());
-    await store.save(_page(_here, 'Here', 0, [_plan()]));
+    await store.save(_page(_here, 'Here', 0, [_plan(), if (map) _map()]));
     await store.save(_page(_bad, 'Secret offer', 1, [shellNote(_badBox, 'Zebra')]));
     if (other) await store.save(_page(_other, 'Other', 2, []));
     nb = _Notebook(
@@ -157,11 +179,11 @@ void main() {
     await settle(t);
   }
 
-  Future<void> start(WidgetTester t) async {
+  Future<void> start(WidgetTester t, {bool map = false}) async {
     t.view.physicalSize = const Size(1400, 900);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    await t.runAsync(make);
+    await t.runAsync(() => make(map: map));
     await t.pumpWidget(
       MaterialApp(
         localizationsDelegates: noteLocalizationsDelegates,
@@ -196,6 +218,14 @@ void main() {
     await settle(t);
     final plan = t.state<PlanBoxViewState>(find.byType(PlanBoxView)).plan!..select(['p']);
     unawaited(plan.openLink());
+    await settle(t);
+  }
+
+  Future<void> pressMapPin(WidgetTester t) async {
+    expect(nb.current!.enterFocusView(_mapBox), isTrue);
+    await settle(t);
+    final map = t.state<MapBoxViewState>(find.byType(MapBoxView)).map!..selectPin('p');
+    unawaited(map.openPinLink());
     await settle(t);
   }
 
@@ -276,6 +306,17 @@ void main() {
       final said = t.widgetList<Text>(find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)));
       expect([for (final text in said) text.data], ["This page isn't available."]);
       expect(find.text(ActivePlan.linkNotice), findsOneWidget);
+      expect(nb.currentId, _here);
+      await finish(t);
+    });
+
+    testWidgets('a map pin says only that its page isn\'t available: $kind', (t) async {
+      await start(t, map: true);
+      harm();
+      await pressMapPin(t);
+      await until(t, () => nb.currentId == _here && find.byType(SnackBar).evaluate().isNotEmpty);
+      final said = t.widgetList<Text>(find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)));
+      expect([for (final text in said) text.data], ["This page isn't available."]);
       expect(nb.currentId, _here);
       await finish(t);
     });
