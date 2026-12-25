@@ -697,7 +697,7 @@ final class NotedTools {
   }
 
   // A sheet that is too large, or that the search has no room for, is searched
-  // by its stored snapshot, without a place.
+  // by its stored snapshot, without a place, and says so, match or not.
   List<String> _sheetMatches(BoxRecord box, SearchQuery q) {
     final length = box.data?.length ?? 0;
     SheetSearchTexts? texts;
@@ -712,7 +712,10 @@ final class NotedTools {
       // Cleaned, filtered and cut as a plan's snapshot is.
       final text = fencedText(snapshotAiText(box.snapshotText, filter: _withoutHiddenOrCutAddresses) ?? '') ?? '';
       final ranges = q.rangesIn(text);
-      return ranges == null ? const [] : ['box ${box.id} (sheet): ${snippetOf(text, ranges).text}'];
+      return [
+        if (ranges != null) 'box ${box.id} (sheet): ${snippetOf(text, ranges).text}',
+        'box ${box.id} (sheet): only its first rows and columns were searched, it is too large for this search',
+      ];
     }
     final places = sheetPlaces(q, texts);
     _sheetCharacters += texts.characters;

@@ -357,7 +357,7 @@ Entries that need repair: 1''';
       put(_open, [sheet]);
       final t = await tools();
       expect('${t.searchEntries('okapi')}', allOf(contains('box sh1 (sheet): '), contains('okapi … | …'), isNot(contains('noted:'))));
-      expect(t.searchEntries(short), isEmpty);
+      expect('${t.searchEntries(short)}', allOf(contains('only its first rows'), isNot(contains('okapi')), isNot(contains('noted:'))));
     });
 
     test('pin: a short address in a code block, a draft, a complete preview or the middle of a cut one stays', () async {

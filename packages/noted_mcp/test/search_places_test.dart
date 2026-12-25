@@ -16,6 +16,8 @@ import 'fixture.dart';
 
 const _page = 'f0000000000000f1';
 
+const _bySnapshot = 'only its first rows and columns were searched, it is too large for this search';
+
 BoxRecord _box(String id, String type, Object? data, {int row = 0, String snapshot = ''}) =>
     box(id, type, data, Bounds(0, 100.0 * row, 100, 40), snapshot: snapshot);
 
@@ -312,9 +314,11 @@ void main() {
       expect(await find('zebu'), ['box s0 (sheet): $rest'], reason: 'it is there, so it isn\'t left unsaid');
       put([for (var i = 0; i < 6; i++) copies(i)]);
       final found = await find('gnu9 gnu5');
-      expect(found.take(4), [for (var i = 0; i < 4; i++) 'box s$i (sheet): $rest']);
-      expect(found, hasLength(4));
-      expect((await find('gnu5')).last, 'box s5 (sheet): okapi gnu5', reason: 'by its snapshot');
+      expect(found, [
+        for (var i = 0; i < 4; i++) 'box s$i (sheet): $rest',
+        for (var i = 4; i < 6; i++) 'box s$i (sheet): $_bySnapshot',
+      ]);
+      expect((await find('gnu5')).skip(5), ['box s5 (sheet): okapi gnu5', 'box s5 (sheet): $_bySnapshot']);
       // It took 40 seconds for each search of one sheet.
       expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
     });
@@ -346,9 +350,10 @@ void main() {
           row: 2,
         ),
       ]);
-      expect(await find('okapi'), ['box long (sheet): okapi diary  end', 'box many (sheet): okapi diary  end']);
-      expect(await find('inside'), isEmpty);
-      expect(await find(Ids.hidden), isEmpty);
+      final said = [for (final id in ['long', 'many', 'blank']) 'box $id (sheet): $_bySnapshot'];
+      expect(await find('okapi'), ['box long (sheet): okapi diary  end', said[0], 'box many (sheet): okapi diary  end', said[1], said[2]]);
+      expect(await find('inside'), said, reason: 'it is there, so it isn\'t left unsaid');
+      expect(await find(Ids.hidden), said);
       expect(decoded.where((length) => length > 4 * 1024 * 1024), isEmpty);
     });
 
@@ -368,7 +373,7 @@ void main() {
             row: i,
           ),
       ]);
-      expect(await find('okapi'), [for (var i = 0; i < 8; i++) 'box s$i (sheet, A!A1): okapi', 'box s8 (sheet): okapi']);
+      expect(await find('okapi'), [for (var i = 0; i < 8; i++) 'box s$i (sheet, A!A1): okapi', 'box s8 (sheet): okapi', 'box s8 (sheet): $_bySnapshot']);
       expect(decoded, hasLength(8));
       expect(decoded.reduce((a, b) => a + b), inInclusiveRange(31 * mib, 32 * mib));
     });
