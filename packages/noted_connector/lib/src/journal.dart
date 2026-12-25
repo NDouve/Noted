@@ -31,8 +31,8 @@ typedef JournalRow = ({int seq, String event, Map<String, Object?> data});
 final class Journal {
   Journal._(this._files, this._seq, this._hash, this._stateTail, this._headsTail);
 
-  static const String stateName = 'state.v1.jsonl';
-  static const String headsName = 'heads.v1.jsonl';
+  static const String stateName = DataFolder.storeName;
+  static const String headsName = DataFolder.storeStartName;
   static const String previousState = 'state.v1.previous.jsonl';
   static const String previousHeads = 'heads.v1.previous.jsonl';
 

@@ -10,6 +10,7 @@ import 'package:noted_connector/src/command_line.dart';
 import 'package:noted_connector/src/data_folder.dart';
 import 'package:noted_connector/src/store.dart';
 import 'package:noted_connector/src/tokens.dart';
+import 'package:noted_core/noted_core_read.dart' show binderFileName;
 
 import 'support/faulty_files.dart';
 
@@ -82,6 +83,75 @@ void main() {
       expect(err, contains('Run "noted_connector init" first.'));
       expect(made ? filesOf(data) : Directory(data).existsSync(), made ? isEmpty : isFalse);
     }
+  });
+
+  group('nothing is made, the lock included,', () {
+    late String binder;
+    setUp(() {
+      binder = '${temp.path}/binders/Trips';
+      Directory(binder).createSync(recursive: true);
+    });
+    // Everything under the test's folder, by path.
+    Map<String, String> tree() => {
+      for (final e in temp.listSync(recursive: true)) e.path.substring(temp.path.length).replaceAll(r'\', '/'): e is File ? e.readAsStringSync() : 'a folder',
+    };
+    Future<void> refused(List<String> arguments, String says) async {
+      final before = tree();
+      final (code, out, err) = await run(arguments);
+      expect(tree(), before, reason: '$arguments');
+      expect((code, out), (1, ''), reason: '$arguments');
+      expect(err, contains(says), reason: '$arguments');
+    }
+
+    const inBinder = 'is a binder, or lies in one';
+    for (final (what, name) in [
+      ('a binder', binderFileName),
+      ('a binder whose file is only in the cloud', '.$binderFileName.icloud'),
+      ('a folder with a page', 'a000000000000001.canvas'),
+      ('a folder with a page that is only in the cloud', '.a000000000000001.canvas.icloud'),
+    ]) {
+      test('by any command in $what, or in a folder in it', () async {
+        File('$binder/$name').writeAsStringSync('{}');
+        final serve = ['--binder-root', '${temp.path}/binders', '--public-origin', 'https://noted.example.com', '--port', '0'];
+        for (final at in [binder, '$binder/made']) {
+          Directory(at).createSync();
+          await refused(['--data-dir', at, ...serve], 'There is no store in this folder');
+          await refused(['replace-owner', '--data-dir', at], 'There is no store in this folder');
+          await refused(['init', '--data-dir', at], inBinder);
+        }
+        await refused(['init', '--data-dir', '$binder/new/er'], inBinder);
+        // Nor with a store in it, from before the binder.
+        File('$binder/made/state.v1.jsonl').writeAsStringSync('x');
+        await refused(['replace-owner', '--data-dir', '$binder/made'], inBinder);
+        await refused(['--data-dir', '$binder/made', ...serve], inBinder);
+      });
+    }
+
+    test('by init in a folder that holds something else', () async {
+      Directory(data).createSync();
+      File('$data/letter.txt').writeAsStringSync('x');
+      await refused(['init', '--data-dir', data], 'a new or an empty folder');
+    });
+
+    test('by the server for a data folder among the binders, or without the binder folder', () async {
+      final inside = '${temp.path}/binders/data';
+      for (final (at, root, says) in [
+        (inside, 'binders', 'The data folder is in the binder folder'),
+        (data, 'none', 'There is no binder folder there'),
+      ]) {
+        await run(['init', '--data-dir', at]);
+        File('$at/${DataFolder.lockName}').deleteSync();
+        await refused(['--data-dir', at, '--binder-root', '${temp.path}/$root', '--public-origin', 'https://noted.example.com', '--port', '0'], says);
+      }
+    });
+  });
+
+  test('init can be run again after a disk that was full', () async {
+    final folder = DataFolder.open(data, create: true);
+    final files = FaultyFiles(folder)..failAt = (operation) => operation.startsWith('create state');
+    expect(() => ConnectorStore.create(files), throwsA(isA<FileSystemException>()));
+    folder.close();
+    expect((await run(['init', '--data-dir', data])).$1, 0);
   });
 
   test('both commands are refused while a server holds the folder', () async {

@@ -21,7 +21,7 @@ import 'store.dart';
 /// sign-in may touch stays in [Authority] and [OwnerSessions]: the tools get the
 /// grants, the folders, the inboxes and the log, and nothing else.
 final class Connector {
-  Connector._(this.authority, this.sessions, this._derivations, this._endpoint, this._server);
+  Connector._(this.authority, this.sessions, this._files, this._derivations, this._endpoint, this._server);
 
   static Future<Connector> start({
     required StoreFiles files,
@@ -40,10 +40,11 @@ final class Connector {
     final grants = ConnectionGrants(store);
     final derivations = derive == null ? Derivations() : Derivations(derive);
     final log = AccessLog(files, storage);
+    bool mayFile(InboxRequest r) => !files.isStopping && grants.revisionOf(r.connectionId) == r.revision;
     final tools = RemoteTools(
       grants,
       log.folders,
-      storage.inbox((request) => grants.revisionOf(request.connectionId) == request.revision),
+      storage.inbox(mayFile),
       log.sink,
       deriveFor: derivations.derive,
       clock: clock,
@@ -65,11 +66,12 @@ final class Connector {
       address: address,
       port: port,
     );
-    return Connector._(authority, sessions, derivations, endpoint, server);
+    return Connector._(authority, sessions, files, derivations, endpoint, server);
   }
 
   final Authority authority;
   final OwnerSessions sessions;
+  final StoreFiles _files;
   final Derivations _derivations;
   final McpEndpoint _endpoint;
   final ConnectorServer _server;
@@ -79,9 +81,16 @@ final class Connector {
   /// How many project phrases wait to be worked out.
   int get waitingPhrases => _derivations.waiting;
 
-  /// Stops the server; calls that run lose their client.
-  Future<void> close() async {
+  /// Stops the server. From the first line on nothing is written or filed: a
+  /// change that runs is refused, not half made, since every write is one
+  /// synchronous step. Then it waits for the requests that run, which have lost
+  /// their clients, at most for [grace]. One that still runs after that (a disk
+  /// that doesn't answer) can only read binders: every way to the data folder is
+  /// closed to it, before its lock is released and after.
+  Future<void> close({Duration grace = const Duration(seconds: 5)}) async {
+    _files.stopWriting();
+    _derivations.close();
     _endpoint.close();
-    await _server.close();
+    await _server.close(grace: grace);
   }
 }

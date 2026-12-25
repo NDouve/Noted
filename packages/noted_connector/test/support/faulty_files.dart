@@ -50,8 +50,9 @@ final class FaultyFiles extends StoreFiles {
   }
 }
 
-/// Every file of [folder] by name, as text.
+/// Every file of [folder] by name, as text. The lock is listed too, without its
+/// text: Windows lets nobody read it while it is held.
 Map<String, String> filesOf(String folder) => {
   for (final f in Directory(folder).listSync().whereType<File>())
-    if (!f.path.endsWith(DataFolder.lockName)) f.path.split(RegExp(r'[\\/]')).last: f.readAsStringSync(),
+    f.path.split(RegExp(r'[\\/]')).last: f.path.endsWith(DataFolder.lockName) ? 'the lock' : f.readAsStringSync(),
 };

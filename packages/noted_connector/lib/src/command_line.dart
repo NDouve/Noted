@@ -8,7 +8,7 @@ import 'dart:io';
 import 'clients.dart';
 import 'connector.dart';
 import 'data_folder.dart';
-import 'journal.dart';
+import 'journal.dart' show StoreUnavailable;
 import 'local_storage.dart';
 import 'store.dart';
 
@@ -37,7 +37,7 @@ Future<int> runConnector(List<String> arguments, {required StringSink out, requi
         if (path == null || path.isEmpty || options.isNotEmpty) throw const _Usage();
         return _ownerCommand(owner, path, out, err);
       case null:
-        return await _serve(options, err, stop ?? _signalled());
+        return await _serve(options, err, stop);
       default:
         throw const _Usage();
     }
@@ -56,7 +56,7 @@ Future<int> runConnector(List<String> arguments, {required StringSink out, requi
   return 1;
 }
 
-Future<int> _serve(Map<String, String> options, StringSink err, Future<void> stop) async {
+Future<int> _serve(Map<String, String> options, StringSink err, Future<void>? stop) async {
   final data = options.remove('data-dir') ?? '', root = options.remove('binder-root') ?? '';
   final origin = _originOf(options.remove('public-origin') ?? '');
   final address = InternetAddress.tryParse(options.remove('listen') ?? '127.0.0.1');
@@ -64,23 +64,17 @@ Future<int> _serve(Map<String, String> options, StringSink err, Future<void> sto
   if (data.isEmpty || root.isEmpty || origin == null || address == null || port < 0 || port > 65535 || options.isNotEmpty) {
     throw const _Usage();
   }
-  final folder = DataFolder.open(data);
+  if (!Directory(root).existsSync()) {
+    err.writeln('There is no binder folder there.');
+    return 1;
+  }
+  final binders = Directory(root).resolveSymbolicLinksSync();
+  final folder = DataFolder.open(data, binders: binders);
+  final signals = stop == null ? _Signals() : null;
+  Connector? connector;
   try {
     final files = StoreFiles(folder);
-    if (!Journal.isThere(files)) {
-      err.writeln('There is no store in this folder. Run "noted_connector init" first.');
-      return 1;
-    }
-    if (!Directory(root).existsSync()) {
-      err.writeln('There is no binder folder there.');
-      return 1;
-    }
-    final binders = Directory(root).resolveSymbolicLinksSync();
-    if (_within(folder.path, binders)) {
-      err.writeln('The data folder is in the binder folder, which may be synced. Keep it somewhere else.');
-      return 1;
-    }
-    final connector = await Connector.start(
+    connector = await Connector.start(
       files: files,
       store: ConnectorStore.open(files),
       storage: LocalStorage(binders),
@@ -93,11 +87,15 @@ Future<int> _serve(Map<String, String> options, StringSink err, Future<void> sto
       ..writeln('Data folder: ${folder.path}')
       ..writeln('Binder folder: $binders')
       ..writeln('Listening on ${address.address} port ${connector.port}. Set up at $origin/setup');
-    await stop;
-    await connector.close();
+    await (stop ?? signals!.first);
     return 0;
   } finally {
-    folder.close();
+    try {
+      await connector?.close();
+    } finally {
+      folder.close();
+      signals?.cancel();
+    }
   }
 }
 
@@ -108,35 +106,34 @@ String? _originOf(String text) {
   return u.origin;
 }
 
-bool _within(String path, String folder) {
-  String plain(String p) => Platform.isWindows ? p.toLowerCase().replaceAll(r'\', '/') : p;
-  return '${plain(path)}/'.startsWith('${plain(folder)}/');
-}
-
-// Until someone stops the program.
-Future<void> _signalled() {
-  final done = Completer<void>();
-  for (final signal in [ProcessSignal.sigint, if (!Platform.isWindows) ProcessSignal.sigterm]) {
-    signal.watch().first.then((_) {
-      if (!done.isCompleted) done.complete();
-    });
+// Someone stops the program. While one is watched the process doesn't end.
+final class _Signals {
+  _Signals() {
+    for (final signal in [ProcessSignal.sigint, if (!Platform.isWindows) ProcessSignal.sigterm]) {
+      _watched.add(
+        signal.watch().listen((_) {
+          if (!_done.isCompleted) _done.complete();
+        }),
+      );
+    }
   }
-  return done.future;
+
+  final Completer<void> _done = Completer();
+  final List<StreamSubscription<ProcessSignal>> _watched = [];
+
+  Future<void> get first => _done.future;
+
+  void cancel() {
+    for (final w in _watched) {
+      unawaited(w.cancel());
+    }
+  }
 }
 
 int _ownerCommand(String command, String path, StringSink out, StringSink err) {
   final folder = DataFolder.open(path, create: command == 'init');
   try {
     final files = StoreFiles(folder);
-    final there = Journal.isThere(files);
-    if (command == 'init' && there) {
-      err.writeln('There is a store in this folder already. "noted_connector replace-owner" gives it a new owner key.');
-      return 1;
-    }
-    if (command == 'replace-owner' && !there) {
-      err.writeln('There is no store in this folder. Run "noted_connector init" first.');
-      return 1;
-    }
     err.writeln('Data folder: ${folder.path}');
     final key = command == 'init' ? ConnectorStore.create(files) : ConnectorStore.open(files).replaceOwner();
     err.writeln('The owner key, shown only now. Keep it in a password manager:');

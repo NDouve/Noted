@@ -267,7 +267,7 @@ void main() {
       expect(steps, isNotEmpty);
       for (var at = 0; at < steps.length; at++) {
         for (final name in filesOf(folder.path).keys) {
-          folder.file(name).deleteSync();
+          if (name != DataFolder.lockName) folder.file(name).deleteSync();
         }
         final journal = three();
         var n = 0;

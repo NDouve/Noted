@@ -168,12 +168,12 @@ final class Bench {
     );
   }
 
-  Future<void> stop() async {
+  Future<void> stop({Duration grace = const Duration(seconds: 5)}) async {
     if (!_running) return;
     _running = false;
     await _other?.close();
     _other = null;
-    await server.close();
+    await server.close(grace: grace);
     _folder.close();
   }
 

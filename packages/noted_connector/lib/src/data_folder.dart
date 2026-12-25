@@ -5,6 +5,10 @@
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:noted_core/noted_core_read.dart' show binderFileName;
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/dataless.dart' show stubTargetName;
+
 /// The data folder can't be used, for a reason the person who starts the server
 /// can act on. The text holds no stored value.
 final class DataFolderProblem implements Exception {
@@ -25,23 +29,17 @@ final class DataFolderProblem implements Exception {
 final class DataFolder {
   DataFolder._(this.path, this._lock, this._key);
 
-  /// Opens [path], which with [create] is made if it isn't there, and holds its
-  /// lock until [close].
-  factory DataFolder.open(String path, {bool create = false}) {
+  /// Opens [path] and holds its lock until [close]. The folder must hold a store,
+  /// or with [create] be new or empty; it may not be a binder folder, lie in one,
+  /// or lie in [binders], where all binder folders are.
+  ///
+  /// Nothing is made before all of that is known, the lock included, and it is
+  /// looked at once more under the lock.
+  factory DataFolder.open(String path, {bool create = false, String? binders}) {
     if (_posix) _umask(0x3f); // 0077
     final folder = Directory(path).absolute;
-    switch (FileSystemEntity.typeSync(folder.path, followLinks: false)) {
-      case FileSystemEntityType.directory:
-        break;
-      case FileSystemEntityType.notFound when create:
-        folder.createSync(recursive: true);
-      case FileSystemEntityType.notFound:
-        throw const DataFolderProblem('There is no data folder there. Run "noted_connector init" first.');
-      default:
-        throw const DataFolderProblem('The data folder is a link or a file. Give the folder itself.');
-    }
+    if (!_check(folder.path, create: create, binders: binders)) folder.createSync(recursive: true);
     final real = folder.resolveSymbolicLinksSync();
-    _checkEntries(real);
     // A lock of macOS and Linux doesn't exclude its own process.
     if (!_held.add(real)) throw const DataFolderProblem(_inUse);
     RandomAccessFile? file;
@@ -55,10 +53,23 @@ final class DataFolder {
       _held.remove(real);
       throw const DataFolderProblem(_inUse);
     }
-    return DataFolder._(real, file, real);
+    final opened = DataFolder._(real, file, real);
+    try {
+      _check(real, create: create, binders: binders, held: true);
+    } on Object {
+      opened.close();
+      rethrow;
+    }
+    return opened;
   }
 
   static const String lockName = 'connector.lock';
+
+  /// The file that says a folder holds a store.
+  static const String storeName = 'state.v1.jsonl';
+
+  /// What an `init` that a full disk ended leaves beside it.
+  static const String storeStartName = 'heads.v1.jsonl';
   static const String _inUse = 'The data folder is in use, or it can\'t be locked. Stop the other noted_connector first.';
   static final Set<String> _held = {};
   static final bool _posix = Platform.isLinux || Platform.isMacOS;
@@ -67,10 +78,79 @@ final class DataFolder {
   final RandomAccessFile _lock;
   final String _key;
 
-  File file(String name) => File('$path/$name');
+  /// The file [name]; none once the folder is closed, so whatever still runs then
+  /// can't touch it.
+  File file(String name) => _closed ? throw const FileSystemException('The data folder is closed.') : File('$path/$name');
+
+  bool _closed = false;
 
   void close() {
-    if (_held.remove(_key)) _lock.closeSync();
+    if (_closed) return;
+    _closed = true;
+    _held.remove(_key);
+    _lock.closeSync();
+  }
+
+  // Whether the folder is there; throws when it isn't one to use. Only reads.
+  static bool _check(String path, {required bool create, required String? binders, bool held = false}) {
+    final type = FileSystemEntity.typeSync(path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) {
+      if (!create) throw const DataFolderProblem('There is no data folder there. Run "noted_connector init" first.');
+      var above = Directory(path).parent;
+      while (!above.existsSync() && above.path != above.parent.path) {
+        above = above.parent;
+      }
+      _checkPlace(above.resolveSymbolicLinksSync(), binders);
+      return false;
+    }
+    if (type != FileSystemEntityType.directory) {
+      throw const DataFolderProblem('The data folder is a link or a file. Give the folder itself.');
+    }
+    final real = Directory(path).resolveSymbolicLinksSync();
+    if (!held && _held.contains(real)) throw const DataFolderProblem(_inUse);
+    final names = _namesIn(real);
+    // As Journal.isThere, with nothing opened.
+    if (names.contains(storeName) || names.contains(storeStartName) && FileStat.statSync('$real/$storeStartName').size > 0) {
+      if (create) {
+        throw const DataFolderProblem('There is a store in this folder already. "noted_connector replace-owner" gives it a new owner key.');
+      }
+    } else if (!create) {
+      throw const DataFolderProblem('There is no store in this folder. Run "noted_connector init" first.');
+    }
+    _checkPlace(real, binders);
+    if (create && names.any((n) => n != lockName && n != storeStartName)) {
+      throw const DataFolderProblem('There is something else in this folder. Give "noted_connector init" a new or an empty folder.');
+    }
+    _checkEntries(real);
+    return true;
+  }
+
+  static List<String> _namesIn(String folder) => [
+    for (final e in Directory(folder).listSync(followLinks: false)) e.path.split(RegExp(r'[\\/]')).last,
+  ];
+
+  // Binder folders may be synced, and Noted takes what is in one for its own.
+  static void _checkPlace(String real, String? binders) {
+    var at = Directory(real);
+    while (true) {
+      if (binders != null && FileSystemEntity.identicalSync(at.path, binders)) {
+        throw const DataFolderProblem('The data folder is in the binder folder, which may be synced. Keep it somewhere else.');
+      }
+      List<String> names;
+      try {
+        names = _namesIn(at.path);
+      } on FileSystemException {
+        // A folder above that this account can't list: it can't be a binder it uses.
+        if (at.path == real) rethrow;
+        names = const [];
+      }
+      if (names.map((n) => stubTargetName(n) ?? n).any((n) => n == binderFileName || n.endsWith('.canvas'))) {
+        throw const DataFolderProblem('The data folder is a binder, or lies in one. Keep it somewhere else.');
+      }
+      final above = at.parent;
+      if (above.path == at.path) return;
+      at = above;
+    }
   }
 
   // Every entry a file (no link, no folder), for the owner only.
@@ -96,12 +176,22 @@ final class DataFolder {
   static int _umask(int mask) => DynamicLibrary.process().lookupFunction<Uint32 Function(Uint32), int Function(int)>('umask')(mask);
 }
 
-/// The file operations of the journal and the access log. A test puts a full
-/// disk or a stop in one of them.
+/// The file operations of the journal and the access log, each one synchronous
+/// step. A test puts a full disk or a stop in one of them.
 class StoreFiles {
   StoreFiles(this.folder);
 
   final DataFolder folder;
+
+  /// Whether the server is stopping: from then on every write is refused.
+  bool get isStopping => _stopping;
+  bool _stopping = false;
+
+  void stopWriting() => _stopping = true;
+
+  void _write() {
+    if (_stopping) throw const FileSystemException('The server is stopping.');
+  }
 
   /// Whether [name] is there. A link or a folder of that name is a problem.
   bool exists(String name) => switch (FileSystemEntity.typeSync(folder.file(name).path, followLinks: false)) {
@@ -127,6 +217,7 @@ class StoreFiles {
 
   /// Writes a new file and flushes it; fails if [name] is there.
   void create(String name, List<int> bytes) {
+    _write();
     folder.file(name).createSync(exclusive: true);
     append(name, bytes);
   }
@@ -134,6 +225,7 @@ class StoreFiles {
   /// Adds [bytes] at the end of [name] and flushes them. The file is opened by
   /// name each time, so one that was replaced is never written unseen.
   void append(String name, List<int> bytes) {
+    _write();
     final f = folder.file(name).openSync(mode: FileMode.append);
     try {
       f.writeFromSync(bytes);
@@ -144,11 +236,15 @@ class StoreFiles {
   }
 
   /// Puts [from] in the place of [to] in one step.
-  void replace(String from, String to) => folder.file(from).renameSync(folder.file(to).path);
+  void replace(String from, String to) {
+    _write();
+    folder.file(from).renameSync(folder.file(to).path);
+  }
 
   /// Removes a temporary file this package made.
   void dropTemporary(String name) {
     if (!name.endsWith('.new')) throw ArgumentError.value(name);
+    _write();
     if (exists(name)) folder.file(name).deleteSync();
   }
 }

@@ -19,7 +19,11 @@ typedef Handler = FutureOr<Reply?> Function(WebRequest request);
 /// behind the owner's tunnel or proxy, and believes no forwarded header.
 final class ConnectorServer {
   ConnectorServer._(this._server, this._origin, this._routes, this._problem) {
-    _server.listen((r) => unawaited(_handle(r)), onError: (_) {});
+    _server.listen((r) {
+      late final Future<void> one;
+      one = _handle(r).whenComplete(() => _running.remove(one));
+      _running.add(one);
+    }, onError: (_) {});
   }
 
   /// Listens on [address] and [port] (0: any). [mcp] answers `/mcp`, whatever the
@@ -58,9 +62,18 @@ final class ConnectorServer {
   final Map<String, Map<String, Handler>> _routes;
   final void Function(String text) _problem;
 
+  // The requests being answered.
+  final Set<Future<void>> _running = {};
+  bool _stopping = false;
+
   int get port => _server.port;
 
-  Future<void> close() => _server.close(force: true);
+  /// Takes no new request, drops every client, and waits until the requests that
+  /// run have ended, at most for [grace].
+  Future<void> close({Duration grace = const Duration(seconds: 5)}) async {
+    _stopping = true;
+    await Future.wait([_server.close(force: true), ..._running]).timeout(grace, onTimeout: () => const []);
+  }
 
   // A form of the owner's pages: the browser says it comes from this very site.
   static FutureOr<Reply?> _ownForm(WebRequest r, String origin, Handler handler) =>
@@ -69,15 +82,15 @@ final class ConnectorServer {
   Future<void> _handle(HttpRequest raw) async {
     Reply? reply;
     try {
-      reply = await _answer(WebRequest(raw));
+      reply = _stopping ? Reply.error(503, 'unavailable') : await _answer(WebRequest(raw));
     } on Refusal catch (e) {
       reply = e.reply;
     } on StoreUnavailable catch (e) {
-      _problem(e.message);
+      if (!_stopping) _problem(e.message);
       reply = Reply.error(503, 'unavailable');
     } on Object catch (e) {
       // Only its kind: a message could hold what was sent.
-      if (e is! HttpException) _problem('A request failed (${e.runtimeType}).');
+      if (e is! HttpException && !_stopping) _problem('A request failed (${e.runtimeType}).');
       reply = Reply.error(500, 'server_error');
     }
     if (reply == null) return;
