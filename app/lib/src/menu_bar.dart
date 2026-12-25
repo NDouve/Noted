@@ -941,11 +941,23 @@ class AppMenuBarState extends State<AppMenuBar> {
   List<_Entry> _insert() {
     final live = _liveRegistry;
     if (live == null) return const [];
+    // The menu has the focus when it was opened with the keyboard, which turns
+    // the note's commands off; the note gets it back before the command runs.
+    final page = widget.notebook.current;
+    final editing = page?.page.node(page.editingId ?? '');
+    final inNote = editing is BoxRecord && const {'noted.note', 'noted.ai'}.contains(editing.typeId);
+    final table = live['noted.note.insertTable'];
     return [
       const _Divider(),
       _Sub('Insert', [
         for (final id in insertBoxTools)
           if (live[id] case final c? when !isPlaceholderCommand(c)) _fromCommand(_Kind.canvas, c),
+        // In a note only, where the caret is. No drawing here: one is made by
+        // drawing, and only a pointer can.
+        if (table != null) ...[
+          const _Divider(),
+          _Item(kind: _Kind.canvas, id: table.id, label: 'Table', enabled: inNote || table.enabled),
+        ],
       ]),
     ];
   }

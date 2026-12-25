@@ -326,6 +326,33 @@ void main() {
     expect(wrong, isEmpty);
   });
 
+  testWidgets('Edit › Insert › Table puts a table in the open note, and is off without one', (t) async {
+    final w = await ShellWorld.open(t);
+    await w.addNote(t, 'n1', 'first note', at: const Bounds(60, 60, 300, 40));
+    Future<bool> tableItem() async {
+      await t.tap(find.byKey(const ValueKey('menu-top-Edit')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('menu-sub-Insert')));
+      await t.pumpAndSettle();
+      return t.widget<MenuItemButton>(find.byKey(const ValueKey('menu-noted.note.insertTable'))).onPressed != null;
+    }
+
+    final without = await tableItem();
+    for (var i = 0; i < 2; i++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+    }
+    await w.editNote(t, 'n1');
+    // By keys, as without a mouse.
+    await _insertByKeys(t, w, 'noted.note.insertTable');
+    final data = '${(w.nb.current!.page.node('n1')! as BoxRecord).data!.decode()}';
+    final editing = w.nb.current!.editingId;
+    await w.close(t);
+    expect(without, isFalse);
+    expect(data, contains('table'));
+    expect(editing, 'n1');
+  });
+
   testWidgets('a code block added with keys only is open for typing', (t) async {
     final w = await ShellWorld.open(t);
     await _insertByKeys(t, w, 'noted.code.insert');
