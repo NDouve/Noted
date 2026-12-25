@@ -64,10 +64,13 @@ String modelSnapshot(ModelData data) {
 final RegExp _notedAddress = RegExp('noted(?::|%3a)', caseSensitive: false);
 
 String? _linkText(ModelData data) {
-  if (data.link?.pageId != null) return 'Linked to a page';
-  final link = oneLine(data.linkText, ModelDataLimits.linkLength);
-  if (link.isEmpty) return null;
-  return link.contains(_notedAddress) ? 'Link: not shown' : 'Link: $link';
+  final link = data.link;
+  if (link?.pageId != null) return 'Linked to a page';
+  final text = oneLine(link?.label ?? data.linkText, ModelDataLimits.linkLength);
+  if (text.isEmpty) return null;
+  // Where a password ends in what is no address isn't known.
+  final isHidden = text.contains(_notedAddress) || (link == null && text.contains('@'));
+  return isHidden ? 'Link: not shown' : 'Link: $text';
 }
 
 final class _Snapshot {

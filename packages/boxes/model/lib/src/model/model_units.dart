@@ -22,7 +22,8 @@ enum ModelUnits {
   static ModelUnits? tryParse(Object? code) => values.where((units) => units.code == code).firstOrNull;
 
   /// `712.5 mm` or `1,204.125 in`, of a length in the file's unit; `?` when it
-  /// is no finite number.
+  /// is no finite number, and `< 0.01 mm` when it would be written as 0 but
+  /// isn't.
   String length(double value, ModelFileUnit unit) => '${_number(value, unit)} $code';
 
   /// `450 x 600 x 180 mm`.
@@ -31,17 +32,22 @@ enum ModelUnits {
 
   String _number(double value, ModelFileUnit unit) {
     final shown = unit == _unit ? value : value * unit.millimeters / _unit.millimeters;
-    return shown.isFinite ? _written(_round(shown, _decimals), _decimals) : '?';
+    if (!shown.isFinite) return '?';
+    final rounded = _round(shown, _decimals);
+    // Not 0, so it doesn't look like no length.
+    if (rounded == 0 && value != 0) return '< ${math.pow(10, -_decimals)}';
+    return _written(rounded, _decimals);
   }
 }
 
 /// Half away from zero. A half that a double holds a hair short of still counts
-/// as one.
+/// as one; what makes up for that stays far below a digit, so nothing else is
+/// rounded up.
 double _round(double value, int decimals) {
   if (value.abs() >= 1e15) return value;
   final factor = math.pow(10, decimals).toDouble();
   final scaled = value.abs() * factor;
-  final rounded = (scaled + 1e-9 * (1 + scaled * 1e-6)).roundToDouble() / factor;
+  final rounded = (scaled + math.min(1e-9 + scaled * 1e-15, 1e-6)).roundToDouble() / factor;
   return value < 0 && rounded != 0 ? -rounded : rounded;
 }
 

@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:convert' show JsonUnsupportedObjectError;
+import 'dart:typed_data';
 
 import 'package:noted_core/noted_core.dart';
 
@@ -46,6 +47,9 @@ final class ModelCodec extends BoxCodec<ModelData> {
 
   @override
   String snapshotText(ModelData data) => modelSnapshot(data);
+
+  @override
+  Uint8List? snapshotPicture(ModelData data) => data.pictureBytes;
 
   @override
   List<String> folderFiles(ModelData data) => data.folderFiles;

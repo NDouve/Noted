@@ -72,9 +72,9 @@ void main() {
 
     test('is its own copy of the bytes', () {
       final bytes = png(), made = ModelPicture.tryOf(bytes)!;
-      bytes[40] = 9;
-      expect(made.bytes[40], 0);
-      expect(() => made.bytes[40] = 9, throwsUnsupportedError);
+      bytes[50] = 9;
+      expect(made.bytes[50], 0);
+      expect(() => made.bytes[50] = 9, throwsUnsupportedError);
     });
 
     test('is read from the data as `pictureBytes`, checked', () {

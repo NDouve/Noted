@@ -11,8 +11,9 @@ import 'model_items.dart';
 import 'model_mesh.dart';
 import 'model_units.dart';
 
-/// What this version can't use of `measurements`, and why. [index] is the
-/// entry's place, or null when the whole isn't a list. It can only be deleted.
+/// What this version can't use of `measurements` or `hidden`, and why. [index]
+/// is the measurement's place, or null when the whole isn't a list. It can only
+/// be deleted: `ModelCommands.removeProblem`.
 typedef ModelProblem = ({int? index, ModelUnusableReason reason});
 
 /// A Model box's data. Immutable: `ModelCommands` makes the next one.
@@ -73,6 +74,9 @@ final class ModelData {
   /// The keys of the hidden parts, also ones the file doesn't have.
   late final Set<String> hidden = Set.unmodifiable(_list('hidden').whereType<String>());
 
+  /// Whether `hidden` is absent or a list.
+  bool get hasHiddenList => !json.containsKey('hidden') || json['hidden'] is List;
+
   late final ModelPicture? picture = ModelPicture.tryRead(json['picture']);
 
   /// The PNG of the saved picture, within its caps, or null.
@@ -84,7 +88,8 @@ final class ModelData {
   /// Whether a picture made for [look] shows this model as it is now.
   bool isPictureCurrentFor(ModelLook look) => look == this.look;
 
-  /// As stored, to show; empty for none. Only [link] is opened.
+  /// As stored, for the field that edits it: it can hold a password, which
+  /// [ModelLink.label] leaves out. Empty for none. Only [link] is opened.
   String get linkText => _textOf(json['link']);
 
   /// Null when there is none, or one that is never opened.
@@ -110,6 +115,7 @@ final class ModelData {
   );
 
   late final List<ModelProblem> problems = List.unmodifiable([
+    if (!hasHiddenList) (index: null, reason: ModelUnusableReason.hiddenNotAList),
     if (!hasMeasurementList) (index: null, reason: ModelUnusableReason.notAList),
     for (final (index, entry) in entries.indexed)
       if (entry is UnusableModelEntry) (index: index, reason: entry.reason),

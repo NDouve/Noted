@@ -186,15 +186,12 @@ final class ModelCommands {
   /// Hides or shows the parts with [keys] and leaves the others as they are.
   /// [picture] is of the model after that.
   ModelOutcome setHidden(Iterable<String> keys, {required bool hidden, ModelPicture? picture}) => _edit(() {
+    if (!data.hasHiddenList) throw const _Refusal(ModelRefusalReason.unusableHidden);
     final parts = keys.toSet();
     final isChanged = hidden ? !data.hidden.containsAll(parts) : parts.any(data.hidden.contains);
     if (!isChanged) return _finishLook(const {}, picture);
-    final kept = switch (data.json['hidden']) {
-      final List<Object?> list => list,
-      _ => const <Object?>[],
-    };
     final after = [
-      ...kept.where((key) => hidden || !parts.contains(key)),
+      ...(data.json['hidden'] as List<Object?>? ?? const []).where((key) => hidden || !parts.contains(key)),
       if (hidden) ...parts.difference(data.hidden),
     ];
     return _finishLook({'hidden': after.isEmpty ? null : after}, picture);
@@ -246,6 +243,19 @@ final class ModelCommands {
     }
     return _delete(gone);
   });
+
+  /// Deletes what [problem], one of [ModelData.problems], is about. [picture]
+  /// is of the model after that, and only taken for `hidden`.
+  ModelOutcome removeProblem(ModelProblem problem, {ModelPicture? picture}) =>
+      problem.reason == ModelUnusableReason.hiddenNotAList
+      ? removeHidden(picture: picture)
+      : removeEntry(problem.index);
+
+  /// Deletes `hidden` when it isn't a list.
+  ModelOutcome removeHidden({ModelPicture? picture}) => _edit(
+    () =>
+        data.hasHiddenList ? throw const _Refusal(ModelRefusalReason.notFound) : _finishLook({'hidden': null}, picture),
+  );
 
   /// Deletes the entry at [index], one this version can't use, or with null
   /// the whole of `measurements` when it isn't a list: see [ModelProblem].

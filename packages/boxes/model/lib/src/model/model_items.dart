@@ -6,7 +6,7 @@ import 'dart:convert' show base64Decode, base64Encode;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:noted_core/noted_core.dart' show NotedLinkKind, parseNotedLink;
+import 'package:noted_core/noted_core.dart' show NotedLinkKind, isBoxPicture, parseNotedLink;
 
 import 'json_value.dart';
 import 'model_data_limits.dart';
@@ -137,21 +137,13 @@ final class ModelLook {
 final class ModelPicture {
   ModelPicture._(this.bytes, this.width, this.height);
 
-  static const List<int> _signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-
   /// Null for what isn't a PNG within the caps. Its size is read from its
   /// header; the rest isn't checked.
   static ModelPicture? tryOf(Uint8List png) {
-    if (png.length > ModelDataLimits.pictureBytes || png.length < 33) return null;
-    for (final (i, byte) in _signature.indexed) {
-      if (png[i] != byte) return null;
-    }
-    final header = ByteData.sublistView(png, 8, 24);
-    // `IHDR`, always the first chunk.
-    if (header.getUint32(4) != 0x49484452) return null;
-    final width = header.getUint32(8), height = header.getUint32(12);
-    const most = ModelDataLimits.pictureSide;
-    if (width < 1 || width > most || height < 1 || height > most) return null;
+    // The core's own check, so what the box keeps is also shown without it.
+    if (!isBoxPicture(png)) return null;
+    final header = ByteData.sublistView(png, 16, 24);
+    final width = header.getUint32(0), height = header.getUint32(4);
     return ModelPicture._(Uint8List.fromList(png).asUnmodifiableView(), width, height);
   }
 
@@ -207,6 +199,10 @@ final class ModelLink {
   }
 
   final String href;
+
+  /// [href] for a text or a label: a web address without its user and
+  /// password.
+  String get label => href.replaceFirst(RegExp('//[^/?#]*@'), '//');
 
   /// The page it opens, or null for a web address.
   final String? pageId;
@@ -338,8 +334,8 @@ sealed class ModelEntry {
 }
 
 /// Why this version can't use an entry; [notAList] is about the whole of
-/// `measurements`.
-enum ModelUnusableReason { notAList, notAnObject, noId, repeatedId, badValue }
+/// `measurements`, and [hiddenNotAList] about `hidden`.
+enum ModelUnusableReason { notAList, hiddenNotAList, notAnObject, noId, repeatedId, badValue }
 
 /// An entry this version can't use, kept as it was read. It has no address but
 /// its place in the list, and can only be deleted.

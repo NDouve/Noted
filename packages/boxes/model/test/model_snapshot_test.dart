@@ -68,6 +68,27 @@ void main() {
     expect(codec.snapshotText(decoded(full(more: {'link': 'javascript:x\ny'}))), contains('Link: javascript:x y\n'));
   });
 
+  test('a link never shows its user or password, and stays as it is saved', () {
+    for (final (link, shown) in [
+      ('https://user:secret@example.com/x?a=b@c#d@e', 'https://example.com/x?a=b@c#d@e'),
+      ('HTTP://secret@example.com', 'HTTP://example.com'),
+      ('https://a:secret@secret@example.com', 'not shown'),
+      ('https://example.com/a@b', 'https://example.com/a@b'),
+      ('ftp://user:secret@example.com', 'not shown'),
+      ('https://user:secret@exa mple.com', 'not shown'),
+      (r'https:\\user:secret@example.com', 'not shown'),
+      ('https://user:secret/1@example.com', 'not shown'),
+    ]) {
+      final data = decoded(full(more: {'link': link}));
+      final text = codec.snapshotText(data);
+      expect(text, contains('\nLink: $shown\n'));
+      expect(text, isNot(contains('secret')));
+      expect((codec.aiExposure(data) as AiText).text, text);
+      expect((codec.encode(data)! as Map)['link'], link);
+      if (data.link case final opened?) expect((opened.href, opened.label), (link, shown));
+    }
+  });
+
   test('has no hash, stored name, id or unknown key', () {
     final data = decoded({
       ...full(),

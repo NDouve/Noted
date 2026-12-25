@@ -24,13 +24,16 @@ ModelData reread(ModelData data) => codec.decode(jsonDecode(encoded(data)), 1);
 
 ModelPoint point(double x, double y, double z) => (x: x, y: y, z: z);
 
-/// The start of a PNG, made [length] bytes long. [mark] tells two apart.
+/// A PNG as far as a picture is checked: a header and one IDAT, [length] bytes
+/// long. [mark] tells two apart.
 Uint8List png({int width = 48, int height = 36, int length = 60, int mark = 0}) {
   final bytes = Uint8List(length)
     ..setAll(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
   ByteData.sublistView(bytes)
     ..setUint32(16, width)
-    ..setUint32(20, height);
+    ..setUint32(20, height)
+    ..setUint32(33, length - 45)
+    ..setUint32(37, 0x49444154);
   bytes[length - 1] = mark;
   return bytes;
 }

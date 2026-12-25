@@ -140,15 +140,6 @@ void main() {
       null,
       {(c) => c.forgetView(): null, (c) => c.forgetView(picture: picture(3)): picture(3).toJson()},
     );
-    check(
-      'hidden',
-      [5, null, 'x'],
-      (data) => data.hidden.length,
-      0,
-      {
-        (c) => c.setHidden(['a'], hidden: true): ['a'],
-      },
-    );
     check('fileUnit', ['yard', 5, null], (data) => data.fileUnit, null, {(c) => c.setFileUnit(ModelFileUnit.mm): 'mm'});
     check('format', ['step', 5, null], (data) => data.format, null, const {});
     check('summary', [5, null, 'x'], (data) => data.summary.triangles, 0, const {});
@@ -261,6 +252,48 @@ void main() {
         expect((gone.json.containsKey('measurements'), gone.problems.length), (false, 0));
       }
     });
+  });
+
+  test('hidden parts that aren\'t a list are a problem, kept until removed', () {
+    for (final value in <Object?>[
+      5,
+      null,
+      'x',
+      {'a': 1},
+    ]) {
+      final json = full(more: {'hidden': value}), data = decoded(json);
+      const problem = (index: null, reason: ModelUnusableReason.hiddenNotAList);
+      expect((data.hidden.length, data.problems.first, data.problems.length), (0, problem, 2));
+      expect(encoded(data), jsonEncode(json));
+      for (final hidden in [true, false]) {
+        final refused = expectRefused(
+          data,
+          ModelRefusalReason.unusableHidden,
+          (c) => c.setHidden(['a'], hidden: hidden, picture: picture(1)),
+        );
+        expect(refused.message, 'The list of hidden parts needs repair. Delete it first.');
+      }
+      expect(jsonEncode(after(data, (c) => c.setTitle('x')).json['hidden']), jsonEncode(value));
+      final gone = after(data, (c) => c.removeProblem(problem, picture: picture(1)));
+      expect((gone.json.containsKey('hidden'), gone.problems.length), (false, 1));
+      expect(gone.pictureBytes, png(mark: 1));
+      expect(after(data, (c) => c.removeHidden()).json.containsKey('picture'), isFalse);
+      expect(after(gone, (c) => c.setHidden(['a'], hidden: true)).hidden, {'a'});
+      // The other problem is still removed by its own place.
+      expect(after(gone, (c) => c.removeProblem(gone.problems.single)).problems, isEmpty);
+    }
+    expectRefused(decoded(full()), ModelRefusalReason.notFound, (c) => c.removeHidden());
+  });
+
+  test('a box is saved with the picture as its snapshot, and without it when the data has none', () {
+    BoxRecord saved(ModelData data) => commitBox(createBox(codec, const Bounds(0, 0, 100, 50)), codec, data);
+    expect(createBox(codec, const Bounds(0, 0, 100, 50)).rawPicture, isNull);
+    final data = decoded(full()), box = saved(data);
+    expect(box.noted['picture']?.decode(), base64Encode(png()));
+    expect(decodeBoxPicture(box.rawPicture), png());
+    final bare = after(data, (c) => c.forgetView());
+    expect(commitBox(box, codec, bare).noted['picture'], isNull);
+    expect(saved(decoded(full(more: {'picture': 5}))).noted['picture'], isNull);
   });
 
   test('folderFiles has the file, also one nested deeper or of an entry that can\'t be used', () {

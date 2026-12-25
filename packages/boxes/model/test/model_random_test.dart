@@ -71,6 +71,9 @@ final class RandomEdits {
         final id = pick([...data.measurements.map((measurement) => measurement.id), 'gone']);
         return ('remove a measurement', commands.removeMeasurement(id));
       case 10:
+        if (data.problems.isNotEmpty && random.nextBool()) {
+          return ('remove a problem', commands.removeProblem(pick(data.problems), picture: newPicture()));
+        }
         return ('remove an entry', commands.removeEntry(pick([null, 0, 1, 2])));
       case 11:
         return ('link', commands.setLink(pick(['', pageLink, 'https://example.com', 'x', 'noted:box/$pageId'])));
@@ -143,7 +146,7 @@ void main() {
     }
     // The run did reach what it is for.
     expect(accepted.values.fold<int>(0, (sum, count) => sum + count), greaterThan(1600), reason: '$accepted');
-    expect(accepted, hasLength(14), reason: '$accepted');
+    expect(accepted, hasLength(15), reason: '$accepted');
     expect(refusals, hasLength(greaterThanOrEqualTo(8)), reason: '$refusals');
   });
 }

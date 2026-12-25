@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
 
@@ -19,7 +21,8 @@ void main() {
   test('a length is to 0.01 mm or 0.001 in, half away from zero', () {
     for (final (value, text) in [
       (0.0, '0 mm'),
-      (0.004, '0 mm'),
+      (0.004, '< 0.01 mm'),
+      (1e-300, '< 0.01 mm'),
       (0.005, '0.01 mm'),
       (1.005, '1.01 mm'),
       (712.5, '712.5 mm'),
@@ -36,6 +39,27 @@ void main() {
     expect(ModelUnits.inch.length(25.4, ModelFileUnit.mm), '1 in');
     expect(ModelUnits.inch.length(2, ModelFileUnit.foot), '24 in');
     expect(ModelUnits.mm.length(1e300, ModelFileUnit.mm), '1e+300 mm');
+  });
+
+  test('a length that isn\'t 0 is never written as 0, each side of a size by itself', () {
+    expect(ModelUnits.inch.length(0.0004, ModelFileUnit.inch), '< 0.001 in');
+    expect(ModelUnits.inch.length(0.0005, ModelFileUnit.inch), '0.001 in');
+    expect(ModelUnits.mm.length(5e-324, ModelFileUnit.micron), '< 0.01 mm');
+    expect(ModelUnits.inch.length(0, ModelFileUnit.mm), '0 in');
+    expect(ModelUnits.mm.size(point(450, 0.001, 0), ModelFileUnit.mm), '450 x < 0.01 x 0 mm');
+  });
+
+  test('a very long length is rounded as its exact value is', () {
+    expect(ModelUnits.inch.length(99178764, ModelFileUnit.meter), '3,904,675,748.031 in');
+    final random = Random(1);
+    for (var i = 0; i < 20000; i++) {
+      final meters = random.nextInt(1 << 27) + 1;
+      // In thousandths of an inch: meters * 1000 / 25.4 * 1000, half up.
+      final exact = (BigInt.from(meters) * BigInt.from(20000000) + BigInt.from(254)) ~/ BigInt.from(508);
+      final shown = ModelUnits.inch.length(meters.toDouble(), ModelFileUnit.meter);
+      final [whole, ...rest] = shown.replaceAll(',', '').replaceAll(' in', '').split('.');
+      expect('$whole${rest.join().padRight(3, '0')}', '$exact', reason: '$meters m');
+    }
   });
 
   test('a distance is of the exact points, near, far and huge', () {

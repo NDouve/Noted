@@ -68,6 +68,9 @@ enum ModelRefusalReason {
 
   /// `measurements` holds something else than a list.
   unusableList,
+
+  /// `hidden` holds something else than a list.
+  unusableHidden,
 }
 
 /// The notice for [reason], naming the limit.
@@ -90,4 +93,5 @@ String refusalMessage(ModelRefusalReason reason) => switch (reason) {
   ModelRefusalReason.unusableEntry => 'This needs repair. It can only be deleted.',
   ModelRefusalReason.repeatedId => 'Another entry has the same id. Delete that one, which needs repair, first.',
   ModelRefusalReason.unusableList => 'The measurements need repair. Delete them first.',
+  ModelRefusalReason.unusableHidden => 'The list of hidden parts needs repair. Delete it first.',
 };
