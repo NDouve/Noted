@@ -185,7 +185,11 @@ final class ModelEdits extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
-    if (_queue.isNotEmpty) canvas.removeEditorCommit(flush);
+    if (_queue.isNotEmpty) {
+      canvas.removeEditorCommit(flush);
+      // Deleted while it waited: nothing else says so.
+      if (current == null) notify(ModelText.dropped);
+    }
     for (final waiting in _queue) {
       waiting.done?.call(false);
     }

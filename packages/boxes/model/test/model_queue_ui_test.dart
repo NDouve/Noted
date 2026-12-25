@@ -154,7 +154,12 @@ void main() {
     }
     await w.settle();
     expect(w.c.page.node(w.id), isNull);
+    expect(w.folder.notices, ['A change to a model was dropped: the box can\'t be changed now.']);
+    expect(w.c.hasOpenEditorCommits, isFalse);
     expect(t.takeException(), isNull);
+    w.c.undo();
+    await w.settle();
+    expect((const ModelCodec().decode((w.c.page.node(w.id)! as BoxRecord).data!.decode(), 1)).hidden, isEmpty);
   });
 
   testWidgets('a type the page disallows gets what waits first', (t) async {

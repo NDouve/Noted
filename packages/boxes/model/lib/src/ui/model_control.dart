@@ -101,8 +101,11 @@ final class ModelControl extends ChangeNotifier {
     _tell();
   }
 
+  // Where a notice goes when the box is gone from the screen.
+  AttachmentStore? _noticed;
+
   void _notify(String words) {
-    _store()?.notify(words);
+    (_store() ?? _noticed)?.notify(words);
     say(words);
   }
 
@@ -120,6 +123,7 @@ final class ModelControl extends ChangeNotifier {
     final renderer = loader.renderer, description = loader.description;
     if (!canEdit || renderer == null || description == null) return;
     notice = null;
+    _noticed = _store();
     edits!.add(change, picture: (after) => _picture(renderer, description, after));
     _tell();
   }

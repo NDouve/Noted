@@ -214,7 +214,7 @@ void main() {
     expect(folder.asked, isEmpty);
   });
 
-  testWidgets('the box in Focus view comes first: the other shows its picture and says so', (t) async {
+  testWidgets('only the box selected now holds memory', (t) async {
     final folder = ModelFolder(), fake = FakeRenderers()..heldBytes = 700;
     final w = ModelWorld(
       t,
@@ -230,6 +230,31 @@ void main() {
     await w.select(w.ids[1]);
     expect((w.state(0).control.hasModel, w.state(1).control.hasModel), (false, true));
     expect(w.module.budget.heldBytes, 700);
+  });
+
+  testWidgets('a model the memory left for all models can\'t take shows as a picture, and says so', (t) async {
+    final folder = ModelFolder(), fake = FakeRenderers()..heldBytes = 700;
+    final w = await _selected(
+      t,
+      folder: folder,
+      fake: fake,
+      data: modelData(folder, rackStl()),
+      limits: _limits(allHeldBytes: 500),
+    );
+    _shows(w, 'Shown as a picture: other models are using the memory');
+    expect(fake.last.isStopped, isTrue);
+  });
+
+  testWidgets('a box whose file fails still takes a title and units', (t) async {
+    final folder = ModelFolder();
+    final w = ModelWorld(t, folder: folder, data: modelData(folder, rackStl(), isThere: false));
+    await w.pump();
+    await w.enter();
+    await w.tap(find.widgetWithText(ChoiceChip, 'in'));
+    expect(w.saved.units, ModelUnits.inch);
+    w.control.setTitle('Rack');
+    expect(w.saved.title, 'Rack');
+    expect(w.saved.picture, isNotNull);
   });
 
   group('the budget', () {

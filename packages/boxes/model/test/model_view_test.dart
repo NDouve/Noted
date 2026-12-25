@@ -158,6 +158,15 @@ void main() {
     expect(w.control.viewport.camera!.turn, isNot(turn));
   });
 
+  testWidgets('an empty box on a read-only page says only that it has no file', (t) async {
+    final w = ModelWorld(t, pick: () async => null);
+    w.c.readOnly = true;
+    await w.pump();
+    await w.select();
+    expect(find.text('No file'), findsOneWidget);
+    expect(find.text('Add file'), findsNothing);
+  });
+
   testWidgets('a double click opens Focus view', (t) async {
     final folder = ModelFolder();
     final w = ModelWorld(t, folder: folder, data: modelData(folder, rackStl()));
@@ -241,6 +250,7 @@ void main() {
     await w.settle();
     await w.settle();
     expect(w.saved.hidden, {'1'});
+    expect(w.saved.pictureBytes, isNotNull);
     expect(w.saved.pictureBytes, isNot(old));
   });
 
@@ -248,14 +258,14 @@ void main() {
     final folder = ModelFolder();
     final w = ModelWorld(t, folder: folder, size: const Size(320, 240), data: modelData(folder, rackStl()));
     final semantics = t.ensureSemantics();
+    await w.pump(window: const Size(390, 780), textScale: 2, touch: true);
+    expect(find.bySemanticsLabel(RegExp(r'3D model: rack\.stl, 450 x 600 x 180 mm')), findsOneWidget);
     // The canvas's own strip over Focus view is another's (the map's test skips it too).
     final errors = <String>[], old = FlutterError.onError;
     FlutterError.onError = (details) {
       final said = details.toString();
       if (!said.contains('noted_canvas/lib/src/page_canvas.dart')) errors.add(said);
     };
-    await w.pump(window: const Size(390, 780), textScale: 2, touch: true);
-    expect(find.bySemanticsLabel(RegExp(r'3D model: rack\.stl, 450 x 600 x 180 mm')), findsOneWidget);
     await w.select();
     await w.enter();
     FlutterError.onError = old;
