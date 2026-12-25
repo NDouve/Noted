@@ -27,7 +27,7 @@ void main() {
 
   test('the table files know nothing of queries or charts', () {
     final files = importsUnder('lib/src/data');
-    for (final name in ['data_table', 'data_value', 'data_field', 'delimited_table', 'json_table']) {
+    for (final name in ['source_table', 'data_value', 'data_field', 'delimited_table', 'json_table']) {
       final imports = files.entries.singleWhere((file) => file.key.endsWith('$name.dart')).value;
       expect(imports.where((uri) => uri.contains('query') || uri.contains('aggregate')), isEmpty, reason: name);
     }

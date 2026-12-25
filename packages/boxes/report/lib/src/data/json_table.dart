@@ -6,7 +6,7 @@ import 'dart:convert' show latin1;
 import 'dart:typed_data';
 
 import 'data_field.dart' show exactNumber, longestNumber;
-import 'data_table.dart';
+import 'source_table.dart';
 import 'data_value.dart';
 import 'file_text.dart';
 import 'refusal.dart';
