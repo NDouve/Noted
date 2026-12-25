@@ -672,15 +672,77 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
     if (_cellField.hasPrimaryFocus || _barField.hasPrimaryFocus) return _draftKey(event, keys);
     if (!_grid.hasPrimaryFocus) return KeyEventResult.ignored;
+    // The cell's field has the keyboard only some time after its draft opens.
+    if (_draft != null && !_inBar) return _earlyKey(event, keys);
     if (_gridKey(event.logicalKey, keys.isShiftPressed, command)) return KeyEventResult.handled;
+    final typed = _characterOf(event, keys);
+    if (typed == null || !_canEdit) return KeyEventResult.ignored;
+    _beginDraft(text: typed);
+    return KeyEventResult.handled;
+  }
+
+  // The character [event] types, if it types one.
+  static String? _characterOf(KeyEvent event, HardwareKeyboard keys) {
     final typed = event.character;
     // AltGr is Ctrl and Alt on Windows.
     final plain = keys.isControlPressed == keys.isAltPressed || (_mac && !keys.isControlPressed);
     if (typed == null || typed.isEmpty || !plain || keys.isMetaPressed || typed.codeUnitAt(0) < 32 || typed == '\x7f') {
-      return KeyEventResult.ignored;
+      return null;
     }
-    if (!_canEdit) return KeyEventResult.ignored;
-    _beginDraft(text: typed);
+    return typed;
+  }
+
+  // A key for the draft that the grid still gets: it does what it does in the
+  // cell's field.
+  KeyEventResult _earlyKey(KeyEvent event, HardwareKeyboard keys) {
+    if (_draftKey(event, keys) == KeyEventResult.handled) return KeyEventResult.handled;
+    final value = _text.value, selection = value.selection, text = value.text;
+    final at = selection.extentOffset, shift = keys.isShiftPressed;
+    final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
+    void replace(int start, int end, String by) => _text.value = TextEditingValue(
+      text: text.replaceRange(start, end, by),
+      selection: TextSelection.collapsed(offset: start + by.length),
+    );
+    void moveTo(int to) =>
+        _text.selection = TextSelection(baseOffset: shift ? selection.baseOffset : to, extentOffset: to);
+    int before() => at == 0 ? 0 : at - text.substring(0, at).characters.last.length;
+    int after() => at == text.length ? at : at + text.substring(at).characters.first.length;
+    if (_characterOf(event, keys) case final typed?) {
+      replace(selection.start, selection.end, typed);
+      return KeyEventResult.handled;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.backspace:
+        replace(selection.isCollapsed ? before() : selection.start, selection.end, '');
+      case LogicalKeyboardKey.delete:
+        replace(selection.start, selection.isCollapsed ? after() : selection.end, '');
+      case LogicalKeyboardKey.arrowLeft:
+        moveTo(shift || selection.isCollapsed ? before() : selection.start);
+      case LogicalKeyboardKey.arrowRight:
+        moveTo(shift || selection.isCollapsed ? after() : selection.end);
+      case LogicalKeyboardKey.arrowUp:
+        moveTo(0);
+      case LogicalKeyboardKey.arrowDown:
+        moveTo(text.length);
+      case LogicalKeyboardKey.home:
+        moveTo(at == 0 ? 0 : text.lastIndexOf('\n', at - 1) + 1);
+      case LogicalKeyboardKey.end:
+        final end = text.indexOf('\n', at);
+        moveTo(end < 0 ? text.length : end);
+      case LogicalKeyboardKey.keyA when command:
+        _text.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
+      // Not for the cells or the page while a cell is typed in.
+      case LogicalKeyboardKey.keyC ||
+              LogicalKeyboardKey.keyX ||
+              LogicalKeyboardKey.keyV ||
+              LogicalKeyboardKey.keyZ ||
+              LogicalKeyboardKey.keyY
+          when command:
+      case LogicalKeyboardKey.pageUp || LogicalKeyboardKey.pageDown:
+        break;
+      default:
+        return KeyEventResult.ignored;
+    }
     return KeyEventResult.handled;
   }
 
