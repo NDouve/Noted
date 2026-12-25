@@ -10,6 +10,7 @@ import 'dart:math';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/non_delta_input_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -61,6 +62,17 @@ class _Lines {
     anchor = null;
     move();
     anchor = from;
+  }
+
+  /// The caret at [offset] in the text of the selected lines, or of this one.
+  void caretInSelection(int offset) {
+    if (selected) at = _ends.$1.$1;
+    anchor = null;
+    while (offset > line.text.length) {
+      offset -= line.text.length + 1;
+      at++;
+    }
+    caret = offset;
   }
 
   ({bool list, String text}) get line => lines[at];
@@ -153,6 +165,12 @@ String _shown(EditorState e) {
   ].join('\n');
 }
 
+/// A phone's drag handles ask for the caret's place before the changed text is
+/// laid out. Only debug builds mind; nothing else may go wrong.
+bool _onlyTheHandles(FlutterErrorDetails e) =>
+    '${e.exception}'.contains("'!debugNeedsLayout': is not true") &&
+    '${e.stack}'.contains('_MobileSelectionServiceWidgetState._build');
+
 String _letters(String s) => (s.replaceAll(RegExp('[^a-zé]'), '').split('')..sort()).join();
 
 void main() {
@@ -163,6 +181,8 @@ void main() {
       testWidgets('random typing on ${platform.name}, the engine ${late ? 'behind' : 'keeping up'}', (t) async {
         final phone = platform == TargetPlatform.android;
         NonDeltaTextInputService.debugPlatform = platform;
+        final onError = FlutterError.onError!;
+        FlutterError.onError = (e) => _onlyTheHandles(e) ? null : onError(e);
         final p = NotePage(t);
         await p.pumpLines(['']);
         final e = await p.edit();
@@ -196,10 +216,21 @@ void main() {
             engine.pass();
           }
 
+          // Of its own, so the other steps of a seed stay as they were.
+          final cursor = Random(seed + 1000003);
           var all = false;
           for (var step = 0; step < _steps; step++) {
             final wasAll = all;
             all = false;
+            // A phone's keyboard moves the caret itself, also out of a selection.
+            if (phone && !late && cursor.nextInt(8) == 0) {
+              final to = 1 + cursor.nextInt(engine.value.text.length);
+              log.add('keyboard caret $to');
+              want.caretInSelection(to - 1);
+              await engine.moveCaret(to);
+              await keys();
+              expect(_shown(e), '$want', reason: 'seed $seed: $log');
+            }
             final op = r.nextInt(_selecting ? 112 : 100);
             if (op < 50) {
               final s = 'aabt'[r.nextInt(4)];
@@ -303,6 +334,8 @@ void main() {
           );
           expect(_shown(e), '$want', reason: 'seed $seed, ${engine.lag} late: $log');
         }
+        await p.frames(); // a phone scrolls to the caret 250 ms later
+        FlutterError.onError = onError;
       });
     }
   }

@@ -237,6 +237,13 @@ class LateEngine {
     return true;
   }
 
+  /// The keyboard's own cursor keys.
+  Future<void> moveCaret(int offset) async {
+    _readDue();
+    value = value.copyWith(selection: TextSelection.collapsed(offset: offset), composing: TextRange.empty);
+    await _sendValue();
+  }
+
   /// A key the editor handles itself: with nothing late, its answer is read.
   void read() {
     _take();

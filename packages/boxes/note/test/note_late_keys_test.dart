@@ -79,7 +79,7 @@ void main() {
           // Both hold the same line, so the next key is an ordinary one.
           expect(engine.value.text.substring(1), p.editor.getNodeAtPath(p.editor.selection!.end.path)!.delta!.toPlainText());
           await t.pumpWidget(const Tooltip(message: ''));
-          await p.frames(1);
+          await p.frames();
         }
       });
     }
@@ -155,7 +155,7 @@ void main() {
         await p.frames();
         expect(lines(p), ['bulleted_list: 한글!'], reason: '$lag keys late');
         await t.pumpWidget(const Tooltip(message: ''));
-        await p.frames(1);
+        await p.frames();
       }
     });
   }
@@ -262,6 +262,7 @@ void main() {
     await engine.settle();
     expect(lines(p), ['paragraph: aaa']);
     expect(p.editor.selection, Selection.collapsed(Position(path: [0], offset: 3)));
+    await p.frames(); // a phone scrolls to the caret 250 ms later
   });
 
   Future<void> tapText(NotePage p, List<int> path, int offset) {
@@ -346,13 +347,116 @@ void main() {
           await p.frames();
           expect(p.text, 'x yz$line\nother');
           await t.pumpWidget(const Tooltip(message: ''));
-          await p.frames(1);
+          await p.frames();
         }
       }
       expect(marks.length, greaterThan(1), reason: 'not only the ordinary space');
     });
   }
 
+  // The keyboard's Select all also selects the space before the line.
+  for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android]) {
+    for (final pasted in ['a\tb', 'a\u2002b', 'a b', 'abcd', 'xabc', 'b']) {
+      testWidgets('"$pasted" pasted over the keyboard\'s Select all is kept (${platform.name})', (t) async {
+        NonDeltaTextInputService.debugPlatform = platform;
+        final marks = <String>{};
+        for (var sends = 0; sends < 6; sends++) {
+          final p = NotePage(t);
+          await p.pumpLines(['abc']);
+          await p.edit([0], 3);
+          for (var i = 0; i < sends; i++) {
+            await p.caret([0], i.isEven ? 1 : 2);
+          }
+          Future<void> send(TextEditingValue v) async {
+            t.testTextInput.updateEditingValue(v);
+            await t.idle();
+            await t.pump(const Duration(milliseconds: 11));
+          }
+
+          final sent = t.testTextInput.editingState!['text'] as String;
+          marks.add(sent[0]);
+          t.testTextInput.log.clear();
+          await send(TextEditingValue(text: sent, selection: TextSelection(baseOffset: 0, extentOffset: sent.length)));
+          final answer = t.testTextInput.editingState!;
+          expect(t.testTextInput.log.map((c) => c.method), contains('TextInput.setEditingState'));
+          expect([answer['selectionBase'], answer['selectionExtent']], isNot(contains(0)), reason: 'Copy would take it');
+          // Pasted before that answer was read.
+          await send(TextEditingValue(text: pasted, selection: TextSelection.collapsed(offset: pasted.length)));
+          await p.frames();
+          expect(p.text, pasted, reason: 'mark ${sent.codeUnits.first}');
+          await t.pumpWidget(const Tooltip(message: ''));
+          await p.frames();
+        }
+        expect(marks, contains('\t'));
+      });
+    }
+  }
+
+  // The first letter is the selected one, so the text stays the same.
+  for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android]) {
+    testWidgets('a selected letter typed again ends the selection (${platform.name})', (t) async {
+      NonDeltaTextInputService.debugPlatform = platform;
+      for (final backwards in [true, false]) {
+        final p = NotePage(t);
+        await p.pumpLines(['abb']);
+        await p.edit([0], backwards ? 3 : 2);
+        final engine = LateEngine(t, phone: platform == TargetPlatform.android);
+        await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await t.sendKeyEvent(backwards ? LogicalKeyboardKey.arrowLeft : LogicalKeyboardKey.arrowRight);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await t.idle();
+        engine.read();
+        for (final letter in ['b', 'c', 'd']) {
+          await engine.type(letter);
+          await t.pump(const Duration(milliseconds: 11));
+          engine.read();
+        }
+        expect(p.text, 'abbcd', reason: 'backwards: $backwards');
+        await t.pumpWidget(const Tooltip(message: ''));
+        await p.frames();
+      }
+    });
+
+    testWidgets('a caret the keyboard moves in a selection of more lines is in the right one (${platform.name})', (t) async {
+      NonDeltaTextInputService.debugPlatform = platform;
+      final p = NotePage(t);
+      await p.pumpLines(['ab', 'cdef']);
+      await p.edit([1], 1);
+      p.editor.selection = Selection(start: Position(path: [1], offset: 3), end: Position(path: [0], offset: 1));
+      await p.frames();
+      final sent = TextEditingValue.fromJSON(t.testTextInput.editingState!);
+      t.testTextInput.updateEditingValue(sent.copyWith(selection: const TextSelection.collapsed(offset: 6)));
+      await t.idle();
+      await t.pump(const Duration(milliseconds: 11));
+      await p.frames();
+      expect(p.editor.selection, Selection.collapsed(Position(path: [1], offset: 2)));
+      expect(t.takeException(), isNull);
+      await p.frames(); // a phone scrolls to the caret 250 ms later
+    });
+  }
+
+  testWidgets('Ctrl+A works right after a composition (android)', (t) async {
+    NonDeltaTextInputService.debugPlatform = TargetPlatform.android;
+    final p = NotePage(t);
+    await p.pumpLines(['']);
+    await p.edit();
+    final engine = LateEngine(t, phone: true);
+    for (final s in ['h', 'he']) {
+      await engine.compose(s);
+      await t.pump(const Duration(milliseconds: 11));
+      engine.read();
+    }
+    await engine.compose('he', commit: true);
+    await t.pump(const Duration(milliseconds: 11));
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pump();
+    expect(p.editor.selection, Selection.single(path: [0], startOffset: 0, endOffset: 2));
+    await p.frames(); // a phone scrolls to the caret 250 ms later
+  });
+
+  // A guard: it holds without the fixes too.
   testWidgets('a space, a tab or a wide space that is typed stays', (t) async {
     for (final space in [' ', '\t', '\u00A0', '\u2002', '\u3000']) {
       final p = NotePage(t);
@@ -366,7 +470,7 @@ void main() {
       await engine.settle();
       expect(p.blocks.first.delta!.toPlainText(), '${space}a${space}b$space', reason: '${space.codeUnits}');
       await t.pumpWidget(const Tooltip(message: ''));
-      await p.frames(1);
+      await p.frames();
     }
   }, variant: onWindows);
 
@@ -414,7 +518,7 @@ void main() {
         }
         expect(p.text, 'abcd', reason: '$lag keys late');
         await t.pumpWidget(const Tooltip(message: ''));
-        await p.frames(1);
+        await p.frames();
       }
     });
   }
@@ -441,7 +545,7 @@ void main() {
         final want = 'a$typed';
         expect(p.text, deleted ? want.substring(0, want.length - 1) : want, reason: '"$typed", $lag keys late');
         await t.pumpWidget(const Tooltip(message: ''));
-        await p.frames(1);
+        await p.frames();
       }
     }
   });
@@ -500,7 +604,7 @@ void main() {
       await p.frames();
       expect(lines(p), ['bulleted_list: hel', 'bulleted_list: b'], reason: 'in one event: $once');
       await t.pumpWidget(const Tooltip(message: ''));
-      await p.frames(1);
+      await p.frames();
     }
   });
 
@@ -531,7 +635,7 @@ void main() {
       await p.frames();
       expect(lines(p), ['$type: one', 'paragraph: other']);
       await t.pumpWidget(const Tooltip(message: ''));
-      await p.frames(1);
+      await p.frames();
     }
   });
 

@@ -138,6 +138,8 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 ## 10. Keys on their way when the editor changes the line are kept
 
 - Files: `lib/src/editor/editor_component/service/ime/non_delta_input_service.dart`,
+  `delta_input_on_non_text_update_impl.dart`, `delta_input_on_insert_impl.dart`,
+  `lib/src/editor/util/platform_extension.dart`,
   `lib/src/editor/editor_component/service/ime/engine_edit.dart` (new),
   `text_diff.dart`, `text_input_service.dart` (`takePendingEdit`),
   `keyboard_service_widget.dart` (`_applyPendingEdit`).
@@ -152,13 +154,18 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   elsewhere or the input closes first, they are put where the caret was, as
   plain text. In a run of equal characters the diff follows the caret.
   The space is taken out wherever it is in what the engine sends (the engine's
-  caret can get before it), and only that one: a space that was typed stays. A
+  caret can get before it), and only that one: a space that was typed stays,
+  and so does one pasted over the keyboard's Select all, which selects the
+  editor's space too. The line is then sent again, so Copy can't take it. A
   selection the engine still has but the editor no longer does counts as
   replaced: what is typed goes in at the caret, a Backspace takes one character.
   A selection over more lines, or made backwards, is sent as it is in the text.
   A phone's Enter is kept apart from the end of a composition, and one that
   waits as the caret goes elsewhere makes a new line (not in a table cell). A
-  phone's new composition starts with its own range.
+  phone's new composition starts with its own range. A caret the engine moves
+  ends any selection, on the line it is in (`_positionAt`), and the shortcuts
+  are back right after a composition. `PlatformExtension.debugPlatform` stands in
+  for the platform in tests, for all of the editor.
 - Why: a list shortcut, Enter, a paste or an undo replaces the engine's text.
   Keys it had already taken arrive as edits of the old text. Upstream compared
   them with the new text, and the next value then deleted them again: "- order"
@@ -276,3 +283,12 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   engine moved on Linux and macOS, and the line wasn't sent back to the engine.
 - Tests: `packages/boxes/note/test/note_late_keys_test.dart` and
   `note_typing_fuzz_test.dart` (seed 3459).
+
+## 21. Scrolling to the caret can't go on for ever
+
+- File: `lib/src/flutter/scrollable_helpers.dart` (`EdgeDraggingAutoScroller`).
+- What: a scroll without a duration ends when it would turn around.
+- Why: the target is 220 pixels high. In a lower box whose text is longer it was
+  over both ends, so the view went up and down by turns with no frame between:
+  the app froze (on phones, 250 ms after the caret moved).
+- Test: `packages/boxes/note/test/auto_scroll_test.dart`.

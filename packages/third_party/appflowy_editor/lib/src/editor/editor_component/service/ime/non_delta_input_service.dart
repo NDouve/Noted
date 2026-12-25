@@ -104,16 +104,14 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   /// Stands in for the platform the test runs on.
   @visibleForTesting
-  static TargetPlatform? debugPlatform;
+  static TargetPlatform? get debugPlatform => PlatformExtension.debugPlatform;
+  @visibleForTesting
+  static set debugPlatform(TargetPlatform? platform) =>
+      PlatformExtension.debugPlatform = platform;
 
-  bool get _isWindows => debugPlatform == null
-      ? PlatformExtension.isWindows
-      : debugPlatform == TargetPlatform.windows;
+  bool get _isWindows => PlatformExtension.isWindows;
 
-  bool get _isMobile => debugPlatform == null
-      ? PlatformExtension.isMobile
-      : debugPlatform == TargetPlatform.android ||
-          debugPlatform == TargetPlatform.iOS;
+  bool get _isMobile => PlatformExtension.isMobile;
 
   // when using gesture to move cursor on mobile, the floating cursor will be visible
   bool _isFloatingCursorVisible = false;
@@ -319,7 +317,9 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       } else if (edit.start > line.at) {
         at = line.at;
       }
-      if (at == null || at >= text.length || text[at] != mark) {
+      if (_overMark(line, value)) {
+        at = null;
+      } else if (at == null || at >= text.length || text[at] != mark) {
         at = text.startsWith(mark) ? 0 : null;
       }
     }
@@ -329,25 +329,19 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     } else if (at != null) {
       now = _marked(value, without: at);
     } else {
-      // The mark went with what was replaced. If one is in the new text after
-      // all, it goes: no mark may get into the document.
-      final other = lines
-          .map((l) => l.mark)
-          .nonNulls
-          .where((m) => m != _whitespace)
-          .map((m) => edit.inserted.indexOf(m))
-          .firstWhereOrNull((i) => i >= 0);
-      now = _marked(value, without: other == null ? null : edit.start + other);
+      // The mark went with what was replaced. The same character in what
+      // replaced it was typed or pasted.
+      now = _marked(value);
     }
-    // A caret before the mark is at the start of the line.
-    final selection = now.selection;
-    _received = (
-      value: now.copyWith(
-        selection: selection.copyWith(
-          baseOffset: max(1, selection.baseOffset),
-          extentOffset: max(1, selection.extentOffset),
-        ),
+    // What is before the mark is the start of the line.
+    final inLine = now.copyWith(
+      selection: now.selection.copyWith(
+        baseOffset: max(1, now.selection.baseOffset),
+        extentOffset: max(1, now.selection.extentOffset),
       ),
+    );
+    _received = (
+      value: inLine,
       raw: value,
       mark: at == null ? null : mark,
       at: at ?? 0,
@@ -358,7 +352,7 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
     return _EngineUpdate(
       line.value,
-      now,
+      _isRange(now.selection) ? inLine : now,
       selectedByEngine: selected && line.raw == received?.raw,
     );
   }
@@ -386,6 +380,9 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     if (certain || lines.length == 1) {
       return marked ?? received;
     }
+    if (marked == null && _overMark(received, value)) {
+      return received;
+    }
 
     int cost(_EngineLine line) {
       final edit = engineEditBetween(line.raw, value);
@@ -407,6 +404,22 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     }
 
     return best;
+  }
+
+  /// Whether [value] is [line] with something else for its selected text, the
+  /// mark in it (the keyboard's Select all).
+  static bool _overMark(_EngineLine line, TextEditingValue value) {
+    final selection = line.raw.selection;
+    if (!_isRange(selection) ||
+        selection.start > line.at ||
+        line.at >= selection.end) {
+      return false;
+    }
+    final edit = engineEditBetween(line.raw, value);
+
+    return edit.start == selection.start &&
+        edit.end == selection.end &&
+        !edit.inserted.startsWith(selection.textInside(line.raw.text));
   }
 
   /// [value] with an ordinary space before it, and without the character
@@ -440,9 +453,7 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     if (line == null || base == null || line == base) {
       return update.value;
     }
-    if (update.selectedByEngine &&
-        !base.selection.isCollapsed &&
-        line.text == base.text) {
+    if (_selectionOf(update, line) != line.selection) {
       return update.value;
     }
 
@@ -488,7 +499,8 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       final received = _received;
       _expected = received?.mark == null ||
               received!.at != 0 ||
-              received.raw.selection.extentOffset == 0
+              // The mark is selected, or the caret is before it.
+              received.raw.selection.start == 0
           ? null
           : _sent.isEmpty
               ? received?.value
@@ -497,7 +509,7 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     }
     if (value != line) {
       final willApply = await apply(
-        _overSelection(line, value) ?? getTextEditingDeltas(line ?? base, value),
+        _overSelection(line, _selectionOf(update, line), value) ?? getTextEditingDeltas(line ?? base, value),
       );
       // Nor does a Backspace at the start of the page do anything: the space
       // it took has to come back.
@@ -514,20 +526,37 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     }
   }
 
-  /// Text typed over the selection of [line], as a replacement of all of it: the
+  /// The selection [update] was made in: that of [line], unless the engine made
+  /// its own.
+  static TextSelection _selectionOf(
+    _EngineUpdate update,
+    TextEditingValue? line,
+  ) {
+    final base = update.base;
+
+    return base != null &&
+            update.selectedByEngine &&
+            !base.selection.isCollapsed &&
+            line?.text == base.text
+        ? base.selection
+        : line?.selection ?? const TextSelection.collapsed(offset: -1);
+  }
+
+  /// Text typed over [selection] of [line], as a replacement of all of it: the
   /// difference of the texts alone leaves out what the two have in common, and
   /// may only be a deletion.
   static List<TextEditingDelta>? _overSelection(
     TextEditingValue? line,
+    TextSelection selection,
     TextEditingValue value,
   ) {
-    if (line == null || line.selection.isCollapsed || line.text == value.text) {
+    if (line == null || selection.isCollapsed || line.text == value.text) {
       return null;
     }
-    final edit = engineEditBetween(line, value);
+    final edit = engineEditBetween(line.copyWith(selection: selection), value);
     if (edit.inserted.isEmpty ||
-        edit.start != line.selection.start ||
-        edit.end != line.selection.end) {
+        edit.start != selection.start ||
+        edit.end != selection.end) {
       return null;
     }
 
