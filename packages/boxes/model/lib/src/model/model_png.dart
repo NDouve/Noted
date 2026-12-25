@@ -17,25 +17,30 @@ const int mostPictureSide = 480;
 
 /// Makes the picture of a view of [width] by [height], in any unit: as large as
 /// the caps allow, in the view's proportions. [draw] gives the pixels of a size,
-/// as [ModelRaster] has them. It is asked again for a smaller one while the
-/// PNG is too long. A view without a size gives one pixel. The browser has no `ZLibEncoder`: there this throws an
+/// as [ModelRaster] has them, at once or later, or none. It is asked again for a smaller one while the
+/// PNG is too long, and gives null when there is no picture of a size. A view
+/// without a size gives one pixel. The browser has no `ZLibEncoder`: there this throws an
 /// [UnsupportedError].
-ModelPicture makeModelPicture(
+Future<ModelPicture?> makeModelPicture(
   double width,
   double height,
-  Uint8List Function(int width, int height) draw, {
+  Object? Function(int width, int height) draw, {
   int mostBytes = mostPictureBytes,
   int mostSide = mostPictureSide,
-}) {
+}) async {
   final longer = math.max(width, height);
   // Also false for what isn't a number.
   if (!(width > 0 && height > 0 && longer < double.infinity)) return makeModelPicture(1, 1, draw, mostSide: 1);
   for (var side = mostSide; ;) {
     int pixels(double length) => (length / longer * side).round().clamp(1, side);
     final across = pixels(width), down = pixels(height);
-    final png = encodeShades(draw(across, down), across, down);
+    var drawn = draw(across, down);
+    if (drawn is Future<Uint8List?>) drawn = await drawn;
+    if (drawn == null) return null;
+    final shades = drawn as Uint8List;
+    final png = encodeShades(shades, across, down);
     // Null only past the box's own caps, which these are within.
-    if (png.length <= mostBytes || side == 1) return ModelPicture.tryOf(png)!;
+    if (png.length <= mostBytes || side == 1) return ModelPicture.tryOf(png);
     // The length goes with the pixels, about.
     final guess = side * math.min(0.9, 0.95 * math.sqrt(mostBytes / png.length));
     side = math.max(1, guess.toInt());

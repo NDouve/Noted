@@ -25,7 +25,7 @@ abstract interface class ModelWorker {
   /// touch it. Null when it couldn't be drawn.
   Future<ModelFrame?> image(ModelDrawRequest request);
   Future<ModelHit?> pick(ModelPickRequest request);
-  Future<ModelPicture> picture(ModelPictureRequest request);
+  Future<ModelPicture?> picture(ModelPictureRequest request);
 
   /// Ends it, and the job it is at. Completes when its memory is free.
   Future<void> stop();
@@ -91,7 +91,7 @@ final class QueuedModelRenderer implements ModelRenderer {
   Future<ModelHit?> pick(ModelPickRequest request) => _until(() => _worker.pick(request), _throwStopped);
 
   @override
-  Future<ModelPicture> picture(ModelPictureRequest request) => _until(() => _worker.picture(request), _throwStopped);
+  Future<ModelPicture?> picture(ModelPictureRequest request) => _until(() => _worker.picture(request), _throwStopped);
 
   @override
   Future<void> dispose() {

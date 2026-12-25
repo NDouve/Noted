@@ -14,10 +14,10 @@ void main() {
   Future<void> check(String name, ModelMesh mesh) async {
     final shape = shapeOf(mesh), raster = ModelRaster();
     final camera = ModelCamera.fit(boundsOf(mesh)!, width: 320, height: 240, margin: 12);
-    final picture = makeModelPicture(320, 240, (width, height) {
+    final picture = (await makeModelPicture(320, 240, (width, height) {
       raster.draw(shape, camera, width, height);
       return raster.shades;
-    }, mostSide: 320);
+    }, mostSide: 320))!;
     await expectLater(picture.bytes, matchesGoldenFile('goldens/$name.png'));
   }
 

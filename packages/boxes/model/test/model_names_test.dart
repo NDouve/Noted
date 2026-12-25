@@ -27,7 +27,15 @@ final List<(String, String)> _cases = [
     ('someone/things/part.$ending', 'part.$ending'),
   // A folder has nothing to show.
   ('C:\\Users\\someone\\', ''),
+  // A drive, a server or a home folder after anything but a letter.
+  (r'[C:\Users\bob\part.stl]', 'part.stl]'),
+  (r'model:C:\Users\bob\part', 'part'),
+  (r'1C:\Users\bob\part', 'part'),
+  (r'<\\server\share\part>', 'part>'),
+  ('(see:/Users/bob/part)', 'part)'),
+  ('<//home/bob/part>', 'part>'),
   // No paths.
+  ('M3: 8/10', 'M3: 8/10'),
   ('1/4 inch', '1/4 inch'),
   ('A/B plate', 'A/B plate'),
   ('left / right', 'left / right'),

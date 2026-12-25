@@ -76,7 +76,15 @@ final class InlineModelWorker implements ModelWorker {
   Future<ModelHit?> pick(ModelPickRequest request) => _do(Duration.zero, () => _loaded.pick(request));
 
   @override
-  Future<ModelPicture> picture(ModelPictureRequest request) => _do(Duration.zero, () => _loaded.picture(request));
+  Future<ModelPicture?> picture(ModelPictureRequest request) async {
+    if (pauses) await Future<void>.delayed(Duration.zero);
+    if (_isStopped) throw const ModelStopped();
+    return _loaded.picture(
+      request,
+      turn: pauses ? () => Future.delayed(Duration.zero) : null,
+      isStopped: () => _isStopped,
+    );
+  }
 
   @override
   Future<void> stop() {

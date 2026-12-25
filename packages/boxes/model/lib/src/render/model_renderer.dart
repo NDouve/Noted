@@ -25,18 +25,21 @@ abstract interface class ModelRenderer {
   /// at rest that is being drawn is left off for a newer one, and gives null.
   Future<ModelFrame?> draw(ModelDrawRequest request);
 
-  /// Draws a view with every pixel and all of the model, however long that
-  /// takes, for a file: apart from the views of [draw], which go on meanwhile and
-  /// neither drop it nor give it their frames. Only [dispose] ends it early. Null
-  /// when it couldn't be drawn.
+  /// Draws a view with every pixel and all of the model, for a file: apart from
+  /// the views of [draw], which go on meanwhile and neither drop it nor give it
+  /// their frames. A model that takes more than the request's work gives a frame
+  /// that isn't complete. Only [dispose] ends it early. Null when it couldn't be
+  /// drawn.
   Future<ModelFrame?> image(ModelDrawRequest request);
 
   /// What is at a place on a view, or null when nothing is.
   Future<ModelHit?> pick(ModelPickRequest request);
 
-  /// The picture that is saved in the box, with all of the model. The browser
-  /// can't make one: there it throws an [UnsupportedError].
-  Future<ModelPicture> picture(ModelPictureRequest request);
+  /// The picture that is saved in the box, with all of the model, drawn apart
+  /// from the views as an [image] is. Null when that takes more than the
+  /// request's work. The browser can't make one: there it throws an
+  /// [UnsupportedError].
+  Future<ModelPicture?> picture(ModelPictureRequest request);
 
   /// Lets go of the model, at any time. What is being waited for ends with a
   /// [ModelStopped], but for [draw]. Completes when the memory is free.
@@ -112,7 +115,13 @@ final class ModelPartDescription {
 /// A view to draw without the parts whose keys are in [hidden]. While the user
 /// is [moving] it, it is drawn with fewer triangles and pixels.
 final class ModelDrawRequest {
-  const ModelDrawRequest({required this.camera, required this.pixelRatio, this.moving = false, this.hidden = const {}});
+  const ModelDrawRequest({
+    required this.camera,
+    required this.pixelRatio,
+    this.moving = false,
+    this.hidden = const {},
+    this.mostWork = ModelRaster.exportWork,
+  });
 
   final ModelCamera camera;
 
@@ -120,6 +129,10 @@ final class ModelDrawRequest {
   final double pixelRatio;
   final bool moving;
   final Set<String> hidden;
+
+  /// The most work of an image, as [ModelRaster.pixelsTested] counts it. A view
+  /// has its own cap.
+  final int mostWork;
 }
 
 /// A drawn view, to be stretched over all of it.
@@ -171,8 +184,11 @@ final class ModelPickRequest {
 
 /// A view to make the saved picture of.
 final class ModelPictureRequest {
-  const ModelPictureRequest({required this.camera, this.hidden = const {}});
+  const ModelPictureRequest({required this.camera, this.hidden = const {}, this.mostWork = ModelRaster.pictureWork});
 
   final ModelCamera camera;
   final Set<String> hidden;
+
+  /// As [ModelRaster.pixelsTested] counts it.
+  final int mostWork;
 }

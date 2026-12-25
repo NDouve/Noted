@@ -19,9 +19,9 @@ import 'model_work.dart';
 final class IsolateModelWorker implements ModelWorker {
   final RawReceivePort _answers = RawReceivePort();
   final Queue<Completer<Object?>> _waiting = Queue();
-  // Images are answered when they are done, each by its number.
-  final Map<int, Completer<Object?>> _images = {};
-  int _lastImage = 0;
+  // Images and pictures are answered when they are done, each by its number.
+  final Map<int, Completer<Object?>> _long = {};
+  int _lastLong = 0;
   final Completer<void> _ended = Completer();
   bool _hasStarted = false;
   bool _isStopped = false;
@@ -81,12 +81,7 @@ final class IsolateModelWorker implements ModelWorker {
 
   @override
   Future<ModelFrame?> image(ModelDrawRequest request) async {
-    final jobs = _jobs;
-    if (jobs == null || _hasEnded || _isStopped) throw ModelStopped(hasFailed: !_isStopped);
-    final number = ++_lastImage, answer = Completer<Object?>();
-    _images[number] = answer;
-    jobs.send(_ImageJob(number, request));
-    final drawn = await answer.future as _Drawn?;
+    final drawn = await _askLong<_Drawn?>(request);
     if (drawn == null) return null;
     final (width, height, rgba, isComplete) = drawn;
     return ModelFrame(
@@ -103,7 +98,7 @@ final class IsolateModelWorker implements ModelWorker {
   Future<ModelHit?> pick(ModelPickRequest request) => _ask(request);
 
   @override
-  Future<ModelPicture> picture(ModelPictureRequest request) => _ask(request);
+  Future<ModelPicture?> picture(ModelPictureRequest request) => _askLong(request);
 
   @override
   Future<void> stop() {
@@ -118,6 +113,16 @@ final class IsolateModelWorker implements ModelWorker {
     if (jobs == null || _hasEnded || _isStopped) return Future.error(ModelStopped(hasFailed: !_isStopped));
     jobs.send(request);
     return _wait();
+  }
+
+  /// A job that isn't in the line, which the isolate answers by its number.
+  Future<T> _askLong<T>(Object request) async {
+    final jobs = _jobs;
+    if (jobs == null || _hasEnded || _isStopped) throw ModelStopped(hasFailed: !_isStopped);
+    final number = ++_lastLong, answer = Completer<Object?>();
+    _long[number] = answer;
+    jobs.send(_LongJob(number, request));
+    return await answer.future as T;
   }
 
   Future<T> _wait<T>() {
@@ -136,8 +141,8 @@ final class IsolateModelWorker implements ModelWorker {
         _waiting.removeFirst().complete(description);
       case _Done(:final result):
         _waiting.removeFirst().complete(result);
-      case _ImageDone(:final number, :final drawn):
-        _images.remove(number)?.complete(drawn);
+      case _LongDone(:final number, :final result):
+        _long.remove(number)?.complete(result);
       case _Refused(:final error):
         _waiting.removeFirst().completeError(error);
       case null:
@@ -156,10 +161,10 @@ final class IsolateModelWorker implements ModelWorker {
       answer.completeError(ModelStopped(hasFailed: !_isStopped));
     }
     _waiting.clear();
-    for (final answer in _images.values) {
+    for (final answer in _long.values) {
       answer.completeError(ModelStopped(hasFailed: !_isStopped));
     }
-    _images.clear();
+    _long.clear();
     if (!_ended.isCompleted) _ended.complete();
   }
 }
@@ -167,18 +172,19 @@ final class IsolateModelWorker implements ModelWorker {
 typedef _Start = (SendPort answers, TransferableTypedData bytes, ModelFormat format, ModelLimits limits);
 typedef _Drawn = (int width, int height, TransferableTypedData rgba, bool isComplete);
 
-final class _ImageJob {
-  const _ImageJob(this.number, this.request);
+/// A [ModelDrawRequest] for an image, or a [ModelPictureRequest].
+final class _LongJob {
+  const _LongJob(this.number, this.request);
 
   final int number;
-  final ModelDrawRequest request;
+  final Object request;
 }
 
-final class _ImageDone {
-  const _ImageDone(this.number, this.drawn);
+final class _LongDone {
+  const _LongDone(this.number, this.result);
 
   final int number;
-  final _Drawn? drawn;
+  final Object? result;
 }
 
 final class _DropView {
@@ -220,7 +226,8 @@ void _work(_Start start) {
 }
 
 /// Does the isolate's jobs in the order they come, one at a time. While a view
-/// at rest is drawn, others can come.
+/// at rest is drawn, others can come. Images and pictures aren't in the line:
+/// they take their turns between the jobs that are.
 final class _Jobs {
   _Jobs(this._answers, this._work);
 
@@ -239,9 +246,9 @@ final class _Jobs {
       _isDropped = _hasView;
       return;
     }
-    // Not in the line: it takes its turns between the jobs that are.
-    if (job is _ImageJob) {
-      unawaited(_image(job));
+    if (job is _LongJob) {
+      final request = job.request;
+      unawaited(request is ModelDrawRequest ? _image(job.number, request) : _picture(job.number, request as ModelPictureRequest));
       return;
     }
     if (job is ModelDrawRequest) _hasView = true;
@@ -253,29 +260,32 @@ final class _Jobs {
   Future<void> _run() async {
     _isAtWork = true;
     while (_next.isNotEmpty) {
-      final result = switch (_next.removeFirst()) {
-        final ModelDrawRequest view => await _draw(view),
-        final ModelPickRequest pick => _work.pick(pick),
-        final Object picture => _work.picture(picture as ModelPictureRequest),
-      };
+      final job = _next.removeFirst();
+      final result = job is ModelDrawRequest ? await _draw(job) : _work.pick(job as ModelPickRequest);
       _answers.send(_Done(result));
     }
     _isAtWork = false;
   }
 
   // Without memory for it the model stays for its views.
-  Future<void> _image(_ImageJob job) async {
+  Future<void> _image(int number, ModelDrawRequest request) async {
     _Drawn? drawn;
     try {
       drawn = await _work.image<_Drawn>(
-        job.request,
+        request,
         (width, height, rgba, isComplete) => (width, height, TransferableTypedData.fromList([rgba]), isComplete),
         turn: () => Future.delayed(Duration.zero),
       );
     } on Object {
       drawn = null;
     }
-    _answers.send(_ImageDone(job.number, drawn));
+    _answers.send(_LongDone(number, drawn));
+  }
+
+  // As for the line's jobs, an error ends the isolate.
+  Future<void> _picture(int number, ModelPictureRequest request) async {
+    final picture = await _work.picture(request, turn: () => Future.delayed(Duration.zero));
+    _answers.send(_LongDone(number, picture));
   }
 
   Future<_Drawn?> _draw(ModelDrawRequest view) async {

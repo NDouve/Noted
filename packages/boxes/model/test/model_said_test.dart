@@ -57,6 +57,18 @@ void main() {
     expect(w.control.hasModel, isTrue);
   });
 
+  testWidgets('a good file still arriving beside a set aside copy says it is syncing', (t) async {
+    final folder = _SetAside();
+    final data = modelData(folder, rackStl(), isThere: false);
+    final file = data.file!['file']! as String;
+    folder
+      ..aside.add(file)
+      ..arrive(file, rackStl().sublist(0, 100));
+    await _selected(t, folder, data);
+    expect(find.text(ModelText.syncing), findsOneWidget);
+    expect(find.textContaining(ModelText.damaged), findsNothing);
+  });
+
   testWidgets('the original of a file set aside before is refused as damaged', (t) async {
     final folder = _SetAside();
     final data = modelData(folder, rackStl(), isThere: false);

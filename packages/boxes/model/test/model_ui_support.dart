@@ -249,8 +249,9 @@ class FakeWorker implements ModelWorker {
   }
 
   @override
-  Future<ModelPicture> picture(ModelPictureRequest request) {
+  Future<ModelPicture?> picture(ModelPictureRequest request) {
     pictured.add(request);
+    if (all.isTooDense) return Future.value();
     if (all.failsPicture) return Future.error(UnsupportedError('no picture'));
     if (!all.holdsPictures) return Future.value(testPicture(100 + pictured.length));
     final picture = Completer<ModelPicture>();
@@ -276,6 +277,7 @@ class FakeRenderers {
   bool holdsImages = false;
   bool failsDrawing = false;
   bool failsPicture = false;
+  bool isTooDense = false;
   bool isComplete = true;
   int heldBytes = 1000;
   int skipped = 0;

@@ -6,6 +6,8 @@
 /// once when the box is made.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -57,13 +59,21 @@ String? modelImportRefusal(ModelModule module, String name, int length, [Uint8Li
   return null;
 }
 
-/// Reads [bytes] as a model and makes its picture. [unit] is the user's answer
-/// for an STL. Throws a [ModelImportRefused].
-Future<ModelImport> readModelImport(ModelModule module, String name, Uint8List bytes, ModelFileUnit? unit) async {
+/// Reads [bytes] as a model and makes its picture, none for one too dense to
+/// draw. [unit] is the user's answer for an STL. When [left] completes, the
+/// renderer is ended at once. Throws a [ModelImportRefused].
+Future<ModelImport> readModelImport(
+  ModelModule module,
+  String name,
+  Uint8List bytes,
+  ModelFileUnit? unit, {
+  Future<void>? left,
+}) async {
   final refusal = modelImportRefusal(module, name, bytes.length);
   if (refusal != null) throw ModelImportRefused(refusal);
   final format = modelFormatOf(name)!;
   final renderer = module.renderer();
+  unawaited(left?.then((_) => renderer.dispose()));
   try {
     final description = await renderer.load(bytes, format, module.limits);
     if (description.heldBytes > module.limits.heldBytes) {
