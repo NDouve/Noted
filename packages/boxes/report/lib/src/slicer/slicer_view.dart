@@ -648,11 +648,12 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     if (all.length > 8 || _search.text.isNotEmpty) {
       fixed.add(_searchField(context));
       final query = _search.text.toLowerCase();
-      if (query.isNotEmpty)
+      if (query.isNotEmpty) {
         rows = [
           for (final row in all)
             if (row.label.toLowerCase().contains(query)) row,
         ];
+      }
       if (rows.isEmpty) say('No value matches.');
     } else if (all.isEmpty && choices != null) {
       say('The source has no values.');
