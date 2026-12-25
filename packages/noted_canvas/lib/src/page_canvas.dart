@@ -1202,10 +1202,11 @@ class PageCanvasState extends State<PageCanvas>
       return;
     }
     _cancelSession();
-    // Picking a tool ends text editing.
+    // Picking a tool ends text editing and drops the selection: the tool gets
+    // every pointer, and the letters are the tools' (see [_typedAtBox]).
     if (_tools.active != null) {
       _focus.requestFocus();
-      _c.clearMulti();
+      _c.select(null);
     }
     setState(() {});
   }
@@ -2264,10 +2265,13 @@ class PageCanvasState extends State<PageCanvas>
 
   // Whether [command] picks a tool (its key is a plain letter) while a box is
   // selected: the letter was typed at the box, and a tool picked unseen makes
-  // the next click ink or erase. V always works: it only puts a tool away. In
-  // Focus view the tools left are the shown box's own, so their keys work.
+  // the next click ink or erase. V always works: it only puts a tool away. While
+  // a tool is active the letters switch tools, also with a box selected since
+  // (one just inserted). In Focus view the tools left are the shown box's own,
+  // so their keys work.
   bool _typedAtBox(Command command) {
-    if (_focusOn || _c.selectedId == null && _c.multiSelection.isEmpty) return false;
+    if (_tools.active != null || _focusOn) return false;
+    if (_c.selectedId == null && _c.multiSelection.isEmpty) return false;
     return _c.modules.tools.any((t) => t.id == command.id);
   }
 
