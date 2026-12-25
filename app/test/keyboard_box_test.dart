@@ -14,7 +14,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/encrypted_access_service.dart';
 import 'package:noted/src/import/import_flow.dart';
-import 'package:noted/src/import/import_source.dart';
 import 'package:noted/src/secure_clipboard.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_note/noted_box_note.dart';
