@@ -101,6 +101,10 @@ void main() {
     expect(wrong.body, contains('That isn&#39;t the owner key.'));
     expect(browser.cookies.keys, isNot(contains('__Host-owner')));
 
+    final noForm = await browser.post('/authorize', {...signIn(page), 'csrf': 'x'});
+    expect((noForm.status, noForm.body.contains('had expired')), (403, true), reason: 'the right key without the form\'s value');
+    expect(browser.cookies.keys, isNot(contains('__Host-owner')));
+
     // The page's own values in another browser: an attacker's request, the owner's click.
     final other = Browser(bench);
     await other.get(Client(bench).target());

@@ -198,6 +198,14 @@ void main() {
       expect(bench.store.state.connections, isEmpty);
     });
 
+    test('for an address nobody allowed is refused, though the client\'s own document names it', () async {
+      const evil = 'https://evil.example.com/cb';
+      (bench.documents[clientId]! as Map<String, Object?>)['redirect_uris'] = [claudeCallback, evil];
+      final a = await bench.send('GET', Client(bench, redirect: evil).target());
+      expect((a.status, a.header('location')), (400, null));
+      expect(a.body, contains('isn&#39;t allowed'));
+    });
+
     test('for an allowed address the client didn\'t name is refused', () async {
       bench.store.change('callback', {'uri': 'https://app.example.org/cb'});
       final a = await bench.send('GET', Client(bench, redirect: 'https://app.example.org/cb').target());
@@ -347,6 +355,13 @@ void main() {
     expect(() => bench.store.state, throwsA(isA<StoreUnavailable>()));
     await bench.restart();
     expect((await client.renew(token: old)).status, 200);
+  });
+
+  test('a request that fails is told as its kind only, not what the error says', () async {
+    await bench.answerMcpWith((r) => throw StateError('SENTINEL'));
+    final a = await bench.postJson('/mcp', const <String, Object?>{});
+    expect((a.status, a.body), (500, '{"error":"server_error"}'));
+    expect(bench.problems, ['A request failed (StateError).']);
   });
 
   test('no token, code, key or verifier is in the data folder, an error or a problem', () async {

@@ -10,12 +10,15 @@ import 'dart:typed_data';
 import 'package:noted_connector/src/authority.dart';
 import 'package:noted_connector/src/client_metadata.dart';
 import 'package:noted_connector/src/clients.dart';
+import 'package:noted_connector/src/consent.dart';
 import 'package:noted_connector/src/connector.dart';
 import 'package:noted_connector/src/data_folder.dart';
 import 'package:noted_connector/src/owner_sessions.dart';
+import 'package:noted_connector/src/server.dart';
 import 'package:noted_connector/src/local_storage.dart';
 import 'package:noted_connector/src/store.dart';
 import 'package:noted_connector/src/tokens.dart';
+import 'package:noted_connector/src/web.dart';
 import 'package:noted_core/noted_core_read.dart';
 
 import '../../../noted_mcp/test/fixture.dart';
@@ -150,10 +153,26 @@ final class Bench {
   }
 
   bool _running = false;
+  ConnectorServer? _other;
+
+  /// Sends the next requests to a server of the same store whose `/mcp` is [mcp].
+  Future<void> answerMcpWith(Handler mcp) async {
+    Reply none(WebRequest r) => Reply(404);
+    _other = await ConnectorServer.start(
+      store: store,
+      authority: authority,
+      consent: ConsentPages(store, authority, sessions, () async => const {}),
+      mcp: mcp,
+      setup: (show: none, answer: none),
+      problem: problems.add,
+    );
+  }
 
   Future<void> stop() async {
     if (!_running) return;
     _running = false;
+    await _other?.close();
+    _other = null;
     await server.close();
     _folder.close();
   }
@@ -169,7 +188,7 @@ final class Bench {
   /// One request, sent as a proxy would pass it on. A header given as null is
   /// left out.
   Future<Answer> send(String method, String target, {Map<String, String?> headers = const {}, Object? body}) async {
-    final r = await _http.openUrl(method, Uri.parse('http://127.0.0.1:${server.port}$target'));
+    final r = await _http.openUrl(method, Uri.parse('http://127.0.0.1:${_other?.port ?? server.port}$target'));
     r.followRedirects = false;
     final all = <String, String?>{'host': Uri.parse(origin).authority, ...headers};
     all.forEach((k, v) => v == null ? r.headers.removeAll(k) : r.headers.set(k, v));

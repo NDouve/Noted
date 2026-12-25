@@ -266,6 +266,7 @@ void main() {
       final body = (await owner.page()).body;
       expect(body, contains('2 folders hold this binder: Trips, Trips copy.'));
       expect(body, contains('A binder that can&#39;t be read now (Taxes)'));
+      expect(body, isNot(anyOf(contains('value="default"'), contains('value="bind"'))));
       expect((await owner.act('default', {'binder': 'b1', 'permission': 'readAndFile'})).status, 400);
       await done('remove', {'binder': 'b2'});
       await done('remove', {'binder': 'b1'});

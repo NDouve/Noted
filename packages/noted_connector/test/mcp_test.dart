@@ -7,7 +7,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_connector/src/derivations.dart';
+import 'package:noted_connector/src/mcp_endpoint.dart';
 import 'package:noted_connector/src/state.dart';
+import 'package:noted_connector/src/store.dart';
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
@@ -196,6 +199,24 @@ void main() {
           return false;
         };
         expect(await c.call('read_page', {'page_id': lisbon}), (change == 'revoke' ? '401' : 'try_again', null));
+      }
+    });
+
+    test('taken back after the tools gave their answer: this last check alone holds it back', () async {
+      give('b1', 'Trips');
+      for (final change in ['revoke', 'grant']) {
+        final c = await connected();
+        final id = c.connectionId;
+        final endpoint = McpEndpoint(bench.authority, ConnectionGrants(bench.store), Derivations(), (connection, tool, arguments) async {
+          bench.store.change(change, {
+            'connection': id,
+            if (change == 'grant') ...{'binder': 'b1', 'folder': 'b1/Trips', 'permission': null},
+          });
+          return (text: '{"status":"ok","data":"The tram is yellow."}', isError: false);
+        });
+        await bench.answerMcpWith(endpoint.handle);
+        expect(await c.call('read_page', {'page_id': lisbon}), (change == 'revoke' ? '401' : 'try_again', null));
+        await bench.restart();
       }
     });
 

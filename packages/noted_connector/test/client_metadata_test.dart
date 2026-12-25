@@ -107,16 +107,20 @@ void main() {
   });
 
   test('a redirect is not followed, wherever it leads', () async {
+    final whole = serve;
     for (final to in ['http://127.0.0.1/x', 'https://client.example.com/other', 'https://10.0.0.1/']) {
       dialled.clear();
+      var asked = 0;
       serve = (r) async {
+        // Whoever follows it gets a document that would be accepted.
+        if (asked++ > 0) return whole(r);
         r.response
           ..statusCode = 302
           ..headers.set('location', to);
         await r.response.close();
       };
       expect(await metadata(['93.184.216.34']).read(_id), isNull, reason: to);
-      expect(dialled, hasLength(1), reason: to);
+      expect((asked, dialled.length), (1, 1), reason: to);
     }
   });
 
@@ -196,7 +200,7 @@ void main() {
     serve = (r) async {
       await hold.future;
     };
-    expect(await metadata(['93.184.216.34'], limit: const Duration(milliseconds: 100)).read(_id), isNull);
+    expect(await metadata(['93.184.216.34'], limit: const Duration(milliseconds: 100)).read(_id).timeout(const Duration(seconds: 10)), isNull);
     hold.complete();
   });
 
