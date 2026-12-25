@@ -18346,6 +18346,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // another entry embeds it. When nothing takes its place, the page gets the
   // file back from it ([_giveBack]), and the entry goes at a later try. What the
   // other entries refer to counts as the page's own: they land in it.
+  //
+  // The page file is read without blocking, within the limit of the folder's
+  // look; only a file that answered is read again, synchronously, at the unlink.
   Future<bool Function()> _entryMayGo(HeldPage going, HeldPage? by, List<HeldPage> Function() others) async {
     final id = going.pageId;
     final older = _pagesHeld(going.page, going.base);
@@ -18366,7 +18369,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
     final within = leaveSaveLimit ~/ 2;
     final clock = Stopwatch()..start();
-    final file = _pageFileNow(loc, id);
+    final file = await _pageFileSoon(loc, id, within);
     final risk = look(file);
     if (risk == null) return () => false;
     if (!risk.isEmpty) {
@@ -18378,7 +18381,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     return () {
-      final now = look(_pageFileNow(loc, id));
+      final now = look(file.known ? _pageFileNow(loc, id) : file);
       return now != null && (now.isEmpty || _attachmentsHeldNow(loc ?? going.folder, id, now));
     };
   }
@@ -18402,6 +18405,35 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         default:
           return unknown;
       }
+    } on Object {
+      return unknown;
+    }
+  }
+
+  // As [_pageFileNow], without blocking: not known when the drive doesn't answer
+  // within [limit].
+  Future<({NotedPage? page, bool known})> _pageFileSoon(String? loc, String id, Duration limit) async {
+    const unknown = (page: null, known: false);
+    if (loc == null) return unknown;
+    Future<({NotedPage? page, bool known})> read() async {
+      final st = _storeOf(loc);
+      final path = st.pathFor(id);
+      // The first question to the drive; the synchronous looks come after it.
+      await FileSystemEntity.type(path, followLinks: false);
+      if (_isPlaceholder(path)) return unknown;
+      switch (await _read(path)) {
+        case final StoredBytes b:
+          final p = _tryRead(b.pageText);
+          return p == null || p.id != id ? unknown : (page: p, known: true);
+        case StoredMissing():
+          return (page: null, known: _loc[id] == null && await st.directory.exists());
+        default:
+          return unknown;
+      }
+    }
+
+    try {
+      return await read().timeout(limit);
     } on Object {
       return unknown;
     }

@@ -843,6 +843,28 @@ void main() {
       await nb.filesChanged([asset(k.page, bytes).path]);
       await realIoUntil(() => rec.listSync().whereType<File>().where((f) => f.path.endsWith('.entry')).isEmpty, 'the kept copy to go');
     });
+
+    test('a page file that never answers: its entry stays, asked for no longer than half the save limit', () async {
+      final k = await kept();
+      final nb = make(leaveSaveLimit: const Duration(seconds: 1));
+      await nb.load();
+      const codec = FileCodec();
+      final ref = AttachmentRef(name: 'a.txt', size: bytes.length, hash: contentHash(bytes), bytes: bytes);
+      final box = commitBox(createBox(codec, const Bounds(0, 0, 100, 50)), codec, FileData(ref: ref));
+      final embedded = readPage(pageFile(k.page).readAsStringSync()).insertNode(box);
+      final io = _StuckFile(pageFile(k.page).path);
+      final clock = Stopwatch()..start();
+      final may = await IOOverrides.runWithIOOverrides(
+        () async => (await nb.recoveryStoreForTest!.mayGo!(
+          (folder: pages.path, pageId: k.page, page: writePage(embedded), base: null),
+          null,
+          () => const [],
+        ))(),
+        io,
+      );
+      expect(clock.elapsed, lessThan(const Duration(seconds: 1)));
+      expect((may, io.asked, io.blocked), (false, true, false));
+    });
   });
 
   group('kept entries that hold the last copy', () {
