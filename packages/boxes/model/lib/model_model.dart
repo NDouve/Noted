@@ -5,6 +5,14 @@
 /// The pure Dart part of the Model box: its data, and the readers of its files.
 library;
 
+export 'src/model/model_codec.dart';
+export 'src/model/model_commands.dart';
+export 'src/model/model_data.dart' hide isFileRef;
+export 'src/model/model_data_limits.dart' show ModelDataLimits, ModelRefusalReason;
+export 'src/model/model_edit.dart';
 export 'src/model/model_file_unit.dart';
+export 'src/model/model_items.dart' hide pointJson, readEntry, readPoint;
 export 'src/model/model_limits.dart';
 export 'src/model/model_mesh.dart';
+export 'src/model/model_snapshot.dart' show snapshotBytes;
+export 'src/model/model_units.dart';
