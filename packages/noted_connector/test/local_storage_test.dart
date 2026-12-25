@@ -59,9 +59,9 @@ void main() {
     final found = await storage.discover();
     expect(found.unreadable, {'Pages'});
     expect(found.all, [
-      (binderId: 'b1', folderId: 'b1/One', name: 'Name of b1', allGuarded: false),
-      (binderId: 'b2', folderId: 'b2/Two', name: 'Name of b2', allGuarded: true),
-      (binderId: 'b3', folderId: 'b3/Empty', name: 'Name of b3', allGuarded: false),
+      (binderId: 'b1', folderId: 'b1/One', folder: 'One', name: 'Name of b1', allGuarded: false),
+      (binderId: 'b2', folderId: 'b2/Two', folder: 'Two', name: 'Name of b2', allGuarded: true),
+      (binderId: 'b3', folderId: 'b3/Empty', folder: 'Empty', name: 'Name of b3', allGuarded: false),
     ]);
   });
 

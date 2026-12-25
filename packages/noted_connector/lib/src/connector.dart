@@ -21,7 +21,7 @@ import 'store.dart';
 /// sign-in may touch stays in [Authority] and [OwnerSessions]: the tools get the
 /// grants, the folders, the inboxes and the log, and nothing else.
 final class Connector {
-  Connector._(this.authority, this.sessions, this._files, this._derivations, this._endpoint, this._server);
+  Connector._(this.authority, this.sessions, this._files, this._storage, this._derivations, this._endpoint, this._server);
 
   static Future<Connector> start({
     required StoreFiles files,
@@ -68,12 +68,13 @@ final class Connector {
       address: address,
       port: port,
     );
-    return Connector._(authority, sessions, files, derivations, endpoint, server);
+    return Connector._(authority, sessions, files, storage, derivations, endpoint, server);
   }
 
   final Authority authority;
   final OwnerSessions sessions;
   final StoreFiles _files;
+  final ConnectorStorage _storage;
   final Derivations _derivations;
   final McpEndpoint _endpoint;
   final ConnectorServer _server;
@@ -93,6 +94,8 @@ final class Connector {
     _files.stopWriting();
     _derivations.close();
     _endpoint.close();
+    final stored = _storage.close();
     await _server.close(grace: grace);
+    await stored;
   }
 }

@@ -4,7 +4,6 @@
 
 import 'dart:io';
 
-import 'package:noted_core/noted_core_read.dart' show AiAccess, Binder, binderFileName, isStewardCopyName;
 // Not exported by noted_core_read.dart, as in noted_mcp's library.dart.
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show stubTargetName;
@@ -12,6 +11,7 @@ import 'package:noted_core/src/storage/dataless.dart' show stubTargetName;
 import 'package:noted_core/src/storage/stored_read.dart' show StoredBytes, readStored;
 import 'package:noted_mcp/noted_mcp.dart';
 
+import 'binder_folders.dart';
 import 'storage.dart';
 
 /// Binder folders directly in one folder of this computer. It only reads.
@@ -39,30 +39,13 @@ final class LocalStorage implements ConnectorStorage {
   InboxStore inbox(bool Function(InboxRequest request) stillGranted) => const NoInboxStore();
 
   @override
-  Future<FoundBinders> discover() async {
-    final out = <FoundBinder>[];
-    final (:all, :settled) = await _readAll();
-    final folders = all ?? const <_Folder>[];
-    for (final f in folders) {
-      final binder = f.binder;
-      if (binder == null) continue;
-      final folderId = f.id;
-      final library = NotedLibrary.fromFolders([BinderFolder(binder.id, folderId, FolderState.listed, f.files ?? const {})]);
-      out.add((
-        binderId: binder.id,
-        folderId: folderId,
-        name: library.binders.single.name,
-        allGuarded: library.pages.isNotEmpty && library.pages.every((p) => p.locked || p.access == AiAccess.guarded),
-      ));
-    }
-    out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    return FoundBinders(out, unreadable: _unreadable(folders), settled: settled);
-  }
+  Future<void> close() async {}
 
-  static Set<String> _unreadable(List<_Folder> folders) => {
-    for (final f in folders)
-      if (f.binder == null) f.name,
-  };
+  @override
+  Future<FoundBinders> discover() async {
+    final (:all, :settled) = await _readAll();
+    return foundBinders(all ?? const [], settled: settled);
+  }
 
   /// Throws a [FileSystemException] when the folders never hold still: then it
   /// isn't known which pages have copies.
@@ -71,35 +54,7 @@ final class LocalStorage implements ConnectorStorage {
     final (:all, :settled) = await _readAll();
     if (!settled) throw const FileSystemException('The binder folders keep changing.');
     if (all == null) return [for (final g in grants) BinderFolder(g.binderId, g.folderId, FolderState.failed, const {})];
-    final ids = [
-      for (final f in all)
-        if (f.binder != null) f.id,
-    ];
-    final unreadable = _unreadable(all);
-    final used = <_Folder>{};
-    final out = <BinderFolder>[];
-    for (final g in grants) {
-      final (:folderId, :holding) = folderFor(g.binderId, g.folderId, ids, unreadable);
-      if (folderId == null && holding.length > 1) {
-        out.add(BinderFolder(g.binderId, g.folderId, FolderState.failed, const {}));
-        continue;
-      }
-      // With no folder that can be read, the granted one: it serves nothing without
-      // its binder file, and its pages count as copies.
-      final name = folderNameOf(folderId ?? g.folderId);
-      final found = all.where((f) => f.name == name && (folderId != null || f.binder == null)).firstOrNull;
-      if (found == null || !used.add(found)) {
-        out.add(BinderFolder(g.binderId, g.folderId, FolderState.absent, const {}));
-        continue;
-      }
-      out.add(BinderFolder(g.binderId, g.folderId, found.files == null ? FolderState.failed : FolderState.listed, found.files ?? const {}));
-    }
-    for (final f in all) {
-      if (used.contains(f)) continue;
-      final state = f.files == null ? FolderState.failed : FolderState.listed;
-      out.add(BinderFolder(f.binder?.id ?? '?', '/${f.name}', state, f.files ?? const {}, granted: false));
-    }
-    return out;
+    return servedFolders(grants, all);
   }
 
   // Every folder in the root with a binder file or pages, or null when the root
@@ -111,7 +66,7 @@ final class LocalStorage implements ConnectorStorage {
   // could move from a folder still to be read to one already read, and an old binder
   // file could come with a page saved under a new one. Not settled when no two
   // agreed: then it is what the last pass saw.
-  Future<({List<_Folder>? all, bool settled})> _readAll() async {
+  Future<({List<HeldFolder>? all, bool settled})> _readAll() async {
     try {
       var now = await _passAll();
       var settled = false;
@@ -120,7 +75,7 @@ final class LocalStorage implements ConnectorStorage {
         now = await _passAll();
         settled = _same(before, now, (a, b) => a == null || b == null ? a == b : _same(a, b, _sameBytes));
       }
-      final all = [for (final f in now.entries) _Folder(f.key, f.value)]..sort((a, b) => a.name.compareTo(b.name));
+      final all = [for (final f in now.entries) HeldFolder(f.key, f.value)]..sort((a, b) => a.key.compareTo(b.key));
       return (all: all, settled: settled);
     } on FileSystemException {
       return (all: null, settled: true);
@@ -162,16 +117,14 @@ final class LocalStorage implements ConnectorStorage {
     final out = <String, bool>{};
     await for (final e in Directory(path).list(followLinks: false)) {
       final name = _nameOf(e.path);
-      if (_counts(name)) {
+      if (countsAsBinderFile(name)) {
         out[name] = e is File;
-      } else if (_counts(stubTargetName(name) ?? '')) {
+      } else if (countsAsBinderFile(stubTargetName(name) ?? '')) {
         out[name] = false;
       }
     }
     return out;
   }
-
-  static bool _counts(String name) => name.endsWith('.canvas') || name == binderFileName || isStewardCopyName(name);
 
   static bool _same<T>(Map<String, T?> a, Map<String, T?> b, bool Function(T? a, T? b) same) =>
       a.length == b.length && a.entries.every((f) => b.containsKey(f.key) && same(f.value, b[f.key]));
@@ -186,15 +139,4 @@ final class LocalStorage implements ConnectorStorage {
   }
 
   static String _nameOf(String path) => path.substring(path.lastIndexOf(RegExp(r'[\\/]')) + 1);
-}
-
-final class _Folder {
-  _Folder(this.name, this.files) : binder = files == null ? null : NotedLibrary.binderOf(files[binderFileName]);
-
-  final String name;
-  final Map<String, List<int>?>? files;
-  final Binder? binder;
-
-  /// Its folder id, when its binder can be read.
-  String get id => '${binder!.id}/$name';
 }

@@ -4,23 +4,30 @@
 
 import 'package:noted_mcp/noted_mcp.dart' show FolderSource, InboxRequest, InboxStore;
 
-/// A binder the storage holds. [folderId] is what a grant keeps of it.
-typedef FoundBinder = ({String binderId, String folderId, String name, bool allGuarded});
+/// A binder the storage holds. [folderId] is what a grant keeps of it, [folder] the
+/// name of its folder for a person.
+typedef FoundBinder = ({String binderId, String folderId, String folder, String name, bool allGuarded});
 
 /// The binder folders the storage holds at one time.
 final class FoundBinders {
-  const FoundBinders(this.all, {this.unreadable = const {}, this.settled = true});
+  const FoundBinders(this.all, {this.unreadable = const {}, this.settled = true, this.note});
 
   /// Those whose binder file can be read. One id can be there twice.
   final List<FoundBinder> all;
 
-  /// The names of the folders that hold pages but no binder file that can be read
-  /// now.
+  /// The folders that hold pages but no binder file that can be read now: the last
+  /// part of their ids.
   final Set<String> unreadable;
 
   /// Whether they held still while they were read. Nothing is allowed from what
   /// didn't: a copy may have been missed.
   final bool settled;
+
+  /// What the owner should know of how they were read, when there is something.
+  final String? note;
+
+  /// Why nothing can be chosen while they aren't [settled].
+  String get unsettledText => note ?? 'The binder folders are changing just now. Try again in a moment.';
 
   static const FoundBinders none = FoundBinders([]);
 
@@ -48,11 +55,12 @@ final class BinderPlace {
 }
 
 /// The one folder the binder [id] is read from, of [folderIds]: the rule of a
-/// read, of consent and of setup. A folder id is `<binder id>/<folder name>`.
+/// read, of consent and of setup. A folder id is `<binder id>/<the folder's name>`,
+/// or in a cloud account what stands for the folder there.
 ///
 /// The folder that was granted ([grantedId]) while it holds the binder, or else the
 /// only one that does. None while the granted folder is there with a binder file
-/// that can't be read ([unreadable] has its name): another folder may be a copy.
+/// that can't be read ([unreadable] has it): another folder may be a copy.
 ({String? folderId, List<String> holding}) folderFor(
   String id,
   String? grantedId,
@@ -85,4 +93,8 @@ abstract interface class ConnectorStorage implements FolderSource {
   /// The inboxes. The store asks [stillGranted] in the same uninterrupted step as
   /// it sends a write to the storage, and writes nothing when that says no.
   InboxStore inbox(bool Function(InboxRequest request) stillGranted);
+
+  /// Ends what the storage does by itself. When it completes nothing of it runs any
+  /// more, and it has let go of the data folder.
+  Future<void> close();
 }

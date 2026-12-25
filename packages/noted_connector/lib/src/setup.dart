@@ -75,7 +75,7 @@ final class SetupPages {
     Future<FoundBinder> found() async {
       if (state.storage == null) throw const _Problem('Choose the storage first.');
       final all = await _storage.discover();
-      if (!all.settled) throw const _Problem('The binder folders are changing just now. Try again in a moment.');
+      if (!all.settled) throw _Problem(all.unsettledText);
       final place = all.placeOf(binder, state.folders[binder]);
       if (place.at case final at?) return at;
       throw _Problem(place.isAmbiguous ? 'Two folders hold that binder.' : 'That binder can\'t be read now.');
