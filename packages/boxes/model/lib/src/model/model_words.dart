@@ -38,23 +38,30 @@ final RegExp _pathStart = RegExp(
   caseSensitive: false,
 );
 
-/// A name with two folders in it that ends as a model or drawing file does.
+/// A name with two folders in it that ends as a model or drawing file does. No
+/// part of it runs past a separator, so a name of any length is gone through
+/// once.
 final RegExp _fileInFolder = RegExp(
-  r'[\\/].*[\\/][^\\/]*\.(?:stl|3mf|step|stp|f3d|scad|obj|amf|iges|igs|sldprt|fcstd)\s*$',
+  r'[\\/][^\\/]*[\\/][^\\/]*\.(?:stl|3mf|step|stp|f3d|scad|obj|amf|iges|igs|sldprt|fcstd)\s*$',
   caseSensitive: false,
 );
 
-/// A number or a thread size before the first separator, as in "1/4" and
-/// "M3/M4": a measure, not a folder.
-final RegExp _measure = RegExp(r'^\s*(?:m|#)?\d+(?:[.,]\d+)?(?:[ -]\d+)?\s*[\\/]', caseSensitive: false);
+/// A number or a thread size, as the pieces of "1/4 x 1/2" and "M3/M4" are. A
+/// year is none: "2024/projects" is a folder.
+final RegExp _measure = RegExp(
+  r'^\s*(?:\d{1,3}\s*x\s*)?(?:m|#)?\d{1,3}(?:[.,]\d{1,3})?(?:[ -]\d{1,3})?\s*$',
+  caseSensitive: false,
+);
 
 /// [shownName] of a part called [name] in its file. Of a path only the last
 /// segment is kept, so that no folder of anyone's device goes into a page.
 String shownPartName(String name) {
-  final isPath = _pathStart.hasMatch(name) || _fileInFolder.hasMatch(name) && !_measure.hasMatch(name);
-  if (!isPath) return shownName(name);
+  final segments = name.trimRight().split(_separator);
+  final isPath =
+      _pathStart.hasMatch(name) ||
+      _fileInFolder.hasMatch(name) && !segments.take(segments.length - 1).every(_measure.hasMatch);
   // A path that ends in a separator names a folder.
-  return shownName(name.trimRight().split(_separator).last);
+  return shownName(isPath ? segments.last : name);
 }
 
 final RegExp _separator = RegExp(r'[\\/]');

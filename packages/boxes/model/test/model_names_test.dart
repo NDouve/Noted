@@ -6,6 +6,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
+import 'package:noted_box_model/src/model/model_words.dart' show shownPartName;
 
 import 'model_files.dart';
 
@@ -25,6 +26,8 @@ final List<(String, String)> _cases = [
   (r'Users\x\part.stl', 'part.stl'),
   for (final ending in ['3MF', 'step', 'stp', 'f3d', 'scad', 'obj', 'amf', 'iges', 'igs', 'SLDPRT', 'FCStd'])
     ('someone/things/part.$ending', 'part.$ending'),
+  ('2024/projects/part.stl', 'part.stl'),
+  ('12/projects/part.stl', 'part.stl'),
   // A folder has nothing to show.
   ('C:\\Users\\someone\\', ''),
   // A drive, a server or a home folder after anything but a letter.
@@ -67,6 +70,19 @@ void main() {
   test('a path longer than a name may be still gives its last segment', () {
     final long = '/home/${'folder/' * 100}part.stl';
     expect(namesOf(readStl(bytesOf(textStl([(long, box(1, 1, 1))])), limits)), ['part.stl']);
+  });
+
+  // Timed, as the pattern's steps can't be counted: 40,000 took a minute when
+  // each separator was gone on from to the end.
+  test('a name of a great many folders is gone through once', () {
+    final clock = Stopwatch()..start();
+    for (final name in ['a/' * 40000, r'a\' * 40000, '/' * 40000, r'\\a' * 20000, '1/' * 40000, '.stl' * 20000]) {
+      shownPartName(name);
+      shownPartName('$name ');
+      shownPartName('$name part');
+      shownPartName('$name.stl');
+    }
+    expect(clock.elapsed, lessThan(const Duration(seconds: 10)));
   });
 
   test('a 3MF object\'s name', () {
