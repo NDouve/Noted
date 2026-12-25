@@ -5,6 +5,9 @@
 // An older version of a page file put back by sync, as the device that wrote the
 // newer one takes it in.
 
+import 'dart:convert';
+import 'dart:math';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -33,7 +36,8 @@ BoxRecord _boxOf(NotedPage p, [String id = 'b']) => p.node(id)! as BoxRecord;
 // The text shown, then the recorded ones.
 List<String> _texts(NotedPage p, [String id = 'b']) => [
   _boxOf(p, id).snapshotText,
-  for (final c in _boxOf(p, id).conflicts) (readNode(c.node!, fallbackId: '') as BoxRecord).snapshotText,
+  for (final c in _boxOf(p, id).conflicts)
+    if (c.node case final node?) (readNode(node, fallbackId: '') as BoxRecord).snapshotText else '(deleted)',
 ];
 
 // Noted on one computer with the page open.
@@ -64,6 +68,20 @@ class _Device {
   }
 }
 
+// [p] without the order of its fields: two devices can put a box's label and its
+// `landed` mark in turn before each other, also with mergePage alone.
+String _form(NotedPage p) {
+  Object? sorted(Object? v) => switch (v) {
+    final Map<String, Object?> m => {for (final k in m.keys.toList()..sort()) k: sorted(m[k])},
+    final List<Object?> l => [for (final e in l) sorted(e)],
+    _ => v,
+  };
+  return jsonEncode(sorted(jsonDecode(writePage(p))));
+}
+
+// How many runs of the devices; more with --dart-define=DEVICE_RUNS=100000.
+const _runs = int.fromEnvironment('DEVICE_RUNS', defaultValue: 1000);
+
 void main() {
   late NotedPage old;
   late _Device a;
@@ -83,7 +101,7 @@ void main() {
     expect(a.take(a.base), isFalse, reason: 'the file is taken in');
   });
 
-  test('with typing that is not saved yet: it stays', () {
+  test('with typing that is not saved yet: it stays (guard)', () {
     a.type('newer');
     a.take(old);
     expect(_texts(a.page), ['newer', 'old']);
@@ -136,7 +154,7 @@ void main() {
     expect({live, ...recorded}, containsAll(['old', 'typed 9']));
   });
 
-  test('the newer file coming back clears the conflict', () {
+  test('the newer file coming back clears the conflict (guard)', () {
     final newer = a.base;
     a
       ..take(old)
@@ -191,7 +209,7 @@ void main() {
     expect(_texts(a.page), ['theirs']);
   });
 
-  test('an ordinary conflict settled elsewhere, by keeping this version, does not return', () {
+  test('an ordinary conflict settled elsewhere, by keeping this version, does not return (guard)', () {
     a.type('mine');
     a.take(_page([_box('theirs')]));
     final file = a.save();
@@ -222,20 +240,106 @@ void main() {
     expect(_texts(a.page), ['new', 'old']);
   });
 
-  test('a version from elsewhere starts over: what was replaced before it is no longer known', () {
+  test('over a version from elsewhere the file is taken as it is (known limit)', () {
     a
       ..take(_page([_box('theirs')]))
       ..take(old);
-    expect(_texts(a.page), ['old'], reason: 'its writer guards it');
+    expect(_texts(a.page), ['old'], reason: 'nothing was saved over theirs here; its writer, if it runs, puts it back');
   });
 
-  test('and so once something was written over that version', () {
+  test('over something written on a version from elsewhere the newer stays', () {
     a
       ..take(_page([_box('theirs')]))
       ..type('mine')
       ..save()
       ..take(old);
-    expect(_texts(a.page), ['old']);
+    expect(_texts(a.page), ['mine', 'old']);
+  });
+
+  test('a box deleted, saved, put back by undo and saved is still known', () {
+    final box = _boxOf(a.page);
+    a
+      ..page = a.page.removeNode('b')
+      ..save()
+      ..page = a.page.insertNode(box)
+      ..save()
+      ..take(old);
+    expect(_texts(a.page), ['new', 'old']);
+  });
+
+  test('two older versions arrive while something is typed, and one again after the save', () {
+    final saved = a.base;
+    a
+      ..type('newer')
+      ..take(old)
+      ..take(saved);
+    expect(_texts(a.page).toSet(), {'newer', 'new', 'old'}, reason: 'control');
+    a
+      ..save()
+      ..take(saved);
+    expect(_texts(a.page).toSet(), {'newer', 'new', 'old'});
+  });
+
+  // Devices that take, change and save one file, which now and then goes back to
+  // an earlier one: once nobody does anything, each has the same page soon.
+  test('any number of devices come to rest', () {
+    for (var seed = 0; seed < _runs; seed++) {
+      final r = Random(seed);
+      final first = _page([_box('v0'), _box('w0', id: 'c')]);
+      final files = [first];
+      final devices = [for (var i = 2 + r.nextInt(2); i > 0; i--) _Device(first)];
+      final gone = <_Device, BoxRecord>{};
+      final log = <String>[];
+      var count = 0;
+      bool take(_Device d) => writePage(d.base) != writePage(files.last) && d.take(files.last);
+      void save(_Device d) => files.add(d.save());
+      for (var step = 0; step < 14; step++) {
+        final d = devices[r.nextInt(devices.length)];
+        final id = r.nextInt(4) == 0 ? 'c' : 'b';
+        final box = d.page.node(id) as BoxRecord?;
+        final what = r.nextInt(11);
+        log.add('${devices.indexOf(d)}:$what:$id');
+        switch (what) {
+          case 0 || 1 when box != null:
+            d.type('v${++count}', id: id);
+          case 2:
+            files.add(files[r.nextInt(files.length)]); // an older file is put back
+          case 3 when box != null && box.conflicts.isNotEmpty:
+            d.page = keepOther(d.page, id);
+          case 4 when box != null && box.conflicts.isNotEmpty:
+            d.page = keepMine(d.page, id);
+          case 5 when box != null:
+            gone[d] = box;
+            d.page = d.page.removeNode(id);
+          case 6 when gone[d] != null && d.page.node(gone[d]!.id) == null:
+            d.page = d.page.insertNode(gone[d]!);
+          case 7 when box != null:
+            d.page = d.page.replaceNode(box.withLabel(BoxLabel.values[r.nextInt(BoxLabel.values.length)]));
+          case 8 when box != null:
+            d.page = d.page.replaceNode(box.withBounds(Bounds(r.nextInt(90) * 1.0, 0, 10, 10)));
+          default:
+            take(d);
+        }
+        // A save takes in what is in the file first.
+        if (r.nextBool()) {
+          take(d);
+          if (_form(d.page) != _form(files.last)) save(d);
+        }
+      }
+      var saves = 0;
+      for (var quiet = 0, i = 0; quiet < devices.length; i++) {
+        final d = devices[i % devices.length];
+        take(d);
+        if (_form(d.page) == _form(files.last)) {
+          quiet++;
+          continue;
+        }
+        quiet = 0;
+        save(d);
+        expect(++saves, lessThanOrEqualTo(12), reason: 'run $seed: $log');
+      }
+      expect({for (final d in devices) _form(d.page)}, hasLength(1), reason: 'run $seed: $log');
+    }
   });
 
   test('the records of the version put back are kept, each once and at the top', () {
@@ -247,7 +351,7 @@ void main() {
     expect(_boxOf(a.page).conflicts.where((c) => c.node!.text.contains('conflicts')), isEmpty);
   });
 
-  test('the same revision with other content, or no revision, is not a known version', () {
+  test('the same revision with other content, or no revision, is not a known version (guard)', () {
     a.take(_page([_box('edited outside', rev: 'rev-old')]));
     expect(_texts(a.page), ['edited outside']);
   });
@@ -260,7 +364,7 @@ void main() {
     expect(writePage(a.page), contains('{"future":1}'));
   });
 
-  test('a sealed box is merged as before: sealed there, here, or in both files', () {
+  test('a sealed box is merged as before: sealed there, here, or in both files (guard)', () {
     BoxRecord sealed(BoxRecord b) =>
         b.withSeal(BoxSeal.tryRead(RawJson.parse('{"box":"b","rev":"${b.rev}","at":1,"by":"steward"}'))!);
     void same(NotedPage file) {
@@ -275,7 +379,19 @@ void main() {
     a.save();
     same(old);
   });
-  test('an encrypted box is compared and kept by its stored bytes', () {
+
+  test('a box sealed here, not yet in the file, and the older version put back: merged as before', () {
+    final recorded = _boxOf(a.page).withConflicts([BoxConflict.other(node: _box('x').toRaw(), at: 3)]);
+    a.take(_read(a.page.replaceNode(recorded)));
+    a.page = a.page.replaceNode(
+      _boxOf(a.page).withSeal(BoxSeal.tryRead(RawJson.parse('{"box":"b","rev":"rev-new","at":1,"by":"steward"}'))!),
+    );
+    final want = mergePage(a.base, a.page, old, CodecRegistry(), theirsTime: 9).page;
+    a.take(old);
+    expect(writePage(a.page), writePage(want));
+  });
+
+  test('an encrypted box is compared and kept by its stored bytes (guard)', () {
     final codecs = CodecRegistry()..register(const _NeverRead());
     old = _page([_box('c1', type: 'noted.encrypted')]);
     a = _Device(old)

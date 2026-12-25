@@ -26,7 +26,6 @@ final class ReplacedVersions {
 
   /// Takes in that [page] was saved over [base], the page as it was in the file.
   void saved(NotedPage? base, NotedPage page) {
-    _boxes.removeWhere((id, _) => page.node(id) is! BoxRecord);
     for (final n in page.nodes) {
       if (n is! BoxRecord) continue;
       final b = base?.node(n.id);
@@ -38,17 +37,15 @@ final class ReplacedVersions {
         _boxes.remove(n.id);
         continue;
       }
-      var box = _boxes[n.id];
-      if (box == null || before == null || !box.knows(before)) {
-        box = _boxes[n.id] = _Box(before ?? now);
-      }
-      // A version still in the box's conflicts is not gone from the page.
+      final box = _boxes[n.id] ??= _Box(before ?? now);
+      // Another device's version still in the box's conflicts is not gone from
+      // the page, and may be chosen there. One saved here always counts.
       final recorded = {
         for (final c in n.conflicts)
           if (_boxIn(c) case final r?) ?_versionOf(r),
       };
-      for (final v in [box.last, ?before]) {
-        if (v != now && !recorded.contains(v)) box.replaced.add(v);
+      for (final v in [box.last, if (!recorded.contains(before)) ?before]) {
+        if (v != now) box.replaced.add(v);
       }
       box.replaced.remove(now);
       while (box.replaced.length > limit) {

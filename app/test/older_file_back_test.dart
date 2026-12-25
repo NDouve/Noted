@@ -110,7 +110,7 @@ void main() {
     await holds(['new', 'old']);
   });
 
-  test('put back while something typed is not saved: it stays', () async {
+  test('put back while something typed is not saved: it stays (guard)', () async {
     final old = await save('old');
     await save('new');
     type('newer');
@@ -118,7 +118,7 @@ void main() {
     await holds(['newer', 'old']);
   });
 
-  test('put back ten times while typing: what was typed stays', () async {
+  test('put back ten times while typing: what was typed stays (guard)', () async {
     final old = await save('old');
     await save('new');
     for (var i = 0; i < 10; i++) {
@@ -139,7 +139,7 @@ void main() {
     await holds(['old', 'new']);
   });
 
-  test('the newer file comes back after it: no conflict is left', () async {
+  test('the newer file comes back after it: no conflict is left (guard)', () async {
     final old = await save('old');
     final newer = await save('new');
     await arrives(old);
@@ -158,7 +158,7 @@ void main() {
     await holds(['new', 'old']);
   });
 
-  test('a conflict settled on another computer does not return', () async {
+  test('a conflict settled on another computer does not return (guard)', () async {
     await save('old');
     final file = readPage(page.readAsStringSync());
     final codec = modules.codecs.codecFor('noted.note')!;
