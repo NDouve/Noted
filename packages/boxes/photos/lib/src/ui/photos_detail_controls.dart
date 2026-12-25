@@ -366,22 +366,24 @@ class PhotosDetailMenu<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final metrics = NotedMetrics.of(context), type = NotedTypography.of(context);
+    final values = [...choices.keys];
     return PhotosDetailRow(
       label: label,
       child: Semantics(
         label: label,
         child: _FocusRing(
-          child: PopupMenuButton<T>(
+          child: PopupMenuButton<int>(
             tooltip: '',
-            initialValue: value,
-            onSelected: (choice) {
-              if (choice != value) onChosen(choice);
+            // By its place: a menu tells of no null that is chosen.
+            initialValue: values.indexOf(value),
+            onSelected: (index) {
+              if (values[index] != value) onChosen(values[index]);
             },
             itemBuilder: (context) => [
-              for (final MapEntry(key: choice, value: text) in choices.entries)
-                NotedMenuItem<T>(
-                  value: choice,
-                  label: text,
+              for (final (index, choice) in values.indexed)
+                NotedMenuItem<int>(
+                  value: index,
+                  label: choices[choice]!,
                   leading: MenuCheckMark(checked: choice == value),
                 ),
             ],
