@@ -4,6 +4,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart' show ContextMenuStyle, DesignMetrics, ToolbarStyle;
@@ -64,7 +65,8 @@ File defaultSettingsFile() {
 
 /// Settings that belong to this device, not to the notebook: kept in
 /// `settings.json` as `{"format":1,"theme":"system"|"light"|"dark",
-/// "toolbar":"tabs"|"contextual","contextMenu":"list"|"radial"}`.
+/// "toolbar":"tabs"|"contextual","contextMenu":"list"|"radial",
+/// "imageryAllowed":[box ids]}`.
 ///
 /// Fields this build doesn't know are kept when the file is rewritten. A
 /// missing, damaged or unreadable file gives the defaults and is left alone
@@ -237,6 +239,36 @@ class AppSettings extends ChangeNotifier {
     if (_write()) return true;
     _raw = before;
     return false;
+  }
+
+  /// The most maps [allowImagery] remembers.
+  static const int imageryAllowedMax = 500;
+
+  // Allowed, but the file couldn't be written: for this run of the app only,
+  // and never part of [_raw], which a later save would write.
+  final Set<String> _imageryUnsaved = {};
+
+  List<Object?> get _imageryAllowed => switch (_raw['imageryAllowed']) {
+    final List<Object?> ids => ids,
+    _ => const [],
+  };
+
+  /// Whether this device's user allowed map box [boxId] to fetch imagery
+  /// (`"imageryAllowed"`, box ids, the oldest first).
+  bool isImageryAllowed(String boxId) => _imageryUnsaved.contains(boxId) || _imageryAllowed.contains(boxId);
+
+  /// Remembers that the user allowed imagery for [boxId]. Past
+  /// [imageryAllowedMax] the oldest is forgotten.
+  void allowImagery(String boxId) {
+    if (isImageryAllowed(boxId)) return;
+    final before = _raw;
+    final ids = [..._imageryAllowed, boxId];
+    _raw = {..._raw, 'imageryAllowed': ids.sublist(math.max(0, ids.length - imageryAllowedMax))};
+    if (!_write()) {
+      _raw = before;
+      _imageryUnsaved.add(boxId);
+    }
+    notifyListeners();
   }
 
   // A stored folder, as a path of this container (see [resolveStoredPath]).

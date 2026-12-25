@@ -1,0 +1,111 @@
+{
+  "order": "west,south,east,north; transformed vertices, not densified edges",
+  "toleranceDegrees": 1e-07,
+  "fixtures": {
+    "points-wgs84": {
+      "sourceEPSG": 4326,
+      "records": 3,
+      "nullShapes": 1,
+      "geometryParts": [
+        1,
+        1,
+        0
+      ],
+      "labels": [
+        "café",
+        "水",
+        "empty"
+      ],
+      "reading": [
+        0.25,
+        1.25,
+        null
+      ],
+      "boundsWGS84": [
+        -30,
+        0,
+        -29,
+        1
+      ],
+      "ifExplicitEPSG4326": null
+    },
+    "lines-utm": {
+      "sourceEPSG": 32631,
+      "records": 3,
+      "nullShapes": 1,
+      "geometryParts": [
+        2,
+        1,
+        0
+      ],
+      "labels": [
+        "multi",
+        "single",
+        "empty"
+      ],
+      "reading": [
+        0.25,
+        1.25,
+        null
+      ],
+      "boundsWGS84": [
+        2.0,
+        0.0,
+        2.5,
+        0.19999999999999998
+      ],
+      "ifExplicitEPSG4326": null
+    },
+    "polygons-state-plane": {
+      "sourceEPSG": 2272,
+      "records": 3,
+      "nullShapes": 1,
+      "geometryParts": [
+        2,
+        2,
+        0
+      ],
+      "labels": [
+        "café",
+        "façade",
+        "empty"
+      ],
+      "reading": [
+        0.25,
+        1.25,
+        null
+      ],
+      "boundsWGS84": [
+        -77.0,
+        40.0,
+        -76.93,
+        40.02
+      ],
+      "ifExplicitEPSG4326": null
+    },
+    "missing-prj": {
+      "sourceEPSG": null,
+      "records": 2,
+      "nullShapes": 0,
+      "geometryParts": [
+        1,
+        1
+      ],
+      "labels": [
+        "one",
+        "two"
+      ],
+      "reading": [
+        0.25,
+        1.25
+      ],
+      "boundsWGS84": null,
+      "ifExplicitEPSG4326": [
+        -30,
+        0,
+        -29,
+        1
+      ]
+    }
+  }
+}

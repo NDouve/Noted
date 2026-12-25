@@ -17,6 +17,7 @@ import 'package:noted_box_code/noted_box_code.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
+import 'package:noted_box_map/noted_box_map.dart' show ImageryPermission, MapModule;
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_plan/noted_box_plan.dart' show PlanModule, PlanUnits;
 import 'package:noted_box_sheet/noted_box_sheet.dart' show SheetModule;
@@ -39,6 +40,7 @@ import 'src/device_storage.dart';
 import 'src/encrypted_access_service.dart';
 import 'src/home.dart';
 import 'src/icloud_folders.dart';
+import 'src/imagery_permission.dart';
 import 'src/install_id.dart';
 import 'src/link_log.dart';
 import 'src/microsoft_account.dart';
@@ -57,6 +59,9 @@ import 'src/webdav_sync.dart';
 import 'src/window_channel.dart';
 import 'src/working_copies.dart';
 
+/// What a map imports: KML, KMZ, a zip of shapefiles, or a shapefile's parts.
+const List<String> mapFileExtensions = ['kml', 'kmz', 'zip', 'shp', 'shx', 'dbf', 'prj', 'cpg'];
+
 /// The box modules compiled into this build (0034, stage 1).
 ///
 /// [aiAccess] is what an AI box uses to manage its codes (per-box codes, the
@@ -68,9 +73,12 @@ import 'src/working_copies.dart';
 /// ([flowProposalsOf]); without it the box shows none.
 ///
 /// [newBoxUnits] gives the units a new Plan box starts with; metric without it.
+/// [imagery] is which maps this device may fetch imagery for; without it the
+/// Map box has none.
 ///
 /// [encryptedDerive] replaces the encrypted box's Argon2id in tests.
 ModuleRegistry buildModules({
+  ImageryPermission? imagery,
   AiBoxAccess? aiAccess,
   StewardActions? steward,
   EncryptedBoxAccess? encryptedAccess,
@@ -98,6 +106,13 @@ ModuleRegistry buildModules({
           UnitSystem.metric || null => PlanUnits.metric,
         },
       ))
+      ..register(
+        MapModule(
+          imagery: imagery,
+          pickFiles: () => pickOfferedFiles(extensions: mapFileExtensions),
+          pickPage: pickPage,
+        ),
+      )
       ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))
       // The steward's box and inbox (0239); its rules merge as a note does.
       ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson), actions: steward))
@@ -455,6 +470,7 @@ Notebook buildAppNotebook({
   return notebook = Notebook(
     PageStore(pagesDirectory ?? defaultPagesDirectory()),
     buildModules(
+      imagery: settings == null ? null : SettingsImageryPermission(settings),
       aiAccess: aiAccess,
       steward: NotebookStewardActions(() => notebook),
       encryptedAccess: encrypted,

@@ -154,6 +154,10 @@ void main() {
     expect(ExportFormat.png.extension, 'png');
     expect(ExportFormat.original.extension, '');
     expect((ExportFormat.xlsx.id, ExportFormat.xlsx.extension), ('xlsx', 'xlsx'));
+    expect(
+      (ExportFormat.kml.id, ExportFormat.kml.label, ExportFormat.kml.extension),
+      ('kml', 'Google Earth (.kml)', 'kml'),
+    );
   });
 
   group('the module hooks', () {

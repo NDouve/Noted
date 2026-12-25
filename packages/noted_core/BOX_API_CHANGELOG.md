@@ -8,6 +8,17 @@ version.
 
 Versions are listed newest first.
 
+## 0.31 — 2026-12-24
+- `OfferedFile` in noted_canvas (lane map, host changes): a file the user picked or dropped that hasn't been read: `name`, `length` in bytes and `read()`.
+- `CanvasController.addFileTaker(String boxId, FileTaker take)` and `removeFileTaker(String boxId, FileTaker take)`, with `FileTaker` (`Future<void> Function(List<OfferedFile> files)`): while box `boxId` is in Focus view on a page that can be changed, files dropped on the canvas go to `take`, the one registered last, and nothing is imported. Without one a drop imports files as before.
+- `SizedAttachmentStore`, an optional `AttachmentStore` with `Future<int?> length(String fileName)`: the size of a folder file, without reading it.
+- `ExportFormat.kml`: the id a module lists for a Google Earth file.
+- Additive: new types, a constant, an optional interface and members of the host's controller class, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.29 module must be rebuilt for 0.31. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+Host-only (not the Box API), same task: `CanvasController.fileTaker`, the taker that counts now, or null.
+
+0.30 is `lane/bugs-files`' and isn't on this branch.
+
 ## 0.29 — 2026-12-24
 - `NotedLinkResult.cancelled` in noted_canvas (lane plan, task 3c): the user was asked about unsaved changes on leaving and stayed on the page. Nothing is shown for it. A `switch` over the enum needs the new case.
 - Additive: a new enum value, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.28 module must be rebuilt for 0.29. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
