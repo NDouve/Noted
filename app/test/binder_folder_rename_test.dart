@@ -18,6 +18,7 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/exclusive_move.dart' show debugNoReplaceErrno;
@@ -1010,6 +1011,22 @@ void main() {
       await nb.open(page);
       expect(nb.current!.page.node(box), isNotNull);
     });
+  });
+
+  test('work inside a rename that asks about a page of another place does not trip the guard', () async {
+    final w = await AliasWorld.boot();
+    addTearDown(w.close);
+    final other = w.nb.tree.roots.firstWhere((p) => w.nb.binderOfPage(p.id) == null).id;
+    await w.nb.updateBinder(w.binderPath, title: 'Renamed');
+    Future<void>? opening;
+    w.nb.binderHook = (point, path) async {
+      if (point == 'rename-moved') opening ??= w.nb.open(other);
+    };
+    await w.nb.renameBinderFolderToTitle(w.binderPath);
+    expect(opening, isNotNull);
+    await opening;
+    expect(w.nb.currentId, other);
+    expect(guardTripsForTest, isEmpty);
   });
 
   test('a steward\'s request during the rename waits for it, and is carried out in the renamed folder', () async {

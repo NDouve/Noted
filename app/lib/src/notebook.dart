@@ -2917,6 +2917,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The title field of the open page, and whether a missing binder waits for a draft (see [_waitForDraft]).
   String? _titleTypingPage;
   bool Function()? _titleTyping;
+  void Function()? _titleTake;
   bool _draftHolds = false;
   // Ids of binders this device took out of its list (oldest first): discovery
   // never adds them again.
@@ -27439,6 +27440,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // (the cover sends only on focus loss, Enter or when it closes). After a
     // Cancel the cover stays open and its later typing is recorded as usual.
     _takeCoverTyping();
+    _takeTitleTyping();
     try {
       await _leaveOpenPage();
     } on LeaveCancelled {

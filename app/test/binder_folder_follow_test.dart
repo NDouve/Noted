@@ -6,6 +6,7 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -113,6 +114,18 @@ void main() {
     return d;
   }
 
+  test('a renamed folder looked for while a new binder is being named is looked for again after it', () async {
+    final t = await started();
+    final go = Completer<void>();
+    final naming = t.nb.inNamingTurn(() => go.future);
+    renameOnDisk('Old', 'New');
+    await t.nb.checkFolders();
+    expect(byId(t.nb, t.id).missing, isTrue);
+    go.complete();
+    await naming;
+    await realIoUntil(() => last(byId(t.nb, t.id).path) == 'New' && byId(t.nb, t.id).available, 'the look after the naming');
+  });
+
   // A title typed while the page's folder is away belongs to that page of that binder.
   group('a title kept for a page whose folder is away', () {
     Future<({Notebook nb, String page, String sub, String id})> kept() async {
@@ -164,6 +177,26 @@ void main() {
       expect(titleIn(other.path, t.page), was);
       expect(t.nb.heldTitleOf(t.page), isNull);
     });
+
+    for (final deleted in [true, false]) {
+      test(deleted ? 'it goes with its page when that was deleted meanwhile' : "it stays while its page's file is there and can't be read", () async {
+        final t = await kept();
+        final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
+        deleted ? file.deleteSync() : file.writeAsStringSync('no page');
+        Directory('${root.path}${sep}gone').renameSync(at('Old'));
+        await t.nb.checkFolders();
+        await realIoUntil(() => byId(t.nb, t.id).available, 'the folder');
+        await t.nb.checkFolders();
+        expect(t.nb.binderOfPage(t.page), isNull);
+        final asked = <String>[];
+        t.nb.questioner = (q, title) async {
+          asked.add(title);
+          return true;
+        };
+        await t.nb.prepareToExit();
+        expect(asked, deleted ? isEmpty : ['Typed']);
+      });
+    }
 
     test('closing Noted asks before it is lost', () async {
       final t = await kept();

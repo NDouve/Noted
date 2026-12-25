@@ -118,7 +118,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
     _highlightChanged();
     _focus.addListener(_onFocus);
     _nb.addListener(_sync);
-    _nb.registerTitleTyping(widget.pageId, _typing);
+    _nb.registerTitleTyping(widget.pageId, _typing, _commit);
     WidgetsBinding.instance.addPostFrameCallback((_) => _takeFocusIfAsked());
   }
 
@@ -199,7 +199,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
 
   Future<void> _commit() async {
     final awayIn = _awayIn;
-    _awayIn = null;
+    if (!_focus.hasFocus) _awayIn = null;
     final t = _text.text.trim();
     if (t.isEmpty || t == _title) {
       if (t.isEmpty) _text.text = _title;

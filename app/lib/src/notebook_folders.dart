@@ -762,26 +762,34 @@ extension NotebookFolders on Notebook {
 
   /// The title field of page [page] says with [typing] whether it holds text that
   /// is not the page's title yet.
-  void registerTitleTyping(String page, bool Function() typing) {
+  /// [take] commits it as leaving the field does (see [_takeTitleTyping]).
+  void registerTitleTyping(String page, bool Function() typing, void Function() take) {
     _titleTypingPage = page;
     _titleTyping = typing;
+    _titleTake = take;
   }
 
   void unregisterTitleTyping(bool Function() typing) {
     if (_titleTyping != typing) return;
     _titleTypingPage = null;
     _titleTyping = null;
+    _titleTake = null;
+  }
+
+  // Takes what the title field has typed and not sent, which it sends only when it is left.
+  void _takeTitleTyping() {
+    if (_titleTyping?.call() ?? false) _titleTake?.call();
   }
 
   /// Keeps [title], typed for the page [page] while it was called [was], when it can't be
   /// given to it because its folder is away: [_giveHeldTitles] does once it is back. False
   /// when the folder isn't away, and nothing is kept. With [awayIn] ([titleAwayIn] while the
   /// title was typed) it is kept either way, and given or dropped by a folder check now: a
-  /// binder that was just found has no pages for a moment.
+  /// binder that was just found has no pages for a moment. Not for a binder that was removed.
   bool holdTitle(String page, String title, String was, {String? awayIn}) {
     final away = titleAwayIn(page);
     final at = away ?? awayIn;
-    if (at == null) return false;
+    if (at == null || (away == null && _placeOf(at) == null)) return false;
     final key = (at, page);
     _heldTitles[key] = (title: title, was: _heldTitles[key]?.was ?? was);
     if (away == null) _spawnOutside(() => unawaited(checkFolders()));
@@ -804,6 +812,10 @@ extension NotebookFolders on Notebook {
     return loc != null && _titleAway(loc) ? binderKeyOf(loc) : null;
   }
 
+  // The listed binder or folder whose key (see [binderKeyOf]) is [key], or null.
+  String? _placeOf(String key) =>
+      [..._binders.keys, ..._folders.keys, _standalone].where((loc) => binderKeyOf(loc) == key).firstOrNull;
+
   // Where [page] is, also while it is only on screen.
   String? _locShown(String page) => _loc[page] ?? (currentId == page ? _orphanLoc : null);
 
@@ -815,12 +827,17 @@ extension NotebookFolders on Notebook {
   }
 
   // Gives the titles kept by [holdTitle] to their pages that can be written again. A page
-  // that was renamed meanwhile keeps its newer title, and that is said.
+  // that was renamed meanwhile keeps its newer title, and that is said. A title whose page
+  // is deleted goes; one that is only not listed now waits.
   Future<void> _giveHeldTitles() async {
     for (final MapEntry(key: key, value: held) in _heldTitles.entries.toList()) {
       final (at, page) = key;
       final loc = _loc[page];
       final open = currentId == page ? _current : null;
+      if (loc == null && !_disposed && _titlePageGone(at, page)) {
+        _heldTitles.remove(key);
+        continue;
+      }
       if (_disposed || loc == null || binderKeyOf(loc) != at || _isLocked(loc) || (open?.readOnly ?? false)) continue;
       if (_heldTitles[key] != held) continue;
       _heldTitles.remove(key);
@@ -838,6 +855,20 @@ extension NotebookFolders on Notebook {
         debugPrint('Giving page $page the title typed for it failed: $e');
         if (!_disposed) _heldTitles.putIfAbsent(key, () => held);
       }
+    }
+  }
+
+  // Whether [page] is deleted from the place with the key [at]: that is there and can be
+  // used, and holds no file, stub or aside of the page.
+  bool _titlePageGone(String at, String page) {
+    final loc = _placeOf(at);
+    if (loc == null || _titleAway(loc) || _isLocked(loc) || !(_binders[loc]?.available ?? true)) return false;
+    try {
+      final store = _storeOf(loc);
+      final file = store.pathFor(page);
+      return _pageGone(file, store.directory.path)() && !_hasAside(file);
+    } on NotebookException {
+      return false;
     }
   }
 
@@ -943,9 +974,13 @@ extension NotebookFolders on Notebook {
 
   // What recovery keeps, or null when that can't be told now. Not told while a new folder is
   // being named: reading would make what that one read stale, and waiting for it
-  // here, inside a queued job, could wait for ever.
+  // here, inside a queued job, could wait for ever: missing binders are looked for again after it.
   Future<({FolderReservations? kept})?> _keptNow() async {
-    if (_namers > 0) return null;
+    if (_namers > 0) {
+      final named = _naming;
+      _spawnOutside(() => unawaited(named.then((_) => _findMissing())));
+      return null;
+    }
     try {
       return (kept: await inNamingTurn(_reservationsForNames));
     } on NotebookException {
@@ -992,7 +1027,14 @@ extension NotebookFolders on Notebook {
         // A new folder is being named, and its caller waits for this queue: never waited for
         // here. The binder is looked at again after it.
         final named = _naming;
-        _spawnOutside(() => unawaited(named.then((_) => discoverBinders())));
+        _spawnOutside(() {
+          // Not the pass itself: that waits for these jobs.
+          final job = named.then((_) {
+            unawaited(discoverBinders());
+          });
+          _discoveryJobs.add(job);
+          unawaited(job.whenComplete(() => _discoveryJobs.remove(job)));
+        });
         return;
       }
       why = null;
@@ -1243,9 +1285,10 @@ extension NotebookFolders on Notebook {
   Future<void>? _renameEnd({String? page, String? path}) {
     final r = _renaming;
     if (r == null) return null;
-    _assertMayAwaitRename();
     final key = path == null ? null : Notebook._key(_normalizePath(path));
-    return r.pages.contains(page) || key == Notebook._key(r.from) || key == Notebook._key(r.to) ? r.done.future : null;
+    if (!r.pages.contains(page) && key != Notebook._key(r.from) && key != Notebook._key(r.to)) return null;
+    _assertMayAwaitRename();
+    return r.done.future;
   }
 
   // Whether the folder name [folder] is the one for [title], with or without a

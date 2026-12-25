@@ -13,6 +13,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/save_trouble.dart';
 import 'package:noted/src/settings_panel.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -357,6 +358,41 @@ void main() {
     expect(readPage(File('$to$sep$page.canvas').readAsStringSync()).meta.title, 'Typed title');
     await end(t);
   });
+
+  for (final removed in [false, true]) {
+    testWidgets('a title still in its field while the folder is away: ${removed ? 'it goes with the binder that is removed' : 'closing Noted asks before it is lost'}', (t) async {
+      await start(t);
+      late String path;
+      await t.runAsync(() async {
+        path = (await nb.addBinder((Directory('${root.path}${sep}Shelf${sep}Mine')..createSync(recursive: true)).path)).path;
+        await nb.rename(await nb.createPage(binderPath: path), 'First name');
+        await nb.flush();
+      });
+      await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+      await t.pumpAndSettle();
+      final asked = <(UserQuestion, String)>[];
+      nb.questioner = (q, title) async {
+        asked.add((q, title));
+        return false;
+      };
+      final title = find.byKey(const ValueKey('page-title-field'));
+      await t.showKeyboard(title);
+      await t.enterText(title, 'Typed title');
+      Directory(path).renameSync('${root.path}${sep}gone');
+      await during(t, nb.checkFolders, 'the folder check');
+      expect(nb.binders.single.missing, isTrue);
+      expect(t.widget<TextField>(title).focusNode!.hasFocus, isTrue);
+      if (removed) {
+        await during(t, () => nb.removeBinder(path), 'the removal');
+        await t.pump();
+      }
+      late bool left;
+      await during(t, () async => left = await nb.prepareToExit(), 'the exit');
+      expect(left, removed);
+      expect(asked, removed ? isEmpty : [(UserQuestion.leaveAndLose, 'Typed title')]);
+      await end(t);
+    });
+  }
 
   testWidgets('a Remove question that was open while the folder got its name removes that binder, not one that took the old name', (t) async {
     await start(t);

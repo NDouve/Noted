@@ -335,6 +335,24 @@ void main() {
     expect(asked, isEmpty);
   });
 
+  test('Discard ends when the binder is listed, also when its look had to wait for a new binder', () async {
+    final nb = await started();
+    await keep(nb, at('Work'));
+    arrive('Work');
+    await nb.discoverBinders();
+    held(nb, 'Work');
+    final go = Completer<void>();
+    Future<void>? naming;
+    nb.binderHook = (point, path) async {
+      if (point != 'job' || path != at('Work') || naming != null) return;
+      naming = nb.inNamingTurn(() => go.future);
+      Timer(const Duration(milliseconds: 300), go.complete);
+    };
+    await nb.discardFolderEdits(at('Work'));
+    expect(naming, isNotNull);
+    expect(nb.binders.map((b) => b.path), [at('Work')]);
+  });
+
   // The turn at naming is taken before the check queue, never in it.
   for (final (how, make) in <(String, Future<Object> Function(Notebook, String))>[
     ('New binder', (nb, _) => nb.createBinder(name: 'Mine')),
