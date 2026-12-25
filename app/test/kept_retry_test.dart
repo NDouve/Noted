@@ -86,10 +86,7 @@ void main() {
     expect(tries, lessThanOrEqualTo(2 + time.elapsedMilliseconds ~/ 400));
     // The next wait starts when a try is over, not while it runs.
     expect(during, {false});
-    for (var i = 0; i < 100 && !nb.backoffScheduledForTest; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
-    expect(nb.backoffScheduledForTest, isTrue);
+    await until(() => nb.backoffScheduledForTest, what: 'the next wait');
     expect(w.recFiles(), hasLength(1), reason: 'the edits are kept');
   });
 }
