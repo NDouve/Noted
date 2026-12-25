@@ -16367,10 +16367,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (box == null) return (page: page, box: null, what: 'the page "$title"');
     final b = c.page.id == page ? c.page.node(box) : null;
     if (b is! BoxRecord || !c.canDelete(box)) {
-      throw const NotebookException('Open the page with that box first.');
+      throw NotebookException(_whyBoxStays(b) ?? 'Open the page with that box first.');
     }
     final first = b.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
     return (page: page, box: box, what: first.isEmpty ? 'a box on "$title"' : 'the box "$first"');
+  }
+
+  // Why [CanvasController.canDelete] refuses [box], on the open page: this
+  // device can't run it (0035). Null: another reason, or it isn't there.
+  String? _whyBoxStays(CanvasNode? box) {
+    if (box is! BoxRecord || (_current?.readOnly ?? true)) return null;
+    final codec = modules.codecs.codecFor(box.typeId);
+    if (codec == null) return "This box can't be changed.";
+    return box.dataVersion > codec.dataVersion ? 'This box was set up by a newer version of Noted.' : null;
   }
 
   /// Delete… on a delete request: checks it again ([stewardDeleteTarget]),
