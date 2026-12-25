@@ -634,9 +634,7 @@ void main() {
     };
     expect((await d.file('Ours', 'e')).$1, 'filed');
     expect(d.texts, ['Milk', 'Eggs', 'Ours']);
-    final copy = Directory('${d.bench.dataPath}/cache').listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('Inbox.md'));
-    for (final f in copy) {
-      expect(f.readAsStringSync(), isNot(contains('Ours')));
-    }
+    final copy = [for (final f in Directory('${d.bench.dataPath}/cache').listSync(recursive: true)) f.uri.pathSegments.last];
+    expect(copy, allOf(contains('noted-binder.json'), isNot(contains('Inbox.md'))));
   });
 }
