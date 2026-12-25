@@ -122,12 +122,15 @@ class _Run {
   Set<String> here = {};
   // What another device took out of the box: it had seen that.
   final Set<String> takenOut = {};
-  // Undone and nothing typed since: the text file holds what was undone until it
-  // is written again.
-  bool wasUndone = false;
+  // Words the user deleted or pasted over: Undo brings them back, and Redo may take
+  // them away again.
+  final Set<String> deleted = {};
   // Where the box is: only another device moves it here.
   (double, double) place = (60, 60);
   bool isDialogOpen = false;
+  // Whether a frame has shown the last change from another device. Until then all
+  // keys are one step, which gives that change back.
+  bool isShown = true;
 
   BoxRecord get live => c.page.node('x')! as BoxRecord;
 
@@ -174,7 +177,15 @@ class _Run {
   // Everything there is to read: the page with its recorded versions, the text
   // files it refers to, the notices and an open dialog.
   Set<String> found() {
-    final page = writePage(c.page);
+    var shown = c.page;
+    // With a draft, the box's own file and preview are what the text was before.
+    if (kind == _Kind.textFile) {
+      final draft = (codec.decode(live.data!.decode(), 1)! as TextFileData).draft;
+      if (draft != null) {
+        shown = shown.replaceNode(commitBox(live, codec, TextFileData(file: _imageRef, preview: '', draft: draft)));
+      }
+    }
+    final page = writePage(shown);
     final all = StringBuffer(page);
     folder.files.forEach((name, bytes) {
       if (name.endsWith('.txt') && page.contains(name)) all.write(utf8.decode(bytes));
@@ -193,9 +204,8 @@ class _Run {
   void check(String op, {Set<String> mayGo = const {}}) {
     final now = found();
     trace.add('$op -> ${now.join(' ')}');
-    final gone = here.difference(now).difference(takenOut).difference(mayGo).difference(wasUndone ? typed : const {});
+    final gone = here.difference(now).difference(takenOut).difference(mayGo);
     if (gone.isNotEmpty) fail_('$op lost', gone);
-    if (wasUndone) undone.addAll(here.difference(now).difference(takenOut).intersection(typed));
     here = now;
     undone.removeAll(now);
     expect((live.bounds.x, live.bounds.y), place, reason: '$op moved it\n${trace.join('\n')}');
@@ -271,6 +281,7 @@ class _Run {
         await t.runAsync(() => Future<void>.delayed(Duration.zero));
       }
       await t.pump(const Duration(milliseconds: 40));
+      isShown = true;
     }
   }
 
@@ -283,7 +294,6 @@ class _Run {
       }
       await focus();
     }
-    wasUndone = false;
     final w = word('u');
     typed.add(w);
     switch (kind) {
@@ -318,6 +328,64 @@ class _Run {
     if (!here.contains(w)) fail_('typed and nowhere', [w]);
   }
 
+  // The last word the user typed, if it is the last thing in the editor.
+  RegExpMatch? _last(String text) => RegExp(r' u[0-9]+q$').firstMatch(text);
+
+  // Marks the last word as a phone's keyboard does when it is tapped.
+  Future<void> mark() async {
+    final value = t.widget<TextField>(_field).controller!.value;
+    final last = _last(value.text);
+    if (last == null) return;
+    t.testTextInput.updateEditingValue(
+      value.copyWith(
+        selection: TextSelection.collapsed(offset: last.end),
+        composing: TextRange(start: last.start + 1, end: last.end),
+      ),
+    );
+    check('a tap marks${last[0]}');
+  }
+
+  // Deletes the last word, or pastes a new one over it.
+  Future<void> replace({required bool paste}) async {
+    if (!isFocused || isDialogOpen || kind == _Kind.equation) return;
+    final String text;
+    switch (kind) {
+      case _Kind.note || _Kind.ai:
+        text = editor.document.root.children.first.delta!.toPlainText();
+      case _Kind.code || _Kind.textFile:
+        text = t.widget<CodeEditor>(find.byType(CodeEditor)).controller!.text;
+      default:
+        text = t.widget<TextField>(_field).controller!.text;
+    }
+    final last = _last(text);
+    if (last == null) return;
+    final old = last[0]!.trim();
+    final w = paste ? word('u') : null;
+    if (w != null) typed.add(w);
+    switch (kind) {
+      case _Kind.note || _Kind.ai:
+        final node = editor.document.root.children.first;
+        await editor.apply(editor.transaction..replaceText(node, last.start, last[0]!.length, w == null ? '' : ' $w'));
+      case _Kind.code || _Kind.textFile:
+        final field = t.widget<CodeEditor>(find.byType(CodeEditor)).controller!..moveCursorToPageEnd();
+        final end = field.selection.extentOffset, line = field.selection.extentIndex;
+        field
+          ..selection = CodeLineSelection(baseIndex: line, baseOffset: end - last[0]!.length, extentIndex: line, extentOffset: end)
+          ..replaceSelection(w == null ? '' : ' $w');
+      default:
+        t.testTextInput.enterText('${text.substring(0, last.start)}${w == null ? '' : ' $w'}');
+    }
+    undone.clear();
+    deleted.add(old);
+    check(w == null ? 'delete $old' : 'paste $w over $old', mayGo: {old});
+    if (w != null && !here.contains(w)) fail_('pasted and nowhere', [w]);
+    // A field's own history: what was just taken out comes back.
+    if (isShown && {_Kind.altText, _Kind.label, _Kind.rules}.contains(kind) && random.nextBool()) {
+      await history(redo: false);
+      if (!here.contains(old)) fail_('deleted, and Undo doesn\'t bring it back', [old]);
+    }
+  }
+
   void outside() {
     final w = word('o');
     final now = live;
@@ -342,9 +410,9 @@ class _Run {
         next = commitBox(now, codec, data(w), device: 'there');
     }
     c.applyExternal(c.page.replaceNode(next), save: false);
+    isShown = false;
     // An undone step can't be redone over it (0204).
     undone.clear();
-    wasUndone = false;
     place = (next.bounds.x, next.bounds.y);
     takenOut.addAll(before.toSet().difference(_wordsOf(next).toSet()));
     check('another device $what');
@@ -375,9 +443,8 @@ class _Run {
   }
 
   void _afterHistory(Set<String> before, {required bool redo}) {
-    wasUndone = !redo;
-    check(redo ? 'Redo' : 'Undo');
-    undone.addAll(before.difference(here).difference(takenOut));
+    check(redo ? 'Redo' : 'Undo', mayGo: redo ? deleted : typed);
+    if (!redo) undone.addAll(before.difference(here).difference(takenOut));
   }
 
   Future<void> closeDialog() async {
@@ -390,13 +457,21 @@ class _Run {
   }
 
   Future<void> step() async {
-    switch (random.nextInt(20)) {
+    switch (random.nextInt(21)) {
       case < 6:
         await type();
       case < 10:
         outside();
       case < 13:
+        final before = here;
         await history(redo: false);
+        // What it took away comes back at once.
+        final want = before.difference(here).difference(takenOut);
+        if (want.isNotEmpty && random.nextBool()) {
+          await history(redo: true);
+          want.removeAll(here);
+          if (want.isNotEmpty) fail_('Redo right after Undo doesn\'t bring it back', want);
+        }
       case < 15:
         await history(redo: true);
       case 15:
@@ -410,7 +485,13 @@ class _Run {
         await closeDialog();
       case 17:
         await t.pump(const Duration(seconds: 1));
+        isShown = true;
         check('a second');
+      case 18:
+        await replace(paste: random.nextBool());
+      case 19:
+        if ({_Kind.altText, _Kind.label, _Kind.rules}.contains(kind)) await mark();
+        if (random.nextBool()) await replace(paste: random.nextBool());
       default:
         await frames(1 + random.nextInt(3));
         check('frames');

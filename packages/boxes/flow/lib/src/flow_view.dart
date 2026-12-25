@@ -721,8 +721,16 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
 
   void _setTop(Map<String, Object?> changes) {
     if (!widget.editable) return;
-    final next = _data.withTop(changes);
+    _commitView(_data.withTop(changes), (d) => d.withTop(changes));
+  }
+
+  // Commits [next], where only what [show] does has changed: how the box is shown.
+  void _commitView(FlowData next, FlowData Function(FlowData data) show) {
     widget.box.commit(next);
+    context.findAncestorStateOfType<PageCanvasState>()?.controller.committedView(
+      widget.box.boxId,
+      show: (d) => show(d! as FlowData),
+    );
     setState(() => _data = next);
   }
 
@@ -1437,8 +1445,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
 
   // The positions a change to a Manual box saves for the items that have none
   // (and for [moving], moved by [shift]): see [flowMaterializedPositions].
-  Map<String, (int, int)> _materialized({Set<String> moving = const {}, Offset shift = Offset.zero}) =>
-      flowMaterializedPositions(_data, _fcWhole, shown: _only == null ? null : flowchart, moving: moving, shift: shift);
+  Map<String, (int, int)> _materialized({Set<String> moving = const {}, Offset shift = Offset.zero, bool all = false}) =>
+      flowMaterializedPositions(_data, _fcWhole, shown: _only == null ? null : flowchart, moving: moving, shift: shift, all: all);
 
   // The ops that make an Auto box Manual with nothing visible moving: the
   // shown items (a drill-down's part) where they are drawn, the rest where the
@@ -1458,10 +1466,21 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     } else {
       // Only reachable with widget.editable (above), so the commit below
       // never meets a sealed or read-only box.
-      final r = applyFlowOps(_data, _manualOps());
-      if (r is! FlowOpsApplied) return;
-      widget.box.commit(r.data);
-      setState(() => _data = r.data);
+      final positions = _materialized(all: true);
+      FlowData manual(FlowData d) {
+        final r = applyFlowOps(d, [
+          FlowWireOp.setLayout(mode),
+          for (final i in d.items)
+            if (positions[i.id] case (final x, final y))
+              FlowWireOp.updateItem(i.id, {
+                'pos': [x, y],
+              }),
+        ]);
+        return r is FlowOpsApplied ? r.data : d;
+      }
+
+      final next = manual(_data);
+      if (!identical(next, _data)) _commitView(next, manual);
     }
   }
 

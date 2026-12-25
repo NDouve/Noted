@@ -348,6 +348,23 @@ void main() {
     expect(h.canRedo, isFalse);
   });
 
+  test('Redo that an edit ended doesn\'t come back after an outside change or another commit', () {
+    for (final outside in [true, false]) {
+      final h = PageHistory()..record(PageChange.replaced(box('a')));
+      final page = h.undo(empty.insertNode(edited(box('a'), ['after'])).insertNode(box('b')), registry).page!;
+      h.endRedo('a');
+      if (outside) {
+        h.record(const PageChange.bounds('b', Bounds(5, 0, 10, 10)));
+        h.endRedo('a');
+        h.changedElsewhere(page, page.replaceNode(edited(box('b'), ['q'])));
+      } else {
+        h.keptRedo();
+      }
+      h.resumeRedo();
+      expect(h.canRedo, isFalse);
+    }
+  });
+
   test('pin: an undone replacement merged with another device edit is not a silent loss', () {
     final r1 = box('a');
     final r2 = edited(r1, ['two']);

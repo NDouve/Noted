@@ -298,7 +298,8 @@ final class _LabelChanged extends PageChange {
 final class _Replaced extends PageChange {
   _Replaced(this.before, {this.over, this.same});
 
-  final CanvasNode before;
+  // Follows how the box is shown ([PageHistory.reshown]).
+  CanvasNode before;
   final bool Function(BoxRecord a, BoxRecord b)? same;
 
   // Follows what the box's module makes of it without an edit
@@ -675,6 +676,7 @@ final class PageHistory {
     if (_undo.isEmpty && _redo.isEmpty && _openMarks.isEmpty) return;
     final keys = _changedKeys(before, after, settings);
     if (keys.isEmpty) return;
+    _ended = null;
     _changes++;
     if (_openMarks.isNotEmpty) _log[_changes] = keys;
     for (final e in [..._undo, ..._redo]) {
@@ -696,7 +698,11 @@ final class PageHistory {
     _redo.removeWhere((e) => e.expectsAny(keys));
   }
 
-  /// Takes the last [endRedo] back: that was no edit. Nothing after a step.
+  /// An edit that ended no Redo: there is no [endRedo] to take back.
+  void keptRedo() => _ended = null;
+
+  /// Takes the last [endRedo] back: that was no edit. Nothing after a step,
+  /// [keptRedo] or [changedElsewhere].
   void resumeRedo() {
     final ended = _ended;
     if (ended == null) return;
@@ -719,6 +725,19 @@ final class PageHistory {
       for (final m in e.members) {
         final change = m.change;
         if (change is _Replaced && change.over != null && change.before.id == was.id && change._isOver(was)) change.over = now;
+      }
+    }
+  }
+
+  /// Box [id] is shown another way now (a view, a zoom), which is no step: [show]
+  /// makes the same change in the versions of it that a redo would put back whole.
+  void reshown(String id, BoxRecord Function(BoxRecord box) show) {
+    for (final e in _redo) {
+      for (final m in e.members) {
+        final change = m.change;
+        if (change is! _Replaced || change.before.id != id) continue;
+        if (change.before case final BoxRecord box) change.before = show(box);
+        if (change.over case final BoxRecord box) change.over = show(box);
       }
     }
   }

@@ -50,6 +50,27 @@ void main() {
     await t.pump();
   }
 
+  // A keyboard on a phone marks the word that a tap is in.
+  Future<void> marked(WidgetTester t, String text, TextRange word) async {
+    t.testTextInput.updateEditingValue(
+      TextEditingValue(text: text, selection: TextSelection.collapsed(offset: word.end), composing: word),
+    );
+    await t.pump(const Duration(seconds: 1));
+  }
+
+  testWidgets('a word that a tap marked, deleted: Ctrl+Z brings it back', (t) async {
+    await open(t);
+    t.testTextInput.enterText('base one');
+    await t.pump(const Duration(seconds: 1));
+    await marked(t, 'base one', const TextRange(start: 5, end: 8));
+    t.testTextInput.enterText('base');
+    await t.pump();
+    await press(t);
+    expect((_text(live()), controller(t).text), ('base one', 'base one'));
+    await press(t, redo: true);
+    expect(_text(live()), 'base');
+  });
+
   for (final keys in [1, 3]) {
     testWidgets('$keys keys in the frame of the change: Ctrl+Z gives the change back, redo the keys', (t) async {
       await open(t);

@@ -693,11 +693,17 @@ class _NoteEditorState extends State<_NoteEditor>
     // (its `settings`, keys of a newer build) is kept as it is.
     final next = NoteData({..._shown.document, ...doc});
     _shown = next;
+    final canvas = mounted ? context.findAncestorStateOfType<PageCanvasState>()?.controller : null;
+    final was = canvas?.page.node(widget.box.boxId);
     widget.box.commit(next);
     // The editor keeps them when there was nothing left to undo.
     if (options.resolvedSource == TransactionSource.userEdit) _editor!.undoManager.redoStack.clear();
     final isEdit = options.resolvedSource != TransactionSource.none;
     final page = _editor!.drafts?.call();
+    // An encrypted box's note has no drafts: its measurements are no edits either.
+    if (page == null && !isEdit && !identical(canvas?.page.node(widget.box.boxId), was)) {
+      canvas?.committedView(widget.box.boxId);
+    }
     if (page != null && page.canvas.recordEditOver(page.boxId, isEdit: isEdit)) {
       // The page undoes this one. The editor records it after telling of it.
       final editor = _editor!;

@@ -90,6 +90,22 @@ void main() {
       expect(stored(), 'A3');
     });
 
+    testWidgets('a word that a tap marked, deleted: Ctrl+Z in the field brings it back', (t) async {
+      await open(t);
+      await type(t, 'A one');
+      await t.pump(const Duration(seconds: 1));
+      t.testTextInput.updateEditingValue(
+        const TextEditingValue(text: 'A one', selection: TextSelection.collapsed(offset: 5), composing: TextRange(start: 2, end: 5)),
+      );
+      await t.pump(const Duration(seconds: 1));
+      await type(t, 'A');
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pump();
+      expect((stored(), field(t)), ('A one', 'A one'));
+    });
+
     testWidgets('two sessions are two steps', (t) async {
       await open(t);
       await type(t, 'A2');

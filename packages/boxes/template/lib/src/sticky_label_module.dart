@@ -140,9 +140,15 @@ class _StickyLabelEditorState extends State<_StickyLabelEditor> {
   }
 
   /// Commits [next]. `copyWith` keeps the unknown keys of the data.
-  void _commit(StickyLabelData next) {
+  void _commit(StickyLabelData next, {String? color}) {
     setState(() => _current = next);
     widget.box.commit(next);
+    if (color != null) {
+      context.findAncestorStateOfType<PageCanvasState>()?.controller.committedView(
+        widget.box.boxId,
+        show: (d) => (d! as StickyLabelData).copyWith(color: color),
+      );
+    }
     _history.committed(context, widget.box.boxId);
   }
 
@@ -179,7 +185,7 @@ class _StickyLabelEditorState extends State<_StickyLabelEditor> {
                   name: name,
                   shade: stickyLabelShade(context, name),
                   selected: name == _current.color,
-                  onTap: () => _commit(_current.copyWith(color: name)),
+                  onTap: () => _commit(_current.copyWith(color: name), color: name),
                 ),
             ],
           ),

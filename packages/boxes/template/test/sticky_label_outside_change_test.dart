@@ -50,6 +50,43 @@ void main() {
     await t.pump();
   }
 
+  testWidgets('another color after an undo: Redo is still there, and keeps the color', (t) async {
+    await open(t);
+    outside('theirs');
+    t.testTextInput.enterText('basex');
+    await t.pump(const Duration(seconds: 1));
+    await press(t);
+    expect(_text(live()), 'theirs');
+    await t.tap(find.byKey(const ValueKey('sticky-label-color-orange')));
+    await t.pump();
+    expect(c.canRedo, isTrue);
+    c.redo();
+    await t.pump();
+    expect((_text(live()), others().join()), ('basex', 'theirs'));
+    expect(_codec.decode(live().data!.decode(), 1).color, 'orange');
+  });
+
+  // A keyboard on a phone marks the word that a tap is in.
+  Future<void> marked(WidgetTester t, String text, TextRange word) async {
+    t.testTextInput.updateEditingValue(
+      TextEditingValue(text: text, selection: TextSelection.collapsed(offset: word.end), composing: word),
+    );
+    await t.pump(const Duration(seconds: 1));
+  }
+
+  testWidgets('a word that a tap marked, deleted: Ctrl+Z brings it back', (t) async {
+    await open(t);
+    t.testTextInput.enterText('base one');
+    await t.pump(const Duration(seconds: 1));
+    await marked(t, 'base one', const TextRange(start: 5, end: 8));
+    t.testTextInput.enterText('base');
+    await t.pump();
+    await press(t);
+    expect((_text(live()), controller(t).text), ('base one', 'base one'));
+    await press(t, redo: true);
+    expect(_text(live()), 'base');
+  });
+
   for (final keys in [1, 3]) {
     testWidgets('$keys keys in the frame of the change: Ctrl+Z gives the change back, redo the keys', (t) async {
       await open(t);
@@ -139,6 +176,121 @@ void main() {
     t.testTextInput.enterText('basex');
     await t.pump(const Duration(seconds: 1));
     expect((_text(live()), others().join(), live().isSealed), ('base', 'basex', true));
+  });
+
+  testWidgets('a marked word deleted a letter at a time: Ctrl+Z brings all of it back', (t) async {
+    await open(t);
+    t.testTextInput.enterText('base one');
+    await t.pump(const Duration(seconds: 1));
+    await marked(t, 'base one', const TextRange(start: 5, end: 8));
+    await marked(t, 'base on', const TextRange(start: 5, end: 7));
+    await marked(t, 'base o', const TextRange(start: 5, end: 6));
+    await marked(t, 'base ', TextRange.empty);
+    await press(t);
+    expect(_text(live()), 'base one');
+    await press(t);
+    expect(_text(live()), 'base');
+    await press(t, redo: true);
+    await press(t, redo: true);
+    expect(_text(live()), 'base ');
+  });
+
+  testWidgets('a composition given up leaves no step, one that ends is one step', (t) async {
+    await open(t);
+    t.testTextInput.enterText('base one ');
+    await t.pump(const Duration(seconds: 1));
+    await marked(t, 'base one n', const TextRange(start: 9, end: 10));
+    await marked(t, 'base one ni', const TextRange(start: 9, end: 11));
+    await marked(t, 'base one ', TextRange.empty);
+    await press(t);
+    expect(_text(live()), 'base');
+    await press(t, redo: true);
+    expect(_text(live()), 'base one ');
+    await marked(t, 'base one ni', const TextRange(start: 9, end: 11));
+    await marked(t, 'base one 你', TextRange.empty);
+    await press(t);
+    expect(_text(live()), 'base one ');
+    await press(t, redo: true);
+    expect(_text(live()), 'base one 你');
+  });
+
+  testWidgets('autocorrect after the space: Ctrl+Z gives back the word as typed', (t) async {
+    await open(t);
+    await marked(t, 'base teh', const TextRange(start: 5, end: 8));
+    t.testTextInput.enterText('base teh ');
+    t.testTextInput.enterText('base the ');
+    await t.pump();
+    await press(t);
+    expect(_text(live()), 'base teh ');
+    await press(t);
+    expect(_text(live()), 'base');
+    await press(t, redo: true);
+    await press(t, redo: true);
+    expect(_text(live()), 'base the ');
+  });
+
+  testWidgets('text put in and replaced at once, over and over: each is in reach of Ctrl+Z', (t) async {
+    await open(t);
+    for (final text in ['base one', 'base two', 'base three']) {
+      t.testTextInput.enterText(text);
+    }
+    await t.pump();
+    for (final text in ['base two', 'base one', 'base']) {
+      await press(t);
+      expect(_text(live()), text);
+    }
+  });
+
+  testWidgets('a composition that another device\'s change interrupts', (t) async {
+    await open(t);
+    await marked(t, 'basen', const TextRange(start: 4, end: 5));
+    outside('theirs');
+    await t.pump(const Duration(seconds: 1));
+    expect((_text(live()), controller(t).text), ('theirs', 'theirs'));
+    t.testTextInput.enterText('theirs one');
+    await t.pump(const Duration(seconds: 1));
+    await press(t);
+    expect(_text(live()), 'theirs');
+    await press(t);
+    expect(_text(live()), 'theirs');
+    // In the frame of a key: both are kept, and the next letter is no step alone.
+    await marked(t, 'theirsn', const TextRange(start: 6, end: 7));
+    outside('more');
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(text: 'theirsni', selection: TextSelection.collapsed(offset: 8), composing: TextRange(start: 6, end: 8)),
+    );
+    await t.pump(const Duration(seconds: 1));
+    t.testTextInput.enterText('theirs你');
+    await t.pump();
+    expect((_text(live()), others().join()), ('theirs你', 'more'));
+  });
+
+  testWidgets('a composition that a loss of focus ends stays, and the next edit is a step', (t) async {
+    await open(t);
+    await marked(t, 'base one', const TextRange(start: 5, end: 8));
+    FocusManager.instance.primaryFocus!.unfocus();
+    await t.pump(const Duration(seconds: 1));
+    expect(_text(live()), 'base one');
+    await t.tap(_field);
+    await t.pump(const Duration(seconds: 1));
+    t.testTextInput.enterText('base');
+    await t.pump();
+    await press(t);
+    expect(_text(live()), 'base one');
+    await press(t);
+    expect(_text(live()), 'base');
+  });
+
+  testWidgets('a composition that a page change ends is on its page', (t) async {
+    await open(t);
+    await marked(t, 'base one', const TextRange(start: 5, end: 8));
+    final first = c;
+    await t.pumpWidget(const SizedBox());
+    expect(_text(first.page.node('x')! as BoxRecord), 'base one');
+    await open(t);
+    await press(t);
+    expect((_text(live()), _text(first.page.node('x')! as BoxRecord)), ('base', 'base one'));
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('ordinary typing keeps the field\'s own undo and redo', (t) async {

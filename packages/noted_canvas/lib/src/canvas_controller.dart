@@ -441,8 +441,10 @@ class CanvasController extends ChangeNotifier {
   /// with [data], flagged as an edit against a deletion ([applyExternal]).
   ///
   /// An edit ends Redo of the steps on the box's content. [isEdit] false: what the
-  /// box says stays the same (the text file's save).
+  /// box says stays the same (the text file's save). A module that commits through
+  /// its box context tells of it with [committedView].
   BoxRecord? commit(String id, Object? data, {bool isEdit = true}) {
+    _lastCommit = null;
     if (_readOnly) return null;
     final box = _page.node(id);
     if (box == null) return _commitRemoved(id, data);
@@ -453,10 +455,11 @@ class CanvasController extends ChangeNotifier {
     _mayShrink.add(id);
     _replacedOutside.remove(id);
     moduleEditsOf(this)[id] = next;
-    if (!isEdit) {
-      _history.reworked(box, next);
-    } else if (next.data != box.data) {
+    if (isEdit && next.data != box.data) {
       _history.endRedo(id);
+    } else {
+      _history.keptRedo();
+      if (!isEdit) _history.reworked(box, next);
     }
     _lastCommit = (was: box, now: next);
     _page = _page.replaceNode(next);
@@ -464,7 +467,30 @@ class CanvasController extends ChangeNotifier {
     return next;
   }
 
+  // Null once its module has told what it was.
   ({BoxRecord was, BoxRecord now})? _lastCommit;
+
+  /// For a module, right after a commit of box [id] that was no edit of its content
+  /// (the view it shows, a zoom, a measurement): Redo stays as it was. [show] makes
+  /// the same change in other data of the box, so a redo doesn't bring the old view
+  /// back.
+  void committedView(String id, {Object? Function(Object? data)? show}) {
+    final last = _lastCommit;
+    _lastCommit = null;
+    if (last == null || !identical(last.now, _page.node(id))) return;
+    _history
+      ..resumeRedo()
+      ..reworked(last.was, last.now);
+    if (show != null) _history.reshown(id, (box) => _shownAs(box, last.now, show));
+  }
+
+  BoxRecord _shownAs(BoxRecord box, BoxRecord now, Object? Function(Object? data) show) {
+    if (box.isSealed || box.typeId != now.typeId || _blocked.contains(box.typeId)) return box;
+    final live = modules.codecs.resolve(box);
+    if (live is! LiveBox) return box;
+    final next = commitBox(box, live.codec, show(live.data));
+    return next.data == box.data ? box : next;
+  }
 
   /// For a module with an undo history of its own (the note), after each of its
   /// commits: whether that commit was made before the module was built with an
@@ -476,14 +502,11 @@ class CanvasController extends ChangeNotifier {
     final over = editsOverOf(this)[id];
     final now = _page.node(id);
     if (over == null || now is! BoxRecord || now.isSealed || !over.isOpen) {
-      final last = _lastCommit;
-      if (!isEdit && last != null && identical(last.now, now)) {
-        _history
-          ..resumeRedo()
-          ..reworked(last.was, last.now);
-      }
+      if (!isEdit) committedView(id);
+      _lastCommit = null;
       return false;
     }
+    _lastCommit = null;
     over.result = now;
     final step = over.step;
     if (step != null) _history.forget(step);

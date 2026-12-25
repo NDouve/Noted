@@ -34,6 +34,11 @@ class BoxFieldHistory {
   final List<TextEditingValue> _redo = [];
   TextEditingValue _now;
   Timer? _typing;
+  // Whether text was put in since the last step.
+  bool _hasNew = false;
+  // Whether the last change of the text left it half composed. A keyboard also
+  // marks the word a tap is in, which is no composition.
+  bool _isComposing = false;
   bool _isApplying = false;
 
   // How many of the page's steps, for keys over an outside change, are the field's
@@ -43,13 +48,42 @@ class BoxFieldHistory {
   void _follow() {
     final before = _now;
     _now = _field.value;
-    if (_isApplying || before.text == _now.text) return;
+    if (_isApplying || before.text == _now.text) {
+      if (_isApplying || !_now.isComposingRangeValid) _isComposing = false;
+      return;
+    }
     _pageRedo = 0;
     _redo.clear();
-    // A half-composed character is no step of its own.
-    if ((_typing?.isActive ?? false) || before.isComposingRangeValid) return;
-    _undo.add(before);
+    final wasComposing = _isComposing;
+    _isComposing = _now.isComposingRangeValid;
+    // A half-composed character is no step of its own, nor is one given up.
+    if (wasComposing) {
+      if (!_isComposing && _undo.isNotEmpty && _undo.last.text == _now.text) _undo.removeLast();
+      return;
+    }
+    final (:removed, :added) = _change(before.text, _now.text);
+    // Text put in since the last step goes into one of its own before it is taken
+    // out.
+    if ((_typing?.isActive ?? false) && !(removed && _hasNew)) {
+      _hasNew |= added;
+      return;
+    }
+    _undo.add(before.copyWith(composing: TextRange.empty));
+    _hasNew = added;
+    _typing?.cancel();
     _typing = Timer(_oneStep, () {});
+  }
+
+  static ({bool removed, bool added}) _change(String from, String to) {
+    final most = from.length < to.length ? from.length : to.length;
+    var start = 0, end = 0;
+    while (start < most && from.codeUnitAt(start) == to.codeUnitAt(start)) {
+      start++;
+    }
+    while (end < most - start && from.codeUnitAt(from.length - 1 - end) == to.codeUnitAt(to.length - 1 - end)) {
+      end++;
+    }
+    return (removed: from.length > start + end, added: to.length > start + end);
   }
 
   /// [show] puts text from elsewhere in the field: the steps before it are gone.
