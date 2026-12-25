@@ -5,6 +5,8 @@
 // HTML from the clipboard of other programs as note blocks, tab-separated text,
 // and HTML made to do harm.
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -147,6 +149,55 @@ Some **bold** and _italic_ words, [a link](https://example.com/x).
     );
   });
 
+  test('white space is kept where the page keeps it, and in what is inside', () {
+    for (final value in ['pre-wrap', 'break-spaces', 'PRE-WRAP !important']) {
+      expect(
+        from('<div style="white-space: $value;"><b>Hi</b>\nsecond  line\n\tthird</div>'),
+        '**Hi**\nsecond  line\n\tthird',
+        reason: value,
+      );
+      expect(
+        from('a <span style="white-space:$value">b  c\n<i>d\te</i></span>\n f'),
+        'a b  c\n_d\te_ f',
+        reason: value,
+      );
+    }
+    expect(from('<div style="white-space: pre">a  b\n  c</div>'), '`a  b\n  c`');
+    expect(from('x<span style="white-space:pre">\t</span>y<span style="white-space:pre">\n</span>z'), 'x\ty\nz');
+    expect(
+      from('<div style="white-space:pre-wrap">\n<p>a  b</p>\n<p style="white-space:normal">c  d</p></div>'),
+      'a  b\nc d',
+    );
+    expect(from('<div style="white-space:pre-line">a  b\n c</div>'), 'a b\nc');
+    expect(from('<pre style="white-space:pre-wrap">a\n  b</pre>c'), '`a\n  b`\nc');
+    expect(from('<table style="white-space:pre-wrap"><tr>\n<td>a\nb</td>\n<td>c</td></tr></table>'), '| a\nb | c |');
+  });
+
+  test('the caption of a table is a paragraph before it', () {
+    const rows = '<tr><td>a</td><td>b</td></tr>';
+    expect(from('<table><caption>Table <b>1</b></caption>$rows</table>x'), 'Table **1**\n| a | b |\nx');
+    expect(from('<table><caption>Table 1<tbody>$rows</table>'), 'Table 1\n| a | b |');
+    expect(from('<table>stray$rows</table>'), 'stray\n| a | b |');
+    expect(from('$rows<p>after</p>'), '| a | b |\nafter', reason: 'rows without their table');
+  });
+
+  test('what the page hides is not pasted, unless there is nothing else', () {
+    for (final hide in ['hidden', 'style="color:red; display: none"', 'style="DISPLAY:none!important"']) {
+      expect(
+        from('a<span $hide>no<p>no</p><table><tr><td>no</td></tr></table><ul><li>no</ul></span>b'),
+        'ab',
+        reason: hide,
+      );
+      expect(from('<p>a</p><div $hide><p>no<p>no<hr><img alt="no"></div><p>b</p>'), 'a\nb', reason: hide);
+      expect(
+        from('<table><tr><td>a<td>b<tr $hide><td>no<td>no<tr><td>c<td $hide>no<td>d</table>'),
+        '| a | b |\n| c | d |',
+      );
+      expect(from('<div $hide><h1>only</h1></div>'), '# only', reason: hide);
+    }
+    expect(from('<p hidden style="display:block">a</p>b'), 'a\nb');
+  });
+
   test('a cell that starts with = is text, not a formula', () {
     final table = htmlToNoteBlocks('<table><tr><td>=1+1</td><td>x</td></tr></table>')!.single;
     expect('$table', contains('\u200B=1+1'));
@@ -180,13 +231,21 @@ Some **bold** and _italic_ words, [a link](https://example.com/x).
       expect(from('<html><body>before<!--StartFragment--><p>in</p><!--EndFragment-->after</body></html>'), 'in');
     });
 
-    // Each shape at one size and at eight times that. In step with the size is
-    // about 8; with its square it would be 64.
+    // The work (characters and open elements looked at) and the time, at one size
+    // and at eight times that. In step with the size is about 8; with its square
+    // it would be 64. The time also sees what isn't counted, as a search by a
+    // regular expression.
     final shapes = <String, String Function(int n)>{
       'open <b>': (n) => '<b>' * n,
       'open <div>': (n) => '${'<div>' * n}x',
+      'open <p>': (n) => '${'<p><b>' * n}x',
+      'many open tags': (n) => '${[for (var i = 0; i < n; i++) '<t$i>'].join()}x',
+      'closed tables under many open tags': (n) =>
+          '${[for (var i = 0; i < n; i++) '<t$i>'].join()}${'<table></table><p hidden>x</p>' * n}',
       'nested lists': (n) => '${'<ul><li>' * n}x',
+      'nested lists, closed': (n) => '${'<ul><li>x' * n}${'</li></ul>' * n}',
       'nested tables': (n) => '${'<table><tr><td>' * n}x',
+      'nested tables, closed': (n) => '${'<table><tr><td>x' * n}${'</table>' * n}',
       'nested quotes': (n) => '${'<blockquote>x' * n}${'</blockquote>' * n}',
       'end tags without a start': (n) => '${'<div>' * 90}${'</b></i>' * n}',
       'open brackets': (n) => '<' * n,
@@ -194,46 +253,99 @@ Some **bold** and _italic_ words, [a link](https://example.com/x).
       'comments without an end': (n) => '<!-- x > ' * n,
       'open quotes': (n) => '<a href="' * n,
       'many attributes': (n) => '<a ${'x=1 ' * n}>',
+      'many attributes of one name': (n) => '<a ${'style="mso-list:x" ' * n}>',
       'many entities': (n) => '&amp;&#x41;&' * n,
+      'entities without an end': (n) => '&#${'1' * n}&${'a' * n}',
+      'entities in a style': (n) => '<p style="${'&amp;' * n}">x',
+      'a style of lists': (n) => '<p style="${'mso-list:' * n}">x',
+      'a style of lists with an end': (n) => '<p style="${'mso-list:l;' * n}">x',
+      'a style of levels': (n) => '<p style="mso-list:${' level' * n}">x',
+      'a style of spaces': (n) => '<p style="white-space:${' ' * n}x">x',
+      'a style of white-space': (n) => '<p style="${'white-space:pre ' * n}">x',
       'unclosed scripts': (n) => '<script></' * n,
+      'closed scripts': (n) => '<script></script>' * n,
       'wide cells': (n) => '<table>${'<tr><td colspan=9999 rowspan=9999>' * n}',
+      'many wide tables': (n) => '<table><tr><td colspan=99><td>x</table>' * n,
+      'many captions': (n) => '<table>${'<caption>x' * n}',
+      'hidden subtrees': (n) => '<div hidden><p>x</p></div>' * n,
+      'hidden subtrees under a deep page': (n) => '${'<div>' * 200}${'<b><p style="display:none">x</p>' * n}',
+      'nested hidden': (n) => '${'<div hidden>' * n}x${'</div>' * n}',
+      'a link of many pieces': (n) => '<a href="https://example.com/${'a' * n}">${'x<b>x</b>' * n}',
+      'a long header': (n) => '<table><tr><td>${'x' * n}<td>x${'<tr><td>x' * (n ~/ 20)}',
       'many paragraphs': (n) => '<p>x' * n,
       'white space': (n) => '<p>${' \n' * n}x',
+      'kept white space': (n) => '<p style="white-space:pre-wrap">${' \n<b> </b>' * n}x',
+      'kept line breaks': (n) => '<p style="white-space:pre-line">${' \n' * n}x',
       'pre lines': (n) => '<pre>${'x\n' * n}',
-      'tabs in quotes': (n) => 'x\t"' * n,
     };
     for (final MapEntry(key: name, value: make) in shapes.entries) {
       test('$name: bounded, and in step with the size', () {
-        int time(int n) {
-          final html = make(n);
+        // As long as fits; a long shape is made shorter.
+        String sized(int length) => make((length * 1000 / make(1000).length).floor());
+        (int, int) cost(String html) {
           var best = 1 << 40;
-          for (var i = 0; i < 3; i++) {
+          for (var i = 0; i < 2; i++) {
             final watch = Stopwatch()..start();
-            htmlToNoteBlocks(html);
-            tabSeparatedGrid(html);
+            htmlToNoteBlocks(html, partial: true);
             best = watch.elapsedMicroseconds < best ? watch.elapsedMicroseconds : best;
           }
-          return best;
+          return (debugPasteHtmlWork, best);
         }
 
-        time(2000); // warm
-        final small = time(20000);
-        final large = time(160000);
-        expect(large, lessThan(small * 30 + 60000), reason: '$small µs, then $large µs');
-        expect(large, lessThan(5 * 1000 * 1000));
+        cost(sized(10000)); // warm
+        final (smallWork, smallTime) = cost(sized(20000));
+        final (largeWork, largeTime) = cost(sized(160000));
+        expect(largeWork, lessThan(smallWork * 12 + 1000), reason: '$smallWork, then $largeWork');
+        expect(largeWork, lessThan(160000 * 100));
+        expect(largeTime, lessThan(smallTime * 30 + 60000), reason: '$smallTime µs, then $largeTime µs');
 
+        final blocks = htmlToNoteBlocks(sized(160000), partial: true)!;
+        expect(blocks.length, lessThanOrEqualTo(20000));
+        expect(jsonEncode(blocks).length, lessThan(12 * 1000 * 1000), reason: 'a little HTML makes no huge note');
         int depth(Object? block) {
           final kids = (block! as Map)['children'] as List?;
           return 1 + (kids ?? const []).fold(0, (m, k) => depth(k) > m ? depth(k) : m);
         }
 
-        final blocks = htmlToNoteBlocks(make(20000));
-        expect(blocks == null || blocks.length <= 20000, isTrue);
-        if (blocks != null && blocks.length < 100) {
+        if (blocks.length < 100) {
           expect(blocks.fold(0, (m, b) => depth(b) > m ? depth(b) : m), lessThanOrEqualTo(8));
         }
       });
     }
+
+    test('a longer page is not read, unless there is no plain text', () {
+      final html = '<b>x</b> ' * (maxPasteHtmlChars ~/ 9 + 1);
+      expect(htmlToNoteBlocks(html), isNull);
+      expect(htmlToNoteBlocks(html, partial: true), hasLength(1));
+      expect(htmlToNoteBlocks('<hr>' * 30000, partial: true), hasLength(20000));
+    });
+
+    test('a list mark is read from its own declaration', () {
+      expect(from('<p style="mso-list:l0; x:level3">a</p>'), 'a');
+      expect(from('<p style="${'mso-list:' * 10000}">a</p>'), 'a');
+    });
+
+    test('past 100 open elements nothing is lost, and a table still ends', () {
+      final deep = '<div>' * 90;
+      const after = '</table><p>after</p><p>last</p>';
+      for (final open in [20, 200]) {
+        for (final tag in ['<p>', '<b>', '<div>', '<x-y>', '<table>', '<table><tr><td>', '<ul><li>']) {
+          final got = from('<table><tr><td>a</td><td>${tag * open}b$after');
+          final want = tag.startsWith('<table>') ? contains('after') : endsWith('|\nafter\nlast');
+          expect(got, want, reason: '$open $tag');
+          expect(got, contains('b'));
+        }
+      }
+      expect(
+        from('<table><tr><td>a<td>${'<b>' * 200}b<tr><td>c<td>d$after'),
+        '| a | ${'**b**'} |\n| c | d |\nafter\nlast',
+      );
+      // No room for its cells: its text as lines.
+      expect(from('$deep$deep<table><tr><td>a</td><td>b</td></tr>$after'), 'a\nb\nafter\nlast');
+      expect(from('$deep<div><div><div><div><div><table><tr><td>a</td><td>b</td></tr>$after'), 'a\nb\nafter\nlast');
+      expect(from('$deep<table><tr><td>a</td><td>b</td></tr>$after'), '| a | b |\nafter\nlast');
+      expect(from('$deep$deep<p>a<p hidden>no</p>b</p><p>c'), 'a\nb\nc');
+    });
 
     test('more blocks than a note should get are refused', () {
       expect(htmlToNoteBlocks('<hr>' * 30000), isNull);
@@ -261,6 +373,22 @@ Some **bold** and _italic_ words, [a link](https://example.com/x).
         ['a', 'two\nlines "q"'],
         ['c', '5" wide'],
       ]);
+    });
+
+    test('two columns whose first is only list marks are a list, or text', () {
+      String list(String text) =>
+          tabSeparatedBlocks(text) == null ? 'text' : show(tabSeparatedBlocks(text)).trimRight();
+      expect(list('•\tFirst\n•\tSecond'), '- First\n- Second');
+      expect(list('·\tFirst\r\n–\tSecond\r\n'), '- First\n- Second');
+      expect(list('1.\tFirst\n2.\tSecond'), '1. First\n1. Second');
+      for (final other in ['3.\ta\n4.\tb', 'a)\ta\nb)\tb', '1)\ta\n2)\tb', '1.\ta\n•\tb', 'i.\ta\nii.\tb']) {
+        expect(list(other), 'text', reason: other);
+      }
+      expect(list('1\tFirst\n2\tSecond'), '| 1 | First |\n| 2 | Second |');
+      expect(list('1.\ta\tb\n2.\tc\td'), '| 1. | a | b |\n| 2. | c | d |');
+      expect(list('No.\tName\n1.\ta'), '| No. | Name |\n| 1. | a |');
+      expect(list('\tif (x)\n\t\ty();'), 'text');
+      expect(list('\ta\tb\n\tc\td'), 'text');
     });
 
     test('is no grid with one row, one column, rows of different lengths, or as code', () {

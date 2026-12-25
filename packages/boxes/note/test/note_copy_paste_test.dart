@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart' show maxPasteHtmlChars;
 
 import '../../../noted_core/test/support/clipboard_html.dart';
 import 'note_editor_support.dart';
@@ -388,6 +389,15 @@ void main() {
       expect(p.blocks.first.type, 'table');
     }, variant: onWindows);
 
+    testWidgets('kept line breaks stay, and too long HTML gives the plain text', (t) async {
+      const text = 'Hi\nsecond line\nthird';
+      const html = '<div style="white-space: pre-wrap;"><b>Hi</b>\nsecond line\nthird</div>';
+      var p = await pasted(t, html: html, text: text);
+      expect(shape(p.blocks), ['paragraph: Hi{bold}\nsecond line\nthird']);
+      p = await pasted(t, html: '$html${' ' * maxPasteHtmlChars}', text: text);
+      expect(shape(p.blocks), ['paragraph: Hi', 'paragraph: second line', 'paragraph: third']);
+    }, variant: onWindows);
+
     testWidgets('nothing in the HTML is fetched', (t) async {
       final p = await pasted(
         t,
@@ -440,6 +450,46 @@ void main() {
       await p.caret([0, 8, 0], 1);
       await paste(p);
       expect(shape(p.blocks), [...before.take(1), 'table [Item, Tiles, Price, 120]', 'paragraph: end']);
+    }, variant: onWindows);
+
+    testWidgets('replace a selection that goes on outside the table, they fill no cells', (t) async {
+      useClipboard(t, cells);
+      final p = NotePage(t);
+      await p.pump([
+        block('paragraph', text: 'start'),
+        tableBlock([
+          ['a', 'b'],
+          ['c', 'd'],
+        ]),
+        block('paragraph', text: 'end'),
+      ]);
+      await p.edit();
+      final before = shape(p.blocks);
+      for (final selected in [
+        Selection(start: at([1, 0, 0], 0), end: at([2], 2)),
+        Selection(start: at([2], 2), end: at([1, 0, 0], 0)),
+      ]) {
+        p.editor.selection = selected;
+        await paste(p);
+        expect(shape(p.blocks), [
+          'paragraph: start',
+          'table [, , , ]',
+          'table [Item, Tiles, Price, 120]',
+          'paragraph: d',
+        ]);
+        expect(t.takeException(), isNull);
+        await undo(p);
+        expect(shape(p.blocks), before);
+      }
+    }, variant: onWindows);
+
+    testWidgets('of a list with its marks become the list', (t) async {
+      useClipboard(t, '•\tFirst\n•\tSecond');
+      final p = NotePage(t);
+      await p.pumpLines(['']);
+      await p.edit();
+      await paste(p);
+      expect(shape(p.blocks), ['bulleted_list: First', 'bulleted_list: Second']);
     }, variant: onWindows);
 
     testWidgets('a cell that starts with = stays text', (t) async {

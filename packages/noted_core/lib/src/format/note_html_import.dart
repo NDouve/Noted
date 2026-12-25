@@ -14,8 +14,8 @@ import 'note_markdown_import.dart' show isImportLink;
 // is its alternative text, and a link keeps its address by the import's rule
 // ([isImportLink]).
 
-/// The most characters read; the rest is left out.
-const int maxPasteHtmlChars = 5 * 1000 * 1000;
+/// The most characters read: about a second for the worst there is.
+const int maxPasteHtmlChars = 1000 * 1000;
 
 /// The most blocks made; null is returned for more.
 const int _maxBlocks = 20000;
@@ -32,24 +32,54 @@ const int _maxColumns = 100;
 /// The most cells of all tables; past it they become lines with tabs.
 const int _maxCells = 10000;
 
+/// The most text in the first row of a table, which is repeated in each part of
+/// a long one; with more it becomes lines with tabs.
+const int _maxHeaderChars = 16 * 1024;
+
+/// The most characters of all link addresses (each stretch of a link's text has
+/// its own copy); past it links are only their text.
+const int _maxLinkChars = 2 * 1000 * 1000;
+
+/// What the last [htmlToNoteBlocks] did: the characters and the open elements it
+/// looked at. For the tests that it stays in step with the size.
+int debugPasteHtmlWork = 0;
+
 /// Turns [html] (a page, a fragment, or the "HTML Format" of the Windows
 /// clipboard with its header) into the top-level blocks of a note document, as
 /// `markdownToNoteBlocks` does: headings, paragraphs with bold, italic,
 /// underline, strikethrough, code and links, bulleted, numbered and check
 /// lists, quotes, dividers and tables. Anything else becomes its text. Empty
-/// if there is none; null if it would be more blocks than a note should get.
-List<Map<String, Object?>>? htmlToNoteBlocks(String html) {
+/// if there is none.
+///
+/// Null if it is longer than [maxPasteHtmlChars] or would be more blocks than a
+/// note should get: the clipboard's plain text is then the one to paste. If
+/// there is no plain text, [partial] gives what is read up to there.
+///
+/// Text the page didn't show (`hidden`, `display: none`) is left out, unless
+/// there is no other.
+List<Map<String, Object?>>? htmlToNoteBlocks(String html, {bool partial = false}) {
+  debugPasteHtmlWork = 0;
   var text = html;
-  if (text.length > maxPasteHtmlChars) text = text.substring(0, maxPasteHtmlChars);
   final end = text.indexOf('\u0000');
   if (end >= 0) text = text.substring(0, end);
+  if (text.length > maxPasteHtmlChars) {
+    if (!partial) return null;
+    text = text.substring(0, maxPasteHtmlChars);
+  }
   if (text.startsWith('Version:')) {
     final start = text.indexOf('<');
     text = start < 0 ? '' : text.substring(start);
   }
-  final builder = _Builder(waitForFragment: text.contains('<!--StartFragment-->'));
-  _scan(text, builder);
-  return builder.finish();
+  _Builder read({required bool showHidden}) {
+    final builder = _Builder(waitForFragment: text.contains('<!--StartFragment-->'), showHidden: showHidden);
+    _scan(text, builder);
+    return builder;
+  }
+
+  final first = read(showHidden: false);
+  final blocks = first.finish(partial: partial);
+  if (blocks == null || blocks.isNotEmpty || !first.sawHidden) return blocks;
+  return read(showHidden: true).finish(partial: partial);
 }
 
 /// How much text [blocks] hold: the characters that are not white space.
@@ -103,6 +133,14 @@ int _solid(String s) {
 
 bool _isSpace(int c) => c == 0x20 || (c >= 0x09 && c <= 0x0D);
 
+bool _isBlank(String s) {
+  for (var i = 0; i < s.length; i++) {
+    final c = s.codeUnitAt(i);
+    if (!_isSpace(c) && c != 0xA0) return false;
+  }
+  return true;
+}
+
 // ---- Tab-separated text ---------------------------------------------------
 
 /// The rows of [text] if it is a grid of cells as a spreadsheet copies them:
@@ -149,6 +187,40 @@ List<List<String>>? tabSeparatedGrid(String text) {
   return rows;
 }
 
+/// Tab-separated [text] as blocks: a table for a grid ([tabSeparatedGrid]), and
+/// a list for one of two columns whose first is only the marks of a list, as
+/// editors copy it. Null if it is neither, or a cell is longer than a table's
+/// gets, or the marks aren't those a list of the note has (`3.`, `a)`): it is
+/// then text.
+List<Map<String, Object?>>? tabSeparatedBlocks(String text) {
+  final grid = tabSeparatedGrid(text);
+  if (grid == null) return null;
+  if (grid.first.length == 2 && grid.every((row) => _onlyMark.hasMatch(row.first))) {
+    final marks = [for (final row in grid) row.first.trim()];
+    final bullets = marks.every((m) => !_numberMark.hasMatch(m));
+    var next = 1;
+    if (!bullets && !marks.every((m) => m == '${next++}.')) return null;
+    return [
+      for (final row in grid)
+        {
+          'type': bullets ? 'bulleted_list' : 'numbered_list',
+          'data': <String, Object?>{
+            'delta': [
+              if (row.last.isNotEmpty) {'insert': row.last},
+            ],
+          },
+        },
+    ];
+  }
+  if (grid.any((row) => row.any((cell) => cell.length * 3 > noteCellMaxBytes))) return null;
+  return [noteTable(grid)];
+}
+
+final RegExp _onlyMark = RegExp(
+  r'^\s*(?:[·•◦▪▫‣⁃●○■□§*+\-–\uF0A7\uF0B7]|\(?(?:\d{1,4}|[a-zA-Z]|[ivxlcIVXLC]{1,6})[.)])\s*$',
+);
+final RegExp _numberMark = RegExp(r'[.)]$');
+
 /// The quote that ends the cell whose text starts at [i]: not doubled, and
 /// followed by a tab, a line end or the end.
 int? _closingQuote(String text, int i) {
@@ -173,7 +245,10 @@ int? _closingQuote(String text, int i) {
 void _scan(String s, _Builder out) {
   final n = s.length;
   var i = 0;
+  var seen = 0;
   while (i < n) {
+    debugPasteHtmlWork += i - seen + 1;
+    seen = i;
     if (s.codeUnitAt(i) != 0x3C) {
       final next = s.indexOf('<', i);
       final end = next < 0 ? n : next;
@@ -220,6 +295,7 @@ void _scan(String s, _Builder out) {
     }
     out.startTag(name, attributes);
   }
+  debugPasteHtmlWork += n - seen;
 }
 
 const Set<String> _skipped = {'script', 'style', 'title', 'noscript', 'template', 'svg', 'iframe', 'object', 'xml'};
@@ -245,7 +321,7 @@ bool _endsName(int c) => _isSpace(c) || c == 0x2F || c == 0x3E;
 
 /// The attributes this needs; the others are passed over.
 const Set<String> _wanted = {
-  'href', 'style', 'class', 'alt', 'type', 'checked', 'role', 'aria-checked', 'colspan', 'rowspan', 'src', //
+  'href', 'style', 'class', 'alt', 'type', 'checked', 'role', 'aria-checked', 'colspan', 'rowspan', 'src', 'hidden', //
 };
 
 /// Reads the attributes from [i] into [out]; returns where the tag ends.
@@ -332,6 +408,19 @@ final Map<String, String> _named = () {
 
 // ---- Builder --------------------------------------------------------------
 
+/// What CSS's `white-space` does with spaces and line breaks: one space for
+/// them, all kept, or only the line breaks kept.
+enum _Space { collapse, keep, lines }
+
+/// What all blocks of a paste share a limit of.
+class _Limits {
+  /// How many empty cells the spans may still make: a short tag can ask for
+  /// very many.
+  int spanCells = _maxCells;
+
+  int linkChars = _maxLinkChars;
+}
+
 /// The marks of a stretch of text.
 class _Style {
   const _Style({
@@ -341,15 +430,23 @@ class _Style {
     this.strike = false,
     this.code = false,
     this.href,
-    this.pre = false,
+    this.space = _Space.collapse,
+    this.codeBlock = false,
+    this.hidden = false,
     this.marker = false,
   });
 
   final bool bold, italic, underline, strike, code;
   final String? href;
 
-  /// White space stays as it is.
-  final bool pre;
+  /// What becomes of white space.
+  final _Space space;
+
+  /// Inside a block of code: the blocks in it are its lines.
+  final bool codeBlock;
+
+  /// Not shown, nor anything in it.
+  final bool hidden;
 
   /// This is the bullet or number Word writes out before an item.
   final bool marker;
@@ -361,7 +458,9 @@ class _Style {
     bool? strike,
     bool? code,
     String? href,
-    bool? pre,
+    _Space? space,
+    bool? codeBlock,
+    bool? hidden,
     bool? marker,
   }) => _Style(
     bold: bold ?? this.bold,
@@ -370,7 +469,9 @@ class _Style {
     strike: strike ?? this.strike,
     code: code ?? this.code,
     href: href ?? this.href,
-    pre: pre ?? this.pre,
+    space: space ?? this.space,
+    codeBlock: codeBlock ?? this.codeBlock,
+    hidden: hidden ?? this.hidden,
     marker: marker ?? this.marker,
   );
 
@@ -382,21 +483,27 @@ class _Style {
       code == o.code &&
       href == o.href;
 
-  Map<String, Object?> attributes({required bool heading}) => {
+  Map<String, Object?> attributes({required bool heading, required bool link}) => {
     if (bold && !heading) 'bold': true,
     if (italic) 'italic': true,
-    if (underline && href == null) 'underline': true,
+    if (underline && !link) 'underline': true,
     if (strike) 'strikethrough': true,
     if (code) 'code': true,
-    'href': ?href,
+    if (link) 'href': href,
   };
 }
 
 /// An open element.
 class _Open {
-  _Open(this.tag, this.style);
+  _Open(this.tag, this.style, {this.implied = false, this.outer = const {}});
   final String tag;
   final _Style style;
+
+  /// A table that only its rows or cells tell of.
+  final bool implied;
+
+  /// The elements past the limit that a hidden one is in.
+  final Map<String, int> outer;
 }
 
 /// The text of one block, as it comes.
@@ -409,7 +516,8 @@ class _Text {
   int _breaks = 0;
   _Style _spaceStyle = const _Style();
 
-  bool get isEmpty => runs.isEmpty;
+  /// There is more than white space.
+  bool hasText = false;
 
   void _write(String s, _Style style) {
     if (runs.isNotEmpty && runs.last.$2.sameMarks(style)) {
@@ -432,12 +540,25 @@ class _Text {
   }
 
   void add(String s, _Style style) {
-    if (style.pre) {
-      if (s.isEmpty) return;
-      _pending();
-      _write(s.replaceAll(_lineBreak, '\n').replaceAll('\u00A0', ' '), style);
-      return;
+    debugPasteHtmlWork += s.length;
+    switch (style.space) {
+      case _Space.collapse:
+        _addWords(s, style);
+      case _Space.lines:
+        final lines = s.split(_lineBreak);
+        for (var i = 0; i < lines.length; i++) {
+          if (i > 0) lineBreak();
+          _addWords(lines[i], style);
+        }
+      case _Space.keep:
+        if (s.isEmpty) return;
+        _pending();
+        hasText = hasText || !_isBlank(s);
+        _write(s.replaceAll(_lineBreak, '\n').replaceAll('\u00A0', ' '), style);
     }
+  }
+
+  void _addWords(String s, _Style style) {
     var i = 0;
     while (i < s.length) {
       final c = s.codeUnitAt(i);
@@ -452,8 +573,10 @@ class _Text {
         i++;
       }
       final word = s.substring(start, i).replaceAll('\u00A0', ' ');
-      if (runs.isEmpty && word.trim().isEmpty) continue;
+      final blank = _isBlank(word);
+      if (runs.isEmpty && blank) continue;
       _pending();
+      hasText = hasText || !blank;
       _write(word, style);
     }
   }
@@ -465,13 +588,35 @@ class _Text {
     if (_breaks == 0) _breaks = 1;
   }
 
-  List<Map<String, Object?>> delta({bool heading = false}) {
+  /// Without the empty lines before the text and the white space after it.
+  List<Map<String, Object?>> delta(_Limits limits, {bool heading = false}) {
+    if (!hasText) return [];
+    final texts = [for (final run in runs) '${run.$1}'];
+    var first = 0;
+    var from = 0;
+    search:
+    for (var r = 0; r < texts.length; r++) {
+      for (var i = 0; i < texts[r].length; i++) {
+        final c = texts[r].codeUnitAt(i);
+        if (!_isSpace(c)) break search;
+        if (c == 0x0A) (first, from) = (r, i + 1);
+      }
+    }
+    var last = texts.length - 1;
+    while (_isBlank(texts[last])) {
+      last--;
+    }
     final out = <Map<String, Object?>>[];
-    for (var i = 0; i < runs.length; i++) {
-      var text = '${runs[i].$1}';
-      if (i == runs.length - 1) text = text.trimRight();
+    for (var r = first; r <= last; r++) {
+      var text = texts[r];
+      debugPasteHtmlWork += text.length + 1;
+      if (r == last) text = text.trimRight();
+      if (r == first) text = text.substring(from);
       if (text.isEmpty) continue;
-      final attributes = runs[i].$2.attributes(heading: heading);
+      final href = runs[r].$2.href;
+      final link = href != null && limits.linkChars >= href.length;
+      if (link) limits.linkChars -= href.length;
+      final attributes = runs[r].$2.attributes(heading: heading, link: link);
       out.add({'insert': text, if (attributes.isNotEmpty) 'attributes': attributes});
     }
     return out;
@@ -480,13 +625,16 @@ class _Text {
 
 /// An open table: its cells by row, and the ones a cell above reaches into.
 class _Table {
+  _Table(this._limits);
+
+  final _Limits _limits;
   final List<List<_Text>> rows = [];
+
+  /// The caption, and any text that is in no cell.
+  final _Text caption = _Text();
+
   final Map<int, int> _reach = {};
   _Text? cell;
-
-  /// How many empty cells the spans may still make: a short tag can ask for
-  /// very many.
-  int _spare = _maxCells;
 
   void row() {
     cell = null;
@@ -497,7 +645,7 @@ class _Table {
   // Cells that a cell of an earlier row covers.
   void _covered() {
     final row = rows.last;
-    while (row.length < _maxColumns && (_reach[row.length] ?? 0) > 0 && _spare-- > 0) {
+    while (row.length < _maxColumns && (_reach[row.length] ?? 0) > 0 && _limits.spanCells-- > 0) {
       _reach[row.length] = _reach[row.length]! - 1;
       row.add(_Text());
     }
@@ -510,7 +658,7 @@ class _Table {
     for (var i = 0; i < columns; i++) {
       if (depth > 1) _reach[row_.length] = depth - 1;
       row_.add(i == 0 ? text : _Text());
-      if (row_.length >= _maxColumns || _spare-- <= 0) break;
+      if (row_.length >= _maxColumns || _limits.spanCells-- <= 0) break;
     }
     _covered();
     cell = text;
@@ -518,7 +666,13 @@ class _Table {
 }
 
 class _Builder {
-  _Builder({required bool waitForFragment}) : _listening = !waitForFragment;
+  _Builder({required bool waitForFragment, required this.showHidden}) : _listening = !waitForFragment;
+
+  /// Whether what the page hides is read too, and whether there was any.
+  final bool showHidden;
+  bool sawHidden = false;
+
+  final _Limits _limits = _Limits();
 
   bool _listening;
   final List<Map<String, Object?>> _blocks = [];
@@ -527,8 +681,10 @@ class _Builder {
   final List<Map<String, Object?>> _items = [];
 
   final List<_Open> _stack = [];
-  // Elements past [_maxOpen], whose end tags are to be passed over.
-  int _deeper = 0;
+
+  /// The open elements past [_maxOpen], by tag. They only pass their text on, in
+  /// lines of its own for a block.
+  Map<String, int> _deep = {};
 
   _Text _text = _Text();
 
@@ -561,24 +717,35 @@ class _Builder {
   }
 
   void text(String s) {
-    if (!_listening || s.isEmpty) return;
+    if (!_listening || _tooMany || s.isEmpty) return;
     final style = _style;
+    if (style.hidden) return;
     if (style.marker) {
       _marker?.write(s);
       return;
     }
+    if (_table != null && _table!.cell == null) {
+      if (_isBlank(s)) return; // between two cells
+      _leaveImplied();
+    }
     final table = _table;
-    if (table != null && table.cell == null) return; // between two cells
-    (table?.cell ?? _text).add(s, style);
+    (table == null ? _text : table.cell ?? table.caption).add(s, style);
+  }
+
+  // Something that is in no cell ends a table without a tag of its own.
+  void _leaveImplied() {
+    final at = _stack.indexWhere((e) => e.implied);
+    if (at >= 0) _popTo(at);
   }
 
   // The end of a line of text, wherever it is.
   void _blockEdge() {
+    if (_style.hidden) return;
     final cell = _table?.cell;
     if (cell != null) {
       cell.newLine();
     } else if (_table == null) {
-      if (_lists.isNotEmpty && _kind != null || _inPre) {
+      if (_lists.isNotEmpty && _kind != null || _style.codeBlock) {
         // More of the same item.
         _text.newLine();
       } else {
@@ -587,11 +754,9 @@ class _Builder {
     }
   }
 
-  bool get _inPre => _stack.any((e) => e.tag == 'pre');
-
   void _flush() {
     final heading = _kind == 'heading';
-    final delta = _text.delta(heading: heading);
+    final delta = _text.delta(_limits, heading: heading);
     final marker = _marker;
     var kind = _kind ?? (_quotes > 0 ? 'quote' : 'paragraph');
     if (marker != null && kind == 'bulleted_list' && _numbered.hasMatch('$marker'.trim())) kind = 'numbered_list';
@@ -610,7 +775,7 @@ class _Builder {
     // An item goes into the last one that is less deep.
     final at = depth < _items.length ? depth : _items.length;
     _items.length = at;
-    _count();
+    if (!_count()) return;
     if (at == 0) {
       _blocks.add(block);
     } else {
@@ -622,54 +787,78 @@ class _Builder {
   static final RegExp _numbered = RegExp(r'^\(?(\d+|[a-zA-Z]|[ivxlcIVXLC]+)[.)]');
 
   int _made = 0;
-  void _count() {
-    if (++_made > _maxBlocks) _tooMany = true;
+  // Whether there is room for one more.
+  bool _count() {
+    if (!_tooMany && ++_made > _maxBlocks) _tooMany = true;
+    return !_tooMany;
   }
 
   void _add(Map<String, Object?> block) {
     _items.clear();
-    if (_tooMany) return;
-    _count();
-    _blocks.add(block);
+    if (_count()) _blocks.add(block);
   }
 
   void startTag(String tag, Map<String, String> a) {
     if (_tooMany) return;
-    final css = a['style'] ?? '';
     switch (tag) {
       case 'br':
-        if (_listening && !(_table != null && _table!.cell == null)) (_table?.cell ?? _text).lineBreak();
+        if (_listening && !_style.hidden && (_table == null || _table!.cell != null)) {
+          (_table?.cell ?? _text).lineBreak();
+        }
         return;
       case 'hr':
-        if (_listening && _table == null) {
+        if (_listening && !_style.hidden && _table == null) {
           _flush();
           _add({'type': 'divider'});
         }
         return;
       case 'img':
+        if (_marks(tag, a).style.hidden) return;
         final alt = (a['alt'] ?? '').trim();
         if (alt.isNotEmpty) text(alt);
         if (_listening && isImportLink(a['src'])) _picture ??= a['src']!.trim();
         return;
       case 'input':
-        if ((a['type'] ?? '').toLowerCase() == 'checkbox' && _table == null) _check(a.containsKey('checked'));
+        if (!_style.hidden && (a['type'] ?? '').toLowerCase() == 'checkbox' && _table == null) {
+          _check(a.containsKey('checked'));
+        }
         return;
       case 'wbr' || 'col' || 'meta' || 'link' || 'base' || 'source' || 'area' || 'embed' || 'param' || 'track':
         return;
     }
 
-    if (_isBlock(tag)) _closeImplied(tag);
-    var style = _marks(tag, a, css);
+    if (_isBlock(tag)) {
+      _closeImplied(tag);
+      if (!_isTablePart(tag) && _table != null && _table!.cell == null) _leaveImplied();
+    }
+    final (:style, :wordLevel, :pre) = _marks(tag, a);
+    if (style.hidden) {
+      if (_isBlock(tag) && (_deep['p'] ?? 0) > 0) _blockEdge(); // ends it
+      // Only what ends it matters. At most one is past the limit.
+      if (_style.hidden && _stack.length >= _maxOpen) {
+        _deep[tag] = (_deep[tag] ?? 0) + 1;
+      } else {
+        _stack.add(_Open(tag, style, outer: _deep));
+        _deep = {};
+      }
+      return;
+    }
+    if (_isTooDeep(tag)) {
+      _deep[tag] = (_deep[tag] ?? 0) + 1;
+      if (_isBlock(tag)) _blockEdge();
+      return;
+    }
     switch (tag) {
       case 'table':
-        if (_table == null) {
-          _endItem();
-          _table = _Table();
-        } else {
-          _innerTables++;
-        }
+        _openTable();
       case 'tr' || 'td' || 'th':
+        if (_table == null) {
+          _openTable();
+          _stack.add(_Open('table', _style, implied: true));
+        }
         _cellTag(tag, a);
+      case 'caption' when _table != null && _innerTables == 0 && _table!.cell == null:
+        _table!.cell = _table!.caption..newLine();
       case 'ul' || 'ol' || 'menu' || 'dir':
         if (_table != null) {
           _blockEdge();
@@ -691,38 +880,39 @@ class _Builder {
       case 'h1' || 'h2' || 'h3' || 'h4' || 'h5' || 'h6':
         _blockEdge();
         if (_table == null && _lists.isEmpty) _heading(int.parse(tag[1]));
-      case 'pre':
-        _blockEdge();
       default:
         if (_isBlock(tag)) {
           _blockEdge();
-          if (css.contains('mso-list') && _table == null) {
-            final level = _wordLevel.firstMatch(css);
-            if (level != null) {
-              _item(numbered: false, level: int.parse(level.group(1)!));
-              _marker = StringBuffer();
-            }
+          if (wordLevel != null && _table == null) {
+            _item(numbered: false, level: wordLevel);
+            _marker = StringBuffer();
           } else if (_table == null && _lists.isEmpty && a['class'] == 'MsoTitle') {
             _heading(1);
           }
         }
     }
-    if (_stack.length >= _maxOpen) {
-      _deeper++;
-      return;
-    }
     // A code editor's copy: lines of its own in a block that keeps the spaces.
-    final pre = tag == 'pre' || (_isBlock(tag) && _pre.hasMatch(css));
-    if (pre) style = style.with_(pre: true, code: true);
-    _stack.add(_Open(pre ? 'pre' : tag, style));
-    if (pre && tag != 'pre') _aliases.add(tag);
+    final code = tag == 'pre' || (pre && _isBlock(tag));
+    _stack.add(_Open(tag, code ? style.with_(code: true, codeBlock: true) : style));
   }
 
-  // The real tags of the blocks taken as `pre`, innermost last.
-  final List<String> _aliases = [];
+  // Whether [tag] opens past the limit. A table needs room for its rows and
+  // cells; without it they are lines, as those of a table past the limit.
+  bool _isTooDeep(String tag) {
+    if (_stack.length >= _maxOpen || (_isTablePart(tag) && (_deep['table'] ?? 0) > 0)) return true;
+    return _table == null && _isTablePart(tag) && _stack.length > _maxOpen - 6;
+  }
 
-  static final RegExp _wordLevel = RegExp(r'mso-list:[^;]*\blevel(\d)');
-  static final RegExp _pre = RegExp(r'white-space:\s*pre\s*(;|$)');
+  void _openTable() {
+    if (_table == null) {
+      _endItem();
+      _table = _Table(_limits);
+    } else {
+      _innerTables++;
+    }
+  }
+
+  static final RegExp _wordLevel = RegExp(r'\blevel(\d)');
 
   void _heading(int level) {
     _kind = 'heading';
@@ -737,7 +927,7 @@ class _Builder {
 
   // The item (or paragraph) being written is one to tick off.
   void _check(bool checked) {
-    if (!_text.isEmpty) return;
+    if (_text.hasText) return;
     if (_kind == null) _depth = 0;
     _kind = 'todo_list';
     _data = {'checked': checked};
@@ -752,10 +942,6 @@ class _Builder {
     if (_innerTables > 0) {
       _table!.cell?.newLine();
       return;
-    }
-    if (_table == null) {
-      _endItem();
-      _table = _Table();
     }
     final table = _table!;
     if (tag == 'tr') {
@@ -774,34 +960,47 @@ class _Builder {
   void endTag(String tag) {
     if (_tooMany) return;
     if (tag == 'br') return startTag('br', const {});
-    if (tag == 'p' && !_stack.any((e) => e.tag == 'p')) return _blockEdge();
-    if (_deeper > 0) {
-      _deeper--;
+    final deep = _deep[tag] ?? 0;
+    if (deep > 0) {
+      _deep[tag] = deep - 1;
+      if (deep == 1) {
+        // What was left open in it is closed too.
+        if (tag == 'table') _tableParts.forEach(_deep.remove);
+        if (tag == 'ul' || tag == 'ol') _deep.remove('li');
+      }
       if (_isBlock(tag)) _blockEdge();
       return;
     }
     var at = _stack.length - 1;
-    var alias = _aliases.length - 1;
     while (at >= 0) {
+      debugPasteHtmlWork++;
       final open = _stack[at].tag;
       if (open == tag) break;
-      if (open == 'pre') {
-        if (alias >= 0 && _aliases[alias] == tag) break;
-        alias--;
-      }
       // A cell's content can't close what is around the table.
-      if ((open == 'td' || open == 'th') && !_isTablePart(tag)) return;
+      if ((open == 'td' || open == 'th') && !_isTablePart(tag)) {
+        at = -1;
+        break;
+      }
       at--;
     }
-    if (at < 0) return;
-    if (_isBlock(tag)) _endOf(tag);
-    while (_stack.length > at) {
-      final gone = _stack.removeLast();
-      if (gone.tag == 'pre' && _aliases.isNotEmpty) _aliases.removeLast();
-      if (gone.tag != tag) _left(gone.tag);
+    if (at < 0) {
+      if (tag == 'p') _blockEdge();
+      return;
     }
-    _left(tag);
-    if (tag == 'pre') _blockEdge();
+    _popTo(at + 1);
+    if (_isBlock(tag)) _endOf(tag);
+    _popTo(at);
+  }
+
+  // Closes the open elements from [length] on, the innermost first.
+  void _popTo(int length) {
+    while (_stack.length > length) {
+      final gone = _stack.removeLast();
+      _deep = gone.style.hidden ? gone.outer : {};
+      if (gone.style.hidden) continue;
+      _left(gone.tag);
+      if (gone.style.codeBlock && !_style.codeBlock) _blockEdge();
+    }
   }
 
   // The text before the end tag [tag] is a block of its own.
@@ -827,13 +1026,19 @@ class _Builder {
         }
       case 'td' || 'th':
         if (_innerTables == 0) _table?.cell = null;
+      case 'caption':
+        final table = _table;
+        if (_innerTables == 0 && table != null && identical(table.cell, table.caption)) table.cell = null;
       case 'ul' || 'ol' || 'menu' || 'dir':
         if (_table == null && _lists.isNotEmpty) {
           _flush();
           _lists.removeLast();
         }
       case 'blockquote':
-        if (_table == null && _quotes > 0) _quotes--;
+        if (_table == null && _quotes > 0) {
+          _blockEdge();
+          _quotes--;
+        }
     }
   }
 
@@ -845,30 +1050,36 @@ class _Builder {
       ends = const {'li'};
       stops = const {'ul', 'ol', 'menu', 'dir', 'table', 'td', 'th'};
     } else if (tag == 'tr') {
-      ends = const {'tr', 'td', 'th'};
+      ends = const {'tr', 'td', 'th', 'caption'};
       stops = const {'table'};
     } else if (tag == 'td' || tag == 'th') {
-      ends = const {'td', 'th'};
+      ends = const {'td', 'th', 'caption'};
       stops = const {'table', 'tr'};
     } else {
       ends = const {'p'};
       stops = const {'li', 'td', 'th', 'table', 'div', 'blockquote', 'body'};
     }
+    if (_deep.isNotEmpty && stops.any((t) => (_deep[t] ?? 0) > 0)) return;
     var cut = -1;
     for (var i = _stack.length - 1; i >= 0; i--) {
+      debugPasteHtmlWork++;
       if (stops.contains(_stack[i].tag)) break;
       if (ends.contains(_stack[i].tag)) cut = i;
     }
     if (cut < 0) return;
+    _popTo(cut + 1);
     if (tag != 'tr' && tag != 'td' && tag != 'th') _blockEdge();
-    while (_stack.length > cut) {
-      final gone = _stack.removeLast().tag;
-      if (gone == 'pre' && _aliases.isNotEmpty) _aliases.removeLast();
-      _left(gone);
-    }
+    _popTo(cut);
   }
 
-  _Style _marks(String tag, Map<String, String> a, String css) {
+  // The style of the element [tag] in the open ones, the level it gives its line
+  // in a Word list, and whether it is one of the kind code is in.
+  ({_Style style, int? wordLevel, bool pre}) _marks(String tag, Map<String, String> a) {
+    final css = a['style'] ?? '';
+    debugPasteHtmlWork += css.length;
+    var hidden = a.containsKey('hidden');
+    int? wordLevel;
+    var pre = false;
     var s = switch (tag) {
       'b' || 'strong' => _style.with_(bold: true),
       'i' || 'em' || 'cite' || 'dfn' || 'var' => _style.with_(italic: true),
@@ -876,9 +1087,9 @@ class _Builder {
       's' || 'strike' || 'del' => _style.with_(strike: true),
       'code' || 'kbd' || 'samp' || 'tt' => _style.with_(code: true),
       'a' when isImportLink(a['href']) => _style.with_(href: a['href']!.trim()),
+      'pre' => _style.with_(space: _Space.keep),
       _ => _style,
     };
-    if (css.isEmpty) return s;
     for (final part in css.split(';')) {
       final colon = part.indexOf(':');
       if (colon < 0) continue;
@@ -892,17 +1103,45 @@ class _Builder {
         case 'text-decoration' || 'text-decoration-line':
           if (value.contains('underline')) s = s.with_(underline: true);
           if (value.contains('line-through')) s = s.with_(strike: true);
-        case 'mso-list' when value == 'ignore':
-          s = s.with_(marker: true);
+        case 'mso-list':
+          if (value == 'ignore') s = s.with_(marker: true);
+          final level = _wordLevel.firstMatch(value);
+          if (level != null) wordLevel = int.parse(level.group(1)!);
+        case 'display':
+          hidden = _keyword(value) == 'none';
+        case 'white-space' || 'white-space-collapse':
+          final keyword = _keyword(value);
+          pre = keyword == 'pre';
+          s = s.with_(
+            space: switch (keyword) {
+              'pre' || 'pre-wrap' || 'break-spaces' || 'preserve' => _Space.keep,
+              'pre-line' || 'preserve-breaks' => _Space.lines,
+              'inherit' || 'unset' => _style.space,
+              _ => _Space.collapse,
+            },
+          );
       }
     }
-    return s;
+    if (hidden) sawHidden = true;
+    if (hidden && !showHidden) s = s.with_(hidden: true);
+    return (style: s, wordLevel: wordLevel, pre: pre);
   }
+
+  // The first word of a value, without "!important" or a second keyword.
+  static String _keyword(String value) => _word.stringMatch(value) ?? '';
+  static final RegExp _word = RegExp('^[a-z-]+');
 
   void _endTable() {
     final table = _table;
     _table = null;
     if (table == null) return;
+    final caption = table.caption.delta(_limits);
+    if (caption.isNotEmpty) {
+      _add({
+        'type': 'paragraph',
+        'data': <String, Object?>{'delta': caption},
+      });
+    }
     final rows = [
       for (final r in table.rows)
         if (r.isNotEmpty) r,
@@ -910,23 +1149,24 @@ class _Builder {
     var columns = 0;
     for (final r in rows) {
       var width = r.length;
-      while (width > 0 && r[width - 1].isEmpty) {
+      while (width > 0 && !r[width - 1].hasText) {
         width--;
       }
       if (width > columns) columns = width;
     }
-    while (rows.isNotEmpty && rows.last.every((c) => c.isEmpty)) {
+    while (rows.isNotEmpty && rows.last.every((c) => !c.hasText)) {
       rows.removeLast();
     }
     if (rows.isEmpty || columns == 0) return;
     _cells += rows.length * columns;
-    if ((rows.length == 1 && columns == 1) || _cells > _maxCells) {
+    final header = rows.first.fold(0, (n, c) => n + c.runs.fold(0, (n, run) => n + run.$1.length));
+    if ((rows.length == 1 && columns == 1) || _cells > _maxCells || header > _maxHeaderChars) {
       // A frame around a text, or more than a note should get as tables.
       for (final r in rows) {
         final line = <Map<String, Object?>>[];
         for (var c = 0; c < columns && c < r.length; c++) {
           if (c > 0) line.add({'insert': '\t'});
-          line.addAll(r[c].delta());
+          line.addAll(r[c].delta(_limits));
         }
         if (line.any((op) => _solid(op['insert']! as String) > 0)) {
           _add({
@@ -943,7 +1183,7 @@ class _Builder {
     for (var c = 0; c < columns; c++) {
       for (var r = 0; r < rows.length; r++) {
         if (c >= rows[r].length) continue;
-        final delta = rows[r][c].delta();
+        final delta = rows[r][c].delta(_limits);
         if (delta.isEmpty) continue;
         final first = delta.first;
         // Text, not a formula of the note's own ([tableCellText]).
@@ -956,10 +1196,10 @@ class _Builder {
     splitNoteTable(grid).forEach(_add);
   }
 
-  List<Map<String, Object?>>? finish() {
+  List<Map<String, Object?>>? finish({required bool partial}) {
     if (_table != null) _endTable();
     _flush();
-    if (_tooMany) return null;
+    if (_tooMany && !partial) return null;
     final picture = _picture;
     if (_blocks.isEmpty && picture != null) {
       // Only a picture without a description: its address, not fetched.
@@ -981,7 +1221,9 @@ class _Builder {
   }
 }
 
-bool _isTablePart(String tag) => const {'table', 'tbody', 'thead', 'tfoot', 'tr', 'td', 'th', 'caption'}.contains(tag);
+const Set<String> _tableParts = {'table', 'tbody', 'thead', 'tfoot', 'tr', 'td', 'th', 'caption'};
+
+bool _isTablePart(String tag) => _tableParts.contains(tag);
 
 bool _isBlock(String tag) => const {
   'p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'menu', 'dir', 'li', 'blockquote', 'pre', 'table', //

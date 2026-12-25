@@ -112,7 +112,7 @@ Future<void> _asOneStep(EditorState editor, Future<void> Function() change) asyn
 List<Object?>? _blocksOf(String? html, String? text) {
   final hasText = text != null && text.trim().isNotEmpty;
   if (html != null) {
-    final blocks = htmlToNoteBlocks(html);
+    final blocks = htmlToNoteBlocks(html, partial: !hasText);
     if (blocks != null && blocks.isNotEmpty) {
       if (!hasText) return blocks;
       // Without any formatting the text itself is the better copy: it has the
@@ -120,11 +120,7 @@ List<Object?>? _blocksOf(String? html, String? text) {
       if (blocks.any(_formatted) && noteBlocksTextLength(blocks) >= plainCopyTextLength(text)) return blocks;
     }
   }
-  if (!hasText) return null;
-  final grid = tabSeparatedGrid(text);
-  // A table's cell is cut at a length; such a text is pasted as it is.
-  if (grid == null || grid.any((row) => row.any((cell) => cell.length * 3 > noteCellMaxBytes))) return null;
-  return [noteTable(grid)];
+  return hasText ? tabSeparatedBlocks(text) : null;
 }
 
 bool _formatted(Map<String, Object?> block) {
@@ -311,6 +307,8 @@ Future<bool> _fillCells(EditorState editor, Node source) async {
   final cell = line?.parent;
   final table = cell?.parent;
   if (cell?.type != NoteFormat.tableCellType || table?.type != TableBlockKeys.type) return false;
+  // A selection that goes on outside the table is replaced, as any other.
+  if (!identical(editor.getNodeAtPath(caret!.end.path)?.parent?.parent, table)) return false;
 
   Map<(int, int), Node> cellsOf(Node table) => {
     for (final c in table.children)
