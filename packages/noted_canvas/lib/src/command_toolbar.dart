@@ -629,6 +629,7 @@ class ToolbarEntry extends StatelessWidget {
       itemBuilder: (_) => [
         for (final item in items)
           NotedMenuItem.forCommand(item, showCheck: true),
+        if (c.whileEditing) const NotedMenuEscape(),
       ],
     );
   }
