@@ -27,6 +27,7 @@ final class CarriedSelection {
     final after = _blocksOf(root);
     if (after.isEmpty) return Selection.collapsed(Position(path: [0]));
     final same = _sameBlocks(_before, after);
+    _found.clear();
     final end = _carry(selection.end, after, same);
     if (selection.isCollapsed) return Selection.collapsed(end);
     final now = Selection(
@@ -96,60 +97,93 @@ final class CarriedSelection {
     if (at < 0) return _end(after.last);
     final old = _before[at];
     if (old.isBlank) {
-      final to = _blank(at, after, same[at]);
+      final to = _blank(at, after, same);
       if (to != null) return _in(after[to], 0);
     } else if (same[at] case final to?) {
       return _in(after[to], p.offset);
     }
 
-    // Its block changed: the one that shares the most with it.
-    final taken = same.values.toSet();
-    final others = [
-      for (var i = 0; i < after.length; i++)
-        if (!taken.contains(i)) after[i],
-    ];
-    _Block? best;
-    var most = 0.0;
-    var budget = _budget;
-    for (final b in others) {
-      budget -= old.text.length * b.text.length;
-      final share = _share(old.text, b.text, deep: budget >= 0);
-      if (share > most) {
-        best = b;
-        most = share;
-      }
-    }
+    // Its block changed.
+    final best = old.isBlank ? null : _changed(at, after, same);
     if (best == null) {
       // None is surely it, so it went: beside it, in a block that was there
-      // before, never in one that arrived.
+      // before, changed or not, never in one that arrived.
       for (var i = at - 1; i >= 0; i--) {
-        if (same[i] case final to?) return _end(after[to]);
+        final to = same[i] ?? _changed(i, after, same);
+        if (to != null) return _end(after[to]);
       }
       for (var i = at + 1; i < _before.length; i++) {
-        if (same[i] case final to?) return _in(after[to], 0);
+        final to = same[i] ?? _changed(i, after, same);
+        if (to != null) return _in(after[to], 0);
       }
-      // Nothing of the old note is left.
-      best =
-          after.where((b) => b.isBlank).firstOrNull ??
-          after[math.min(at, after.length - 1)];
+      // Nothing of the old note is surely left: on a line of its own, else after
+      // the block most like it or one beside it.
+      for (final b in after) {
+        if (b.isBlank) return _in(b, 0);
+      }
+      for (final i in [at, at - 1, at + 1]) {
+        if (i < 0 || i >= _before.length) continue;
+        final text = _before[i].text;
+        final (to, most) = _most(after, (b) => _alike(text, b.text));
+        if (most > 0) return _end(after[to]);
+      }
+      return _end(after[math.min(at, after.length - 1)]);
     }
+    final text = after[best].text;
     final offset = p.offset.clamp(0, old.text.length);
-    final near = _moved(old.text, best.text, offset);
-    return _in(best, _between(old.text, best.text, offset, near) ?? near);
+    final near = _moved(old.text, text, offset);
+    return _in(after[best], _between(old.text, text, offset, near) ?? near);
+  }
+
+  // Which block of [after] is the one that was at [at], with other text now: the
+  // one that shares the most with it; null when none surely is.
+  int? _changed(int at, List<_Block> after, Map<int, int> same) {
+    if (_found.containsKey(at)) return _found[at];
+    final old = _before[at].text;
+    final taken = same.values.toSet();
+    var budget = _budget;
+    final (to, most) = _most(after, (b) {
+      budget -= old.length * b.text.length;
+      return _share(old, b.text, deep: budget >= 0);
+    }, but: taken);
+    return _found[at] = most > 0 ? to : null;
+  }
+
+  // What [_changed] found, for the note [into] was last asked about.
+  final Map<int, int?> _found = {};
+
+  // The first block with the highest [score], and that score.
+  static (int, double) _most(
+    List<_Block> blocks,
+    double Function(_Block) score, {
+    Set<int> but = const {},
+  }) {
+    var best = 0;
+    var most = 0.0;
+    for (final (i, b) in blocks.indexed) {
+      if (but.contains(i)) continue;
+      final s = score(b);
+      if (s <= most) continue;
+      best = i;
+      most = s;
+    }
+    return (best, most);
   }
 
   // Which blank block of [after] is the one that was at [at]: the one between the
-  // same neighbours, [mapped] when others are as good; null when there is none.
-  int? _blank(int at, List<_Block> after, int? mapped) {
-    bool alike(_Block? a, _Block? b) =>
-        a == null || b == null ? a == b : a.like(b);
+  // same neighbours, changed or not, the one [same] names when others are as
+  // good; null when there is none.
+  int? _blank(int at, List<_Block> after, Map<int, int> same) {
+    final mapped = same[at];
     int score(int i) =>
-        (alike(_before.elementAtOrNull(at + 1), after.elementAtOrNull(i + 1))
-            ? 1
-            : 0) +
-        (alike(at == 0 ? null : _before[at - 1], i == 0 ? null : after[i - 1])
-            ? 1
-            : 0);
+        [-1, 1].where((step) {
+          final a = at + step;
+          final b = i + step;
+          final noneThen = a < 0 || a >= _before.length;
+          final noneNow = b < 0 || b >= after.length;
+          if (noneThen || noneNow) return noneThen && noneNow;
+          return _before[a].like(after[b]) || _changed(a, after, same) == b;
+        }).length;
     var best = mapped;
     var most = mapped == null ? -1 : score(mapped);
     for (var i = 0; i < after.length; i++) {
@@ -170,6 +204,10 @@ final class CarriedSelection {
     final enough = edges == shorter || (most >= 3 && most * 2 >= shorter);
     return enough ? 2 * most / (a.length + b.length) : 0;
   }
+
+  // As [_share], however little that is.
+  static double _alike(String a, String b) =>
+      a.isEmpty ? 0 : 2 * _shared(a, b) / (a.length + b.length);
 
   // The length of the longest part [a] and [b] have in common.
   static int _run(String a, String b) {

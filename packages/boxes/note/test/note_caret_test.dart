@@ -58,6 +58,11 @@ void main() {
     ('on a blank line with another above', 'a\n\nb\n|\nc', 'b\n|\nc'),
     ('on a blank line that went', 'a\n|\nb', 'a|\nx\nb'),
     ('on a blank line that went, the first', '|\nb', 'x\n|b'),
+    ('on a blank line that went, the one above changed', 'shopping\n|', 'shopping list|\nmilk'),
+    ('on a blank line that went, the one below changed', '|\nshopping', 'milk\n|shopping list'),
+    ('on a blank line that went, all else new (guard)', 'one\n|', 'milk\n|\neggs'),
+    ('on a blank line that went, no line surely left (guard)', 'shop\n|', 'milk\nsheep|\neggs'),
+    ('in a line that went, the one above changed', 'shopping\nx|yz', 'shopping list|\nmilk'),
   ]) {
     test('the caret, $name', () {
       final (old, at) = _read(before);
@@ -134,6 +139,61 @@ void main() {
       );
     },
   );
+
+  // Text that arrives is in capitals here.
+  test('whatever arrives, no caret is inside it and no selection covers it', () {
+    final r = Random(11);
+    final small = RegExp('[a-z]');
+    String word(int from, int least) => String.fromCharCodes([
+      for (var i = least + r.nextInt(6); i > 0; i--) from + r.nextInt(26),
+    ]);
+    for (var n = 0; n < 20000; n++) {
+      final old = [
+        for (var i = 1 + r.nextInt(5); i > 0; i--) r.nextInt(3) == 0 ? '' : word(97, 4),
+      ];
+      final now = <String>[];
+      for (final line in old) {
+        while (r.nextInt(3) == 0) {
+          now.add(r.nextInt(4) == 0 ? '' : word(65, 1));
+        }
+        final what = r.nextInt(6);
+        if (what == 0) continue; // deleted
+        if (what > 2 || line.isEmpty) {
+          now.add(line);
+          continue;
+        }
+        final at = [0, line.length, r.nextInt(line.length)][r.nextInt(3)];
+        now.add(line.replaceRange(at, at, word(65, 1)));
+      }
+      if (now.isEmpty) continue;
+      Node note(List<String> lines) =>
+          pageNode(children: [for (final l in lines) paragraphNode(text: l)]);
+      Position place() {
+        final i = r.nextInt(old.length);
+        return Position(path: [i], offset: r.nextInt(old[i].length + 1));
+      }
+
+      final end = place();
+      final s = Selection(start: r.nextBool() ? end : place(), end: end);
+      final got = CarriedSelection(note(old), s).into(note(now));
+      final why = '$old $s to $now: $got';
+      final lines = now.sublist(got.normalized.start.path.first, got.normalized.end.path.first + 1);
+      if (!got.isCollapsed) {
+        final covered = lines.join('\n').substring(
+          got.normalized.start.offset,
+          lines.join('\n').length - lines.last.length + got.normalized.end.offset,
+        );
+        expect(covered, isNot(matches('[A-Z]')), reason: why);
+        continue;
+      }
+      if (now.every((l) => l.isNotEmpty && !l.contains(small))) continue; // no other place
+      final line = lines.single;
+      expect(line.isEmpty || line.contains(small), isTrue, reason: why);
+      final at = got.end.offset;
+      final inside = at > 0 && at < line.length && !line[at - 1].contains(small) && !line[at].contains(small);
+      expect(inside, isFalse, reason: why);
+    }
+  });
 
   test('whatever changes, the caret is at a place of the new note', () {
     final r = Random(7);
