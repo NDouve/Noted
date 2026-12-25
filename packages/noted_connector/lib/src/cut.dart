@@ -23,7 +23,7 @@ String cutAnswer(String tool, String answer) {
   if (data is! String) return jsonEncode({'status': json['status'], 'note': 'Cut: the answer is too long to give.'});
   if (tool != 'read_page') {
     const note = 'Cut: this is the start of the box. The rest is too long to read here; the user can open it in Noted.';
-    return made(_start(data, _most(data.length, (n) => made(_start(data, n), note))), note);
+    return made(data.substring(0, _most(data.length, (n) => made(data.substring(0, n), note))), note);
   }
   const note =
       'Cut: this is the start of the page. Read the boxes that are cut or missing with read_box: `boxes` has their ids, '
@@ -34,7 +34,7 @@ String cutAnswer(String tool, String answer) {
     for (final (i, h) in heads.indexed)
       if ((i + 1 < heads.length ? heads[i + 1].start : data.length) > length) h[1]!,
   ].take(_mostBoxes).toList();
-  String page(int n) => made(_start(data, n), note, after(n));
+  String page(int n) => made(data.substring(0, n), note, after(n));
   return page(_most(data.length, page));
 }
 
@@ -43,7 +43,8 @@ const int _mostBoxes = 500;
 // How read_page heads each box.
 final RegExp _boxHead = RegExp(r'^\*\*[^\n]*\*\* · box `([^`\n]{1,100})`', multiLine: true);
 
-// The largest n up to [length] whose answer fits.
+// The largest n up to [length] whose answer fits. A text is never cut inside
+// a character: JSON writes half of one as six characters, so the whole one fits too.
 int _most(int length, String Function(int n) made) {
   var fits = 0, over = length + 1;
   while (over - fits > 1) {
@@ -55,11 +56,4 @@ int _most(int length, String Function(int n) made) {
     }
   }
   return fits;
-}
-
-// The first [length] code units of [text], less one that would be half a character.
-String _start(String text, int length) {
-  if (length >= text.length) return text;
-  final half = length > 0 && (text.codeUnitAt(length - 1) & 0xfc00) == 0xd800;
-  return text.substring(0, half ? length - 1 : length);
 }
