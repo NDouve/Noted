@@ -181,6 +181,14 @@ const Map<String, (int, String)> _callers = {
     1,
     'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the plan says that it can\'t be changed; a sealed box has no active plan (read-only binding)',
   ),
+  'packages/boxes/report/lib/src/slicer/slicer_view.dart|commit': (
+    1,
+    'SnapshotKeeper.settleSlicer calls it for no sealed box and no read-only page, and commit refuses a sealed record (null): the one write is the pick cleared over an encrypted source',
+  ),
+  'packages/boxes/report/lib/src/slicer/slicer_view.dart|editBox': (
+    1,
+    'a sealed box has the read-only view, which changes nothing (_canEdit), and editBox refuses a sealed record (null)',
+  ),
   'packages/boxes/report/lib/src/visual/visual_edits.dart|editBox': (
     1,
     'VisualEdits.live gives no data for a sealed record, and editBox refuses one too (null): the setup says that the chart can\'t be changed; a sealed box has no setup',
