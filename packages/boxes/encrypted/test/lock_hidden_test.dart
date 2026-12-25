@@ -99,7 +99,8 @@ void main() {
       await t.pump();
       expect(editor.undoManager.undoStack.isEmpty, isFalse, reason: 'there is history to drop');
 
-      await frames(t, 2);
+      // Long enough for the toolbar's Undo to finish lighting up.
+      await frames(t);
       t.binding.handleAppLifecycleStateChanged(state);
       addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
       expect(WidgetsBinding.instance.framesEnabled, isFalse);
