@@ -9,7 +9,9 @@ import 'package:noted_core/noted_core.dart';
 
 /// Which embedded files would lose their last copy when a version of a page
 /// goes, and how the page takes them back. Reads and writes no file, and knows
-/// box data only through the codecs (invariant 1).
+/// box data only through the codecs (invariant 1). Data that no codec here can
+/// decode now (its type disallowed or unknown, its module off, a newer version)
+/// may hold a file: it is only ever compared as stored.
 
 /// A box that this session moved between the folder and the page, for a box
 /// that can't be decoded when it is asked about later (its type disallowed, its
@@ -38,12 +40,15 @@ final class AttachmentMove {
 /// What is at risk when versions of a page go: files they embed that what
 /// remains refers to and embeds nowhere.
 final class AttachmentRisk {
-  AttachmentRisk._(this._files, this._opaque);
+  AttachmentRisk._(this._files, this._opaque, {required this._unread});
 
   final Map<String, _RiskedFile> _files;
   final List<_OpaqueBox> _opaque;
 
-  bool get isEmpty => _files.isEmpty && _opaque.isEmpty;
+  // A version holds data that can't be decoded now and that nothing else holds.
+  final bool _unread;
+
+  bool get isEmpty => _files.isEmpty && _opaque.isEmpty && !_unread;
 
   /// The files in the page's folder that would have to hold the bytes, each
   /// with what it must hold.
@@ -71,6 +76,7 @@ final class AttachmentRisk {
   /// Whether the folder holds everything at risk, given the [names] that
   /// [failed] the check.
   bool heldBesides(Set<String> failed) =>
+      !_unread &&
       _files.values.every((f) => _held(f, failed)) && _opaque.every((o) => _nameHeld(o.move.name, failed));
 
   bool _nameHeld(String name, Set<String> failed) {
@@ -105,7 +111,10 @@ final class _OpaqueBox {
 /// Files are matched by hash over every box and every version recorded in its
 /// conflicts, so a pasted copy with a new id counts. A file that no remaining
 /// page refers to (its box was deleted, or given another file) is not at risk.
-/// Boxes that [codecs] can't decode count only by [moves].
+///
+/// Data that [codecs] can't decode is at risk as a whole while its box stays
+/// with other data; [moves] can tell which file it held. An embedded file is
+/// too when its box now holds such data, or such data names it.
 AttachmentRisk attachmentsAtRisk({
   required Iterable<NotedPage> older,
   required Iterable<NotedPage> remaining,
@@ -113,64 +122,81 @@ AttachmentRisk attachmentsAtRisk({
   Iterable<AttachmentMove> moves = const [],
 }) {
   final embedded = <String, Uint8List>{};
-  final olderChanged = <BoxRecord>[];
+  final from = <String, Set<String>>{}; // the ids of the boxes that embed each
+  final unread = <String, BoxRecord>{};
   for (final page in older) {
     for (final n in page.nodes) {
       if (n is! BoxRecord) continue;
       if (remaining.any((p) => _sameContent(n, p.node(n.id)))) continue;
-      olderChanged.add(n);
       _walk(n, codecs, (a) {
         final bytes = a.bytes;
-        if (bytes != null) embedded[a.hash] = bytes;
-      });
+        if (bytes == null) return;
+        embedded[a.hash] = bytes;
+        (from[a.hash] ??= {}).add(n.id);
+      }, unread: (v) => unread['${n.id} ${AttachmentMove._formOf(v)}'] = v.withId(n.id));
     }
   }
   final files = <String, _RiskedFile>{};
-  if (embedded.isNotEmpty) {
-    final held = <String>{};
-    for (final page in remaining) {
-      for (final n in page.nodes) {
-        if (n is! BoxRecord) continue;
-        _walk(n, codecs, (a) {
-          final bytes = embedded[a.hash];
-          if (bytes == null) return;
-          if (a.isEmbedded) {
-            held.add(a.hash);
-            return;
-          }
-          final f = files[a.hash] ??= _RiskedFile(a.hash, bytes);
-          final name = a.file;
-          name == null ? f.unnamed = true : f.names.add(name);
-        });
-      }
+  if (embedded.isEmpty && unread.isEmpty) return AttachmentRisk._(files, const [], unread: false);
+
+  final held = <String>{};
+  final there = <String, Set<String>>{}; // by type, the data that can't be decoded
+  for (final page in remaining) {
+    for (final n in page.nodes) {
+      if (n is! BoxRecord) continue;
+      _walk(n, codecs, (a) {
+        final bytes = embedded[a.hash];
+        if (bytes == null) return;
+        if (a.isEmbedded) {
+          held.add(a.hash);
+          return;
+        }
+        final f = files[a.hash] ??= _RiskedFile(a.hash, bytes);
+        final name = a.file;
+        name == null ? f.unnamed = true : f.names.add(name);
+      }, unread: (v) {
+        (there[v.typeId] ??= {}).add(AttachmentMove._formOf(v));
+        for (final e in embedded.entries) {
+          if (!from[e.key]!.contains(n.id) && !v.data!.text.contains(e.key)) continue;
+          (files[e.key] ??= _RiskedFile(e.key, e.value)).unnamed = true;
+        }
+      });
     }
-    held.forEach(files.remove);
   }
+  held.forEach(files.remove);
+
   final opaque = <_OpaqueBox>[];
-  for (final move in moves) {
-    for (final was in olderChanged) {
-      if (was.id != move.boxId || codecs.resolve(was) is LiveBox) continue;
-      if (AttachmentMove._formOf(was) != move._embedded) continue;
-      final forms = {
-        for (final p in remaining)
-          if (p.node(was.id) case final n?) AttachmentMove._formOf(n),
-      };
-      if (forms.isEmpty || forms.contains(move._embedded)) continue; // deleted, or still embedded
-      opaque.add(_OpaqueBox(move, was, exact: forms.length == 1 && forms.single == move._folder));
+  var lost = false;
+  final forms = {for (final v in unread.values) AttachmentMove._formOf(v)};
+  for (final was in unread.values) {
+    final form = AttachmentMove._formOf(was);
+    final now = there[was.typeId] ?? const <String>{};
+    if (now.contains(form) || moves.any((m) => m.boxId == was.id && m._folder == form)) continue; // still there, or it embeds nothing
+    final nodes = [for (final p in remaining) ?p.node(was.id)];
+    // Its box was deleted, and no copy of it was pasted.
+    if (nodes.isEmpty && forms.containsAll(now)) continue;
+    final move = moves.where((m) => m.boxId == was.id && m._embedded == form).firstOrNull;
+    if (move == null) {
+      lost = true;
+      continue;
     }
+    final formsNow = {for (final n in nodes) AttachmentMove._formOf(n)};
+    opaque.add(_OpaqueBox(move, was, exact: formsNow.length == 1 && formsNow.single == move._folder));
   }
-  return AttachmentRisk._(files, opaque);
+  return AttachmentRisk._(files, opaque, unread: lost);
 }
 
 /// Whether every file that the versions [older] embed is embedded in one of
-/// [remaining] too, wherever it is referred to: what can be said when the page
-/// that stays can't be read. With no [remaining], whether [older] embed none.
+/// [remaining] too, wherever it is referred to, and all their data that can't be
+/// decoded is there as well: what can be said when the page that stays can't be
+/// read. With no [remaining], whether [older] hold none of either.
 bool stillEmbedded({
   required Iterable<NotedPage> older,
   required Iterable<NotedPage> remaining,
   required CodecRegistry codecs,
   Iterable<AttachmentMove> moves = const [],
 }) {
+  // Files by hash, and data that can't be decoded by its form.
   Set<String> held(Iterable<NotedPage> pages) {
     final out = <String>{};
     for (final page in pages) {
@@ -178,10 +204,18 @@ bool stillEmbedded({
         if (n is! BoxRecord) continue;
         _walk(n, codecs, (a) {
           if (a.isEmbedded) out.add(a.hash);
+        }, unread: (v) {
+          final form = AttachmentMove._formOf(v);
+          for (final m in moves) {
+            if (m.boxId != n.id) continue;
+            if (form == m._folder) return;
+            if (form == m._embedded) {
+              out.add(m.identity.sha256);
+              return;
+            }
+          }
+          out.add(form);
         });
-        for (final m in moves) {
-          if (m.boxId == n.id && codecs.resolve(n) is! LiveBox && AttachmentMove._formOf(n) == m._embedded) out.add(m.identity.sha256);
-        }
       }
     }
     return out;
@@ -240,11 +274,20 @@ bool _sameContent(BoxRecord a, CanvasNode? b) =>
         a.conflicts.isEmpty && a.typeId == b.typeId && a.dataVersion == b.dataVersion && a.data?.text == b.data?.text);
 
 /// The files that [box] refers to, and those of the versions in its conflicts,
-/// where [codecs] can decode them.
-void _walk(BoxRecord box, CodecRegistry codecs, void Function(BoxAttachment a) visit, [int depth = 0]) {
-  if (!box.isSealed) {
-    final r = codecs.resolve(box);
-    if (r is LiveBox) r.codec.attachments(r.data).forEach(visit);
+/// where [codecs] can decode them; a version whose data they can't goes to
+/// [unread].
+void _walk(
+  BoxRecord box,
+  CodecRegistry codecs,
+  void Function(BoxAttachment a) visit, {
+  required void Function(BoxRecord version) unread,
+  int depth = 0,
+}) {
+  switch (codecs.resolve(box)) {
+    case LiveBox(:final codec, :final data):
+      codec.attachments(data).forEach(visit);
+    case UnsupportedBox():
+      if (box.data != null) unread(box);
   }
   // Deeper than anything Noted writes: carried as it is.
   if (depth >= 64) return;
@@ -257,6 +300,6 @@ void _walk(BoxRecord box, CodecRegistry codecs, void Function(BoxAttachment a) v
     } on FormatException {
       continue;
     }
-    if (other != null) _walk(other, codecs, visit, depth + 1);
+    if (other != null) _walk(other, codecs, visit, unread: unread, depth: depth + 1);
   }
 }

@@ -752,6 +752,21 @@ void main() {
       await staysAsLeft((page: k.page, box: k.box, gone: k.gone, last: k.last));
     });
 
+    test('nor is one by the page file it was saved over', () async {
+      final k = await saved();
+      pageFile(k.page).writeAsStringSync(writePage(k.file.replaceNode(holding(k.box, bytes)).insertNode(holding(k.gone, second))));
+      final nb = make();
+      await nb.load();
+      await nb.open(k.page);
+      expect(nb.current!.putBoxRecord(k.last), isTrue, reason: 'set-up');
+      nb.current!.delete(k.gone);
+      await nb.flush();
+      expect(holders(bytes), [contains('/rec/')], reason: 'not beside the page, where it would be merged');
+      opened.remove(nb);
+      nb.dispose();
+      await staysAsLeft((page: k.page, box: k.box, gone: k.gone, last: k.last));
+    });
+
     test('nor does one a closed writer folded into its own', () async {
       // The older version deleted a box; another device puts it back later.
       final k = await saved();
@@ -895,6 +910,26 @@ void main() {
       landed: landed,
     );
 
+    // The two files of an entry in the old layout.
+    void oldPair(String id, NotedPage page, NotedPage base) {
+      var h = 0xcbf29ce484222325;
+      for (final u in utf8.encode('${pages.path.toLowerCase()}|$id')) {
+        h = ((h ^ u) * 0x100000001b3) & 0x7fffffffffffffff;
+      }
+      rec.createSync();
+      final stem = '${rec.path}/$id-${h.toRadixString(16)}';
+      File('$stem.canvas').writeAsStringSync(writePage(page));
+      File('$stem.json').writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'folder': pages.path,
+          'pageId': id,
+          'time': DateTime.utc(2026).toIso8601String(),
+          'base': writePage(base),
+        }),
+      );
+    }
+
     // Starts the app, lets its retries run, and expects the picture back in the
     // page, from which it survives a restart.
     Future<void> comesBack(String a, String id) async {
@@ -954,21 +989,7 @@ void main() {
     test('an entry of the old layout that a later one stands for, whose base alone holds the bytes', () async {
       final x = await forms();
       await keep(x.f.withMeta(x.f.meta.withTitle('Later')), x.f, at: 5);
-      var h = 0xcbf29ce484222325;
-      for (final u in utf8.encode('${pages.path.toLowerCase()}|${x.page}')) {
-        h = ((h ^ u) * 0x100000001b3) & 0x7fffffffffffffff;
-      }
-      final stem = '${rec.path}/${x.page}-${h.toRadixString(16)}';
-      File('$stem.canvas').writeAsStringSync(writePage(x.f));
-      File('$stem.json').writeAsStringSync(
-        jsonEncode({
-          'format': 1,
-          'folder': pages.path,
-          'pageId': x.page,
-          'time': DateTime.utc(2026).toIso8601String(),
-          'base': writePage(x.e),
-        }),
-      );
+      oldPair(x.page, x.f, x.e);
       await comesBack(x.page, x.box);
       expect(rec.listSync().where((f) => f.path.endsWith('.json')), isEmpty, reason: 'it went once the page had the file');
     });
@@ -1041,6 +1062,111 @@ void main() {
         expect(holders(bytes), isNotEmpty, reason: 'the move dropped the entry');
       });
     }
+
+    // The type is disallowed on the page, so the box is never decoded (0166).
+    group('with a box that can not be decoded', () {
+      NotedPage off(NotedPage p) => p.withMeta(p.meta.withBoxType('noted.file', false));
+      Future<String> start(({String page, String box, NotedPage e, NotedPage f}) x, {bool allow = false}) async {
+        final nb = make(backoff: const Duration(milliseconds: 20));
+        await nb.load();
+        await nb.open(x.page);
+        await nb.recoverNowForTest();
+        await nb.flush();
+        expect(nb.current!.readOnly, isFalse, reason: nb.readOnlyReason);
+        expect(nb.current!.page.nodes.whereType<BoxRecord>().expand((b) => b.conflicts), isEmpty);
+        if (allow) {
+          await nb.setBoxType(x.page, 'noted.file', null);
+          await realIoUntil(() => refs(nb)[x.box]?.bytes != null, 'the page to embed it again');
+          await nb.flush();
+          await realIoUntil(() => rec.listSync().where((f) => f.path.contains('.entry')).isEmpty, 'the kept copy to go');
+        }
+        opened.remove(nb);
+        nb.dispose();
+        return pageFile(x.page).readAsStringSync();
+      }
+
+      // Three starts keep the bytes and write nothing; the type allowed again,
+      // the page gets the file back and nothing is kept.
+      Future<void> waitsForTheType(({String page, String box, NotedPage e, NotedPage f}) x) async {
+        String? text;
+        for (var i = 0; i < 3; i++) {
+          final now = await start(x);
+          expect(now, text ?? now, reason: 'start $i wrote the page again');
+          text = now;
+          expect(holders(bytes), isNotEmpty, reason: 'start $i: the last copy');
+          expect(holders(bytes), everyElement(contains('/rec/')), reason: 'start $i');
+        }
+        await start(x, allow: true);
+        expect(holders(bytes), [pageFile(x.page).path]);
+      }
+
+      for (final what in ['a kept copy', 'an entry whose base holds it', 'an entry of the old layout']) {
+        test('$what stays until the type can be read', () async {
+          final x = await forms();
+          pageFile(x.page).writeAsStringSync(writePage(off(x.f)));
+          final e = writePage(off(x.e));
+          switch (what) {
+            case 'a kept copy':
+              await keep(off(x.e), off(x.e), landed: RecoveryLanded.settle(out: e, superseded: true));
+            case 'an entry whose base holds it':
+              await keep(off(x.f), off(x.e));
+            default:
+              oldPair(x.page, off(x.f), off(x.e));
+          }
+          await waitsForTheType(x);
+        });
+      }
+
+      test('a merged conflict copy stays until the type can be read', () async {
+        final x = await forms();
+        pageFile(x.page).writeAsStringSync(writePage(off(x.f)));
+        final copy = File('${pages.path}/${x.page}-conflict-0a1b2c3d.canvas')..writeAsStringSync(writePage(off(x.e)));
+        final nb = make();
+        await nb.load();
+        await nb.checkFile(copy.path);
+        await nb.flush();
+        expect(copy.existsSync(), isFalse, reason: 'set-up: the copy was merged');
+        // The page closed, its merged copy is due for the re-check.
+        await nb.open(await nb.createPage());
+        final late = DateTime.now().add(const Duration(hours: 1));
+        nb.now = () => late;
+        await nb.recoverNowForTest();
+        expect(holders(bytes), isNotEmpty, reason: 'the re-check dropped it');
+        opened.remove(nb);
+        nb.dispose();
+        await waitsForTheType(x);
+      });
+
+      for (final (what, records) in [('is kept in recovery, and undoes nothing', true), ('stays beside the page when recovery can not be written', false)]) {
+        test('the page file a save replaces $what', () async {
+          final x = await forms();
+          const codec = FileCodec();
+          final other = commitBox(createBox(codec, const Bounds(300, 0, 100, 50)), codec, codec.decode((x.f.node(x.box)! as BoxRecord).data!.decode(), 1));
+          pageFile(x.page).writeAsStringSync(writePage(x.e.insertNode(other)));
+          final nb = make();
+          await nb.load();
+          await nb.open(x.page);
+          if (!records) {
+            if (rec.existsSync()) rec.deleteSync(recursive: true);
+            File(rec.path).writeAsStringSync('no folder');
+          }
+          final moved = x.f.node(x.box)! as BoxRecord;
+          expect(nb.current!.putBoxRecord(moved), isTrue, reason: 'set-up');
+          nb.current!.delete(other.id);
+          await nb.setBoxType(x.page, 'noted.file', false);
+          await nb.flush();
+          final saved = readPage(pageFile(x.page).readAsStringSync());
+          expect((saved.node(x.box)! as BoxRecord).data!.text, moved.data!.text, reason: 'set-up: saved');
+          expect(saved.node(other.id), isNull, reason: 'set-up: saved');
+          expect(holders(bytes), [contains(records ? '/rec/' : '-recovered-')]);
+          if (!records) return;
+          opened.remove(nb);
+          nb.dispose();
+          await waitsForTheType(x);
+          expect(readPage(pageFile(x.page).readAsStringSync()).node(other.id), isNull, reason: 'the deleted box is back');
+        });
+      }
+    });
   });
 }
 

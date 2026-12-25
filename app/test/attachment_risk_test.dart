@@ -109,13 +109,56 @@ void main() {
     final move = AttachmentMove(embedded: was, folder: now, name: name, identity: identity);
 
     test('counts by the move this session made, and its data goes back whole, where the box is now', () {
-      expect(risk([was], [now], by: off).isEmpty, isTrue, reason: 'nothing is known of it');
       final moved = now.withBounds(const Bounds(5, 5, 100, 50));
       final r = risk([was], [moved], by: off, moves: [move]);
       expect(r.names, {name: identity});
       final back = repairAttachments(page([moved]), r, {name}, off).node('a')! as BoxRecord;
       expect((back.data, back.bounds), (was.data, moved.bounds));
       expect(risk([now], [was], by: off, moves: [move]).isEmpty, isTrue);
+    });
+
+    test('is at risk as a whole while other data stands in its place, whatever the folder holds', () {
+      for (final older in [
+        was,
+        box('a', folder, rev: 'r0').withConflicts([BoxConflict.other(node: was.toRaw(), at: 1)]),
+      ]) {
+        final r = attachmentsAtRisk(older: [page([older])], remaining: [page([now])], codecs: off);
+        expect((r.isEmpty, r.names.isEmpty, r.heldBesides({})), (false, true, false));
+        final p = page([now]);
+        expect(identical(repairAttachments(p, r, {}, off), p), isTrue);
+      }
+      expect(risk([was], [box('a', embedded, rev: 'r9')], by: off).isEmpty, isTrue, reason: 'the same data');
+      expect(risk([was], [now.withConflicts([BoxConflict.other(node: was.toRaw(), at: 1)])], by: off).isEmpty, isTrue, reason: 'recorded');
+      expect(risk([was], [], by: off).isEmpty, isTrue, reason: 'deleted');
+      expect(risk([was], [box('b', folder)], by: off).isEmpty, isFalse, reason: 'deleted, with a pasted copy');
+    });
+
+    test('puts an embedded file at risk when it stands in its box, or names the file', () {
+      BoxRecord newer(String id, AttachmentRef ref) => BoxRecord.create(
+        id: id,
+        typeId: FileCodec.id,
+        dataVersion: 99,
+        bounds: const Bounds(0, 0, 100, 50),
+        data: RawJson.encode(codec.encode(FileData(ref: ref))),
+        snapshotText: '',
+        rev: 'r2',
+      );
+      final other = AttachmentRef(name: 'b.txt', size: 1, hash: contentHash([1]), file: '${contentHash([1])}.txt');
+      for (final now in [newer('a', other), newer('b', folder)]) {
+        final r = risk([was], [now]);
+        expect((r.isEmpty, r.heldBesides({})), (false, false));
+      }
+      expect(risk([was], [newer('b', other)]).isEmpty, isTrue);
+      expect(risk([was], [newer('a', folder), box('b', embedded)]).isEmpty, isTrue, reason: 'embedded in another box');
+    });
+
+    test('is still there only as the same data', () {
+      bool still(List<BoxRecord> older, List<BoxRecord>? now, {Iterable<AttachmentMove> moves = const []}) =>
+          stillEmbedded(older: [page(older)], remaining: [if (now != null) page(now)], codecs: off, moves: moves);
+      expect(still([was], null), isFalse);
+      expect(still([was], [was]), isTrue);
+      expect(still([was], [now]), isFalse);
+      expect(still([now], null, moves: [move]), isTrue, reason: 'its data in the folder form embeds nothing');
     });
 
     test('that changed since the move is not touched, and stays at risk', () {
