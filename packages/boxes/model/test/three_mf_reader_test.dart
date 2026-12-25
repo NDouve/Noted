@@ -415,6 +415,22 @@ void main() {
     });
 
     test('never hold more corners than are counted before', () {
+      final twice = model.replaceFirst('</build>', '${item(7)}</build>');
+      void check(int shown, List<(int, int, String, String)> volumes) {
+        final counted = 2 * math.min(40, 3 * shown);
+        ModelMesh limited(int most) => _read(
+          twice,
+          more: {'Metadata/Slic3r_PE_model.config': prusaSettings(7, 'Rack', volumes)},
+          limits: smallLimits(triangles: 120, vertices: most),
+        );
+        expect(limited(counted).vertexCount, lessThanOrEqualTo(counted), reason: '$volumes');
+        expect(() => limited(counted - 1), refuses('more than ${counted - 1} corners'), reason: '$volumes');
+      }
+
+      // The mesh itself has 40, so fewer than 7 triangles can't be told apart.
+      check(7, [(0, 52, '', 'SupportBlocker'), (53, 55, '', 'ModelPart')]);
+      check(13, [(13, 59, '', 'SupportBlocker')]);
+      check(14, [(14, 59, '', 'SupportBlocker')]);
       final random = math.Random(4);
       for (var i = 0; i < 150; i++) {
         final volumes = <(int, int, String, String)>[];
@@ -425,15 +441,7 @@ void main() {
           if (!isPart) shown -= last + 1 - next;
           next = last + 1;
         }
-        if (shown == 0) continue;
-        final counted = math.min(40, 3 * shown);
-        ModelMesh limited(int most) => _read(
-          model,
-          more: {'Metadata/Slic3r_PE_model.config': prusaSettings(7, 'Rack', volumes)},
-          limits: smallLimits(triangles: 60, vertices: most),
-        );
-        expect(limited(counted).vertexCount, lessThanOrEqualTo(counted), reason: '$volumes');
-        expect(() => limited(counted - 1), refuses('more than ${counted - 1} corners'), reason: '$volumes');
+        if (shown >= 7) check(shown, volumes);
       }
     });
 
