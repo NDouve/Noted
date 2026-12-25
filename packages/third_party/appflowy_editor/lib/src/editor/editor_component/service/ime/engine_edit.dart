@@ -16,32 +16,6 @@ import 'package:flutter/widgets.dart' show StringCharacters;
 /// The text between [start] and [end] of a value became [inserted].
 typedef EngineEdit = ({int start, int end, String inserted});
 
-/// How far [to] is from [from], two for each character typed or deleted. Used
-/// to tell which of the values it was given the engine edited: it sends the
-/// result only. What it seldom does by itself costs one more: a deletion (the
-/// editor handles the Backspace key), an edit away from the caret, and the same
-/// value again.
-int engineEditCost(TextEditingValue from, TextEditingValue to) {
-  if (from == to) {
-    return 3;
-  }
-  if (from.text == to.text) {
-    return 2;
-  }
-  final edit = engineEditBetween(from, to);
-  final removed = edit.end - edit.start;
-  if (_covers(from.composing, edit) || _covers(from.selection, edit)) {
-    // A composition or a selection is replaced whole.
-    return 2 * math.max(1, edit.inserted.length);
-  }
-  final caret = from.selection.extentOffset;
-  final atCaret = edit.start == caret || edit.end == caret;
-
-  return 2 * (removed + edit.inserted.length) +
-      (atCaret ? 0 : 1) +
-      (edit.inserted.isEmpty ? 1 : 0);
-}
-
 /// The edit that made [to] of [from].
 EngineEdit engineEditBetween(TextEditingValue from, TextEditingValue to) {
   final caret = math.max(0, to.selection.extentOffset);
@@ -60,17 +34,6 @@ EngineEdit engineEditBetween(TextEditingValue from, TextEditingValue to) {
       );
     }
   }
-  if (diff.deleted.isEmpty) {
-    // In a run of equal characters only the caret tells where it was typed.
-    final at = caret - diff.inserted.length;
-    if (at >= 0 && at <= from.text.length) {
-      final inserted = to.text.substring(at, caret);
-      if (from.text.replaceRange(at, at, inserted) == to.text) {
-        return (start: at, end: at, inserted: inserted);
-      }
-    }
-  }
-
   return (start: start, end: end, inserted: diff.inserted);
 }
 
@@ -78,6 +41,48 @@ bool _covers(TextRange range, EngineEdit edit) =>
     _isRange(range) && range.start <= edit.start && edit.end <= range.end;
 
 bool _isRange(TextRange range) => range.isValid && !range.isCollapsed;
+
+/// The step from [base] to [value] in the composition [onto] still has, as an
+/// edit that replaces all of it. Null if it is not one.
+EngineEdit? _compositionStep(
+  TextEditingValue base,
+  TextEditingValue value,
+  TextEditingValue onto,
+  bool compositionLasts,
+) {
+  if (!_isRange(onto.composing)) {
+    return null;
+  }
+  if (!_isRange(base.composing)) {
+    // It began before the engine had the editor's text and went on, or was
+    // committed, after it.
+    final edit = engineEditBetween(base, value);
+
+    return compositionLasts && edit.inserted.isNotEmpty ? edit : null;
+  }
+  final whole = _composedOver(base, value);
+  if (whole == null) {
+    return null;
+  }
+  final goesOn = _isRange(value.composing)
+      ? value.composing.start == whole.start
+      : compositionLasts;
+
+  return goesOn ? whole : null;
+}
+
+/// The edit that made [value] of [base] as one of all of [base]'s composition.
+EngineEdit? _composedOver(TextEditingValue base, TextEditingValue value) {
+  final TextRange(:start, :end) = base.composing;
+  final to = value.text.length - (base.text.length - end);
+  if (to < start ||
+      !value.text.startsWith(base.text.substring(0, start)) ||
+      !value.text.endsWith(base.text.substring(end))) {
+    return null;
+  }
+
+  return (start: start, end: end, inserted: value.text.substring(start, to));
+}
 
 /// The edit that made [value] of [base], done to [onto] at its own caret: what
 /// the same keys would have given had the engine already had [onto].
@@ -88,7 +93,8 @@ bool _isRange(TextRange range) => range.isValid && !range.isCollapsed;
 /// done where [onto] holds the same text. A moved caret is not taken over.
 ///
 /// With [compositionLasts] a composition survives new text from the editor, as
-/// on the desktop; the keyboards of phones start a new one.
+/// on the desktop: what the engine composes next replaces it. The keyboards of
+/// phones start a new one.
 TextEditingValue rebaseEngineEdit({
   required TextEditingValue base,
   required TextEditingValue value,
@@ -101,14 +107,19 @@ TextEditingValue rebaseEngineEdit({
   }
 
   var edit = engineEditBetween(base, value);
+  if (_isRange(base.composing) && !_isRange(onto.composing)) {
+    // The engine went back to a step of a composition that is over: what it
+    // replaced that with is new text, and so is what it added to it.
+    final whole = _composedOver(base, value);
+    if (whole != null && !(edit.start == edit.end && edit.start == whole.end)) {
+      edit = (start: whole.end, end: whole.end, inserted: whole.inserted);
+    }
+  }
   int start;
   int end;
-  if (compositionLasts &&
-      _isRange(onto.composing) &&
-      !_isRange(base.composing) &&
-      edit.inserted.isNotEmpty) {
-    // The composition began before the engine had the editor's text and went
-    // on, or was committed, after it: this is its text now.
+  final composed = _compositionStep(base, value, onto, compositionLasts);
+  if (composed != null) {
+    edit = composed;
     start = onto.composing.start;
     end = onto.composing.end;
   } else if (_isRange(onto.selection)) {
@@ -136,16 +147,19 @@ TextEditingValue rebaseEngineEdit({
   }
 
   final text = onto.text.replaceRange(start, end, edit.inserted);
+  // Where the text put in begins in [value].
+  final from = edit.start + edit.inserted.length <= value.text.length &&
+          value.text.startsWith(edit.inserted, edit.start)
+      ? edit.start
+      : math.max(0, value.selection.extentOffset - edit.inserted.length);
   final caret = start +
-      (value.selection.extentOffset - edit.start)
-          .clamp(0, edit.inserted.length);
+      (value.selection.extentOffset - from).clamp(0, edit.inserted.length);
   var composing = TextRange.empty;
   if (composes) {
-    final from = start + value.composing.start - edit.start;
-    final to = start + value.composing.end - edit.start;
     final clamped = TextRange(
-      start: from.clamp(math.min(1, text.length), text.length),
-      end: to.clamp(0, text.length),
+      start: (start + value.composing.start - from)
+          .clamp(math.min(1, text.length), text.length),
+      end: (start + value.composing.end - from).clamp(0, text.length),
     );
     if (clamped.start < clamped.end) {
       composing = clamped;

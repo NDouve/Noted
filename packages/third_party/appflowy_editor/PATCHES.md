@@ -138,18 +138,27 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 ## 10. Keys on their way when the editor changes the line are kept
 
 - Files: `lib/src/editor/editor_component/service/ime/non_delta_input_service.dart`,
-  `lib/src/editor/editor_component/service/ime/engine_edit.dart` (new).
-- What: the input service remembers what the engine sent last and the lines it
-  was given since (at most 16, for half a second, while attached). Each value
-  from the engine is taken as an edit of the one it is the fewest keystrokes
-  from. If that is not the line as it is now, the same edit is done to the
-  line at its caret (`rebaseEngineEdit`) and the result is sent back. On a phone
-  the values of 10 ms are still put together, but a finished keystroke is kept
-  apart from the next, and an edit by the editor no longer drops them.
+  `lib/src/editor/editor_component/service/ime/engine_edit.dart` (new),
+  `text_diff.dart`, `text_input_service.dart` (`takePendingEdit`),
+  `keyboard_service_widget.dart` (`_applyPendingEdit`).
+- What: the space the editor puts before the line for the engine is another
+  kind of space for each line the engine may hold (an ordinary one, a tab, the
+  other Unicode spaces). It comes back in what the engine makes of that line,
+  so the input service knows which line was edited. If that is not the line as
+  it is now, the same edit is done to the line at its caret
+  (`rebaseEngineEdit`) and the result is sent back. On a phone the values of
+  10 ms are still put together, but a finished keystroke is kept apart from the
+  next, and an edit by the editor no longer drops them; when the caret goes
+  elsewhere or the input closes first, they are put where the caret was, as
+  plain text. In a run of equal characters the diff follows the caret.
 - Why: a list shortcut, Enter, a paste or an undo replaces the engine's text.
   Keys it had already taken arrive as edits of the old text. Upstream compared
   them with the new text, and the next value then deleted them again: "- order"
-  typed fast was saved as "rder".
+  typed fast was saved as "rder". Guessing the edited line from the texts alone
+  lost letters in ordinary typing: "letter" with the second "t" deleted and
+  typed again looked like a moved caret in the old line.
+- Tests: `packages/boxes/note/test/note_late_keys_test.dart` and
+  `note_typing_fuzz_test.dart` (random typing against a model of the engine).
 
 ## 11. Clicks, typing and pastes on a block without text lose nothing
 

@@ -158,7 +158,7 @@ class NotePage {
 /// The platform's text input: its own copy of the line, changed by the keys
 /// and by what the editor sends, which it reads only after [lag] more keys.
 class LateEngine {
-  LateEngine(this.t, {this.lag = 0}) {
+  LateEngine(this.t, {this.lag = 0, this.phone = false}) {
     _read = 0;
     _take();
     _readDue(all: true);
@@ -166,6 +166,12 @@ class LateEngine {
 
   final WidgetTester t;
   int lag;
+
+  /// Given another text for its composition, a phone's keyboard is done with it
+  /// and starts a new one with the letters that come next.
+  final bool phone;
+  String _composed = '';
+  String _done = '';
 
   TextEditingValue value = TextEditingValue.empty;
   late int _read;
@@ -183,7 +189,14 @@ class LateEngine {
 
   void _readDue({bool all = false}) {
     while (_inbox.isNotEmpty && (all || _inbox.first.$1 <= _keys)) {
-      value = _inbox.removeAt(0).$2;
+      final next = _inbox.removeAt(0).$2;
+      String composing(TextEditingValue v) => v.composing.isValid ? v.composing.textInside(v.text) : '';
+      if (phone && composing(next) != composing(value)) {
+        value = next.copyWith(composing: TextRange.empty);
+        _done = _composed;
+      } else {
+        value = next;
+      }
     }
   }
 
@@ -207,18 +220,45 @@ class LateEngine {
     }
   }
 
+  /// Backspace as a phone's keyboard does it, in its own copy: at the start of a
+  /// line it takes the space that is before every line.
+  /// False if there is nothing before the caret for it to take.
+  Future<bool> backspace() async {
+    _readDue();
+    _keys++;
+    final s = value.selection;
+    if (s.end == 0) return false;
+    final from = s.isCollapsed ? s.start - 1 : s.start;
+    value = TextEditingValue(
+      text: value.text.replaceRange(from, s.end, ''),
+      selection: TextSelection.collapsed(offset: from),
+    );
+    await _sendValue();
+    return true;
+  }
+
+  /// A key the editor handles itself: with nothing late, its answer is read.
+  void read() {
+    _take();
+    if (lag == 0) _readDue(all: true);
+  }
+
   /// Replaces the composition (or starts one at the caret) with [text]; it is
   /// over when [commit].
   Future<void> compose(String text, {bool commit = false}) async {
     _readDue();
     _keys++;
+    final word = text;
+    if (phone && text.startsWith(_done)) text = text.substring(_done.length);
+    _composed = commit ? '' : word;
+    if (commit) _done = '';
     final c = value.composing;
     final range = c.isValid && !c.isCollapsed ? c : value.selection;
     final end = range.start + text.length;
     value = TextEditingValue(
       text: value.text.replaceRange(range.start, range.end, text),
       selection: TextSelection.collapsed(offset: end),
-      composing: commit ? TextRange.empty : TextRange(start: range.start, end: end),
+      composing: commit || text.isEmpty ? TextRange.empty : TextRange(start: range.start, end: end),
     );
     await _sendValue();
   }

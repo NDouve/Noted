@@ -6,6 +6,7 @@ import 'package:appflowy_editor/src/editor/editor_component/service/ime/engine_e
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_diff.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_input_service.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, visibleForTesting;
 import 'package:flutter/services.dart';
@@ -49,19 +50,21 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   // Noted patch: which value the engine edited. An edit the app makes to the
   // line (a list shortcut, Enter, a paste) is sent to the engine, but keys it
-  // had already taken still arrive as edits of the line as it was before, and
-  // nothing in a message says which line it is an edit of. So the values the
-  // engine may be holding are kept until it answers with an edit of one of
-  // them, and an edit of an older one is done to the line as it is now
+  // had already taken still arrive as edits of the line as it was before. The
+  // editor's lines have a space before them for the engine; it is another kind
+  // of space ([_marks]) for each line the engine may hold, and comes back in
+  // what the engine makes of that line. So it is known which one that was, and
+  // an edit of an older one is done to the line as it is now
   // ([rebaseEngineEdit]).
 
   /// What the engine sent last, or was given first. Null while closed.
-  TextEditingValue? _received;
+  _EngineLine? _received;
 
-  /// What it was given after that, oldest first, and when.
-  final List<({TextEditingValue value, Duration at})> _sent = [];
+  /// What it was given after that and has not answered, oldest first.
+  final List<_EngineLine> _sent = [];
 
-  /// What the engine holds once it has read everything sent to it.
+  /// What the engine holds once it has read everything sent to it. Null if that
+  /// is not known, or the space before the line is gone.
   TextEditingValue? _expected;
 
   /// Edits not applied yet (mobile only: they are put together for a moment).
@@ -70,13 +73,17 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   static const int _maxSent = 16;
 
-  /// By then the engine has read what it was sent.
-  static const Duration _sentLimit = Duration(milliseconds: 500);
-
-  static final Stopwatch _clock = Stopwatch()..start();
-
-  @visibleForTesting
-  static Duration Function() debugNow = () => _clock.elapsed;
+  /// The ordinary space first; a tab is next, as a phone's keyboard passes over
+  /// both when it looks if a sentence starts.
+  static final List<String> _marks = [
+    ' ',
+    '\t',
+    for (final code in [
+      0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, //
+      0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x202F, 0x205F, 0x3000,
+    ])
+      String.fromCharCode(code),
+  ];
 
   /// Stands in for the platform the test runs on.
   @visibleForTesting
@@ -194,8 +201,10 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     }
 
     final base = _engineBaseOf(value);
-    _received = value;
-    if (base == value) {
+    value = _received!.value;
+    final composing = _updates.lastOrNull?.value.composing ?? composingTextRange;
+    if (base == value &&
+        (_isRange(value.composing) || !_isRange(composing))) {
       return;
     }
 
@@ -223,58 +232,109 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     });
   }
 
-  /// The value the engine made [value] of: the one it is the fewest
-  /// keystrokes from, the oldest if several are (it may still read the later
-  /// ones). Those before it are done with.
+  /// The line the engine made [value] of. Those before it are done with, and
+  /// [value] is what was received last.
   TextEditingValue? _engineBaseOf(TextEditingValue value) {
     final received = _received;
-    if (received == null || _sent.isEmpty) {
-      return received;
-    }
-    final now = debugNow();
-    final read = _sent.lastIndexWhere((s) => now - s.at > _sentLimit);
-    var best = read;
-    var cost = 0;
-    if (read < 0) {
-      cost = engineEditCost(received, value);
-    }
-    for (var i = max(read, 0); i < _sent.length; i++) {
-      final c = engineEditCost(_sent[i].value, value);
-      if (i == read || c < cost) {
-        best = i;
-        cost = c;
+    final text = value.text;
+    final mark = text.isEmpty ? null : text[0];
+
+    // A Backspace at the start of the line took the mark. The line may have been
+    // sent more than once, and which of them this was is not known.
+    if (value.selection.extentOffset == 0) {
+      final base = [received, ..._sent].nonNulls.lastWhereOrNull(
+            (line) =>
+                line.mark != null &&
+                line.value.selection.extentOffset == 1 &&
+                line.value.text.substring(1) == text,
+          );
+      if (base != null) {
+        _received = (value: value, mark: null);
+
+        return base.value;
       }
     }
-    if (best < 0) {
-      return received;
-    }
-    final base = _sent[best].value;
-    _sent.removeRange(0, best + 1);
 
-    return base;
+    var line = received;
+    if (received == null || received.mark != mark) {
+      final i = _sent.indexWhere((s) => s.mark == mark);
+      if (i >= 0) {
+        line = _sent[i];
+        _sent.removeRange(0, i + 1);
+      } else if (received?.mark != null && _sent.isNotEmpty) {
+        // The engine changed the mark itself.
+        line = _sent.last;
+        _sent.clear();
+      }
+    }
+    if (line?.mark != null && _marks.contains(mark)) {
+      value = value.copyWith(text: text.replaceRange(0, 1, ' '));
+      _received = (value: value, mark: mark);
+    } else {
+      _received = (value: value, mark: null);
+    }
+
+    return line?.value;
+  }
+
+  /// What [update] makes of the line as it is now.
+  TextEditingValue _rebased(_EngineUpdate update, TextEditingValue? line) {
+    final base = update.base;
+    if (line == null || base == null || line == base) {
+      return update.value;
+    }
+
+    return rebaseEngineEdit(
+      base: base,
+      value: update.value,
+      onto: line,
+      compositionLasts: !_isMobile,
+    );
+  }
+
+  @override
+  ({String line, int start, int end, String inserted})? takePendingEdit() {
+    final line = currentTextEditingValue;
+    _updatesTimer?.cancel();
+    if (line == null || _updates.isEmpty) {
+      return null;
+    }
+    final value = _updates.fold(line, (v, update) => _rebased(update, v));
+    _updates.clear();
+    if (value.text == line.text) {
+      return null;
+    }
+    final edit = engineEditBetween(line, value);
+
+    // Without the leading space.
+    return (
+      line: line.text.substring(1),
+      start: max(0, edit.start - 1),
+      end: max(0, edit.end - 1),
+      inserted: edit.inserted,
+    );
   }
 
   Future<void> _applyUpdate(_EngineUpdate update) async {
     final line = currentTextEditingValue;
     final base = update.base;
-    var value = update.value;
-    if (line != null &&
-        base != null &&
-        (line.text != base.text || line.selection != base.selection)) {
-      value = rebaseEngineEdit(
-        base: base,
-        value: value,
-        onto: line,
-        compositionLasts: !_isMobile,
-      );
-    }
+    final value = _rebased(update, line);
     if (attached) {
-      _expected = _sent.isEmpty ? update.value : _sent.last.value;
+      final received = _received;
+      _expected = received?.mark == null
+          ? null
+          : _sent.isEmpty
+              ? received?.value
+              : _sent.last.value;
       currentTextEditingValue = value;
     }
     if (value != line) {
       final willApply = await apply(getTextEditingDeltas(line ?? base, value));
-      if (!willApply && line != null && attached) {
+      // Nor does a Backspace at the start of the page do anything: the space
+      // it took has to come back.
+      final nothingDone = !willApply ||
+          value.selection.extentOffset == 0 && currentTextEditingValue == value;
+      if (nothingDone && line != null && attached) {
         currentTextEditingValue = line;
       }
     }
@@ -285,26 +345,28 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     }
   }
 
-  bool get _isComposingOnWindows {
-    final composing = composingTextRange;
+  bool get _isComposingOnWindows =>
+      _isWindows && _isRange(composingTextRange);
 
-    return _isWindows &&
-        composing != null &&
-        composing.isValid &&
-        !composing.isCollapsed;
-  }
+  static bool _isRange(TextRange? range) =>
+      range != null && range.isValid && !range.isCollapsed;
 
   void _send(TextEditingValue value) {
-    _textInputConnection!.setEditingState(value);
+    final used = {_received?.mark, for (final s in _sent) s.mark};
+    final mark = _marks.firstWhere((m) => !used.contains(m));
+    _textInputConnection!.setEditingState(
+      value.copyWith(text: value.text.replaceRange(0, 1, mark)),
+    );
     _expected = value;
+    final line = (value: value, mark: mark);
     if (_received == null) {
-      _received = value;
+      _received = line;
 
       return;
     }
-    _sent.add((value: value, at: debugNow()));
+    _sent.add(line);
     if (_sent.length > _maxSent) {
-      _received = _sent.removeAt(0).value;
+      _sent.removeAt(0);
     }
   }
 
@@ -315,6 +377,9 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     _received = null;
     _expected = null;
     _sent.clear();
+    _updatesTimer?.cancel();
+    _updatesTimer = null;
+    _updates.clear();
     composingTextRange = null;
     _textInputConnection?.close();
     _textInputConnection = null;
@@ -481,6 +546,10 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     }
   }
 }
+
+/// Noted patch: a line as the engine holds it, but with an ordinary space
+/// before it, and the mark that space is there. Null if the engine removed it.
+typedef _EngineLine = ({TextEditingValue value, String? mark});
 
 /// Noted patch: the engine made [value] of [base].
 class _EngineUpdate {

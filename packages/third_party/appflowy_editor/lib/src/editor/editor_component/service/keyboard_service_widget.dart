@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/delta_input_on_floating_cursor_update.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
@@ -64,6 +66,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       key: 'keyboard',
       canTap: (details) {
         enableIMEShortcuts = true;
+        _applyPendingEdit();
         focusNode.requestFocus();
         textInputService.close();
 
@@ -122,6 +125,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   // Used in mobile only
   @override
   void closeKeyboard() {
+    _applyPendingEdit();
     textInputService.close();
   }
 
@@ -208,7 +212,57 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
     return KeyEventResult.ignored;
   }
 
+  /// Noted patch: puts what was typed just before the caret is taken elsewhere
+  /// (a tap, an arrow key, the focus lost) where the caret was. As plain text: a
+  /// shortcut in it is not run.
+  void _applyPendingEdit() {
+    final at = previousSelection?.normalized;
+    final edit = at == null ? null : textInputService.takePendingEdit();
+    if (edit == null) {
+      return;
+    }
+    final node = editorState.getNodeAtPath(at!.start.path);
+    final delta = node?.delta;
+    if (node == null || delta == null) {
+      return;
+    }
+    final transaction = editorState.transaction;
+    var start = edit.start;
+    if (at.isSingle && delta.toPlainText() == edit.line) {
+      if (edit.end > start) {
+        transaction.deleteText(node, start, edit.end - start);
+      }
+    } else {
+      start = min(at.startIndex, delta.length);
+    }
+    if (edit.inserted.isNotEmpty) {
+      transaction.insertText(node, start, edit.inserted);
+    }
+    editorState.apply(transaction, withUpdateSelection: false);
+
+    // The caret's new place moves along with the text before it.
+    final to = editorState.selection;
+    if (to != null &&
+        to.isCollapsed &&
+        to != previousSelection &&
+        to.start.path.equals(node.path)) {
+      final length = node.delta?.length ?? 0;
+      final offset = to.startIndex < at.endIndex
+          ? to.startIndex
+          : to.startIndex + length - delta.length;
+      previousSelection = to;
+      editorState.selection = Selection.collapsed(
+        Position(path: node.path, offset: offset.clamp(0, length)),
+      );
+    }
+  }
+
   void _onSelectionChanged() {
+    if (editorState.selection == null ||
+        editorState.selectionUpdateReason == SelectionUpdateReason.uiEvent) {
+      _applyPendingEdit();
+    }
+
     final doNotAttach = editorState
         .selectionExtraInfo?[selectionExtraInfoDoNotAttachTextService];
     if (doNotAttach == true) {
@@ -340,6 +394,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       if (children != null && !children.contains(focusNode)) {
         editorState.selection = null;
       }
+      _applyPendingEdit();
       textInputService.close();
     }
   }
