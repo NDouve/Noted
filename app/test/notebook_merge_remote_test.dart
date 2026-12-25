@@ -125,11 +125,11 @@ void main() {
 
   tearDown(() async {
     nb.dispose();
+    await deleteTestFolder(dir); // first: it lets the notebook finish
     for (final d in extra) {
       if (d.existsSync()) await busyRetry(() => d.delete(recursive: true));
     }
     extra.clear();
-    await deleteTestFolder(dir);
   });
 
   BoxRecord noteBox(String text, {Bounds at = const Bounds(10, 10, 200, 40)}) {

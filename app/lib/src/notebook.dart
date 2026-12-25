@@ -17646,6 +17646,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   String? get inFlightForTest {
     final parts = <String>[
       if (!_disposed) ?unsavedDescription,
+      // A save goes on after the dispose, also one left behind on a chain that
+      // was detached.
+      if (_disposed)
+        for (final w in _unfinished) '$w started and not finished',
       if (!_chain.isIdle) 'the save chain has a job queued or running',
       if (!_disposed && (_debounce.isNotEmpty || (_rootDebounce?.isActive ?? false))) 'a watcher debounce timer pending',
       for (final e in _flights.entries) '${e.key}${e.value > 1 ? ' x${e.value}' : ''} running',

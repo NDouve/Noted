@@ -2981,6 +2981,10 @@ final class ClosedAccess {
         case PageReplace.done:
           return AiLinkStewardDone({...plan.result, 'archive_box': copyId, 'rollover': rolloverId});
         case PageReplace.changed:
+          // Nothing of this rollover has changed a file yet when it goes on
+          // from an earlier copy: the time limit applies again before the next
+          // try (0144).
+          if (!archiveWritten) abandonCommit();
           continue;
         case PageReplace.busy:
           return _error(AiLinkCode.busy);
