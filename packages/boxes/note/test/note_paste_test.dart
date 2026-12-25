@@ -262,4 +262,45 @@ void main() {
       expect(shapes(e), was);
     }, variant: windows);
   }
+
+  // Every other command that puts a line with sub-items in another's place.
+  final commands = <String, (int, Future<void> Function(WidgetTester t, EditorState e))>{
+    'Enter': (2, (t, e) => e.insertNewLine()),
+    '#': (0, (t, e) async => formatSignToHeading.execute(e)),
+    '"': (0, (t, e) async => formatDoubleQuoteToQuote.execute(e)),
+  };
+  commands.forEach((what, command) {
+    testWidgets('undoing $what on a line with sub-items brings them back', (t) async {
+      final (offset, run) = command;
+      final sign = what.length == 1 ? what : '';
+      final e = await noteOf(t, [
+        paragraphNode(
+          delta: Delta()..insert('${sign}outer'),
+          children: [
+            bulletedListNode(
+              delta: Delta()..insert('inner'),
+              children: [bulletedListNode(delta: Delta()..insert('deep'))],
+            ),
+          ],
+        ),
+      ], sign.length + offset);
+      final was = shapes(e);
+      await t.runAsync(() async {
+        await run(t, e);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await frames(t);
+      final now = shapes(e);
+      expect(now, isNot(was));
+      expect(now.join(), stringContainsInOrder(['inner', 'deep']));
+      for (var i = 0; i < 2; i++) {
+        e.undoManager.undo();
+        await frames(t);
+        expect(shapes(e), was);
+        e.undoManager.redo();
+        await frames(t);
+        expect(shapes(e), now);
+      }
+    }, variant: windows);
+  });
 }
