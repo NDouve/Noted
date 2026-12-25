@@ -8,6 +8,13 @@ version.
 
 Versions are listed newest first.
 
+## 0.35 — 2026-12-25
+- `BoxCodec.attachments(data)` (lane data-safety, class 2), default none: every file the box's data refers to, as `BoxAttachment` (`hash`, the checked `file` name, or `bytes` it embeds that match the hash).
+- `BoxCodec.embedAttachment(data, hash, bytes)`, default null: the data with every reference to that hash embedded, everything else kept. Null when there is none, the bytes don't match, or a stored value would be lost.
+- The image, file, text file and Plan boxes answer both. A type whose module overrides `convertAttachments` must; `app/test/attachment_answers_source_test.dart` fails otherwise.
+- 0.31 to 0.34 are reserved for other lanes.
+- Additive: the members have defaults, so no other module has to change. Under 0.x `canHost` matches the exact version, so every 0.30 module must be rebuilt for 0.35. Decided by the PM under delegated authority.
+
 ## 0.30 — 2026-12-24
 - `BoxCodec.mergeFrame({base, baseBounds, mine, mineBounds, theirs, theirsBounds, merged, mergedBounds, positionFromLayout})` (lane bugs-files, task 3, data-integrity R-7), default null: the page merge's own choice stands. `mergePage` chooses a box's content and its bounds apart; a type whose data depends on its bounds answers both, fitted to each other. It is called after both are chosen, only for an unsealed box with a base, when both sides changed the box (at least one of them its content) and this device decodes every version. Changed data is committed through the codec under a new revision; an exception counts as null. While the managed layout still places the box, the host keeps the position it chose and takes the size and the data. The drawing box answers it.
 - Additive: the member has a default, so no module has to change. Under 0.x `canHost` matches the exact version, so every 0.29 module must be rebuilt for 0.30. Decided by the PM under delegated authority.
