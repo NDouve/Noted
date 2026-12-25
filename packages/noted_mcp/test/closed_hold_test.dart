@@ -22,6 +22,51 @@ import 'running_lock.dart';
 //
 // "Fails on 61cd4a8" below names the behaviour that the earlier code lacked.
 
+/// Holds back the timers of one duration, a hold's limit, that code run through
+/// [run] starts: they fire at [pass] only. Every other timer is real.
+final class _LimitTimer {
+  _LimitTimer(this.limit);
+
+  final Duration limit;
+  final List<_HeldTimer> _timers = [];
+
+  /// How many were started.
+  int get started => _timers.length;
+
+  T run<T>(T Function() body) => runZoned(
+    body,
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, duration, f) {
+        if (duration != limit) return parent.createTimer(zone, duration, f);
+        final t = _HeldTimer(f);
+        _timers.add(t);
+        return t;
+      },
+    ),
+  );
+
+  /// The limit passes, for the one hold there is.
+  void pass() {
+    final t = _timers.single;
+    expect(t.isActive, isTrue, reason: 'the hold is still limited');
+    t.isActive = false;
+    t.callback();
+  }
+}
+
+final class _HeldTimer implements Timer {
+  _HeldTimer(this.callback);
+
+  final void Function() callback;
+
+  @override
+  bool isActive = true;
+  @override
+  int get tick => isActive ? 0 : 1;
+  @override
+  void cancel() => isActive = false;
+}
+
 void main() {
   late Directory root;
   late Directory data;
@@ -83,6 +128,17 @@ void main() {
 
   Future<ToolOutput> append(NotedToolbox t, [String text = 'new words']) =>
       t.writeBox(boxId: 'aiA', code: token(idWriter), mode: 'append', content: text);
+
+  // Whether the app's exclusive lock can be taken within half a minute: the hold
+  // is let go a little after its limit, and a probe is a process start.
+  Future<bool> becomesFree() async {
+    final waited = Stopwatch()..start();
+    while (waited.elapsed < const Duration(seconds: 30)) {
+      if (await canHold()) return true;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return false;
+  }
 
   void expectNoStrays(String path) {
     final stray = [
@@ -178,20 +234,26 @@ void main() {
   });
 
   group('the limit', () {
+    // The tests let the limit pass themselves ([_LimitTimer]) once the write is
+    // where they want it: how long a step or a probe takes says nothing.
     const limit = Duration(milliseconds: 300);
+    late _LimitTimer timer;
+    setUp(() => timer = _LimitTimer(limit));
 
     test('4a. a read that outlasts the limit ends busy and writes nothing; a slow load before the hold does not count', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();
       final before = File(path).readAsStringSync();
       var fired = false;
-      final out = await append(
-        toolbox(
-          limit: limit,
-          beforeRead: (_) async {
-            fired = true;
-            await Future<void>.delayed(const Duration(milliseconds: 900));
-          },
+      final out = await timer.run(
+        () => append(
+          toolbox(
+            limit: limit,
+            beforeRead: (_) async {
+              fired = true;
+              timer.pass();
+            },
+          ),
         ),
       );
       expect(fired, isTrue);
@@ -201,21 +263,28 @@ void main() {
       expectNoStrays(path);
       expect(readLog(data).single.result, 'busy');
 
-      // The second case: the time before take() isn't counted. (The limit is longer here
-      // because the exclusive attempt, which starts a process, runs under the hold.)
-      var slow = false;
+      // The second case: the time before take() isn't counted, by a timer or a clock.
+      timer = _LimitTimer(limit);
+      int? startedBefore;
+      int? startedUnder;
       bool? during;
-      final ok = await append(
-        toolbox(
-          limit: const Duration(seconds: 6),
-          beforeHold: (_) async {
-            slow = true;
-            await Future<void>.delayed(const Duration(milliseconds: 6500));
-          },
-          beforeReplace: (_) async => during = await canHold(),
+      final ok = await timer.run(
+        () => append(
+          toolbox(
+            limit: limit,
+            beforeHold: (_) async {
+              await Future<void>.delayed(limit * 3);
+              startedBefore = timer.started;
+            },
+            beforeReplace: (_) async {
+              startedUnder = timer.started;
+              during = await canHold();
+            },
+          ),
         ),
       );
-      expect(slow, isTrue);
+      expect(startedBefore, 0, reason: 'the limit starts with the hold');
+      expect(startedUnder, 1);
       expect(ok.isError, isFalse, reason: ok.text);
       expect(during, isFalse);
       expect(File(path).readAsStringSync(), contains('new words'));
@@ -227,18 +296,20 @@ void main() {
       final before = File(path).readAsStringSync();
       final pending = Completer<void>();
       final reached = Completer<void>();
-      final w = append(
-        toolbox(
-          limit: limit,
-          beforeRead: (_) async {
-            reached.complete();
-            await pending.future;
-          },
+      final w = timer.run(
+        () => append(
+          toolbox(
+            limit: limit,
+            beforeRead: (_) async {
+              reached.complete();
+              await pending.future;
+            },
+          ),
         ),
       );
       await reached.future;
-      await Future<void>.delayed(const Duration(milliseconds: 700));
-      expect(await canHold(), isTrue, reason: 'the limit passed while the read is still pending');
+      timer.pass();
+      expect(await becomesFree(), isTrue, reason: 'the limit passed while the read is still pending');
       pending.complete();
       final out = await w;
       expect(out.isError, isTrue);
@@ -298,51 +369,41 @@ void main() {
       // A listener that accepts and never greets.
       final mute = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       final held = <Socket>[];
-      mute.listen(held.add);
+      final connected = Completer<void>();
+      mute.listen((s) {
+        held.add(s);
+        if (!connected.isCompleted) connected.complete();
+      });
       addTearDown(() async {
         for (final s in held) {
           s.destroy();
         }
         await mute.close();
       });
-      final sw = Stopwatch();
-      int? exclusiveAt;
-      var fired = false;
-      Future<void>? attempt;
-      final out = await append(
-        toolbox(
-          limit: limit,
-          greeting: const Duration(seconds: 4),
-          beforeHold: (_) async {
-            fired = true;
+      var done = false;
+      final w = timer.run(
+        () => append(
+          toolbox(
+            limit: limit,
+            // Longer than the test: greets() ends when the listener hangs up.
+            greeting: const Duration(minutes: 5),
             // The link file appears only now, so the first probe didn't wait on it.
-            File('${data.path}/$aiLinkFileName').writeAsStringSync(
+            beforeHold: (_) async => File('${data.path}/$aiLinkFileName').writeAsStringSync(
               jsonEncode({'format': 2, 'port': mute.port, 'pid': 1, 'secret': aiLinkBase64(List.filled(32, 1))}),
-            );
-            sw.start();
-            // Exclusive attempts until the limit lets go, while greets() is still waiting.
-            // Polled on the condition (the hold is free), not at a fixed time after the
-            // start: the limit's own clock starts a little after this stopwatch, by an
-            // amount that depends on the machine. Bounded below the 4 s greeting, so
-            // "before greets() returned" still means something.
-            attempt = () async {
-              while (sw.elapsedMilliseconds < 3500) {
-                if (await canHold()) {
-                  exclusiveAt = sw.elapsedMilliseconds;
-                  return;
-                }
-                await Future<void>.delayed(const Duration(milliseconds: 50));
-              }
-            }();
-          },
+            ),
+          ),
         ),
-      );
-      final end = sw.elapsedMilliseconds;
-      await attempt;
-      expect(fired, isTrue);
-      expect(exclusiveAt, isNotNull, reason: 'the exclusive lock was free at about the limit');
-      expect(exclusiveAt!, greaterThanOrEqualTo(limit.inMilliseconds), reason: 'not before the limit');
-      expect(exclusiveAt!, lessThan(end), reason: 'before greets() returned');
+      ).whenComplete(() => done = true);
+      await Future.any([connected.future, w]);
+      expect(connected.isCompleted, isTrue, reason: 'greets() waits on the listener, under the hold');
+      expect(await canHold(), isFalse, reason: 'not before the limit');
+      timer.pass();
+      expect(await becomesFree(), isTrue, reason: 'the limit lets go of the hold');
+      expect(done, isFalse, reason: 'while greets() is still waiting');
+      for (final s in held) {
+        s.destroy();
+      }
+      final out = await w;
       expect(out.isError, isTrue);
       expect(out.text, contains('busy'));
       expect(File(path).readAsStringSync(), before);
@@ -354,14 +415,16 @@ void main() {
       final before = File(path).readAsStringSync();
       var reachedReplace = false;
       var fired = false;
-      final out = await append(
-        toolbox(
-          limit: limit,
-          beforeRecheck: (_) async {
-            fired = true;
-            await Future<void>.delayed(const Duration(milliseconds: 700));
-          },
-          beforeReplace: (_) async => reachedReplace = true,
+      final out = await timer.run(
+        () => append(
+          toolbox(
+            limit: limit,
+            beforeRecheck: (_) async {
+              fired = true;
+              timer.pass();
+            },
+            beforeReplace: (_) async => reachedReplace = true,
+          ),
         ),
       );
       expect(fired, isTrue);
