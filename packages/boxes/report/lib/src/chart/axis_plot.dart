@@ -372,6 +372,7 @@ final class AxisPlot extends PlotLayout {
   double _barLabelWidth(double height) {
     final count = data.categoryCount, every = math.max(1, (look.line * 1.1 * count / math.max(1, height)).ceil());
     var widest = 0.0;
+    if (size.height < look.line) return widest;
     for (var i = math.min(count - 1, (every - 1) ~/ 2); i < count && i >= 0; i += every) {
       _namedBars.add(i);
       widest = math.max(widest, _barLabel(i).width);
