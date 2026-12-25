@@ -2910,6 +2910,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Set<String> _renameRuns = {};
   int _folderWork = 0; // see [holdingFolderNames]
   int _openAsked = 0; // goes up with each open(): only the last one that waited goes on
+  // The title field of the open page, and whether a missing binder waits for a draft (see [_waitForDraft]).
+  String? _titleTypingPage;
+  bool Function()? _titleTyping;
+  bool _draftHolds = false;
   // Ids of binders this device took out of its list (oldest first): discovery
   // never adds them again.
   final List<String> _removedBinders = [];
@@ -5813,6 +5817,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String? folderPath,
     bool focusTitle = false,
   }) {
+    if (binderPath != null) binderPath = _whereNow(binderPath);
     if (_renameEnd(page: parentId, path: parentId == null ? binderPath : null) case final end?) {
       return end.then(
         (_) => createPage(
@@ -10795,6 +10800,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<NotedTemplate> saveBinderAsTemplate(String path, {required String name}) => holdingFolderNames(() => _saveBinderAsTemplate(path, name));
 
   Future<NotedTemplate> _saveBinderAsTemplate(String path, String name) async {
+    path = _whereNow(path);
     final section = _binders[path];
     final binder = section?.binder;
     final st = section?.store;
@@ -12753,7 +12759,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (known != null) return known;
     }
     await aiLookupHook?.call(request);
-    await _renaming?.done.future; // its pages are not listed for a moment
+    await _noRename(); // its pages are not listed for a moment
     final String? found;
     try {
       found = await aiPageOfBox(request.box, hint: code.target.page);
@@ -13066,7 +13072,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   StewardView? stewardViewOf(String binderPath) => _stewardViews[binderPath];
 
   @override
-  Future<StewardHit?> aiFindStewardCode(String codeId) => _findStewardCode(codeId);
+  Future<StewardHit?> aiFindStewardCode(String codeId) async {
+    await _noRename(); // its binder and pages are not listed for a moment
+    return _findStewardCode(codeId);
+  }
+
+  // [hit] as it is now, when its binder's folder got another name since; null when the
+  // code is not found any more.
+  Future<StewardHit?> _stewardHitNow(StewardHit hit) async {
+    await _noRename();
+    final path = hit.binderPath;
+    final same = path == null || (_binders.containsKey(path) && (_binderIds[_key(path)] ?? hit.binderId) == hit.binderId);
+    return same ? hit : _findStewardCode(hit.code.id);
+  }
 
   // [persisted]: only what is saved counts, never the open page's live edits
   // (an alias is deleted on what this says).
@@ -13232,6 +13250,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   @override
   Future<AiLinkCode?> aiStewardValidity(StewardHit hit) async {
+    final now = await _stewardHitNow(hit);
+    if (now == null) return AiLinkCode.badCode;
+    hit = now;
     if (hit.inFile) return _stewardInFileValidity(hit);
     final box = hit.box!, pageId = hit.pageId!;
     if (blocksAiWrite(box)) return AiLinkCode.conflict;
@@ -13263,6 +13284,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiWriterCodePlan? writerCode,
   }) async {
     if (!await aiWaitLoaded(const Duration(seconds: 30))) return AiLinkResponse.error(AiLinkCode.busy);
+    final now = await _stewardHitNow(hit);
+    if (now == null) return AiLinkResponse.error(AiLinkCode.badCode);
+    return holdingFolderNames(
+      () => _aiStewardWrite(op, args, now, recheck: recheck, confirmAutoCommit: confirmAutoCommit, writerCode: writerCode),
+    );
+  }
+
+  Future<AiLinkResponse> _aiStewardWrite(
+    String op,
+    Map<String, Object?> args,
+    StewardHit hit, {
+    required AiLinkCode? Function() recheck,
+    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level)? confirmAutoCommit,
+    AiWriterCodePlan? writerCode,
+  }) async {
     String? str(String k) => args[k] is String ? args[k]! as String : null;
     final binder = hit.binderId;
     final notReachable = AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
@@ -13450,7 +13486,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               if (s != null) stewardStamp = s;
             };
             if (binderFilePath != null) binderStamp = fileStamp(binderFilePath);
-            final again = await aiFindStewardCode(hit.code.id);
+            final again = await _findStewardCode(hit.code.id); // no wait for a rename in a job (none begins)
             final box = again?.box;
             if (again == null || again.blocked != null || again.data.revoked.contains(hit.code.id) || (box != null && blocksAiWrite(box))) {
               return AiLinkResponse.error(AiLinkCode.badCode);
@@ -26249,6 +26285,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // Its folder is away: its pages are not listed.
       }
     }
+    pageDraftChanged();
     _askRenames();
   }
 

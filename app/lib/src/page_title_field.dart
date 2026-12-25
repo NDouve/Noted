@@ -112,6 +112,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
     _highlightChanged();
     _focus.addListener(_onFocus);
     _nb.addListener(_sync);
+    _nb.registerTitleTyping(widget.pageId, _typing);
     WidgetsBinding.instance.addPostFrameCallback((_) => _takeFocusIfAsked());
   }
 
@@ -124,6 +125,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
       Future.microtask(() => nb.rename(id, typed).catchError((Object _) {}));
     }
     _nb.removeListener(_sync);
+    _nb.unregisterTitleTyping(_typing);
     widget.highlight?.removeListener(_highlightChanged);
     final h = widget.highlight;
     if (h != null && h.value?.pageId == widget.pageId) {
@@ -148,12 +150,19 @@ class _PageTitleFieldState extends State<PageTitleField> {
     }
   }
 
+  // Whether the field holds a title the page doesn't have yet.
+  bool _typing() {
+    final t = _text.text.trim();
+    return t.isNotEmpty && t != _known.trim();
+  }
+
   // Any edit of the title drops the mark.
   void _textChanged() {
     final h = _text.highlight;
     if (h != null && h.title != _text.text) {
       widget.highlight?.value = null;
     }
+    _nb.pageDraftChanged();
   }
 
   // The page was renamed elsewhere (the sidebar): show it, unless the title
@@ -186,7 +195,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
       _known = t;
       await _nb.rename(widget.pageId, t);
     } on NotebookException {
-      if (mounted) _text.text = _title;
+      if (mounted) _text.text = _known = _title;
     }
   }
 

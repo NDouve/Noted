@@ -981,6 +981,7 @@ extension NotebookSteward on Notebook {
   /// owed).
   Future<StewardView?> prepareStewardSettings(String binderPath) =>
       _track('steward settings of $binderPath', () async {
+        binderPath = _whereNow(binderPath);
         await migrateSteward(binderPath);
         return stewardView(binderPath);
       }());

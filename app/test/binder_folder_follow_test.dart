@@ -257,6 +257,81 @@ void main() {
       expect(last(byId(t.nb, t.id).path), 'New');
     });
 
+    test('another binder\'s edit is kept for the folder it is in now, or for one inside it: nothing of it lands here', () async {
+      final t = await started();
+      final rec = t.nb.recoveryStoreForTest!;
+      final page = readPage(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync());
+      final theirs = page.withMeta(page.meta.withId('eeee000000000001').withTitle('Another binder'));
+      final e = await rec.write(folder: at('New'), page: theirs, baseText: null, time: DateTime.now());
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'an edit kept for the new folder');
+      await rec.transaction((tx) => tx.delete(e));
+      final inside = await rec.write(folder: '${at('New')}${sep}Inside', page: theirs, baseText: null, time: DateTime.now());
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'an edit kept for a folder in it');
+      await rec.transaction((tx) => tx.delete(inside));
+      await t.nb.checkFolders();
+      expect(last(byId(t.nb, t.id).path), 'New');
+      expect(File('${at('New')}${sep}eeee000000000001.canvas').existsSync(), isFalse);
+    });
+
+    test('an edit that recovery gets for the new folder while the binder is looked at stops it', () async {
+      final t = await started();
+      final rec = t.nb.recoveryStoreForTest!;
+      final page = readPage(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync());
+      final theirs = page.withMeta(page.meta.withId('eeee000000000001'));
+      renameOnDisk('Old', 'New');
+      var wrote = false;
+      t.nb.binderHook = (point, path) async {
+        if (point != 'find-kept-read' || wrote) return;
+        wrote = true;
+        await rec.write(folder: at('New'), page: theirs, baseText: null, time: DateTime.now());
+      };
+      await t.nb.checkFolders();
+      expect(wrote, isTrue);
+      stillAway(t.nb, t.id, 'an edit kept after the look at recovery');
+    });
+
+    test('the binder\'s own edit kept for a folder it is found in again holds it, until the user removes it and opens it there', () async {
+      final t = await started();
+      final rec = t.nb.recoveryStoreForTest!;
+      final page = readPage(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync());
+      await rec.write(folder: at('New'), page: page.withMeta(page.meta.withTitle('Kept there')), baseText: writePage(page), time: DateTime.now());
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'its own edit can\'t be told from another binder\'s');
+      // What the user can do, as Open binder… says: remove it from the sidebar, then open it there.
+      await expectLater(
+        t.nb.addBinder(at('New')),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Remove it from the sidebar first'))),
+      );
+      await t.nb.removeBinder(at('Old'));
+      await t.nb.addBinder(at('New'));
+      await t.nb.recoverNowForTest();
+      await t.nb.checkFolders();
+      expect(last(byId(t.nb, t.id).path), 'New');
+      expect(readPage(File('${at('New')}$sep${t.page}.canvas').readAsStringSync()).meta.title, 'Kept there');
+    });
+
+    test('text typed in an editor that has not given it to the page: the page stays, read-only, until it is left', () async {
+      final t = await started();
+      await t.nb.open(t.page);
+      final open = t.nb.current!;
+      open.addEditorCommit(() {});
+      renameOnDisk('Old', 'New');
+      for (var i = 0; i < 2; i++) {
+        await t.nb.checkFolders();
+        stillAway(t.nb, t.id, 'a draft');
+        expect(t.nb.current, same(open));
+        expect(t.nb.readOnlyReason, "This page's folder isn't available, so it is read-only.");
+      }
+      expect(open.hasOpenEditorCommits, isTrue);
+      await t.nb.open(standalone(t.nb));
+      await realIoUntil(() => last(byId(t.nb, t.id).path) == 'New' && byId(t.nb, t.id).available, 'the look after the page closed');
+      expect(t.nb.binderOfPage(t.page), at('New'));
+    });
+
     test('a page typed in after the folder went: what is typed stays, and lands when the folder is named back', () async {
       final t = await started();
       await t.nb.open(t.page);

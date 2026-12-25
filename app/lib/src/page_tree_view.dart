@@ -701,7 +701,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     );
     if (choice == null || !mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
-    final t = await _nb.saveBinderAsTemplate(b.path, name: choice.name);
+    final t = await _nb.saveBinderAsTemplate(_nb.binderNow(b).path, name: choice.name);
     if (!mounted) return;
     messenger?.showSnackBar(SnackBar(content: Text('Saved template "${t.name}"')));
   }
@@ -1083,7 +1083,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   }
 
   @override
-  Future<void> binderSettings(BinderSection b) => showBinderSettings(context, _nb, b.path);
+  Future<void> binderSettings(BinderSection b) => _guard(() => showBinderSettings(context, _nb, _nb.binderNow(b).path));
 
   @override
   Future<void> pageSettings(PageMeta p) => showPageSettings(context, _nb, p.id);
@@ -1110,22 +1110,22 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   @override
   Future<void> binderNewPage(BinderSection b) async {
     setState(() => _collapsed.remove(_binderKey(b.path)));
-    await _guard(() => _nb.createPage(binderPath: b.path, focusTitle: true));
+    await _guard(() => _nb.createPage(binderPath: _nb.binderNow(b).path, focusTitle: true));
   }
 
   @override
   Future<void> binderNewPageFromTemplate(BinderSection b) => _guard(() async {
-    final t = await _pickTemplate(TemplateKind.page, 'New page from template', binderPath: b.path);
+    final t = await _pickTemplate(TemplateKind.page, 'New page from template', binderPath: _nb.binderNow(b).path);
     if (t == null) return;
     setState(() => _collapsed.remove(_binderKey(b.path)));
-    await _nb.createPageFromTemplate(t.template, binderPath: b.path, focusTitle: true);
+    await _nb.createPageFromTemplate(t.template, binderPath: _nb.binderNow(b).path, focusTitle: true);
   });
 
   @override
   Future<void> binderSaveAsTemplate(BinderSection b) => _guard(() => _saveBinderAsTemplate(b));
 
   @override
-  Future<void> binderSaveZip(BinderSection b) => runSaveBinderZip(context, _nb, b);
+  Future<void> binderSaveZip(BinderSection b) => _guard(() => runSaveBinderZip(context, _nb, _nb.binderNow(b)));
 
   @override
   Future<void> openBinderZip() => runOpenBinderZip(context, _nb);
@@ -1145,7 +1145,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         ],
       ),
     );
-    if (ok ?? false) await _guard(() => _nb.removeBinder(b.path));
+    if (ok ?? false) await _guard(() => _nb.removeBinder(_nb.binderNow(b).path));
   }
 
   Widget _endTarget(ThemeData theme) {

@@ -714,7 +714,7 @@ extension NotebookFolders on Notebook {
 
   // Whether something only this session knows is tied to the folder [path]: a
   // delete that isn't settled, a page being opened, moved or put back, a pass over
-  // its inbox, or the open page's edits that aren't saved. Then the binder's folder
+  // its inbox, or the open page's edits that aren't saved or not even in it. Then the binder's folder
   // stays the one listed. With [pageOpen] the open page and its edits do not count.
   bool _tiedTo(String path, {bool pageOpen = false}) {
     bool of(DeletedPages d) => d._location == path || d._locations.containsValue(path);
@@ -725,7 +725,44 @@ extension NotebookFolders on Notebook {
     if (pageOpen) return false;
     final open = _openIn(path);
     return open != null &&
-        (_preview != null || _pendingSave != null || (_saveTimer?.isActive ?? false) || (_trouble.isTrouble && _trouble.pageId == open));
+        (_draftIn(path) || _preview != null || _pendingSave != null || (_saveTimer?.isActive ?? false) || (_trouble.isTrouble && _trouble.pageId == open));
+  }
+
+  // Whether an editor on the open page, one of the folder [path], holds typed text
+  // that is not in the page yet: a cell of a flow box, or the page's title.
+  bool _draftIn(String path) {
+    final open = _openIn(path);
+    if (open == null) return false;
+    return (_current?.hasOpenEditorCommits ?? false) || (_titleTypingPage == open && (_titleTyping?.call() ?? false));
+  }
+
+  // A missing binder waits for the draft on its open page: looked for again when
+  // the draft is gone or the page is left ([pageDraftChanged]).
+  void _waitForDraft() {
+    if (_draftHolds) return;
+    _draftHolds = true;
+    _current?.addListener(pageDraftChanged);
+  }
+
+  /// An editor's draft may have ended (see [_waitForDraft]).
+  void pageDraftChanged() {
+    if (!_draftHolds || _disposed || _binders.values.any((b) => b.missing && _draftIn(b.path))) return;
+    _draftHolds = false;
+    _current?.removeListener(pageDraftChanged);
+    _spawnOutside(() => unawaited(_findMissing()));
+  }
+
+  /// The title field of page [page] says with [typing] whether it holds text that
+  /// is not the page's title yet.
+  void registerTitleTyping(String page, bool Function() typing) {
+    _titleTypingPage = page;
+    _titleTyping = typing;
+  }
+
+  void unregisterTitleTyping(bool Function() typing) {
+    if (_titleTyping != typing) return;
+    _titleTypingPage = null;
+    _titleTyping = null;
   }
 
   // The open page, when it is one of the folder [path], also while that is away.
@@ -757,7 +794,10 @@ extension NotebookFolders on Notebook {
         !_editKeptFor(from) &&
         !_tiedTo(from) &&
         !Directory(from).existsSync();
-    if (!may() || !await _nothingKeptFor(from)) return;
+    if (!may()) {
+      if (section.missing && _draftIn(from)) _waitForDraft();
+      return;
+    }
     final to = await _folderWithId(id!, from);
     if (to == null || !may() || _pullOnly(to) || _nameKeptByList(to)) return;
     final claim = _claimFolder(to, _FolderUse.adding);
@@ -765,12 +805,16 @@ extension NotebookFolders on Notebook {
     try {
       final chosen = await _chosenAt(from, to);
       if (chosen == null) return; // one of them can't be read now
+      final recovery = await _keptNow();
+      if (recovery == null) return;
+      await _binderSeam('find-kept-read', to);
       if (await _lockRunUngated(Directory(to), () => _idOnDisk(Directory(to))) != id || !may()) return;
+      // From here to the end of [_listAt] nothing is awaited: an edit kept for [to], or
+      // for a folder in it, may be another binder's, and would land in this one.
+      final kept = recovery.kept;
+      if (kept != null && (kept.reserves(from) || kept.reserves(to) || !_reservationsHold(kept))) return;
       final open = _openIn(from);
-      final placed = {
-        for (final e in _heldPlacement.entries)
-          if (_loc[e.key] == from) e.key: e.value,
-      };
+      final places = _placesIn(from);
       if (open != null) _disposeCurrent(); // it has no edits; it is opened again below
       _listAt(section, to, id, chosen: chosen);
       _syncReadOnly();
@@ -779,9 +823,7 @@ extension NotebookFolders on Notebook {
       await icloud?.bookmarkCreated(to);
       await _saveSettings();
       await _binderBack(to);
-      placed.forEach((page, place) {
-        if (_loc[page] == to) _heldPlacement.putIfAbsent(page, () => place);
-      });
+      _holdPlaces(places, to);
       _cloudReleased(from);
       if (open != null) await _openAgainAt(open, to);
     } finally {
@@ -820,15 +862,15 @@ extension NotebookFolders on Notebook {
         at(settings?.defaultPageFolder);
   }
 
-  // Whether recovery surely keeps nothing for [path]. No while a new folder is
+  // What recovery keeps, or null when that can't be told now. Not told while a new folder is
   // being named: reading would make what that one read stale, and waiting for it
   // here, inside a queued job, could wait for ever.
-  Future<bool> _nothingKeptFor(String path) async {
-    if (_namers > 0) return false;
+  Future<({FolderReservations? kept})?> _keptNow() async {
+    if (_namers > 0) return null;
     try {
-      return await inNamingTurn(() async => !((await _reservationsForNames())?.reserves(path) ?? false));
+      return (kept: await inNamingTurn(_reservationsForNames));
     } on NotebookException {
-      return false;
+      return null;
     }
   }
 
@@ -898,7 +940,10 @@ extension NotebookFolders on Notebook {
 
   /// What a view keeps by binder is kept under this key: the binder's id, which
   /// stays when its folder is renamed, or [path] while no id is known.
-  String binderKeyOf(String path) => _binderIds[Notebook._key(path)] ?? path;
+  String binderKeyOf(String path) {
+    final key = Notebook._key(path);
+    return _binderIds[key] ?? (_binders.containsKey(path) ? null : _leftFolders[key]) ?? path;
+  }
 
   /// Runs [job], which works in a binder's folder in several steps: no folder is
   /// renamed until it ends.
@@ -921,6 +966,40 @@ extension NotebookFolders on Notebook {
   String _whereNow(String path, [String? id]) {
     final left = _binders.containsKey(path) ? null : _leftFolders[Notebook._key(_normalizePath(path))];
     return left == null || (id != null && id != left) ? path : _binderWithId(left)?.path ?? path;
+  }
+
+  /// The binder a view drew as [b], as it is listed now: its folder may have got
+  /// another name since, and another binder may be where it was. Throws a
+  /// [NotebookException] when it is not listed any more.
+  BinderSection binderNow(BinderSection b) {
+    if (identical(_binders[b.path], b)) return b;
+    final id = b.binder?.id ?? b.saved?.id;
+    final now = id == null || _binderIds[Notebook._key(b.path)] == id ? _binders[b.path] : _binderWithId(id);
+    return now ?? (throw const NotebookException('That binder is not available.'));
+  }
+
+  // Until no binder's folder is being renamed. Never awaited in a save-chain or
+  // folder job, which the end of the rename may wait for.
+  Future<void> _noRename() async {
+    while (_renaming != null) {
+      await _renaming!.done.future;
+    }
+  }
+
+  // The places held for pages of [path] that were moved while they weren't
+  // downloaded (N8): only this session knows them, so they outlive a reading of
+  // the folder.
+  Map<String, ({String? parentId, int order})> _placesIn(String path) => {
+    for (final e in _heldPlacement.entries)
+      if (_loc[e.key] == path) e.key: e.value,
+  };
+
+  // Holds [places] again, in the binder folder [path], as long as it is listed.
+  void _holdPlaces(Map<String, ({String? parentId, int order})> places, String path) {
+    if (_disposed || _binders[path] == null) return;
+    places.forEach((page, place) {
+      if ((_loc[page] ?? path) == path) _heldPlacement.putIfAbsent(page, () => place);
+    });
   }
 
   // The end of the rename that is moving the page [page], or the folder [path]; null
@@ -980,7 +1059,7 @@ extension NotebookFolders on Notebook {
       final typed = _coverTyping?.call();
       if (typed != null && typed.text != typed.applied) return _changesHere;
     }
-    if (_folderWork > 0 || _stewardJobs.isNotEmpty) return _inUse;
+    if (_folderWork > 0) return _inUse;
     if ((!open && _openIn(path) != null) || _tiedTo(path, pageOpen: open)) return _inUse;
     if (_assetsOwed.any((d) => d._assetsLeft.any((p) => d._records[p]?.loc == path || inside(d._assets[p]?.path)))) return _inUse;
     if (_adoptedFiles.values.any(inside)) {
@@ -1144,6 +1223,8 @@ extension NotebookFolders on Notebook {
   // no job sees the old folder listed and gone.
   Future<_RenameEnd?> _moveFolderOf(BinderSection section, String id, String title, FolderClaim claim) async {
     final from = section.path, to = claim.path;
+    if (_renameBlocker(section) case final why?) return (reason: why, again: true);
+    final places = _placesIn(from);
     final r = _renaming = _FolderRename(from, {
       for (final e in _loc.entries)
         if (e.value == from) e.key,
@@ -1199,7 +1280,10 @@ extension NotebookFolders on Notebook {
       _renameSeq++;
       r.over = true;
       try {
-        if (!_disposed && (moved || asked)) await _binderBack(moved ? to : from);
+        if (!_disposed && (moved || asked)) {
+          await _binderBack(moved ? to : from);
+          _holdPlaces(places, moved ? to : from);
+        }
         if (moved) _cloudReleased(from);
       } finally {
         if (!_disposed) _syncWatchers();

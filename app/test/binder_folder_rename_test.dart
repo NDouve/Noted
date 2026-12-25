@@ -20,6 +20,7 @@ import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
+import 'package:noted_core/src/storage/exclusive_move.dart' show debugNoReplaceErrno;
 import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
 import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 
@@ -215,6 +216,32 @@ void main() {
       expect(readPage(File('${at('Work')}$sep$page.canvas').readAsStringSync()).node('fromcopy'), isNotNull);
       expect(File('${at('Work')}$sep$page-DESKTOP-4QK2N8L.canvas').existsSync(), isFalse);
     });
+
+    for (final refused in [false, true]) {
+      test('a page moved while it was not downloaded keeps its place${refused ? ' when the system refuses the move' : ''}', () async {
+        final nb = await started();
+        final b = await nb.createBinder();
+        final parent = await nb.createPage(binderPath: b.path);
+        final moved = await nb.createPage();
+        await nb.open(standalone(nb));
+        await nb.flush();
+        Notebook.syncRootOfForTest = (_) => const SyncRoot(1, 1);
+        addTearDown(() {
+          debugNoReplaceErrno = null;
+          Notebook.syncRootOfForTest = null;
+          Notebook.placeholderMarksForTest = {};
+        });
+        Notebook.placeholderMarksForTest = {fileStamp('${root.path}${sep}pages$sep$moved.canvas')!};
+        expect(await nb.move(moved, parentId: parent), isTrue);
+        Notebook.placeholderMarksForTest = {};
+        if (refused) debugNoReplaceErrno = 16; // the system's own refusal, after everything was asked
+        expect(await title(nb, b.path, 'Work'), refused ? 'New binder' : 'Work');
+        debugNoReplaceErrno = null;
+        await nb.open(moved);
+        await nb.flush();
+        expect(readPage(File('${nb.binders.single.path}$sep$moved.canvas').readAsStringSync()).meta.parentId, parent);
+      });
+    }
 
     test('the title is the one in the file when the folder is named', () async {
       final nb = await started();
@@ -808,6 +835,32 @@ void main() {
       expect(noted, isEmpty);
     });
 
+    test('a menu that was open while the folder got its name: New page, Save as template and Remove find the binder', () async {
+      final nb = await started();
+      final b = await nb.createBinder();
+      final page = await nb.createPage(binderPath: b.path);
+      await nb.open(standalone(nb));
+      final old = b.path;
+      expect(await title(nb, old, 'Work'), 'Work');
+      final made = await nb.createPage(binderPath: old);
+      expect(nb.binderOfPage(made), at('Work'));
+      await nb.open(standalone(nb));
+      expect((await nb.saveBinderAsTemplate(old, name: 'T')).pages.map((p) => p.id), hasLength(2));
+      expect(nb.binderKeyOf(old), nb.binderIdForTest(at('Work')), reason: 'Binder settings');
+      expect(await nb.prepareStewardSettings(old), isNotNull);
+      // Another binder takes the old name: what the menu was opened for is still the first.
+      final other = await nb.createBinder();
+      final taken = Directory(old);
+      if (!taken.existsSync()) Directory(other.path).renameSync(old);
+      await nb.checkFolders();
+      expect(nb.binders.map((x) => x.path), unorderedEquals([at('Work'), old]));
+      expect(nb.binderNow(b).path, at('Work'));
+      await nb.removeBinder(nb.binderNow(b).path);
+      expect(nb.binders.map((x) => x.path), [old]);
+      expect(() => nb.binderNow(b), throwsA(isA<NotebookException>()));
+      expect(File('${at('Work')}$sep$page.canvas').existsSync(), isTrue);
+    });
+
     test('with the folders watched: renamed once, and a change from outside is seen in the new folder', () async {
       final nb = await started(watch: true);
       final b = await nb.createBinder();
@@ -944,6 +997,48 @@ void main() {
       await nb.open(page);
       expect(nb.current!.page.node(box), isNotNull);
     });
+  });
+
+  test('a steward\'s request during the rename waits for it, and is carried out in the renamed folder', () async {
+    final w = await AliasWorld.boot();
+    addTearDown(w.close);
+    final token = await w.nb.connectBinderSteward(w.binderPath, 'Mine');
+    final to = '${w.root.path}${sep}Renamed';
+    Future<AiLinkResponse> ask(String op, [Map<String, Object?> args = const {}]) =>
+        w.nb.handleAiLink(AiLinkSteward(code: token, session: 's', app: 'Test', stewardOp: op, args: args));
+    expect((await ask('steward_info')).ok, isTrue);
+    await w.nb.updateBinder(w.binderPath, title: 'Renamed');
+    final go = Completer<void>(), moved = Completer<void>();
+    w.nb.binderHook = (point, path) async {
+      if (point != 'rename-moved' || moved.isCompleted) return;
+      moved.complete();
+      await go.future;
+    };
+    final rename = w.nb.renameBinderFolderToTitle(w.binderPath);
+    await moved.future;
+    var answered = false;
+    final asked = ask('create_page', {'title': 'New'})..then((_) => answered = true).ignore();
+    await pumpEventQueue();
+    expect(answered, isFalse);
+    go.complete();
+    await rename;
+    final r = await asked;
+    expect(r.ok, isTrue, reason: '$r');
+    final made = w.nb.binders.single.tree.roots.firstWhere((p) => p.title == 'New').id;
+    expect(File('$to$sep$made.canvas').existsSync(), isTrue);
+    expect(Directory(w.binderPath).existsSync(), isFalse);
+  });
+
+  test('a steward\'s request that is asked about while the folder is renamed is carried out where the binder is', () async {
+    final w = await AliasWorld.boot();
+    addTearDown(w.close);
+    final token = await w.nb.connectBinderSteward(w.binderPath, 'Mine');
+    final hit = (await w.nb.aiFindStewardCode(parseAiToken(token)!.id))!;
+    await w.nb.updateBinder(w.binderPath, title: 'Renamed');
+    await w.nb.renameBinderFolderToTitle(w.binderPath);
+    expect(await w.nb.aiStewardValidity(hit), isNull);
+    final r = await w.nb.aiStewardWrite('create_page', {'title': 'New'}, hit, recheck: () => null);
+    expect(r.ok, isTrue, reason: '$r');
   });
 
   test('codes and their aliases, a binder\'s template, recovery and the MCP server\'s lookup work after the rename', () async {

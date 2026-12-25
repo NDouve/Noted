@@ -56,6 +56,13 @@ void main() {
     fail('timed out waiting for $what');
   }
 
+  // Runs [job] while frames go on: what it waits for may be of either clock.
+  Future<void> during(WidgetTester t, Future<void> Function() job, String what) async {
+    var done = false;
+    await t.runAsync(() async => unawaited(job().whenComplete(() => done = true)));
+    await pumpUntil(t, () => done, what);
+  }
+
   Future<void> end(WidgetTester t) async {
     await t.pumpWidget(const SizedBox());
     await settleSaves(t, nb);
@@ -203,6 +210,59 @@ void main() {
     expect(t.widget<SelectableText>(find.byKey(const ValueKey('settings-binder-folder'))).data, to);
     expect(find.text('This is no longer available.'), findsNothing);
     expect(reason().data, "The folder has the binder's title.");
+    await end(t);
+  });
+
+  testWidgets('a title being typed while another device renames the folder stays in its field; the binder is found once the field is left', (t) async {
+    await start(t);
+    late String path, page;
+    await t.runAsync(() async {
+      path = (await nb.addBinder((Directory('${root.path}${sep}Shelf${sep}Mine')..createSync(recursive: true)).path)).path;
+      page = await nb.createPage(binderPath: path);
+      await nb.flush();
+    });
+    await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+    await t.pumpAndSettle();
+    final to = '${root.path}${sep}Shelf${sep}Theirs';
+    final title = find.byKey(const ValueKey('page-title-field'));
+    await t.showKeyboard(title);
+    await t.enterText(title, 'Typed title');
+    final shown = nb.current;
+    Directory(path).renameSync(to);
+    await during(t, nb.checkFolders, 'the folder check');
+    await t.pump(const Duration(milliseconds: 50));
+    expect(nb.current, same(shown));
+    expect(t.widget<TextField>(title).controller!.text, 'Typed title');
+    expect(nb.binders.single.missing, isTrue);
+    FocusManager.instance.primaryFocus!.unfocus();
+    await pumpUntil(t, () => nb.binders.single.path == to && nb.binders.single.available && nb.currentId == page, 'the binder and its page');
+    await end(t);
+  });
+
+  testWidgets('a Remove question that was open while the folder got its name removes that binder, not one that took the old name', (t) async {
+    await start(t);
+    late String old;
+    await t.runAsync(() async {
+      old = (await nb.createBinder()).path;
+      await nb.open(nb.tree.roots.first.id);
+    });
+    await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(ValueKey('binder-menu-$old')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Remove from sidebar'));
+    await t.pumpAndSettle();
+    await t.runAsync(() => nb.updateBinder(old, title: 'Work'));
+    await pumpUntil(t, () => nb.binders.single.path == at('Work') && !nb.renamingForTest, 'the rename');
+    await t.runAsync(() async {
+      final d = Directory(old)..createSync();
+      File('${d.path}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'aaaaaaaaaaaaaaaa', title: 'Other', color: 'blue').write());
+      await nb.addBinder(old);
+    });
+    await t.pump();
+    await t.tap(find.text('Remove'));
+    await pumpUntil(t, () => nb.binders.length == 1, 'the removal');
+    expect(nb.binders.single.path, old);
     await end(t);
   });
 }
