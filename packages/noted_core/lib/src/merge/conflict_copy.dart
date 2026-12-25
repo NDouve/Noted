@@ -524,9 +524,10 @@ bool sameBoxContent(BoxRecord x, BoxRecord y) =>
 /// Checks, on the page read back from disk, that the merge of [copy] into
 /// [original] lost nothing: every node of both sides is there, each matched to
 /// its own node on disk, and for each box both sides have, the saved content is
-/// one side's version and the other is either its ancestor (by revision) or
-/// recorded in the box's `conflicts`. The box that holds a version also holds
-/// its recorded `conflicts`, as written ([holdsConflictRecords]).
+/// one side's version and the other is either its ancestor (by revision; never a
+/// sealed one) or recorded in the box's `conflicts`. The box that holds a
+/// version also holds its recorded `conflicts`, as written
+/// ([holdsConflictRecords]).
 ///
 /// A node Noted doesn't own is matched by its raw text, since its id may be
 /// synthetic (from its position): the original's must be there byte for byte,
@@ -637,7 +638,7 @@ String? verifyConflictCopyMerge(
     bool covered(BoxRecord x) =>
         isVersion(x) ||
         d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
-        directlyDescends(d, x);
+        _derivedFrom(d, x);
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
@@ -657,12 +658,13 @@ String? verifyConflictCopyMerge(
 ///
 /// Disk nodes are claimed one to one. Each copy box needs a disk box, found by
 /// its id or, for a box that took a new id, by revision, then by content, that
-/// is the same version, was edited from it (`baseRev`), or records it in its
-/// `conflicts`; in each case the disk box also holds every one of the copy
-/// box's own `conflicts`, and a landed marker when the copy box has one. Each
-/// node Noted doesn't own needs a disk node equal to it but for the id, or a
-/// record in the `conflicts` of the box at its id. The disk's own AI access
-/// must be at least as strict as the copy's ([aiAccessRank] at [topOfChain]).
+/// is the same version, was edited from it (`baseRev`; never enough for a sealed
+/// version, which a later one only names), or records it in its `conflicts`; in
+/// each case the disk box also holds every one of the copy box's own
+/// `conflicts`, and a landed marker when the copy box has one. Each node Noted
+/// doesn't own needs a disk node equal to it but for the id, or a record in the
+/// `conflicts` of the box at its id. The disk's own AI access must be at least
+/// as strict as the copy's ([aiAccessRank] at [topOfChain]).
 ///
 /// The nodes whose ids are in [touched], and with [headerTouched] the AI
 /// access, are this app's own changes since the merge and are not checked.
@@ -698,7 +700,7 @@ String? consumedCopyHeld(
   String? holds(BoxRecord c, BoxRecord d) {
     final same = sameBoxVersion(d, c);
     final end = d.id == c.id ? ownEnds[c.id] : null;
-    final derived = directlyDescends(d, c) || (end != null && d.rev == end.rev && sameBoxContent(d, end));
+    final derived = _derivedFrom(d, c) || (end != null && d.rev == end.rev && sameBoxContent(d, end));
     final recorded = d.conflicts.any((k) => k.node == _recordedForm(c, false) || k.node == _recordedForm(c, true));
     if (!same && !derived && !recorded) return 'box ${c.id} holds an older version';
     if (!holdsConflictRecords(d, c)) return 'a recorded version of box ${c.id} is missing';

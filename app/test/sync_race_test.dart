@@ -2679,6 +2679,46 @@ void main() {
       });
     }
 
+    // Area-data-integrity 2026-12-16, R-2.
+    for (final again in [false, true]) {
+      test('a sealed box: an older build\'s edit put back before the re-check${again ? ' and a restart' : ''}: the certified version is kept', () async {
+        await start();
+        final codec = modules.codecs.codecFor('noted.note')!;
+        late BoxRecord certified;
+        await withCopy(
+          shape: (c) {
+            final b = c.node(box.id)! as BoxRecord;
+            final sealed = b.noted.set('seal', RawJson.trusted('{"box":"${b.id}","rev":"${b.rev}","at":1000,"by":"steward","reason":"Stage 1"}'));
+            final fields = b.fields.set('noted', sealed.toRaw());
+            certified = BoxRecord.tryRead(fields, fields.toRaw())!;
+            expect(certified.isCertifiedSeal, isTrue);
+            // The box is the copy's only difference: nothing else sends the merge round again.
+            return c.replaceNode(certified).removeNode(extra.id);
+          },
+        );
+        // The older build's edit: made from the certified version, the seal kept.
+        final edit = commitBox(box, codec, codec.decode(doc('edited by an older build'), 1));
+        final edited = edit.withSealOf(certified);
+        expect((edited.baseRev, edited.isSealed, edited.isCertifiedSeal), (certified.rev, true, false));
+        final preMerge = writePage(readPage(before).replaceNode(edited));
+        File(pathOf(id)).writeAsStringSync(preMerge);
+        await nb.checkFile(pathOf(id));
+        await nb.checkFile(copy);
+        expect(diskBox(box.id).rev, certified.rev, reason: 'the merge keeps the certified version');
+        expect(File(copy).existsSync(), isFalse);
+        File(pathOf(id)).writeAsStringSync(preMerge); // sync puts back the pre-merge original
+        if (again) await restart();
+        await recheck();
+        final onPage = [
+          for (final b in onDisk(id).nodes.whereType<BoxRecord>()) ...[b.snapshotText, for (final k in b.conflicts) k.node?.text ?? ''],
+        ];
+        final inRecovery = [for (final e in await entries()) for (final b in e.page.nodes.whereType<BoxRecord>()) b.snapshotText];
+        final text = '"text":"${certified.snapshotText}"';
+        expect(onPage.contains(certified.snapshotText) || onPage.any((t) => t.contains(text)) || inRecovery.contains(certified.snapshotText), isTrue, reason: 'the certified text is on disk');
+        expect(diskBox(box.id).rev, certified.rev);
+      });
+    }
+
     test('(f) opened inside the window: editable; a box deleted there stays deleted after a revert', () async {
       await start();
       final more = noteBox('also from the copy', at: const Bounds(400, 100, 200, 40));
