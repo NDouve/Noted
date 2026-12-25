@@ -59,6 +59,8 @@ String boxTypeName(String typeId) => switch (typeId) {
   'noted.sheet' => 'Sheet',
   'noted.plan' => 'Floor plans',
   'noted.map' => 'Maps',
+  'noted.visual' => 'Charts',
+  'noted.slicer' => 'Chart filters',
   'noted.encrypted' => 'Encrypted boxes',
   stewardBoxTypeId => 'Steward boxes',
   stewardInboxTypeId => 'Steward inbox boxes',
@@ -73,6 +75,10 @@ String? boxTypeNote(String typeId) => switch (typeId) {
   'noted.plan' => 'Search finds the names and labels of a floor plan, of a very large one only the first.',
   // What its snapshot leaves out (map_snapshot.dart).
   'noted.map' => 'Search doesn\'t find the feature names or field values of a map.',
+  // Its snapshot has no more (visual_snapshot.dart).
+  'noted.visual' => 'Search finds the title of a chart, the name of its source and its first 20 rows.',
+  // Its snapshot's words (slicer_data.dart).
+  'noted.slicer' => 'Search finds a chart filter by "chart filter", its title, its field and what is picked.',
   _ => null,
 };
 
@@ -90,6 +96,8 @@ String? boxTypeSingularName(String typeId) => switch (typeId) {
   'noted.sheet' => 'Sheet',
   'noted.plan' => 'Floor plan',
   'noted.map' => 'Map',
+  'noted.visual' => 'Chart',
+  'noted.slicer' => 'Chart filter',
   'noted.encrypted' => 'Encrypted box',
   _ => null,
 };

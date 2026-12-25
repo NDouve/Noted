@@ -1,0 +1,102 @@
+[
+  {
+    "id": "failure-001",
+    "source": {
+      "state": "missing-source"
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "missing-source"
+      ]
+    }
+  },
+  {
+    "id": "failure-002",
+    "source": {
+      "state": "too-large"
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "too-large"
+      ]
+    }
+  },
+  {
+    "id": "failure-003",
+    "source": {
+      "state": "invalid-field"
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "invalid-field"
+      ]
+    }
+  },
+  {
+    "id": "failure-004",
+    "source": {
+      "state": "permission-denied"
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "permission-denied"
+      ]
+    }
+  }
+]

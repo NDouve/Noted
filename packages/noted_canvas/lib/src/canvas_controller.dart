@@ -13,6 +13,7 @@ import 'attachment_store.dart' show FileTaker;
 import 'editor_focus_hold.dart';
 import 'module_registry.dart';
 import 'page_ai_merge.dart' show MergeSource;
+import 'page_boxes.dart';
 
 /// Default size of a box created by clicking the canvas.
 const double newBoxWidth = 360;
@@ -88,6 +89,10 @@ class CanvasController extends ChangeNotifier {
 
   NotedPage get page => _page;
 
+  /// The page's boxes for a module that reads another box (Box API 0.32).
+  PageBoxes get boxes => _boxes ??= PageBoxes(this);
+  PageBoxes? _boxes;
+
   /// The host's hold on the editor's focus (an app menu). Host only: the
   /// app calls `hold` and `release`; modules read [editorFocusHeld].
   final EditorFocusHold editorFocusHold = EditorFocusHold();
@@ -154,6 +159,7 @@ class CanvasController extends ChangeNotifier {
     _blockedCache = null;
     // A type allowed again makes its boxes movable: settle them now.
     reflow();
+    _boxes?.pageChanged(); // the reflow tells only of what it moved
   }
 
   Set<String>? _blockedCache;
@@ -443,7 +449,9 @@ class CanvasController extends ChangeNotifier {
     if (codec == null || box.dataVersion > codec.dataVersion) return null;
     final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
+    _boxes?.handOver(next, codec, data);
     _page = _page.replaceNode(next);
+    _boxes?.changedHere();
     _tellChanged();
     return next;
   }
@@ -472,13 +480,13 @@ class CanvasController extends ChangeNotifier {
         // The measurement settles it: the marker goes, as a layout change
         // under a fresh rev (B1). Not an undo step, like the height.
         final cleared = box.withLayoutChange(box.layout!.withEstimated(false).toRaw(), newRev: newId());
-        _set(_page.replaceNode(cleared.withBounds(wanted)));
+        _set(_page.replaceNode(cleared.withBounds(wanted)), byHost: true);
         return;
       }
     }
     final next = box.withBounds(wanted);
     if (identical(next, box)) return;
-    _set(_page.replaceNode(next));
+    _set(_page.replaceNode(next), byHost: true);
   }
 
   /// Whether [box] sizes itself to its content: its type grows with content
@@ -517,6 +525,7 @@ class CanvasController extends ChangeNotifier {
     final next = box.withBounds(bounds);
     if (identical(next, box)) return;
     _page = _page.replaceNode(next);
+    _boxes?.changedHere();
     _notify();
   }
 
@@ -816,6 +825,7 @@ class CanvasController extends ChangeNotifier {
         ),
       );
     }
+    _boxes?.handOver(next, codec, data);
     _set(_page.replaceNode(next));
     return next;
   }
@@ -837,7 +847,9 @@ class CanvasController extends ChangeNotifier {
       // A record from a newer data version stays byte for byte (invariant 2).
       if (box.dataVersion > codec.dataVersion) return;
       before.add(PageChange.replaced(box));
-      page = page.replaceNode(commitBox(box, codec, data, device: deviceName, at: _stampTime));
+      final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
+      page = page.replaceNode(next);
+      _boxes?.handOver(next, codec, data);
       _mayShrink.add(id);
     });
     if (before.isEmpty) return 0;
@@ -1043,7 +1055,7 @@ class CanvasController extends ChangeNotifier {
     if (_disposed) return;
     final next = _page.withMeta(meta);
     _history.changedElsewhere(_page, next);
-    if (!_readOnly) _set(next);
+    if (!_readOnly) _set(next, byHost: true);
   }
 
   /// Replaces the whole page with the result of merging a change made by
@@ -1135,6 +1147,7 @@ class CanvasController extends ChangeNotifier {
       if (was is! BoxRecord || was.rev != n.rev || was.data != n.data) _mayShrink.add(n.id);
     }
     _page = _reflowed(page);
+    _boxes?.changedHere();
     _tellChanged();
     if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
       SchedulerBinding.instance.addPostFrameCallback((_) => _notify());
@@ -1540,8 +1553,11 @@ class CanvasController extends ChangeNotifier {
     _notify();
   }
 
-  void _set(NotedPage page) {
+  // [byHost]: not a change the user or a writer made here (a measured height, a
+  // header read back from disk).
+  void _set(NotedPage page, {bool byHost = false}) {
     if (_readOnly) return; // safety net: no mutator gets past its own guard
+    final changed = !identical(page, _page);
     page = _reflowed(page);
     _page = page;
     if (_selectedId != null && _page.node(_selectedId!) == null) {
@@ -1551,6 +1567,7 @@ class CanvasController extends ChangeNotifier {
       _editingId = null;
     }
     _pruneMulti();
+    if (changed && !byHost) _boxes?.changedHere();
     _tellChanged();
     _notify();
   }
@@ -1573,6 +1590,7 @@ class CanvasController extends ChangeNotifier {
     _toolMark = null;
     _history.dropMarks();
     editorFocusHold.dispose();
+    _boxes?.dispose();
 
     super.dispose();
   }

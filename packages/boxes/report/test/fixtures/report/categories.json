@@ -1,0 +1,14 @@
+[
+  {
+    "category": "lighting",
+    "kwh": 2
+  },
+  {
+    "category": "heating",
+    "kwh": 8
+  },
+  {
+    "category": "plug loads",
+    "kwh": 3
+  }
+]

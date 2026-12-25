@@ -110,6 +110,16 @@ The plan box exports PNG: the whole plan with its visible layers, over a legend
 with the scale and the layers' names. What is left out is in the notice
 (`ExportedFile.notice`).
 
+The visual box exports PNG and CSV. It works its result out first, from the
+other boxes in `ExportContext.page` or its own file, and holds it until the
+picture is drawn. The CSV has every row of the result, also those the chart
+leaves out. The slicers that filter it are in the notice. Without a chart it
+throws an `ExportRefused` that says why.
+
+The slicer box, "Chart filter" on the screen, lists no export format of its
+own. An empty one is kept (its codec has no `isEmpty`), so it can ask for a
+chart and still be there when the chart is added.
+
 A codec takes a steward's writes through `stewardWrite` (Box API 0.19): a
 `StewardWrite` with markdown `content` for a note box, or with `ops` (the flow
 wire ops, Box API 0.20) for a flow box. Return null for a write the type
@@ -164,7 +174,12 @@ module knows is shown from its snapshot and not rewritten.
 
 - **Touch only your own box.** A module sees its own box's data through its
   `BoxContext`. It never parses, reads or changes another box's data, and never
-  reads the page file.
+  reads the page file. One exception, for reading: a box that shows what another
+  box on the page holds reads it through `PageBoxes` (`CanvasController.boxes`,
+  in an export `ExportContext.page`), only the boxes it says on screen it uses,
+  and never changes the data object it gets. `PageBoxes.changes` comes at most once
+  per microtask turn, which can be several times in a frame: coalesce your own work
+  per frame.
 - **Keep unknown fields.** The core passes the data of box types it can't run
   through load, save, sync and encryption byte-for-byte. Your module owes the
   same to its own data: when `decode` finds keys it doesn't know (written by a

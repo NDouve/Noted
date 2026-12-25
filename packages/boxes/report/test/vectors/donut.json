@@ -1,0 +1,1541 @@
+[
+  {
+    "id": "donut-001",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 8.0
+        },
+        {
+          "dimension": "B",
+          "m": 14.0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "donut-002",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0
+        },
+        {
+          "dimension": "B",
+          "m": 8.0
+        },
+        {
+          "dimension": "C",
+          "m": null
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "donut-003",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -3.0
+        },
+        {
+          "dimension": "B",
+          "m": -6.0
+        },
+        {
+          "dimension": "C",
+          "m": 3.0
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "negative-pie"
+      ]
+    }
+  },
+  {
+    "id": "donut-004",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2.6666666666666665
+        },
+        {
+          "dimension": "B",
+          "m": 7.0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "donut-005",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0
+        },
+        {
+          "dimension": "B",
+          "m": 4.0
+        },
+        {
+          "dimension": "C",
+          "m": null
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "donut-006",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -1.5
+        },
+        {
+          "dimension": "B",
+          "m": -3.0
+        },
+        {
+          "dimension": "C",
+          "m": 3.0
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "negative-pie"
+      ]
+    }
+  },
+  {
+    "id": "donut-007",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 3
+        },
+        {
+          "dimension": "B",
+          "m": 2
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "donut-008",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "m": 2
+        },
+        {
+          "dimension": "C",
+          "m": 0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "donut-009",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "m": 2
+        },
+        {
+          "dimension": "C",
+          "m": 1
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "donut-010",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "m": 2
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "donut-011",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "m": 1
+        },
+        {
+          "dimension": "C",
+          "m": 0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "donut-012",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "m": 2
+        },
+        {
+          "dimension": "C",
+          "m": 1
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "donut-013",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "m": 6
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "donut-014",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0
+        },
+        {
+          "dimension": "B",
+          "m": 4
+        },
+        {
+          "dimension": "C",
+          "m": null
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "donut-015",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -8
+        },
+        {
+          "dimension": "B",
+          "m": -4
+        },
+        {
+          "dimension": "C",
+          "m": 3
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "negative-pie"
+      ]
+    }
+  },
+  {
+    "id": "donut-016",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 4
+        },
+        {
+          "dimension": "B",
+          "m": 8
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "donut-017",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0
+        },
+        {
+          "dimension": "B",
+          "m": 4
+        },
+        {
+          "dimension": "C",
+          "m": null
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "donut-018",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5
+        },
+        {
+          "dimension": "B",
+          "m": -2
+        },
+        {
+          "dimension": "C",
+          "m": 3
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "negative-pie"
+      ]
+    }
+  },
+  {
+    "id": "donut-019",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "m": 7.0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "donut-020",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0
+        },
+        {
+          "dimension": "B",
+          "m": 4.0
+        },
+        {
+          "dimension": "C",
+          "m": null
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "donut-021",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": -1.5
+        },
+        {
+          "dimension": "B",
+          "m": -3.0
+        },
+        {
+          "dimension": "C",
+          "m": 3
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "negative-pie"
+      ]
+    }
+  }
+]

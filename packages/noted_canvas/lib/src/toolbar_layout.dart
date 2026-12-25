@@ -282,6 +282,12 @@ const ToolbarLayout _insertTools = [
     'noted.sheet.insert',
     'noted.plan.insert',
     'noted.map.insert',
+    'noted.visual.insert',
+    // Acts on the selected chart.
+    'noted.visual.setup',
+    'noted.slicer.insert',
+    // Acts on the chart filter that is worked in.
+    'noted.slicer.clear',
     'noted.ai.insertDecisionLog',
     'noted.steward.insert',
     'noted.encrypted.insert',
@@ -386,10 +392,21 @@ const ToolbarLayout mapTools = [
   ['noted.map.showOnPage', 'noted.map.fitOnPage', 'noted.map.units', 'noted.map.panel'],
 ];
 
+/// The command that acts on the selected Visual box, for its context menu.
+const ToolbarLayout visualTools = [
+  ['noted.visual.setup'],
+];
+
+/// The command that acts on the Slicer box that is worked in, for its context
+/// menu.
+const ToolbarLayout slicerTools = [
+  ['noted.slicer.clear'],
+];
+
 /// The commands that act on the box being worked in, for its context menu. A
 /// box gets those of its own type (their ids start with the type's), while any
 /// of them is on.
-const ToolbarLayout boxTools = [...sheetTools, ...planItemTools];
+const ToolbarLayout boxTools = [...sheetTools, ...planItemTools, ...visualTools, ...slicerTools];
 
 /// The layering commands (the selected box), for the Draw tab (OneNote keeps
 /// Arrange there) and the Contextual bar.

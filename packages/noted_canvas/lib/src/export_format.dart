@@ -9,6 +9,7 @@ import 'dart:ui' show Size;
 import 'package:flutter/foundation.dart' show immutable;
 
 import 'attachment_store.dart';
+import 'page_boxes.dart';
 
 /// A way to export one box (Box API 0.18). A module lists the formats it
 /// makes ([BoxModule.exportFormats]); the host shows them and calls
@@ -89,6 +90,7 @@ final class ExportContext {
     required this.size,
     this.pixelRatio = 2,
     this.viewRenderer,
+    this.page,
   });
 
   /// The page's images and files, or null where there are none.
@@ -102,6 +104,10 @@ final class ExportContext {
 
   /// What makes [renderView]'s PNG; null where the host has none.
   final Future<Uint8List?> Function()? viewRenderer;
+
+  /// The boxes of the page the exported box is on (Box API 0.32), or null where
+  /// there is no page.
+  final PageBoxes? page;
 
   /// The host's PNG of the box's read-only view ([BoxContext.offscreen] is
   /// true while it is drawn), in the light theme, at [pixelRatio] and within

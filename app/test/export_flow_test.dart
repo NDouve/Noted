@@ -80,8 +80,13 @@ class _NoticeModule extends SpyModule<NoteData> {
   List<ExportFormat> exportFormats(NoteData data) => const [ExportFormat.xlsx, ExportFormat.kml, ExportFormat.png];
 
   @override
-  Future<ExportedFile?> export(NoteData data, ExportFormat format, ExportContext context) async =>
-      ExportedFile('', format.id == ExportFormat.png.id ? _png : utf8.encode('x'), notice: 'One sheet left out.');
+  Future<ExportedFile?> export(NoteData data, ExportFormat format, ExportContext context) async {
+    page = context.page;
+    return ExportedFile('', format.id == ExportFormat.png.id ? _png : utf8.encode('x'), notice: 'One sheet left out.');
+  }
+
+  /// The boxes the last export could read.
+  PageBoxes? page;
 }
 
 void main() {
@@ -330,6 +335,18 @@ void main() {
       expect(await export(t, w, 'n', 'kml'), endsWith('.kml. One sheet left out.'));
       expect(picked.last, endsWith('.kml'));
       expect(await export(t, w, 'n', 'jpeg'), endsWith('.jpg. One sheet left out.'));
+      await w.close(t);
+    });
+
+    testWidgets('an export reads the boxes of the page its own box is on', (t) async {
+      final module = _NoticeModule();
+      final w = await withBox(t, module);
+      for (final format in ['xlsx', 'jpeg']) {
+        module.page = null;
+        await export(t, w, 'n', format);
+        expect(module.page, same(w.nb.current!.boxes), reason: format);
+        expect(module.page!['n']!.state, PageBoxState.live);
+      }
       await w.close(t);
     });
 

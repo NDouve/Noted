@@ -77,5 +77,6 @@ export 'src/model/sheet_commands.dart';
 export 'src/model/sheet_draft.dart';
 export 'src/model/sheet_edit.dart' show SheetEdit;
 export 'src/model/sheet_file.dart' hide firstCapOver;
+export 'src/model/sheet_table.dart' show SheetTable;
 export 'src/model/typed_input.dart' show editTextOf, readImported;
 export 'src/model/xlsx_writer.dart' show columnUnits, isExcelDateFormat, sheetToXlsx;
