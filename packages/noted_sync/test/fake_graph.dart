@@ -201,6 +201,12 @@ class FakeGraph implements RemoteFake {
   /// Publishes the bytes of a session as they come, though it was told to wait.
   bool ignoresDefer = false;
 
+  /// Steps that do what they ask whatever version or conflict they name.
+  final Set<WriteStep> ignoresCondition = {};
+
+  /// Takes a commit of the same session again.
+  bool keepsSessions = false;
+
   /// The upload address given out, for the path of a session; null is this
   /// server's own.
   String Function(String path)? uploadAt;
@@ -582,6 +588,7 @@ class FakeGraph implements RemoteFake {
     }
     // What a session and a commit check alike.
     (int, Object)? stale(Map<String, dynamic> json) {
+      if (ignoresCondition.contains(step)) return null;
       final match = seen.ifMatch;
       if (match != null &&
           (there == null || match != 'e${there.id}.${there.ver}')) {
@@ -640,7 +647,7 @@ class FakeGraph implements RemoteFake {
         if (s?.bytes == null || s!.parent != parent || s.name != name) {
           return (404, 'itemNotFound');
         }
-        _sessions.remove(from.pathSegments.last);
+        if (!keepsSessions) _sessions.remove(from.pathSegments.last);
         return (there == null ? 201 : 200, publish(s.bytes!));
     }
   }

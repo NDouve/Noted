@@ -1,0 +1,256 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+import 'package:noted_auth/noted_auth.dart';
+import 'package:noted_connector/src/microsoft.dart';
+import 'package:noted_core/noted_core.dart' show inboxFileName, inboxNewFileBytes;
+import 'package:noted_sync/noted_sync.dart';
+
+// Checks on a real personal OneDrive what filing relies on and Microsoft doesn't
+// document. Run by a person who signs in, on a scratch folder; nothing else runs it,
+// and it isn't in the container's image.
+
+const String probeUsage = '''
+dart run tool/graph_probe.dart FOLDER
+
+Checks how OneDrive answers the writes of --onedrive-filing. FOLDER is a scratch
+folder of a personal OneDrive, such as "Noted probe", without an Inbox.md. It writes
+only that Inbox.md. Nothing is kept on this computer. NOTED_MS_CLIENT_ID is the id of
+your app registration at Microsoft.
+''';
+
+Future<void> main(List<String> arguments) async {
+  final http = MicrosoftHttp(MicrosoftAddresses());
+  exitCode = await runProbe(arguments, http, clientId: Platform.environment['NOTED_MS_CLIENT_ID'], out: stdout);
+  http.close();
+}
+
+/// Signs in and does every check. Returns 0 when all of them passed.
+Future<int> runProbe(
+  List<String> arguments,
+  MicrosoftHttp http, {
+  required String? clientId,
+  required StringSink out,
+  Clock clock = const SystemClock(),
+}) async {
+  if (arguments.length != 1 || arguments.single.startsWith('-') || clientId == null || clientId.trim().isEmpty) {
+    out.write(probeUsage);
+    return 64;
+  }
+  try {
+    final token = await _signIn(TokenClient(AuthConfig(clientId: clientId.trim(), authority: '${http.addresses.authority}'), client: http), out, clock);
+    final graph = GraphClient(token: ({forceRefresh = false}) async => token, origin: http.addresses.graph, client: http, clock: clock);
+    final drive = await graph.myDrive();
+    if (drive.type != 'personal') {
+      out.writeln('This isn\'t a personal OneDrive. Nothing was written.');
+      return 1;
+    }
+    final folder = await _folder(graph, drive.id, arguments.single);
+    if (folder == null) {
+      out.writeln('There is no such folder. Nothing was written.');
+      return 1;
+    }
+    final probe = GraphProbe(graph, http, drive.id, folder, out);
+    if (await probe.inbox.read(folder) is! RemoteInboxMissing) {
+      out.writeln('The folder has an $inboxFileName already. Choose another folder. Nothing was written.');
+      return 1;
+    }
+    final isGood = await probe.run();
+    out.writeln(isGood ? 'Every check passed.' : 'Not every check passed: leave --onedrive-filing off.');
+    out.writeln('Delete the $inboxFileName in that folder by hand.');
+    return isGood ? 0 : 1;
+  } on AuthException catch (e) {
+    out.writeln(e.message);
+  } on Exception catch (e) {
+    // The messages of GraphClient hold no address and no token.
+    out.writeln('$e');
+  }
+  return 1;
+}
+
+// The token is in memory only, and the one that renews it is dropped.
+Future<String> _signIn(TokenClient tokens, StringSink out, Clock clock) async {
+  final code = await tokens.startDeviceCode();
+  out.writeln('Open ${code.verificationUri} and enter ${code.userCode}');
+  final ends = clock.now().add(code.expiresIn);
+  var every = code.interval;
+  while (clock.now().isBefore(ends)) {
+    await clock.delay(every);
+    final poll = await tokens.pollDeviceCode(code.deviceCode);
+    if (poll.slowDown) every += const Duration(seconds: 5);
+    if (poll.tokens case final t?) return t.accessToken;
+  }
+  throw const AuthException(AuthErrorKind.rejected, 'The sign-in code ran out before it was used.');
+}
+
+Future<String?> _folder(GraphClient graph, String drive, String path) async {
+  String? at;
+  for (final name in path.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty)) {
+    at = (await graph.listFolders(parentItemId: at, driveId: drive)).where((f) => f.name == name).firstOrNull?.id;
+    if (at == null) return null;
+  }
+  return at;
+}
+
+/// The checks, with the code that files ([GraphInbox]) as two writers of one inbox.
+final class GraphProbe {
+  GraphProbe(GraphClient graph, this._http, String drive, this._folder, this._out) : _other = GraphInbox(graph, drive, client: _http) {
+    inbox = GraphInbox(graph, drive, client: _steps);
+  }
+
+  final http.Client _http;
+  final String _folder;
+  final StringSink _out;
+
+  late final _Steps _steps = _Steps(_http);
+  late final GraphInbox inbox;
+
+  // The other writer, who comes between the steps of [inbox].
+  final GraphInbox _other;
+
+  int _made = 0;
+
+  // Contents nothing had before.
+  Uint8List _next() => Uint8List.fromList([...inboxNewFileBytes(), ...utf8.encode('Probe ${++_made}\n')]);
+
+  static bool _yes() => true;
+
+  Future<RemoteInboxFile> _now() async => switch (await _other.read(_folder)) {
+    final RemoteInboxFile f => f,
+    _ => throw const _Failed('there is no inbox now'),
+  };
+
+  Future<void> _holds(Uint8List bytes, String whose) async {
+    if (!_same((await _now()).bytes, bytes)) throw _Failed('$whose isn\'t what the inbox holds');
+  }
+
+  Future<void> _put(Uint8List bytes) async => _is(await _other.replace(_folder, await _now(), bytes, _yes), RemoteWriteEnd.landed, 'the other writer\'s edit');
+
+  static void _is(RemoteWrite w, RemoteWriteEnd end, String what, {bool wasSent = true}) {
+    if (w.end != end || w.wasSent != wasSent) throw _Failed('$what: ${w.end.name}, ${w.wasSent ? 'at' : 'before'} the commit');
+  }
+
+  Future<bool> run() async {
+    final all = <(String, Future<void> Function())>[
+      ('a file that appears before the commit is not replaced (conflictBehavior: fail)', _appears),
+      ('a file that is there is not replaced by a new one, already at the session', _isThere),
+      ('a stale If-Match is refused when the session is made', _stale),
+      ('an edit between the session and the commit survives, and the commit fails', _between),
+      ('a commit that is repeated doesn\'t land twice, nor over a later edit', _repeated),
+    ];
+    var isGood = true;
+    for (final (what, check) in all) {
+      _steps.clear();
+      try {
+        await check();
+        _out.writeln('ok: $what');
+      } on Exception catch (e) {
+        isGood = false;
+        _out.writeln('FAILED: $what: $e');
+      }
+    }
+    return isGood;
+  }
+
+  Future<void> _appears() async {
+    final theirs = _next();
+    _steps.beforeCommit = () async {
+      if (await _other.read(_folder) is! RemoteInboxMissing) throw const _Failed('the bytes were published before the commit');
+      _is(await _other.create(_folder, theirs, _yes), RemoteWriteEnd.landed, 'the other writer\'s new file');
+    };
+    final mine = await inbox.create(_folder, _next(), _yes);
+    await _holds(theirs, 'the other writer\'s file');
+    _is(mine, RemoteWriteEnd.changed, 'the commit');
+  }
+
+  Future<void> _isThere() async {
+    final before = await _now();
+    final mine = await inbox.create(_folder, _next(), _yes);
+    await _holds(before.bytes, 'the file that was there');
+    _is(mine, RemoteWriteEnd.changed, 'the session', wasSent: false);
+    _atSession();
+  }
+
+  Future<void> _stale() async {
+    final old = await _now(), theirs = _next();
+    await _put(theirs);
+    final mine = await inbox.replace(_folder, old, _next(), _yes);
+    await _holds(theirs, 'the other writer\'s edit');
+    _is(mine, RemoteWriteEnd.changed, 'the session', wasSent: false);
+    _atSession();
+  }
+
+  void _atSession() {
+    if (_steps.sent.length != 1) throw const _Failed('it was refused only after the bytes were sent');
+  }
+
+  Future<void> _between() async {
+    final found = await _now(), theirs = _next();
+    _steps.beforeCommit = () => _put(theirs);
+    final mine = await inbox.replace(_folder, found, _next(), _yes);
+    await _holds(theirs, 'the other writer\'s edit');
+    _is(mine, RemoteWriteEnd.changed, 'the commit');
+  }
+
+  Future<void> _repeated() async {
+    final mine = _next(), theirs = _next();
+    _is(await inbox.replace(_folder, await _now(), mine, _yes), RemoteWriteEnd.landed, 'the first commit');
+    final landed = await _now();
+    await _steps.repeatCommit();
+    final after = await _now();
+    if (after.version != landed.version) throw const _Failed('the repeated commit wrote again');
+    await _put(theirs);
+    await _steps.repeatCommit();
+    await _holds(theirs, 'the later edit');
+  }
+
+  static bool _same(Uint8List a, Uint8List b) => a.length == b.length && Iterable<int>.generate(a.length).every((i) => a[i] == b[i]);
+}
+
+final class _Failed implements Exception {
+  const _Failed(this.what);
+
+  final String what;
+
+  @override
+  String toString() => what;
+}
+
+// The requests of one writer: lets another come before a commit, and repeats one.
+final class _Steps extends http.BaseClient {
+  _Steps(this._inner);
+
+  final http.Client _inner;
+  final List<http.Request> sent = [];
+  Future<void> Function()? beforeCommit;
+
+  void clear() {
+    sent.clear();
+    beforeCommit = null;
+  }
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final r = request as http.Request;
+    if (r.url.path.endsWith(':/$inboxFileName')) await beforeCommit?.call();
+    sent.add(r);
+    return _inner.send(r);
+  }
+
+  Future<void> repeatCommit() async {
+    final commit = sent.last;
+    final again = await _inner.send(
+      http.Request(commit.method, commit.url)
+        ..headers.addAll(commit.headers)
+        ..bodyBytes = commit.bodyBytes,
+    );
+    await again.stream.drain<void>();
+  }
+}
