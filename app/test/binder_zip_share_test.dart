@@ -813,6 +813,22 @@ void main() {
       expect(File(target).existsSync(), isFalse);
     });
 
+    test('a draft open in the page is in the zip', () async {
+      TestWidgetsFlutterBinding.ensureInitialized(); // an editor's commit asks the scheduler
+      await w.nb.open(w.page);
+      final c = w.nb.current!;
+      late final void Function() draft;
+      draft = () {
+        c.removeEditorCommit(draft);
+        c.createBoxAt(const Bounds(40, 40, 0, 0));
+      };
+      c.addEditorCommit(draft);
+      final before = c.page.nodes.length;
+      expect(await save(), 'Saved Work.zip.');
+      final page = readPage(utf8.decode(zipFiles(target)['Work/${w.page}.canvas']!));
+      expect(page.nodes, hasLength(before + 1));
+    });
+
     test('a taken name is replaced after "Replace Work.zip?", or kept', () async {
       File(target).writeAsStringSync('mine');
       replace = false;

@@ -11698,10 +11698,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _coverTyping = null;
   }
 
-  /// The app is being hidden (on a phone, the last chance): takes what the open
-  /// cover has typed, tries each pending cover change once, then writes
-  /// unsaved edits as [flush] does.
+  /// The app is being hidden (on a phone, the last chance): commits the open
+  /// drafts of the page, takes what the open cover has typed, tries each pending
+  /// cover change once, then writes unsaved edits as [flush] does.
   Future<void> coverHidden() async {
+    _current?.commitOpenEditors();
     _takeCoverTyping();
     _queueCoverTries(force: true);
     await flush();
