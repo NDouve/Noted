@@ -763,6 +763,7 @@ updates() {
   for text in 'Backup verified.' 'Updated.' "deploy/noted remove --volume $old"; do says "$text"; done
   never_says owner-key
   is_whole
+  must 'the images before went' is_equal "$(find "$FAKE/images" -type f | wc -l | tr -d ' ')" 2
   must 'the connection is there' has_connection
   must 'another volume is used' [ "$(setting volume)" != "$old" ]
   must 'the old volume is kept' [ -d "$FAKE/volumes/$old" ]

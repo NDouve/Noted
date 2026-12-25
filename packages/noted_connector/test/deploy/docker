@@ -166,6 +166,18 @@ run() {
   esac
 }
 
+# Names $1 as $2. As Docker may, it drops an image that has no name left.
+tag_image() {
+  mkdir -p "$FAKE/tags"
+  echo "$1" > "$FAKE/tags/$(echo "$2" | tr : +)"
+  drop_unnamed
+}
+drop_unnamed() {
+  for f in "$I"/*; do
+    [ ! -f "$f" ] || grep -qsx "${f##*/}" "$FAKE/tags"/* || rm "$f"
+  done
+}
+
 build() {
   while [ $# -gt 1 ]; do
     case $1 in
@@ -184,6 +196,7 @@ END
 )
   echo "$id" > "$ids"
   : > "$I/${id#sha256:}"
+  tag_image "${id#sha256:}" "$tag"
 }
 
 case ${1:-} in
@@ -262,7 +275,19 @@ case ${1:-} in
   image)
     case $2 in
       inspect) [ -f "$I/${5#sha256:}" ] || no ;;
-      rm) rm "$I/${3#sha256:}" ;;
+      tag)
+        [ -f "$I/${3#sha256:}" ] || no
+        tag_image "${3#sha256:}" "$4"
+        ;;
+      rm)
+        case $3 in
+          sha256:*) rm "$I/${3#sha256:}" ;;
+          *)
+            rm "$FAKE/tags/$(echo "$3" | tr : +)"
+            drop_unnamed
+            ;;
+        esac
+        ;;
     esac
     ;;
   *)

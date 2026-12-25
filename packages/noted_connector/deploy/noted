@@ -892,6 +892,9 @@ update() {
   [ $# = 0 ] || misused
   begin update
   has_data
+  # A build takes the tag, and Docker may drop an image without one, also one in use.
+  docker image tag "$IMAGE" "noted_connector:$ID-before" > /dev/null 2>&1
+  docker image tag "$TOOLS" "noted_connector_tools:$ID-before" > /dev/null 2>&1
   say 'Building the connector. This takes a few minutes.'
   build_server
   _image=$BUILT
@@ -900,6 +903,7 @@ update() {
   if [ "$_image" = "$IMAGE" ]; then
     TOOLS=$_tools
     finish
+    drop_images_before
     say 'Already current. It runs.'
     return
   fi
@@ -920,10 +924,14 @@ update() {
   NEXT_VOLUME=
   save
   finish
-  docker image rm "$_old_image" > /dev/null 2>&1
-  [ "$_old_tools" = "$TOOLS" ] || docker image rm "$_old_tools" > /dev/null 2>&1
+  drop_images_before
   say 'Updated.'
   say "The data as it was before is kept in the volume $_old. When all is well: deploy/noted remove --volume $_old"
+}
+
+drop_images_before() {
+  docker image rm "noted_connector:$ID-before" > /dev/null 2>&1
+  docker image rm "noted_connector_tools:$ID-before" > /dev/null 2>&1
 }
 
 # Ends an update that failed, on what ran before it.
@@ -1023,6 +1031,7 @@ remove() {
   _images="$IMAGE $TOOLS"
   IMAGE='' TOOLS='' TOKEN='' PENDING=''
   save
+  drop_images_before
   # By their tags too, for what a stop left.
   # shellcheck disable=SC2086
   for _name in $_images "noted_connector:$ID" "noted_connector_tools:$ID"; do
