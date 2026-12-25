@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:io';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -82,6 +84,21 @@ final class FakeLinkHost implements NotedLinkHost {
 
   @override
   Future<List<LinkableBox>> boxesOn(String pageId) async => const [];
+}
+
+/// The app's fonts, for the goldens and for what depends on the width of a text.
+Future<void> loadFonts() async {
+  final loader = FontLoader('Inter');
+  for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+    final file = File('../../../app/assets/fonts/Inter/Inter-$weight.ttf');
+    if (!file.existsSync()) return;
+    loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
+  }
+  await loader.load();
+  final icons = File(
+    '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+  );
+  await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())))).load();
 }
 
 const Key outsideKey = ValueKey('outside');

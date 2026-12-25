@@ -105,22 +105,8 @@ final CollectionData _cards = () {
   return changed(on(changed(on(added.data).setGroup(added.item!, 'kind')).data).deleteView('v')).data;
 }();
 
-Future<void> _loadFonts() async {
-  final loader = FontLoader('Inter');
-  for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
-    final file = File('../../../app/assets/fonts/Inter/Inter-$weight.ttf');
-    if (!file.existsSync()) return;
-    loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
-  }
-  await loader.load();
-  final icons = File(
-    '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-  );
-  await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())))).load();
-}
-
 void main() {
-  setUpAll(_loadFonts);
+  setUpAll(loadFonts);
   final skip = !Platform.isLinux;
 
   Future<void> matches(String name) =>

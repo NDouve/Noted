@@ -46,6 +46,7 @@ typedef _View = ({
   String name,
   CollectionViewKind kind,
   List<String> hidden,
+  Map<String, double> widths,
   (String field, {bool descending})? sort,
   (String field, CollectionOperator operator, Object? value)? rule,
   String? group,
@@ -60,13 +61,18 @@ _View _view(
   String name,
   CollectionViewKind kind, {
   List<String> hidden = const [],
+  Map<String, double> widths = const {},
   (String, {bool descending})? sort,
   (String, CollectionOperator, Object?)? rule,
   String? group,
-}) => (name: name, kind: kind, hidden: hidden, sort: sort, rule: rule, group: group);
+}) => (name: name, kind: kind, hidden: hidden, widths: widths, sort: sort, rule: rule, group: group);
 
 // No currency and no unit of measure is assumed: a price is a plain number,
 // and what a quantity counts is a choice.
+
+// Names wider than the default of their type, with the mark of a sort.
+const Map<String, double> _restockWidth = {'To restock': 130};
+const Map<String, double> _warrantyWidth = {'Warranty until': 170};
 
 final _Start _inventory = (
   fields: [
@@ -79,9 +85,14 @@ final _Start _inventory = (
     _field('Notes', CollectionFieldType.longText),
   ],
   views: [
-    _view('All', CollectionViewKind.table),
+    _view('All', CollectionViewKind.table, widths: _restockWidth),
     _view('By category', CollectionViewKind.cards, group: 'Category'),
-    _view('To restock', CollectionViewKind.table, rule: ('To restock', CollectionOperator.isOn, null)),
+    _view(
+      'To restock',
+      CollectionViewKind.table,
+      widths: _restockWidth,
+      rule: ('To restock', CollectionOperator.isOn, null),
+    ),
   ],
 );
 
@@ -100,10 +111,11 @@ final _Start _equipment = (
     _field('Notes', CollectionFieldType.longText),
   ],
   views: [
-    _view('All', CollectionViewKind.table),
+    _view('All', CollectionViewKind.table, widths: _warrantyWidth),
     _view(
       'Warranty ends in 90 days',
       CollectionViewKind.table,
+      widths: _warrantyWidth,
       sort: ('Warranty until', descending: false),
       rule: ('Warranty until', CollectionOperator.nextDays, 90),
     ),
@@ -178,8 +190,13 @@ CollectionData _make(_Start start) {
           name: view.name,
           fields: List.unmodifiable([
             // A field that isn't listed comes after the listed ones.
-            if (view.hidden.isNotEmpty)
-              for (final field in start.fields) ViewField(byName[field.name]!, hidden: view.hidden.contains(field.name)),
+            if (view.hidden.isNotEmpty || view.widths.isNotEmpty)
+              for (final field in start.fields)
+                ViewField(
+                  byName[field.name]!,
+                  width: view.widths[field.name],
+                  hidden: view.hidden.contains(field.name),
+                ),
           ]),
           sort: List.unmodifiable([
             if (view.sort case (final field, :final descending))

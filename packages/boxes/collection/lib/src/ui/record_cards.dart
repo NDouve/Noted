@@ -336,11 +336,16 @@ class RecordCardsState extends State<RecordCards> {
                         children: [
                           SizedBox(
                             width: (_geometry.cardWidth - 2 * collectionCardPadding) * 0.4,
-                            child: Text(
-                              field.heading,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: type.small.copyWith(color: scheme.onSurfaceVariant),
+                            // The heading may be cut.
+                            child: Tooltip(
+                              message: field.heading,
+                              triggerMode: TooltipTriggerMode.manual,
+                              child: Text(
+                                field.heading,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: type.small.copyWith(color: scheme.onSurfaceVariant),
+                              ),
                             ),
                           ),
                           SizedBox(width: metrics.space1),
