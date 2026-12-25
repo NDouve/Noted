@@ -2540,6 +2540,27 @@ void main() {
       expect((await refresh()).canCreate, isTrue, reason: 'the binder is still available: retrying works');
     });
 
+    for (final unusable in [false, true]) {
+      test('a state write published in doubt${unusable ? ', a state this build can\'t use put back' : ''} is told as "may have been saved", never as refused', () async {
+        final s = await seamed('doubt$unusable');
+        outsideAppend(entry('10:00', 'Tool', 'An entry'), s.path);
+        final data = await refresh(s.n, s.path);
+        await settleNotebooks(notebooks: [s.n]);
+        final older = binderFile(s.path).readAsStringSync();
+        final back = unusable ? older.replaceFirst('{', '{"inboxState":5,') : older;
+        var publishes = 0;
+        s.seams.beforeFinalCheck = (path) async {
+          if (!path.contains('.cas-')) return;
+          publishes++;
+          binderFile(s.path).writeAsStringSync(back);
+        };
+        final e = await ending(s.n.inboxDismiss(s.path, data.items.single.hash));
+        s.seams.beforeFinalCheck = null;
+        expect(publishes, unusable ? 1 : greaterThan(0));
+        expect(e, isA<NotebookException>().having((x) => x.message, 'message', '$binderUnconfirmedText.'));
+      });
+    }
+
     for (final kind in ['link', 'directory', 'long file']) {
       test('D-3: the temp is replaced by a $kind before the publish: it is never read, nothing is published', () async {
         final before = binderFile().readAsBytesSync();
