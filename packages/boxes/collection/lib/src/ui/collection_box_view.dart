@@ -161,7 +161,12 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     final draft = _editor.draft;
     if (!identical(draft, _shownDraft)) {
       _shownDraft = draft;
-      if (draft != null) _typed();
+      if (draft != null) {
+        _typed();
+      } else if (_cellField.hasFocus) {
+        // Its field goes; the records have the keyboard, whatever ended it.
+        _grid.requestFocus();
+      }
     }
     setState(() {});
     widget.module.active.changed(this);
@@ -670,6 +675,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
 
   @override
   void run(CollectionTool tool) {
+    // It was meant for what was active before the draft was written.
     if (!canRun(tool) || !_editor.commitDraft()) return;
     // The write of the draft may have changed what there is.
     if (!canRun(tool)) return;
@@ -1076,8 +1082,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
       onAdd: isWorking ? () => run(CollectionTool.addView) : null,
       onRename: isWorking
           ? (id) {
-              _editor.showView(id);
-              run(CollectionTool.renameView);
+              if (_editor.showView(id)) run(CollectionTool.renameView);
             }
           : null,
       onMove: isWorking ? _moveView : null,

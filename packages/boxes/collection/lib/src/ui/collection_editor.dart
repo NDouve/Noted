@@ -252,8 +252,10 @@ final class CollectionEditor extends ChangeNotifier {
     _selection = _placed(ids, _selection, before);
   }
 
-  void showView(String id) {
-    if (!commitDraft() || id == _viewId || _data.view(id) == null) return;
+  /// Shows the view [id]. False when it doesn't show after.
+  bool showView(String id) {
+    if (!commitDraft() || _data.view(id) == null) return false;
+    if (id == _viewId) return true;
     _leftAt[_viewId!] = _selection;
     _viewId = id;
     module.showsView(boxId, id);
@@ -262,6 +264,7 @@ final class CollectionEditor extends ChangeNotifier {
     _selection = _leftAt[id] ?? TableSelection.start;
     _query();
     notifyListeners();
+    return true;
   }
 
   /// Which record and field were active in each view, this session.
@@ -354,17 +357,10 @@ final class CollectionEditor extends ChangeNotifier {
   );
 
   /// Selects [to], a place among the records shown now, after the draft is
-  /// written. False when the draft was refused, and stays.
+  /// written. False when that isn't selected, as [commitDraft] says.
   bool select(TableSelection to, {bool show = true}) {
     final ids = _idsOf(to), before = _records;
-    switch (_commit()) {
-      case _Commit.refused:
-        return false;
-      case _Commit.recovered:
-        return true;
-      case _Commit.written:
-        break;
-    }
+    if (!commitDraft()) return false;
     // The write may have moved or taken what was meant.
     _selection = _placed(ids, to, before);
     if (_staying.isNotEmpty && !_staying.contains(activeRecord)) {
@@ -453,9 +449,13 @@ final class CollectionEditor extends ChangeNotifier {
   // kept whatever it is then.
   void _hostCommit() => _commit(forced: true);
 
-  /// Writes the draft, if there is one. False when it stays open, because it
-  /// was refused. [makeChoices] makes the choice it names.
-  bool commitDraft({bool makeChoices = false}) => _commit(makeChoices: makeChoices) != _Commit.refused;
+  /// Writes the draft, if there is one. [makeChoices] makes the choice it
+  /// names.
+  ///
+  /// False when what waits for it must stop: the draft was refused and stays
+  /// open, or its text went to a "Recovered text" record. That one is active
+  /// then, not what the user meant to act on.
+  bool commitDraft({bool makeChoices = false}) => _commit(makeChoices: makeChoices) == _Commit.written;
 
   _Commit _commit({bool makeChoices = false, bool forced = false}) {
     final draft = _draft;
@@ -478,8 +478,8 @@ final class CollectionEditor extends ChangeNotifier {
   }
 
   /// Writes a value picked for the draft's cell: [cell] over the value the
-  /// draft started from, else [name] as a typed text would be. False when it
-  /// was refused.
+  /// draft started from, else [name] as a typed text would be. False as for
+  /// [commitDraft].
   bool commitPicked(CollectionCell cell, String name) {
     final draft = _draft;
     if (draft == null) return true;
@@ -497,9 +497,9 @@ final class CollectionEditor extends ChangeNotifier {
     if (outcome case CollectionChanged(records: [final id]) when id != draft.record) {
       _notice = (text: collectionRecoveredNotice, isProblem: false);
       _goTo(id);
-    } else {
-      notifyListeners();
+      return false;
     }
+    notifyListeners();
     return true;
   }
 

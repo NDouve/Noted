@@ -17,6 +17,7 @@ import 'collection_editor.dart';
 import 'collection_scrollbar.dart';
 import 'table_geometry.dart';
 import 'table_selection.dart';
+import 'taken_press.dart';
 
 /// The key of a table's cells and headings.
 const Key recordTableKey = ValueKey('collection-table');
@@ -280,7 +281,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     final at = event.localPosition, hit = _hit(at);
     if (event.buttons == kSecondaryMouseButton) {
       // The context menu acts on what is under the pointer.
-      if (!_isInSelection(hit) && !_selectHit(hit)) return;
+      if (!_isInSelection(hit) && !_selectHit(hit)) return takePress(event);
       if (_editor.draft == null) widget.grid.requestFocus();
       return;
     }
@@ -327,7 +328,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     };
   }
 
-  // False when a draft was refused, and stays.
+  // False when [hit] isn't selected, because of what the draft came to.
   bool _selectHit(TableHit hit) {
     _byHeading = hit is ColumnHeadingHit;
     return switch (hit) {
