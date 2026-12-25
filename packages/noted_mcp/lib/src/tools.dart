@@ -716,18 +716,24 @@ final class NotedTools {
     }
     final places = sheetPlaces(q, texts);
     _sheetCharacters += texts.characters;
-    // Said without a match too: there may be one in the rest.
-    final cut = [
-      if (texts.stoppedAt case final place?) 'box ${box.id} (sheet): nothing from $place on was searched, the cells hold too much text',
-    ];
-    if (places == null) return cut;
-    final unfinished = texts.unfinished;
+    // Said without a match too: there may be one in what wasn't searched.
     return [
-      ..._placeEntries(box.id, 'sheet', places),
-      if (unfinished > 0)
-        'box ${box.id} (sheet): the ${unfinished == 1 ? 'result of 1 formula was' : 'results of $unfinished formulas were'} not searched, they take too much work',
-      ...cut,
+      if (places != null) ..._placeEntries(box.id, 'sheet', places),
+      if (_notSearched(texts) case final what?) 'box ${box.id} (sheet): $what',
     ];
+  }
+
+  // What a search of a sheet left out, or null when it looked at all of it.
+  static String? _notSearched(SheetSearchTexts texts) {
+    final unfinished = texts.unfinished;
+    final results = unfinished == 1 ? 'the result of 1 formula was' : 'the results of $unfinished formulas were';
+    return switch (texts.stoppedAt) {
+      null when unfinished == 0 => null,
+      null => '$results not searched, they take too much work',
+      final place when unfinished == 0 => 'nothing from $place on was searched, the cells hold too much text',
+      final place =>
+        'nothing from $place on was searched, the cells hold too much text; before it $results not searched, they take too much work',
+    };
   }
 
   static List<String> _placeEntries(String id, String type, SearchPlaces places) => [

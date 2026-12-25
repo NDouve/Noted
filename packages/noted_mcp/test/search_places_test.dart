@@ -251,18 +251,43 @@ void main() {
       expect(await find('okapi'), ['box s1 (sheet, A!A1): okapi']);
     });
 
-    test('results left out are told, only by a box that matches', () async {
+    test('results left out are told, with a match in the box or not', () async {
       BoxRecord heavy(String id, String word, int row) => _sheet(id, {
         'A': [
           [word],
           for (var i = 0; i < 2000; i++) [i, if (i < 12) _formula('=${List.filled(60, 'COUNTIF(A1:A2000,$row$i)').join('+')}')],
         ],
       }, row: row);
+      Matcher rest(String id) => matches('^box $id \\(sheet\\): the results of \\d+ formulas were not searched, they take too much work\$');
       put([heavy('s1', 'okapi', 0), heavy('s2', 'gnu', 1)]);
-      final found = await find('okapi');
-      expect(found, [
-        'box s1 (sheet, A!A1): okapi',
-        matches(r'^box s1 \(sheet\): the results of \d+ formulas were not searched, they take too much work$'),
+      expect(await find('okapi'), ['box s1 (sheet, A!A1): okapi', rest('s1'), rest('s2')]);
+      expect(await find('zebu'), [rest('s1'), rest('s2')]);
+      // One searched whole has no line.
+      put([
+        _sheet('s1', {
+          'A': [
+            ['gnu', _formula('=1+1')],
+          ],
+        }),
+      ]);
+      expect(await find('okapi'), isEmpty);
+    });
+
+    test('one line tells of both limits', () async {
+      put([
+        _sheet('s1', {
+          'A': [
+            for (var i = 0; i < 2000; i++) [i, if (i == 0) _formula('=${List.filled(300, 'COUNTIF(A1:A2000,1)').join('+')}')],
+            ['x' * 32500],
+            for (var i = 0; i < 1000; i++) [_formula('=A2001')],
+          ],
+        }),
+      ]);
+      expect(await find('okapi'), [
+        matches(
+          r'^box s1 \(sheet\): nothing from A!A\d+ on was searched, the cells hold too much text; '
+          r'before it the result of 1 formula was not searched, they take too much work$',
+        ),
       ]);
     });
 
