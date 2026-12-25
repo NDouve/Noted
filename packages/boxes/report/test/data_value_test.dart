@@ -95,12 +95,13 @@ void main() {
 
   test('columns are numbered among equal names, and have letters', () {
     expect(columnsNamed(['a', 'b', 'a', '', '']), const [
-      TableColumn('a'),
+      TableColumn('a', 0, 2),
       TableColumn('b'),
-      TableColumn('a', 1),
-      TableColumn(''),
-      TableColumn('', 1),
+      TableColumn('a', 1, 2),
+      TableColumn('', 0, 2),
+      TableColumn('', 1, 2),
     ]);
+    expect(const TableColumn('a'), isNot(const TableColumn('a', 0, 2)));
     expect(
       [
         for (final index in [0, 25, 26, 51, 52, 701, 702]) columnLetter(index),

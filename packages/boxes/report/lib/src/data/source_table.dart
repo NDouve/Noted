@@ -36,14 +36,14 @@ final class TableColumn {
   final int nth;
 
   /// How many columns have the name. It tells whether [nth] still means the same
-  /// column; two places are equal without it.
+  /// column.
   final int of;
 
   @override
-  bool operator ==(Object other) => other is TableColumn && other.name == name && other.nth == nth;
+  bool operator ==(Object other) => other is TableColumn && other.name == name && other.nth == nth && other.of == of;
 
   @override
-  int get hashCode => Object.hash(name, nth);
+  int get hashCode => Object.hash(name, nth, of);
 
   @override
   String toString() => nth == 0 ? name : '$name (${nth + 1})';
