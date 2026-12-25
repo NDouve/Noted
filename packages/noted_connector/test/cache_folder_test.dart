@@ -168,4 +168,9 @@ void main() {
       expect(tree(), before);
     });
   });
+
+  test('a folder whose name holds a backslash is not the copy its last part names', () {
+    Directory('$root/x\\$key').createSync(recursive: true);
+    expect(cache.copies(), isEmpty);
+  }, skip: Platform.isWindows ? 'A name can\'t hold a backslash on Windows.' : null);
 }

@@ -161,7 +161,7 @@ final class DataFolder {
   }
 
   static List<String> _namesIn(String folder) => [
-    for (final e in Directory(folder).listSync(followLinks: false)) e.path.split(RegExp(r'[\\/]')).last,
+    for (final e in Directory(folder).listSync(followLinks: false)) e.path.split(Platform.pathSeparator).last,
   ];
 
   // Binder folders may be synced, and Noted takes what is in one for its own.
@@ -198,7 +198,7 @@ final class DataFolder {
 
     private(real, 'data folder');
     for (final e in Directory(real).listSync(followLinks: false)) {
-      final name = e.path.split(RegExp(r'[\\/]')).last;
+      final name = e.path.split(Platform.pathSeparator).last;
       final type = FileSystemEntity.typeSync(e.path, followLinks: false);
       if (name == cacheName && type == FileSystemEntityType.directory) {
         private(e.path, 'folder "$name" in the data folder');
@@ -389,6 +389,6 @@ final class CacheFolder {
   static List<String> _foldersIn(String path) => [
     if (_isFolder(path))
       for (final e in Directory(path).listSync(followLinks: false))
-        if (e is Directory) e.path.split(RegExp(r'[\\/]')).last,
+        if (e is Directory) e.path.split(Platform.pathSeparator).last,
   ];
 }
