@@ -34,6 +34,7 @@ enum CollectionTool {
   sortDescending('Sort descending', Icons.south_rounded, checks: true),
   clearSort('Clear sort', Icons.filter_list_off_rounded),
   openLink('Open link', Icons.open_in_new_rounded),
+  search('Search records', Icons.search_rounded),
   filter('Filter', Icons.filter_alt_outlined, checks: true),
   sort('Sort', Icons.swap_vert_rounded, checks: true),
   group('Group cards', Icons.dashboard_customize_outlined, checks: true),
@@ -72,9 +73,33 @@ enum CollectionTool {
     openRecord => const SingleActivator(LogicalKeyboardKey.enter, control: true),
     moveRecordUp => const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true),
     moveRecordDown => const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true),
+    // Ctrl+F finds on the page, and Ctrl+Shift+F in all pages.
+    search => const SingleActivator(LogicalKeyboardKey.keyL, control: true, shift: true),
     _ => null,
   };
+
+  /// [_shortcut] with Cmd for Ctrl; null without Ctrl.
+  SingleActivator? get _appleShortcut => switch (_shortcut) {
+    final key? when key.control => SingleActivator(key.trigger, meta: true, shift: key.shift),
+    _ => null,
+  };
+
+  /// The tool's keys as a tooltip says them here: `Ctrl+Enter`, or `Cmd+Enter`
+  /// on macOS and iOS.
+  String? get keys => switch ((isApple ? _appleShortcut : null) ?? _shortcut) {
+    final key? => menuShortcutLabel(key),
+    null => null,
+  };
+
+  /// The label, with the keys.
+  String get tooltip => switch (keys) {
+    final keys? => '$label ($keys)',
+    null => label,
+  };
 }
+
+/// Whether Cmd does here what Ctrl does elsewhere.
+bool get isApple => defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
 
 /// The module's command ids that aren't a [CollectionTool].
 abstract final class CollectionCommandIds {
@@ -126,6 +151,7 @@ final class ActiveCollection extends ChangeNotifier {
 /// A tool's command, whose tooltip says why it is off.
 final class _ToolCommand extends Command {
   _ToolCommand({
+    required this.hint,
     required super.id,
     required super.label,
     required super.icon,
@@ -142,9 +168,12 @@ final class _ToolCommand extends Command {
 
   final String? Function() reason;
 
+  /// The tooltip while it can run.
+  final String hint;
+
   @override
   String get tooltip => switch (reason()) {
-    null => super.tooltip,
+    null => hint,
     final reason => '$label. $reason',
   };
 }
@@ -159,7 +188,6 @@ List<Command> collectionCommands(CollectionModule module, CommandHost host) {
   }
 
   final listenable = Listenable.merge([canvas, active]);
-  final mac = defaultTargetPlatform == TargetPlatform.macOS;
   return [
     Command(
       id: CollectionCommandIds.insert,
@@ -177,11 +205,8 @@ List<Command> collectionCommands(CollectionModule module, CommandHost host) {
         icon: tool.icon,
         text: tool.text == null ? null : () => tool.text!,
         shortcut: tool._shortcut,
-        alternateShortcuts: [
-          if (mac)
-            if (tool._shortcut case final key? when key.control)
-              SingleActivator(key.trigger, meta: true, shift: key.shift),
-        ],
+        alternateShortcuts: [if (isApple) ?tool._appleShortcut],
+        hint: tool.tooltip,
         whileEditing: !tool.isClipboard,
         enabled: () => target()?.canRun(tool) ?? false,
         checked: tool.checks ? () => target()?.isOn(tool) ?? false : null,

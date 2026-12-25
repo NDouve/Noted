@@ -390,6 +390,7 @@ const ToolbarLayout collectionTools = [
   ],
   ['noted.collection.openRecord', 'noted.collection.openLink'],
   [
+    'noted.collection.search',
     'noted.collection.filter',
     'noted.collection.sort',
     'noted.collection.sortAscending',

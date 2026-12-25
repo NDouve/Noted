@@ -118,7 +118,8 @@ class CollectionValue extends StatelessWidget {
             ? scheme.primary
             : isSet
             ? scheme.onSurfaceVariant
-            : NotedColors.of(context).textDisabled,
+            // It can be turned on, so it isn't in the colour of what is off.
+            : NotedColors.of(context).outlineControl,
       ),
     );
   }

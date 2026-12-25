@@ -32,6 +32,10 @@ const String collectionRecoveredNotice =
 /// What the strip below a box says.
 typedef CollectionNotice = ({String text, bool isProblem});
 
+/// The records and fields at the active cell of a selection and at the cell
+/// across from it.
+typedef _Corners = ({String? record, String? field, String? toRecord, String? toField});
+
 /// How a draft ended.
 enum _Commit {
   written,
@@ -147,6 +151,7 @@ final class CollectionEditor extends ChangeNotifier {
           }
           _live.own = record.data;
           _data = data;
+          _beforeSearch = null;
           _notice = kept == 0
               ? null
               : (
@@ -309,6 +314,7 @@ final class CollectionEditor extends ChangeNotifier {
     _viewId = id;
     module.showsView(boxId, id);
     _staying = const {};
+    _beforeSearch = null;
     _ids = null;
     _selection = _leftAt[id] ?? TableSelection.start;
     _query();
@@ -361,13 +367,24 @@ final class CollectionEditor extends ChangeNotifier {
     select(TableSelection(_selection.row, column < 0 ? _selection.column : column));
   }
 
+  /// Shows the records that have [text]. Without one, the record that was
+  /// selected before the search is again, unless another one was picked since.
   void setSearch(String text) {
     if (text == _search) return;
+    if (_search.isEmpty) _beforeSearch = _ids ?? _idsOf(_selection);
     _search = text;
     _staying = const {};
+    if (text.isEmpty) {
+      _ids = _beforeSearch ?? _ids;
+      _beforeSearch = null;
+      _reveals++;
+    }
     _query();
     notifyListeners();
   }
+
+  // The records and fields that were selected when the search began.
+  _Corners? _beforeSearch;
 
   // Selection --------------------------------------------------------------------
 
@@ -375,7 +392,7 @@ final class CollectionEditor extends ChangeNotifier {
   TableSelection _selection = TableSelection.start;
 
   // The records and fields at the selection's corners, so it stays on them.
-  ({String? record, String? field, String? toRecord, String? toField})? _ids;
+  _Corners? _ids;
 
   /// Counts the times the active end of the selection is to be scrolled to.
   int get reveals => _reveals;
@@ -411,12 +428,11 @@ final class CollectionEditor extends ChangeNotifier {
   ];
 
   // Where [ids] are now; a record or field that is gone leaves its place to the
-  // next one. A range whose records aren't the ones it had becomes one cell.
-  TableSelection _placed(
-    ({String? record, String? field, String? toRecord, String? toField})? ids,
-    TableSelection old,
-    List<String> before,
-  ) {
+  // next one. A range whose records aren't the ones it had becomes one cell, and
+  // so does any range where one record shows as the selected one: in a form and
+  // in cards, whatever led there. Every selection that can be a range comes
+  // through here.
+  TableSelection _placed(_Corners? ids, TableSelection old, List<String> before) {
     int row(String? id, int at) => switch (id == null ? -1 : rowOf(id)) {
       -1 => at.clamp(0, math.max(0, _records.length - 1)),
       final now => now,
@@ -439,11 +455,13 @@ final class CollectionEditor extends ChangeNotifier {
       }
       if (!same) now = TableSelection(now.row, now.column);
     }
+    if (isForm) now = TableSelection(now.row, now.column);
+    if (isCards) now = TableSelection(now.row, 0);
     _ids = _idsOf(now);
     return now;
   }
 
-  ({String? record, String? field, String? toRecord, String? toField}) _idsOf(TableSelection at) => (
+  _Corners _idsOf(TableSelection at) => (
     record: _recordAt(at.row),
     field: _fieldAt(at.column),
     toRecord: _recordAt(at.toRow),
@@ -453,11 +471,9 @@ final class CollectionEditor extends ChangeNotifier {
   /// Selects [to], a place among the records shown now, after the draft is
   /// written. False when that isn't selected, as [commitDraft] says.
   bool select(TableSelection to, {bool show = true}) {
-    // A form shows one record, and what is done to the selection shows there.
-    if (isForm) to = TableSelection(to.row, to.column);
-    if (isCards) to = TableSelection(to.row, 0);
     final ids = _idsOf(to), before = _records;
     if (!commitDraft()) return false;
+    _beforeSearch = null;
     // The write may have moved or taken what was meant.
     _selection = _placed(ids, to, before);
     if (_staying.isNotEmpty && !_staying.contains(activeRecord)) {
@@ -473,6 +489,7 @@ final class CollectionEditor extends ChangeNotifier {
   void _goTo(String record) {
     final row = rowOf(record);
     if (row < 0) return;
+    _beforeSearch = null;
     _selection = TableSelection(row, 0);
     _ids = _idsOf(_selection);
     _reveals++;

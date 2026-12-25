@@ -188,7 +188,7 @@ void main() {
     expect(tab, findsOneWidget);
     await t.tap(find.byKey(const ValueKey('collection-more')));
     await t.pumpAndSettle();
-    await t.tap(find.byKey(const ValueKey('menu-collection-search')));
+    await t.tap(find.byKey(ValueKey('menu-${CollectionTool.search.id}')));
     await t.pumpAndSettle();
     expect(t.widget<TextField>(find.byKey(collectionSearchKey)).focusNode!.hasFocus, isTrue);
     expect(tab, findsNothing);

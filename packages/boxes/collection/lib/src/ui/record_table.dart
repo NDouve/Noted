@@ -15,6 +15,7 @@ import 'cell_editor.dart';
 import 'collection_cell_view.dart';
 import 'collection_editor.dart';
 import 'collection_scrollbar.dart';
+import 'collection_tools.dart';
 import 'record_actions.dart';
 import 'table_geometry.dart';
 import 'table_selection.dart';
@@ -781,7 +782,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       children: [
         Expanded(child: number),
         Tooltip(
-          message: 'Open record (Ctrl+Enter)',
+          message: CollectionTool.openRecord.tooltip,
           triggerMode: TooltipTriggerMode.manual,
           excludeFromSemantics: true,
           child: Semantics(

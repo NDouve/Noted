@@ -105,6 +105,7 @@ void main() {
         CollectionTool.paste: 'Ctrl+V',
         CollectionTool.addRecord: 'Ctrl+Shift+N',
         CollectionTool.openRecord: 'Ctrl+Enter',
+        CollectionTool.search: 'Ctrl+Shift+L',
         CollectionTool.moveRecordUp: 'Alt+Arrow Up',
         CollectionTool.moveRecordDown: 'Alt+Arrow Down',
       },

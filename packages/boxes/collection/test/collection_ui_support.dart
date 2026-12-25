@@ -281,9 +281,11 @@ final class CollectionWorld {
     bool shift = false,
     bool ctrl = false,
     bool alt = false,
+    bool meta = false,
     String? character,
   }) async {
     final held = [
+      if (meta) LogicalKeyboardKey.metaLeft,
       if (shift) LogicalKeyboardKey.shiftLeft,
       if (ctrl) LogicalKeyboardKey.controlLeft,
       if (alt) LogicalKeyboardKey.altLeft,
@@ -321,6 +323,19 @@ final class CollectionWorld {
   }
 
   bool enabled(CollectionTool tool) => commands[tool.id]!.enabled;
+
+  /// Opens the context menu with its key and chooses [label] with the arrows.
+  Future<void> chooseByKeys(String label) async {
+    await key(LogicalKeyboardKey.contextMenu);
+    await settle();
+    final at = find.descendant(of: find.byKey(const ValueKey('context-focus')), matching: find.text(label));
+    for (var i = 0; at.evaluate().isEmpty; i++) {
+      if (i == 60) fail('The menu has no "$label" that is on.');
+      await key(LogicalKeyboardKey.arrowDown);
+    }
+    await enter();
+    await settle();
+  }
 
   /// Gives the page [data] for the box, as sync does.
   void outside(CollectionData data) => c.applyExternal(

@@ -107,6 +107,39 @@ final class _ViewDrag {
   final String id;
 }
 
+/// Lets Tab reach [child], with a ring around it then; Enter and Space are
+/// [onTap]. A click leaves the keyboard where it is.
+class _TabStop extends StatefulWidget {
+  const _TabStop({required this.onTap, required this.child});
+
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  State<_TabStop> createState() => _TabStopState();
+}
+
+class _TabStopState extends State<_TabStop> {
+  bool _hasRing = false;
+
+  @override
+  Widget build(BuildContext context) => FocusableActionDetector(
+    // The buttons of the header have semantics of their own.
+    includeFocusSemantics: false,
+    onShowFocusHighlight: (shows) => setState(() => _hasRing = shows),
+    actions: {
+      ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => widget.onTap()),
+    },
+    child: DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        border: _hasRing ? Border.all(color: Theme.of(context).colorScheme.primary, width: 2) : null,
+      ),
+      child: widget.child,
+    ),
+  );
+}
+
 class CollectionHeaderState extends State<CollectionHeader> {
   late final TextEditingController _search = TextEditingController(text: widget.search);
   final FocusNode _searchFocus = FocusNode(debugLabel: 'Collection search');
@@ -152,11 +185,14 @@ class CollectionHeaderState extends State<CollectionHeader> {
     widget.onSearchLeft?.call();
   }
 
-  /// Gives the search the line of a narrow header, and the keyboard.
+  /// Gives the search the keyboard, and the line of a narrow header. A text
+  /// that is there is selected, so typing replaces it.
   void openSearch() {
     setState(() => _isOpen = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _searchFocus.requestFocus();
+      if (!mounted) return;
+      _searchFocus.requestFocus();
+      _search.selection = TextSelection(baseOffset: 0, extentOffset: _search.text.length);
     });
   }
 
@@ -257,6 +293,8 @@ class CollectionHeaderState extends State<CollectionHeader> {
               onChanged: _typed,
               onEditingComplete: () {
                 _searchNow();
+                // Without a text the views have the line again.
+                if (_search.text.isEmpty) setState(() => _isOpen = false);
                 widget.onSearchLeft?.call();
               },
             ),
@@ -290,32 +328,35 @@ class CollectionHeaderState extends State<CollectionHeader> {
         label: label,
         excludeSemantics: true,
         onTap: onTap,
-        child: InkWell(
-          key: key,
-          canRequestFocus: false,
+        child: _TabStop(
           onTap: onTap,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minWidth: size, minHeight: double.infinity),
-            child: Center(
-              widthFactor: 1,
-              child: Container(
-                padding: EdgeInsets.symmetric(horizontal: metrics.space1, vertical: 2),
-                decoration: BoxDecoration(
-                  color: isSet ? scheme.primaryContainer : null,
-                  borderRadius: metrics.borderSm,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(icon, size: 16, color: isSet ? scheme.onPrimaryContainer : scheme.onSurfaceVariant),
-                    if (isSet && showsCount)
-                      Text(
-                        '$count',
-                        style: NotedTypography.of(
-                          context,
-                        ).small.copyWith(color: scheme.onPrimaryContainer, fontWeight: FontWeight.w600),
-                      ),
-                  ],
+          child: InkWell(
+            key: key,
+            canRequestFocus: false,
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: size, minHeight: double.infinity),
+              child: Center(
+                widthFactor: 1,
+                child: Container(
+                  padding: EdgeInsets.symmetric(horizontal: metrics.space1, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: isSet ? scheme.primaryContainer : null,
+                    borderRadius: metrics.borderSm,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(icon, size: 16, color: isSet ? scheme.onPrimaryContainer : scheme.onSurfaceVariant),
+                      if (isSet && showsCount)
+                        Text(
+                          '$count',
+                          style: NotedTypography.of(
+                            context,
+                          ).small.copyWith(color: scheme.onPrimaryContainer, fontWeight: FontWeight.w600),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -381,23 +422,26 @@ class CollectionHeaderState extends State<CollectionHeader> {
         label: 'View ${view.name}',
         excludeSemantics: true,
         onTap: () => widget.onShow(view.id),
-        child: Container(
-          key: ValueKey('collection-view-${view.id}'),
-          constraints: const BoxConstraints(minWidth: 48, maxWidth: 180),
-          padding: EdgeInsets.symmetric(horizontal: metrics.space3),
-          decoration: BoxDecoration(
-            color: shown ? scheme.surface : null,
-            border: Border(bottom: BorderSide(color: shown ? scheme.primary : Colors.transparent, width: 2)),
-          ),
-          child: Center(
-            widthFactor: 1,
-            child: Text(
-              view.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: type.small.copyWith(
-                color: shown ? scheme.onSurface : scheme.onSurfaceVariant,
-                fontWeight: shown ? FontWeight.w600 : null,
+        child: _TabStop(
+          onTap: () => widget.onShow(view.id),
+          child: Container(
+            key: ValueKey('collection-view-${view.id}'),
+            constraints: const BoxConstraints(minWidth: 48, maxWidth: 180),
+            padding: EdgeInsets.symmetric(horizontal: metrics.space3),
+            decoration: BoxDecoration(
+              color: shown ? scheme.surface : null,
+              border: Border(bottom: BorderSide(color: shown ? scheme.primary : Colors.transparent, width: 2)),
+            ),
+            child: Center(
+              widthFactor: 1,
+              child: Text(
+                view.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: type.small.copyWith(
+                  color: shown ? scheme.onSurface : scheme.onSurfaceVariant,
+                  fontWeight: shown ? FontWeight.w600 : null,
+                ),
               ),
             ),
           ),

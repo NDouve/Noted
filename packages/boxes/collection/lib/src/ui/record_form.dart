@@ -12,6 +12,7 @@ import '../../collection_model.dart';
 import 'cell_editor.dart';
 import 'collection_cell_view.dart';
 import 'collection_editor.dart';
+import 'collection_tools.dart';
 import 'record_actions.dart';
 import 'table_selection.dart';
 import 'taken_press.dart';
@@ -259,7 +260,13 @@ class RecordFormState extends State<RecordForm> {
             ),
           if (widget.isEditing) ...[
             const Spacer(),
-            button('form-add-record', 'Add record', Icons.add_rounded, _actions.addRecord, keys: 'Ctrl+Shift+N'),
+            button(
+              'form-add-record',
+              'Add record',
+              Icons.add_rounded,
+              _actions.addRecord,
+              keys: CollectionTool.addRecord.keys,
+            ),
             button(
               'delete-record',
               'Delete record',

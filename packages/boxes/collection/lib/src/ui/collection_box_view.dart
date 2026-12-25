@@ -5,7 +5,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
@@ -484,8 +483,6 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     _editor.select(extend ? _editor.selection.to(to.row, to.column) : to);
   }
 
-  static bool get _mac => defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
-
   static final Map<LogicalKeyboardKey, (int, int)> _arrows = {
     LogicalKeyboardKey.arrowUp: (-1, 0),
     LogicalKeyboardKey.arrowDown: (1, 0),
@@ -499,7 +496,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     if (_cellField.hasPrimaryFocus) return _draftKey(event, keys);
     // A new box's starting points are ordinary buttons.
     if (!_grid.hasPrimaryFocus || _editor.view == null) return KeyEventResult.ignored;
-    final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
+    final command = isApple ?keys.isMetaPressed : keys.isControlPressed;
     final isDone = _editor.isForm
         ? _formKey(event.logicalKey, keys, command)
         : _editor.isCards
@@ -508,7 +505,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     if (isDone || _anyKey(event.logicalKey, keys, command)) return KeyEventResult.handled;
     final typed = event.character;
     // AltGr is Ctrl and Alt on Windows.
-    final plain = keys.isControlPressed == keys.isAltPressed || (_mac && !keys.isControlPressed);
+    final plain = keys.isControlPressed == keys.isAltPressed || (isApple && !keys.isControlPressed);
     if (typed == null || typed.isEmpty || !plain || keys.isMetaPressed || typed.codeUnitAt(0) < 32 || typed == '\x7f') {
       return KeyEventResult.ignored;
     }
@@ -539,7 +536,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     switch (key) {
       // Open record's; it writes the draft first.
       case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter
-          when !_editor.isForm && (_mac ? keys.isMetaPressed : keys.isControlPressed):
+          when !_editor.isForm && (isApple ?keys.isMetaPressed : keys.isControlPressed):
         run(CollectionTool.openRecord);
       case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter
           when keys.isAltPressed || (isMultiline && isPlain):
@@ -790,6 +787,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
       CollectionTool.group => _editor.view!.kind == CollectionViewKind.cards,
       CollectionTool.addRecord ||
       CollectionTool.addField ||
+      CollectionTool.search ||
       CollectionTool.filter ||
       CollectionTool.sort ||
       CollectionTool.fields ||
@@ -888,6 +886,8 @@ class CollectionBoxViewState extends State<CollectionBoxView>
         _editor.openRecord();
       case CollectionTool.fieldSettings:
         unawaited(_ask((context) => showFieldSettings(context, _editor, field!.id)));
+      case CollectionTool.search:
+        _headerKey.currentState?.openSearch();
       case CollectionTool.filter:
         unawaited(_ask((context) => showFilterDialog(context, _editor, view)));
       case CollectionTool.sort:
@@ -1204,16 +1204,10 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     _afterFrame(() {
       _syncActive();
       unawaited(
-        _menu(
-          at,
-          items,
-          (id) => id == _search ? _headerKey.currentState?.openSearch() : run(CollectionTool.values.byName(id)),
-        ),
+        _menu(at, items, (id) => run(CollectionTool.values.byName(id))),
       );
     });
   }
-
-  static const String _search = 'search';
 
   static const Map<CollectionTool, CollectionViewKind> _viewKinds = {
     CollectionTool.addView: CollectionViewKind.table,
@@ -1251,12 +1245,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   void _moreMenu(Rect at) => _headerMenu(
     at,
     () => [
-      const NotedMenuItem(
-        key: ValueKey('menu-collection-search'),
-        value: _search,
-        label: 'Search records',
-        icon: Icons.search_rounded,
-      ),
+      _item(CollectionTool.search),
       for (final tool in _viewTools)
         _item(tool, label: _countOf(tool) == 0 ? null : '${tool.label}: ${_stateOf(tool)}', hasIcon: true),
       const NotedMenuDivider(),
@@ -1305,10 +1294,13 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   Future<void> _startFromClipboard() async {
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
     if (!mounted || !_canEdit || _isTooLong(text)) return;
-    if (text.trim().isEmpty) return _editor.say('Copy rows first, from a spreadsheet or a table.');
+    const nothing = 'Copy rows first, from a spreadsheet or a table.';
+    if (text.trim().isEmpty) return _editor.say(nothing);
     final builder = CollectionBuilder(limits: widget.module.limits, clock: widget.module.clock);
     parseTabbedText(text).every(builder.addRow);
     switch (builder.finish()) {
+      case CollectionBuilt(:final data) when data.fields.isEmpty:
+        _editor.say(nothing);
       case CollectionBuilt(:final data, :final notes):
         if (_start(data) && notes.isNotEmpty) _editor.say(notes.join(' '), isProblem: false);
       case CollectionBuildRefused(:final message):
@@ -1369,7 +1361,13 @@ class CollectionBoxViewState extends State<CollectionBoxView>
         _editor.showView(id);
       },
       onSearch: widget.box.offscreen ? null : _editor.setSearch,
-      onSearchLeft: isEditing ? _grid.requestFocus : null,
+      onSearchLeft: isEditing
+          ? () {
+              // The record that is selected now is the one to come back to.
+              _editor.select(_editor.selection);
+              _grid.requestFocus();
+            }
+          : null,
       onAdd: isWorking ? _addViewMenu : null,
       onRename: isWorking
           ? (id) {
