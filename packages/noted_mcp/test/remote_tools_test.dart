@@ -638,6 +638,38 @@ void main() {
       expect((await w.call('read_box', {'box_id': _hiddenBox, 'range': 'A1'}, key: _phrase)).$2, contains('Costs!A1\n'));
     });
 
+    test('a match says where in the box it is', () async {
+      const line = 'okapi [there](noted:page/$_hiddenPage)';
+      final (w, _, _) = world(
+        [
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              box('n1', 'noted.note', simpleNote('okapi note'), _at),
+              box('c1', 'noted.code', {'language': 'dart', 'text': 'a\n$line'}, _row(1)),
+              box('t1', 'noted.textfile', {
+                'file': {'name': 'okapi.txt', 'size': 1, 'hash': 'h', 'data': ''},
+                'preview': line,
+              }, _row(2)),
+              box('p1', 'noted.plan', {'v': 1}, _row(3), snapshot: 'Rooms (centerline area, perimeter):\n- $line'),
+              box('s1', 'noted.sheet', _sheet('x'), _row(4)),
+            ],
+          ),
+        ],
+        [_note(_hiddenPage, 'Vault page', _hiddenBox, _hiddenWord)],
+      );
+      final (_, hits) = await w.call('search', {'query': 'okapi'});
+      expect(((hits! as List).single as Map)['matches'], [
+        'box n1: okapi note',
+        'box c1 (code, line 2): okapi there',
+        'box t1 (text file, name): okapi.txt',
+        'box t1 (text file, line 1): okapi there',
+        'box p1 (plan, Rooms): - okapi there',
+        'box s1 (sheet, Costs!A1): Okapi there x',
+      ]);
+    });
+
     test('a range that can\'t be read is refused with the sentence, and the box is logged', () async {
       final (w, _, _) = world(
         [

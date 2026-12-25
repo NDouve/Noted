@@ -114,7 +114,8 @@ final class RemoteTools {
     ),
     _tool(
       'search',
-      'Finds pages whose title or text holds every word (put a phrase in quotes): page ids and a snippet of each match.',
+      'Finds pages whose title or text holds every word (put a phrase in quotes): page ids and a snippet of each match, '
+          'and in a code, text file, sheet or plan box where it is (a sheet\'s cell or row can be given to read_box as range).',
       NotedMcpServer.searchArguments,
       const ['query'],
     ),

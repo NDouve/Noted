@@ -18,6 +18,8 @@ import 'fixture.dart';
 // link to a hidden page in a flow's snapshot.
 // The 'code page' answers were made the same way from ed94dabc, before the server
 // showed Plan boxes and filtered links in code; the page has no `noted:` link.
+// Changed since, by design: the descriptions, and where a match in the code page
+// is (lane ai-reads).
 
 const _at = Bounds(0, 0, 100, 40);
 const _sealed = 'b0c0000000000001', _dup = 'b0c0000000000002', _far = 'b0c0000000000003';
