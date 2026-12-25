@@ -166,9 +166,11 @@ void main() {
 
   testWidgets('settleLong shows a job nobody reports that ends a second later', (t) async {
     var done = false;
-    unawaited(Zone.root.run(() => Future<void>.delayed(const Duration(seconds: 1))).then((_) => done = true));
+    final job = Completer<void>();
+    unawaited(job.future.then((_) => done = true));
     await settleIdle(t, const []);
     expect(done, isFalse, reason: 'settleIdle cannot see it');
+    Zone.root.run(() => Timer(const Duration(seconds: 1), job.complete));
     await settleLong(t, const []);
     expect(done, isTrue);
   });
