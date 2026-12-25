@@ -982,6 +982,8 @@ class PageCanvasState extends State<PageCanvas>
       widget.controller.addListener(_changed);
       widget.controller.placeInserted = _placeInserted;
       _centreGiven = null;
+      _emptied = null;
+      _hadContent = false;
       _view = null;
       _pageView = null;
       _focusShown = _c.focusViewId;
@@ -1496,8 +1498,31 @@ class PageCanvasState extends State<PageCanvas>
     setState(() => _view = f(g, v));
   }
 
+  /// What the view showed when the page's last box went away. The pan bounds
+  /// surround it while the page stays empty, instead of the page's origin, so
+  /// the view doesn't move and undo shows the box where it was.
+  Rect? _emptied;
+  bool _hadContent = false;
+
+  void _trackEmptied(Rect? page, Size viewport) {
+    if (page != null) {
+      _emptied = null;
+    } else if (_hadContent) {
+      _emptied = _view?.visible(viewport);
+    }
+    _hadContent = page != null;
+  }
+
   @override
   void fitAll() {
+    // An emptied page goes back to its origin, where an empty page opens.
+    if (_emptied != null && _content == null) {
+      setState(() {
+        _emptied = null;
+        _view = CanvasView.identity;
+      });
+      return;
+    }
     // In Focus view the box is all there is.
     final box = _focusOn ? _c.page.node(_c.focusViewId!)?.bounds?.rect : null;
     _setView((g, _) => box == null ? g.fitAll(_content) : _fitted(g, box));
@@ -2483,6 +2508,7 @@ class PageCanvasState extends State<PageCanvas>
         builder: (context, constraints) {
           final size = constraints.biggest;
           final page = _contentRect();
+          _trackEmptied(page, size);
           final focusId = _c.focusViewId;
           final shown = focusId == null ? null : _c.page.node(focusId)?.bounds;
           final fill = shown != null && _filled ? Size(math.max(1, size.width), math.max(1, size.height)) : null;
@@ -2491,7 +2517,7 @@ class PageCanvasState extends State<PageCanvas>
           // padding), so a click anywhere in it reaches the box.
           final content = fill != null
               ? (Offset(shown!.x, shown.y) & fill).deflate(canvasChromePadding)
-              : shown?.rect ?? page;
+              : shown?.rect ?? page ?? _emptied;
           final area = _sessionArea;
           final g = CanvasGeometry.compute(
             content: area == null
