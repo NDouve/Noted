@@ -140,6 +140,11 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
   /// What a connection is told while there is no sign-in Microsoft takes.
   static const String signedOut = 'This server isn\'t signed in to OneDrive now. Its owner has to sign in on the setup page.';
 
+  /// What it is told while Microsoft refuses one of the chosen folders: from the last
+  /// refusal until a listing of that folder, whatever is out of reach in between.
+  static const String refused =
+      'Microsoft doesn\'t let this server read one of the binders\' folders. Its owner can look at it on OneDrive, or sign in again on the setup page.';
+
   /// What it is told when no copy is whole.
   static const String incomplete = 'This server\'s copy of the binders isn\'t complete, because OneDrive can\'t be reached now. Try again later.';
   static const String loading = 'This server is still copying the binders from OneDrive. Try again in a few minutes.';
@@ -238,7 +243,8 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
       final inTime = await _refreshed(limit - since.elapsed);
       _requireSignIn();
       final mirrors = _mirrors.values.toList();
-      if (mirrors.any((m) => m.wasRefused)) throw const StorageUnavailable(signedOut);
+      if (mirrors.any((m) => m.isSignInRefused)) throw const StorageUnavailable(signedOut);
+      if (mirrors.any((m) => m.isRefused)) throw const StorageUnavailable(refused);
       final isFresh = mirrors.every((m) => m.freshAt > began);
       // Asked for this call, and OneDrive didn't answer.
       final isCutOff = mirrors.any((m) => m.triedAt > began && m.freshAt != m.triedAt);
@@ -351,12 +357,14 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
       throw const StorageUnavailable(signedOut);
     } on RemoteNotFound {
       throw const StorageUnavailable(noFolder);
-    } on RemoteException {
+    } on RemoteException catch (e) {
+      if (e.statusCode == 403) throw const StorageUnavailable(notShown);
       throw const StorageUnavailable('OneDrive can\'t be reached now. Try again later.');
     }
   }
 
   static const String noFolder = 'That folder isn\'t on this OneDrive any more.';
+  static const String notShown = 'Microsoft doesn\'t let this server open that folder.';
 
   /// Stops everything that runs here, and completes when it has ended.
   @override

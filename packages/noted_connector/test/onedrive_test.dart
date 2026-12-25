@@ -279,6 +279,60 @@ void main() {
     });
   });
 
+  group('a refusal by Microsoft is kept with the copy', () {
+    // What refuses, by where it is met. Each with a second folder that isn't refused.
+    final sites = <(String, void Function(FakeGraph g))>[
+      ('401 after a good renewal', (g) => g.fail('/v1.0/', status: 401, times: 1000)),
+      ('403 on the folder\'s listing', (g) => g.fail('/items/${g.idOf('Noted/Trips')}/delta', status: 403, times: 1000)),
+      (
+        '403 on the list of a new folder in it',
+        (g) {
+          g.addFolder('Noted/Trips/Sub');
+          g.fail('/items/${g.idOf('Noted/Trips/Sub')}/children', status: 403, times: 1000);
+        },
+      ),
+      (
+        '403 on the folder itself, after a listing that wasn\'t found',
+        (g) => g
+          ..fail('/items/${g.idOf('Noted/Trips')}/delta', status: 404, times: 1000)
+          ..fail('/items/${g.idOf('Noted/Trips')}', status: 403, times: 1000),
+      ),
+    ];
+    for (final (what, refuse) in sites) {
+      test('$what: nothing is served from an old copy, offline and after a restart, until a listing succeeds', () async {
+        final c = await connected(folders: ['Noted/Trips', 'Noted/Taxes'], binders: ['b1', 'b2']);
+        expect(((await read(c)).$1, (await read(c, form)).$1), ('ok', 'ok'));
+        refuse(microsoft.graph);
+        expect(((await read(c)).$1, (await read(c, form)).$1), ('storage_unavailable', 'storage_unavailable'));
+        microsoft.graph.failNoMore();
+        goOffline();
+        expect(((await read(c)).$1, (await read(c, form)).$1), ('storage_unavailable', 'storage_unavailable'), reason: 'offline');
+        await bench.stop();
+        await bench.restart();
+        expect(((await read(c)).$1, (await read(c, form)).$1), ('storage_unavailable', 'storage_unavailable'), reason: 'restarted');
+        microsoft.graph.failNoMore();
+        expect(((await read(c)).$1, (await read(c, form)).$1), ('ok', 'ok'), reason: 'listed again');
+        goOffline();
+        expect((await read(c)).$1, 'ok', reason: 'an outage is one again');
+      });
+    }
+
+    for (final (what, fail) in <(String, void Function(FakeGraph g))>[
+      ('429', (g) => g.fail('/v1.0/', status: 429, retryAfter: '1', times: 1000)),
+      ('500', (g) => g.fail('/v1.0/', status: 500, times: 1000)),
+      ('503', (g) => g.fail('/v1.0/', status: 503, retryAfter: '1', times: 1000)),
+      ('no network', (g) => g.fail('/v1.0/', lose: true, times: 1000)),
+    ]) {
+      test('$what is an outage: the copy is served, with its age', () async {
+        final c = await connected();
+        expect((await read(c)).$1, 'ok');
+        fail(microsoft.graph);
+        final (status, data) = await read(c);
+        expect((status, data.contains('OneDrive can\'t be reached now')), ('ok', true));
+      });
+    }
+  });
+
   test('a sign-out ends the answers at once, deletes the token and the copies, and asks for a new sign-in', () async {
     final c = await connected();
     expect((await read(c)).$1, 'ok');
@@ -647,6 +701,17 @@ void main() {
     await choose('Noted/Trips');
     expect((await owner.act('folder', {'item': microsoft.graph.idOf('Noted/Trips')})).status, 400, reason: 'chosen already');
     expect((await owner.page()).body, contains('Folder: Noted&#47;Trips'));
+  });
+
+  test('looking for a folder Microsoft refuses says so, and not that OneDrive is out of reach', () async {
+    await done('storage', {'kind': 'onedrive'});
+    await signInToMicrosoft();
+    final at = '/setup?folder=${microsoft.graph.idOf('Noted')}';
+    microsoft.graph.fail('/items/', status: 403, times: 1000);
+    expect((await owner.browser.get(at)).body, contains('Microsoft doesn&#39;t let this server open that folder.'));
+    microsoft.graph.failNoMore();
+    goOffline();
+    expect((await owner.browser.get(at)).body, contains('OneDrive can&#39;t be reached now.'));
   });
 
   test('settings of another storage give nothing until the owner chooses this one', () async {

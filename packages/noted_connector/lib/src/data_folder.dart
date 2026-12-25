@@ -297,6 +297,9 @@ final class CacheFolder {
   // An empty folder in a copy's, as long as that isn't whole and another one is used.
   static const String _beside = 'beside';
 
+  // One in a copy's, while Microsoft refuses to list what it copies.
+  static const String _refused = 'refused';
+
   String get _root => _files.folder.file(DataFolder.cacheName).path;
   String _at(String key, int number) => '$_root/$key/$number';
 
@@ -340,12 +343,29 @@ final class CacheFolder {
     Directory('${_at(key, number)}/$_beside').deleteSync();
   }
 
+  /// Whether [setRefused] said so last.
+  bool isRefused(String key, int number) =>
+      FileSystemEntity.typeSync('${_at(key, number)}/$_refused', followLinks: false) != FileSystemEntityType.notFound;
+
+  /// Keeps with a copy, over a restart, whether Microsoft refuses to list its folder.
+  void setRefused(String key, int number, bool isRefused) {
+    if (this.isRefused(key, number) == isRefused) return;
+    _files._write();
+    if (!isThere(key, number)) throw FileSystemException('Not a folder', _at(key, number));
+    final mark = Directory('${_at(key, number)}/$_refused');
+    if (isRefused) {
+      mark.createSync();
+    } else {
+      mark.deleteSync();
+    }
+  }
+
   /// Removes the empty folders of a copy, and its key's when that is empty then.
   /// Whether nothing of the copy is left.
   bool dropEmpty(String key, int number) {
     _files._write();
     final at = _at(key, number), above = [_root, '$_root/$key'];
-    for (final path in ['$at/work', '$at/state', '$at/$_beside', at, '$_root/$key']) {
+    for (final path in ['$at/work', '$at/state', '$at/$_beside', '$at/$_refused', at, '$_root/$key']) {
       final isReached = above.every(_isFolder) && (path.length <= at.length || _isFolder(at));
       if (isReached && _isFolder(path) && Directory(path).listSync(followLinks: false).isEmpty) Directory(path).deleteSync();
     }

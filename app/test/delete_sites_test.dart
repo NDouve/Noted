@@ -302,6 +302,12 @@ const List<Site> deleteSites = [
     1,
     'the remote server\'s mark, an empty folder it made itself, that a new copy isn\'t used yet, below cache in its own locked data folder: $_emptyDir',
   ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'mark.deleteSync();',
+    1,
+    'the remote server\'s mark, an empty folder it made itself, that Microsoft refuses the folder a copy is of, gone once that is listed again; below cache in its own locked data folder: $_emptyDir',
+  ),
   ('packages/noted_connector/lib/src/microsoft.dart', 'await _store.delete(AuthSession.refreshKey(key));', 1, _call),
   (
     'packages/noted_sync/lib/src/retire.dart',
@@ -677,6 +683,12 @@ const List<Site> writeSites = [
     '$_coordinatedMark: TemplateStore.save\'s folder create, write: the folder (C2)',
   ),
   ('packages/noted_core/lib/src/template/template.dart', 'await tmp.writeAsString(template.write(), flush: true);', 1, _freshTemp),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'mark.createSync();',
+    1,
+    '$_outsideMark: the empty folder in a copy\'s that says Microsoft refuses what it is of, below cache in the connector\'s own data folder',
+  ),
   ('packages/noted_connector/lib/src/data_folder.dart', 'folder.createSync(recursive: true);', 1, '$_outsideMark: init makes the connector\'s own data folder, only when nothing is at the path'),
   (
     'packages/noted_connector/lib/src/data_folder.dart',

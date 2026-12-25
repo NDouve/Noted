@@ -52,6 +52,12 @@ final class Copies {
 
   ({Directory work, Directory state}) folders(String key, int number) => _cache.folders(key, number);
 
+  /// Whether Microsoft refused to list the folder of the copy [number], and hasn't
+  /// listed it since.
+  bool isRefused(String key, int number) => _cache.isRefused(key, number);
+
+  void setRefused(String key, int number, bool isRefused) => _cache.setRefused(key, number, isRefused);
+
   /// Starts a new copy of [key], and ends those there were.
   int make(String key) {
     final number = (_last[key] ?? 0) + 1;
@@ -125,7 +131,10 @@ final class Copies {
 /// The copy of one binder folder on OneDrive, kept by a [PullEngine] of its own.
 final class FolderMirror {
   FolderMirror({required this.item, required this.key, required this._label, required this._driveId, required this._graph, required this._copies, required this._clock}) {
-    if (_copies.of(key) case final number?) _use(number);
+    if (_copies.of(key) case final number?) {
+      _use(number);
+      _isRefused = _copies.isRefused(key, number);
+    }
   }
 
   // Whether the copy is made anew; until the new one, [_next], is whole, the old one
@@ -149,7 +158,8 @@ final class FolderMirror {
   int _number = 0;
   bool _stopped = false;
   bool _isDamaged = false;
-  bool _listed = false;
+  // Whether the last round got its listing, and whether a 403 ended it.
+  bool _listed = false, _isForbidden = false;
   Future<void> _running = Future.value();
 
   // The versions a copy was made anew for, so that a disk that never keeps one
@@ -168,8 +178,13 @@ final class FolderMirror {
   int triedAt = 0;
   int freshAt = 0;
 
+  /// Whether Microsoft refused to list the folder, and hasn't listed it since. Being
+  /// out of reach is no refusal, and doesn't end one. Kept with the copy.
+  bool get isRefused => _isRefused;
+  bool _isRefused = false;
+
   /// Whether the last refresh was refused for the sign-in.
-  bool wasRefused = false;
+  bool isSignInRefused = false;
 
   /// While the folder isn't on OneDrive: since when, and until when, that is known.
   ({DateTime since, DateTime until})? get gone => _gone;
@@ -192,7 +207,7 @@ final class FolderMirror {
 
   Future<void> _refresh(int number) async {
     _rounds++;
-    wasRefused = false;
+    isSignInRefused = false;
     try {
       final asked = _clock.now();
       if (_engine == null || _copies.of(key) != _number) _renew();
@@ -224,10 +239,15 @@ final class FolderMirror {
           _use(number, engine);
         }
       }
+      if (_listed) _refuse(false);
       switch (engine.status.state) {
         case SyncState.signedOut:
-          wasRefused = true;
+          isSignInRefused = true;
+          _refuse(true);
+        case SyncState.paused when !_listed && _isForbidden:
+          _refuse(true);
         case SyncState.rootGone when !_stopped:
+          _refuse(false);
           _gone = (since: _gone?.since ?? _clock.now(), until: asked);
           freshAt = number;
           // What was in it isn't served any more, now or after a restart.
@@ -247,11 +267,20 @@ final class FolderMirror {
     }
   }
 
+  // The files of a refused folder may be here still, whatever becomes of the mark.
+  void _refuse(bool isRefused) {
+    if (_stopped) return;
+    if (isRefused) _isRefused = true;
+    _copies.setRefused(key, _number, isRefused);
+    _isRefused = isRefused;
+  }
+
   // One round, and with it the answer to what the engine asks before it removes
   // many files: they are only copies, so they go.
   Future<void> _round(PullEngine engine) async {
     _listed = false;
-    await engine.runRound();
+    final error = (await engine.runRound()).error;
+    _isForbidden = error is RemoteException && error.statusCode == 403;
     for (var i = 0; i < 10 && !_stopped; i++) {
       final question = engine.guardQuestion;
       if (question == null || await engine.answerGuard(question, remove: true) == null) return;
