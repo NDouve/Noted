@@ -11,9 +11,10 @@ Versions are listed newest first.
 ## 0.35 — 2026-12-25
 - `CanvasController.recordContentStep` in noted_canvas gains the optional `undone`: the step is recorded as one already undone, for what an editor's own undo took away before its session ended, and Redo applies it.
 - `CanvasController.editorHistory`, an `EditorHistorySlot`: the undo history of the editor the user is in (`EditorHistory`: `canUndo`, `canRedo`, `undo`, `redo`). While it has a step, the Undo and Redo commands (toolbar, Edit menu) use it instead of the page's, as Ctrl+Z and Ctrl+Y do there. An editor with a history of its own calls `attach(this)` when it takes the focus, `changed()` when its history changes, and `detach(this)` when it is left, locked or disposed: the slot holds the history until then. A module that attaches nothing works as before.
+- Behaviour note: `CanvasController.delete` (unless it ends a tool session) and the discard of an empty box whose editor loses the focus now first run the box's open editor commits (`addEditorCommit` with its id, or without one while the box is in Focus view), so a draft or session is a step below the removal. A commit that fills the box keeps it.
 - Additive: a new member of the host's controller class and an optional parameter, none for a module to implement. Under 0.x `canHost` matches the exact version, so every older module must be rebuilt for 0.35. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
 
-Host-only (not the Box API), same change: `CanvasController.endEditing(String id)` ends the editing sessions of one box before the host replaces or removes it, and in noted_core `PageHistory.recordUndone` and `PageHistory.discardEmpty` (an empty box taken off the page, undoable when its last step emptied it).
+Host-only (not the Box API), same change: `CanvasController.endEditing(String id)` ends the editing sessions of one box before the host replaces or removes it, and in noted_core `PageHistory.recordUndone` and `PageHistory.discardEmpty` (an empty box taken off the page, undoable when a step still in the history emptied it; never for an encrypted box).
 
 ## 0.29 — 2026-12-24
 - `NotedLinkResult.cancelled` in noted_canvas (lane plan, task 3c): the user was asked about unsaved changes on leaving and stayed on the page. Nothing is shown for it. A `switch` over the enum needs the new case.
