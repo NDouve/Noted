@@ -1443,7 +1443,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
       case CollectionBuilt(:final data) when data.fields.isEmpty:
         _editor.say(nothing);
       case CollectionBuilt(:final data, :final notes):
-        if (_start(data) && notes.isNotEmpty) _editor.say(notes.join(' '), isProblem: false);
+        if (_start(data) && notes.isNotEmpty) _editor.say(notes.join(' '), isProblem: false, isOfWrite: true);
       case CollectionBuildRefused(:final message):
         _editor.say('The copied text $message${message.endsWith('.') ? '' : '.'}');
     }

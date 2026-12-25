@@ -80,8 +80,13 @@ final class CollectionEditor extends ChangeNotifier {
   CollectionNotice? get notice => _notice;
   CollectionNotice? _notice;
 
-  /// Shows [text] in the strip below the box, until the next write.
-  void say(String text, {bool isProblem = true}) {
+  // The undo of the change the notice is about.
+  CollectionEdit? _noticeOf;
+
+  /// Shows [text] in the strip below the box, until the next write; one about
+  /// the last write ([isOfWrite]) until that is undone, too.
+  void say(String text, {bool isProblem = true, bool isOfWrite = false}) {
+    if (!isOfWrite) _noticeOf = null;
     _notice = (text: text, isProblem: isProblem);
     notifyListeners();
   }
@@ -102,6 +107,11 @@ final class CollectionEditor extends ChangeNotifier {
 
   /// Shows [data], which was changed elsewhere. A draft stays open.
   void load(CollectionData data) {
+    // What was said of a change goes when that is undone.
+    if (_noticeOf case final undo? when _notice != null && undo.applyTo(_data).$1 == data) {
+      _notice = null;
+      _noticeOf = null;
+    }
     _data = data;
     _query();
     notifyListeners();
@@ -128,6 +138,7 @@ final class CollectionEditor extends ChangeNotifier {
     final canvas = this.canvas;
     if (canvas == null || _writing) return null;
     _writing = true;
+    _noticeOf = null;
     try {
       switch (_live.check(canvas, boxId, _data)) {
         case LiveState.blocked:
@@ -158,6 +169,7 @@ final class CollectionEditor extends ChangeNotifier {
           _live.own = record.data;
           _data = data;
           _beforeSearch = null;
+          _noticeOf = undo;
           _notice = kept == 0
               ? null
               : (

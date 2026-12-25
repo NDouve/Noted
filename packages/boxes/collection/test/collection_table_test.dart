@@ -705,6 +705,48 @@ void main() {
       expect((w.saved, w.c.canUndo), (small, false));
     });
 
+    testWidgets('what a paste says goes with its undo, and with no other change', (t) async {
+      final w = await open(t, small);
+      const kept = "1 value doesn't fit its field. It is kept as text.";
+      Future<void> paste() async {
+        await w.click('r3', 'text');
+        w.clipboard = 'Torch\tabout 12';
+        await w.key(LogicalKeyboardKey.keyV, ctrl: true);
+        await w.settle();
+        expect((w.cell('r3', 'number'), w.notice), ('about 12', kept));
+      }
+
+      await paste();
+      await w.key(LogicalKeyboardKey.keyZ, ctrl: true);
+      await w.settle();
+      expect((w.saved, w.notice), (small, null));
+
+      await paste();
+      w.outsideEdit((c) => c.setCell('r1', 'text', const TextCell('theirs')));
+      await w.settle();
+      expect((w.cell('r3', 'number'), w.notice), ('about 12', kept));
+
+      // A notice about something else stays.
+      await w.click('r1', 'text');
+      await w.type('Mine');
+      await w.enter();
+      w.editor.say('Something else.');
+      w.c.undo();
+      await w.settle();
+      expect((w.cell('r1', 'text'), w.notice), ('theirs', 'Something else.'));
+    });
+
+    testWidgets('what a new box says of its pasted rows goes with them', (t) async {
+      final w = await open(t, codec.create());
+      w.clipboard = 'Tool\tPower\r\nJigsaw\t650\r\n\t\r\nDrill\t800\r\n';
+      await t.tap(find.byKey(const ValueKey('collection-start-paste')), kind: PointerDeviceKind.mouse);
+      await w.settle();
+      expect(w.notice, '1 blank row was left out.');
+      w.c.undo();
+      await w.settle();
+      expect((w.saved.fields.length, w.notice), (0, null));
+    });
+
     testWidgets('asks about more columns than fields: add them, leave them out, or nothing', (t) async {
       final w = await open(t, small);
       Future<void> paste(Finder answer) async {
