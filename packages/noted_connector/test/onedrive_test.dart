@@ -742,7 +742,8 @@ void main() {
     });
   });
 
-  test('a file that a running round has just replaced isn\'t taken for damage', () async {
+  // The copy of a folder with two pages, without the calls that read it.
+  Future<FolderMirror> mirrored() async {
     final graph = microsoft.graph..addFile('Noted/Trips/$form.canvas', pageBytes(note(form, 'Form 12', 'Due in March.')));
     await connected();
     await bench.stop();
@@ -759,9 +760,70 @@ void main() {
     );
     addTearDown(() async {
       await mirror.stop();
+      // An old copy may still be on its way out.
+      await copies.idle;
       folder.close();
     });
     await mirror.refresh(1);
+    return mirror;
+  }
+
+  group('a copy in which a file was changed here', () {
+    late FolderMirror mirror;
+    void change() => File(mirror.copy!.files.singleWhere((f) => f.name == '$lisbon.canvas').path!)
+        .writeAsBytesSync(pageBytes(note(lisbon, 'Lisbon', 'Written here.')));
+
+    test('isn\'t whole for a second reader either, before it is made anew', () async {
+      mirror = await mirrored();
+      final copy = mirror.copy!;
+      change();
+      expect(await mirror.read(copy), isNull);
+      expect(await mirror.read(copy), isNull);
+      await mirror.refresh(2);
+      expect(await mirror.read(mirror.copy!), {binderFileName: isNotNull, '$lisbon.canvas': isNotNull, '$form.canvas': isNotNull});
+    });
+
+    test('isn\'t whole for a reader that comes while it is first made anew', () async {
+      mirror = await mirrored();
+      final copy = mirror.copy!;
+      change();
+      expect(await mirror.read(copy), isNull);
+      final reached = Completer<void>(), go = Completer<void>();
+      microsoft.graph.slow = (path) async {
+        if (!path.endsWith('/content')) return;
+        if (!reached.isCompleted) reached.complete();
+        await go.future;
+      };
+      final running = mirror.refresh(2);
+      await reached.future;
+      final (now, second) = (mirror.copy, await mirror.read(copy));
+      go.complete();
+      await running;
+      expect(now, isNull);
+      expect(second, isNull);
+      expect(await mirror.read(mirror.copy!), {binderFileName: isNotNull, '$lisbon.canvas': isNotNull, '$form.canvas': isNotNull});
+    });
+
+    test('goes without that file when making it anew didn\'t help, and isn\'t made anew again', () async {
+      mirror = await mirrored();
+      change();
+      expect(await mirror.read(mirror.copy!), isNull);
+      await mirror.refresh(2);
+      for (var i = 3; i < 6; i++) {
+        // A disk that never keeps it.
+        change();
+        final at = mirror.copy!.files.first.path;
+        for (var reader = 0; reader < 2; reader++) {
+          expect(await mirror.read(mirror.copy!), {binderFileName: isNotNull, '$lisbon.canvas': isNull, '$form.canvas': isNotNull});
+        }
+        await mirror.refresh(i);
+        expect(mirror.copy!.files.first.path, at);
+      }
+    });
+  });
+
+  test('a file that a running round has just replaced isn\'t taken for damage', () async {
+    final mirror = await mirrored(), graph = microsoft.graph;
     final copy = mirror.copy!;
     expect(await mirror.read(copy), hasLength(3));
 

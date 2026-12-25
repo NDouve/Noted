@@ -186,6 +186,8 @@ final class FolderMirror {
   PullEngine? _engine;
   int _number = 0;
   bool _stopped = false;
+  // From the read that found damage to the end of the first try to make the copy
+  // anew: no reader takes the first one's find for damage that stayed after a try.
   bool _isDamaged = false;
   // Whether the last round got its listing, and whether a 403 ended it.
   bool _listed = false, _isForbidden = false;
@@ -240,10 +242,7 @@ final class FolderMirror {
     try {
       final asked = _clock.now();
       if (_engine == null || _copies.of(key) != _number) _renew();
-      if (_isDamaged) {
-        _isRenewing = true;
-        _isDamaged = false;
-      }
+      if (_isDamaged) _isRenewing = true;
       var engine = _engine!;
       if (!_isRenewing) {
         _isChanging = true;
@@ -292,6 +291,7 @@ final class FolderMirror {
     } finally {
       if (_isRefused && !_stopped) await _keepRefusal();
       _isChanging = false;
+      if (_isRenewing) _isDamaged = false;
       triedAt = number;
       _rounds++;
     }
@@ -396,7 +396,7 @@ final class FolderMirror {
       final read = path == null ? null : await readStored(path);
       final bytes = read is StoredBytes ? read.bytes : null;
       if (path != null && (bytes == null || ContentIdentity.ofBytes(bytes) != f.identity)) {
-        if (_rounds != before || _isChanging) return null;
+        if (_rounds != before || _isChanging || _isDamaged) return null;
         if (_damagedOnce.add((f.name, f.version))) {
           _isDamaged = true;
           return null;
