@@ -1182,6 +1182,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else {
       _untestedRoots.add(k);
     }
+    if (_disposed) return;
+    // The open page turns read-only or editable with its place. An open draft
+    // goes in the page first and is queued: its save is refused while the place
+    // is locked, and kept in recovery.
+    _syncReadOnly();
+    // What was kept so is saved in its place again.
+    final c = _current;
+    if (writable && c != null && (_session?.own.isNotEmpty ?? false)) _pageChanged(c.page);
     _notifyLoad();
   }
 
@@ -17376,7 +17384,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!_applyingOutside) _noteOwnRevisions(page.id, from, page);
     }
     final loc = _loc[page.id];
-    if (loc != null && _isLocked(loc)) return; // a read-only page is never saved
+    if (loc != null && _pullOnly(loc)) return; // never saved, nor kept
+    // Any other locked place: the save is refused and the page kept in recovery.
     if (_preview != null) return; // a preview is never saved
     final s = _session;
     if (s != null && s.pageId == page.id) s.seq++;

@@ -5,6 +5,7 @@
 // What is typed while the open page closes, locks or is shown from another
 // file is on disk or in recovery afterwards.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show VoidCallback;
@@ -16,6 +17,7 @@ import 'package:noted_box_note/noted_box_note.dart' show NoteData;
 import 'package:noted_canvas/noted_canvas.dart' show CanvasController;
 import 'package:noted_core/noted_core.dart';
 
+import 'support/icloud_world.dart';
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart';
 
@@ -85,6 +87,110 @@ void main() {
       await nb.checkFile(at(id).path);
       expect(identical(nb.current, c), isFalse, reason: 'opened again');
       expect(readOnly, everyElement(isTrue));
+    });
+  });
+
+  group('an iCloud folder that is checked again (chosen again) while its page is open', () {
+    late IcloudWorld w;
+    late Notebook nb;
+    late String page;
+    late Completer<void> gate;
+    late Future<void> held, picking;
+    late File file;
+
+    // The page is open, with or without a draft, and its folder's self-test waits
+    // at the gate.
+    Future<void> start({bool draft = true}) async {
+      w = IcloudWorld();
+      await w.init();
+      final f = await w.picked();
+      nb = w.notebook(f, pages: Directory('${w.root.path}/pages')..createSync());
+      await nb.load();
+      final s = await nb.addBinder((Directory('${w.drive.path}/Work')..createSync()).path);
+      page = await nb.createPage(binderPath: s.path);
+      await nb.flush();
+      file = File('${s.path}/$page.canvas');
+      expect(nb.current!.readOnly, isFalse);
+      if (draft) openDraft(nb.current!, addBox(nb.current!, 300));
+      gate = Completer<void>();
+      held = w.locks.run(w.drive, () => gate.future);
+      picking = f.pick(pickDirectory: () async => w.drive.path);
+      await waitFor(() => !f.accessLost(w.drive.path) && nb.isReadOnlyPage(page), what: 'the folder to be locked');
+    }
+
+    tearDown(() async {
+      if (!gate.isCompleted) gate.complete();
+      await held;
+      await picking;
+      await w.dispose();
+    });
+
+    List<int> kept() => [
+      for (final e in nb.recoveryStoreForTest!.indexEntries)
+        if (e.pageId == page) boxCount(e.page),
+    ];
+
+    Future<void> pass() async {
+      gate.complete();
+      await held;
+      await picking;
+      expect(nb.isReadOnlyPage(page), isFalse);
+    }
+
+    // What the page's file holds once a new run, in which the folder needs no
+    // check, has loaded.
+    Future<int> afterRestart() async {
+      final pages = Directory('${w.root.path}/pages');
+      w.notebooks.remove(nb);
+      nb.dispose();
+      gate.complete();
+      await held;
+      await picking;
+      final again = Notebook(
+        PageStore(pages),
+        buildModules(),
+        bindersFile: File('${w.root.path}/app/binders.json'),
+        recoveryDirectory: Directory('${w.root.path}/app/recovery'),
+      );
+      w.notebooks.add(again);
+      await again.load();
+      return boxCount(readPage(file.readAsStringSync()));
+    }
+
+    test('the page takes no typing meanwhile, and is editable once the check passed', () async {
+      await start(draft: false);
+      final c = nb.current!;
+      expect(c.readOnly, isTrue);
+      expect(addBox(c, 300), throwsStateError);
+      await pass();
+      expect(c.readOnly, isFalse);
+      addBox(c, 300)();
+      await nb.flush();
+      expect(boxCount(readPage(file.readAsStringSync())), 1);
+    });
+
+    test('a draft open as it begins, then left: it is in recovery, once, and lands at the next start', () async {
+      await start();
+      expect(boxCount(nb.current!.page), 1, reason: 'the draft was committed first');
+      await nb.createPage();
+      expect(kept(), [1]);
+      expect(await afterRestart(), 1);
+    });
+
+    test('a draft open as it begins, and the app killed after the save: it lands at the next start', () async {
+      await start();
+      await nb.flush();
+      expect(kept(), [1]);
+      expect(await afterRestart(), 1);
+    });
+
+    test('a draft open as it begins: the autosave after the check lands it, and its entry goes', () async {
+      await start();
+      await nb.flush();
+      await pass();
+      await nb.flush(); // the autosave
+      expect(boxCount(readPage(file.readAsStringSync())), 1);
+      expect(kept(), isEmpty);
     });
   });
 
