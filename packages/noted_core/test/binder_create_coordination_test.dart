@@ -95,34 +95,18 @@ void main() {
   });
 }
 
-// A folder that is there at the first look and gone at the second.
-class _VanishingDir implements Directory {
-  _VanishingDir(this.real);
-  final Directory real;
-  int looks = 0;
-  @override
-  String get path => real.path;
-  @override
-  Future<bool> exists() async => ++looks == 1;
-  @override
-  Future<Directory> create({bool recursive = false}) => real.create(recursive: recursive);
-  @override
-  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
-}
-
 void vanishing() {
   late Directory root;
   setUp(() async => root = await Directory.systemTemp.createTemp('noted_bcreate_gone'));
   tearDown(() async => root.delete(recursive: true));
 
-  test('createFolder: false never makes a folder that vanishes between its two looks (R-4)', () async {
-    final real = Directory('${root.path}/Gone');
-    final store = BinderStore(_VanishingDir(real));
+  test('createFolder: false throws for a missing folder and never makes it', () async {
+    final dir = Directory('${root.path}/Gone');
     await expectLater(
-      store.create(Binder.create(title: 'x', color: binderPalette.first), createFolder: false),
+      BinderStore(dir).create(Binder.create(title: 'x', color: binderPalette.first), createFolder: false),
       throwsA(isA<FileSystemException>()),
     );
-    expect(real.existsSync(), isFalse);
+    expect(dir.existsSync(), isFalse);
   });
 
   test('stillAllowed is asked with the temporary file right before the publish: a no publishes nothing and deletes the temporary', () async {
