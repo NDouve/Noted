@@ -2912,8 +2912,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   int _openAsked = 0; // goes up with each open(): only the last one that waited goes on
   // Binders found in a folder recovery keeps edits for, by folder key (see [keptEditsHolds]).
   final Map<String, ({String id, String path, String title, String? why})> _keptHolds = {};
-  // Titles typed for pages whose folder is away, by page id (see [holdTitle]).
-  final Map<String, ({String title, String was})> _heldTitles = {};
+  // Titles typed for pages whose folder is away, by binder (see [binderKeyOf]) and page id (see [holdTitle]).
+  final Map<(String, String), ({String title, String was})> _heldTitles = {};
   // The title field of the open page, and whether a missing binder waits for a draft (see [_waitForDraft]).
   String? _titleTypingPage;
   bool Function()? _titleTyping;
@@ -11465,6 +11465,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // leave: the binder is gone now, so its id is a removed one again.
     _binderIds.remove(_key(path));
     final goneId = binderId ?? section.binder?.id;
+    _heldTitles.removeWhere((k, _) => k.$1 == goneId || k.$1 == path);
     if (goneId != null && recordRemoved && !_binderIds.containsValue(goneId)) _markRemoved(goneId);
     if (_coverPath == path) _coverPath = null;
     _dropLastDeletedIn(path);
@@ -27495,6 +27496,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // uses). Where that fails, the user is asked before they are lost. False:
   // the user chose to stay.
   Future<bool> _saveHeldAtExit(Duration Function() left) async {
+    // A title typed for a page whose folder is away is only in memory.
+    final typed = [for (final h in _heldTitles.values) h.title].join(', ');
+    if (typed.isNotEmpty && !await _ask(UserQuestion.leaveAndLose, typed)) return false;
     // An Undo that is still running owns its pages; past the time limit they
     // count as not preserved.
     if (_undoRuns.isNotEmpty) {

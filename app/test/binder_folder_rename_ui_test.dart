@@ -260,6 +260,59 @@ void main() {
     });
   }
 
+  // The folder is back before the field is left: the same rule as for a title kept meanwhile.
+  for (final (how, renamed, typed, left) in [
+    ('the newer title stays, and a notice has the typed one', true, true, false),
+    ('the same when another page is opened from the field', true, true, true),
+    ('the page takes it when nobody renamed it', false, true, false),
+    ('with nothing typed the newer title stays, unsaid', true, false, false),
+  ]) {
+    testWidgets('a title field in use while the folder was away: $how', (t) async {
+      await start(t);
+      late String path, page;
+      await t.runAsync(() async {
+        path = (await nb.addBinder((Directory('${root.path}${sep}Shelf${sep}Mine')..createSync(recursive: true)).path)).path;
+        page = await nb.createPage(binderPath: path);
+        await nb.rename(page, 'First name');
+        await nb.flush();
+      });
+      final said = <String>[];
+      final sub = nb.attachmentNotices.listen(said.add);
+      await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+      await t.pumpAndSettle();
+      final title = find.byKey(const ValueKey('page-title-field'));
+      await t.showKeyboard(title);
+      if (typed) await t.enterText(title, 'Typed title');
+      final gone = '${root.path}${sep}gone';
+      Directory(path).renameSync(gone);
+      await during(t, nb.checkFolders, 'the folder check');
+      expect(nb.binders.single.missing, isTrue);
+      if (renamed) {
+        final f = File('$gone$sep$page.canvas');
+        final p = readPage(f.readAsStringSync());
+        f.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Theirs'))));
+      }
+      Directory(gone).renameSync(path);
+      await during(t, nb.checkFolders, 'the second folder check');
+      await pumpUntil(t, () => nb.binders.single.available && nb.pageTitleOf(page) == (renamed ? 'Theirs' : 'First name'), 'the page');
+      expect(t.widget<TextField>(title).focusNode!.hasFocus, isTrue);
+      expect(t.widget<TextField>(title).controller!.text, typed ? 'Typed title' : 'First name');
+      if (left) {
+        await during(t, () => nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id), 'the other page');
+      } else {
+        FocusManager.instance.primaryFocus!.unfocus();
+      }
+      final want = renamed ? 'Theirs' : 'Typed title';
+      await pumpUntil(t, () => nb.heldTitleOf(page) == null && nb.pageTitleOf(page) == want && (said.isNotEmpty || !renamed || !typed), 'the title');
+      await during(t, nb.flush, 'the save');
+      expect(readPage(File('$path$sep$page.canvas').readAsStringSync()).meta.title, want);
+      if (!left) expect(t.widget<TextField>(title).controller!.text, want);
+      expect(said, renamed && typed ? [allOf(contains('"Typed title" wasn\'t used'), contains('"Theirs"'))] : isEmpty);
+      unawaited(sub.cancel());
+      await end(t);
+    });
+  }
+
   testWidgets('a Remove question that was open while the folder got its name removes that binder, not one that took the old name', (t) async {
     await start(t);
     late String old;
@@ -284,6 +337,23 @@ void main() {
     await t.tap(find.text('Remove'));
     await pumpUntil(t, () => nb.binders.length == 1, 'the removal');
     expect(nb.binders.single.path, old);
+    await end(t);
+  });
+
+  testWidgets('Esc in the title of a page whose folder is there changes nothing: what is typed is kept', (t) async {
+    await start(t);
+    await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+    await t.pumpAndSettle();
+    final title = find.byKey(const ValueKey('page-title-field'));
+    await t.showKeyboard(title);
+    await t.enterText(title, 'Typed title');
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pump();
+    expect(t.widget<TextField>(title).controller!.text, 'Typed title');
+    expect(t.widget<TextField>(title).focusNode!.hasFocus, isTrue);
+    FocusManager.instance.primaryFocus!.unfocus();
+    await t.pump();
+    expect(nb.current!.page.meta.title, 'Typed title');
     await end(t);
   });
 }

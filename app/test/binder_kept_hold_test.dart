@@ -6,9 +6,12 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
@@ -54,6 +57,7 @@ void main() {
   });
 
   String at(String name) => '${root.path}${sep}app${sep}binders$sep$name';
+  String last(String p) => p.split(RegExp(r'[\\/]')).last;
   File bindersFile() => File('${root.path}${sep}app${sep}binders.json');
 
   Future<Notebook> started() async {
@@ -121,7 +125,7 @@ void main() {
       await nb.discoverBinders();
       await nb.recoverNowForTest();
       held(nb, 'Work');
-      expect(nb.keptEditsHolds.single.reason, allOf(contains('unsaved edits for 1 page'), contains(at('Work')), contains("can't tell whether")));
+      expect(nb.keptEditsHolds.single.reason, allOf(contains('unsaved edits for 1 page'), contains('binder in binders${sep}Work wasn'), isNot(contains(at('Work'))), contains("can't tell whether")));
       expect(bytesIn(at('Work')), before);
       expect(e.file.readAsStringSync(), entry);
     }
@@ -208,7 +212,7 @@ void main() {
     await nb.discoverBinders();
     answer = false;
     await nb.openHeldBinder(at('Work'));
-    expect(asked, [(UserQuestion.openWithKeptEdits, 'Noted keeps unsaved edits for 1 page of this folder.')]);
+    expect(asked, [(UserQuestion.openWithKeptEdits, 'Noted keeps unsaved edits for 1 page of the folder "Work" (binder "Theirs").')]);
     held(nb, 'Work');
     answer = true;
     await nb.openHeldBinder(at('Work'));
@@ -241,7 +245,7 @@ void main() {
     held(nb, 'Work', pages: 2);
     answer = false;
     await nb.discardFolderEdits(at('Work'));
-    expect(asked, [(UserQuestion.discardFolderEdits, 'The unsaved edits Noted keeps for 2 pages of this folder')]);
+    expect(asked, [(UserQuestion.discardFolderEdits, 'The unsaved edits Noted keeps for 2 pages of the folder "Work" (binder "Theirs")')]);
     expect([a, b, other].every((e) => e.file.existsSync()), isTrue);
     held(nb, 'Work', pages: 2);
     answer = true;
@@ -330,6 +334,96 @@ void main() {
     expect(asked, isEmpty);
   });
 
+  // The turn at naming is taken before the check queue, never in it.
+  for (final (how, make) in <(String, Future<Object> Function(Notebook, String))>[
+    ('New binder', (nb, _) => nb.createBinder(name: 'Mine')),
+    ('New binder in another folder', (nb, other) => nb.addBinder(other)),
+  ]) {
+    test('$how while a found binder is listed and recovery changes: neither waits for the other', () async {
+      final nb = await started();
+      final other = (Directory('${root.path}${sep}other')..createSync()).path;
+      arrive('Work');
+      final here = Completer<void>(), go = Completer<void>(), named = Completer<void>();
+      nb.binderHook = (point, path) async {
+        if (point == 'opened' && path == at('Work') && !here.isCompleted) {
+          here.complete();
+          await go.future;
+        }
+      };
+      final look = nb.discoverBinders();
+      await here.future;
+      final making = make(nb, other).whenComplete(named.complete);
+      for (var i = 0; i < 200 && nb.namersForTest == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(nb.namersForTest, 1);
+      expect(named.isCompleted, isFalse, reason: 'it waits for the queue');
+      await keep(nb, at('Else'));
+      go.complete();
+      await Future.wait([look, making]).timeout(const Duration(seconds: 20));
+      for (var i = 0; i < 200 && nb.binders.length < 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(nb.binders.map((b) => b.title), unorderedEquals(['Theirs', how == 'New binder' ? 'Mine' : 'other']));
+      expect(guardTripsForTest, isEmpty);
+    });
+  }
+
+  test('a check-queue job that waits for a turn at naming trips the guard', () async {
+    final nb = await started();
+    arrive('Work');
+    final go = Completer<void>();
+    Object? error;
+    var first = true;
+    nb.binderHook = (point, path) async {
+      if (point != 'found-kept-read' || !first) return;
+      first = false;
+      final held = nb.inNamingTurn(() => go.future);
+      try {
+        await nb.inNamingTurn(() async {}).timeout(const Duration(seconds: 2));
+      } on Object catch (e) {
+        error = e;
+      }
+      go.complete();
+      await held;
+    };
+    await nb.discoverBinders();
+    expect(error, isA<AssertionError>());
+    expect(guardTripsForTest.single, startsWith('a check-queue job waits for a turn at naming'));
+    guardTripsForTest.clear();
+  });
+
+  // A folder of kept attachments reserves nothing; an old kept edit of which only half is
+  // left does, and isn't in the list of what can be discarded.
+  for (final half in [false, true]) {
+    test('after Discard, ${half ? 'half of an old kept edit still holds it: the row stays, and Open it works' : 'what is left of its attachments and a file set aside hold nothing'}', () async {
+      final nb = await started();
+      final e = await keep(nb, at('Work'));
+      final dir = e.file.parent.path, stem = last(e.file.path).split('.').first;
+      File('$dir$sep$stem.assets${sep}a.png')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('png');
+      File('$dir$sep$pageId.canvas.1.cas-old').writeAsStringSync(writePage(page(pageId, 'Aside')));
+      if (half) {
+        File('$dir$sep${_legacyName(at('Work'), otherPage)}.json').writeAsStringSync(
+          jsonEncode({'format': 1, 'folder': at('Work'), 'pageId': otherPage, 'time': DateTime.now().toUtc().toIso8601String()}),
+        );
+      }
+      arrive('Work');
+      await nb.discoverBinders();
+      await nb.discardFolderEdits(at('Work'));
+      expect(e.file.existsSync(), isFalse);
+      if (half) {
+        held(nb, 'Work', pages: 0);
+        expect(nb.keptEditsHolds.single.reason, contains('unsaved edits for this folder'));
+        await nb.openHeldBinder(at('Work'));
+      }
+      expect(nb.binders.single.path, at('Work'));
+      expect(nb.keptEditsHolds, isEmpty);
+      expect(titleAt('Work'), 'Their title');
+    });
+  }
+
   testWidgets('the row says it, and its two actions ask first', (t) async {
     t.view.physicalSize = const Size(1200, 900);
     t.view.devicePixelRatio = 1;
@@ -346,6 +440,28 @@ void main() {
     expect(t.takeException(), isNull);
     expect(find.text('Binder not added: "Theirs"'), findsOneWidget);
     expect(find.text(nb.keptEditsHolds.single.reason), findsOneWidget);
+    expect(find.ancestor(of: find.text(nb.keptEditsHolds.single.reason), matching: find.byTooltip(at('Work'))), findsOneWidget);
+    // Tab goes from one action straight to the other, then to the search field.
+    String? on() {
+      String? key;
+      FocusManager.instance.primaryFocus!.context!.visitAncestorElements((e) {
+        final k = e.widget.key;
+        if (k is ValueKey<String> && key == null) key = k.value;
+        return key == null;
+      });
+      return key;
+    }
+
+    Focus.of(t.element(find.text('Open it…'))).requestFocus();
+    await t.pump();
+    final order = [on()];
+    for (var i = 0; i < 3; i++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.pump();
+      order.add(on());
+    }
+    // The search field has a stop of its own around it.
+    expect(order, ['kept-hold-open-${at('Work')}', 'kept-hold-discard-${at('Work')}', null, 'search-field']);
     answer = false;
     await t.tap(find.text('Open it…'));
     await t.pump();
@@ -370,4 +486,13 @@ void main() {
       await t.pumpAndSettle();
     }
   });
+}
+
+// The name recovery entries had before the single file (case folded).
+String _legacyName(String folder, String id) {
+  var h = 0xcbf29ce484222325;
+  for (final u in utf8.encode('${folder.replaceAll(r'\', '/').toLowerCase()}|$id')) {
+    h = ((h ^ u) * 0x100000001b3) & 0x7fffffffffffffff;
+  }
+  return '$id-${h.toRadixString(16)}';
 }

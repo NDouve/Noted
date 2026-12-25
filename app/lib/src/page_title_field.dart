@@ -99,6 +99,10 @@ class _PageTitleFieldState extends State<PageTitleField> {
   // The title as last shown or saved, to tell whether the text was changed.
   String _known = '';
 
+  // Whether the page's folder was away while the field had the focus: what is typed then
+  // never goes over a newer title (see [Notebook.holdTitle]).
+  bool _wasAway = false;
+
   Notebook get _nb => widget.notebook;
 
   // A title kept while the page's folder is away is shown as its own.
@@ -123,7 +127,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
     // Leaving the page keeps what was typed, as the cover does.
     final typed = _text.text.trim();
     final (nb, id) = (_nb, widget.pageId);
-    if (typed.isNotEmpty && typed != _known && !nb.holdTitle(id, typed, _known) && nb.readOnlyReason == null) {
+    if (typed.isNotEmpty && typed != _known && !nb.holdTitle(id, typed, _known, wasAway: _wasAway) && nb.readOnlyReason == null) {
       Future.microtask(() => nb.rename(id, typed).catchError((Object _) {}));
     }
     _nb.removeListener(_sync);
@@ -160,6 +164,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
 
   // Any edit of the title drops the mark.
   void _textChanged() {
+    if (_focus.hasFocus && _nb.titleAway(widget.pageId)) _wasAway = true;
     final h = _text.highlight;
     if (h != null && h.title != _text.text) {
       widget.highlight?.value = null;
@@ -170,6 +175,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
   // The page was renamed elsewhere (the sidebar): show it, unless the title
   // is being typed.
   void _sync() {
+    if (_focus.hasFocus && _nb.titleAway(widget.pageId)) _wasAway = true;
     if (!_focus.hasFocus && _text.text != _title) {
       _text.text = _title;
       _known = _title;
@@ -184,16 +190,31 @@ class _PageTitleFieldState extends State<PageTitleField> {
   }
 
   void _onFocus() {
-    if (!_focus.hasFocus) _commit();
+    if (_focus.hasFocus) {
+      _wasAway = _nb.titleAway(widget.pageId);
+    } else {
+      _commit();
+    }
   }
 
   Future<void> _commit() async {
+    final wasAway = _wasAway;
+    _wasAway = false;
     final t = _text.text.trim();
     if (t.isEmpty || t == _title) {
       if (t.isEmpty) _text.text = _title;
       return;
     }
     final (nb, id, was) = (_nb, widget.pageId, _known);
+    if (wasAway && t == was.trim()) {
+      _text.text = _known = _title; // nothing was typed: the newer title is shown
+      return;
+    }
+    if (wasAway && nb.holdTitle(id, t, was, wasAway: true)) {
+      _known = t;
+      nb.pageDraftChanged(); // it isn't only in the field any more
+      return;
+    }
     try {
       _known = t;
       await nb.rename(id, t);
@@ -206,11 +227,13 @@ class _PageTitleFieldState extends State<PageTitleField> {
     }
   }
 
-  // Esc: the page keeps the title it has.
-  void _drop() {
+  // Esc while the page's folder is away: the page keeps the title it has.
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+    if (e is! KeyDownEvent || e.logicalKey != LogicalKeyboardKey.escape || !_nb.titleWaits(widget.pageId)) return KeyEventResult.ignored;
     _nb.dropHeldTitle(widget.pageId);
     _text.text = _known = _title;
     _focus.unfocus();
+    return KeyEventResult.handled;
   }
 
   @override
@@ -219,8 +242,10 @@ class _PageTitleFieldState extends State<PageTitleField> {
     _text
       ..background = scheme.tertiaryContainer
       ..foreground = scheme.onTertiaryContainer;
-    return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): _drop},
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _onKey,
       child: TextField(
         key: const ValueKey('page-title-field'),
         controller: _text,

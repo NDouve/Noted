@@ -970,32 +970,37 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           disabled: true,
           leading: Icon(Icons.block_rounded, size: m.icon, color: NotedColors.of(context).textDisabled),
         ),
-        Padding(
-          padding: pad,
-          child: Text(
-            h.reason,
-            key: ValueKey('kept-hold-reason-${h.path}'),
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        Tooltip(
+          message: h.path,
+          child: Padding(
+            padding: pad,
+            child: Text(
+              h.reason,
+              key: ValueKey('kept-hold-reason-${h.path}'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
           ),
         ),
         // The actions sit below the text, so two of them fit a narrow sidebar.
-        Align(
-          alignment: Alignment.centerRight,
-          child: Wrap(
-            alignment: WrapAlignment.end,
-            children: [
-              TextButton(
-                key: ValueKey('kept-hold-open-${h.path}'),
-                onPressed: () => _guard(() => _nb.openHeldBinder(h.path)),
-                child: const Text('Open it…'),
-              ),
-              if (h.pages > 0)
+        FocusTraversalGroup(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              children: [
                 TextButton(
-                  key: ValueKey('kept-hold-discard-${h.path}'),
-                  onPressed: () => _guard(() => _nb.discardFolderEdits(h.path)),
-                  child: const Text('Discard kept edits…'),
+                  key: ValueKey('kept-hold-open-${h.path}'),
+                  onPressed: () => _guard(() => _nb.openHeldBinder(h.path)),
+                  child: const Text('Open it…'),
                 ),
-            ],
+                if (h.pages > 0)
+                  TextButton(
+                    key: ValueKey('kept-hold-discard-${h.path}'),
+                    onPressed: () => _guard(() => _nb.discardFolderEdits(h.path)),
+                    child: const Text('Discard kept edits…'),
+                  ),
+              ],
+            ),
           ),
         ),
       ],
