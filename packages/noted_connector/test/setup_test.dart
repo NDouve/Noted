@@ -112,6 +112,16 @@ void main() {
       expect(await trips(c), 'ok');
       await done('unbind', {'binder': 'b1'});
       expect(await trips(c), 'ok');
+      // Where only the phrase gave anything, and where it gave more.
+      await done('bind', {'binder': 'b1', 'phrase': 'last phrase', 'fallback': 'nothing'});
+      expect(await trips(c), 'no_such_page');
+      await done('unbind', {'binder': 'b1'});
+      expect(await trips(c), 'ok');
+      await done('grant', {'connection': id, 'binder': 'b1', 'permission': 'readAndFile'});
+      await done('bind', {'binder': 'b1', 'phrase': 'last phrase', 'fallback': 'readOnly'});
+      expect((await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'})).$1, 'no_filing_access');
+      await done('unbind', {'binder': 'b1'});
+      expect((await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'})).$1, 'filed');
     });
 
     test('remove takes the binder from it and from new connections', () async {

@@ -18,8 +18,6 @@ String newToken() => randomBytesBase64Url(32);
 /// What is stored of a random value: its SHA-256, in hex.
 String hashOf(String value) => sha256.convert(utf8.encode(value)).toString();
 
-/// The SHA-256 of [bytes], in hex.
-String hashOfBytes(List<int> bytes) => sha256.convert(bytes).toString();
 
 /// The HMAC-SHA256 of [text] under [key], base64url.
 String macOf(String key, String text) => _b64(Hmac(sha256, utf8.encode(key)).convert(utf8.encode(text)).bytes);
