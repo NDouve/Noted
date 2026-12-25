@@ -36,6 +36,11 @@ enum FakeProof {
   none,
 }
 
+/// A write to a client that hung up fails after the call returned (aborted or
+/// reset, broken pipe) and reaches the test as an uncaught error through
+/// [Socket.done], unless that is listened to.
+void ignoreHangUp(Socket socket) => socket.done.ignore();
+
 /// A fake Noted: greets `ai-link/3`, answers the hello with a proof, records
 /// each request line it receives, and answers with what [answer] returns for
 /// the parsed request (null: no answer). `greetLine` and `format` make it an
@@ -74,6 +79,7 @@ final class FakeNoted {
     final key = secret ?? List<int>.generate(32, (i) => 100 + i);
     final fake = FakeNoted._(dir, server, key);
     server.listen((s) {
+      ignoreHangUp(s);
       if (greet) s.write('${greetLine ?? aiLinkGreeting()}\n');
       final buf = <int>[];
       var helloed = false;
@@ -109,7 +115,7 @@ final class FakeNoted {
             final request = AiLinkRequest.parse(line);
             final reply = request == null ? null : await fake.answer(request);
             if (reply != null) s.write('$reply\n');
-            await s.close();
+            s.close().ignore();
             return;
           }
         },
@@ -605,14 +611,39 @@ void main() {
       expect(squat, isNotNull, reason: 'the squatter must bind the freed port');
       addTearDown(squat!.close);
       final received = <String>[];
+      final hungUp = Completer<void>();
       squat.listen((c) {
-        for (final l in collected) {
-          c.write('$l\n');
+        ignoreHangUp(c);
+        void replay() {
+          for (final l in collected) {
+            c.write('$l\n');
+          }
         }
-        c.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen(received.add, onError: (Object _) {});
+
+        replay();
+        c
+            .cast<List<int>>()
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .listen(
+              received.add,
+              onError: (Object _) {},
+              onDone: () async {
+                // It talks on to a client that is gone: a write that fails there
+                // is the client's hang-up, not this test's error.
+                for (var i = 0; i < 3; i++) {
+                  replay();
+                  await Future<void>.delayed(const Duration(milliseconds: 10));
+                }
+                if (!hungUp.isCompleted) hungUp.complete();
+              },
+            );
       });
-      final r = await client().send(AiLinkWriteBox(code: codeW, session: 'SQ-SESSION', app: 'App', box: 'aiA', mode: AiLinkMode.append, content: 'x'));
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      // Not a test of the deadline: a slow machine must get as far as the proof.
+      final patient = AiLinkClient(data, session: 'S', app: 'App', greetingTimeout: const Duration(seconds: 30));
+      final r = await patient.send(AiLinkWriteBox(code: codeW, session: 'SQ-SESSION', app: 'App', box: 'aiA', mode: AiLinkMode.append, content: 'x'));
+      // All the client sent has arrived once it hung up.
+      await hungUp.future;
       expect((r as AiLinkError).code, AiLinkCode.notRunning);
       expect(received, hasLength(1), reason: 'only the hello reached the squatter');
       for (final line in received) {
