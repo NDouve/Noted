@@ -10,24 +10,14 @@ import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
 /// A value of a Slicer's list.
-typedef SlicerRow = ({
-  Object? value,
-  String label,
-  bool isPicked,
-  bool isMissing,
-});
+typedef SlicerRow = ({Object? value, String label, bool isPicked, bool isMissing});
 
 /// The height of a row of the list: 44 px on touch, and room for large text.
 double slicerRowHeight(BuildContext context) {
   final metrics = NotedMetrics.of(context);
   final body = NotedTypography.of(context).body;
-  final text =
-      MediaQuery.textScalerOf(context).scale(body.fontSize!) *
-      (body.height ?? 1.4);
-  return math.max(
-    metrics.touch ? metrics.touchTarget : metrics.row,
-    (text + metrics.space2).ceilToDouble(),
-  );
+  final text = MediaQuery.textScalerOf(context).scale(body.fontSize!) * (body.height ?? 1.4);
+  return math.max(metrics.touch ? metrics.touchTarget : metrics.row, (text + metrics.space2).ceilToDouble());
 }
 
 /// The values of a field with their checkboxes, as a sliver that builds what is
@@ -76,11 +66,8 @@ class _SlicerListState extends State<SlicerList> {
     final height = slicerRowHeight(context);
     final top = sliver.constraints.precedingScrollExtent + _cursor * height;
     final position = scroll.position;
-    final to = position.pixels
-        .clamp(top + height - position.viewportDimension, top)
-        .toDouble();
-    if (to != position.pixels)
-      scroll.jumpTo(to.clamp(0, position.maxScrollExtent).toDouble());
+    final to = position.pixels.clamp(top + height - position.viewportDimension, top).toDouble();
+    if (to != position.pixels) scroll.jumpTo(to.clamp(0, position.maxScrollExtent).toDouble());
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -95,8 +82,7 @@ class _SlicerListState extends State<SlicerList> {
     } else if (key == LogicalKeyboardKey.end) {
       _move(widget.rows.length - 1);
     } else if (key == LogicalKeyboardKey.space) {
-      if (event is KeyDownEvent && widget.enabled && widget.rows.isNotEmpty)
-        widget.onToggle(widget.rows[_at]);
+      if (event is KeyDownEvent && widget.enabled && widget.rows.isNotEmpty) widget.onToggle(widget.rows[_at]);
     } else {
       return KeyEventResult.ignored;
     }
@@ -154,18 +140,14 @@ class _SlicerListState extends State<SlicerList> {
           decoration: BoxDecoration(
             color: isCursor ? colors.surfaceHover : null,
             borderRadius: metrics.borderMd,
-            border: Border.all(
-              color: isCursor ? scheme.primary : Colors.transparent,
-            ),
+            border: Border.all(color: isCursor ? scheme.primary : Colors.transparent),
           ),
           child: Padding(
             padding: EdgeInsets.symmetric(horizontal: metrics.space1),
             child: Row(
               children: [
                 Icon(
-                  row.isPicked
-                      ? Icons.check_box_rounded
-                      : Icons.check_box_outline_blank_rounded,
+                  row.isPicked ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
                   size: metrics.icon,
                   color: !widget.enabled
                       ? colors.textDisabled
@@ -188,9 +170,7 @@ class _SlicerListState extends State<SlicerList> {
                       'not in the data',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: type.small.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                      style: type.small.copyWith(color: scheme.onSurfaceVariant),
                     ),
                   ),
               ],

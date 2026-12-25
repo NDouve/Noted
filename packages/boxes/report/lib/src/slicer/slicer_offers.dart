@@ -20,9 +20,7 @@ List<SlicerOffer> slicerOffers(PageBoxes boxes) {
     final data = box.data;
     if (data is! VisualData) continue;
     final source = data.source;
-    if (source == null ||
-        offers.any((offer) => sameSource(offer.source, source)))
-      continue;
+    if (source == null || offers.any((offer) => sameSource(offer.source, source))) continue;
     offers.add((source: source, name: _name(boxes, source)));
   }
   return offers;

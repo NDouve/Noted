@@ -100,9 +100,7 @@ class _SlicerRangeState extends State<SlicerRange> {
 
   static String _plain(Object? stored) => switch (stored) {
     null => '',
-    final num number
-        when number == number.roundToDouble() && number.abs() < 1e15 =>
-      number.toStringAsFixed(0),
+    final num number when number == number.roundToDouble() && number.abs() < 1e15 => number.toStringAsFixed(0),
     _ => '$stored',
   };
 
@@ -119,8 +117,7 @@ class _SlicerRangeState extends State<SlicerRange> {
   };
 
   void _typed(_Bound bound) {
-    if (!bound.isDirty)
-      widget.canvas?.addEditorCommit(_commit, boxId: widget.boxId);
+    if (!bound.isDirty) widget.canvas?.addEditorCommit(_commit, boxId: widget.boxId);
     setState(() {
       bound.isDirty = true;
       _refusal = null;
@@ -133,10 +130,7 @@ class _SlicerRangeState extends State<SlicerRange> {
     final type = _isDate ? FieldType.date : FieldType.number;
     final bounds = <Object?>[];
     for (final (bound, stored) in [(_from, widget.min), (_to, widget.max)]) {
-      final value = convertValue(
-        type,
-        bound.isDirty ? bound.text.text.trim() : stored,
-      );
+      final value = convertValue(type, bound.isDirty ? bound.text.text.trim() : stored);
       if (value is DataFault) {
         setState(() {
           _refusal = _isDate
@@ -149,9 +143,7 @@ class _SlicerRangeState extends State<SlicerRange> {
     }
     final [min, max] = bounds;
     if (min != null && max != null && compareValues(min, max) > 0) {
-      setState(
-        () => _refusal = '“From” is ${_isDate ? 'after' : 'above'} “To”.',
-      );
+      setState(() => _refusal = '“From” is ${_isDate ? 'after' : 'above'} “To”.');
       return;
     }
     _from.isDirty = _to.isDirty = false;
@@ -160,8 +152,7 @@ class _SlicerRangeState extends State<SlicerRange> {
 
   // Escape gives up what was typed.
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape)
-      return KeyEventResult.ignored;
+    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
     if (!_from.isDirty && !_to.isDirty) return KeyEventResult.ignored;
     widget.canvas?.removeEditorCommit(_commit);
     setState(() {
@@ -176,20 +167,14 @@ class _SlicerRangeState extends State<SlicerRange> {
     _commit();
     final typed = DataDate.parse(bound.text.text.trim());
     final other = bound == _from ? widget.lowest : widget.highest;
-    final start =
-        typed ?? (other is DataTime ? other.date : other as DataDate?);
+    final start = typed ?? (other is DataTime ? other.date : other as DataDate?);
     final first = DateTime(1), last = DateTime(9999, 12, 31);
     var initial = DateTime.now();
     if (start != null) {
       final (:year, :month, :day) = start.parts;
       initial = DateTime(year, month, day);
     }
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: first,
-      lastDate: last,
-    );
+    final picked = await showDatePicker(context: context, initialDate: initial, firstDate: first, lastDate: last);
     if (picked == null || !mounted || !widget.enabled) return;
     bound.text.text = '${DataDate.of(picked.year, picked.month, picked.day)}';
     bound.isDirty = true;
@@ -207,10 +192,7 @@ class _SlicerRangeState extends State<SlicerRange> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ExcludeSemantics(
-            child: Text(
-              bound.name,
-              style: type.small.copyWith(color: scheme.onSurfaceVariant),
-            ),
+            child: Text(bound.name, style: type.small.copyWith(color: scheme.onSurfaceVariant)),
           ),
           Row(
             children: [
@@ -228,15 +210,9 @@ class _SlicerRangeState extends State<SlicerRange> {
                       readOnly: !widget.enabled,
                       keyboardType: _isDate
                           ? TextInputType.datetime
-                          : const TextInputType.numberWithOptions(
-                              signed: true,
-                              decimal: true,
-                            ),
+                          : const TextInputType.numberWithOptions(signed: true, decimal: true),
                       style: type.body,
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: _hint(value),
-                      ),
+                      decoration: InputDecoration(isDense: true, hintText: _hint(value)),
                       onChanged: (_) => _typed(bound),
                       onEditingComplete: _commit,
                     ),
@@ -265,10 +241,7 @@ class _SlicerRangeState extends State<SlicerRange> {
         if (_refusal case final refusal?)
           Semantics(
             liveRegion: true,
-            child: Text(
-              refusal,
-              style: type.small.copyWith(color: scheme.error),
-            ),
+            child: Text(refusal, style: type.small.copyWith(color: scheme.error)),
           ),
       ],
     );

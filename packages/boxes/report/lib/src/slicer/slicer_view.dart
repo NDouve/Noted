@@ -33,12 +33,7 @@ import 'slicer_tools.dart';
 /// the fields of that source; with both, the values to pick or the two bounds of
 /// a range. Nothing of a source that can't be read is on the screen.
 class SlicerBoxView extends StatefulWidget {
-  const SlicerBoxView({
-    super.key,
-    required this.module,
-    required this.box,
-    required this.editable,
-  });
+  const SlicerBoxView({super.key, required this.module, required this.box, required this.editable});
 
   final SlicerModule module;
   final BoxContext<SlicerData> box;
@@ -64,8 +59,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   final FocusNode _list = FocusNode(debugLabel: 'Slicer values');
   final FocusNode _first = FocusNode(debugLabel: 'Slicer first choice');
   final FocusNode _titleFocus = FocusNode(debugLabel: 'Slicer title');
-  final TextEditingController _search = TextEditingController(),
-      _title = TextEditingController();
+  final TextEditingController _search = TextEditingController(), _title = TextEditingController();
   final ScrollController _scroll = ScrollController();
   final GlobalKey _view = GlobalKey();
 
@@ -93,11 +87,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     _ => widget.box.data,
   };
 
-  bool get _canEdit =>
-      widget.editable &&
-      _canvas != null &&
-      !_canvas!.readOnly &&
-      !_data.isNewer;
+  bool get _canEdit => widget.editable && _canvas != null && !_canvas!.readOnly && !_data.isNewer;
 
   @override
   CanvasController? get canvas => _canvas;
@@ -116,17 +106,14 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     _titleFocus.addListener(() {
       if (!_titleFocus.hasFocus && mounted) _renamed();
     });
-    if (widget.editable && widget.box.autofocus)
-      _afterFrame(_root.requestFocus);
+    if (widget.editable && widget.box.autofocus) _afterFrame(_root.requestFocus);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     // A view drawn for a picture reads no source.
-    final canvas = widget.box.offscreen
-        ? null
-        : context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    final canvas = widget.box.offscreen ? null : context.findAncestorStateOfType<PageCanvasState>()?.controller;
     if (identical(canvas, _canvas)) return;
     _leave();
     _canvas = canvas;
@@ -180,8 +167,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   void _update([VoidCallback? change]) {
     change?.call();
     if (!mounted) return;
-    if (SchedulerBinding.instance.schedulerPhase ==
-        SchedulerPhase.persistentCallbacks) {
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
       _afterFrame(() => setState(() {}));
     } else {
       setState(() {});
@@ -239,29 +225,15 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   }
 
   /// What the user is choosing: a source among [offers], or a field of one.
-  ({_Step? step, ReportSource? source}) _choosing(
-    SlicerData data,
-    List<SlicerOffer> offers,
-  ) {
+  ({_Step? step, ReportSource? source}) _choosing(SlicerData data, List<SlicerOffer> offers) {
     if (!_canEdit) return (step: null, source: null);
-    final step =
-        _step ??
-        (data.source == null
-            ? _Step.source
-            : (data.field == null ? _Step.field : null));
-    ReportSource? offered(ReportSource? wanted) => offers
-        .where((offer) => sameSource(offer.source, wanted))
-        .firstOrNull
-        ?.source;
+    final step = _step ?? (data.source == null ? _Step.source : (data.field == null ? _Step.field : null));
+    ReportSource? offered(ReportSource? wanted) =>
+        offers.where((offer) => sameSource(offer.source, wanted)).firstOrNull?.source;
     switch (step) {
       case _Step.source:
-        final source =
-            offered(_chosen) ??
-            (offers.length == 1 ? offers.single.source : null);
-        return (
-          step: source == null ? _Step.source : _Step.field,
-          source: source,
-        );
+        final source = offered(_chosen) ?? (offers.length == 1 ? offers.single.source : null);
+        return (step: source == null ? _Step.source : _Step.field, source: source);
       case _Step.field:
         // A file is read through a Visual; without one the reader says so.
         final source = switch (data.source) {
@@ -276,20 +248,11 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
 
   Object _keyOf(ReportSource source) {
     if (source is! SheetRef) {
-      return source is FileRef
-          ? (source.hash, source.isCsv, source.delimiter, source.header)
-          : source;
+      return source is FileRef ? (source.hash, source.isCsv, source.delimiter, source.header) : source;
     }
     final box = _canvas!.boxes[source.box];
     final SheetArea? range = source.range;
-    return (
-      source.box,
-      source.sheet,
-      range,
-      source.header,
-      box?.state,
-      identityHashCode(box?.data),
-    );
+    return (source.box, source.sheet, range, source.header, box?.state, identityHashCode(box?.data));
   }
 
   void _readFields() {
@@ -304,9 +267,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     if (key == _fieldsKey) return;
     _fields = null;
     _fieldsKey = key;
-    reader.readFields(source, attachments: widget.box.attachments).then((
-      fields,
-    ) {
+    reader.readFields(source, attachments: widget.box.attachments).then((fields) {
       if (mounted && key == _fieldsKey) _update(() => _fields = fields);
     });
   }
@@ -353,16 +314,9 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     final column = fields.columns[index], type = fields.types[index];
     _holdFocus();
     final picked = _change((data) {
-      final isSameSource = sameSource(data.source, fields.source),
-          field = data.field;
-      if (isSameSource &&
-          field?.name == column.name &&
-          field?.nth == column.nth &&
-          field?.type == type)
-        return data;
-      final next = isSameSource
-          ? data
-          : SlicerCommands.pickSource(data, fields.source);
+      final isSameSource = sameSource(data.source, fields.source), field = data.field;
+      if (isSameSource && field?.name == column.name && field?.nth == column.nth && field?.type == type) return data;
+      final next = isSameSource ? data : SlicerCommands.pickSource(data, fields.source);
       return SlicerCommands.pickField(next, column, type);
     });
     if (!picked) return;
@@ -374,9 +328,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     final field = data.field!;
     final picked = _picked(data);
     if (!picked.remove(value)) picked.add(value);
-    return pickFits(field.type, PickValues(picked))
-        ? SlicerCommands.pickValues(data, picked)
-        : data;
+    return pickFits(field.type, PickValues(picked)) ? SlicerCommands.pickValues(data, picked) : data;
   });
 
   // The picked values as values of the field's type.
@@ -385,19 +337,14 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     if (field == null || pick is! PickValues) return [];
     return [
       for (final stored in pick.values)
-        if (convertValue(field.type, stored) case final value
-            when value is! DataFault)
-          value,
+        if (convertValue(field.type, stored) case final value when value is! DataFault) value,
     ];
   }
 
   void _rename() {
     if (!_canEdit) return;
     _title.text = _data.title;
-    _title.selection = TextSelection(
-      baseOffset: 0,
-      extentOffset: _title.text.length,
-    );
+    _title.selection = TextSelection(baseOffset: 0, extentOffset: _title.text.length);
     _canvas!.addEditorCommit(_renamed, boxId: _id);
     _update(() => _isRenaming = true);
     _afterFrame(_titleFocus.requestFocus);
@@ -429,15 +376,13 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
 
   // A menu that holds the focus for a moment leaves the box active.
   void _focusHeld() {
-    if (!mounted || _root.hasFocus || (_canvas?.editorFocusHeld.value ?? false))
-      return;
+    if (!mounted || _root.hasFocus || (_canvas?.editorFocusHeld.value ?? false)) return;
     widget.module.active.leave(this);
   }
 
   // Escape leaves a choice that can be left, then empties the search.
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape)
-      return KeyEventResult.ignored;
+    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
     if (_isRenaming) {
       _holdFocus();
       _update(_endRename);
@@ -470,10 +415,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
       child: Material(
         type: MaterialType.transparency,
         child: BoxScrollScope(
-          child: LayoutBuilder(
-            builder: (context, constraints) =>
-                _box(context, data, constraints.maxHeight),
-          ),
+          child: LayoutBuilder(builder: (context, constraints) => _box(context, data, constraints.maxHeight)),
         ),
       ),
     );
@@ -484,8 +426,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     final metrics = NotedMetrics.of(context);
     final fixed = <Widget>[_header(context, data)];
     final slivers = <Widget>[];
-    if (_notice case final notice?)
-      fixed.add(_sentence(context, notice, isError: true));
+    if (_notice case final notice?) fixed.add(_sentence(context, notice, isError: true));
     _body(context, data, fixed, slivers);
     final side = EdgeInsets.symmetric(horizontal: metrics.space2);
     final isTall = height >= (fixed.length + 3) * slicerRowHeight(context);
@@ -498,8 +439,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
             padding: side,
             sliver: SliverToBoxAdapter(child: part),
           ),
-        for (final sliver in slivers)
-          SliverPadding(padding: side, sliver: sliver),
+        for (final sliver in slivers) SliverPadding(padding: side, sliver: sliver),
         SliverToBoxAdapter(child: SizedBox(height: metrics.space2)),
       ],
     );
@@ -519,9 +459,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     final name = data.field?.name ?? 'Slicer';
     final canChange = _canEdit && data.source != null;
     return ConstrainedBox(
-      constraints: BoxConstraints(
-        minHeight: metrics.controlSize + metrics.space1,
-      ),
+      constraints: BoxConstraints(minHeight: metrics.controlSize + metrics.space1),
       child: Row(
         children: [
           Expanded(
@@ -572,10 +510,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
               itemBuilder: (context) => const [
                 NotedMenuItem(value: _MenuAction.rename, label: 'Rename'),
                 NotedMenuItem(value: _MenuAction.field, label: 'Change field'),
-                NotedMenuItem(
-                  value: _MenuAction.source,
-                  label: 'Change source',
-                ),
+                NotedMenuItem(value: _MenuAction.source, label: 'Change source'),
               ],
             ),
         ],
@@ -592,52 +527,31 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
         liveRegion: true,
         child: Text(
           text,
-          style: NotedTypography.of(context).small.copyWith(
-            color: isError ? scheme.error : scheme.onSurfaceVariant,
-          ),
+          style: NotedTypography.of(context).small.copyWith(color: isError ? scheme.error : scheme.onSurfaceVariant),
         ),
       ),
     );
   }
 
-  Widget _choice(
-    BuildContext context,
-    String label,
-    VoidCallback onPressed, {
-    bool isFirst = false,
-  }) => TextButton(
+  Widget _choice(BuildContext context, String label, VoidCallback onPressed, {bool isFirst = false}) => TextButton(
     focusNode: isFirst ? _first : null,
     style: TextButton.styleFrom(
       minimumSize: Size.fromHeight(slicerRowHeight(context)),
       alignment: AlignmentDirectional.centerStart,
-      padding: EdgeInsets.symmetric(
-        horizontal: NotedMetrics.of(context).space2,
-      ),
+      padding: EdgeInsets.symmetric(horizontal: NotedMetrics.of(context).space2),
     ),
     onPressed: onPressed,
     child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
   );
 
   // Adds what is under the header to [fixed], and what scrolls to [slivers].
-  void _body(
-    BuildContext context,
-    SlicerData data,
-    List<Widget> fixed,
-    List<Widget> slivers,
-  ) {
-    void say(String text) =>
-        slivers.add(SliverToBoxAdapter(child: _sentence(context, text)));
+  void _body(BuildContext context, SlicerData data, List<Widget> fixed, List<Widget> slivers) {
+    void say(String text) => slivers.add(SliverToBoxAdapter(child: _sentence(context, text)));
     final canvas = _canvas;
     if (canvas == null) return say(_summary(data));
-    final offers = _canEdit
-        ? slicerOffers(canvas.boxes)
-        : const <SlicerOffer>[];
+    final offers = _canEdit ? slicerOffers(canvas.boxes) : const <SlicerOffer>[];
     final choosing = _choosing(data, offers);
-    final cancel = _step == null
-        ? null
-        : SliverToBoxAdapter(
-            child: _choice(context, 'Cancel', () => _go(null)),
-          );
+    final cancel = _step == null ? null : SliverToBoxAdapter(child: _choice(context, 'Cancel', () => _go(null)));
     switch (choosing.step) {
       case _Step.source:
         if (offers.isEmpty) {
@@ -648,12 +562,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
             SliverList.list(
               children: [
                 for (final (i, offer) in offers.indexed)
-                  _choice(
-                    context,
-                    offer.name,
-                    () => _go(_step, offer.source),
-                    isFirst: i == 0,
-                  ),
+                  _choice(context, offer.name, () => _go(_step, offer.source), isFirst: i == 0),
               ],
             ),
           );
@@ -673,15 +582,8 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
               itemCount: fields.columns.length,
               itemBuilder: (context, i) {
                 final column = fields.columns[i];
-                final name = column.nth > 0
-                    ? '${column.name} (${column.nth + 1})'
-                    : column.name;
-                return _choice(
-                  context,
-                  name,
-                  () => _pickField(fields, i),
-                  isFirst: i == 0,
-                );
+                final name = column.nth > 0 ? '${column.name} (${column.nth + 1})' : column.name;
+                return _choice(context, name, () => _pickField(fields, i), isFirst: i == 0);
               },
             ),
           );
@@ -703,8 +605,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     if (data.source == null && !data.isNewer) return say('No field is picked.');
     if (state is SlicerBlocked) return say(_why(state.why));
     final field = data.field;
-    if (state is! SlicerReady || field == null || !_isOf(state.data, data))
-      return;
+    if (state is! SlicerReady || field == null || !_isOf(state.data, data)) return;
     if (field.type.isNumeric || field.type.isTemporal) {
       final pick = data.pick;
       if (pick is PickNone) say('Nothing passes.');
@@ -720,8 +621,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
             enabled: _canEdit,
             canvas: _canvas,
             boxId: _id,
-            onPick: (min, max) =>
-                _change((data) => SlicerCommands.pickRange(data, min, max)),
+            onPick: (min, max) => _change((data) => SlicerCommands.pickRange(data, min, max)),
           ),
         ),
       );
@@ -734,27 +634,13 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     final all = <SlicerRow>[
       // Without a list nobody knows whether a value is in the data.
       for (final value in picked)
-        if (!present.contains(value))
-          (
-            value: value,
-            label: _label(value),
-            isPicked: true,
-            isMissing: choices != null,
-          ),
-      for (final (:value, rows: _)
-          in choices ?? const <({Object? value, int rows})>[])
-        (
-          value: value,
-          label: _label(value),
-          isPicked: picked.contains(value),
-          isMissing: false,
-        ),
+        if (!present.contains(value)) (value: value, label: _label(value), isPicked: true, isMissing: choices != null),
+      for (final (:value, rows: _) in choices ?? const <({Object? value, int rows})>[])
+        (value: value, label: _label(value), isPicked: picked.contains(value), isMissing: false),
     ];
     if (data.pick is PickNone) say('Nothing passes.');
     if (choices == null) {
-      say(
-        'More than ${shownNumber(_reader!.report.limits.groups.toDouble())} different values, too many to list.',
-      );
+      say('More than ${shownNumber(_reader!.report.limits.groups.toDouble())} different values, too many to list.');
     } else if (choices.length > 1000) {
       say('${shownNumber(choices.length.toDouble())} values');
     }
@@ -801,30 +687,22 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     );
   }
 
-  static String _label(Object? value) =>
-      value == null ? '(blank)' : shownValue(value);
+  static String _label(Object? value) => value == null ? '(blank)' : shownValue(value);
 
   static bool _isOf(SlicerData answered, SlicerData data) {
     final a = answered.field, b = data.field;
-    return a?.name == b?.name &&
-        a?.nth == b?.nth &&
-        a?.type == b?.type &&
-        sameSource(answered.source, data.source);
+    return a?.name == b?.name && a?.nth == b?.nth && a?.type == b?.type && sameSource(answered.source, data.source);
   }
 
-  static String _why(VisualState why) => why is CannotDraw && why.isNewer
-      ? 'A newer version of Noted made this slicer.'
-      : why.text ?? '';
+  static String _why(VisualState why) =>
+      why is CannotDraw && why.isNewer ? 'A newer version of Noted made this slicer.' : why.text ?? '';
 
   // Without a page: what is stored, and no value of the source.
   static String _summary(SlicerData data) => switch (data.pick) {
     _ when data.field == null => 'No field is picked.',
     PickAll() => 'Nothing is picked.',
     PickNone() => 'Nothing passes.',
-    PickValues(:final values) =>
-      values.length == 1
-          ? '1 value is picked.'
-          : '${values.length} values are picked.',
+    PickValues(:final values) => values.length == 1 ? '1 value is picked.' : '${values.length} values are picked.',
     PickRange() => 'A range is picked.',
   };
 }

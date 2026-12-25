@@ -31,9 +31,7 @@ final class SlicerModule extends BoxModule<SlicerData> {
   @override
   Size? templateSize(SlicerData data, Size current) {
     final type = data.field?.type;
-    return type != null && (type.isNumeric || type.isTemporal)
-        ? rangeSlicerSize
-        : newSlicerBoxSize;
+    return type != null && (type.isNumeric || type.isTemporal) ? rangeSlicerSize : newSlicerBoxSize;
   }
 
   @override

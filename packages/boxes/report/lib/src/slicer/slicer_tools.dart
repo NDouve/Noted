@@ -57,9 +57,7 @@ List<Command> slicerCommands(SlicerModule module, CommandHost host) {
   final active = module.active;
   SlicerTarget? target() {
     final target = active.target;
-    return !canvas.readOnly && identical(target?.canvas, canvas)
-        ? target
-        : null;
+    return !canvas.readOnly && identical(target?.canvas, canvas) ? target : null;
   }
 
   return [
@@ -94,21 +92,14 @@ void insertSlicerBox(CanvasController c, Offset? centre) {
     x = centre.dx - size.width / 2;
     y = centre.dy - size.height / 2;
   } else {
-    final selected = c.selectedId == null
-        ? null
-        : c.page.node(c.selectedId!)?.bounds;
+    final selected = c.selectedId == null ? null : c.page.node(c.selectedId!)?.bounds;
     final all = c.page.nodes.map((node) => node.bounds).nonNulls.toList();
-    final beside =
-        selected ?? (all.isEmpty ? null : all.reduce((a, b) => a.union(b)));
+    final beside = selected ?? (all.isEmpty ? null : all.reduce((a, b) => a.union(b)));
     if (beside != null) {
       x = beside.x;
       y = beside.bottom + 16;
     }
   }
-  final box = createBox(
-    const SlicerCodec(),
-    Bounds(x, y, size.width, size.height),
-    device: c.deviceName,
-  );
+  final box = createBox(const SlicerCodec(), Bounds(x, y, size.width, size.height), device: c.deviceName);
   c.insertBox(box, autofocus: true);
 }
