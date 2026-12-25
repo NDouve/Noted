@@ -153,7 +153,7 @@ Future<void> _insertMathBlock(
   await editor.apply(tx);
   final inserted = editor.getNodeAtPath(at);
   if (inserted != null && dialogContext.mounted) {
-    unawaited(editMathBlock(dialogContext, editor, inserted));
+    unawaited(editMathBlock(dialogContext, editor, inserted, isNew: true));
   }
 }
 

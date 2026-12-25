@@ -230,12 +230,29 @@ class _MathDialogState extends State<_MathDialog> {
   }
 }
 
-/// Lets the user edit the equation block [node].
+/// Lets the user edit the equation block [node]. With [isNew] it was inserted
+/// just now, and one Undo takes back the equation with its formula.
 Future<void> editMathBlock(
   BuildContext context,
   EditorState editor,
-  Node node,
-) async {
+  Node node, {
+  bool isNew = false,
+}) async {
+  final inserted = isNew ? editor.undoManager.undoStack.last : null;
+  Future<void> apply(Transaction tx) async {
+    final undo = editor.undoManager.undoStack;
+    if (inserted == null || undo.isEmpty || !identical(undo.last, inserted)) {
+      return editor.apply(tx);
+    }
+    inserted
+      ..addAll(tx.operations)
+      ..afterSelection = tx.afterSelection;
+    await editor.apply(
+      tx,
+      options: const ApplyOptions(source: TransactionSource.none),
+    );
+  }
+
   final current = node.attributes[NoteFormat.formulaKey];
   final formula = await showMathDialog(
     context,
@@ -252,7 +269,7 @@ Future<void> editMathBlock(
   if (node.parent!.type == NoteFormat.tableCellType &&
       (formula ?? (current is String ? current : '')).isEmpty) {
     final path = node.path;
-    await editor.apply(
+    await apply(
       editor.transaction
         ..insertNode(path, paragraphNode())
         ..deleteNode(node)
@@ -261,7 +278,7 @@ Future<void> editMathBlock(
     return;
   }
   if (formula == null || formula == current) return;
-  await editor.apply(
+  await apply(
     editor.transaction..updateNode(node, {NoteFormat.formulaKey: formula}),
   );
 }

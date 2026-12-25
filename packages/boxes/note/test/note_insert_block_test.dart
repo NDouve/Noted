@@ -118,6 +118,52 @@ void main() {
     expect(p.text, contains('Tap | Sink'));
   }, variant: onWindows);
 
+  // Where each needs a line made for it first.
+  for (final (where, selection) in [
+    ('a cell', Selection.collapsed(Position(path: [1, 0, 0], offset: 2))),
+    ('a selected divider', Selection.single(path: [2], startOffset: 0, endOffset: 1)),
+    ('a selected table', Selection.single(path: [1], startOffset: 0, endOffset: 1)),
+  ]) {
+    for (final (what, command) in [('table', NoteCommands.insertTable), ('equation', NoteCommands.insertEquation)]) {
+      testWidgets('one Undo takes back one $what inserted from $where', (t) async {
+        final p = NotePage(t);
+        await p.pump([
+          block('paragraph', text: 'one'),
+          tableBlock([
+            ['Tap', 'Sink'],
+          ]),
+          block('divider'),
+          block('paragraph', text: 'end'),
+        ]);
+        await p.edit();
+        String shape() => jsonEncode(p.editor.document.toJson());
+        await LateEngine(t).type('x');
+        await t.pump(const Duration(seconds: 1));
+        final before = shape();
+        final after = <String>[];
+        for (var i = 0; i < 2; i++) {
+          p.editor.selection = selection;
+          await p.frames();
+          await insert(p, command);
+          await t.pump(const Duration(seconds: 1));
+          after.add(shape());
+        }
+        expect({before, ...after}, hasLength(3));
+
+        // The typed text before them is a step of its own.
+        for (final want in [after.first, before]) {
+          p.editor.undoManager.undo();
+          await p.frames();
+          await t.pump(const Duration(seconds: 1));
+          expect(shape(), want);
+        }
+        p.editor.undoManager.redo();
+        await p.frames();
+        expect(shape(), after.first);
+      }, variant: onWindows);
+    }
+  }
+
   testWidgets(r'$$ and a space on a line puts the equation in that line', (t) async {
     final p = NotePage(t);
     await p.pumpLines(['above', '', 'below']);
