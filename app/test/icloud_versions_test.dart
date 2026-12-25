@@ -54,14 +54,15 @@ void main() {
       copied.complete();
       await go.future;
     };
-    var landed = false;
-    final landing = f.landVersions([file.path]).whenComplete(() => landed = true);
+    final landing = f.landVersions([file.path]);
     await copied.future;
     expect(temps(), hasLength(1), reason: 'the landing writes in the folder');
-    final ending = endLandings(w).then((_) => landed);
-    // Every other step of the end is done within this.
-    Future<void>.delayed(const Duration(milliseconds: 200), go.complete).ignore();
-    expect(await ending, isTrue, reason: 'it ended before the landing did');
+    var ended = false;
+    final ending = endLandings(w).whenComplete(() => ended = true);
+    await waitFor(() => w.folders.isEmpty, what: 'the folder access to be disposed');
+    expect(ended, isFalse, reason: 'the landing is still under way');
+    go.complete();
+    await ending;
     await landing;
   });
 
