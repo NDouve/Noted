@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
 import '../../collection_model.dart';
+import 'early_key.dart';
 
 /// The key of the search field.
 const Key collectionSearchKey = ValueKey('collection-search');
@@ -212,12 +213,49 @@ class CollectionHeaderState extends State<CollectionHeader> {
   /// Gives the search the keyboard, and the line of a narrow header. A text
   /// that is there is selected, so typing replaces it.
   void openSearch() {
-    setState(() => _isOpen = true);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _searchFocus.requestFocus();
-      _search.selection = TextSelection(baseOffset: 0, extentOffset: _search.text.length);
+    setState(() {
+      _isOpen = true;
+      _isOpening = true;
+      _wasTyped = false;
     });
+    _search.selection = TextSelection(baseOffset: 0, extentOffset: _search.text.length);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_isOpening) return;
+      _isOpening = false;
+      _searchFocus.requestFocus();
+    });
+  }
+
+  /// Whether the search was asked for and doesn't have the keyboard yet.
+  bool get isOpening => _isOpening;
+  bool _isOpening = false;
+
+  // Text typed before then, which getting the keyboard mustn't select.
+  bool _wasTyped = false;
+
+  /// A key that arrived while [isOpening]: it does what it does in the search.
+  KeyEventResult earlyKey(KeyEvent event, HardwareKeyboard keys) {
+    final before = _search.text;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.escape:
+        _isOpening = false;
+        _clear();
+      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
+        _isOpening = false;
+        _searchDone();
+      default:
+        if (!editEarly(_search, event, keys)) return KeyEventResult.ignored;
+        if (_search.text != before) _typed(_search.text);
+        setState(() => _wasTyped = true);
+    }
+    return KeyEventResult.handled;
+  }
+
+  void _searchDone() {
+    _searchNow();
+    // Without a text the views have the line again.
+    if (_search.text.isEmpty) setState(() => _isOpen = false);
+    widget.onSearchLeft?.call();
   }
 
   static double _narrowWidth(BuildContext context) =>
@@ -294,6 +332,9 @@ class CollectionHeaderState extends State<CollectionHeader> {
           child: Focus(
             canRequestFocus: false,
             skipTraversal: true,
+            onFocusChange: (has) {
+              if (!has && _wasTyped) setState(() => _wasTyped = false);
+            },
             onKeyEvent: (_, event) {
               if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape) {
                 return KeyEventResult.ignored;
@@ -317,12 +358,8 @@ class CollectionHeaderState extends State<CollectionHeader> {
               ),
               onTapOutside: (_) {},
               onChanged: _typed,
-              onEditingComplete: () {
-                _searchNow();
-                // Without a text the views have the line again.
-                if (_search.text.isEmpty) setState(() => _isOpen = false);
-                widget.onSearchLeft?.call();
-              },
+              selectAllOnFocus: _wasTyped ? false : null,
+              onEditingComplete: _searchDone,
             ),
           ),
         ),

@@ -22,6 +22,7 @@ import 'collection_editor.dart';
 import 'collection_header.dart';
 import 'collection_module.dart';
 import 'collection_tools.dart';
+import 'early_key.dart';
 import 'field_dialogs.dart';
 import 'record_cards.dart';
 import 'record_form.dart';
@@ -511,6 +512,10 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     if (_cellField.hasPrimaryFocus) return _draftKey(event, keys);
     // A new box's starting points are ordinary buttons.
     if (!_grid.hasPrimaryFocus || _editor.view == null) return KeyEventResult.ignored;
+    // The search and a cell's field have the keyboard only some time after they
+    // are asked for.
+    if (_headerKey.currentState case final header? when header.isOpening) return header.earlyKey(event, keys);
+    if (_editor.draft != null) return _earlyKey(event, keys);
     final command = isApple ?keys.isMetaPressed : keys.isControlPressed;
     final isDone = _editor.isForm
         ? _formKey(event.logicalKey, keys, command)
@@ -518,13 +523,8 @@ class CollectionBoxViewState extends State<CollectionBoxView>
         ? _cardKey(event.logicalKey, keys, command)
         : _gridKey(event.logicalKey, keys, command);
     if (isDone || _anyKey(event.logicalKey, keys, command)) return KeyEventResult.handled;
-    final typed = event.character;
-    // AltGr is Ctrl and Alt on Windows.
-    final plain = keys.isControlPressed == keys.isAltPressed || (isApple && !keys.isControlPressed);
-    if (typed == null || typed.isEmpty || !plain || keys.isMetaPressed || typed.codeUnitAt(0) < 32 || typed == '\x7f') {
-      return KeyEventResult.ignored;
-    }
-    if (!_canEdit) return KeyEventResult.ignored;
+    final typed = characterOf(event, keys);
+    if (typed == null || !_canEdit) return KeyEventResult.ignored;
     if (_editor.isCards) {
       if (typed == ' ') edit();
       return KeyEventResult.handled;
@@ -539,6 +539,13 @@ class CollectionBoxViewState extends State<CollectionBoxView>
       _beginDraft(typed: typed);
     }
     return KeyEventResult.handled;
+  }
+
+  // A key for the draft that the records still get: it does what it does in the
+  // cell's field.
+  KeyEventResult _earlyKey(KeyEvent event, HardwareKeyboard keys) {
+    if (_draftKey(event, keys) == KeyEventResult.handled) return KeyEventResult.handled;
+    return editEarly(_editor.text, event, keys) ? KeyEventResult.handled : KeyEventResult.ignored;
   }
 
   KeyEventResult _draftKey(KeyEvent event, HardwareKeyboard keys) {
