@@ -112,7 +112,7 @@ const List<Site> deleteSites = [
   ),
   (
     'app/lib/src/notebook.dart',
-    'await rec.transaction((tx) => tx.delete(e, guarded: stillHeld != null));',
+    'return tx.delete(e, guarded: guarded);',
     1,
     'a recovery-store transaction (app-private)',
   ),

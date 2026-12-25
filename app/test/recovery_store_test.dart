@@ -71,6 +71,65 @@ void main() {
     );
   }
 
+  group('looks at page folders', () {
+    const s = Duration(seconds: 1);
+    late Duration now;
+    late List<(Duration, void Function())> timers;
+    late FolderLooks looks;
+
+    setUp(() {
+      now = Duration.zero;
+      timers = [];
+      looks = FolderLooks(s * 2, () => now, (d, f) {
+        timers.add((d, f));
+        return Timer(Duration.zero, () {})..cancel();
+      });
+    });
+
+    test('one that is not answered in time closes its folder only', () async {
+      final a = looks.soon('/a', s, () => Completer<bool>().future);
+      now = s;
+      timers.single.$2();
+      expect(await a, isNull);
+      var asked = false;
+      expect(await looks.soon('/a', s, () async => asked = true), isNull);
+      expect(looks.now('/a', () => asked = true), isNull);
+      expect((asked, looks.silent('/a')), (false, true));
+      expect(await looks.soon('/b', s, () async => true), isTrue);
+      expect(looks.now('/b', () => true), isTrue);
+    });
+
+    test('they share one budget, also the synchronous ones', () async {
+      expect(
+        await looks.soon('/a', s * 5, () async {
+          now += s;
+          return true;
+        }),
+        isTrue,
+      );
+      looks.now('/a', () {
+        now += s ~/ 2;
+        return true;
+      });
+      final b = looks.soon('/b', s, () => Completer<bool>().future);
+      expect([for (final (d, _) in timers) d], [s * 2, s ~/ 2], reason: 'what is left of it');
+      now += s ~/ 2;
+      timers.last.$2();
+      expect(await b, isNull);
+      expect(looks.open('/c'), isFalse);
+      expect(await looks.soon('/c', s, () async => true), isNull);
+    });
+
+    test('ending them ends the one that runs; one that throws is no answer', () async {
+      expect(await looks.soon<bool>('/a', s, () => throw const FileSystemException('gone')), isNull);
+      expect(looks.silent('/a'), isFalse);
+      final a = looks.soon('/a', s, () => Completer<bool>().future);
+      looks.end();
+      expect(await a, isNull);
+      expect((looks.open('/a'), looks.silent('/a')), (false, false));
+    });
+  });
+
   group('R-5 location identity', () {
     test('case-distinct locations are separate entries when case matters', () async {
       final s = store();
@@ -115,7 +174,7 @@ void main() {
       final asked = <(HeldPage, List<String?>)>[];
       var yes = 0;
       final s = store()
-        ..mayGo = (going, by, others) async {
+        ..mayGo = (going, by, others, looks) async {
           asked.add((going, [for (final o in others()) o.base]));
           return () => yes-- > 0;
         };
@@ -135,6 +194,46 @@ void main() {
       await s.list();
       expect([...files('.canvas'), ...files('.json')], isEmpty);
       expect(files('.entry'), hasLength(2));
+    });
+
+    test('a write asks the guard with no look at a page folder; a listing asks with one', () async {
+      const folder = '/Notes';
+      final held = writePage(_page('p1', 'only the old pair holds this'));
+      await store().write(folder: folder, page: _page('p1', 'first'), baseText: null, time: t);
+      legacy(folder, _page('p1', 'old'), base: held);
+      final looks = <FolderLooks?>[];
+      final s = store()
+        ..mayGo = (going, by, others, l) async {
+          looks.add(l);
+          return () => false; // only a look could tell
+        };
+      await s.write(folder: folder, page: _page('p1', 'typed'), baseText: null, time: later);
+      expect(looks, isNotEmpty);
+      expect(looks, everyElement(isNull));
+      final texts = [for (final f in files('.entry')) File(f).readAsStringSync()];
+      expect(texts.where((x) => x.contains('typed')), hasLength(1));
+      expect(texts.where((x) => x.contains('first')), hasLength(1), reason: 'the write went beside it');
+      looks.clear();
+      await s.list();
+      expect(looks, isNotEmpty);
+      expect(looks, everyElement(isNotNull));
+      looks.clear();
+      await s.transaction((tx) => tx.list(beforeEdits: true));
+      expect(looks, isNotEmpty);
+      expect(looks, everyElement(isNull));
+    });
+
+    test('a superseded leftover that only a look could let go waits for a listing that looks', () async {
+      const folder = '/Notes';
+      await store().write(folder: folder, page: _page('p1', 'old'), baseText: null, time: t);
+      final old = File(files('.entry').single);
+      final tmp = old.renameSync('${old.path}.1-1.tmp');
+      await store().write(folder: folder, page: _page('p1', 'new'), baseText: null, time: later);
+      final s = store()..mayGo = (going, by, others, looks) async => () => looks != null;
+      expect((await s.transaction((tx) => tx.list(beforeEdits: true))).entries, hasLength(1));
+      expect(tmp.existsSync(), isTrue, reason: 'not listed as waiting edits, and not deleted');
+      expect((await s.list()).entries.single.page.meta.title, 'new');
+      expect(tmp.existsSync(), isFalse);
     });
 
     test('an old entry newer than the existing one of its page is kept beside it', () async {

@@ -7,11 +7,13 @@
 // switched-off module's box: never decoded, kept as this device has it, the
 // other version recorded in its conflicts (0111).
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_note/noted_box_note.dart';
@@ -344,7 +346,7 @@ void main() {
       // What takes its place: nothing is given back to the page, which may read it.
       final by = (folder: dir.path, pageId: now.id, page: writePage(now), base: null);
       SpyCalls.reset();
-      await nb.recoveryStoreForTest!.mayGo!(own ? entry : copy, by, () => [if (!own) waiting]);
+      await nb.recoveryStoreForTest!.mayGo!(own ? entry : copy, by, () => [if (!own) waiting], FolderLooks(const Duration(seconds: 5), () => Duration.zero, Timer.new));
       await pump();
       expect(SpyCalls.total(spyDrawing), 0);
     });

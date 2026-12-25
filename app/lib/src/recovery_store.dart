@@ -513,8 +513,73 @@ typedef HeldPage = ({String folder, String pageId, String page, String? base});
 /// Asked before an entry's file goes: whether [going] may be unlinked, replaced
 /// by [by] (null: nothing takes its place) or marked done, which has it deleted
 /// later with no look at the page. [others] reads the page's other entries. The
-/// answer is asked again, synchronously, right before the file goes.
-typedef EntryGuard = Future<bool Function()> Function(HeldPage going, HeldPage? by, List<HeldPage> Function() others);
+/// answer is asked again, synchronously, right before the file goes. Page folders
+/// are looked at only through [looks]; null: not at all, and what only a look
+/// could tell is no.
+typedef EntryGuard = Future<bool Function()> Function(HeldPage going, HeldPage? by, List<HeldPage> Function() others, FolderLooks? looks);
+
+/// The looks at page folders that one recovery transaction may take. They share
+/// one budget, well under the transaction's limit; a folder that didn't answer
+/// in time is not asked again; and they end when new edits wait to be written in
+/// a later transaction. No answer never lets an entry go.
+class FolderLooks {
+  FolderLooks(this._budget, this._uptime, this._timer);
+
+  final Duration _budget;
+  final Duration Function() _uptime;
+  final Timer Function(Duration, void Function()) _timer;
+  Duration _spent = Duration.zero;
+  final Set<String> _silent = {};
+  final Completer<void> _ended = Completer<void>();
+
+  /// Whether [folder] may be asked.
+  bool open(String folder) => !_ended.isCompleted && _spent < _budget && !_silent.contains(folder);
+
+  /// Whether [folder] was asked and didn't answer in time.
+  bool silent(String folder) => _silent.contains(folder);
+
+  /// Ends the look that is running, and every later one.
+  void end() {
+    if (!_ended.isCompleted) _ended.complete();
+  }
+
+  /// What [look] finds in [folder], or null when it is not [open], [look]
+  /// throws, or it doesn't answer within [limit] and what is left of the budget.
+  Future<T?> soon<T extends Object>(String folder, Duration limit, Future<T> Function() look) async {
+    if (!open(folder)) return null;
+    final start = _uptime();
+    final left = _budget - _spent;
+    final done = Completer<T?>();
+    void finish(T? v) {
+      if (!done.isCompleted) done.complete(v);
+    }
+
+    final timer = _timer(left < limit ? left : limit, () {
+      if (!done.isCompleted) _silent.add(folder);
+      finish(null);
+    });
+    unawaited(_ended.future.then((_) => finish(null)));
+    unawaited(Future.sync(look).then<void>(finish, onError: (Object _) => finish(null)));
+    try {
+      return await done.future;
+    } finally {
+      timer.cancel();
+      _spent += _uptime() - start;
+    }
+  }
+
+  /// As [soon], for a synchronous [look], which nothing can end: only at a
+  /// folder that answered in this transaction.
+  T? now<T extends Object>(String folder, T? Function() look) {
+    if (!open(folder)) return null;
+    final start = _uptime();
+    try {
+      return look();
+    } finally {
+      _spent += _uptime() - start;
+    }
+  }
+}
 
 class _Env {
   _Env(this.folder, this.id, this.time, this.timeOk, this.base, this.text, this.key, this.rawKey, {this.landed, this.path, this.ai, this.consumed});
@@ -582,11 +647,12 @@ class RecoveryStore {
   EntryGuard? mayGo;
 
   // [also]: an entry on disk that the index may not have yet.
-  Future<bool Function()> _askMayGo(HeldPage going, String path, [HeldPage? by, HeldPage? also]) async {
+  // [looks]: as in [EntryGuard].
+  Future<bool Function()> _askMayGo(HeldPage going, String path, FolderLooks? looks, [HeldPage? by, HeldPage? also]) async {
     final guard = mayGo;
     if (guard == null) return () => true;
     try {
-      final still = await guard(going, by, () => [..._othersOf(going, path), ?also]);
+      final still = await guard(going, by, () => [..._othersOf(going, path), ?also], looks);
       return () {
         try {
           return still();
@@ -649,8 +715,9 @@ class RecoveryStore {
   /// Runs [job] after every earlier transaction on this folder (also from
   /// other instances) and before any later one (L2). Inside, [RecoveryTx]
   /// lists, writes and deletes without waiting for the chain again; a job
-  /// must not await the notebook's save chain, a dialog or a page folder (the
-  /// look of [mayGo] at one is time-limited).
+  /// must not await the notebook's save chain, a dialog or a page folder (only
+  /// [RecoveryTx.looks] may, and nothing is written after one that could have been
+  /// written before it).
   ///
   /// A transaction that times out is fenced: its caller gets the error and
   /// the next transaction runs, but while the abandoned job is still running
@@ -658,11 +725,19 @@ class RecoveryStore {
   /// (nothing else may change the folder under it), and the abandoned job's
   /// own writes and deletes stop at their last check (it must not rename or
   /// delete over a slot that changed since it chose it).
-  Future<T> transaction<T>(Future<T> Function(RecoveryTx tx) job, {Duration? limit}) {
+  ///
+  /// [edits]: [job] writes new edits, which wait for no look at a page folder:
+  /// until it starts, the transactions before it take none.
+  Future<T> transaction<T>(Future<T> Function(RecoveryTx tx) job, {Duration? limit, bool edits = false}) {
     final k = recoveryLocationKey(directory.path, windows: windows);
     final prev = _chains[k] ?? Future<void>.value();
     final c = Completer<T>();
+    if (edits) {
+      _editsWaiting[k] = (_editsWaiting[k] ?? 0) + 1;
+      _running[k]?.looks.end();
+    }
     _chains[k] = prev.then((_) async {
+      if (edits) _editsWaiting[k] = _editsWaiting[k]! - 1;
       // Every transaction that starts makes earlier folder reservations stale,
       // also one that fails at once.
       _revisions[k] = (_revisions[k] ?? 0) + 1;
@@ -670,7 +745,8 @@ class RecoveryStore {
         c.completeError(const RecoveryTimeout());
         return;
       }
-      final tx = RecoveryTx._(this, limit ?? transactionLimit, uptime);
+      final tx = _running[k] = RecoveryTx._(this, limit ?? transactionLimit, uptime);
+      if ((_editsWaiting[k] ?? 0) > 0) tx.looks.end();
       final over = Completer<void>();
       final timer = timerFactory(limit ?? transactionLimit, () {
         if (!c.isCompleted) {
@@ -703,6 +779,11 @@ class RecoveryStore {
     });
     return c.future;
   }
+
+  // The transaction that started last, and how many that write new edits wait, by
+  // folder.
+  static final Map<String, RecoveryTx> _running = {};
+  static final Map<String, int> _editsWaiting = {};
 
   // Abandoned (timed out, still running) transactions, by folder.
   static final Map<String, int> _outstanding = {};
@@ -1394,7 +1475,7 @@ class RecoveryStore {
       // checked delete set aside is put back first, so no pair is split.
       await sweepAsideFiles(directory, extension: '.canvas');
       await sweepAsideFiles(directory, extension: '.json');
-      await _migrate([], [], tx);
+      await _migrate([], [], tx, null);
     } on Object {
       // Never let it stop the edit from being kept.
     }
@@ -1425,8 +1506,9 @@ class RecoveryStore {
         if (replaceable != null && !replaceable.contains(selectedGen)) {
           throw const RecoveryRefused('the recovery folder holds an entry for this page that Noted did not write');
         }
-        // One that holds what this write doesn't stays: the write goes beside it.
-        mayReplace = await _askMayGo(_heldBy(e), f.path, (folder: folder, pageId: page.id, page: text, base: baseText));
+        // One that holds what this write doesn't stays: the write goes beside it,
+        // and whether it may go is asked once the edits are on the disk.
+        mayReplace = await _askMayGo(_heldBy(e), f.path, null, (folder: folder, pageId: page.id, page: text, base: baseText));
         if (!mayReplace()) {
           mayReplace = selectedGen = replacedGen = null;
           continue;
@@ -1665,7 +1747,7 @@ class RecoveryStore {
   // here (the landed-leftover pass does that). Old
   // files that can't be converted stay, and are described in [problems] and
   // [damaged].
-  Future<void> _migrate(List<String> problems, List<UnreadablePage> damaged, [RecoveryTx? tx]) async {
+  Future<void> _migrate(List<String> problems, List<UnreadablePage> damaged, RecoveryTx? tx, FolderLooks? looks) async {
     final bases = <String>{};
     await for (final f in directory.list()) {
       if (f is! File) continue;
@@ -1785,6 +1867,7 @@ class RecoveryStore {
         final mayGo = await _askMayGo(
           (folder: m.folder, pageId: m.id, page: text, base: m.base),
           pageFile.path,
+          looks,
           null,
           (folder: m.folder, pageId: m.id, page: text, base: heldBase),
         );
@@ -1828,7 +1911,7 @@ class RecoveryStore {
   // has the same page and base or a strictly later time; with the same time
   // and other content it is kept under the next free name. One whose time
   // can't be read, and the rest, are kept and reported.
-  Future<void> _settleTmps(List<String> problems, List<UnreadablePage> damaged, [RecoveryTx? tx]) async {
+  Future<void> _settleTmps(List<String> problems, List<UnreadablePage> damaged, RecoveryTx? tx, FolderLooks? looks) async {
     final tmps = <File>[];
     await for (final f in directory.list()) {
       if (f is File && f.path.endsWith('.tmp')) tmps.add(f);
@@ -1901,7 +1984,10 @@ class RecoveryStore {
             if (_standsFrom(e, env.rawKey, env.text, env.base, env.timeOk ? env.time : null)) {
               // Older, but it may hold what the entry only refers to: then it
               // takes the next free name.
-              if (!(await _askMayGo(_heldBy(env), f.path, _heldBy(e)))()) continue;
+              if (!(await _askMayGo(_heldBy(env), f.path, looks, _heldBy(e)))()) {
+                if (looks == null) break; // for a listing that may look
+                continue;
+              }
               await f.delete();
               break;
             }
@@ -1910,7 +1996,7 @@ class RecoveryStore {
             // the temp takes the next free name and is offered.
             if (e.landed?.done ?? false) continue;
             if (e.rawKey == env.rawKey && e.timeOk && env.time.isAfter(e.time)) {
-              if (!(await _askMayGo(_heldBy(e), target.path, _heldBy(env)))()) continue;
+              if (!(await _askMayGo(_heldBy(e), target.path, looks, _heldBy(env)))()) continue;
               await f.rename(target.path);
               envs = null;
               break;
@@ -1946,7 +2032,7 @@ class RecoveryStore {
   /// disagree, are reported, not removed, and are never offered.
   ///
   /// Refreshes the index from what it finds.
-  Future<RecoveryListing> list() => _serial((tx) => _listNow(tx));
+  Future<RecoveryListing> list() => _serial((tx) => _listNow(tx, tx.looks));
 
   /// Fills the index from the entry files as they are, without settling,
   /// converting or deleting anything: for a process that doesn't hold the
@@ -2027,7 +2113,7 @@ class RecoveryStore {
     mark,
   );
 
-  Future<RecoveryListing> _listNow(RecoveryTx tx) async {
+  Future<RecoveryListing> _listNow(RecoveryTx tx, FolderLooks? looks) async {
     await hook?.call('list');
     final entries = <RecoveryEntry>[];
     final problems = <String>[];
@@ -2048,9 +2134,9 @@ class RecoveryStore {
     await sweepAsideFiles(directory, extension: '.canvas');
     await sweepAsideFiles(directory, extension: '.json');
     await _removeLeftovers(tx);
-    await _migrate([], [], tx);
-    await _settleTmps(problems, damaged, tx);
-    await _migrate(problems, damaged, tx);
+    await _migrate([], [], tx, looks);
+    await _settleTmps(problems, damaged, tx, looks);
+    await _migrate(problems, damaged, tx, looks);
     // Entries of an old app container are moved to the current key before the
     // index is built, so no replay ever sees both keys.
     await _rekeyPass(tx, problems, damaged);
@@ -2320,7 +2406,7 @@ class RecoveryStore {
   // A done entry is deleted later with no look at the page, so the mark asks
   // [mayGo] as the delete does.
   Future<LandedMarkOutcome> _markGuarded(RecoveryEntry entry, RecoveryLanded? mark, RecoveryTx tx, bool Function()? stillAllowed) async {
-    final mayGo = (mark?.done ?? false) ? await _askMayGo(_heldByEntry(entry), entry.file.path) : null;
+    final mayGo = (mark?.done ?? false) ? await _askMayGo(_heldByEntry(entry), entry.file.path, tx.looks) : null;
     return (await _markNow(entry, mark, tx, stillAllowed: () => (stillAllowed?.call() ?? true) && (mayGo?.call() ?? true))).outcome;
   }
 
@@ -2785,7 +2871,7 @@ class RecoveryStore {
     if (e.text == entry.pageText && e.base == entry.baseText && e.time == entry.time && e.ai == entry.ai) {
       await hook?.call('delete');
       if (tx?.abandoned ?? false) throw const RecoveryTimeout();
-      final mayGo = byUser ? null : await _askMayGo(_heldBy(e), f.path);
+      final mayGo = byUser ? null : await _askMayGo(_heldBy(e), f.path, tx?.looks);
       if (tx?.abandoned ?? false) throw const RecoveryTimeout();
       // The page check, then the unlink, with nothing awaited between.
       bool guardsHold() {
@@ -2902,7 +2988,12 @@ class RecoveryTx {
   /// Set when the transaction timed out: it must not change the folder any more.
   bool abandoned = false;
 
-  Future<RecoveryListing> list() => store._listNow(this);
+  /// The looks at page folders this transaction may take: a quarter of its time.
+  late final FolderLooks looks = FolderLooks(_limit ~/ 4, _uptime, store.timerFactory);
+
+  /// [beforeEdits]: new edits are written after it, so no page folder is looked
+  /// at; what needs a look waits for another listing.
+  Future<RecoveryListing> list({bool beforeEdits = false}) => store._listNow(this, beforeEdits ? null : looks);
 
   /// The folders the recovery files may replay into, read without changing
   /// any file (no sweep, settle, migration or re-key), for a new folder's
@@ -2944,12 +3035,12 @@ class RecoveryTx {
   Future<void> delete(RecoveryEntry entry, {bool guarded = false, bool byUser = false}) => store._deleteNow(entry, this, guarded, byUser);
 
   /// What [RecoveryStore.mayGo] says of [entry] now.
-  Future<bool> mayGo(RecoveryEntry entry) async => (await store._askMayGo(RecoveryStore._heldByEntry(entry), entry.file.path))();
+  Future<bool> mayGo(RecoveryEntry entry) async => (await store._askMayGo(RecoveryStore._heldByEntry(entry), entry.file.path, looks))();
 
   /// As [mayGo], of one version [entry] holds, asked as an entry with no base
   /// and not as a kept copy; nothing is said for [entry] itself.
   Future<bool> pageMayGo(RecoveryEntry entry, String page) async =>
-      (await store._askMayGo((folder: entry.folder, pageId: entry.pageId, page: page, base: null), entry.file.path))();
+      (await store._askMayGo((folder: entry.folder, pageId: entry.pageId, page: page, base: null), entry.file.path, looks))();
 
   /// Deletes the file of [write] while it still holds exactly what was listed.
   /// False: it changed since, or [stillAllowed] (asked synchronously, last right
