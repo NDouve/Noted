@@ -2297,7 +2297,6 @@ class PullEngine {
       ..sort((a, b) => b.split('/').length.compareTo(a.split('/').length));
     for (final k in candidates) {
       final rel = j.folders[k]!;
-      if (_madeOver(rel) != null) continue; // every folder made is needed
       final dir = Directory(_abs(rel));
       if (!dir.existsSync()) {
         j.folders.remove(k);
