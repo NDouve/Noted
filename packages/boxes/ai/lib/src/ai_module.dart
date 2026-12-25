@@ -206,6 +206,10 @@ final NoteEditorOptions aiNoteOptions = NoteEditorOptions(
         Theme.of(context).colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
   ),
   beforeCommit: stripStaleAiMarks,
+  pageUndo: NotePageUndo(
+    noteOf: (data) => (data! as AiBoxData).note,
+    withNote: (data, note) => (data! as AiBoxData).withNote(note),
+  ),
 );
 
 class _AiBox extends StatefulWidget {

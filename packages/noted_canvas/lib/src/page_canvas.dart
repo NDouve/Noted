@@ -862,6 +862,8 @@ class PageCanvasState extends State<PageCanvas>
   /// [onlyBox], just that box's issues.
   Future<void> openIssues({String? onlyBox}) async {
     if (_issuesOpen || !mounted || _readOnly) return;
+    // A choice in the dialog replaces a box: what is typed in one goes first.
+    _c.commitOpenEditors();
     setState(() => _issuesOpen = true);
     _issuesClose.value = false;
     final end = await showPageIssues(

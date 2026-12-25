@@ -625,6 +625,12 @@ final class PageHistory {
     _redo.clear();
   }
 
+  /// Records [change] as a step that is undone already: redo applies it. What
+  /// could be redone before it is dropped, as by any new change.
+  void recordUndone(PageChange change) => _redo
+    ..clear()
+    ..add(_Entry.of(change));
+
   // The keys changed after [since], or null if they weren't kept (no mark was
   // open): then everything counts as changed.
   Set<String>? _keysSince(int since) {
@@ -679,6 +685,37 @@ final class PageHistory {
       },
     );
   }
+
+  /// Takes box [id], which its editor left empty, off [page] and returns the
+  /// result. A box the last step emptied is recorded as removed with what it
+  /// held before that step, so one undo brings it back whole. Any other is
+  /// forgotten ([forgetAdded]). [isEmpty] tells whether a version of the box is
+  /// empty.
+  NotedPage discardEmpty(
+    String id,
+    NotedPage page,
+    CodecRegistry codecs, {
+    required bool Function(BoxRecord box) isEmpty,
+  }) {
+    final index = page.indexOf(id);
+    final last = _undo.lastOrNull;
+    if (last != null && !last.anyStale && _isContentOf(last, id)) {
+      final filled = last.revert(page, codecs)?.$1;
+      final before = filled == null ? null : _graft(page, filled).node(id);
+      if (before is BoxRecord && !isEmpty(before)) {
+        _undo.removeLast();
+        record(PageChange.removed(before, index));
+        return page.removeNode(id);
+      }
+    }
+    forgetAdded(id);
+    return page.removeNode(id);
+  }
+
+  static bool _isContentOf(_Entry e, String id) => switch (e.single) {
+    _ContentChanged(id: final x) => x == id,
+    _ => false,
+  };
 
   /// Whether undo (redo) has a step that isn't blocked: the stack is
   /// non-empty and its top doesn't revert through a codec of a type in

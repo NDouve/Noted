@@ -124,6 +124,55 @@ void main() {
     // Without the box's codec the change can't apply and is skipped.
     expect(h.undo(page, CodecRegistry()).page, isNull);
   });
+
+  group('discardEmpty', () {
+    const codec = _SetCodec();
+    final registry = CodecRegistry()..register(codec);
+    final blank = BoxRecord.create(
+      id: 's',
+      typeId: 'test.set',
+      dataVersion: 1,
+      bounds: const Bounds(0, 0, 10, 10),
+      data: RawJson.encode(const <String>[]),
+      snapshotText: '',
+      rev: 'r0',
+    );
+    bool blankBox(BoxRecord b) => b.data!.text == '[]';
+
+    test('a box the last step emptied is one removal, undone whole', () {
+      final h = PageHistory()..record(const PageChange.content('s', _SetEdit(add: ['a'])));
+      var page = h.discardEmpty('s', empty.insertNode(blank), registry, isEmpty: blankBox);
+      expect(page.nodes, isEmpty);
+      page = h.undo(page, registry).page!;
+      expect((page.node('s')! as BoxRecord).data!.decode(), ['a']);
+      expect(h.canUndo, isFalse, reason: 'emptying and removing are one step');
+      page = h.redo(page, registry).page!;
+      expect(page.nodes, isEmpty);
+    });
+
+    test('a box that was never filled is forgotten', () {
+      final h = PageHistory()..record(const PageChange.added('s'));
+      expect(h.discardEmpty('s', empty.insertNode(blank), registry, isEmpty: blankBox).nodes, isEmpty);
+      expect((h.canUndo, h.canRedo), (false, false));
+    });
+
+    test('recordUndone drops what could be redone before', () {
+      final h = PageHistory()..record(const PageChange.background(null));
+      final page = h.undo(empty.insertNode(blank), registry).page!;
+      expect(h.canRedo, isTrue);
+      h.recordUndone(const PageChange.content('s', _SetEdit(add: ['a'])));
+      expect((h.redo(page, registry).page!.node('s')! as BoxRecord).data!.decode(), ['a']);
+      expect(h.canRedo, isFalse);
+    });
+
+    test('a stale step does not bring its box back', () {
+      final page = empty.insertNode(blank);
+      final h = PageHistory()..record(const PageChange.content('s', _SetEdit(add: ['a'])));
+      h.changedElsewhere(page, page.replaceNode(commitBox(blank, codec, ['theirs'])));
+      final after = h.discardEmpty('s', page, registry, isEmpty: blankBox);
+      expect(h.undo(after, registry).page, isNull);
+    });
+  });
 }
 
 /// Data is a sorted list of strings; edits add or remove items.

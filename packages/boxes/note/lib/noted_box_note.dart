@@ -13,3 +13,4 @@ export 'src/note_link_picker.dart' show pickPage;
 export 'package:noted_core/noted_core.dart' show markdownToNoteBlocks;
 export 'src/note_module.dart';
 export 'src/note_options.dart' show NoteBlockMark, NoteEditorOptions;
+export 'src/note_page_undo.dart' show NotePageUndo;

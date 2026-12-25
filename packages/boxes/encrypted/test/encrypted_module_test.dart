@@ -332,6 +332,31 @@ void main() {
       expect(pageJson(c), isNot(contains(marker)));
     });
 
+    testWidgets('an editing session is never a page undo step: the page history holds nothing of it', (t) async {
+      final (data, _) = await sealedData(inner: noteInner('secret'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: 'correct horse battery');
+      void nothing(String when) =>
+          expect((c.canUndo, c.canRedo, c.hasOpenEditorCommits), (false, false, false), reason: when);
+      final editor = await edit(t);
+      await type(t, editor, marker);
+      nothing('while typing');
+      c.commitOpenEditors();
+      nothing('at a page switch');
+      editor.undoManager.undo();
+      await frames(t);
+      nothing('after the editor undo');
+      editor.undoManager.redo();
+      await frames(t);
+      key.currentState!.focusCanvas();
+      await frames(t);
+      nothing('after leaving');
+      access.lockAllNow();
+      await t.pumpAndSettle();
+      nothing('after the lock');
+      expect(pageJson(c), isNot(contains(marker)));
+    });
+
     testWidgets('leaving the page reports the held KEK, so the auto-lock can still lock all (R-3)', (t) async {
       final c = await pump(t, pageOf([]));
       await create(t, c);

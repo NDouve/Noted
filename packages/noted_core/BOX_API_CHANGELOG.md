@@ -8,6 +8,12 @@ version.
 
 Versions are listed newest first.
 
+## 0.35 — 2026-12-25
+- `CanvasController.recordContentStep` in noted_canvas gains the optional `undone`: the step is recorded as one already undone, for what an editor's own undo took away before its session ended, and Redo applies it.
+- Additive: an optional parameter on a host controller member, none for a module to implement. Under 0.x `canHost` matches the exact version, so every older module must be rebuilt for 0.35. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+Host-only (not the Box API), same change: `CanvasController.endEditing(String id)` ends the editing sessions of one box before the host replaces or removes it, and in noted_core `PageHistory.recordUndone` and `PageHistory.discardEmpty` (an empty box taken off the page, undoable when its last step emptied it).
+
 ## 0.29 — 2026-12-24
 - `NotedLinkResult.cancelled` in noted_canvas (lane plan, task 3c): the user was asked about unsaved changes on leaving and stayed on the page. Nothing is shown for it. A `switch` over the enum needs the new case.
 - Additive: a new enum value, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.28 module must be rebuilt for 0.29. `BoxCodec` is unchanged. Decided by the PM under delegated authority.

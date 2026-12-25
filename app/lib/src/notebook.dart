@@ -16510,6 +16510,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final p = _aiPrepare(c.page, loc, c.readOnly, code, req, recheck);
     if (p.error != null) return (await _aiStaleOpenAnswer(p.error, pageId, req))!;
     if (req.mode != AiLinkMode.append && req.expectRevision != null) return _aiReplaceOpen(c, loc, code, req, recheck);
+    c.endEditing(req.box); // what the user typed stays an undo step of its own
     if (c.replaceBoxData({req.box: p.data}) == 0) {
       return AiLinkResponse.error(AiLinkCode.notWritable);
     }
@@ -16690,6 +16691,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (unsettled()) await look();
         continue; // that waited: everything is checked again
       }
+      c.endEditing(req.box);
       if (c.replaceBoxData({req.box: data}) == 0) return stop(AiLinkResponse.error(AiLinkCode.notWritable));
       final after = await _aiSaveOpen(c, req.box);
       if (after == null) {
@@ -16884,6 +16886,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final before = _base;
     if (c.page.node(next.id)?.toRaw() == saved.node(next.id)!.toRaw()) {
       _base = candidate;
+      c.endEditing(next.id);
       if (c.putBoxRecord(next)) {
         // A save queued for the older page would put it over this one.
         if (_pendingSave?.id == pageId) _pendingSave = c.page;

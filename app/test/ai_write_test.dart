@@ -97,6 +97,18 @@ class _Module extends BoxModule<Map<String, Object?>> {
   Widget buildView(BuildContext context, BoxContext<Map<String, Object?>> box) => Text('${box.data['text']}');
 }
 
+/// An editor's undo step: puts [text] back.
+class _PutText implements BoxEdit {
+  const _PutText(this.text);
+  final String text;
+
+  @override
+  (Object?, BoxEdit) apply(Object? data) {
+    final d = data! as Map<String, Object?>;
+    return ({...d, 'text': text}, _PutText(d['text']! as String));
+  }
+}
+
 /// A store whose reads of a page fail with [failReads] once armed, after
 /// [allow] reads have gone through.
 class _ReadFailStore extends PageStore {
@@ -486,6 +498,44 @@ void main() {
       c.redo();
       expect(dataOf(t.nb, 'ba')['text'], 'new text');
     });
+
+    for (final how in ['a write', 'a replace of a revision', 'an append with an entry id']) {
+      test('$how to a box being edited: the typing is an undo step below it', () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final t = await withBox();
+        final c = t.nb.current!;
+        // An open session, as the note editor of an AI box holds one: its text
+        // is in the page, its undo step is recorded when it ends.
+        c.commit('ba', {'by': null, 'text': 'old typed'});
+        late final VoidCallback end;
+        end = () {
+          c.removeEditorCommit(end);
+          c.recordContentStep('ba', const _PutText('old'));
+        };
+        c.addEditorCommit(end, boxId: 'ba');
+        await t.nb.flush();
+        final revision = boxContentRevision((c.page.node('ba')! as BoxRecord).data!.decode());
+
+        final r = await t.nb.handleAiLink(
+          AiLinkWriteBox(
+            code: t.code,
+            session: 's1',
+            app: 'Claude Code',
+            box: 'ba',
+            mode: how.startsWith('an append') ? AiLinkMode.append : AiLinkMode.replace,
+            content: ' ai',
+            expectRevision: how.contains('revision') ? revision : null,
+            entryId: how.contains('entry') ? 'entry-1' : null,
+          ),
+        );
+        expect(r, isA<AiLinkWritten>());
+        expect(dataOf(t.nb, 'ba')['text'], contains(' ai'));
+        c.undo();
+        expect(dataOf(t.nb, 'ba')['text'], 'old typed');
+        c.undo();
+        expect(dataOf(t.nb, 'ba')['text'], 'old');
+      });
+    }
 
     test('append adds to the text', () async {
       final t = await withBox();

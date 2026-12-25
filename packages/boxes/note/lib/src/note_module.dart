@@ -24,6 +24,7 @@ import 'note_find.dart';
 import 'note_link.dart';
 import 'note_light_view.dart';
 import 'note_options.dart';
+import 'note_page_undo.dart';
 import 'note_theme.dart';
 import 'table_formulas.dart';
 import 'table_menu.dart';
@@ -45,7 +46,7 @@ final class NoteModule extends BoxModule<NoteData> {
 
   @override
   Widget buildEditor(BuildContext context, BoxContext<NoteData> box) =>
-      _NoteEditor(box: box, editable: true);
+      _NoteEditor(box: box, editable: true, options: const NoteEditorOptions(pageUndo: plainNotePageUndo));
 
   @override
   Widget buildView(BuildContext context, BoxContext<NoteData> box) =>
@@ -186,8 +187,8 @@ Map<String, BlockComponentBuilder> _lightBuildersFor(ColorScheme scheme, {requir
 class _NoteEditorState extends State<_NoteEditor>
     implements NoteCommandTarget {
   /// The editor's state, made when the note is first edited and then kept
-  /// (also while the light view is shown), so that its undo history lasts as
-  /// long as the page is open. Null until then.
+  /// (also while the light view is shown). Null until then. Its undo history
+  /// lasts as long as the editing session ([_endSession]).
   NoteEditorState? _editor;
 
   /// The note states that are in the tree, by box id.
@@ -322,7 +323,15 @@ class _NoteEditorState extends State<_NoteEditor>
   // the canvas can be given another controller (another page) without this
   // note being made again.
   void _rebindHold() {
-    final now = context.findAncestorStateOfType<PageCanvasState>()?.controller.editorFocusHeld;
+    final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    if (!identical(canvas, _canvas)) {
+      _dropSession();
+      _canvas?.removeListener(_canvasChanged);
+      _canvas = canvas;
+      canvas?.addListener(_canvasChanged);
+      _own = _pageData();
+    }
+    final now = canvas?.editorFocusHeld;
     if (identical(now, _held)) return;
     _held?.removeListener(_holdChanged);
     _held = now;
@@ -339,6 +348,99 @@ class _NoteEditorState extends State<_NoteEditor>
     // Released: the demote check runs again, with the real focus.
     _savedSelection = null;
     _scheduleDemote();
+  }
+
+  // The editing session -------------------------------------------------
+  //
+  // With [NoteEditorOptions.pageUndo], what is edited until the note is left is
+  // one page undo step (as in the code block, 0282). Every change is in the page
+  // already, so the step is only recorded. The editor's own history belongs to
+  // the session and goes with it: kept, it would take back what the page's step
+  // covers a second time.
+
+  CanvasController? _canvas;
+
+  // The box's data in the page as this note last took it or committed it. A
+  // record with other data was changed by someone else.
+  RawJson? _own;
+
+  // The page's data before the session's first change; null: no session.
+  RawJson? _sessionStart;
+
+  // The page's data before the first of the undos the editor could still redo.
+  RawJson? _undoneFrom;
+
+  bool get _sessionOpen => _sessionStart != null;
+
+  RawJson? _pageData() => switch (_canvas?.page.node(widget.box.boxId)) {
+    BoxRecord(:final data) => data,
+    _ => null,
+  };
+
+  // A change was committed over [before], the page's data until then.
+  void _sessionChange(RawJson? before, TransactionSource source) {
+    final own = _own;
+    final now = _own = _pageData();
+    if (widget.options.pageUndo == null) return;
+    if (before == null || now == null || identical(now, before) || before != own) {
+      // Refused, or made over a change from outside: undoing it would take that
+      // change back too (0204).
+      _dropSession();
+      final editor = _editor;
+      // After the editor has recorded this change.
+      scheduleMicrotask(() {
+        if (editor != null && !editor.isDisposed) _clearHistory(editor);
+      });
+      return;
+    }
+    // A table's measurements are not an edit (0066).
+    if (source == TransactionSource.none) return;
+    if (source == TransactionSource.userEdit) _undoneFrom = null;
+    if (source == TransactionSource.undo) _undoneFrom ??= before;
+    if (_sessionOpen) return;
+    _sessionStart = before;
+    _canvas?.addEditorCommit(_endSession, boxId: widget.box.boxId);
+    // Changed without its editor (a to-do ticked in the light view).
+    if (!_focus.hasFocus) _scheduleDemote();
+  }
+
+  static void _clearHistory(EditorState editor) {
+    editor.undoManager.undoStack.clear();
+    editor.undoManager.redoStack.clear();
+  }
+
+  // Forgets the session with no undo step.
+  void _dropSession() {
+    if (!_sessionOpen) return;
+    _sessionStart = _undoneFrom = null;
+    _canvas?.removeEditorCommit(_endSession);
+  }
+
+  // Ends the session: one page undo step if the note differs from what it was,
+  // and one page redo step for what the editor could still redo.
+  void _endSession() {
+    final start = _sessionStart;
+    final undone = _undoneFrom;
+    final canvas = _canvas;
+    final how = widget.options.pageUndo;
+    final editor = _editor;
+    _dropSession();
+    if (start == null || canvas == null || how == null || editor == null || editor.isDisposed) return;
+    // A record that changed under the session: no step (0285).
+    if (_pageData() == _own) {
+      final id = widget.box.boxId;
+      if (!sameNoteDocument(start, _shown)) canvas.recordContentStep(id, NoteDocumentEdit(how, start));
+      if (undone != null && editor.undoManager.redoStack.isNonEmpty) {
+        canvas.recordContentStep(id, NoteDocumentEdit(how, undone), undone: true);
+      }
+    }
+    _clearHistory(editor);
+  }
+
+  // A drag or a resize records its own step: what was typed before it goes
+  // below that.
+  void _canvasChanged() {
+    if (_sessionOpen && _canvas!.isInteracting) _endSession();
   }
 
   // The selection at [s], held to what the document still has.
@@ -365,6 +467,12 @@ class _NoteEditorState extends State<_NoteEditor>
     final editor = _editor;
     if (saved == null || editor == null || !_holding) return;
     _savedSelection = null;
+    _reselect(saved);
+  }
+
+  // Selects [saved] in the editor there is now, after the frame that shows it.
+  void _reselect(Selection saved) {
+    final editor = _editor!;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_editing || editor.isDisposed || !identical(editor, _editor)) return;
       editor.updateSelectionWithReason(
@@ -446,7 +554,13 @@ class _NoteEditorState extends State<_NoteEditor>
     // A mounted canvas's controller is live, so no disposed check is needed
     // (and none is added to the controller's API).
     if (c == null || c.readOnly) return false;
-    if (!(redo ? c.canRedo : c.canUndo)) return false;
+    // An open session is the newest step: undo ends and reverts it (the editor
+    // can hold fewer steps than were made), and there is no redo above it (0282).
+    final start = _sessionStart;
+    final can = redo
+        ? c.canRedo && !c.hasOpenEditorCommits
+        : c.canUndo || (start != null && !sameNoteDocument(start, _shown));
+    if (!can) return false;
     redo ? c.redo() : c.undo();
     return true;
   }
@@ -600,7 +714,7 @@ class _NoteEditorState extends State<_NoteEditor>
   /// Back to the light view once the editor lost the focus, unless one of
   /// its own menus or dialogs is open or a change is being applied.
   void _scheduleDemote() {
-    if (!_editing || _demoteScheduled) return;
+    if (!(_editing || _sessionOpen) || _demoteScheduled) return;
     _demoteScheduled = true;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       _demoteScheduled = false;
@@ -611,20 +725,20 @@ class _NoteEditorState extends State<_NoteEditor>
 
   void _demote() {
     final editor = _editor;
-    if (!mounted || !_editing || editor == null) return;
-    if (!noteLightViewEnabled) return;
+    if (!mounted || editor == null) return;
     if (_focus.hasFocus || keepEditorFocusNotifier.shouldKeepFocus || _holding) return;
     final route = _route;
     if (route != null && !route.isCurrent) return;
+    _endSession();
+    if (!_editing || !noteLightViewEnabled) return;
     if (!noteLightable(editor.document.root)) return;
     if (_hasTable(editor.document.root)) {
       // appflowy's table adds listeners to its nodes that it never removes,
       // and the ones left by an unmounted editor measure the table with a
       // stale layout and fight the live ones (row heights flip forever
       // after a column is duplicated). So an editor with a table is not
-      // mounted a second time: one the user has been in stays (with its
-      // undo history); one that was only there for the light view to wait
-      // for the table's measurements is thrown away, and the next click
+      // mounted a second time: one the user has been in stays; one that was
+      // only there for the light view to wait for the table's measurements is thrown away, and the next click
       // makes a new one from the committed data.
       if (!_forced) return;
       if (!noteLightable(Document.fromJson(_shown.document).root)) return;
@@ -650,6 +764,9 @@ class _NoteEditorState extends State<_NoteEditor>
     NoteCommandFocus.edited(this);
     if (_forced && _editing && !_focus.hasFocus) _scheduleDemote();
     if (!widget.editable || _syncing) return;
+    // appflowy keeps what could be redone when typing follows an undo of
+    // everything; redone after that it lands in the wrong text.
+    if (options.resolvedSource == TransactionSource.userEdit) _editor!.undoManager.redoStack.clear();
     // Formula values, and references after rows or columns changed. Its own
     // transactions come back here and are skipped; this call commits.
     _syncing = true;
@@ -664,7 +781,9 @@ class _NoteEditorState extends State<_NoteEditor>
     // (its `settings`, keys of a newer build) is kept as it is.
     final next = NoteData({..._shown.document, ...doc});
     _shown = next;
+    final before = _pageData();
     widget.box.commit(next);
+    _sessionChange(before, options.resolvedSource);
     // Find on page: the highlights follow what was typed.
     if (widget.box.find.value != null) _findChanged();
     // The light view shows the editor's document.
@@ -675,6 +794,7 @@ class _NoteEditorState extends State<_NoteEditor>
   void didUpdateWidget(_NoteEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
     _rebindHold();
+    _own = _pageData();
     if (oldWidget.options.lockSignal != widget.options.lockSignal) {
       _forgetLock?.call();
       _forgetLock = null;
@@ -710,6 +830,8 @@ class _NoteEditorState extends State<_NoteEditor>
         _shown = widget.box.data;
         return;
       }
+      _dropSession();
+      final selection = _focus.hasFocus ? _editor?.selection : null;
       _disposeEditor();
       _lightDoc = null;
       _shown = widget.box.data;
@@ -718,6 +840,7 @@ class _NoteEditorState extends State<_NoteEditor>
         _forced = true;
       }
       if (_editing) _ensureEditor();
+      if (_editing && selection != null) _reselect(selection);
     }
   }
 
@@ -731,6 +854,10 @@ class _NoteEditorState extends State<_NoteEditor>
     widget.box.find.removeListener(_findChanged);
     _held?.removeListener(_holdChanged);
     _focus.removeListener(_focusChanged);
+    // An open session has no step: the box is gone, or the page switch or close
+    // that takes the note away has ended it ([CanvasController.commitOpenEditors]).
+    _dropSession();
+    _canvas?.removeListener(_canvasChanged);
     _disposeEditor();
 
     _focus.dispose();
