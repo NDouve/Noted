@@ -176,6 +176,33 @@ void main() {
     });
   }
 
+  testWidgets('a replacement that holds just what is typed is left as it is, with nothing recorded', (t) async {
+    await open(t);
+    final theirs = _box('one typed', 'r2');
+    replace(theirs);
+    _commit('one typed');
+    expect(live().toRaw(), theirs.toRaw());
+    expect(saved, isEmpty);
+    await t.pumpAndSettle();
+    _commit('one typed more');
+    expect((text(live()), live().isConflicted), ('one typed more', false));
+  });
+
+  testWidgets('a sealed replacement the text goes back to records nothing', (t) async {
+    await open(t);
+    final box = _box('one', 'r2');
+    final theirs = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
+    replace(theirs);
+    _commit('one');
+    expect(live().toRaw(), theirs.toRaw());
+    _commit('one t');
+    expect(live().conflicts, hasLength(1));
+    _commit('one');
+    expect(live().toRaw(), theirs.toRaw());
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
   group('a box an outside change removed, in the frame that still shows it:', () {
     void deleted(String mine) {
       expect(text(live()), mine);
