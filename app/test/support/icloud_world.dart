@@ -146,10 +146,13 @@ class IcloudWorld {
     for (final f in folders) {
       f.dispose();
     }
-    await _landingsEnded();
-    // A disposed folder access leaves its root ended (t2c): none outlives the test.
-    debugResetCoordination([root.path]);
-    await deleteTestFolder(root);
+    try {
+      await _landingsEnded();
+    } finally {
+      // A disposed folder access leaves its root ended (t2c): none outlives the test.
+      debugResetCoordination([root.path]);
+      await deleteTestFolder(root);
+    }
     // t3c: no version was resolved without its temp holding the bytes.
     expect(channel.resolveViolations, isEmpty);
   }
