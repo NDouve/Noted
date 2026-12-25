@@ -64,8 +64,9 @@ class BinderCopy {
   final String name;
 
   /// The folder held exactly this at every moment from [since] to [listedAt].
-  /// None is known while [since] is the later one: only a second listing with
-  /// nothing new shows that the first one's pages belong together. Several
+  /// None is known while [since] is the later one: only a second listing that names
+  /// no item shows that the first one's pages belong together, and that nothing
+  /// passed through meanwhile, as far as the remote reports it. Several
   /// folders were as their copies say at one moment when all these times overlap.
   final DateTime since;
   final DateTime listedAt;
@@ -404,7 +405,10 @@ class PullEngine {
       await _completeMoving();
       await _apply(view);
       if (binderRoot && _question == null) {
-        final same = before != null && before == _contentOf(view, j);
+        final same =
+            before != null &&
+            !fetched.isTouched &&
+            before == _contentOf(view, j);
         final since = j.since;
         // Never later than now, after the clock was set back.
         await _finish(j, asked, same && since != null ? min(since, asked) : got);

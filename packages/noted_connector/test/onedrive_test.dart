@@ -360,6 +360,41 @@ void main() {
     expect((await read(c)).$1, isNot('ok'));
   });
 
+  test('a restricted copy that went from folder to folder during the call isn\'t missed', () async {
+    microsoft.graph
+      ..addFile('Noted/Work/$binderFileName', binderBytes('b3', 'Work'))
+      ..addFile('Noted/Work/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is yellow.', ai: 'sealed')));
+    final c = await connected(folders: ['Noted/Trips', 'Noted/Taxes', 'Noted/Work']);
+    expect((await read(c)).$1, 'no_such_page');
+    final graph = microsoft.graph;
+    final a = graph.idOf('Noted/Taxes'), b = graph.idOf('Noted/Work');
+    // Graph says of a folder that an item left it as that it was deleted.
+    void move(String from, String to) {
+      graph
+        ..logRaw({'id': graph.idOf('$from/$lisbon.canvas'), 'deleted': <String, Object?>{}})
+        ..move('$from/$lisbon.canvas', to);
+    }
+
+    var round = 0, moves = 0;
+    final first = [Completer<void>(), Completer<void>()];
+    graph.slow = (path) async {
+      clock.time = clock.time.add(const Duration(seconds: 1));
+      if (!path.endsWith('/delta')) return;
+      final isA = path.contains('/$a/'), isB = path.contains('/$b/');
+      if (!isA && !isB || round > 1) return;
+      // The first round lists A and then B, the second one B and then A. The copy is
+      // always in the folder that is listed later, until that is.
+      if (isA == (round == 0)) return first[round].complete();
+      await first[round].future;
+      await Future<void>.delayed(Duration.zero);
+      round == 0 ? move('Noted/Work', 'Noted/Taxes') : move('Noted/Taxes', 'Noted/Work');
+      moves++;
+      round++;
+    };
+    final (status, data) = await read(c);
+    expect((status, data.contains('yellow'), moves), ('no_such_page', false, 2));
+  });
+
   group('offlineRead', () {
     test('the copy is served with its age, however old, and says what isn\'t in it', () async {
       final c = await connected();

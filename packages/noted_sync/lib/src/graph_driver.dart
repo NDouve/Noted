@@ -84,6 +84,7 @@ class GraphDriver implements RemoteDriver {
     GraphGone? resync;
     var resyncs = 0;
     var rootDeleted = false;
+    var isTouched = false;
 
     Future<bool> seed() async {
       final RemoteItem root;
@@ -141,6 +142,8 @@ class GraphDriver implements RemoteDriver {
               }
               continue;
             }
+            // Also one that is unknown here: it came and went between two listings.
+            if (!it.isRoot) isTouched = true;
             if (it.deleted) {
               working.remove(it.id);
               continue;
@@ -234,6 +237,7 @@ class GraphDriver implements RemoteDriver {
       cursor: deltaLink,
       endpoint: endpoint ?? 'folder',
       seq: seq,
+      isTouched: binderRoot && isTouched,
       resync: resync == null
           ? null
           : RemoteResync(uploadDifferences: resync.uploadDifferences),

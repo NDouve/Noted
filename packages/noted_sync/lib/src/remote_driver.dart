@@ -106,9 +106,15 @@ class RemoteFetch {
     required this.seq,
     this.resync,
     this.issues = const [],
+    this.isTouched = false,
   });
 
   final Map<String, RemoteEntry> map;
+
+  /// Whether the listing named anything but the root itself, so that something may
+  /// have been in the folder since the last one that [map] doesn't show. Said only
+  /// for a binder's own folder.
+  final bool isTouched;
 
   /// Where the next fetch starts (Graph's delta link).
   final String cursor;

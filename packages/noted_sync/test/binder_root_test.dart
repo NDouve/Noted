@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_sync/noted_sync.dart';
 
+import 'fake_graph.dart';
 import 'harness.dart';
 
 /// `binderRoot`: the root of the pull is one binder's own folder.
@@ -220,6 +221,41 @@ void main() {
     h.clock.advance(const Duration(days: -1));
     expect(await known(), isTrue);
   });
+
+  for (final (what, pass) in <(String, void Function(FakeGraph g))>[
+    (
+      'a page that came and went',
+      (g) => g
+        ..addFile('Trips/b.canvas', b('b'))
+        ..delete('Trips/b.canvas'),
+    ),
+    (
+      'the deletion of an item nobody knows',
+      (g) => g.logRaw({'id': 'unknown', 'deleted': <String, dynamic>{}}),
+    ),
+    ('a page that was only touched', (g) => g.touch('Trips/a.canvas')),
+  ]) {
+    test('$what between two equal listings: what is known starts anew', () async {
+      h.fake.addFile('Trips/a.canvas', b('a1'));
+      h.fake.onAnyRequest = () => h.clock.advance(const Duration(seconds: 1));
+      await h.round();
+      await h.round();
+      final before = h.engine.binderCopy!;
+      expect(before.since.isAfter(before.listedAt), isFalse);
+      pass(h.fake);
+      await h.round();
+      final after = h.engine.binderCopy!;
+      expect(await copy(), {'a.canvas': 'a1'});
+      expect(after.since.isAfter(before.listedAt), isTrue);
+      expect(after.since.isAfter(after.listedAt), isTrue);
+      await h.round();
+      expect(h.engine.binderCopy!.since, after.since);
+      expect(
+        h.engine.binderCopy!.since.isAfter(h.engine.binderCopy!.listedAt),
+        isFalse,
+      );
+    });
+  }
 
   test('a removed page leaves the copy at once, and its file when the guard '
       'question is answered', () async {

@@ -335,6 +335,7 @@ In setup, choose OneDrive as the storage, sign in, then choose the binder folder
 - **A call** first asks OneDrive for changes and waits at most three minutes. A page that got a restriction on OneDrive is read no more from then on.
 - **Out of reach.** The answer comes from the copy, however old, and says when it was made and that later changes, new restrictions included, aren't in it. A copy whose last round didn't finish is never served: the call answers `storage_unavailable`. So does every call while Microsoft takes no sign-in, until the owner signs in again.
 - **Refused.** When Microsoft refuses to list a chosen folder, every call answers `storage_unavailable`, also offline and after a restart, until that folder could be listed again: the others may hold a copy of a page that is restricted in it. Too many requests, a fault at Microsoft and no network aren't refusals.
+- **Several folders** are read as they were at one moment. A folder counts as unchanged between two looks only when OneDrive names no item in it, not even a removed one. A page that passes through a folder in between without OneDrive ever naming it isn't noticed.
 - **Removed on OneDrive, removed here**, however many at once: the server has nobody to ask.
 - **Sign-out**, another account, or a folder that isn't chosen any more ends what is served from it at once, then deletes its copy. Only files the server made are deleted; anything else stays and is named in setup. Another account starts with no folders and no permissions.
 
