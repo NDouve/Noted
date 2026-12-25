@@ -28,8 +28,9 @@ const double collectionCellPadding = 6;
 TextStyle collectionCellStyle(BuildContext context) =>
     NotedTypography.of(context).numeric.copyWith(color: Theme.of(context).colorScheme.onSurface);
 
-// More of a long text can't be seen in a cell, and would be laid out.
-String _short(String text) => (text.length > 300 ? text.substring(0, 300) : text).replaceAll(RegExp(r'[\r\n]+'), ' ');
+/// [text] on one line, for a cell. More of a long one can't be seen there, and
+/// would be laid out.
+String oneLineOf(String text) => (text.length > 300 ? text.substring(0, 300) : text).replaceAll(RegExp(r'[\r\n]+'), ' ');
 
 /// What a cell shows, without its place. Forms and cards can show it too.
 class CollectionValue extends StatelessWidget {
@@ -48,7 +49,7 @@ class CollectionValue extends StatelessWidget {
     final style = collectionCellStyle(context);
     Widget line(String text, {TextStyle? as, TextAlign? align}) => isWhole
         ? Text(text, style: as ?? style)
-        : Text(_short(text), maxLines: 1, overflow: TextOverflow.ellipsis, style: as ?? style, textAlign: align);
+        : Text(oneLineOf(text), maxLines: 1, overflow: TextOverflow.ellipsis, style: as ?? style, textAlign: align);
     Widget marked(IconData icon, Color color, Widget child) => Row(
       crossAxisAlignment: isWhole ? CrossAxisAlignment.start : CrossAxisAlignment.center,
       children: [
@@ -149,9 +150,9 @@ class _Chip extends StatelessWidget {
 /// What a screen reader says of a value.
 String valueLabel(CollectionField field, CollectionCell cell) => switch (cell) {
   BlankCell() => field.type == CollectionFieldType.checkbox ? 'No' : 'Blank',
-  KeptCell(:final text) => "${_short(text)}, doesn't fit the field",
+  KeptCell(:final text) => "${oneLineOf(text)}, doesn't fit the field",
   UnreadableCell() => 'From a newer version of Noted',
-  _ => _short(cell.text),
+  _ => oneLineOf(cell.text),
 };
 
 /// One cell of a table.

@@ -57,6 +57,7 @@ void main() {
     CollectionTool.moveRecordUp,
     CollectionTool.moveRecordDown,
     CollectionTool.openLink,
+    CollectionTool.group,
   };
   for (final tool in CollectionTool.values.toSet().difference(off)) {
     testWidgets('the command ${tool.label}', (t) async {

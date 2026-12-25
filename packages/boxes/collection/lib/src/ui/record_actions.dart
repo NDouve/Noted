@@ -4,7 +4,8 @@
 
 import '../../collection_model.dart';
 
-/// What every way to show records asks of its box: a table, a form.
+/// What every way to show records asks of its box: a table, cards, a
+/// form.
 abstract interface class RecordActions {
   /// Opens an editor on the active cell, or turns its checkbox over.
   void edit();

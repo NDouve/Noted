@@ -4,6 +4,7 @@
 
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -97,6 +98,13 @@ final CollectionData _filtered = changed(
   ),
 ).data;
 
+/// [_tools] as cards by their kind.
+final CollectionData _cards = () {
+  final two = changed(on(_tools).commitText('r3', 'kind', 'Saw')).data;
+  final added = changed(on(two).addView('Cards', CollectionViewKind.cards));
+  return changed(on(changed(on(added.data).setGroup(added.item!, 'kind')).data).deleteView('v')).data;
+}();
+
 Future<void> _loadFonts() async {
   final loader = FontLoader('Inter');
   for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
@@ -159,10 +167,33 @@ void main() {
     }, skip: skip);
 
     testWidgets('a new box, $look', (t) async {
-      final w = await open(t, codec.create(), size: const Size(640, 200));
+      final w = await open(t, codec.create(), size: newCollectionBoxSize, window: const Size(700, 420));
       w.c.select(w.id);
       await t.pump();
       await matches('new_$look');
+    }, skip: skip);
+
+    testWidgets('a new box on a phone, $look', (t) async {
+      await open(t, codec.create(), size: const Size(330, 480), window: const Size(370, 520), touch: true);
+      await matches('new_phone_$look');
+    }, skip: skip);
+
+    testWidgets('cards in groups, $look', (t) async {
+      final w = await open(t, _cards, size: const Size(700, 520), window: const Size(760, 580));
+      await w.clickAt(t.getCenter(find.byKey(const ValueKey('collection-card-r1'))), buttons: kSecondaryButton);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      await matches('cards_$look');
+    }, skip: skip);
+
+    testWidgets('cards on a phone, and their groups, $look', (t) async {
+      final w = await open(t, _cards, size: const Size(330, 420), window: const Size(370, 480), touch: true);
+      await matches('cards_phone_$look');
+      await t.tap(find.byKey(const ValueKey('collection-card-r1')));
+      await w.settle();
+      await w.key(LogicalKeyboardKey.escape);
+      await w.run(CollectionTool.group);
+      await matches('cards_group_$look');
     }, skip: skip);
 
     testWidgets('on a phone, $look', (t) async {

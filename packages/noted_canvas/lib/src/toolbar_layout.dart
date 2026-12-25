@@ -395,6 +395,7 @@ const ToolbarLayout collectionTools = [
     'noted.collection.sortAscending',
     'noted.collection.sortDescending',
     'noted.collection.clearSort',
+    'noted.collection.group',
     'noted.collection.fields',
   ],
   [
@@ -408,6 +409,7 @@ const ToolbarLayout collectionTools = [
   ],
   [
     'noted.collection.addView',
+    'noted.collection.addCardsView',
     'noted.collection.addFormView',
     'noted.collection.renameView',
     'noted.collection.moveViewLeft',

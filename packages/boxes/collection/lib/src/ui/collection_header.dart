@@ -20,8 +20,16 @@ const double collectionNarrowWidth = 400;
 
 /// A button of the shown view: its filter, sort or fields. [count] is how much
 /// of it is set; over 0 the button is marked, with the count, and [state] says
-/// it in words.
-typedef HeaderAction = ({String id, String label, IconData icon, int count, String state, VoidCallback onTap});
+/// it in words. Without [hasCount] only the mark shows.
+typedef HeaderAction = ({
+  String id,
+  String label,
+  IconData icon,
+  int count,
+  bool hasCount,
+  String state,
+  VoidCallback onTap,
+});
 
 /// The views of a box, its search and its record count, over the records.
 ///
@@ -332,7 +340,7 @@ class CollectionHeaderState extends State<CollectionHeader> {
     ValueKey('collection-${action.id}'),
     action.onTap,
     count: action.count,
-    showsCount: true,
+    showsCount: action.hasCount,
   );
 
   // It is marked when anything in it is.

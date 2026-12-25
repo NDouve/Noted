@@ -7,9 +7,11 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../../collection_model.dart';
+import 'card_geometry.dart';
 import 'collection_box_view.dart';
 import 'collection_scrollbar.dart' show collectionScrollbarSize;
 import 'collection_tools.dart';
+import 'record_cards.dart' show cardFieldCount, cardSizes;
 import 'table_geometry.dart';
 
 /// The size of a new Collection box, in page units.
@@ -70,6 +72,9 @@ final class CollectionModule extends BoxModule<CollectionData> {
   static const Size minTemplateSize = Size(320, 200);
   static const Size maxTemplateSize = Size(960, 640);
 
+  // The width of a box of cards: three beside each other.
+  static const double _cardsWidth = 3 * (collectionCardWidth + collectionCardGap) + collectionCardGap;
+
   /// The columns and records of the first view.
   @override
   Size? templateSize(CollectionData data, Size current) {
@@ -77,17 +82,30 @@ final class CollectionModule extends BoxModule<CollectionData> {
     if (view == null) return null;
     const row = 28.0, header = 32.0;
     final shown = data.fieldsIn(view);
-    final (width, height) = view.kind == CollectionViewKind.form
-        // The bar, and a label over each value.
-        ? (420.0, header + 30 + 24 + shown.length * 64)
-        : (
-            48 + collectionOpenWidth + TableGeometry(shown).width + collectionScrollbarSize,
-            header + (data.records.length + 1) * row + collectionScrollbarSize,
-          );
+    final (width, height) = switch (view.kind) {
+      // The bar, and a label over each value.
+      CollectionViewKind.form => (420.0, header + 30 + 24 + shown.length * 64),
+      CollectionViewKind.cards => (_cardsWidth, header + _cardsHeight(data, view, shown.length)),
+      CollectionViewKind.table => (
+        48 + collectionOpenWidth + TableGeometry(shown).width + collectionScrollbarSize,
+        header + (data.records.length + 1) * row + collectionScrollbarSize,
+      ),
+    };
     return Size(
       width.clamp(minTemplateSize.width, maxTemplateSize.width),
       height.clamp(minTemplateSize.height, maxTemplateSize.height),
     );
+  }
+
+  static double _cardsHeight(CollectionData data, CollectionView view, int shown) {
+    final groups = groupedRecords(data, view, [for (final record in data.records) record.id]);
+    return CardGeometry(
+      groups: groups == null ? [data.records.length] : [for (final group in groups) group.records.length],
+      hasHeadings: groups != null,
+      width: _cardsWidth,
+      sizes: cardSizes(cardFieldCount(shown, isGrouped: groups != null)),
+      canAdd: true,
+    ).height;
   }
 
   @override

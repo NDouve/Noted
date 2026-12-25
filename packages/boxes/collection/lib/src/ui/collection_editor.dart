@@ -233,6 +233,27 @@ final class CollectionEditor extends ChangeNotifier {
   // the sort say, until the selection goes to another one or the view changes.
   Set<String> _staying = const {};
 
+  /// The shown records under the choices that group the cards; null when they
+  /// have no groups. [records] has them in the same order.
+  List<({CollectionChoice? choice, List<String> records})>? get groups => _groups;
+  List<({CollectionChoice? choice, List<String> records})>? _groups;
+
+  // The shown records as the filter and the sort give them.
+  List<String> _ungrouped = const [];
+
+  /// Whether the shown records at [row] and [other] are in one group, or there
+  /// are no groups.
+  bool isOneGroup(int row, int other) {
+    final groups = _groups;
+    if (groups == null) return true;
+    int groupOf(int row) {
+      var left = row;
+      return groups.indexWhere((group) => (left -= group.records.length) < 0);
+    }
+
+    return groupOf(row) == groupOf(other);
+  }
+
   Map<String, int>? _rows;
 
   /// The place of a record among the shown ones, or -1.
@@ -250,6 +271,7 @@ final class CollectionEditor extends ChangeNotifier {
     }
     if (_draft case final draft?) _draftField = _data.field(draft.field) ?? _draftField;
     final view = this.view, before = _records, ids = _ids;
+    _groups = null;
     if (view == null) {
       _records = const [];
       _fields = const [];
@@ -257,7 +279,8 @@ final class CollectionEditor extends ChangeNotifier {
       queries++;
       if (_staying.isNotEmpty) _staying = {..._staying.where((id) => _data.placeOf(id) >= 0)};
       _fields = _data.fieldsIn(view);
-      _records = shownRecords(
+      final previous = _ungrouped;
+      _records = _ungrouped = shownRecords(
         _data,
         view,
         today: module.clock(),
@@ -267,9 +290,11 @@ final class CollectionEditor extends ChangeNotifier {
         previous: _staying.isEmpty
             ? const []
             : isSorted
-            ? before
+            ? previous
             : [for (final record in _data.records) record.id],
       );
+      if (view.kind == CollectionViewKind.cards) _groups = groupedRecords(_data, view, _records);
+      if (_groups case final groups?) _records = [for (final group in groups) ...group.records];
     }
     _rows = null;
     _selection = _placed(ids, _selection, before);
@@ -299,8 +324,18 @@ final class CollectionEditor extends ChangeNotifier {
 
   // Form ---------------------------------------------------------------------------
 
-  /// Whether one record shows, the active one, as a form.
-  bool get isForm => _isOpen || view?.kind == CollectionViewKind.form;
+  /// Whether one record shows, the active one, as a form. Cards have no
+  /// editor, so a draft that is open there, because its own view was deleted
+  /// elsewhere, has the form's.
+  bool get isForm => _isOpen || switch (view?.kind) {
+    CollectionViewKind.form => true,
+    CollectionViewKind.cards => _draft != null,
+    _ => false,
+  };
+
+  /// Whether the records show as cards. The selection is one record then, and
+  /// no field is active.
+  bool get isCards => !isForm && view?.kind == CollectionViewKind.cards;
 
   /// Whether that is over a view of another kind.
   bool get isRecordOpen => _isOpen;
@@ -355,7 +390,10 @@ final class CollectionEditor extends ChangeNotifier {
   String? _fieldAt(int column) => column >= 0 && column < _fields.length ? _fields[column].$1.id : null;
 
   String? get activeRecord => _recordAt(_selection.row);
-  CollectionField? get activeField => _selection.column < _fields.length ? _fields[_selection.column].$1 : null;
+
+  /// The field of the active cell; null without one, as in cards.
+  CollectionField? get activeField =>
+      !isCards && _selection.column < _fields.length ? _fields[_selection.column].$1 : null;
 
   /// The value of the active cell; null without one.
   CollectionCell? get activeCell {
@@ -417,6 +455,7 @@ final class CollectionEditor extends ChangeNotifier {
   bool select(TableSelection to, {bool show = true}) {
     // A form shows one record, and what is done to the selection shows there.
     if (isForm) to = TableSelection(to.row, to.column);
+    if (isCards) to = TableSelection(to.row, 0);
     final ids = _idsOf(to), before = _records;
     if (!commitDraft()) return false;
     // The write may have moved or taken what was meant.

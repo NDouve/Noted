@@ -49,6 +49,46 @@ void main() {
       expect(find.byKey(const ValueKey('collection-start-empty')), findsOneWidget);
     });
 
+    for (final start in CollectionStart.values) {
+      testWidgets('begins as ${start.label}: one step, no records, and it can be worked in at once', (t) async {
+        final w = await open(t, codec.create());
+        final point = find.byKey(ValueKey('collection-start-${start.name}'));
+        expect(find.descendant(of: point, matching: find.text(start.label)), findsOneWidget);
+        await t.tap(point, kind: PointerDeviceKind.mouse);
+        await w.settle();
+        expect(w.saved.fields.map((field) => field.name), start.make().fields.map((field) => field.name));
+        expect(w.saved.records, isEmpty);
+        expect(w.editor.view!.id, w.saved.views.first.id);
+        await w.clickAt(t.getCenter(find.byKey(const ValueKey('collection-add-record'))));
+        await w.settle();
+        expect(w.saved.records, hasLength(1));
+        w.c
+          ..undo()
+          ..undo();
+        await w.settle();
+        expect((w.c.canUndo, point.evaluate().length), (false, 1));
+      });
+    }
+
+    testWidgets('a start picked once the box has content from elsewhere changes nothing', (t) async {
+      final w = await open(t, codec.create());
+      w.outsideEdit((c) => c.start(CollectionStart.contacts.make()));
+      final before = w.saved;
+      await t.tap(find.byKey(const ValueKey('collection-start-inventory')), kind: PointerDeviceKind.mouse);
+      await w.settle();
+      expect((w.saved, w.notice != null), (before, true));
+      expect(find.byKey(recordTableKey), findsOneWidget);
+    });
+
+    testWidgets('the starting points go on a phone with text at 200 %', (t) async {
+      final w = CollectionWorld(t, codec.create(), size: const Size(330, 400));
+      await w.pump(touch: true, text: 2);
+      expect(t.takeException(), isNull);
+      final last = find.byKey(const ValueKey('collection-start-paste'));
+      await t.ensureVisible(last);
+      expect((last.hitTestable().evaluate().length, t.getSize(last).height >= 44), (1, true));
+    });
+
     testWidgets('takes pasted rows, the first as names, and says what was left out', (t) async {
       final w = await open(t, codec.create());
       w.clipboard = 'Tool\tPower\r\nJigsaw\t650\r\n\t\r\nDrill\t800\r\n';

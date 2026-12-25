@@ -10,6 +10,7 @@ import 'package:noted_box_collection/noted_box_collection.dart';
 import 'package:noted_box_collection/src/ui/cell_editor.dart';
 import 'package:noted_box_collection/src/ui/collection_box_view.dart';
 import 'package:noted_box_collection/src/ui/collection_editor.dart';
+import 'package:noted_box_collection/src/ui/record_cards.dart';
 import 'package:noted_box_collection/src/ui/record_table.dart';
 import 'package:noted_box_collection/src/ui/table_selection.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -23,6 +24,7 @@ export 'package:noted_box_collection/src/ui/collection_cell_view.dart';
 export 'package:noted_box_collection/src/ui/collection_dialogs.dart';
 export 'package:noted_box_collection/src/ui/collection_editor.dart';
 export 'package:noted_box_collection/src/ui/collection_header.dart';
+export 'package:noted_box_collection/src/ui/record_cards.dart';
 export 'package:noted_box_collection/src/ui/record_table.dart';
 
 /// The Collection codec, which counts what the page does with it.
@@ -184,6 +186,7 @@ final class CollectionWorld {
   CollectionBoxViewState get state => t.state(find.byType(CollectionBoxView));
   CollectionEditor get editor => state.editor;
   RecordTableState get table => state.table;
+  RecordCardsState get cards => state.cards;
   BoxRecord get record => c.page.node(id)! as BoxRecord;
   CollectionData get saved => const CollectionCodec().decode(record.data!.decode(), 1);
   CommandRegistry get commands => canvas.currentState!.commands;

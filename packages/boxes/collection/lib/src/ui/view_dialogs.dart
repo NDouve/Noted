@@ -55,6 +55,12 @@ Future<void> showSortDialog(BuildContext context, CollectionEditor editor, Strin
   builder: (_) => _SortDialog(editor: editor, view: view),
 );
 
+/// Picks the choice field that groups the cards of the view [view].
+Future<void> showGroupDialog(BuildContext context, CollectionEditor editor, String view) => showDialog<void>(
+  context: context,
+  builder: (_) => _GroupDialog(editor: editor, view: view),
+);
+
 /// Shows, hides and orders the fields in the view [view], and orders those of
 /// the box.
 Future<void> showFieldsDialog(BuildContext context, CollectionEditor editor, String view) => showDialog<void>(
@@ -714,6 +720,90 @@ class _SortDialogState extends State<_SortDialog> {
               isProblem: true,
             ),
         ],
+      ),
+    );
+  }
+}
+
+// Group ---------------------------------------------------------------------------
+
+class _GroupDialog extends StatefulWidget {
+  const _GroupDialog({required this.editor, required this.view});
+
+  final CollectionEditor editor;
+  final String view;
+
+  @override
+  State<_GroupDialog> createState() => _GroupDialogState();
+}
+
+class _GroupDialogState extends State<_GroupDialog> {
+  String? _problem;
+
+  // The one that is picked is written at once.
+  void _pick(String? field) {
+    final problem = widget.editor.writeFromDialog(
+      (commands) => commands.setGroup(widget.view, field),
+      isNewOrder: true,
+    );
+    if (problem != null) return setState(() => _problem = problem);
+    widget.editor.reveal();
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) => BoxListener(
+    listenable: widget.editor,
+    builder: (context) {
+      final data = widget.editor.data, view = data.view(widget.view);
+      final fields = data.fields.where((field) => field.type == CollectionFieldType.choice);
+      final now = fields.where((field) => field.id == view?.group).firstOrNull?.id;
+      return CollectionDialog(
+        title: 'Group "${view?.name ?? ''}"',
+        problem: _problem ?? (view == null ? _viewGone : null),
+        slivers: [
+          if (view != null)
+            SliverList.list(
+              children: [
+                _row(context, null, 'No groups', isOn: now == null),
+                for (final field in fields) _row(context, field.id, 'By ${field.name}', isOn: field.id == now),
+                if (fields.isEmpty)
+                  DialogNote('A field of the type ${CollectionFieldType.choice.label} groups cards. There is none.'),
+              ],
+            ),
+        ],
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel'))],
+      );
+    },
+  );
+
+  Widget _row(BuildContext context, String? field, String label, {required bool isOn}) {
+    final metrics = NotedMetrics.of(context), scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      container: true,
+      inMutuallyExclusiveGroup: true,
+      checked: isOn,
+      label: label,
+      onTap: () => _pick(field),
+      excludeSemantics: true,
+      child: InkWell(
+        key: ValueKey('collection-group-by-${field ?? ''}'),
+        autofocus: isOn,
+        onTap: () => _pick(field),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: metrics.touch ? metrics.touchTarget : metrics.rowSize),
+          child: Row(
+            children: [
+              Icon(
+                isOn ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+                size: metrics.icon,
+                color: isOn ? scheme.primary : scheme.onSurfaceVariant,
+              ),
+              SizedBox(width: metrics.space2),
+              Expanded(child: Text(label, style: NotedTypography.of(context).body)),
+            ],
+          ),
+        ),
       ),
     );
   }
