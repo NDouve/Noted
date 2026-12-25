@@ -924,6 +924,150 @@ extension NotebookFolders on Notebook {
     }
   }
 
+  // Discovery and what recovery keeps (option B of the refused binder) ---------
+
+  /// The binders discovery found and didn't list, because recovery keeps edits for their
+  /// folder or a folder in it, or can't be read: an entry names a folder, not a binder, so
+  /// listed by itself a binder that just arrived there would take in another one's edits.
+  List<KeptEditsHold> get keptEditsHolds => [
+    for (final h in _keptHolds.values)
+      if (!_binders.keys.any((p) => Notebook._key(p) == Notebook._key(h.path)) && !_removedBinders.contains(h.id))
+        KeptEditsHold._(h.path, h.title.trim().isEmpty ? _folderName(h.path) : h.title.trim(), NotebookFolders._pagesOf(_editsKeptIn(h.path)), h.why),
+  ];
+
+  // The edits kept for the folder [path] and those in it, but for one that is listed on its
+  // own: that one's are its own to replay.
+  List<RecoveryEntry> _editsKeptIn(String path) => [
+    for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[])
+      if (FolderReservations.within(e.folder, path) && _locOfFolder(e.folder) == null) e,
+  ];
+
+  static int _pagesOf(List<RecoveryEntry> entries) => {for (final e in entries) (Notebook._key(e.folder), e.pageId)}.length;
+
+  static String _pagesText(int n) => n == 1 ? '1 page' : '$n pages';
+
+  void _setKeptHold(String path, ({String id, String path, String title, String? why})? hold) {
+    final key = Notebook._key(path);
+    if (_keptHolds[key] == hold) return;
+    hold == null ? _keptHolds.remove(key) : _keptHolds[key] = hold;
+    if (!_disposed) notifyListeners();
+  }
+
+  // Lists the binder [id] that discovery found in [path], unless recovery keeps something for
+  // the folder: asked first, and again in the step that lists it. The caller has the folder's
+  // claim and runs in the check queue.
+  Future<void> _listFound(String id, String path) async {
+    if (_namers > 0) {
+      // A new folder is being named, which reading recovery here would upset: looked at again after it.
+      final named = _naming;
+      _spawnOutside(() => unawaited(named.then((_) => discoverBinders())));
+      return;
+    }
+    String? why;
+    for (var n = 0; n < 3; n++) {
+      why = null;
+      final FolderReservations? kept;
+      try {
+        kept = await inNamingTurn(_reservationsForNames);
+      } on NotebookException catch (e) {
+        why = e.message;
+        break;
+      }
+      if (_disposed) return;
+      if (kept?.reserves(path) ?? false) break;
+      await _binderSeam('found-kept-read', path);
+      var changed = false;
+      final r = await _listBinder(
+        path,
+        found: true,
+        expectId: id,
+        mayList: () => !(changed = kept != null && !_reservationsHold(kept)),
+      );
+      if (!changed) {
+        if (r.refused != null) debugPrint('Found binder in $path not added: ${r.refused}');
+        return _setKeptHold(path, null);
+      }
+      why = Notebook._keptEditsRefusal.message; // recovery changed meanwhile: asked again
+    }
+    if (_disposed) return;
+    final read = _candidateReads['$path${Platform.pathSeparator}$binderFileName']?.read;
+    _setKeptHold(path, (id: id, path: path, title: read?.title ?? '', why: why));
+  }
+
+  KeptEditsHold _holdAt(String path) =>
+      keptEditsHolds.where((h) => Notebook._key(h.path) == Notebook._key(path)).firstOrNull ??
+      (throw const NotebookException('That binder is not there any more.'));
+
+  /// Opens the binder held at [path] (see [keptEditsHolds]) as Open binder… does, which puts
+  /// what is kept for the folder back into it: asks first.
+  Future<void> openHeldBinder(String path) async {
+    final hold = _holdAt(path);
+    final id = _keptHolds[Notebook._key(path)]!.id;
+    final says = hold.pages > 0
+        ? 'Noted keeps unsaved edits for ${_pagesText(hold.pages)} of this folder.'
+        : 'Noted may keep unsaved edits for this folder.';
+    if (!await _ask(UserQuestion.openWithKeptEdits, says) || _disposed) return;
+    if ((await _readCandidate('$path${Platform.pathSeparator}$binderFileName')).id != id) {
+      _spawnOutside(() => unawaited(discoverBinders()));
+      throw const NotebookException("The binder in that folder has changed or can't be read now. Try again.");
+    }
+    final section = await addBinderChecked(path, create: false);
+    _setKeptHold(path, null);
+    if (section.section.available) showCover(section.section.path);
+  }
+
+  /// Deletes the edits kept for the folder of the binder held at [path], after asking: exactly
+  /// those there when it asked. The binder is listed by the look that follows.
+  Future<void> discardFolderEdits(String path) async {
+    _holdAt(path);
+    final rec = _recovery;
+    final entries = _editsKeptIn(path);
+    if (rec == null || entries.isEmpty) {
+      throw const NotebookException("The edits kept for this folder can't be read now, so they can't be discarded.");
+    }
+    const busy = NotebookException('Noted is still working on a page of this folder. Try again in a moment.');
+    final pages = {for (final e in entries) e.pageId};
+    if (pages.any((p) => _isBusy(p))) throw busy;
+    final what = entries.any((e) => e.ai != null) ? 'The unsaved edits and AI writes' : 'The unsaved edits';
+    if (!await _ask(UserQuestion.discardFolderEdits, '$what Noted keeps for ${_pagesText(_pagesOf(entries))} of this folder')) return;
+    if (_disposed) return;
+    if (pages.any((p) => _isBusy(p))) throw busy;
+    for (final p in pages) {
+      _busy[p] = Notebook._busyDiscarding;
+    }
+    var left = false;
+    final deleted = <RecoveryEntry>[];
+    try {
+      if (_lockProblem() case final problem?) throw NotebookException("Couldn't discard the kept edits: $problem");
+      await rec.transaction((tx) async {
+        for (final e in entries) {
+          // Listed since the question was asked: they are that binder's now.
+          if (_disposed || _locOfFolder(e.folder) != null || !await _deleteExactly(rec, tx, e)) {
+            left = true;
+          } else {
+            deleted.add(e);
+          }
+        }
+      });
+    } on NotebookException {
+      rethrow;
+    } on Object catch (e) {
+      throw NotebookException("Couldn't discard the kept edits: ${describeError(e)}", needsAction: true);
+    } finally {
+      for (final p in pages) {
+        _free(p, Notebook._busyDiscarding);
+      }
+      for (final e in deleted) {
+        _forgetAi(e.gen);
+        _replayProblems.remove(Notebook._entryKey(e));
+      }
+    }
+    if (_disposed) return;
+    await _recoverPending(); // the list follows the files as they are now
+    if (!_disposed) await discoverBinders();
+    if (left) throw const NotebookException("Some of the kept edits have changed or can't be read now, so they were kept.");
+  }
+
   // The one folder beside [from] that holds the binder [id], or null: none, more
   // than one, or one of them can't be told now (not listed, not read, not
   // downloaded, or more of them than Noted looks at).
@@ -1448,4 +1592,26 @@ class _FolderRename {
 
   // Past the move: the folder may be watched again.
   bool over = false;
+}
+
+/// A binder discovery found and didn't list (see [NotebookFolders.keptEditsHolds]).
+class KeptEditsHold {
+  const KeptEditsHold._(this.path, this.title, this.pages, this._why);
+
+  final String path;
+  final String title;
+
+  /// How many pages of the folder have edits kept; 0 when that can't be told.
+  final int pages;
+
+  // Why recovery couldn't be asked, or null.
+  final String? _why;
+
+  /// Why the binder wasn't added, for its row.
+  String get reason {
+    final why = _why;
+    if (why != null) return "The binder in $path wasn't added by itself. $why";
+    final what = pages == 0 ? 'edits for this folder' : 'edits for ${NotebookFolders._pagesText(pages)} of this folder';
+    return "Noted keeps unsaved $what, so the binder in $path wasn't added by itself. Noted can't tell whether they were made in this binder.";
+  }
 }

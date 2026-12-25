@@ -397,6 +397,13 @@ enum UserQuestion {
   /// Deleting an AI write held back, from its row under "Can't open". True:
   /// delete.
   discardHeldAiWrite,
+
+  /// Opening a binder whose folder recovery keeps edits for (the title says so). True: open
+  /// it, which puts them back into it.
+  openWithKeptEdits,
+
+  /// Discarding all the edits kept for a folder (the title says which). True: discard.
+  discardFolderEdits,
 }
 
 /// A page whose edits were put in recovery on leaving it: the window shows a

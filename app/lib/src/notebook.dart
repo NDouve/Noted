@@ -2910,6 +2910,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Set<String> _renameRuns = {};
   int _folderWork = 0; // see [holdingFolderNames]
   int _openAsked = 0; // goes up with each open(): only the last one that waited goes on
+  // Binders found in a folder recovery keeps edits for, by folder key (see [keptEditsHolds]).
+  final Map<String, ({String id, String path, String title, String? why})> _keptHolds = {};
   // Titles typed for pages whose folder is away, by page id (see [holdTitle]).
   final Map<String, ({String title, String was})> _heldTitles = {};
   // The title field of the open page, and whether a missing binder waits for a draft (see [_waitForDraft]).
@@ -10026,12 +10028,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // the same holds for it, and a folder that holds anything else is refused and
   // left as it is. A folder with no binder file is refused, unless its claim
   // [making] is given: then one is made, if recovery keeps nothing for the folder.
+  // [mayList] is asked last, in the step that lists it: false lists nothing.
   Future<({BinderSection? section, bool added, bool wasRemoved, String? refused})> _listBinder(
     String path, {
     required bool found,
     String? expectId,
     String? made,
     FolderClaim? making,
+    bool Function()? mayList,
   }) async {
     final key = _key(path);
     final own = made != null;
@@ -10083,6 +10087,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return none(refused: 'That folder has no binder. Use "New binder in another folder…" to make one.');
       }
       await _binderSeam('opened', path);
+      if (!(mayList?.call() ?? true)) {
+        _undoOpen(path);
+        return none();
+      }
       _binders[path] = section;
       _stewardCopiesListed(section); // rule 2: a counting copy is merged
       _recordBinderId(path, section.binder);
@@ -24923,6 +24931,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _capNotes = capNotes;
     _movedTo = movedTo;
     _duplicateIds = duplicates;
+    // One that is held stays until a complete pass doesn't find it any more.
+    final holds = _keptHolds.length;
+    if (rootsOk && readsOk) _keptHolds.removeWhere((key, _) => !adds.any((a) => _key(a.path) == key));
     // The upgrade closes when every root that exists was listed and every
     // candidate was read; only then does `binderIds` get written.
     var closed = false;
@@ -24932,7 +24943,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (recorded || closed) await _saveSettings();
     if (_disposed) return;
-    if (changed || recorded) notifyListeners();
+    if (changed || recorded || holds != _keptHolds.length) notifyListeners();
 
     if (rehomes.isNotEmpty) {
       final chain = _rehomeInTurn(rehomes);
@@ -25173,8 +25184,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final claim = _claimFolder(path, _FolderUse.adding);
     if (claim == null && _claims[NotebookFolders._claimKey(path)]?._use != _FolderUse.adding) return;
     try {
-      final r = await _listBinder(path, found: true, expectId: id);
-      if (r.refused != null) debugPrint('Found binder in $path not added: ${r.refused}');
+      await _listFound(id, path);
     } finally {
       claim?.release();
     }
