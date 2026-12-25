@@ -13,6 +13,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/onedrive_world.dart';
 import 'support/real_io.dart';
+import 'support/trouble_world.dart' show FailStore;
 
 void main() {
   late Directory root;
@@ -159,6 +160,53 @@ void main() {
 
     gate.complete();
     await settleNotebooks(under: w.top);
+  });
+
+  // A save that hung while its page was left runs on a chain of its own. It
+  // still writes after the notebook is disposed.
+  test('a save left behind on its page is still reported after the dispose', () async {
+    final pages = Directory('${root.path}/hung')..createSync();
+    final store = FailStore(pages);
+    final other = Notebook(
+      store,
+      buildModules(),
+      saveDelay: const Duration(hours: 1),
+      leaveSaveLimit: const Duration(milliseconds: 100),
+      recoveryDirectory: Directory('${root.path}/rec'),
+    );
+    final hold = Completer<void>();
+    final reached = Completer<void>();
+    addTearDown(() async {
+      if (!store.stall!.isCompleted) store.stall!.complete();
+      if (!hold.isCompleted) hold.complete();
+      if (!other.disposedForTest) other.dispose();
+      await settleNotebooks(notebooks: [other]);
+    });
+    store.stall = Completer<void>();
+    await other.load();
+    final id = other.currentId!;
+    store.stallId = id;
+    final next = await other.createPage();
+    await other.open(id);
+    other.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    await other.open(next); // gives up on the save, and keeps its edit
+    // Once it goes on, the save deletes what recovery kept for it: held there.
+    other.recoveryStoreForTest!.hook = (point) {
+      if (point != 'delete') return Future<void>.value();
+      if (!reached.isCompleted) reached.complete();
+      return hold.future;
+    };
+    store.stall!.complete();
+    await reached.future.timeout(const Duration(seconds: 20));
+    other.dispose();
+
+    expect(other.inFlightForTest, contains('save of page $id'));
+    await expectLater(
+      settleNotebooks(notebooks: [other], limit: const Duration(milliseconds: 300)),
+      throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('save of page $id'))),
+    );
+    hold.complete();
+    await settleNotebooks(notebooks: [other]);
   });
 
   test('deleteTestFolder lands the pending save first, then deletes the folder', () async {

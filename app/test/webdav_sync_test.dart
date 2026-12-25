@@ -21,6 +21,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_sync/noted_sync.dart';
 
 import '../../packages/noted_sync/test/fake_webdav.dart';
+import 'support/notebook_folder.dart';
 import 'support/webdav_world.dart';
 
 WebDavConnection _conn({
@@ -179,7 +180,7 @@ void main() {
           await t.runAsync(() async {
             w.nb.dispose();
             await w.fake?.close();
-            await w.top.delete(recursive: true);
+            await deleteTestFolder(w.top);
           });
         }
       });

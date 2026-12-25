@@ -16937,13 +16937,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (view.standing != AiEntryStanding.unfinished) return (no: _aiEntryAnswer(req, view), landed: null);
     final rec = _recovery;
     // Anything of the page in recovery that isn't in the file yet, a held back
-    // AI write included, may be this entry.
+    // AI write included, may be this entry. A merged conflict copy too, until
+    // it is retired: when an older page is put back, the copy is merged again
+    // and brings the entry back. Not one whose box is as the file has it and
+    // records no other version: it holds nothing of the entry.
+    bool nothingOfIt(RecoveryEntry e) {
+      if (e.consumed == null || onFile == null || _contentRevision(e.page, req.box) != onFile) return false;
+      final box = e.page.node(req.box);
+      return box is BoxRecord && !box.hasRecordedConflicts;
+    }
+
     final held =
         rec != null &&
         (rec.damagedAiOfPage(pageId).isNotEmpty ||
             rec.indexEntries.any(
               (e) =>
-                  e.pageId == pageId && !rec.isLanded(e.gen) && !_superseded.containsKey(e.gen) && !_consumedCopies.containsKey(e.gen),
+                  e.pageId == pageId &&
+                  !rec.isLanded(e.gen) &&
+                  !_superseded.containsKey(e.gen) &&
+                  !nothingOfIt(e),
             ));
     final settled = settleAiEntry(view.unfinished, onFile, held: held);
     return switch (settled.outcome) {
@@ -17638,6 +17650,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   String? get inFlightForTest {
     final parts = <String>[
       if (!_disposed) ?unsavedDescription,
+      // A save goes on after the dispose, also one left behind on a chain that
+      // was detached.
+      if (_disposed)
+        for (final w in _unfinished) '$w started and not finished',
       if (!_chain.isIdle) 'the save chain has a job queued or running',
       if (!_disposed && (_debounce.isNotEmpty || (_rootDebounce?.isActive ?? false))) 'a watcher debounce timer pending',
       for (final e in _flights.entries) '${e.key}${e.value > 1 ? ' x${e.value}' : ''} running',
