@@ -31,6 +31,9 @@ typedef _Leaf = ({
   int side,
   String key,
   String name,
+
+  /// Whether the next one is another volume of the same mesh at the same place.
+  bool sharesNext,
 });
 
 final class _ThreeMfReader {
@@ -172,26 +175,38 @@ final class _ThreeMfReader {
     _countVisits(volumes.length);
     final division = _divisions[object] ??= ThreeMfDivision(volumes, triangles);
     if (!division.fits) _notes.add(ModelNote.settings);
+    final shown = <({List<TriangleRange> ranges, String key, String name})>[];
     for (final (i, volume) in division.volumes.indexed) {
       final note = volume.leftOut;
       if (note != null) {
         _notes.add(note);
       } else {
-        _addLeaf(object, [(volume.first, volume.last + 1)], transform, '$key.v$i', volume.name);
+        shown.add((ranges: [(volume.first, volume.last + 1)], key: '$key.v$i', name: volume.name));
       }
     }
-    if (division.rest.isNotEmpty) _addLeaf(object, division.rest, transform, key, name);
-  }
-
-  void _addLeaf(ThreeMfObject object, List<TriangleRange> ranges, ModelTransform transform, String key, String name) {
-    if (_leaves.length == ModelLimits.parts) throw tooManyParts();
-    final triangles = ranges.fold(0, (sum, range) => sum + range.$2 - range.$1);
-    _triangles += triangles;
-    // A few triangles of a large mesh don't use all of its corners.
-    _vertices += math.min(object.vertices!.length ~/ 3, 3 * triangles);
+    if (division.rest.isNotEmpty) shown.add((ranges: division.rest, key: key, name: name));
+    if (_leaves.length + shown.length > ModelLimits.parts) throw tooManyParts();
+    var count = 0;
+    for (final (:ranges, key: _, name: _) in shown) {
+      count = ranges.fold(count, (sum, range) => sum + range.$2 - range.$1);
+    }
+    _triangles += count;
+    // The parts share the corners of the mesh, so they are counted once. A few
+    // triangles of a large mesh don't use all of them.
+    _vertices += math.min(object.vertices!.length ~/ 3, 3 * count);
     if (_triangles > _limits.triangles) throw tooManyTriangles(null, _limits.triangles);
     if (_vertices > _limits.vertices) throw tooManyCorners(null, _limits.vertices);
-    _leaves.add((object: object, ranges: ranges, transform: transform, side: transform.side, key: key, name: name));
+    for (final (i, (:ranges, :key, :name)) in shown.indexed) {
+      _leaves.add((
+        object: object,
+        ranges: ranges,
+        transform: transform,
+        side: transform.side,
+        key: key,
+        name: name,
+        sharesNext: i < shown.length - 1,
+      ));
+    }
   }
 
   void _countVisits(int more) {
@@ -218,7 +233,7 @@ final class _ThreeMfReader {
           mesh.addTriangle();
         }
       }
-      if (!mesh.endPart(leaf.key, leaf.name)) _notes.add(ModelNote.empty);
+      if (!mesh.endPart(leaf.key, leaf.name, sharesNext: leaf.sharesNext)) _notes.add(ModelNote.empty);
     }
     if (mesh.partCount == 0) throw const ImportException('has no triangles');
     return mesh.finish(ModelFormat.threeMf, _unit, _notes);

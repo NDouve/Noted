@@ -19,14 +19,15 @@ import 'number_buffers.dart';
 const double farthestCorner = 3.4028234663852886e38;
 
 /// Builds a mesh, triangle by triangle and part by part: joins the corners of a
-/// part that are at the same place and leaves out triangles without an area.
+/// part, or of parts that share theirs, that are at the same place, and leaves
+/// out triangles without an area.
 /// The caps on triangles are the reader's to check; the one on corners is
 /// checked here.
 final class VertexJoiner {
   VertexJoiner(this._limits, this._meter)
     : _positions = DoubleBuffer(_meter),
       _corners = IndexBuffer(_meter),
-      _seed = math.Random().nextInt(1 << 32);
+      _seed = math.Random().nextInt(0x100000000);
 
   final ModelLimits _limits;
   final ModelReadMeter? _meter;
@@ -40,7 +41,7 @@ final class VertexJoiner {
 
   /// Vertices by their place, plus 1; open addressing. An entry of an earlier
   /// part, at or below [_partVertex], counts as free, so that beginning a part
-  /// costs nothing.
+  /// costs nothing. Parts that share their corners begin at the same one.
   Uint32List _table = Uint32List(1024);
   int _partVertex = 0;
   int _partTriangle = 0;
@@ -76,8 +77,9 @@ final class VertexJoiner {
 
   /// Ends the part of the triangles added since the last one. A part without
   /// any isn't kept; the result says whether it was. An empty [name] becomes
-  /// "Part n".
-  bool endPart(String key, String name) {
+  /// "Part n". With [sharesNext] the next part shares the corners of this one.
+  bool endPart(String key, String name, {bool sharesNext = false}) {
+    if (!sharesNext) _partVertex = _positions.length ~/ 3;
     final triangles = _corners.length ~/ 3 - _partTriangle;
     if (triangles == 0) return false;
     if (_parts.length == ModelLimits.parts) throw tooManyParts();
@@ -90,7 +92,6 @@ final class VertexJoiner {
       ),
     );
     _partTriangle += triangles;
-    _partVertex = _positions.length ~/ 3;
     return true;
   }
 
