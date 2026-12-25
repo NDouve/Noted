@@ -464,6 +464,7 @@ Future<bool> _importSheet(
   if (r.added > 0 && format == ImportFormat.csv && delimiter == null) {
     if (delimiterNotice(name, bytes) case final split?) notices.add(split);
   }
+  if (r.added > 0 && made.notice != null) notices.add(made.notice!);
   if (r.stopped) return true;
   _noteFailures(r, name, notices);
   return false;

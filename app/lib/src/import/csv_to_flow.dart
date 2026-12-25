@@ -2,7 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:noted_canvas/noted_canvas.dart' show IncomingFile;
@@ -35,10 +34,9 @@ ImportLimits flowCsvLimits(ImportLimits platform) => ImportLimits(
 /// [csvHeaderReadBytes]) has a name or title column and a start or end
 /// column.
 bool csvFitsFlow(String name, Uint8List bytes, ImportLimits platform) {
-  final head = bytes.length > csvHeaderReadBytes ? Uint8List.sublistView(bytes, 0, csvHeaderReadBytes) : bytes;
   final limits = flowCsvLimits(platform);
   final sheet = csvSheet(
-    utf8.decode(head, allowMalformed: true),
+    decodeImportHead(bytes, csvHeaderReadBytes),
     ImportLimits(
       sourceBytes: limits.sourceBytes,
       entryBytes: limits.entryBytes,
@@ -69,7 +67,7 @@ final class CsvFlow {
 /// over as an in-memory `<stem>.noted-flow.json`. Nothing is written.
 CsvFlow csvToFlowFile(String name, Uint8List bytes, ImportLimits platform) {
   try {
-    final (:text, :malformed) = decodeImportText(bytes);
+    final (:text, notice: encoding) = decodeImportText(name, bytes);
     final delimiter = csvDelimiters(name, bytes).first;
     final sheet = csvSheet(text, flowCsvLimits(platform), delimiter.character);
     final r = flowFromCsvRows(sheet.rows, rowsCut: sheet.rowsCut);
@@ -77,11 +75,13 @@ CsvFlow csvToFlowFile(String name, Uint8List bytes, ImportLimits platform) {
     if (data == null) return CsvFlow(error: r.error ?? 'can’t be read');
     final dot = name.lastIndexOf('.');
     final stem = dot > 0 ? name.substring(0, dot) : name;
-    final notices = [?r.notice(name), ?delimiterNotice(name, bytes), if (malformed) notUtf8Notice(name)];
+    final notices = [?r.notice(name), ?delimiterNotice(name, bytes), ?encoding];
     return CsvFlow(
       file: IncomingFile('$stem$flowFileSuffix', encodeFlowFile(data)),
       notice: notices.isEmpty ? null : notices.join(' '),
     );
+  } on ImportException catch (e) {
+    return CsvFlow(error: e.reason);
   } on Object {
     return const CsvFlow(error: 'can’t be read');
   }

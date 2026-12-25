@@ -10,11 +10,11 @@ import 'import_limits.dart';
 import 'import_result.dart';
 import 'import_text.dart';
 
-/// A `.txt` as UTF-8 (malformed bytes replaced, with a notice): each run of
-/// non-empty lines is one paragraph, its lines joined by line breaks; blank
-/// lines separate paragraphs. No markdown.
+/// A `.txt` (read by [decodeImportText]): each run of non-empty lines is one
+/// paragraph, its lines joined by line breaks; blank lines separate paragraphs.
+/// No markdown.
 BlocksResult txtToBlocks(Uint8List bytes, String fileName) {
-  var (:text, :malformed) = decodeImportText(bytes);
+  var (:text, :notice) = decodeImportText(fileName, bytes);
   if (text.isNotEmpty && text.codeUnitAt(0) == 0xFEFF) text = text.substring(1);
   final blocks = <Map<String, Object?>>[];
   var lines = <String>[];
@@ -32,5 +32,5 @@ BlocksResult txtToBlocks(Uint8List bytes, String fileName) {
   }
   flush();
   if (blocks.isEmpty) throw const ImportException('has no text to import');
-  return BlocksResult(blocks, [if (malformed) notUtf8Notice(fileName)]);
+  return BlocksResult(blocks, [?notice]);
 }

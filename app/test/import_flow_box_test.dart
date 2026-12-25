@@ -128,8 +128,9 @@ void main() {
       expect(_imported(made).items.single.start, '2026-12-01');
       expect(made.notice, '"p.csv": columns split at semicolons.');
       final old = csvToFlowFile('p.csv', latin1.encode(text.replaceAll(';', '\t')), ImportLimits.desktop);
+      expect(_imported(old).items.single.title, 'Café, bar');
       expect(_imported(old).items.single.start, '2026-12-01');
-      expect(old.notice, contains('UTF-8'));
+      expect(old.notice, contains('"p.csv" isn\'t UTF-8: read as Western European. Check the accents.'));
     });
 
     test('semicolons in the text of a comma CSV stay text', () {

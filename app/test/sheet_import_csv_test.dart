@@ -142,10 +142,10 @@ void main() {
       expect(sheetContent(data, 'C3'), const TextValue('c'));
     });
 
-    test('bytes that aren\'t UTF-8 are reported', () {
+    test('bytes that aren\'t UTF-8 are read as Western European, which is no loss', () {
       final made = importSheet('a.csv', [0x61, 0x2C, 0xE9]);
-      expect(sheetContent(sheetDataOf(made), 'B1'), const TextValue('\ufffd'));
-      expect(made.report.single, startsWith('Characters that aren\'t UTF-8, shown as \ufffd: 1'));
+      expect(sheetContent(sheetDataOf(made), 'B1'), const TextValue('é'));
+      expect(made.report, isEmpty);
       expect(importSheet('a.csv', utf8.encode('é')).report, isEmpty);
     });
 

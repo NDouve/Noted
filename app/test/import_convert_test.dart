@@ -75,10 +75,10 @@ void main() {
       expect(b.map((e) => e['type']), everyElement('paragraph'));
     });
 
-    test('no markdown is read, and bad bytes are replaced', () {
-      final b = blocksOf(conv(ImportFormat.text, 'n.txt', [...utf8.encode('# not *a* heading '), 0xFF]));
+    test('no markdown is read', () {
+      final b = blocksOf(conv(ImportFormat.text, 'n.txt', utf8.encode('# not *a* heading')));
       expect(b.single['type'], 'paragraph');
-      expect(textOf(b.single), '# not *a* heading �');
+      expect(textOf(b.single), '# not *a* heading');
     });
 
     test('an empty file has nothing to import', () {
@@ -287,23 +287,6 @@ void main() {
         expect(image.notices, notices, reason: text);
       });
     }
-
-    test('characters that are not UTF-8 are named, as a table and as an image', () {
-      for (final (name, text) in [('a.csv', 'Name,City\nJosé,Málaga\n'), ('a.tsv', 'Name\tCity\nJosé\tMálaga\n')]) {
-        final bytes = latin1.encode(text);
-        final notice = '"$name": characters that aren\'t UTF-8 are shown as \ufffd.';
-        expect(conv(ImportFormat.csv, name, bytes).notices, [notice]);
-        expect(convertToSheetsNow(ImportFormat.csv, name, bytes, ImportLimits.desktop).notices, [notice]);
-        expect(conv(ImportFormat.csv, name, utf8.encode(text)).notices, isEmpty);
-      }
-    });
-
-    test('so are those of a text and a markdown file', () {
-      for (final (format, name) in [(ImportFormat.text, 'a.txt'), (ImportFormat.markdown, 'a.md')]) {
-        expect(conv(format, name, latin1.encode('José')).notices.single, contains('UTF-8'));
-        expect(conv(format, name, utf8.encode('José')).notices, isEmpty);
-      }
-    });
 
     test('a one-row file is kept; an empty one refused', () {
       expect(rowsOf(blocksOf(conv(ImportFormat.csv, 'a.csv', utf8.encode('x,y'))).single), [
