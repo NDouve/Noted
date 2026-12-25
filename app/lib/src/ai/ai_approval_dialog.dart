@@ -256,7 +256,7 @@ class _FocusOutlineState extends State<_FocusOutline> {
       child: DecoratedBox(
         position: DecorationPosition.foreground,
         decoration: BoxDecoration(
-          borderRadius: NotedMetrics.of(context).borderSm,
+          borderRadius: NotedMetrics.of(context).borderMd,
           border: _focused ? Border.all(color: Theme.of(context).colorScheme.primary, width: 2) : null,
         ),
         child: widget.child,

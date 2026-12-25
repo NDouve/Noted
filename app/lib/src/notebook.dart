@@ -4388,10 +4388,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _rebuildTree();
   }
 
-  Future<void> open(String id) async {
+  Future<void> open(String id) => _openPage(id);
+
+  // [fallback]: opened in place of a page that failed to open, by
+  // [_openAfterFailed], which goes on itself if this one fails too.
+  Future<void> _openPage(String id, {bool fallback = false}) async {
     await _applyHeldPlacement(id);
     try {
-      await _open(id);
+      await _open(id, fallback: fallback);
     } on LeaveCancelled {
       return; // the user chose to stay on this page
     } on _OpenSuperseded {
@@ -4426,7 +4430,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  Future<void> _open(String id) async {
+  // The page the open under way left: an open that starts meanwhile finds none on
+  // screen, and goes back to this one if it fails.
+  String? _leftPage;
+  // Counts the opens that aren't a fallback: a newer one ends an older fallback.
+  int _openTurn = 0;
+
+  Future<void> _open(String id, {bool fallback = false}) async {
     if (_coverPath != null) {
       _coverPath = null;
       notifyListeners();
@@ -4436,25 +4446,47 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_binders[_loc[id]]?.missing ?? false) {
       throw NotebookException(isPullOnlyPage(id) ? pullOnlyMessageFor(_loc[id]!) : 'That binder is not available.');
     }
+    final was = currentId ?? _leftPage;
     await _closeCurrent();
+    if (!fallback) _leftPage = was;
+    final turn = fallback ? _openTurn : ++_openTurn;
+    final token = _openToken + 1; // what the open below takes
     try {
       await _openFresh(id);
-    } on NotebookException catch (e) {
-      // An open that found its file absent for good shows another page, as any
-      // failed open does; the message still reaches the caller.
-      if (e is _AbsentFailure && e.token == _openToken && _current == null && !_disposed && !_inOpenFallback) {
-        _inOpenFallback = true;
+    } on _OpenSuperseded {
+      rethrow;
+    } on Object catch (e) {
+      // The page that was on screen is shown again, else another one; the
+      // message still reaches the caller. With no page left (a load, a rollback)
+      // and the file there, the caller has its own way on.
+      if (!fallback && (was != null || e is _AbsentFailure) && token == _openToken && _current == null && !_disposed) {
         try {
-          await _openAfterAbsent(id);
+          await _openAfterFailed(id, was: was, turn: turn, create: e is _AbsentFailure);
         } on Object catch (f) {
           debugPrint('Opening a page after $id failed to open failed: $f');
-        } finally {
-          _inOpenFallback = false;
         }
       }
-      rethrow;
+      final why = _unreadableMessage(e);
+      if (why == null) rethrow;
+      throw _UnreadableFailure(why, e);
+    } finally {
+      if (!fallback && turn == _openTurn) _leftPage = null;
     }
   }
+
+  // What the user is told of a page file that can't be read or parsed; null for
+  // any other failure. It names no path and no title (0253).
+  static String? _unreadableMessage(Object e) => switch (e) {
+    UnsupportedPageFormatException() => 'That page is from a newer version of Noted.',
+    PageFormatException(message: _holdsOtherPage) => "That page can't be opened: $_holdsOtherPage.",
+    PageFormatException() || FormatException() => "That page can't be opened: its file is damaged.",
+    StorageBusy(reason: StorageBusyReason.dataless) => 'That page is still downloading. Try again in a moment.',
+    FileSystemException() => "That page can't be opened: its file can't be read${_osReason(e)}.",
+    _ => null,
+  };
+
+  // The error behind a failed open, for the operating system's own reason.
+  static Object _causeOf(Object e) => e is _UnreadableFailure ? e.cause : e;
 
   // Every page's attachments this notebook made while checks of one may still
   // run (debug and test builds only), for [inFlightForTest].
@@ -6437,7 +6469,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               await _openFallback(loc);
             } on Object catch (e2) {
               debugPrint('Opening a page after a failed delete failed: $e2');
-              noPage = describeError(e2);
+              noPage = describeError(_causeOf(e2));
             }
           }
         }
@@ -6756,11 +6788,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     unawaited(_recoverPending()); // the list follows the files as they are now
   }
 
-  // After [id] failed to open (its file absent or changed): another page of its
-  // place if the place is there, else a page of any place that is, else a new
+  // After [id] failed to open: [was], the page left for it, if it still opens,
+  // else another page of its place if the place is there, else a page of any
+  // place that is, else, with [create] (its file is absent or changed), a new
   // page (as [_openFallback] ends). Away binders and folders are skipped: their
   // other pages would wait for their files just the same.
-  Future<void> _openAfterAbsent(String id) async {
+  Future<void> _openAfterFailed(String id, {required String? was, required int turn, required bool create}) async {
     bool usable(String l) {
       if (_binders[l] case final b? when !b.available || b.missing) return false;
       if (_folders[l] case final f? when !f.available) return false;
@@ -6771,26 +6804,35 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
 
+    if (_loc[was] case final l? when was != id && !_deleteHolds(was!) && usable(l)) {
+      try {
+        return await _openFresh(was);
+      } on _OpenSuperseded {
+        return; // a newer open owns the screen
+      } on Object catch (e) {
+        debugPrint('Opening page $was again failed: $e');
+      }
+    }
     final first = _loc[id] ?? _standalone;
     final places = <String>[first, _standalone, ..._folders.keys, ..._binders.keys];
     // Each candidate once, in order: one that fails to open (its file gone too)
     // hands over to the next. A newer open, a dispose or an exit ends the chain.
-    final tried = <String>{id};
-    bool over() => _disposed || _exiting || _current != null || _openingId != null;
+    final tried = <String>{id, ?was};
+    bool over() => turn != _openTurn || _disposed || _exiting || _current != null || _openingId != null;
     for (final l in places) {
       if (!usable(l)) continue;
       for (final r in _treeOf(l).roots) {
         if (!usable(_loc[r.id] ?? l) || !tried.add(r.id)) continue;
         if (over()) return;
         try {
-          await open(r.id);
+          await _openPage(r.id, fallback: true);
         } on Object catch (f) {
           debugPrint('Opening ${r.id} after $id failed to open failed: $f');
         }
         if (over()) return;
       }
     }
-    if (over()) return;
+    if (over() || !create) return;
     await _createFallbackPage();
   }
 
@@ -7076,7 +7118,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (reopen != null && _loc.containsKey(reopen)) await open(reopen);
     } on Object catch (e) {
       debugPrint('Reopening after Undo failed: $e');
-      reopenFailed.add(describeError(e));
+      reopenFailed.add(describeError(_causeOf(e)));
     }
     final notes = <String>[
       if (merged.isNotEmpty)
@@ -9724,12 +9766,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (p is NotebookException) {
             // ignore: control_flow_in_finally
             throw NotebookException(
-              '${p.message} The page could not be reopened.${_osReason(e)}',
+              '${p.message} The page could not be reopened.${_osReason(_causeOf(e))}',
               needsAction: p.needsAction,
             );
           } else if (p == null) {
             // ignore: control_flow_in_finally
-            throw NotebookException('The page was moved, but it could not be reopened.${_osReason(e)}');
+            throw NotebookException('The page was moved, but it could not be reopened.${_osReason(_causeOf(e))}');
           }
         }
       }
@@ -26434,8 +26476,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return _AbsentFailure("The page file isn't there. It may have been moved or deleted elsewhere.", token);
   }
 
-  bool _inOpenFallback = false;
-
   // Before an install: the open's place is still registered, and the store
   // still points at the file the read came from, so one file's text is never
   // installed bound to another (a duplicate adopted inside the gap).
@@ -27710,6 +27750,13 @@ class _AbsentFailure extends NotebookException {
   const _AbsentFailure(super.message, this.token);
 
   final int token;
+}
+
+/// An open whose page file is there but can't be read or parsed; [cause] is why.
+class _UnreadableFailure extends NotebookException {
+  const _UnreadableFailure(super.message, this.cause);
+
+  final Object cause;
 }
 
 /// An open that a newer open, a delete, a move or the exit took the screen

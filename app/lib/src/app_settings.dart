@@ -38,6 +38,21 @@ enum ThemeSetting {
   }
 }
 
+/// The units a new box that measures starts with. A box keeps its own from then
+/// on.
+enum UnitSystem {
+  metric('metric', 'Metric'),
+  imperial('imperial', 'Imperial');
+
+  const UnitSystem(this.value, this.label);
+
+  /// How the setting is written in `settings.json`.
+  final String value;
+  final String label;
+
+  static UnitSystem? parse(Object? value) => values.where((s) => s.value == value).firstOrNull;
+}
+
 /// This device's settings file, `settings.json`: beside `binders.json` on desktop,
 /// in `<support>/Noted` on a device.
 File defaultSettingsFile() {
@@ -132,6 +147,18 @@ class AppSettings extends ChangeNotifier {
     ContextMenuStyle.list => 'list',
     ContextMenuStyle.radial => 'radial',
   };
+
+  /// The units a new, empty box that measures starts with (`"newBoxUnits"`): the
+  /// Plan box's now. Metric unless Imperial was chosen; a missing or unknown
+  /// value reads as Metric. It never changes a box there is.
+  UnitSystem get newBoxUnits => UnitSystem.parse(_raw['newBoxUnits']) ?? UnitSystem.metric;
+
+  set newBoxUnits(UnitSystem value) {
+    if (_raw['newBoxUnits'] == value.value) return;
+    _raw = {..._raw, 'newBoxUnits': value.value};
+    notifyListeners();
+    _write();
+  }
 
   /// The folder new top-level pages are created in, as chosen on this device
   /// (`"defaultPageFolder"`), or null for the built-in default.

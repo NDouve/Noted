@@ -448,13 +448,16 @@ void main() {
       expect(boxCount(nb.current!.page), 1);
     });
 
-    test('with nothing kept, the read error is still raised', () async {
+    test('with nothing kept, the read error is still told', () async {
       final nb = w.make();
       final id = await w.editedPage(nb);
       await nb.flush();
       await nb.createPage();
       w.storeFor(w.pages).readFailWith = accessDenied();
-      await expectLater(nb.open(id), throwsA(isA<FileSystemException>()));
+      await expectLater(
+        nb.open(id),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Access is denied'))),
+      );
     });
   });
 
