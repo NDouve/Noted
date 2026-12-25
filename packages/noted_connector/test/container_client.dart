@@ -45,11 +45,13 @@ void _must(bool isSo, String what) {
   stdout.writeln('ok: $what');
 }
 
-/// From an empty data folder to an AI that reads a page on OneDrive. Returns the AI's
-/// access token.
+/// From an empty data folder to an AI that reads a page on OneDrive and files an entry
+/// to the inbox there. Returns the AI's access token.
 Future<String> setUpAndRead(Site site, FakeMicrosoft microsoft) async {
   final graph = microsoft.graph;
   final seen = <(String, String)>{};
+  List<InboxEntry> filed() =>
+      InboxFile.parse(graph.lookup('Noted/Trips/$inboxFileName')?.bytes ?? const [], adopted: false).entries;
   final login = graph.before;
   graph.before = (r) async {
     seen.add((r.headers.host ?? '', r.method));
@@ -92,8 +94,15 @@ Future<String> setUpAndRead(Site site, FakeMicrosoft microsoft) async {
   final (status, pages) = await ai.call('list_pages');
   _must(status == 'ok' && '$pages'.contains('Lisbon'), 'list_pages names the page ($status)');
   _must((await ai.call('read_page', {'page_id': _page})).$1 == 'ok', 'read_page reads it');
-  _must((await ai.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'})).$1 == 'not_filed', 'file_to_inbox files nothing');
-  _must(seen.every((s) => s.$2 == 'GET' || s.$2 == 'POST' && !s.$1.startsWith('graph.')), 'nothing was written on OneDrive');
+  _must(graph.writes().isEmpty, 'nothing was written on OneDrive by reading');
+  const entry = {'text': 'Book the tram.', 'entry_id': 'e'};
+  final (first, why) = await ai.call('file_to_inbox', entry);
+  _must(first == 'filed', 'file_to_inbox files ($first $why)');
+  final (second, _) = await ai.call('file_to_inbox', entry);
+  _must(second == 'already_filed', 'the same call again files nothing more ($second)');
+  final entries = filed();
+  _must(entries.length == 1 && entries.single.body.contains('Book the tram.'), 'the inbox on OneDrive holds the entry once (${entries.length})');
+  _must(graph.foreignWrites.isEmpty && graph.writes(WriteStep.commit).length == 2, 'only Inbox.md was written: made once, added to once');
   stdout.writeln('hosts: ${({for (final s in seen) s.$1}.toList()..sort()).join(' ')}');
   return ai.access!;
 }

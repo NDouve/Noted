@@ -3,7 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:noted_connector/src/store.dart';
 
 import 'container_client.dart';
 import 'support/bench.dart';
@@ -13,7 +12,7 @@ void main() {
   // So that a mistake in the client isn't first seen in the container.
   test('the container\'s client does its steps against a server without a container', () async {
     final microsoft = await FakeMicrosoft.start();
-    final bench = await Bench.start(onDrive: (files, store) => driveOn(microsoft, files: files, choices: StoredOneDrive(store)));
+    final bench = await Bench.start(onDrive: (files, store) => driveOn(microsoft, files: files, store: store, isFilingOn: true));
     try {
       final token = await setUpAndRead(bench, microsoft);
       await expectLater(readOffline(bench, token), throwsA(isA<Unexpected>()));

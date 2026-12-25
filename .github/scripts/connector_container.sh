@@ -56,7 +56,7 @@ dart compile exe packages/noted_connector/test/container_client.dart -o "$WORK/c
 # As docs/mcp.md says to run it, but with no network and one more certificate among
 # those of the image.
 LIMITS=(--network none --read-only --cap-drop ALL --security-opt no-new-privileges -v "$VOLUME:/data")
-SERVE=(--data-dir /data --storage onedrive --public-origin https://noted.example.com --listen 0.0.0.0)
+SERVE=(--data-dir /data --storage onedrive --onedrive-filing --public-origin https://noted.example.com --listen 0.0.0.0)
 
 echo "== init"
 docker run --rm "${LIMITS[@]}" "$IMAGE" init --data-dir /data > "$WORK/owner.key" || fail "init failed."
@@ -91,9 +91,12 @@ client() {
   timeout 180 docker run --rm --network "container:$NAME" -v "$WORK:/work" "$DART" /work/container_client "$@"
 }
 
-echo "== an empty setup to a read"
+docker logs "$NAME" 2>&1 | grep 'filing to inboxes on' || fail "Filing isn't on."
+
+echo "== an empty setup to a read and a filing"
 client setup /work/tls.crt /work/tls.key /work/owner.key /work/token | tee "$WORK/setup.log" || fail "The client failed."
 grep -qx 'hosts: graph.microsoft.com login.microsoftonline.com' "$WORK/setup.log" || fail "Other hosts were asked."
+grep -qx 'ok: the inbox on OneDrive holds the entry once (1)' "$WORK/setup.log" || fail "Nothing was filed."
 echo "NOTED_MEMORY=$(docker stats --no-stream --format '{{.MemUsage}}' "$NAME")"
 
 stop() {
@@ -111,4 +114,5 @@ client offline /work/token || fail "The client failed after the restart."
 stop
 
 if docker logs "$NAME" 2>&1 | grep -F -f <(cat "$WORK/owner.key" "$WORK/token"; echo; echo device-secret; echo refresh-); then fail "The log has a secret."; fi
+if docker logs "$NAME" 2>&1 | grep -qi 'tram\|tempauth'; then fail "The log has a filed text or an upload address."; fi
 echo "NOTED_CONTAINER_OK"
