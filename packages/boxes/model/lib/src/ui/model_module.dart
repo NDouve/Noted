@@ -192,8 +192,9 @@ final class ModelModule extends BoxModule<ModelData> {
   // What an import read of a file, by the object it hands the page.
   final Expando<ModelImport> _imports = Expando();
 
-  /// Why a file isn't to be read as a model here; null to try.
-  String? importRefusal(String name, int length) => modelImportRefusal(this, name, length);
+  /// Why a file isn't to be read as a model here; null to try. With its first
+  /// 84 bytes as [head], what an STL's header tells is looked at too.
+  String? importRefusal(String name, int length, [Uint8List? head]) => modelImportRefusal(this, name, length, head);
 
   /// Reads a file for [createFromFile], which takes only what this gives: the
   /// page isn't changed until both have. [unit] is the user's answer for an

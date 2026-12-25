@@ -339,4 +339,80 @@ void main() {
     expect(_types(w), isEmpty);
     await w.close(t);
   });
+  testWidgets('a broken STL is not asked its unit', (t) async {
+    final picker = importPicker;
+    addTearDown(() => importPicker = picker);
+    final w = await _open(t);
+    final file = File('${w.dir.path}/broken.stl')..writeAsStringSync('this is not a model\n');
+    importPicker = () async => [ImportSource.fromFile(DropItemFile(file.path))];
+    w.canvas(t).commands[AppCommands.import]!.run();
+    await _asked(t, 'broken.stl');
+    expect(find.text('broken.stl isn’t an STL file.'), findsOneWidget);
+    expect(_isChosen(t, 'asFile'), isTrue);
+    expect(find.byKey(const ValueKey('import-unit-mm')), findsNothing);
+    await _press(t, w, 'import-cancel');
+    await _done(t, w);
+    await w.close(t);
+  });
+
+  for (final storage in AttachmentStorage.values) {
+    testWidgets('a damaged file says so each time its page opens, and loads when it is good: ${storage.name}', (t) async {
+      final w = await _open(t);
+      await w.run(t, () => w.nb.setAttachmentStorage(w.first, storage));
+      final bytes = binaryStl(box(10, 10, 10));
+      await _drop(t, w, {'a.stl': bytes});
+      await _asked(t, 'a.stl');
+      await _press(t, w, 'import-ok');
+      await _done(t, w);
+      await w.settle(t);
+      final box1 = w.nb.current!.page.nodes.whereType<BoxRecord>().single.id;
+      await w.run(t, () => w.nb.open(w.second));
+
+      // Damaged where it is kept, at the same length.
+      final bad = Uint8List.fromList(bytes)..[90] ^= 1;
+      final pages = Directory('${w.dir.path}/pages').listSync(recursive: true).whereType<File>().toList();
+      final File kept;
+      final List<int> good;
+      if (storage == AttachmentStorage.folder) {
+        kept = pages.singleWhere((f) => f.path.endsWith('.stl'));
+        good = bytes;
+        kept.writeAsBytesSync(bad);
+      } else {
+        expect(pages.where((f) => f.path.endsWith('.stl')), isEmpty);
+        kept = pages.singleWhere((f) => f.path.endsWith('.canvas') && f.readAsStringSync().contains(base64Encode(bytes)));
+        good = kept.readAsBytesSync();
+        kept.writeAsStringSync(kept.readAsStringSync().replaceAll(base64Encode(bytes), base64Encode(bad)));
+      }
+
+      Future<void> openAndSelect() async {
+        await w.run(t, () => w.nb.open(w.first));
+        await w.settle(t);
+        w.canvas(t).controller.select(box1);
+        await w.settle(t);
+      }
+
+      // The box's words, not the notice bar's.
+      final damaged = find.text(
+        storage == AttachmentStorage.folder
+            ? 'The file is damaged. A copy is kept in the page\'s folder.'
+            : 'The file is damaged. The page still holds it unchanged.',
+      );
+      await openAndSelect();
+      await _until(t, () => damaged.evaluate().isNotEmpty, 'damaged, the first time');
+      for (var again = 0; again < 2; again++) {
+        await w.run(t, () => w.nb.open(w.second));
+        await openAndSelect();
+        await _until(t, () => damaged.evaluate().isNotEmpty, 'damaged, opened again');
+        expect(find.text('Still syncing'), findsNothing);
+      }
+
+      await w.run(t, () => w.nb.open(w.second));
+      kept.writeAsBytesSync(good);
+      await openAndSelect();
+      await w.settle(t);
+      expect(damaged, findsNothing);
+      expect(find.text('Still syncing'), findsNothing);
+      await w.close(t);
+    });
+  }
 }

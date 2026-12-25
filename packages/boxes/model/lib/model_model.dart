@@ -24,6 +24,6 @@ export 'src/model/model_read_meter.dart';
 export 'src/model/model_reader.dart';
 export 'src/model/model_snapshot.dart' show snapshotBytes;
 export 'src/model/model_units.dart';
-export 'src/model/model_words.dart' show checkFileLength, shownName;
+export 'src/model/model_words.dart' show checkFileLength, isOverCap, shownName, tooManyTriangles;
 export 'src/model/stl_reader.dart';
 export 'src/model/three_mf_reader.dart';

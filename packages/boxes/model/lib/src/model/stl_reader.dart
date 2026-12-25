@@ -24,10 +24,23 @@ ModelMesh readStl(Uint8List bytes, ModelLimits limits, {ModelReadMeter? meter}) 
   checkFileLength(bytes.length, limits.stlBytes);
   if (bytes.isEmpty) throw const ImportException('is empty');
   if (_isText(bytes)) return _TextStl(bytes, limits, meter).read();
-  if (bytes.length < _head) throw const ImportException('isn’t an STL file');
-  final count = ByteData.sublistView(bytes).getUint32(80, Endian.little);
-  if (_head + _record * count > bytes.length) throw const ImportException('is cut off');
-  return _readBinary(bytes, count, limits, meter);
+  if (stlHeadRefusal(bytes, bytes.length, limits) case final refusal?) throw refusal;
+  return _readBinary(bytes, ByteData.sublistView(bytes).getUint32(80, Endian.little), limits, meter);
+}
+
+/// What the first bytes of an STL ([head], 84 of them or all) and its [length]
+/// already tell against it, or null. A text file's head tells nothing.
+ImportException? stlHeadRefusal(Uint8List head, int length, ModelLimits limits) {
+  if (length == 0) return const ImportException('is empty');
+  // Too much white space to see how the file begins.
+  if (head.length < length && String.fromCharCodes(head).trimLeft().length < 'solid '.length) return null;
+  if (_isText(head)) return null;
+  if (length < _head) return const ImportException('isn’t an STL file');
+  if (head.length < _head) return null;
+  final count = ByteData.sublistView(head).getUint32(80, Endian.little);
+  if (_head + _record * count > length) return const ImportException('is cut off');
+  if (count > limits.triangles) return tooManyTriangles(count, limits.triangles);
+  return null;
 }
 
 /// Whether the file is text: it begins with "solid", as a binary one can too,
@@ -44,7 +57,6 @@ bool _isText(Uint8List bytes) {
 }
 
 ModelMesh _readBinary(Uint8List bytes, int count, ModelLimits limits, ModelReadMeter? meter) {
-  if (count > limits.triangles) throw tooManyTriangles(count, limits.triangles);
   final data = ByteData.sublistView(bytes);
   final mesh = VertexJoiner(limits, meter);
   final triangle = mesh.triangle;

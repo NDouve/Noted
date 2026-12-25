@@ -151,13 +151,15 @@ Future<void> _runImport(
     final f = formats[i];
     final flowHeader = fits[i] ?? false;
     if (f == null || !importAsks(f, caps, off, switchedOff, flowHeader, true)) continue;
-    // A model file's length is looked at before the dialog; no byte of it is
-    // read until the user has chosen.
+    // A model file's length, and an STL's header, are looked at before the
+    // dialog; the rest isn't read until the user has chosen.
     String? modelProblem;
     final isStl = f == ImportFormat.model && sources[i].name.toLowerCase().endsWith('.stl');
     if (f == ImportFormat.model && models is ModelModule) {
       try {
-        modelProblem = models.importRefusal(sources[i].name, await sources[i].length());
+        final length = await sources[i].length();
+        final head = isStl ? await sources[i].start?.call(84) : null;
+        modelProblem = models.importRefusal(sources[i].name, length, head);
       } on FileSystemException catch (e) {
         debugPrint('Reading ${sources[i].name} failed: $e');
         modelProblem = 'The file can’t be read.';

@@ -64,7 +64,11 @@ Future<ExportedFile> _original(ModelData data, AttachmentStore? store) async {
   final read = await readAttachment(ref, store);
   final bytes = read.bytes;
   if (read.state != AttachmentState.ok || bytes == null) {
-    final why = read.state == AttachmentState.damaged ? ModelText.damaged : ModelText.syncing;
+    // Also when it was set aside before.
+    final file = ref.file;
+    final isSetAside =
+        file != null && store is SetAsideAttachmentStore && !store.exists(file) && await store.damagedCopy(file) != null;
+    final why = read.state == AttachmentState.damaged || isSetAside ? ModelText.damaged : ModelText.syncing;
     throw ExportRefused('$why. Nothing was exported.');
   }
   return ExportedFile(ref.name, bytes);

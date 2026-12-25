@@ -42,12 +42,15 @@ String _called(String name) => shownName(name).isEmpty ? 'The file' : shownName(
 
 /// Why the file called [name], [length] bytes long, isn't to be read as a
 /// model on this device; null to try.
-String? modelImportRefusal(ModelModule module, String name, int length) {
+String? modelImportRefusal(ModelModule module, String name, int length, [Uint8List? head]) {
   final format = modelFormatOf(name);
   if (format == null) return '${_called(name)} isn\'t an STL or 3MF file.';
   if (module.isBrowser && format == ModelFormat.threeMf) return '${ModelText.browser3mf}.';
   try {
     checkFileLength(length, format == ModelFormat.stl ? module.limits.stlBytes : module.limits.threeMfBytes);
+    if (format == ModelFormat.stl && head != null) {
+      if (stlHeadRefusal(head, length, module.limits) case final refusal?) throw refusal;
+    }
   } on ImportException catch (e) {
     return '${_called(name)} ${e.reason}.';
   }

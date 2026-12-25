@@ -44,6 +44,12 @@ void checkFileLength(int length, int most) {
   }
 }
 
+/// Whether [refusal] is of a file that holds more than a cap allows, and not of
+/// one that can't be read.
+bool isOverCap(ImportException refusal) => _overCap.hasMatch(refusal.reason);
+
+final RegExp _overCap = RegExp(r'^has (more than )?\d');
+
 /// [count] is null when reading stopped at the cap.
 ImportException tooManyTriangles(int? count, int most) => _tooMany('triangles', count, most);
 ImportException tooManyCorners(int? count, int most) => _tooMany('corners', count, most);
