@@ -1199,6 +1199,39 @@ Future<DeleteResult> deleteFileIfUnchanged(
   expect: expect,
 );
 
+/// Of [kept], the files one run of tries kept beside its target, leaves one per
+/// distinct content: a later one equal to an earlier one is deleted while the
+/// earlier one still holds the same, and its path leaves the list. A file that
+/// can't be read or deleted now stays, and stays listed.
+Future<void> dropEqualKept(List<String> kept, {CoordinationCheck? expect}) async {
+  final first = <ContentIdentity, String>{};
+  for (final path in List.of(kept)) {
+    try {
+      final identity = await ContentIdentity.ofFile(path);
+      final held = first.putIfAbsent(identity, () => path);
+      if (held == path) continue;
+      final r = await deleteFileIfMatches(
+        path,
+        identity: identity,
+        stillRedundant: () {
+          try {
+            return ContentIdentity.ofFileSync(held) == identity;
+          } on Object {
+            return false;
+          }
+        },
+        expect: expect,
+      );
+      if (r.outcome == DeleteOutcome.changed) continue;
+      kept.remove(path);
+      if (r.keptPath != null) kept.add(r.keptPath!);
+      kept.addAll(r.alsoKept);
+    } on FileSystemException {
+      // Kept.
+    }
+  }
+}
+
 /// Deletes the file at [target] (any file: a page or an attachment) only if it
 /// holds exactly [bytes], or has the content [identity], at the moment of
 /// deleting; give exactly one. The file is first moved aside to a unique name

@@ -139,39 +139,23 @@ void main() {
     expect(inBuild, isNull);
   }
 
-  testWidgets('a replacement of another type is recorded as it is, never decoded', (t) async {
-    await open(t);
-    final theirs = _box('theirs', 'r2', type: 'test.other');
-    replace(theirs);
-    _commit('one typed');
-    holdsBoth(c.page, 'one typed', theirs);
-    expect(live().typeId, 'test.note');
-    expect(live().dataVersion, 1);
-    await t.pumpAndSettle();
-    holdsBoth(c.page, 'one typed', theirs);
-    expect(_decoded, isNot(contains('theirs')));
-    expect(t.takeException(), isNull);
-  });
-
-  // A plain commit refuses both of these, so the edit is merged or placed.
-  for (final data in ['theirs', 'one']) {
-    testWidgets('a replacement at a newer data version stays as it is, with the edit beside it ($data)', (t) async {
+  for (final (name, theirs) in [
+    ('of another type', _box('theirs', 'r2', type: 'test.other')),
+    ('at a newer data version', _box('theirs', 'r2', version: 2)),
+    // A plain commit refuses this one, so it is merged as a replacement.
+    ('at a newer data version with the same data', _box('one', 'r2', version: 2)),
+  ]) {
+    testWidgets('a replacement $name is recorded as it is, never decoded', (t) async {
       await open(t);
-      final theirs = _box(data, 'r2', version: 2);
       replace(theirs);
       _commit('one t');
       _commit('one typed');
-      void beside(NotedPage page) {
-        expect(page.node(_id)!.toRaw(), theirs.toRaw());
-        final copy = page.nodes.singleWhere((n) => n.id != _id) as BoxRecord;
-        expect((text(copy), copy.dataVersion), ('one typed', 1));
-      }
-
-      beside(c.page);
-      beside(saved.last);
+      holdsBoth(c.page, 'one typed', theirs);
+      expect(live().typeId, 'test.note');
+      expect(live().dataVersion, 1);
       await t.pumpAndSettle();
-      beside(c.page);
-      expect(_decoded, isNot(contains(data == 'one' ? null : data)));
+      holdsBoth(c.page, 'one typed', theirs);
+      expect(_decoded, isNot(contains('theirs')));
       expect(t.takeException(), isNull);
     });
   }

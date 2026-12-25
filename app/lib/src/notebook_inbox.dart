@@ -288,6 +288,7 @@ extension NotebookInbox on Notebook {
     _stewardViews.remove(path);
     _stewardBadges.remove(path);
     _stewardSkipped.remove(path);
+    NotebookSteward.settleUnsureForget(this, path);
     _stewardRefreshTimers.remove(path)?.cancel();
     _stewardRefreshTimers.remove('defer:$path')?.cancel();
   }
@@ -1099,6 +1100,10 @@ extension NotebookInbox on Notebook {
       if (refusal != null) return onDisk;
       return onDisk.withInboxStateChange(change(onDisk.inboxState));
     }, stillAllowed: () => !_disposed && (stillAllowed?.call() ?? true), expect: expect);
+    // Published by an earlier try: never told as not saved.
+    if (r is BinderRefused && r.kind == BinderRefusal.unconfirmed || refusal != null && r is BinderUpdated && r.wrote) {
+      throw const NotebookException('$binderUnconfirmedText.');
+    }
     if (refusal != null) throw NotebookException(refusal!);
     if (r is BinderRefused) throw NotebookException(r.reason);
   }

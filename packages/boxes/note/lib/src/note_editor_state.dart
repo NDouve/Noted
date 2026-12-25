@@ -4,6 +4,7 @@
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:noted_canvas/noted_canvas.dart' show CanvasController;
 
 import 'note_options.dart';
 
@@ -86,6 +87,11 @@ class NoteEditorState extends EditorState {
   /// The options of the note view this editor belongs to: the dialogs it
   /// opens (equations) follow its copy handler and lock signal.
   final NoteEditorOptions? options;
+
+  /// The page's canvas and the box this editor is in, where a dialog of the
+  /// editor registers what is typed in it ([CanvasController.addEditorCommit]).
+  /// Never set for an encrypted box (invariant 3).
+  ({CanvasController canvas, String boxId})? Function()? drafts;
 
   /// The committed width of each table cell, by node id: what a column
   /// resize started from.

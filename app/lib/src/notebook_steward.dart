@@ -714,7 +714,28 @@ extension NotebookSteward on Notebook {
         e.box.isNotEmpty &&
         (e.mirrorPending || _stewardSwitchOwed(e));
     final owed = e is StewardInBinder && (e.retiredButPresent || merge || mirror);
-    if (!owed) return;
+    final unsure = NotebookSteward._settleUnsure[this] ??= {};
+    if (!owed) {
+      unsure.remove(binderPath);
+      return;
+    }
+    // Published in doubt for these very changes: not written again by itself
+    // (each try leaves a copy, and listing it reads the steward again). Until
+    // something else is owed, a reading finds them in the file, or the app starts
+    // again; the copies' restrictions count at each reading meanwhile.
+    final what = [
+      if (merge) ...{
+        for (final n in e.notes)
+          if (n.stewardId == e.stored.id) ...[
+            for (final r in n.revoked)
+              if (!e.stored.data.revoked.contains(r)) r,
+            if (n.closedOff && e.stored.data.closedWrites) 'closed',
+          ],
+      }.toList()..sort(),
+      if (e.retiredButPresent) '|present',
+      if (mirror) '|mirror',
+    ].join(',');
+    if (unsure[binderPath] == what) return;
     NotebookSteward.settleRunsForTest++;
     _stewardSettling.add(binderPath);
     _spawnOutside(
@@ -735,7 +756,9 @@ extension NotebookSteward on Notebook {
               });
             }
             if (mirror) await _stewardMirror(binderPath);
+            unsure.remove(binderPath);
           } on Object catch (x) {
+            if (x is NotebookException && x.message == '$binderUnconfirmedText.') unsure[binderPath] = what;
             debugPrint('Settling the steward of $binderPath failed: $x');
           } finally {
             _stewardSettling.remove(binderPath);
@@ -1432,6 +1455,13 @@ extension NotebookSteward on Notebook {
 
   /// Test seam: how many settle passes ran.
   static int settleRunsForTest = 0;
+
+  // What each binder's last settle published in doubt, by its path: held per
+  // notebook, never saved.
+  static final Expando<Map<String, String>> _settleUnsure = Expando();
+
+  /// Binder [path] left the list of [nb]: what was in doubt for it goes.
+  static void settleUnsureForget(Notebook nb, String path) => _settleUnsure[nb]?.remove(path);
 
   // Mirrors the settings' tombstones and closed writes off into the migrated
   // box (b), then records its switch (c), only once (b) landed or wasn't

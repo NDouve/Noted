@@ -5,6 +5,7 @@
 // What is typed in an unlocked box in the frame after another device sealed or
 // deleted it is kept, sealed as every edit is (0020, 0051).
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
@@ -13,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_encrypted/src/seal.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_note/src/math_blocks.dart' show editMathBlock;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -100,5 +102,35 @@ void main() {
     expect(box.isCertifiedSeal, isTrue);
     expect(box.data!.text, record.data!.text);
     expect(await textOf(readNode(box.conflicts.single.node!, fallbackId: 'e') as BoxRecord), contains('mineTYPED'));
+  });
+
+  testWidgets('over the same content at a newer data version: both versions stay', (t) async {
+    await open(t);
+    final raw = record.toRaw().text;
+    expect(raw, contains('"v":1'));
+    final theirs = readNode(RawJson.parse(raw.replaceFirst('"v":1', '"v":2')), fallbackId: 'e') as BoxRecord;
+    c.applyExternal(c.page.replaceNode(theirs), save: false);
+    await editor.insertTextAtCurrentSelection('TYPED');
+    await t.pumpAndSettle();
+    final box = reread();
+    expect(box.dataVersion, 1);
+    expect(await textOf(box), contains('mineTYPED'));
+    expect(box.conflicts.single.node, theirs.toRaw());
+  });
+
+  // Invariant 3: an open formula never reaches the page but sealed, by Done.
+  testWidgets('a formula in the equation dialog is registered nowhere, and a page that locks stores nothing of it', (t) async {
+    await open(t);
+    await editor.apply(editor.transaction..insertNode([1], Node(type: 'math_equation', attributes: {'formula': 'a'})));
+    unawaited(editMathBlock(t.element(find.byType(AppFlowyEditor)), editor, editor.getNodeAtPath([1])!));
+    await t.pumpAndSettle();
+    final before = c.page;
+    await t.enterText(find.byKey(const ValueKey('math-source')), 'TYPED');
+    await t.pump();
+    expect(c.hasOpenEditorCommits, isFalse);
+    c.readOnly = true;
+    await t.pump();
+    expect(identical(c.page, before), isTrue);
+    reread();
   });
 }

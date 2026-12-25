@@ -143,7 +143,10 @@ void main() {
       for (final forRecovery in [false, true]) {
         final merged = mergeConflictCopy(original, copy, CodecRegistry(), copyTime: 5, topOfChain: true, forRecovery: forRecovery).page;
         final why = verifyConflictCopyMerge(_saved(merged), original, copy, topOfChain: true, forRecovery: forRecovery);
-        expect(holds(merged) || why != null, isTrue);
+        // As an entry of the box itself: inside another recorded version it isn't shown.
+        final field = (merged.node('a')! as BoxRecord).noted['conflicts'];
+        final own = field != null && JsonSpanReader.readArray(field.text).any((e) => e.text == _unreadable);
+        expect(own || why == 'a recorded version of box a was lost', isTrue, reason: '$why');
       }
     });
 
@@ -239,6 +242,82 @@ void main() {
       expect((r as BinderUpdated).wrote, isTrue);
       expect(r.binder.title, 'Work!');
       expect(Binder.parse(File('${dir.path}/$binderFileName').readAsStringSync()).title, 'Work!');
+    });
+
+    group('a binder change published in doubt is never told as not saved', () {
+      late BinderStore store;
+      late File file;
+      late String older;
+      final d = BinderDelta(binderId: 'aa11', kind: BinderDeltaKind.cover, apply: (b) => b.withTitle('Renamed'));
+
+      Future<void> start({int tries = 5}) async {
+        store = BinderStore(dir, retryDelay: Duration.zero, tries: tries);
+        expect(await store.create(Binder.create(id: 'aa11', title: 'Work', color: binderPalette.first)), BinderCreated.created);
+        file = File('${dir.path}/$binderFileName');
+        older = file.readAsStringSync();
+        file.writeAsStringSync(Binder.parse(older).withOwner('only here').write());
+      }
+
+      void expectUnsure(BinderUpdate r) {
+        expect(r, isA<BinderRefused>());
+        expect((r as BinderRefused).kind, BinderRefusal.unconfirmed);
+        expect(r.reason, contains('may have been saved'));
+      }
+
+      test('the last try: unsure when the file is another one, saved when it holds the change', () async {
+        await start(tries: 1);
+        store.beforeFinalCheck = (_) async => file.writeAsStringSync(older);
+        expectUnsure(await store.update(d));
+
+        addTearDown(() => stampDoubtForTest = false);
+        store.beforeFinalCheck = (_) async => stampDoubtForTest = true;
+        final r = await store.update(d);
+        stampDoubtForTest = false;
+        expect((r as BinderUpdated).wrote, isTrue);
+        expect(Binder.parse(file.readAsStringSync()).title, 'Renamed');
+      });
+
+      // What the file is replaced with, and what the next try then meets.
+      final ends = <String, String Function(String older)>{
+        'unreadable': (_) => '{ not json',
+        'another binder\'s': (o) => o.replaceFirst('aa11', 'bb22'),
+        'gone': (_) => '',
+        'no longer allowed': (o) => o,
+        'an error of the change': (o) => o,
+      };
+      for (final e in ends.entries) {
+        test('a later try ends: ${e.key}', () async {
+          await start();
+          var put = false;
+          store.beforeFinalCheck = (_) async {
+            if (put) return;
+            put = true;
+            final text = e.value(older);
+            text.isEmpty ? file.deleteSync() : file.writeAsStringSync(text);
+          };
+          final r = await store.update(
+            BinderDelta(
+              binderId: 'aa11',
+              kind: BinderDeltaKind.cover,
+              apply: (b) => put && e.key == 'an error of the change' ? throw const FormatException('refused') : b.withTitle('Renamed'),
+            ),
+            stillAllowed: () => !put || e.key != 'no longer allowed',
+          );
+          expect(put, isTrue);
+          expectUnsure(r);
+          expect([for (final p in r.kept) Binder.parse(File(p).readAsStringSync()).owner], ['only here']);
+        });
+      }
+
+      test('one kept file per distinct older content', () async {
+        await start();
+        store.beforeFinalCheck = (_) async => file.writeAsStringSync(older);
+        final r = await store.update(d);
+        expectUnsure(r);
+        expect({for (final p in r.kept) File(p).readAsStringSync()}, {older, Binder.parse(older).withOwner('only here').write()});
+        expect(r.kept, hasLength(2));
+        expect((await store.sweepLeftovers(restore: false)).copies.map((c) => c.path), unorderedEquals(r.kept));
+      });
     });
 
     // POSIX: a writer that opened the file before the move aside follows it.

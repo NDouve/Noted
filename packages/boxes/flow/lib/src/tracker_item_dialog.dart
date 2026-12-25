@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'tracker_support.dart';
@@ -14,33 +15,43 @@ typedef TrackerApply = String? Function(List<FlowOp> ops);
 /// Opens the item editor for [itemId]: Type, Priority, the suggested phase and
 /// a brief's fields for a work item; the phase commands, the exit line and the
 /// cap for a phase. [data] gives the box's data now, [apply] commits, and
-/// [offReason] (when set) turns every control off and says why.
+/// [offReason] (when set) turns every control off and says why. With [canvas], the
+/// page's, what is typed is an open editor of box [boxId] on it.
 Future<void> showTrackerItemDialog(
   BuildContext context, {
   required String itemId,
   required FlowData Function() data,
   required TrackerApply apply,
   String? offReason,
+  CanvasController? canvas,
+  String? boxId,
 }) => showDialog<void>(
   context: context,
-  builder: (_) => TrackerItemDialog(itemId: itemId, data: data, apply: apply, offReason: offReason),
+  builder: (_) => TrackerItemDialog(itemId: itemId, data: data, apply: apply, offReason: offReason, canvas: canvas, boxId: boxId),
 );
 
 /// The item editor (see [showTrackerItemDialog]). Edits to the fields are kept
 /// in the dialog and saved together by Save, as one undo step; each command (a
 /// phase's state, the exit line met, a brief's decision) is one undo step of
-/// its own, committed at once.
+/// its own, committed at once. While the fields hold changes they are registered
+/// with [canvas]: a page that saves, closes or locks takes them first. Close drops
+/// them.
 class TrackerItemDialog extends StatefulWidget {
-  const TrackerItemDialog({super.key, required this.itemId, required this.data, required this.apply, this.offReason});
+  const TrackerItemDialog({super.key, required this.itemId, required this.data, required this.apply, this.offReason, this.canvas, this.boxId});
 
   final String itemId;
   final FlowData Function() data;
   final TrackerApply apply;
   final String? offReason;
+  final CanvasController? canvas;
+  final String? boxId;
 
   @override
   State<TrackerItemDialog> createState() => _TrackerItemDialogState();
 }
+
+// One field of the editor: its value in an item, and in the editor.
+typedef _Field = ({String label, String key, bool brief, Object? Function(FlowItem i) of, Object? mine});
 
 class _TrackerItemDialogState extends State<TrackerItemDialog> {
   String? _error;
@@ -48,6 +59,9 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
   late final TextEditingController _exit, _cap, _goal, _outcome, _briefExit;
   String? _laterPick;
   late FlowItem _first;
+
+  // The fields saved from here since, by label: the value each has had since.
+  final Map<String, Object?> _saved = {};
 
   FlowItem? get _item => widget.data().itemsById[widget.itemId];
 
@@ -68,10 +82,32 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     _goal = TextEditingController(text: b?['goal'] is String ? b!['goal']! as String : '');
     _outcome = TextEditingController(text: b?['outcome'] is String ? b!['outcome']! as String : '');
     _briefExit = TextEditingController(text: b?['exit'] is String ? b!['exit']! as String : '');
+    for (final c in [_exit, _cap, _goal, _outcome, _briefExit]) {
+      c.addListener(_register);
+    }
+  }
+
+  CanvasController? _registered;
+
+  // Registers the changed fields with the page's canvas, or takes them back when
+  // nothing is changed any more.
+  void _register() {
+    final canvas = widget.canvas;
+    final i = _item;
+    if (canvas == null || canvas.isDisposed || !_on || i == null || !_fields(i).any(_changed)) return _unregister();
+    if (_registered != null) return;
+    canvas.addEditorCommit(_commitDraft, boxId: widget.boxId);
+    _registered = canvas;
+  }
+
+  void _unregister() {
+    _registered?.removeEditorCommit(_commitDraft);
+    _registered = null;
   }
 
   @override
   void dispose() {
+    _unregister();
     _exit.dispose();
     _cap.dispose();
     _goal.dispose();
@@ -99,6 +135,58 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
 
   String? _text(TextEditingController c) => c.text.trim().isEmpty ? null : c.text;
 
+  // The text typed in the dialog and not saved.
+  String get _typed => [
+    for (final f in _fields(_first))
+      if (_changed(f) && f.mine is String && !const {'type', 'priority', 'suggestedPhase', 'size'}.contains(f.key)) f.mine! as String,
+  ].join('\n');
+
+  // The fields the dialog has for [i], as they are in the editor.
+  List<_Field> _fields(FlowItem i) {
+    if (i.trackerKind == FlowItemKind.phase) {
+      final capText = _cap.text.trim();
+      return [
+        (label: 'Exit line', key: 'exit', brief: false, of: (x) => x.exit.isEmpty ? null : x.exit, mine: _exit.text.isEmpty ? null : _exit.text),
+        // Text that isn't a cap stays text.
+        (label: 'Cap', key: 'cap', brief: false, of: (x) => x.fields['cap'] is int ? x.fields['cap'] : null, mine: capText.isEmpty ? null : int.tryParse(capText) ?? capText),
+      ];
+    }
+    _Field brief(String key, String label, String? mine) =>
+        (label: label, key: key, brief: true, of: (x) => x.brief?[key] is String ? x.brief![key] : null, mine: mine);
+    return [
+      (label: 'Type', key: 'type', brief: false, of: (x) => x.type, mine: _type),
+      (label: 'Priority', key: 'priority', brief: false, of: (x) => x.priority, mine: _priority),
+      (label: 'Suggested phase', key: 'suggestedPhase', brief: false, of: (x) => x.suggestedPhase, mine: _suggested),
+      if (i.isBrief) ...[
+        brief('goal', 'Goal', _text(_goal)),
+        brief('outcome', 'Outcome', _text(_outcome)),
+        brief('exit', 'Exit', _text(_briefExit)),
+        brief('size', 'Size', _size),
+      ],
+    ];
+  }
+
+  // What [f] held when the dialog opened, or since it was saved from here.
+  Object? _opened(_Field f) => _saved.containsKey(f.label) ? _saved[f.label] : f.of(_first);
+
+  bool _changed(_Field f) => f.mine != _opened(f);
+
+  static bool _badCap(_Field f) => f.key == 'cap' && f.mine != null && (f.mine is! int || (f.mine! as int) < 0);
+
+  // The ops that save [fields] in item [id].
+  static List<FlowOp> _opsOf(String id, List<_Field> fields) {
+    Map<String, Object?> of({required bool brief}) => {
+      for (final f in fields)
+        if (f.brief == brief) f.key: f.mine,
+    };
+    final plain = of(brief: false);
+    final brief = of(brief: true);
+    return [
+      if (plain.isNotEmpty) FlowWireOp.updateItem(id, plain),
+      if (brief.isNotEmpty) FlowWireOp.setBrief(id, brief),
+    ];
+  }
+
   // Save writes the fields the user changed since the dialog opened, each only
   // while the item still holds the value it had then: a field that was changed
   // elsewhere meanwhile is refused (nothing is written, the text stays) rather
@@ -109,57 +197,60 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
       setState(() => _error = 'The item is gone.');
       return;
     }
-    final o = _first;
-    final ops = <FlowOp>[];
-    final fields = <String, Object?>{};
-    final clashes = <String>[];
-    // [mine] was edited when it differs from [opened]; it is written when the
-    // item still has [opened], and a clash when it has changed since.
-    void edit<T>(String label, T mine, T opened, T now, void Function() write) {
-      if (mine == opened) return;
-      if (now != opened) {
-        clashes.add(label);
-      } else {
-        write();
-      }
+    final changed = _fields(i).where(_changed).toList();
+    if (changed.any(_badCap)) {
+      setState(() => _error = 'The cap is a whole number.');
+      return;
     }
-
-    if (i.trackerKind == FlowItemKind.phase) {
-      final capText = _cap.text.trim();
-      final cap = capText.isEmpty ? null : int.tryParse(capText);
-      if (capText.isNotEmpty && (cap == null || cap < 0)) {
-        setState(() => _error = 'The cap is a whole number.');
-        return;
-      }
-      int? capOf(FlowItem x) => x.fields['cap'] is int ? x.fields['cap']! as int : null;
-      edit('Exit line', _exit.text, o.exit, i.exit, () => fields['exit'] = _exit.text.isEmpty ? null : _exit.text);
-      edit('Cap', cap, capOf(o), capOf(i), () => fields['cap'] = cap);
-    } else {
-      edit('Type', _type, o.type, i.type, () => fields['type'] = _type);
-      edit('Priority', _priority, o.priority, i.priority, () => fields['priority'] = _priority);
-      edit('Suggested phase', _suggested, o.suggestedPhase, i.suggestedPhase, () => fields['suggestedPhase'] = _suggested);
-      if (i.isBrief) {
-        String? briefOf(FlowItem x, String k) => x.brief?[k] is String ? x.brief![k]! as String : null;
-        final brief = <String, Object?>{};
-        void field(String key, String label, String? mine) => edit(label, mine, briefOf(o, key), briefOf(i, key), () => brief[key] = mine);
-        field('goal', 'Goal', _text(_goal));
-        field('outcome', 'Outcome', _text(_outcome));
-        field('exit', 'Exit', _text(_briefExit));
-        field('size', 'Size', _size);
-        if (brief.isNotEmpty) ops.add(FlowWireOp.setBrief(i.id, brief));
-      }
-    }
+    final clashes = [
+      for (final f in changed)
+        if (f.of(i) != _opened(f)) f.label,
+    ];
     if (clashes.isNotEmpty) {
       setState(() => _error = '${clashes.join(', ')} changed elsewhere since you opened this. Nothing was saved and your text is kept; close this and open the item again to see the new value.');
       return;
     }
-    if (fields.isNotEmpty) ops.insert(0, FlowWireOp.updateItem(i.id, fields));
-    if (ops.isEmpty) {
-      Navigator.of(context).maybePop();
-      return;
+    if (changed.isNotEmpty) {
+      _run(_opsOf(i.id, changed));
+      if (_error != null || !mounted) return;
     }
-    _run(ops);
-    if (_error == null && mounted) Navigator.of(context).maybePop();
+    Navigator.of(context).maybePop();
+  }
+
+  // The page is about to be saved, closed or locked: what can be stored of the
+  // changes is committed now, and the dialog stays. What can't be (the field was
+  // changed elsewhere, or the tracker refuses it) stays in the dialog, which says
+  // so.
+  void _commitDraft() {
+    if (!mounted) return;
+    final i = _item;
+    final left = <String>[];
+    if (i != null) {
+      final ready = <_Field>[];
+      for (final f in _fields(i).where(_changed)) {
+        if (_badCap(f)) {
+          left.add('${f.label}: it is a whole number.');
+        } else if (f.of(i) != _opened(f)) {
+          left.add('${f.label}: it changed elsewhere since you opened this.');
+        } else {
+          ready.add(f);
+        }
+      }
+      void saved(_Field f) => _saved[f.label] = f.mine;
+      if (ready.isNotEmpty) {
+        if (widget.apply(_opsOf(i.id, ready)) == null) {
+          ready.forEach(saved);
+        } else {
+          // Refused together: each by itself.
+          for (final f in ready) {
+            final why = widget.apply(_opsOf(i.id, [f]));
+            why == null ? saved(f) : left.add('${f.label}: $why');
+          }
+        }
+      }
+    }
+    setState(() => _error = left.isEmpty ? null : 'Not saved yet, your text is kept here. ${left.join(' ')}');
+    if (left.isEmpty) _unregister();
   }
 
   Widget _chips<T>(String keyPrefix, List<(T?, String, String)> entries, T? current, ValueChanged<T?> onPick) => Wrap(
@@ -173,20 +264,41 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
             key: ValueKey('$keyPrefix-${v ?? 'none'}'),
             label: Text(label),
             selected: current == v,
-            onSelected: _on ? (_) => onPick(v) : null,
+            onSelected: _on
+                ? (_) {
+                    onPick(v);
+                    _register();
+                  }
+                : null,
           ),
         ),
     ],
   );
 
+  // Closed (by Close, Escape or a click outside): what isn't saved is dropped.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope(
+    onPopInvokedWithResult: (didPop, _) {
+      if (didPop) _unregister();
+    },
+    child: _dialog(context),
+  );
+
+  Widget _dialog(BuildContext context) {
     final d = widget.data();
     final i = _item;
     if (i == null) {
       return AlertDialog(
         key: const ValueKey('flow-item-dialog'),
-        content: const Text('The item is gone.', key: ValueKey('flow-item-gone')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('The item is gone.', key: ValueKey('flow-item-gone')),
+            // What was typed can still be copied.
+            if (_typed.isNotEmpty) SelectableText(_typed, key: const ValueKey('flow-item-typed')),
+          ],
+        ),
         actions: [TextButton(key: const ValueKey('flow-item-close'), onPressed: () => Navigator.of(context).maybePop(), child: const Text('Close'))],
       );
     }

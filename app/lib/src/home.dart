@@ -839,7 +839,9 @@ class _HomeState extends State<Home> {
       return ConflictUnlock(
         blocker: (kept) => off(kept) ? 'This box type is switched off on this page.' : m.keepBlocker(kept),
         unlock: (mine, theirs, {required keepTheirs}) async =>
-            off(keepTheirs ? theirs : mine) ? false : m.unlockToKeep(mine, theirs, keepTheirs: keepTheirs),
+            off(keepTheirs ? theirs : mine)
+                ? ConflictUnlockResult.refused
+                : m.unlockToKeep(mine, theirs, keepTheirs: keepTheirs),
       );
     }
     return null;

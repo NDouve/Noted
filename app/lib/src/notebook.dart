@@ -2883,7 +2883,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The wait before a refused cover change is tried again, and its timer.
   final Map<String, Duration> _coverDelay = {};
   final Map<String, Timer> _coverTimers = {};
-  // Folders whose cover changes stopped being tried by themselves (keeps changing).
+  // Folders whose cover changes stopped being tried by themselves (keeps changing,
+  // unconfirmed).
   final Set<String> _coverHalted = {};
   // Rechecks of a missing binder file that stands under an aside.
   final Map<String, Timer> _asideTimers = {};
@@ -4807,6 +4808,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var reconcile = false;
     await _lockRunUngated(dir, () async {
       String? why;
+      var unsure = false;
       BinderUpdated? done;
       var kept = const <String>[];
       // U0: nothing in here awaits the save chain, a flush, or a state change.
@@ -4818,8 +4820,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         switch (r) {
           case BinderUpdated():
             done = r;
-          case BinderRefused(:final reason):
+          case BinderRefused(:final kind, :final reason):
             why = reason.endsWith('.') ? reason : '$reason.';
+            unsure = kind == BinderRefusal.unconfirmed;
             reconcile = true;
         }
       }
@@ -4840,7 +4843,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       } else {
         _dropSetting(s, c);
-        _notices.add("Binder ${s.title}: the change wasn't saved. $why");
+        _notices.add(unsure ? 'Binder ${s.title}: $why' : "Binder ${s.title}: the change wasn't saved. $why");
         reconcile = true;
       }
       kept = [...kept, ...await _removeTemps(store, key, c.delta)];
@@ -11922,22 +11925,56 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Queues one more try of each folder's pending cover changes. A folder whose
-  // last try ended "keeps changing" waits for the app coming back, the binder
-  // coming back, quit or hide ([force]); folder events and the folder check don't
-  // lift the halt, so the temps it leaves stay few (L8).
+  // last try ended "keeps changing" or unconfirmed waits for the app coming
+  // back, the binder coming back, quit or hide ([force]); folder events and the
+  // folder check don't lift the halt, so the files it leaves stay few (L8). They
+  // only settle the changes the file is seen to hold.
   void _queueCoverTries({required bool force}) {
     for (final key in _coverPending.keys.toList()) {
-      if (_coverHalted.contains(key)) {
-        if (!force) continue;
-        _coverHalted.remove(key);
-      }
       final s = _binders.values.where((b) => _key(b.path) == key).firstOrNull;
+      if (_coverHalted.contains(key)) {
+        if (!force && (s == null || !_settleReadCovers(s))) continue;
+        _coverHalted.remove(key);
+        if (!_coverPending.containsKey(key)) continue;
+      }
       if (s != null) unawaited(_tryCovers(s.path).then((_) {}, onError: (_) {}));
     }
   }
 
+  // The oldest pending cover changes of [s] that its file, as last read, already
+  // holds are done, without another write. False when there is none.
+  bool _settleReadCovers(BinderSection s) {
+    final key = _key(s.path);
+    final list = _coverPending[key];
+    final saved = s.saved;
+    if (list == null || saved == null || !s.available) return false;
+    final text = saved.write();
+    final done = [
+      for (final c in list.takeWhile((c) => c.forId == saved.id && c.delta.apply(saved).write() == text)) c,
+    ];
+    if (done.isEmpty) return false;
+    list.removeWhere(done.contains);
+    if (list.isEmpty) _coverPending.remove(key);
+    _coverDelay.remove(key);
+    _recompute(s);
+    notifyListeners();
+    final store = _binderStore(Directory(s.path));
+    unawaited(
+      _afterSaves(
+        () => _lockRunUngated(Directory(s.path), () async {
+          for (final c in done) {
+            await _removeTemps(store, key, c.delta);
+          }
+          if (!_disposed) await _listCopiesLocked(s, store);
+        }),
+        what: 'binder cover edit of ${s.path}',
+      ).then((_) {}, onError: (Object e) => debugPrint('Settling the cover of ${s.path} failed: $e')),
+    );
+    return true;
+  }
+
   /// Tries the pending cover changes again, as the app coming back to the front
-  /// does; it lifts a halt after "keeps changing".
+  /// does; it lifts a halt after "keeps changing" or an unconfirmed write.
   void retryCovers() {
     if (_disposed) return;
     _queueCoverTries(force: true);
@@ -12012,7 +12049,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             stop = true;
             refused = true;
             _keepTemps(key, c.delta.temps);
-            if (r.kind == BinderRefusal.keepsChanging) halted = true;
+            // Unconfirmed: the change may be in the file. A read settles it
+            // ([_settleReadCovers]); it is never written again by itself.
+            if (r.kind == BinderRefusal.keepsChanging || r.kind == BinderRefusal.unconfirmed) halted = true;
             if (r.kind != BinderRefusal.inUse &&
                 r.kind != BinderRefusal.keepsChanging &&
                 r.kind != BinderRefusal.readOnly &&
@@ -12026,11 +12065,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (!_disposed) {
       notifyListeners();
+      if (halted) _coverHalted.add(key);
       if (reconcile) {
         _spawnOutside(() => unawaited(checkBinderFile(_binderStore(Directory(path)).file.path, force: true)));
-      } else if (halted) {
-        _coverHalted.add(key);
-      } else if (refused) {
+      } else if (!halted && refused) {
         _scheduleCoverRetry(path);
       }
     }
