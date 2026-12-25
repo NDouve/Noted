@@ -47,9 +47,15 @@ void main() {
     }
   }
 
-  Future<(int, List<String>)> probe({List<String> args = const ['Notes/Probe'], String? id = 'app-id', void Function()? onDelay}) async {
+  Future<(int, List<String>)> probe({
+    List<String> args = const ['Notes/Probe'],
+    String? id = 'app-id',
+    void Function()? onDelay,
+    Clock? clock,
+    Duration timeout = const Duration(seconds: 60),
+  }) async {
     out.clear();
-    final code = await runProbe(args, client, clientId: id, out: out, clock: _NoWait(onDelay ?? person));
+    final code = await runProbe(args, client, clientId: id, out: out, clock: clock ?? _NoWait(onDelay ?? person), timeout: timeout);
     for (final secret in [graph.expectedToken, 'device-secret', 'refresh-', 'tempauth', '/upload/']) {
       expect('$out', isNot(contains(secret)));
     }
@@ -102,6 +108,73 @@ void main() {
       expect(lines, contains('Not every check passed: leave --onedrive-filing off.'));
     });
   }
+
+  // Nothing came back, but not because the file had gone: that says nothing.
+  for (final (step, from, statuses) in [
+    ('was deleted', 10, [401, 403, 409, 500, 507]),
+    ('was renamed', 12, [401, 403, 404, 409, 500, 507]),
+  ]) {
+    for (final status in statuses) {
+      test('a commit refused with $status after the file $step doesn\'t pass', () async {
+        graph.onWrite = (_, _) async {
+          if (graph.writes(WriteStep.session).length == from) graph.refuse[WriteStep.commit] = [(status, 'other')];
+        };
+        final (code, lines) = await probe();
+        expect(code, 1);
+        expect(failed(lines).single, allOf(contains(step), contains('HTTP $status')));
+      });
+    }
+  }
+
+  test('a commit that finds no file passes after it was deleted', () async {
+    graph.onWrite = (_, _) async {
+      if (graph.writes(WriteStep.session).length == 10) graph.refuse[WriteStep.commit] = [(404, 'itemNotFound')];
+    };
+    final (code, lines) = await probe();
+    expect(failed(lines), isEmpty);
+    expect(code, 0);
+    expect(graph.refuse[WriteStep.commit], isEmpty);
+  });
+
+  for (final (name, asked, act, fails) in <(String, String, void Function(), String)>[
+    ('renames the file instead of deleting it', 'Delete ', () => graph.rename(inbox, 'Old.md'), 'under another name'),
+    ('deletes the file instead of renaming it', 'Rename ', () => graph.delete(inbox), 'deleted, not renamed'),
+    ('changes the file that was to be renamed', 'Rename ', () {
+      graph.replaceFile(inbox, utf8.encode('other'));
+      graph.rename(inbox, 'Old.md');
+    }, 'isn\'t the one this check wrote'),
+    ('moves the file that was to be renamed', 'Rename ', () => graph.move(inbox, 'Notes'), 'no other name'),
+  ]) {
+    test('a person who $name ends the checks', () async {
+      final (code, lines) = await probe(
+        onDelay: () {
+          if (graph.lookup(inbox) == null) return;
+          const LineSplitter().convert('$out').last.startsWith(asked) ? act() : person();
+        },
+      );
+      expect(code, 1);
+      expect(failed(lines).single, contains(fails));
+    });
+  }
+
+  test('a person may take longer than a request may', () async {
+    const limit = Duration(seconds: 2);
+    var asked = '';
+    final since = Stopwatch()..start();
+    final (code, lines) = await probe(
+      timeout: limit,
+      clock: _RealWait(() {
+        final last = const LineSplitter().convert('$out').last;
+        if (last != asked) {
+          asked = last;
+          since.reset();
+        }
+        if (since.elapsed > limit * 1.5) person();
+      }),
+    );
+    expect(failed(lines), isEmpty);
+    expect(code, 0);
+  });
 
   test('an inbox that somebody else puts there or changes stays as it is, whenever that is', () async {
     final mine = utf8.encode('# Mine\n');
@@ -164,6 +237,22 @@ void main() {
     ]);
     expect(taken.where((l) => l.contains('*') || l.contains('tool')), isEmpty);
   });
+}
+
+// The time that really passes, asked for more often.
+final class _RealWait implements Clock {
+  _RealWait(this._onDelay);
+
+  final void Function() _onDelay;
+
+  @override
+  DateTime now() => DateTime.now();
+
+  @override
+  Future<void> delay(Duration d) async {
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    _onDelay();
+  }
 }
 
 final class _NoWait implements Clock {

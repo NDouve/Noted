@@ -113,7 +113,7 @@ void main() {
     expect(uses(RegExp(r'\b(LoopbackFlow|WebDav\w*|\w*Push\w*|(?!createUploadSession\b)\w*Upload\w*)\b')), isEmpty);
     // The path of an inbox's request, in the rule for what may leave.
     expect(uses(RegExp(r'\bcreateUploadSession\b')), {'microsoft.dart': 1});
-    expect(uses(RegExp(r'\b(PullEngine|retireCopy)\s*\(')), {'mirror.dart': 2}, reason: 'in the folders of CacheFolder');
+    expect(uses(RegExp(r'\b(PullEngine|retireCopy)\s*\(')), {'mirror.dart': 3}, reason: 'in the folders of CacheFolder: a pull, and a copy that ends or is given up');
   });
 
   test('sockets: the server listens in one place, and one library connects, to the address that was checked', () {

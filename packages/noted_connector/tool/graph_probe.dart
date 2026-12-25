@@ -41,6 +41,7 @@ Future<int> runProbe(
   required String? clientId,
   required StringSink out,
   Clock clock = const SystemClock(),
+  Duration timeout = const Duration(seconds: 60),
 }) async {
   if (arguments.length != 1 || arguments.single.startsWith('-') || clientId == null || clientId.trim().isEmpty) {
     out.write(probeUsage);
@@ -48,7 +49,7 @@ Future<int> runProbe(
   }
   try {
     final token = await _signIn(TokenClient(AuthConfig(clientId: clientId.trim(), authority: '${http.addresses.authority}'), client: http), out, clock);
-    final graph = GraphClient(token: ({forceRefresh = false}) async => token, origin: http.addresses.graph, client: http, clock: clock);
+    final graph = GraphClient(token: ({forceRefresh = false}) async => token, origin: http.addresses.graph, client: http, clock: clock, timeout: timeout);
     final drive = await graph.myDrive();
     if (drive.type != 'personal') {
       out.writeln('This isn\'t a personal OneDrive. Nothing was written.');
@@ -106,12 +107,14 @@ Future<String?> _folder(GraphClient graph, String drive, String path) async {
 /// Whatever else comes into the folder stays: a write is over a version whose bytes
 /// were seen to be the ones written here, or makes a file where there is none.
 final class GraphProbe {
-  GraphProbe(GraphClient graph, this._http, String drive, this._folder, this._out, this._clock)
-    : _other = GraphInbox(graph, drive, client: _http) {
-    inbox = GraphInbox(graph, drive, client: _steps);
+  GraphProbe(this._graph, this._http, this._drive, this._folder, this._out, this._clock)
+    : _other = GraphInbox(_graph, _drive, client: _http) {
+    inbox = GraphInbox(_graph, _drive, client: _steps);
   }
 
+  final GraphClient _graph;
   final http.Client _http;
+  final String _drive;
   final String _folder;
   final StringSink _out;
   final Clock _clock;
@@ -185,7 +188,7 @@ final class GraphProbe {
         await check();
         _out.writeln('ok: $what');
       } on Exception catch (e) {
-        _out.writeln('FAILED: $what: ${_steps.failure ?? e}');
+        _out.writeln('FAILED: $what: $e');
         return false;
       }
     }
@@ -210,11 +213,16 @@ final class GraphProbe {
 
   Future<void> _appears() async {
     final theirs = _next();
-    _steps.beforeCommit = () async {
-      if (await _other.read(_folder) is! RemoteInboxMissing) throw const _Failed('the bytes were published before the commit');
-      await _create(theirs);
-    };
-    final mine = await inbox.create(_folder, _next(), _yes);
+    final mine = await inbox.create(
+      _folder,
+      _next(),
+      _yes,
+      mayCommit: () async {
+        if (await _other.read(_folder) is! RemoteInboxMissing) throw const _Failed('the bytes were published before the commit');
+        await _create(theirs);
+        return true;
+      },
+    );
     await _holds(theirs, 'the other writer\'s file');
     _is(mine, RemoteWriteEnd.changed, 'the commit');
   }
@@ -242,8 +250,16 @@ final class GraphProbe {
 
   Future<void> _between() async {
     final found = await _own(), theirs = _next();
-    _steps.beforeCommit = () => _put(theirs);
-    final mine = await inbox.replace(_folder, found, _next(), _yes);
+    final mine = await inbox.replace(
+      _folder,
+      found,
+      _next(),
+      _yes,
+      mayCommit: () async {
+        await _put(theirs);
+        return true;
+      },
+    );
     await _holds(theirs, 'the other writer\'s edit');
     _is(mine, RemoteWriteEnd.changed, 'the commit');
   }
@@ -262,17 +278,40 @@ final class GraphProbe {
 
   static String _lastLine(Uint8List bytes) => const LineSplitter().convert(utf8.decode(bytes)).last;
 
-  Future<void> _deleted() => _byHand('Delete the $inboxFileName in that folder now, by hand.');
+  // A 404 is a refusal here too: there is no file any more.
+  Future<void> _deleted() => _byHand('Delete the $inboxFileName in that folder now, by hand.', const {412, 404}, (file) async {
+    if (await _item(file.id) != null) throw const _Failed('the file wasn\'t deleted: it is there under another name or in another folder');
+  });
 
   Future<void> _renamed() async {
     await _create(_next());
-    await _byHand('Rename the $inboxFileName in that folder now, by hand, to any other name.');
+    await _byHand('Rename the $inboxFileName in that folder now, by hand, to any other name.', const {412}, (file) async {
+      final now = await _item(file.id);
+      if (now == null) throw const _Failed('the file was deleted, not renamed');
+      if (now.name == null || now.name == inboxFileName) throw const _Failed('the file has no other name');
+      if (!_same(await _graph.downloadBytes(_drive, file.id, limit: file.bytes.length), file.bytes)) {
+        throw const _Failed('the renamed file isn\'t the one this check wrote');
+      }
+    });
   }
 
-  // A commit for an inbox that a person took away after its session was made.
-  Future<void> _byHand(String ask) async {
+  // The item, wherever it is now, or null when it is gone.
+  Future<RemoteItem?> _item(String id) async {
+    try {
+      final item = await _graph.getItem(_drive, id);
+      return item.deleted ? null : item;
+    } on GraphNotFound {
+      return null;
+    }
+  }
+
+  // A commit for an inbox that a person took away after its session was made. Only
+  // [refusals] say that it was refused for that, and [check] looks at what the
+  // person did with the file.
+  Future<void> _byHand(String ask, Set<int> refusals, Future<void> Function(RemoteInboxFile file) check) async {
     final found = await _own();
-    _steps.beforeCommit = () async {
+    // Waited for before the commit's request starts: that may take only a minute.
+    Future<bool> person() async {
       _out.writeln('$ask Its last line is "${_lastLine(found.bytes)}"; leave any other one as it is. This goes on when it is gone.');
       final ends = _clock.now().add(_patience);
       while (!await _isGone()) {
@@ -280,12 +319,16 @@ final class GraphProbe {
         await _clock.delay(const Duration(seconds: 3));
       }
       _written = null;
-    };
-    final mine = await inbox.replace(_folder, found, _next(), _yes);
-    if (await _other.read(_folder) is! RemoteInboxMissing) throw const _Failed('an inbox is there again');
-    if (!mine.wasSent || mine.end == RemoteWriteEnd.landed || mine.end == RemoteWriteEnd.unanswered) {
-      throw _Failed('the commit: ${mine.end.name}');
+      return true;
     }
+
+    final mine = await inbox.replace(_folder, found, _next(), _yes, mayCommit: person);
+    final status = _steps.commitStatus;
+    if (!mine.wasSent || !refusals.contains(status)) {
+      throw _Failed('the commit: ${mine.end.name}, ${status == null ? 'no answer' : 'HTTP $status'}; only ${refusals.join(' or ')} shows that it was refused for that');
+    }
+    await check(found);
+    if (await _other.read(_folder) is! RemoteInboxMissing) throw const _Failed('an inbox is there again');
   }
 
   static const Duration _patience = Duration(minutes: 10);
@@ -302,36 +345,28 @@ final class _Failed implements Exception {
   String toString() => what;
 }
 
-// The requests of one writer: lets another come before a commit, and repeats one.
+// The requests of one writer: tells how a commit was answered, and repeats one.
 final class _Steps extends http.BaseClient {
   _Steps(this._inner);
 
   final http.Client _inner;
   final List<http.Request> sent = [];
-  Future<void> Function()? beforeCommit;
 
-  // What ended [beforeCommit]: the writer only says that nothing was sent.
-  Object? failure;
+  /// The answer to the last commit, or null when none came.
+  int? commitStatus;
 
   void clear() {
     sent.clear();
-    beforeCommit = null;
-    failure = null;
+    commitStatus = null;
   }
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final r = request as http.Request;
-    if (r.url.path.endsWith(':/$inboxFileName')) {
-      try {
-        await beforeCommit?.call();
-      } on Exception catch (e) {
-        failure = e;
-        rethrow;
-      }
-    }
     sent.add(r);
-    return _inner.send(r);
+    final answer = await _inner.send(r);
+    if (r.url.path.endsWith(':/$inboxFileName')) commitStatus = answer.statusCode;
+    return answer;
   }
 
   Future<void> repeatCommit() async {
