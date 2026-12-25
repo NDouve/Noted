@@ -91,13 +91,13 @@ final class _PartReader implements XmlHandler {
   @override
   void start(String name, Map<String, String> attributes) {
     _meter?.steps++;
-    _names.open(attributes);
+    _names.enter(attributes);
     _open.add(_open.isEmpty ? _root(name, attributes) : _child(_open.last, name, attributes));
   }
 
   @override
   void end(String name) {
-    _names.close();
+    _names.leave();
     switch (_open.removeLast()) {
       case _In.mesh:
         final object = _object!;

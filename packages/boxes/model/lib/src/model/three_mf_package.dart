@@ -131,7 +131,7 @@ final class _Relationships implements XmlHandler {
 
   @override
   void start(String name, Map<String, String> attributes) {
-    _names.open(attributes);
+    _names.enter(attributes);
     final own = _names.main(name);
     if (_depth++ == 0) _inside = own == 'Relationships';
     if (_depth != 2 || !_inside || own != 'Relationship' || attributes['Type'] != _model) return;
@@ -141,7 +141,7 @@ final class _Relationships implements XmlHandler {
 
   @override
   void end(String name) {
-    _names.close();
+    _names.leave();
     _depth--;
   }
 

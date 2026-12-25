@@ -65,8 +65,8 @@ final class XmlNames {
   _Scope? _scope;
   int _depth = 0;
 
-  /// Opens an element, whose own declarations count for its own name too.
-  void open(Map<String, String> attributes) {
+  /// Goes into an element, whose own declarations count for its own name too.
+  void enter(Map<String, String> attributes) {
     _depth++;
     Map<String, String>? declared;
     for (final key in attributes.keys) {
@@ -80,7 +80,7 @@ final class XmlNames {
     if (declared != null) _scope = _Scope(_scope, _depth, declared, _main);
   }
 
-  void close() {
+  void leave() {
     if (_scope?.depth == _depth) _scope = _scope!.around;
     _depth--;
   }
