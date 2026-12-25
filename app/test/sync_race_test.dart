@@ -2091,11 +2091,15 @@ void main() {
       'no re-check round to hold the page',
     );
 
-    // The one extra round of an unparked mark: counted, and over.
+    // The one extra round of an unparked mark: counted, and over. The mark is
+    // parked again (no re-check is armed then), and a due pass makes no fifth.
     Future<void> extraRound(int Function() writes) async {
       await until(() => writes() == 4, 'the one extra round');
+      await until(() => nb.stuckStateForTest(id).contains(' parked=true unparked=true'), 'the mark to be parked again');
       await settled();
-      expect(writes(), 4);
+      await recheck();
+      await settled();
+      expect(writes(), 4, reason: 'no fifth round');
     }
 
     // The page's file is a chosen one with another name; a change of that file
