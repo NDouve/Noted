@@ -13349,16 +13349,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (hit.inFile && watchPage == null) {
         // No migrated box to watch (retired, or never one).
       } else if (c != null && c.page.id == watchPage) {
-        // A recorded version refused for a field twice may revoke the code (a
-        // box whose type is off contributes nothing, rule 6).
+        // The box or a version of it marked encrypted, or a version refused for
+        // a field twice, may revoke the code: it is never decoded, and nothing
+        // is authorized (a box whose type is off contributes nothing, rule 6).
         final seen = c.page.node(watchBox!);
-        if (seen is BoxRecord && seen.hasRepeatingConflict && !disallowedBoxTypesFor(c.page.id).contains(stewardBoxTypeId)) return AiLinkCode.badCode;
-        final live = _stewardLive(c.page, watchBox, stewardBoxTypeId);
-        final d = live?.data;
+        final typeOn = !disallowedBoxTypesFor(c.page.id).contains(stewardBoxTypeId);
+        if (seen is BoxRecord && typeOn && (seen.hasRepeatingConflict || stewardBoxIsEncrypted(seen))) return AiLinkCode.badCode;
         if (hit.inFile) {
-          if (d is StewardBoxData && d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
-        } else if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) {
-          return AiLinkCode.badCode;
+          // Every version's tombstones count, of a conflicted or sealed box too (rule 3).
+          if (seen is BoxRecord && typeOn && stewardBoxVersionsOf(seen).versions.any((v) => v.revoked.contains(hit.code.id))) return AiLinkCode.badCode;
+        } else {
+          final d = _stewardLive(c.page, watchBox, stewardBoxTypeId)?.data;
+          if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
         }
       } else if (stewardPath == null) {
         return AiLinkCode.busy;

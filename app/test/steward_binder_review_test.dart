@@ -685,6 +685,26 @@ void main() {
     }
   });
 
+  // The migrated box as [change] leaves it on the open page while a write of
+  // its code waits: the write is refused, nothing written.
+  Future<void> refusedInWait(NotedPage Function(NotedPage page, String box, String code) change) async {
+    final (box, token) = await olderBox();
+    await nb.prepareStewardSettings(binderPath);
+    expect((await tool(token, 'steward_info')).ok, isTrue, reason: 'the control');
+    final files = Directory(binderPath).listSync().length;
+    var ran = false;
+    nb.syncHook = (point, path) async {
+      if (point != 'new-before-publish' || ran) return;
+      ran = true;
+      nb.current!.applyExternal(change(nb.current!.page, box, parseAiToken(token)!.id), save: false);
+    };
+    final r = await tool(token, 'create_page', {'title': 'Fresh'});
+    nb.syncHook = null;
+    expect(ran, isTrue);
+    expect(r, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.badCode));
+    expect(Directory(binderPath).listSync().length, files);
+  }
+
   // Invariants 2026-12-23, R-2.
   for (final recorded in [false, true]) {
     group('${recorded ? 'a recorded version of the steward box' : 'the steward box'} marked encrypted, its data readable-looking', () {
@@ -756,8 +776,31 @@ void main() {
         expect(savedBinder().steward!.migratedFrom!.retired, isFalse);
         expect(pageFile(home).existsSync(), isTrue);
       });
+
+      test('one that reaches the open page while a write waits refuses it (settings in the binder file)', () => refusedInWait(marked));
     });
   }
+
+  // A migrated box no code may write still tells which codes it revokes.
+  group('a revocation that reaches the open page while a write waits refuses it, in a migrated box that is', () {
+    BoxRecord revoking(BoxRecord b, String code) => b.withContent(
+      data: RawJson.encode(StewardBoxData.decode(b.data!.decode()).withRevoked([code]).json),
+      dataVersion: stewardBoxVersion,
+      snapshotText: '',
+      newRev: 'r2',
+    );
+
+    test('conflicted, the other version revoking', () => refusedInWait((page, box, code) {
+      final b = page.node(box)! as BoxRecord;
+      return page.replaceNode(b.withConflicts([BoxConflict.other(node: revoking(b, code).toRaw(), at: 1)]));
+    }));
+
+    test('sealed', () => refusedInWait((page, box, code) {
+      final b = revoking(page.node(box)! as BoxRecord, code);
+      final fields = b.fields.set('noted', b.noted.set('seal', const RawJson.trusted('{}')).toRaw());
+      return page.replaceNode(BoxRecord.tryRead(fields, fields.toRaw())!);
+    }));
+  });
 
   group('two byte order marks: not a page to any reader', () {
     test('on the steward\'s page: blocked; one mark reads', () async {
