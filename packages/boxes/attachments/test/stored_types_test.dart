@@ -228,7 +228,7 @@ void main() {
           final box = recordOf(codec, stored(key, {...embedded, 'size': size}));
           final (_, _, after, store) = await convert(t, box, AttachmentStorage.folder);
           await pumpPage(t, CanvasController(pageOf([after]), attachmentModules()), store);
-          await settleReal(t);
+          await settleReal(t, until: key == 'image' ? find.byKey(const ValueKey('image-box-picture')) : null);
           expect(find.byKey(const ValueKey('still-syncing')), findsNothing);
           if (key == 'image') expect(find.byKey(const ValueKey('image-box-picture')), findsOneWidget);
           final read = await readAttachment(AttachmentRef.fromJson((after.data!.decode()! as Map)[key])!, store);
