@@ -343,8 +343,19 @@ void main() {
       final w = await open(t, one(CollectionFieldType.url, 'file:///etc/passwd'));
       await w.click('r1', 'url');
       expect(w.enabled(CollectionTool.openLink), isFalse);
-      w.state.openActive();
+      w.state.openLink('r1', 'url');
       expect(w.opened, isEmpty);
+    });
+
+    testWidgets('a checkbox whose record is deleted under the pointer turns no other', (t) async {
+      final w = await open(t, small);
+      final press = await t.startGesture(w.check('r2', 'checkbox'), kind: PointerDeviceKind.mouse);
+      w.outsideEdit((c) => c.deleteRecords({'r2'}));
+      await t.pump();
+      final before = w.saved;
+      await press.up();
+      await w.settle();
+      expect(w.saved, before);
     });
 
     testWidgets('a page: the app\'s picker sets it with its title, and Open link opens it', (t) async {

@@ -27,12 +27,12 @@ abstract interface class TableActions {
   /// Opens an editor on the active cell.
   void edit();
 
-  /// Turns the active checkbox over.
-  void toggle();
+  /// Turns a checkbox over, by the ids of its record and field.
+  void toggle(String record, String field);
 
-  /// Opens the active cell's address or page; [canOpen] says whether it can.
-  void openActive();
-  bool get canOpen;
+  /// Opens a cell's address or page; [canOpenLink] says whether it can.
+  void openLink(String record, String field);
+  bool canOpenLink(String record, String field);
 
   void addRecord();
   void addField();
@@ -95,6 +95,9 @@ class RecordTable extends StatefulWidget {
   @override
   State<RecordTable> createState() => RecordTableState();
 }
+
+/// The link or the checkbox of a cell.
+typedef _CellButton = ({String record, String field, bool isLink});
 
 /// What a built cell was built from.
 typedef _BuiltCell = ({
@@ -222,6 +225,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
 
   // What the pressed mouse button drags.
   TableHit? _press;
+  _CellButton? _pressButton;
   int? _pressPointer;
   Offset _pressAt = Offset.zero;
   bool _hasMoved = false;
@@ -246,10 +250,25 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
 
   // The active cell, when it shows the button that opens it.
   (int, int)? get _openCell {
-    if (!widget.isActive || !_actions.canOpen) return null;
-    final s = _editor.selection;
-    return s.isOne ? (s.row, s.column) : null;
+    final record = _editor.activeRecord, field = _editor.activeField, s = _editor.selection;
+    if (!widget.isActive || !s.isOne || record == null || field == null) return null;
+    return _actions.canOpenLink(record, field.id) ? (s.row, s.column) : null;
   }
+
+  // What a click or tap on [at] does besides selecting. It keeps the ids:
+  // selecting can move the records.
+  _CellButton? _buttonAt(TableHit hit, Offset at) {
+    if (hit is! CellHit) return null;
+    final record = _editor.records[hit.row], field = _editor.fields[hit.column].$1;
+    if (hit.isOpen || (!widget.isEditing && _actions.canOpenLink(record, field.id))) {
+      return (record: record, field: field.id, isLink: true);
+    }
+    return widget.isEditing && _isOnCheck(hit, at) ? (record: record, field: field.id, isLink: false) : null;
+  }
+
+  void _runButton(_CellButton button) => button.isLink
+      ? _actions.openLink(button.record, button.field)
+      : _actions.toggle(button.record, button.field);
 
   TableHit _hit(Offset at, {bool borders = true}) => window.hit(at, borders: borders, open: _openCell);
 
@@ -260,8 +279,12 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
           window.x(hit.column) + math.max(collectionCellPadding + 22, widget.isEditing && _touched ? _sizes.button : 0);
 
   void _onHover(PointerHoverEvent event) {
-    if (!widget.isEditing) return;
-    _cursor.value = switch (_hit(event.localPosition)) {
+    final at = event.localPosition, hit = _hit(at);
+    if (!widget.isEditing) {
+      _cursor.value = _buttonAt(hit, at) == null ? SystemMouseCursors.basic : SystemMouseCursors.click;
+      return;
+    }
+    _cursor.value = switch (hit) {
       ColumnBorderHit() => SystemMouseCursors.resizeColumn,
       RowHeadingHit() => _actions.moveProblem == null ? SystemMouseCursors.grab : SystemMouseCursors.basic,
       CellHit(isOpen: true) || AddRecordHit() || AddFieldHit() || ColumnHeadingHit() => SystemMouseCursors.click,
@@ -276,9 +299,12 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       _fingers.add(event.pointer);
       return;
     }
-    if (!widget.isEditing) return;
-    _touched = false;
     final at = event.localPosition, hit = _hit(at);
+    if (!widget.isEditing) {
+      if (event.buttons == kPrimaryButton && !_modified) _pressed(event, hit);
+      return;
+    }
+    _touched = false;
     if (event.buttons == kSecondaryMouseButton) {
       // The context menu acts on what is under the pointer.
       if (!_isInSelection(hit) && !_selectHit(hit)) return takePress(event);
@@ -300,10 +326,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       return;
     }
     if (!_editor.commitDraft()) return;
-    _press = hit;
-    _pressPointer = event.pointer;
-    _pressAt = at;
-    _hasMoved = false;
+    _pressed(event, hit);
     widget.grid.requestFocus();
     if (hit is ColumnBorderHit) {
       _resizeFrom = at.dx - window.geometry.widthOf(hit.column);
@@ -312,6 +335,14 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     } else if (hit is! RowHeadingHit || !_isInSelection(hit)) {
       _selectHit(hit);
     }
+  }
+
+  void _pressed(PointerDownEvent event, TableHit hit) {
+    _press = hit;
+    _pressButton = _buttonAt(hit, event.localPosition);
+    _pressPointer = event.pointer;
+    _pressAt = event.localPosition;
+    _hasMoved = false;
   }
 
   int get _lastColumn => math.max(0, _editor.fields.length - 1);
@@ -360,6 +391,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     final at = event.localPosition;
     if (!_hasMoved && (at - _pressAt).distance < 4) return;
     _hasMoved = true;
+    if (!widget.isEditing) return;
     switch (_press!) {
       case ColumnBorderHit(:final column):
         _resizeTo(column, at.dx - _resizeFrom);
@@ -402,8 +434,9 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
   void _onUp(PointerEvent event) {
     _fingers.remove(event.pointer);
     if (event.pointer != _pressPointer) return;
-    final press = _press!, drop = _drop, isUp = event is PointerUpEvent;
+    final press = _press!, button = _pressButton, drop = _drop, isUp = event is PointerUpEvent;
     _press = null;
+    _pressButton = null;
     _pressPointer = null;
     _endResize(write: isUp);
     if (drop != null) {
@@ -412,30 +445,27 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       return;
     }
     if (!isUp || _hasMoved) return;
-    if (press is RowHeadingHit) {
-      if (!HardwareKeyboard.instance.isShiftPressed) _selectHit(press);
-    } else {
-      _tapped(press, event.localPosition);
+    if (button != null) {
+      _runButton(button);
+    } else if (press is RowHeadingHit) {
+      if (widget.isEditing && !HardwareKeyboard.instance.isShiftPressed) _selectHit(press);
+    } else if (widget.isEditing) {
+      _tapped(press);
     }
   }
 
-  // The buttons of the table, and its checkboxes. True if it was one.
-  bool _tapped(TableHit hit, Offset at) {
+  // The buttons of the table itself.
+  void _tapped(TableHit hit) {
     switch (hit) {
       case AddRecordHit():
         _actions.addRecord();
       case AddFieldHit():
         _actions.addField();
-      case CellHit(isOpen: true):
-        _actions.openActive();
       case ColumnHeadingHit(:final column, isMenu: true):
         _showMenu(column);
-      case final CellHit cell when _isOnCheck(cell, at):
-        _actions.toggle();
       default:
-        return false;
+        break;
     }
-    return true;
   }
 
   void _showMenu(int column) {
@@ -446,17 +476,35 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
   }
 
   void _onTap(TapUpDetails details) {
-    if (!widget.isEditing) return;
-    _touched = true;
     final at = details.localPosition, hit = _hit(at, borders: false);
-    if (hit is CellHit && widget.isActive && _editor.selection == TableSelection(hit.row, hit.column)) {
-      if (_editor.draft == null && !_tapped(hit, at)) _actions.edit();
+    if (!widget.isEditing) {
+      if (_buttonAt(hit, at) case final button?) _runButton(button);
+      return;
+    }
+    _touched = true;
+    final button = _buttonAt(hit, at);
+    if (hit is CellHit && _isActiveCell(hit)) {
+      if (_editor.draft == null) button == null ? _actions.edit() : _runButton(button);
       return;
     }
     if (!_selectHit(hit)) return;
-    if (_editor.draft == null) widget.grid.requestFocus();
-    if (hit is! CellHit || _isOnCheck(hit, at)) _tapped(hit, at);
+    widget.grid.requestFocus();
+    button == null ? _tapped(hit) : _runButton(button);
     setState(() {});
+  }
+
+  bool _isActiveCell(CellHit hit) =>
+      widget.isActive && _editor.selection == TableSelection(hit.row, hit.column);
+
+  // A screen reader's tap: it selects, and on the active cell it edits, as a
+  // finger does.
+  void _activate(String record, String field) {
+    final hit = CellHit(_editor.rowOf(record), _editor.columnOf(field));
+    if (!_isActiveCell(hit)) {
+      if (_selectHit(hit)) widget.grid.requestFocus();
+    } else if (_editor.draft == null) {
+      _actions.edit();
+    }
   }
 
   // Build ----------------------------------------------------------------------------
@@ -524,7 +572,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
                   child: ValueListenableBuilder(
                     valueListenable: _cursor,
                     builder: (context, cursor, child) =>
-                        MouseRegion(cursor: widget.isEditing ? cursor : MouseCursor.defer, child: child),
+                        MouseRegion(cursor: cursor, child: child),
                     child: RepaintBoundary(child: _grid(context, w, showSelection)),
                   ),
                 ),
@@ -763,12 +811,16 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
               row: row,
               isActive: isActive,
               hasOpen: hasOpen,
-              onSelect: widget.isEditing
-                  ? () {
-                      widget.grid.requestFocus();
-                      _selectHit(CellHit(_editor.rowOf(id), _editor.columnOf(field.id)));
-                    }
+              onTap: widget.isEditing
+                  ? () => _activate(id, field.id)
+                  : _actions.canOpenLink(id, field.id)
+                  ? () => _actions.openLink(id, field.id)
                   : null,
+              tapHint: !widget.isEditing
+                  ? 'open'
+                  : isActive
+                  ? 'edit'
+                  : 'select',
             ),
           );
         }

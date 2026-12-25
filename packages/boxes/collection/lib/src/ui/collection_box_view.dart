@@ -305,11 +305,11 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
 
   @override
   void edit() {
-    final field = _editor.activeField, cell = _editor.activeCell;
-    if (field == null || cell == null) return;
+    final record = _editor.activeRecord, field = _editor.activeField, cell = _editor.activeCell;
+    if (record == null || field == null || cell == null) return;
     switch (field.type) {
       case CollectionFieldType.checkbox when cell is BlankCell || cell is CheckboxCell:
-        toggle();
+        toggle(record, field.id);
       case CollectionFieldType.page when _canPickPage && cell is! KeptCell:
         _beginDraft();
         pickPage();
@@ -319,17 +319,21 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
   }
 
   @override
-  void toggle() {
-    final record = _editor.activeRecord, field = _editor.activeField, cell = _editor.activeCell;
-    if (!_canEdit || record == null || field == null) return;
+  void toggle(String record, String field) {
+    final at = _editor.data.record(record), of = _editor.data.field(field);
+    if (!_canEdit || at == null || of?.type != CollectionFieldType.checkbox) return;
+    final cell = cellOf(of!, at);
     // A text that doesn't fit isn't thrown away by a click.
-    if (cell is KeptCell || cell is UnreadableCell) return _beginDraft();
-    final isOn = cell is CheckboxCell && cell.isOn, shown = CollectionDraft.begin(_editor.data, record, field.id);
+    if (cell is KeptCell || cell is UnreadableCell) {
+      if (_editor.activeRecord == record && _editor.activeField?.id == field) _beginDraft();
+      return;
+    }
+    final isOn = cell is CheckboxCell && cell.isOn, shown = CollectionDraft.begin(_editor.data, record, field);
     if (shown == null) return;
     _editor.write(
       // Another device may have written there since.
       (commands) => shown.isInPlace(commands.data)
-          ? commands.setCell(record, field.id, CheckboxCell(!isOn))
+          ? commands.setCell(record, field, CheckboxCell(!isOn))
           : CollectionRefused(CollectionRefusalReason.gone, widget.module.limits),
       oneCell: true,
     );
@@ -488,7 +492,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     }
     if (!_canEdit) return KeyEventResult.ignored;
     if (typed == ' ' && _editor.activeField?.type == CollectionFieldType.checkbox) {
-      toggle();
+      edit();
     } else {
       _beginDraft(typed: typed);
     }
@@ -614,14 +618,15 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
   int get _viewAt => _editor.data.shownViews.indexWhere((view) => view.id == _editor.view?.id);
 
   @override
-  bool get canOpen => switch (_editor.activeCell) {
-    PageCell() => notedLinkHost != null,
-    TextCell(:final text) =>
-      _editor.activeField!.type == CollectionFieldType.url &&
-          widget.module.openAddress != null &&
-          webAddress(text) != null,
-    _ => false,
-  };
+  bool canOpenLink(String record, String field) {
+    final of = _editor.data.field(field), at = _editor.data.record(record);
+    if (at == null || (of?.type != CollectionFieldType.page && of?.type != CollectionFieldType.url)) return false;
+    return switch (cellOf(of!, at)) {
+      PageCell() => notedLinkHost != null,
+      TextCell(:final text) => widget.module.openAddress != null && webAddress(text) != null,
+      _ => false,
+    };
+  }
 
   @override
   String? get moveProblem => _editor.isSorted ? sortedMoveNotice : null;
@@ -651,7 +656,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
       CollectionTool.hideField => fields.length > 1,
       CollectionTool.sortAscending || CollectionTool.sortDescending => field?.type != null,
       CollectionTool.clearSort => _editor.view!.sort.isNotEmpty,
-      CollectionTool.openLink => canOpen,
+      CollectionTool.openLink => hasCells && canOpenLink(_editor.activeRecord!, field.id),
       CollectionTool.moveViewLeft => _viewAt > 0,
       CollectionTool.moveViewRight => _viewAt < _editor.data.shownViews.length - 1,
       CollectionTool.deleteView => _editor.data.shownViews.length > 1,
@@ -729,7 +734,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
         write((commands) => commands.setSort(view, const []), isNewOrder: true);
         _editor.reveal();
       case CollectionTool.openLink:
-        openActive();
+        openLink(_editor.activeRecord!, field!.id);
       case CollectionTool.addView:
         final name = freeName(CollectionViewKind.table.label, [for (final view in _editor.data.shownViews) view.name]);
         final outcome = _editor.write((commands) => commands.addView(name, CollectionViewKind.table, after: view));
@@ -900,17 +905,15 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
   }
 
   @override
-  void openActive() {
-    switch (_editor.activeCell) {
-      case final PageCell page:
-        unawaited(openNotedLink(page.plainText, messenger: _messenger));
-      case TextCell(:final text) when _editor.activeField!.type == CollectionFieldType.url:
-        // Only an http or https address comes out of it.
-        final address = webAddress(text), open = widget.module.openAddress;
-        if (address != null && open != null) unawaited(open('$address'));
-      default:
-        break;
-    }
+  void openLink(String record, String field) {
+    if (!canOpenLink(record, field)) return;
+    final cell = cellOf(_editor.data.field(field)!, _editor.data.record(record)!);
+    unawaited(
+      cell is PageCell
+          ? openNotedLink(cell.plainText, messenger: _messenger)
+          // Only an http or https address comes out of it.
+          : widget.module.openAddress!('${webAddress(cell.text)}'),
+    );
   }
 
   Future<void> _menu(Rect at, List<PopupMenuEntry<String>> Function() items, void Function(String id) chosen) async {

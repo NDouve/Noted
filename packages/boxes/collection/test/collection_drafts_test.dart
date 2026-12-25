@@ -274,7 +274,7 @@ void main() {
       await w.pump();
       await w.click('r3', 'checkbox');
       w.outsideEdit((c) => c.commitText('r3', 'checkbox', 'perhaps', forced: true));
-      w.state.toggle();
+      w.state.toggle('r3', 'checkbox');
       expect(w.cell('r3', 'checkbox'), 'perhaps');
       await t.pump();
       expect(find.text('The collection changed. Try again.'), findsOneWidget);

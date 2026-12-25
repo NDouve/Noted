@@ -150,7 +150,8 @@ class CollectionCellView extends StatelessWidget {
     required this.row,
     required this.isActive,
     required this.hasOpen,
-    this.onSelect,
+    this.onTap,
+    this.tapHint,
   });
 
   final CollectionField field;
@@ -163,8 +164,10 @@ class CollectionCellView extends StatelessWidget {
   /// Whether it shows the button that opens its address or page.
   final bool hasOpen;
 
-  /// Makes it the active cell; null in a view.
-  final VoidCallback? onSelect;
+  /// What a screen reader's tap does, and what it is told of that; null for
+  /// nothing.
+  final VoidCallback? onTap;
+  final String? tapHint;
 
   /// How many cells were built, all boxes together, for the tests that count
   /// work.
@@ -182,7 +185,8 @@ class CollectionCellView extends StatelessWidget {
       label: '${field.heading}, record ${row + 1}, ${valueLabel(field, cell)}',
       checked: cell is CheckboxCell ? cell.isOn : null,
       selected: isActive,
-      onTap: onSelect,
+      onTap: onTap,
+      onTapHint: onTap == null ? null : tapHint,
       excludeSemantics: true,
       child: DecoratedBox(
         decoration: BoxDecoration(

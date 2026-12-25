@@ -232,6 +232,27 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('a screen reader\'s tap on the active cell edits it, and turns a checkbox', (t) async {
+    final handle = t.ensureSemantics();
+    final w = CollectionWorld(t, small);
+    await w.pump(touch: true);
+    Future<void> tap(String label) async {
+      t.semantics.performAction(find.semantics.byLabel(label), SemanticsAction.tap);
+      await w.settle();
+    }
+
+    await tap('The text, record 2, Drill');
+    expect((w.active, w.draft), ('r2.text', null));
+    await tap('The text, record 2, Drill');
+    expect(w.draftText, 'Drill');
+    await w.retype('typed');
+    await tap('The checkbox, record 2, No');
+    expect((w.active, w.cell('r2', 'text'), w.cell('r2', 'checkbox')), ('r2.checkbox', 'typed', 'No'));
+    await tap('The checkbox, record 2, No');
+    expect(w.cell('r2', 'checkbox'), 'Yes');
+    handle.dispose();
+  });
+
   group('the page', () {
     testWidgets('in Focus view the same editor fills it, and the tools stay on', (t) async {
       final w = CollectionWorld(t, small);
@@ -260,6 +281,40 @@ void main() {
       expect(w.saved, isNot(isNull));
       expect(w.cell('r3', 'checkbox'), '');
       expect(w.c.canUndo, isFalse);
+    });
+
+    testWidgets('read-only: a click, a tap and a screen reader open a link', (t) async {
+      final handle = t.ensureSemantics();
+      final w = CollectionWorld(
+        t,
+        box({
+          'r1': {
+            'text': 'Jigsaw',
+            'url': 'example.com/a',
+            'page': {'page': pageA, 'title': 'Home'},
+          },
+          'r2': {'url': 'file:///etc/passwd'},
+        }, view: {
+          'fields': [
+            {'id': 'text'},
+            {'id': 'url'},
+            {'id': 'page'},
+          ],
+        }),
+      );
+      final host = notedLinkHost = FakeLinkHost();
+      w.c.readOnly = true;
+      await w.pump();
+      await w.click('r1', 'url');
+      expect(w.opened, ['https://example.com/a']);
+      await t.tapAt(w.place('r1', 'page'));
+      await w.settle();
+      expect(host.opened, [pageA]);
+      t.semantics.performAction(find.semantics.byLabel('The url, record 1, example.com/a'), SemanticsAction.tap);
+      await w.click('r1', 'text');
+      await w.click('r2', 'url');
+      expect((w.opened.length, host.opened.length), (2, 1));
+      handle.dispose();
     });
 
     testWidgets('a type that is disallowed shows the snapshot, with no editor and no tool', (t) async {
