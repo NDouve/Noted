@@ -60,6 +60,65 @@ void main() {
     });
   });
 
+  test('Place both holds the other version under its new id (area 2026-12-16 R-5)', () {
+    final mine = _node('a', 'mine', 'm1', baseRev: 'b0');
+    final theirs = _node('a', 'theirs', 't1', baseRev: 'b0');
+    final merged = mergeConflictCopy(_page([mine]), _page([theirs]), CodecRegistry(), copyTime: 5, topOfChain: true).page;
+    final placed = _saved(placeBoth(merged, 'a'));
+    expect([for (final n in placed.nodes) (n as BoxRecord).snapshotText], ['mine', 'theirs']);
+    expect(consumedCopyHeld(placed, _page([theirs]), topOfChain: true), isNull);
+  });
+
+  test('Place both holds a version whose settings the copy lost (area 2026-12-16 R-5)', () {
+    BoxRecord note(String text, String rev) {
+      final data = jsonEncode(stewardNewNoteData(text, code: '3200000000000001'));
+      return readNode(
+        RawJson.trusted(
+          '{"id":"a","type":"text","x":0,"y":0,"width":100,"height":50,"text":"$text",'
+          '"noted":{"type":"noted.note","v":1,"rev":"$rev","baseRev":"b0","data":$data}}',
+        ),
+        fallbackId: 'a',
+      ) as BoxRecord;
+    }
+
+    final theirs = note('theirs', 't1');
+    final merged = mergeConflictCopy(_page([note('mine', 'm1')]), _page([theirs]), CodecRegistry(), copyTime: 5, topOfChain: true).page;
+    final placed = _saved(placeBoth(merged, 'a'));
+    final copy = placed.nodes.whereType<BoxRecord>().singleWhere((b) => b.id != 'a');
+    expect(copy.snapshotText, 'theirs');
+    expect(copy.data, isNot(theirs.data), reason: 'the owner is dropped from the copy');
+    expect(consumedCopyHeld(placed, _page([theirs]), topOfChain: true), isNull);
+  });
+
+  group('Place both: what does not stand for the other version (area 2026-12-16 R-5)', () {
+    final mine = _node('a', 'mine', 'm1', baseRev: 'b0');
+    final theirs = _node('a', 'theirs', 't1', baseRev: 'b0');
+    String? held(List<CanvasNode> disk, List<CanvasNode> copy) =>
+        consumedCopyHeld(_page(disk), _page(copy), topOfChain: true);
+
+    test('a box edited after it was placed, or with other content', () {
+      expect(held([mine, _node('n', 'theirs', 't1', baseRev: 'b0')], [theirs]), isNull, reason: 'control');
+      expect(held([mine, _node('n', 'theirs, edited', 't2', baseRev: 't1')], [theirs]), isNotNull);
+      expect(held([mine, _node('n', 'other text', 't1', baseRev: 'b0')], [theirs]), isNotNull);
+      expect(held([mine, _node('n', 'theirs', 'x9')], [theirs]), isNotNull, reason: 'a box of its own with the same text');
+    });
+
+    test('one box for two copy boxes, or a box the copy has by its id', () {
+      final other = _node('b', 'theirs', 't1', baseRev: 'b0');
+      final placed = _node('n', 'theirs', 't1', baseRev: 'b0');
+      expect(held([mine, _node('b', 'mine', 'm1'), placed], [theirs, other]), isNotNull);
+      expect(held([mine, _node('b', 'mine', 'm1'), placed, placed.withId('n2')], [theirs, other]), isNull);
+      expect(held([mine, other], [theirs, other]), isNotNull, reason: 'b stands for itself');
+    });
+
+    test('the copy\'s own recorded versions are still required', () {
+      final recording = _node('a', 'theirs', 't1', baseRev: 'b0', conflicts: '[$_unreadable]');
+      final placed = _node('n', 'theirs', 't1', baseRev: 'b0');
+      expect(held([mine, placed], [recording]), isNotNull);
+      expect(held([_node('a', 'mine', 'm1', conflicts: '[$_unreadable]'), placed], [recording]), isNull);
+    });
+  });
+
   group('a merge never drops an unreadable recorded version unseen (t1-storage V-7)', () {
     final a = _node('a', 'base', 'r1', conflicts: '[$_unreadable]');
     BoxRecord edit(String text, String rev) => _node('a', text, rev, baseRev: 'r1', conflicts: '[$_unreadable]');

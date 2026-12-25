@@ -2679,6 +2679,38 @@ void main() {
       });
     }
 
+    // Area-data-integrity 2026-12-16, R-5.
+    for (final again in [false, true]) {
+      test('(f) the merge\'s conflict resolved by Place both, no revert${again ? ', after a restart' : ''}: it stays settled and the entry retires', () async {
+        await start();
+        final codec = modules.codecs.codecFor('noted.note')!;
+        late BoxRecord theirs;
+        await withCopy(
+          shape: (c) {
+            theirs = commitBox(c.node(box.id)! as BoxRecord, codec, codec.decode(doc('edited in the copy'), 1));
+            return c.replaceNode(theirs);
+          },
+        );
+        final mineEdit = commitBox(box, codec, codec.decode(doc('edited here'), 1));
+        File(pathOf(id)).writeAsStringSync(writePage(readPage(before).replaceNode(mineEdit)));
+        await nb.checkFile(pathOf(id));
+        await nb.checkFile(copy);
+        final away = nb.currentId!;
+        await nb.open(id);
+        nb.current!.resolveKeepBoth(box.id);
+        await nb.flush();
+        await nb.open(away);
+        final placed = File(pathOf(id)).readAsStringSync();
+        expect(diskBox(box.id).conflicts, isEmpty);
+        expect(onDisk(id).nodes.whereType<BoxRecord>().map((b) => b.snapshotText), containsAll([mineEdit.snapshotText, theirs.snapshotText]));
+        if (again) await restart();
+        await recheck();
+        expect(diskBox(box.id).conflicts, isEmpty, reason: 'the settled conflict is not recorded again');
+        expect(File(pathOf(id)).readAsStringSync(), placed);
+        expect(await entries(), isEmpty);
+      });
+    }
+
     // Area-data-integrity 2026-12-16, R-2.
     for (final again in [false, true]) {
       test('a sealed box: an older build\'s edit put back before the re-check${again ? ' and a restart' : ''}: the certified version is kept', () async {
