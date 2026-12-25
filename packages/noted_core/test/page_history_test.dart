@@ -156,6 +156,21 @@ void main() {
       expect((h.canUndo, h.canRedo), (false, false));
     });
 
+    test('a box whose content redo would bring back comes back with it (N-15)', () {
+      final h = PageHistory()
+        ..record(const PageChange.added('s'))
+        ..recordUndone(const PageChange.content('s', _SetEdit(add: ['a'])));
+      var page = h.discardEmpty('s', empty.insertNode(blank), registry, isEmpty: blankBox);
+      expect(page.nodes, isEmpty);
+      expect(h.canUndo, isFalse);
+      page = h.redo(page, registry).page!;
+      page = h.redo(page, registry).page!;
+      expect((page.node('s')! as BoxRecord).data!.decode(), ['a']);
+      page = h.undo(page, registry).page!;
+      page = h.undo(page, registry).page!;
+      expect(page.nodes, isEmpty);
+    });
+
     test('recordUndone drops what could be redone before', () {
       final h = PageHistory()..record(const PageChange.background(null));
       final page = h.undo(empty.insertNode(blank), registry).page!;

@@ -328,6 +328,87 @@ void main() {
     });
   });
 
+  group('N-15: undo past a new note', () {
+    Future<void> create(WidgetTester t, List<String> steps) async {
+      await pump(t, {});
+      await t.tapAt(const Offset(400, 400));
+      await frames(t);
+      for (final s in steps) {
+        await type(t, s);
+      }
+    }
+
+    String only() => (c.page.nodes.single as BoxRecord).snapshotText;
+
+    noteTest('Ctrl+Z until the note is gone, then Ctrl+Y brings its text back', (t) async {
+      await create(t, ['one', ' two']);
+      for (var i = 0; i < 6 && c.page.nodes.isNotEmpty; i++) {
+        await undoKey(t);
+      }
+      expect(c.page.nodes, isEmpty);
+      for (var i = 0; i < 4; i++) {
+        await redoKey(t);
+      }
+      expect(only(), 'one two');
+      expect(c.canRedo, isFalse);
+      while (c.canUndo) {
+        await undoKey(t);
+      }
+      expect(c.page.nodes, isEmpty, reason: 'and back again');
+    });
+
+    noteTest('typing undone and the empty note left: redo brings note and text', (t) async {
+      await create(t, ['one']);
+      await undoKey(t);
+      await leave(t);
+      expect(c.page.nodes, isEmpty);
+      while (c.canRedo) {
+        c.redo();
+        await frames(t);
+      }
+      expect(only(), 'one');
+    });
+
+    noteTest('undone in the editor, then left: the page redoes it', (t) async {
+      await pump(t, {'n': 'keep'});
+      await edit(t);
+      await type(t, ' a');
+      await type(t, ' b');
+      await undoKey(t);
+      await leave(t);
+      expect((text(), c.canRedo), ('keep a', true));
+      c.redo();
+      await frames(t);
+      expect(text(), 'keep a b');
+      c.undo();
+      await frames(t);
+      c.undo();
+      await frames(t);
+      expect(text(), 'keep');
+    });
+
+    noteTest('typing after undoing everything drops the old redo', (t) async {
+      await pump(t, {'n': 'keep'});
+      await edit(t);
+      await type(t, ' a');
+      await undoKey(t);
+      await type(t, '!');
+      await redoKey(t);
+      expect(text(), 'keep!');
+      await leave(t);
+      expect(c.canRedo, isFalse);
+    });
+
+    noteTest('a removed note does not take the keyboard from another field', (t) async {
+      await pump(t, {'n': 'A'});
+      await edit(t);
+      field.requestFocus();
+      c.applyExternal(c.page.removeNode('n'));
+      await frames(t);
+      expect(field.hasPrimaryFocus, isTrue);
+    });
+  });
+
   group('N-7: the page around a session', () {
     noteTest('an outside change during a session: both stay, and undo takes neither back', (t) async {
       await pump(t, {'n': 'keep'});

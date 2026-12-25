@@ -1342,11 +1342,29 @@ class PageCanvasState extends State<PageCanvas>
     }
     _syncFocusView();
     _checkContextTarget();
+    _keepFocusOfRemoved();
     // Once the page has no issues left, a later one is shown again.
     if (_silence.isSilenced(_c.page.id) && _issues.isEmpty) _silence.clear(_c.page.id);
     _find.refresh();
     _hostsRevision++;
     setState(() {});
+  }
+
+  // The box that was being edited at the last change.
+  String? _lastEditing;
+
+  // The box being edited was removed (its creation undone): the keyboard focus
+  // falls to a scope above the canvas, where Ctrl+Y reaches nobody. The canvas
+  // takes it, unless something else has it.
+  void _keepFocusOfRemoved() {
+    final last = _lastEditing;
+    _lastEditing = _c.editingId;
+    if (last == null || _c.page.node(last) != null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final now = FocusManager.instance.primaryFocus;
+      if (now == null || (now is FocusScopeNode && _focus.ancestors.contains(now))) _focus.requestFocus();
+    });
   }
 
   /// Page bounds follow the content, except during a drag or resize: they

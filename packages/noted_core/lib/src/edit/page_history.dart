@@ -689,8 +689,8 @@ final class PageHistory {
   /// Takes box [id], which its editor left empty, off [page] and returns the
   /// result. A box the last step emptied is recorded as removed with what it
   /// held before that step, so one undo brings it back whole. Any other is
-  /// forgotten ([forgetAdded]). [isEmpty] tells whether a version of the box is
-  /// empty.
+  /// forgotten ([forgetAdded]), unless redo would fill it: then redo brings the
+  /// box back first. [isEmpty] tells whether a version of the box is empty.
   NotedPage discardEmpty(
     String id,
     NotedPage page,
@@ -709,6 +709,10 @@ final class PageHistory {
       }
     }
     forgetAdded(id);
+    final next = _redo.lastOrNull;
+    if (next != null && !next.anyStale && _isContentOf(next, id)) {
+      _redo.add(_Entry.of(PageChange.removed(page.nodes[index], index)));
+    }
     return page.removeNode(id);
   }
 
