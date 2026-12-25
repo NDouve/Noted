@@ -47,9 +47,8 @@ abstract final class VisualCommands {
           }),
         );
       } else {
-        final old = data.fields[at].type;
-        final keeps = old == FieldType.text || (old.isNumeric && types[i].isNumeric);
-        fields.add(changedJson(oldFields[at]! as Map<String, Object?>, {'type': (keeps ? old : types[i]).name}));
+        final type = data.fields[at].type.foundAgain(types[i]);
+        fields.add(changedJson(oldFields[at]! as Map<String, Object?>, {'type': type.name}));
       }
     }
     final keepsAll = data.chart.kind != null && _isReadAgain(data.source, source);

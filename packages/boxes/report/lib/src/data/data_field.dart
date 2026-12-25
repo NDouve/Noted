@@ -23,6 +23,10 @@ enum FieldType {
   bool get isNumeric => this == number || this == integer;
 
   bool get isTemporal => this == date || this == datetime;
+
+  /// The type of a field of this type whose column is found again, with values
+  /// that look like [now]: text stays, and so does which kind of number it is.
+  FieldType foundAgain(FieldType now) => this == text || (isNumeric && now.isNumeric) ? this : now;
 }
 
 /// A column of a table, and the type its values are read as.

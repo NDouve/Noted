@@ -15,13 +15,31 @@ import 'slicer_data.dart';
 ///
 /// Data a newer version made isn't changed.
 abstract final class SlicerCommands {
-  /// Reads another source: the field and the pick go. Of a file it keeps the
-  /// hash only.
-  static SlicerData pickSource(SlicerData data, ReportSource source) => _with(data, {
-    'source': source is FileRef ? FileHashRef(source.hash).json : source.json,
-    'field': null,
-    'pick': null,
-  });
+  /// Reads another source, whose [columns] are of [types]. The field stays when
+  /// its column is there, and then the pick when its box can show it for that
+  /// column; otherwise they go. Of a file it keeps the hash only.
+  static SlicerData pickSource(
+    SlicerData data,
+    ReportSource source, [
+    List<TableColumn> columns = const [],
+    List<FieldType> types = const [],
+  ]) {
+    final field = data.field, pick = data.pick;
+    final at = field == null
+        ? -1
+        : columns.indexWhere((column) => column.name == field.name && column.nth == field.nth && column.of == field.of);
+    final type = at < 0 ? null : field!.type.foundAgain(types[at]);
+    // A field of numbers or dates has a range, no list of values.
+    final keepsPick =
+        type != null && pickFits(type, pick) && !(pick is PickValues && (type.isNumeric || type.isTemporal));
+    return _with(data, {
+      'source': source is FileRef ? FileHashRef(source.hash).json : source.json,
+      'field': type == null
+          ? null
+          : changedJson(data.json['field'] as Map<String, Object?>? ?? const {}, {'type': type.name}),
+      if (!keepsPick) 'pick': null,
+    });
+  }
 
   /// Picks from another column; the pick goes.
   static SlicerData pickField(SlicerData data, TableColumn column, FieldType type) => _with(data, {

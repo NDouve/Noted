@@ -282,8 +282,19 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     _fields = null;
     _fieldsKey = key;
     reader.readFields(source, attachments: widget.box.attachments).then((fields) {
-      if (mounted && key == _fieldsKey) _update(() => _fields = fields);
+      if (!mounted || key != _fieldsKey) return;
+      _update(() => _fields = fields);
+      if (fields != null) _keepField(fields);
     });
+  }
+
+  // Another source that has the field too needs no choice of one: the field and
+  // its pick stay.
+  void _keepField(SourceFields fields) {
+    final data = _data;
+    if (_step != _Step.source || fields.problem != null || sameSource(data.source, fields.source)) return;
+    SlicerData moved(SlicerData data) => SlicerCommands.pickSource(data, fields.source, fields.columns, fields.types);
+    if (moved(data).field != null && _change(moved)) _go(null);
   }
 
   // Edits ------------------------------------------------------------------
@@ -469,7 +480,8 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
             padding: side,
             sliver: SliverToBoxAdapter(child: part),
           ),
-        for (final sliver in slivers) SliverPadding(padding: side, sliver: sliver),
+        // The key keeps what is typed when a sentence comes before it.
+        for (final sliver in slivers) SliverPadding(key: sliver.key, padding: side, sliver: sliver),
         SliverToBoxAdapter(child: SizedBox(height: metrics.space2)),
       ],
     );
@@ -577,7 +589,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     void say(String text) => slivers.add(SliverToBoxAdapter(child: _sentence(context, text)));
     final canvas = _canvas;
     if (canvas == null) return say(_summary(data));
-    final offers = _canEdit ? slicerOffers(canvas.boxes) : const <SlicerOffer>[];
+    final offers = slicerOffers(canvas.boxes);
     final choosing = _choosing(data, offers);
     // Also back from the fields of a picked source to the sources.
     final cancel = _step == null && _chosen == null
@@ -620,7 +632,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
           );
         }
       case null:
-        _values(context, data, fixed, slivers, say);
+        _values(context, data, offers, fixed, slivers, say);
     }
     if (cancel != null) slivers.add(cancel);
   }
@@ -628,40 +640,59 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   void _values(
     BuildContext context,
     SlicerData data,
+    List<SlicerOffer> offers,
     List<Widget> fixed,
     List<Widget> slivers,
     void Function(String text) say,
   ) {
-    final state = _reader?.state;
-    if (data.source == null && !data.isNewer) return say('No field is picked.');
-    if (state is SlicerBlocked) return say(_why(state.why));
-    final field = data.field;
-    if (state is! SlicerReady || field == null || !_isOf(state.data, data)) return;
-    if (field.type.isNumeric || field.type.isTemporal) {
-      final pick = data.pick;
-      if (pick is PickNone) say('Nothing passes.');
+    final state = _reader?.state, source = data.source, field = data.field;
+    if (source == null && !data.isNewer) return say('No field is picked.');
+    final why = state is SlicerBlocked ? state.why : null, isCalculating = why is Calculating;
+    final isUnused = source != null && !offers.any((offer) => sameSource(offer.source, source));
+    if (why != null && !isCalculating) {
+      say(_why(why));
+    } else if (isUnused) {
+      say(noChartReads);
+    }
+    if (isUnused && _canEdit && offers.isNotEmpty) {
       slivers.add(
         SliverToBoxAdapter(
+          child: _choice(context, 'Pick the source again', () {
+            _range.drop?.call();
+            _go(_Step.source);
+          }),
+        ),
+      );
+    }
+    if (why != null && !isCalculating) return;
+    final ready = state is SlicerReady && _isOf(state.data, data) ? state : null;
+    if (field != null && (ready != null || isCalculating) && (field.type.isNumeric || field.type.isTemporal)) {
+      final pick = data.pick, column = _columnOf(data);
+      if (pick is PickNone) say('Nothing passes.');
+      // Also while it calculates: someone may be typing.
+      slivers.add(
+        SliverToBoxAdapter(
+          key: ValueKey(column),
           child: SlicerRange(
-            // A draft is for one column of one source.
-            key: ValueKey((jsonEncode(data.json['source']), field.name, field.nth, field.of, field.type)),
             type: field.type,
             min: pick is PickRange ? pick.min : null,
             max: pick is PickRange ? pick.max : null,
-            lowest: state.min,
-            highest: state.max,
+            lowest: ready?.min,
+            highest: ready?.max,
             enabled: _canEdit,
             canvas: _canvas,
             boxId: _id,
             draft: _range,
-            onPick: (min, max) => _change((data) => SlicerCommands.pickRange(data, min, max)),
+            onPick: (min, max) =>
+                _change((data) => _columnOf(data) == column ? SlicerCommands.pickRange(data, min, max) : data),
           ),
         ),
       );
-      return;
     }
+    if (isCalculating) return say(_why(why));
+    if (ready == null || field == null || field.type.isNumeric || field.type.isTemporal) return;
 
-    final choices = state.choices;
+    final choices = ready.choices;
     final picked = _picked(data).toSet();
     final present = {for (final choice in choices ?? const []) choice.value};
     final all = <SlicerRow>[
@@ -722,6 +753,12 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   }
 
   static String _label(Object? value) => value == null ? '(blank)' : groupText(value);
+
+  /// The column of the source that a range is for, and the draft of it.
+  static Object _columnOf(SlicerData data) {
+    final field = data.field;
+    return (jsonEncode(data.json['source']), field?.name, field?.nth, field?.of, field?.type);
+  }
 
   static bool _isOf(SlicerData answered, SlicerData data) {
     final a = answered.field, b = data.field;
