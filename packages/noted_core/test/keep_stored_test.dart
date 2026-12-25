@@ -46,6 +46,40 @@ void main() {
     expect(keep(s, (v) => ['A', 'A', 'A', 1, 1]), '["\\u0041","A","A",1.0,1]');
   });
 
+  // Two items whose numbers decode to the same double.
+  const n1 = '{"n": 12345678901234567890}', n2 = '{"n": 12345678901234567891}';
+  final rounded = jsonEncode(jsonDecode(n1));
+
+  test('items that decode alike but differ as written: all there, each keeps its own text', () {
+    expect(keep('[$n1,$n2]', (v) => [...v as List, 1]), '[$n1,$n2,1]');
+    expect(keep('[$n1,"b",$n2]', (v) => [v[0], 'c', v[2]]), '[$n1,"c",$n2]');
+  });
+
+  test('items that decode alike but differ as written: one removed, the rest of the list says which', () {
+    const s = '["a",$n1,"b",$n2,"c"]';
+    expect(keep(s, (v) => (v as List)..removeAt(1)), '["a","b",$n2,"c"]');
+    expect(keep(s, (v) => (v as List)..removeAt(3)), '["a",$n1,"b","c"]');
+  });
+
+  test('items that decode alike but differ as written: one removed, no telling which, neither text is given to it', () {
+    for (final at in [0, 1]) {
+      expect(keep('[$n1,$n2]', (v) => (v as List)..removeAt(at)), '[$rounded]');
+      expect(keep('{"x":[[$n1],[$n2]]}', (v) => {'x': (v['x'] as List)..removeAt(at)}), '{"x":[[$rounded]]}');
+    }
+  });
+
+  test('items equal as numbers however they are written are no such case', () {
+    expect(keep('[1.0,1]', (v) => (v as List)..removeAt(0)), '[1.0]');
+    expect(keep('[$n1,{"n":1234567890123456789.0E1}]', (v) => (v as List)..removeAt(0)), '[$n1]');
+  });
+
+  test('a changed item whose id two stored items have takes no number from the other one', () {
+    const s = '[{"id":"a","n":12345678901234567890,"t":1},{"id":"a","n":12345678901234567891,"t":2}]';
+    final out = keep(s, (v) => [v[0], v[1]..['t'] = 3]);
+    expect('12345678901234567890'.allMatches(out), hasLength(1));
+    expect(keep('[{"id":"a","n":1E2,"t":1},{"id":"a","t":2}]', (v) => [v[0]..['t'] = 3]), '[{"id":"a","n":1E2,"t":3}]');
+  });
+
   test('a key written twice: the last one counts, and no old value is left before a changed one', () {
     const s = '{"a":1,"b":1E1,"a":2,"b":2E1}';
     expect(keep(s, (v) => {...v as Map, 'a': 3}), '{"b":1E1,"a":3,"b":2E1}');

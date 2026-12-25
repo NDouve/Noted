@@ -91,6 +91,29 @@ void main() {
     expect(consumedCopyHeld(placed, _page([theirs]), topOfChain: true), isNull);
   });
 
+  test('Place both: a box whose number differs only in digits a double can\'t hold is not the other version', () {
+    BoxRecord note(String text, String rev) {
+      final data = jsonEncode({...stewardNewNoteData(text, code: '3200000000000001'), 'later': 0}).replaceFirst('"later":0', '"later":12345678901234567890');
+      return readNode(
+        RawJson.trusted(
+          '{"id":"a","type":"text","x":0,"y":0,"width":100,"height":50,"text":"$text",'
+          '"noted":{"type":"noted.note","v":1,"rev":"$rev","baseRev":"b0","data":$data}}',
+        ),
+        fallbackId: 'a',
+      ) as BoxRecord;
+    }
+
+    final theirs = note('theirs', 't1');
+    final merged = mergeConflictCopy(_page([note('mine', 'm1')]), _page([theirs]), CodecRegistry(), copyTime: 5, topOfChain: true).page;
+    final text = writePage(placeBoth(merged, 'a'));
+    expect('12345678901234567890'.allMatches(text), hasLength(2));
+    expect(consumedCopyHeld(readPage(text), _page([theirs]), topOfChain: true), isNull);
+    final id = readPage(text).nodes.whereType<BoxRecord>().singleWhere((b) => b.id != 'a').id;
+    final at = text.indexOf('12345678901234567890', text.indexOf('"$id"'));
+    final other = text.replaceRange(at, at + 20, '12345678901234567891');
+    expect(consumedCopyHeld(readPage(other), _page([theirs]), topOfChain: true), isNotNull);
+  });
+
   group('Place both: what does not stand for the other version (area 2026-12-16 R-5)', () {
     final mine = _node('a', 'mine', 'm1', baseRev: 'b0');
     final theirs = _node('a', 'theirs', 't1', baseRev: 'b0');

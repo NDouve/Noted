@@ -909,80 +909,93 @@ void main() {
       return () => publishes;
     }
 
-    test('a cover change published in doubt is not written again by the checks that follow', () async {
-      await start();
-      final publishes = putBackAtEachPublish(fileText());
-      expect(await nb.updateBinder(section.path, title: 'Mine'), isFalse);
-      final updates = seams.updates;
-      final published = publishes();
-      expect(updates, 1);
-      expect(published, greaterThan(0));
-      await idle();
-      await nb.checkBinderFile(binderFile().path, force: true);
-      await idle();
-      final files = names();
-      for (var i = 0; i < 10; i++) {
-        await nb.checkBinderFile(binderFile().path, force: i.isEven);
-        await nb.checkFolders();
-        await idle();
-        // no-fixed-wait: a negative check, that nothing more is written
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-      expect(seams.updates, updates);
-      expect(publishes(), published);
-      expect(names(), files, reason: 'no more copies in the folder');
-      expect(nb.coverPendingFor(section.path), hasLength(1), reason: 'the change is kept');
-      expect(nb.coverNotSaved(section.path), isTrue);
-      // The app coming back tries it once more, and it lands.
-      seams.beforeFinalCheck = null;
-      nb.retryCovers();
-      await until(() => nb.coverPendingFor(section.path).isEmpty, 'the cover change lands');
-      expect(seams.updates, updates + 1);
-      expect(Binder.parse(fileText()).title, 'Mine');
-      await stop();
-    });
-
-    test('a cover change published in doubt that a later read finds in the file is done, without another write', () async {
+    test('a cover change published in doubt is not written again: not by a check, the app coming back, hide or quit', () async {
       await start();
       final older = fileText();
-      putBackAtEachPublish(older);
+      final publishes = putBackAtEachPublish(older);
       expect(await nb.updateBinder(section.path, title: 'Mine'), isFalse);
-      seams.beforeFinalCheck = null;
       await idle();
       await nb.checkBinderFile(binderFile().path, force: true);
-      expect(nb.coverPendingFor(section.path), hasLength(1), reason: 'the file does not hold it');
-      final updates = seams.updates;
-      // Sync brings the published change back, with another device's.
-      final held = Binder.parse(older).withTitle('Mine').withOwner('Them').write();
-      binderFile().writeAsStringSync(held);
-      await nb.checkBinderFile(binderFile().path);
-      await idle();
+      await until(() => notices.isNotEmpty, 'the notice');
+      final published = publishes();
+      final files = names();
+      expect(published, greaterThan(0));
+      expect(notices.single, 'Binder Work: $binderUnconfirmedText.');
       expect(nb.coverPendingFor(section.path), isEmpty);
       expect(nb.coverNotSaved(section.path), isFalse);
-      expect(section.binder!.title, 'Mine');
-      expect(seams.updates, updates, reason: 'no write');
-      expect(fileText(), held);
-      expect(names().where((n) => n.endsWith('.tmp')), isEmpty);
+      expect(section.binder!.title, Binder.parse(older).title, reason: 'what the file holds is shown');
+      for (var i = 0; i < 5; i++) {
+        await nb.checkBinderFile(binderFile().path, force: i.isEven);
+        await nb.checkFolders();
+        nb.retryCovers();
+        await nb.coverHidden();
+        await idle();
+      }
+      expect(await nb.prepareToExit(), isTrue);
+      await idle();
+      expect(seams.updates, 1);
+      expect(publishes(), published);
+      expect(names(), files, reason: 'no more copies in the folder');
+      expect(asked, isEmpty, reason: 'quit asks about no unwritten change');
+      expect(fileText(), older);
+      seams.beforeFinalCheck = null;
       await stop();
     });
 
-    test('a settled cover change lets the one typed after it be written', () async {
+    for (final field in ['title', 'description', 'owner', 'color']) {
+      test('a cover change in doubt is not written over a $field set elsewhere', () async {
+        await start();
+        final b = Binder.parse(fileText());
+        final theirs = switch (field) {
+          'title' => b.withTitle('Theirs'),
+          'description' => b.withDescription('Theirs'),
+          'owner' => b.withOwner('Theirs'),
+          _ => b.withColor(binderPalette[2]),
+        }.write();
+        putBackAtEachPublish(theirs);
+        expect(
+          await nb.updateBinder(
+            section.path,
+            title: field == 'title' ? 'Mine' : null,
+            description: field == 'description' ? 'Mine' : null,
+            owner: field == 'owner' ? 'Mine' : null,
+            color: field == 'color' ? binderPalette[3] : null,
+          ),
+          isFalse,
+        );
+        seams.beforeFinalCheck = null;
+        await nb.checkBinderFile(binderFile().path, force: true);
+        await idle();
+        nb.retryCovers();
+        await nb.coverHidden();
+        await idle();
+        expect(await nb.prepareToExit(), isTrue);
+        await idle();
+        expect(fileText(), theirs, reason: 'the app coming back, hide or quit wrote over it');
+        await stop();
+      });
+    }
+
+    test('a cover change queued behind one in doubt is still written', () async {
       await start();
       final older = fileText();
-      putBackAtEachPublish(older);
-      expect(await nb.updateBinder(section.path, title: 'Mine'), isFalse);
-      expect(await nb.updateBinder(section.path, owner: 'Me'), isFalse);
+      final hold = seams.holdNext();
+      final first = nb.updateBinder(section.path, title: 'Mine');
+      final second = nb.updateBinder(section.path, owner: 'Me');
+      seams.beforeFinalCheck = (path) async {
+        if (!path.contains('.cas-')) return;
+        if (seams.updates > 1) return;
+        binderFile().writeAsStringSync(older);
+      };
+      hold.complete();
+      expect(await first, isFalse);
+      expect(await second, isTrue);
+      await idle();
       seams.beforeFinalCheck = null;
-      await idle();
-      await nb.checkBinderFile(binderFile().path, force: true);
-      await idle();
-      final updates = seams.updates;
-      binderFile().writeAsStringSync(Binder.parse(older).withTitle('Mine').write());
-      await nb.checkBinderFile(binderFile().path);
-      await until(() => nb.coverPendingFor(section.path).isEmpty, 'both are done');
-      expect(seams.updates, updates + 1, reason: 'one write, for the owner');
-      expect(Binder.parse(fileText()).title, 'Mine');
+      expect(nb.coverPendingFor(section.path), isEmpty);
       expect(Binder.parse(fileText()).owner, 'Me');
+      expect(Binder.parse(fileText()).title, Binder.parse(older).title);
+      expect(seams.updates, 2);
       await stop();
     });
 
@@ -1279,6 +1292,28 @@ void main() {
       await drain(t);
       await t.runAsync(stop);
     }
+
+    testWidgets('after a change in doubt the cover shows what the file holds, and sends nothing again when it closes', (t) async {
+      await begin(t);
+      final theirs = (await t.runAsync(() async => Binder.parse(fileText()).withTitle('Theirs').write()))!;
+      seams.beforeFinalCheck = (path) async {
+        if (path.contains('.cas-')) binderFile().writeAsStringSync(theirs);
+      };
+      final title = find.byKey(const ValueKey('cover-title'));
+      await t.enterText(title, 'Mine');
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await run(t, () => until(() => notices.isNotEmpty, 'the notice'));
+      seams.beforeFinalCheck = null;
+      await run(t, () => nb.checkBinderFile(binderFile().path, force: true));
+      await t.pump();
+      expect(t.widget<TextField>(title).controller!.text, 'Theirs');
+      await t.pumpWidget(const SizedBox());
+      await drain(t);
+      await settleNotebooks(tester: t, notebooks: [nb]);
+      await t.runAsync(() async => expect(fileText(), theirs));
+      expect(seams.updates, 1);
+      await end(t);
+    });
 
     for (final (name, damage, repair) in <(String, void Function(), void Function(String))>[
       ('damaged', () => binderFile().writeAsStringSync('{oops'), (o) => binderFile().writeAsStringSync(o)),
