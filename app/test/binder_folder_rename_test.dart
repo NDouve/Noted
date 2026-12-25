@@ -729,6 +729,124 @@ void main() {
       });
     }
 
+    // The page left for one that fails to open is in the binder whose folder that
+    // leaving lets be renamed: it is shown again once the folder has moved. The page
+    // asked for is gone, so it is waited for first, as a replace's gap is.
+    Future<({Notebook nb, String page, String other, Completer<void> go, Future<void> failing})> leftForABadPage(String step) async {
+      final nb = await started();
+      final b = await nb.createBinder();
+      final page = await nb.createPage(binderPath: b.path);
+      final bad = await nb.createPage();
+      final other = await nb.createPage();
+      await nb.open(page);
+      await nb.updateBinder(b.path, title: 'Work');
+      await nb.flush();
+      expect(folders(), ['New binder']);
+      File('${root.path}${sep}pages$sep$bad.canvas').deleteSync();
+      final read = Completer<void>(), go = Completer<void>(), held = Completer<void>();
+      nb.syncHook = (point, path) async {
+        if (point == 'open-absent-retry' && path.endsWith('$bad.canvas')) await read.future;
+      };
+      nb.binderHook = (point, path) async {
+        if (point != step || held.isCompleted) return;
+        held.complete();
+        await go.future;
+      };
+      final failing = nb.open(bad);
+      failing.ignore();
+      await held.future;
+      File('${root.path}${sep}pages$sep$bad.canvas').writeAsStringSync('not a page');
+      read.complete();
+      await realIoPause(500); // the open has failed; the rename has not ended
+      return (nb: nb, page: page, other: other, go: go, failing: failing);
+    }
+
+    for (final step in ['rename-claimed', 'rename-moved']) {
+      test('a page that fails to open while the folder of the page left moves: that page is shown after the move ($step)', () async {
+        final h = await leftForABadPage(step);
+        h.go.complete();
+        await expectLater(h.failing, throwsA(isA<NotebookException>()));
+        await settled(h.nb);
+        expect(h.nb.currentId, h.page);
+        expect(folders(), ['Work']);
+      });
+    }
+
+    test('a page asked for while that waits for the move stays', () async {
+      final h = await leftForABadPage('rename-moved');
+      await h.nb.open(h.other);
+      h.go.complete();
+      await expectLater(h.failing, throwsA(isA<NotebookException>()));
+      await settled(h.nb);
+      expect(h.nb.currentId, h.other);
+    });
+
+    // An open of a page of a binder whose rename began once the page left was
+    // closed: it waits after that. [from] is the page left.
+    Future<({Notebook nb, String from, String page, String other, Completer<void> go, Future<void> opening})>
+        waitingAfterTheClose() async {
+      final nb = await started();
+      final b = await nb.createBinder();
+      final page = await nb.createPage(binderPath: b.path);
+      final other = await nb.createPage();
+      final from = await nb.createPage();
+      await nb.flush();
+      final go = Completer<void>(), held = Completer<void>();
+      nb.binderHook = (point, path) async {
+        if (point != 'rename-claimed' || held.isCompleted) return;
+        held.complete();
+        await go.future;
+      };
+      nb.syncHook = (point, path) async {
+        if (point != 'open-closed' || path != page) return;
+        nb.syncHook = null;
+        await nb.updateBinder(b.path, title: 'Work');
+        await held.future;
+      };
+      final opening = nb.open(page);
+      opening.ignore();
+      await held.future;
+      await pumpEventQueue();
+      expect(nb.current, isNull);
+      return (nb: nb, from: from, page: page, other: other, go: go, opening: opening);
+    }
+
+    test('an open that waits after the page left was closed gives way to a newer one', () async {
+      final h = await waitingAfterTheClose();
+      await h.nb.open(h.other);
+      h.go.complete();
+      await h.opening;
+      await settled(h.nb);
+      expect(h.nb.currentId, h.other);
+    });
+
+    test('an open that fails after it waited goes back to the page left', () async {
+      final h = await waitingAfterTheClose();
+      File('${at('New binder')}$sep${h.page}.canvas').writeAsStringSync('not a page');
+      h.go.complete();
+      await expectLater(h.opening, throwsA(isA<NotebookException>()));
+      expect(h.nb.currentId, h.from);
+    });
+
+    test('a page shown in place of one that failed does not end the wait of an open that was asked for', () async {
+      final h = await held('rename-claimed');
+      final first = h.nb.currentId!;
+      final bad = await h.nb.createPage();
+      await h.nb.createPage();
+      await h.nb.open(first);
+      File('${root.path}${sep}pages$sep$bad.canvas').writeAsStringSync('not a page');
+      // Not there to go back to: another page is shown in its place.
+      File('${root.path}${sep}pages$sep$first.canvas').deleteSync();
+      final failing = h.nb.open(bad);
+      failing.ignore();
+      final asked = h.nb.open(h.page);
+      await expectLater(failing, throwsA(isA<NotebookException>()));
+      expect(h.nb.currentId, isNotNull);
+      h.go.complete();
+      await asked;
+      expect(h.nb.currentId, h.page);
+    });
+
     test('typed on the cover: a change sent for the old path, before and after the move, lands in the binder', () async {
       final h = await held('rename-moved');
       final id = h.nb.binderIdForTest(at('Work'));
