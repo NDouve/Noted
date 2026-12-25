@@ -7,6 +7,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/trouble_world.dart';
@@ -70,6 +71,69 @@ void main() {
     expect(page.meta.title, 'changed $changes');
     expect(w.recFiles(), isEmpty);
     expect(nb.recoveryProblems, isEmpty);
+  });
+
+  // Discard kept changes throws text away: it is offered only once the page's own
+  // write has failed for all the waits up to the longest (0137).
+  group('Discard kept changes', () {
+    // The tries of page [id], each with whether the offer was there before it.
+    Future<Notebook> opened(List<bool> offered) async {
+      final nb = await restart();
+      final store = w.storeFor(w.pages);
+      final onAttempt = store.onAttempt;
+      store.onAttempt = () {
+        onAttempt?.call();
+        offered.add(nb.trouble.canDiscardKept);
+      };
+      await nb.createPage(folderPath: w.other.path);
+      await nb.open(id);
+      expect(nb.trouble.kind, TroubleKind.preview);
+      return nb;
+    }
+
+    test('a write that keeps failing: offered after waits of 100, 200 and 400 ms, not sooner', () async {
+      final time = Stopwatch()..start();
+      final nb = await opened([]);
+      await until(() => nb.trouble.canDiscardKept, what: 'the offer');
+      expect(time.elapsedMilliseconds, greaterThanOrEqualTo(700));
+    });
+
+    test('a page file that keeps changing: never offered, however long', () async {
+      final store = w.storeFor(w.pages);
+      store.failWith = null;
+      var changes = 0;
+      store.onAttempt = () {
+        final f = w.pageFile(id);
+        final now = readPage(f.readAsStringSync());
+        f.writeAsStringSync(writePage(now.withMeta(now.meta.withTitle('changed ${++changes}'))));
+      };
+      final offered = <bool>[];
+      final nb = await opened(offered);
+      expect(nb.trouble.canDiscardKept, isFalse);
+      await until(() => offered.length >= 40, what: 'eight more replays');
+      expect(offered, everyElement(isFalse));
+      expect(nb.trouble.canDiscardKept, isFalse);
+    });
+
+    test('a write that starts to fail when the waits are at their longest already: not at the next try', () async {
+      final store = w.storeFor(w.pages);
+      store.failWith = null;
+      store.onAttempt = () {
+        final f = w.pageFile(id);
+        final now = readPage(f.readAsStringSync());
+        f.writeAsStringSync(writePage(now.withMeta(now.meta.withTitle('${now.meta.title}x'))));
+      };
+      final offered = <bool>[];
+      final nb = await opened(offered);
+      await until(() => offered.length >= 30, what: 'the longest wait');
+      final tries = <bool>[];
+      store
+        ..failWith = accessDenied()
+        ..onAttempt = () => tries.add(nb.trouble.canDiscardKept);
+      await until(() => nb.trouble.canDiscardKept, what: 'the offer');
+      // The first failure, then two waits of 400 ms (700 ms are asked for).
+      expect(tries, hasLength(3));
+    });
   });
 
   test('while the folder stays read-only the waits grow to the longest', () async {
