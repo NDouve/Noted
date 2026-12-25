@@ -290,6 +290,40 @@ void main() {
       ]);
     });
 
+    test('it says which headings it cut and how many blank rows it left out', () {
+      List<String> notes(List<List<String>> rows) {
+        final builder = CollectionBuilder();
+        rows.forEach(builder.addRow);
+        return (builder.finish() as CollectionBuilt).notes;
+      }
+
+      final long = 'a' * 100;
+      expect(
+        notes([
+          [long, 'B'],
+          ['1', '2'],
+        ]),
+        isEmpty,
+      );
+      expect(
+        notes([
+          ['${long}b'],
+          ['1'],
+          [''],
+        ]),
+        ['1 column name was cut to 100 characters: "${long}b".', '1 blank row was left out.'],
+      );
+      expect(
+        notes([
+          ['${long}c', "'=${long}d"],
+          [],
+          ['', ''],
+          ['1'],
+        ]),
+        ['2 column names were cut to 100 characters: "${long}c", "=${long}d".', '2 blank rows were left out.'],
+      );
+    });
+
     test('it stops at the first record over a cap, and there is no box', () {
       void stops(CollectionLimits limits, List<List<String>> rows, int at, String message) {
         final builder = CollectionBuilder(limits: limits);

@@ -17,9 +17,13 @@ sealed class CollectionBuild {
 }
 
 final class CollectionBuilt extends CollectionBuild {
-  const CollectionBuilt(this.data);
+  const CollectionBuilt(this.data, {this.notes = const []});
 
   final CollectionData data;
+
+  /// What the rows had that the box doesn't have as it was, as sentences for
+  /// the import's notice.
+  final List<String> notes;
 }
 
 /// The rows are over a cap, so there is no box; [message] follows the file's
@@ -35,7 +39,8 @@ final class CollectionBuildRefused extends CollectionBuild {
 /// one has the names of the fields, the others are records.
 ///
 /// Call [addRow] for each. As soon as it gives false the rows are over a cap:
-/// stop reading, and [finish] says which. Rows without any text are left out.
+/// stop reading, and [finish] says which. Rows without any text are left out,
+/// and a name that is too long is cut; [CollectionBuilt.notes] says both.
 final class CollectionBuilder {
   CollectionBuilder({this.limits = const CollectionLimits(), this.clock = DateTime.now});
 
@@ -47,6 +52,10 @@ final class CollectionBuilder {
   final List<_Column> _columns = [];
   final List<List<String>> _rows = [];
   bool _hasNames = false;
+
+  /// The headings too long for a name, in full.
+  final List<String> _cutNames = [];
+  int _blankRows = 0;
 
   /// No more than the bytes of the encoded records.
   int _bytes = 0;
@@ -71,8 +80,10 @@ final class CollectionBuilder {
     if (!_hasNames) {
       if (fields.length > limits.fields) return _tooManyFields();
       _hasNames = true;
-      for (final name in fields) {
-        _addColumn(flowCsvUnguard(name));
+      for (final field in fields) {
+        final name = flowCsvUnguard(field);
+        if (oneLine(name).length > CollectionLimits.nameLength) _cutNames.add(oneLine(name));
+        _addColumn(name);
       }
       return true;
     }
@@ -80,7 +91,10 @@ final class CollectionBuilder {
     while (width > 0 && fields[width - 1].isEmpty) {
       width--;
     }
-    if (width == 0) return true;
+    if (width == 0) {
+      _blankRows++;
+      return true;
+    }
     if (_rows.length == limits.records) {
       return _refuse(CollectionRefusalReason.tooManyRecords, 'more than ${groupedCount(limits.records)} records');
     }
@@ -138,10 +152,18 @@ final class CollectionBuilder {
       views: List.unmodifiable([CollectionView.of(CollectionViewKind.table, id: ids.next(), name: 'Table')]),
     );
     final reason = firstCapOver(data, limits);
-    if (reason == null) return CollectionBuilt(data);
+    if (reason == null) return CollectionBuilt(data, notes: List.unmodifiable(_notes));
     _refuse(reason, 'too much data');
     return _refused!;
   }
+
+  List<String> get _notes => [
+    if (_cutNames.isNotEmpty)
+      '${_cutNames.length == 1 ? '1 column name was' : '${groupedCount(_cutNames.length)} column names were'} '
+          'cut to ${CollectionLimits.nameLength} characters: ${_cutNames.map((name) => '"$name"').join(', ')}.',
+    if (_blankRows > 0)
+      _blankRows == 1 ? '1 blank row was left out.' : '${groupedCount(_blankRows)} blank rows were left out.',
+  ];
 }
 
 /// A column, and the types that every text in it so far reads as.
