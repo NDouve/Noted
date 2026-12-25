@@ -366,6 +366,10 @@ enum UserQuestion {
   /// them too.
   deleteKept,
 
+  /// Throwing away the changes of the open page that couldn't be saved (its bar's
+  /// Discard changes). True: discard.
+  discardChanges,
+
   /// Discarding the changes kept for a page that can't be saved. True: discard.
   discardKept,
 
