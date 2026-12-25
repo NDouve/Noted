@@ -90,7 +90,8 @@ Future<bool> _showSlashMenu(
     return true;
   }
 
-  final node = editorState.getNodeAtPath(selection.start.path);
+  // Noted patch: where the caret is now, not where the selection started.
+  final node = editorState.getNodeAtPath(afterSelection.start.path);
 
   // only enable in white-list nodes
   if (node == null ||
@@ -101,12 +102,12 @@ Future<bool> _showSlashMenu(
   // insert the slash character
   if (shouldInsertSlash) {
     keepEditorFocusNotifier.increase();
-    await editorState.insertTextAtPosition('/', position: selection.start);
+    await editorState.insertTextAtPosition('/', position: afterSelection.start);
   }
 
   // show the slash menu
 
-  final context = editorState.getNodeAtPath(selection.start.path)?.context;
+  final context = editorState.getNodeAtPath(afterSelection.start.path)?.context;
   if (context != null && context.mounted) {
     // A menu left open for another editor must let go of that editor first.
     _selectionMenuService?.dismiss();

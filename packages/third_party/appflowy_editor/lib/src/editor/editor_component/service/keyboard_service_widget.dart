@@ -502,15 +502,17 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       return TextEditingValue(
         text: text,
         selection: TextSelection(
-          // Noted patch: a block without text at the start (a divider) is not
-          // in the text, nor is its offset.
+          // Noted patch: a block without text at the start or the end (a
+          // divider) is not in the text, nor is its offset.
           baseOffset:
               editorState.getNodeAtPath(selection.start.path)?.delta == null
                   ? 0
                   : min(selection.startIndex, text.length),
           extentOffset: selection.isSingle
               ? selection.endIndex
-              : min(lastLine + selection.endIndex, text.length),
+              : editorState.getNodeAtPath(selection.end.path)?.delta == null
+                  ? text.length
+                  : min(lastLine + selection.endIndex, text.length),
         ),
         composing: composingTextRange,
       );

@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:appflowy_editor/appflowy_editor.dart';
 
 enum SelectionMoveRange {
@@ -113,13 +114,15 @@ extension SelectionTransform on EditorState {
     // Get the nodes that are fully or partially selected.
     final nodes = getNodesInSelection(selection);
 
-    bool inCell(Node node) =>
-        ignoreNodeTypes.contains(node.type) ||
-        node.findParent((e) => ignoreNodeTypes.contains(e.type)) != null;
-
     // If only one node is selected, then we can just delete the selected text
     // or node.
-    if (nodes.length == 1) {
+    var caret = selection.start;
+    // Noted patch: a selection that starts at a block without text (a divider,
+    // an equation, a table).
+    if (nodes.first.delta == null &&
+        !ignoreNodeTypes.contains(nodes.first.type)) {
+      caret = _deleteFromBlock(transaction, selection, nodes, ignoreNodeTypes);
+    } else if (nodes.length == 1) {
       // If table cell is selected, clear the cell node child.
       final node = ignoreNodeTypes.contains(nodes.first.type)
           ? nodes.first.children.first
@@ -132,27 +135,6 @@ extension SelectionTransform on EditorState {
         );
       } else if (!ignoreNodeTypes.contains(node.parent?.type)) {
         transaction.deleteNode(node);
-      }
-    }
-
-    // Noted patch: the selection starts at a block without text (a divider, an
-    // equation): the blocks go, and what is not selected of the last line
-    // stays. (The code below merges that line into the first one's text.)
-    else if (nodes.first.delta == null &&
-        !inCell(nodes.first) &&
-        !inCell(nodes.last)) {
-      final last = nodes.last;
-      for (final node in nodes) {
-        final holdsLast = node.isParentOf(last);
-        if (node.delta != null && (node == last || holdsLast)) {
-          transaction.deleteText(
-            node,
-            0,
-            node == last ? selection.endIndex : node.delta!.length,
-          );
-        } else if (!nodes.any((n) => n.isParentOf(node))) {
-          transaction.deleteNode(node);
-        }
       }
     }
 
@@ -175,20 +157,35 @@ extension SelectionTransform on EditorState {
                 ? selection.end.offset
                 : node.delta?.length ?? 0;
             if (node.delta != null &&
-                !nodes.any((n) => n.id == node.parent?.parent?.id)) {
+                !nodes.any(
+                  (n) =>
+                      n.id == node.parent?.parent?.id &&
+                      !n.isParentOf(nodes.last),
+                )) {
               transaction.deleteText(node, 0, length);
             }
           }
           // If first node was inside table cell then it wasn't mergable to last
           // node, So we should not delete the last node. Just delete part of
           // the text inside selection
+          // Noted patch: unless it is a block without text, which goes.
           else if (node.id == nodes.last.id &&
+              node.delta != null &&
               ignoreNodeTypes.contains(nodes.first.parent?.type)) {
             transaction.deleteText(
               node,
               0,
               selection.end.offset,
             );
+          }
+          // Noted patch: what holds the last node stays with it, if that isn't
+          // merged into the first (one of them is in a table).
+          else if (node.isParentOf(nodes.last) &&
+              [nodes.first.parent?.type, nodes.last.parent?.type]
+                  .any(ignoreNodeTypes.contains)) {
+            if (node.delta != null) {
+              transaction.deleteText(node, 0, node.delta!.length);
+            }
           } else if (!ignoreNodeTypes.contains(node.type)) {
             transaction.deleteNode(node);
           }
@@ -207,55 +204,44 @@ extension SelectionTransform on EditorState {
             leftOffset: selection.startIndex,
             rightOffset: selection.endIndex,
           );
-
-          // combine the children of the last node into the first node.
-          final last = nodes.last;
-
-          if (last.children.isNotEmpty) {
-            if (indentableBlockTypes.contains(node.type)) {
-              transaction.insertNodes(
-                node.path + [0],
-                last.children,
-              );
-            } else {
-              transaction.insertNodes(
-                node.path.next,
-                last.children,
-              );
-            }
-          }
         }
 
         // Otherwise, we can just delete the selected text.
         else {
-          // If the last or first node is inside table we will only delete
-          // selection part of first node.
-          if (ignoreNodeTypes.contains(nodes.last.parent?.type) ||
-              ignoreNodeTypes.contains(node.parent?.type)) {
-            transaction.deleteText(
-              node,
-              selection.startIndex,
-              node.delta!.length - selection.startIndex,
-            );
-          } else {
-            transaction.deleteText(
-              node,
-              selection.startIndex,
-              selection.length,
-            );
+          // Noted patch: to the end of it, also if the last node is a block
+          // without text, whose offset said how much.
+          transaction.deleteText(
+            node,
+            selection.startIndex,
+            node.delta!.length - selection.startIndex,
+          );
+        }
+
+        // Noted patch: the nested lines after the selection go under the first
+        // node: the last node's own, and those after it and after the nodes
+        // it is in, which go. (Nothing of a table does, see above.)
+        final last = nodes.last;
+        if (![node.parent?.type, last.parent?.type]
+            .any(ignoreNodeTypes.contains)) {
+          final kept = [if (last.delta != null) ...last.children];
+          var line = last;
+          while (line.parent != node && !line.parent!.isParentOf(node)) {
+            kept.addAll(line.parent!.children.skip(line.path.last + 1));
+            line = line.parent!;
           }
+          transaction.insertNodes(
+            indentableBlockTypes.contains(node.type) || node.isParentOf(last)
+                ? node.path + [0]
+                : node.path.next,
+            kept,
+          );
         }
       }
     }
 
     // After the selection is deleted, we want to move the selection to the
     // beginning of the deleted selection.
-    // Noted patch: a block without text went, and its offset with it. What is
-    // there now begins at 0.
-    transaction.afterSelection =
-        nodes.first.delta == null && !inCell(nodes.first)
-            ? Selection.collapsed(Position(path: selection.start.path))
-            : selection.collapse(atStart: true);
+    transaction.afterSelection = Selection.collapsed(caret);
     AppFlowyEditorLog.editor
         .debug(transaction.operations.map((e) => e.toString()).toString());
 
@@ -263,6 +249,58 @@ extension SelectionTransform on EditorState {
     await apply(transaction);
 
     return true;
+  }
+
+  /// Noted patch: deletes [selection], which starts at a block without text, and
+  /// returns the place of the caret, always in a line of text: the first one
+  /// that is left of the selection, else the line that comes in its place, else
+  /// an empty one added there. Cells stay, with a line in each.
+  Position _deleteFromBlock(
+    Transaction transaction,
+    Selection selection,
+    List<Node> nodes,
+    List<String> cellTypes,
+  ) {
+    final last = nodes.last;
+    final start = selection.start.path;
+    final gone = <Node>[];
+    Node? line;
+    for (final node in nodes) {
+      final inCell = cellTypes.contains(node.parent?.type);
+      final delta = node.delta;
+      if (node.findParent(gone.contains) != null) {
+        continue;
+      } else if (delta != null &&
+          (node == last || node.isParentOf(last) || inCell)) {
+        final length = node == last ? selection.endIndex : delta.length;
+        transaction.deleteText(node, 0, length);
+        line ??= node;
+      } else if (!node.isParentOf(last) && !cellTypes.contains(node.type)) {
+        if (inCell) {
+          transaction.insertNode(node.path.next, paragraphNode());
+        }
+        transaction.deleteNode(node);
+        gone.add(node);
+      }
+    }
+    if (line != null && !cellTypes.contains(nodes.first.parent?.type)) {
+      return Position(
+        path: gone.reversed
+            .fold(line.path, (path, n) => transformPath(n.path, path, -1)),
+      );
+    }
+    final next = nodes.first.parent?.children
+        .skip(start.last)
+        .firstWhereOrNull((n) => !gone.contains(n));
+    if (next?.delta == null && !cellTypes.contains(nodes.first.parent?.type)) {
+      // The path is the one after the deletions already.
+      transaction.add(
+        InsertOperation(start, [paragraphNode()]),
+        transform: false,
+      );
+    }
+
+    return Position(path: start);
   }
 
   /// move the cursor forward.

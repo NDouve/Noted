@@ -158,6 +158,15 @@ void main() {
       ['かworld'],
       Position(path: [1], offset: 1),
     ),
+    'cut and typing': (
+      (t, p) async {
+        await p.key(LogicalKeyboardKey.keyX, ctrl: true);
+        await p.frames();
+        await LateEngine(t).type('XY');
+      },
+      ['XYworld'],
+      Position(path: [1], offset: 2),
+    ),
   };
   for (final MapEntry(key: what, value: json) in others.entries) {
     for (final MapEntry(key: how, value: (run, lines, caret)) in overs.entries) {

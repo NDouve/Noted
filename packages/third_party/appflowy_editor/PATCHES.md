@@ -365,13 +365,36 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   and went; the letter typed next replaced the selected one again.
 - Test: `packages/boxes/note/test/note_late_keys_test.dart`.
 
-## 28. A selection from a block without text into a line
+## 28. After a deletion the caret is in a line of text
 
-- Files: `lib/src/editor/command/selection_commands.dart` (`deleteSelection`) and
-  `lib/src/editor/editor_component/service/keyboard_service_widget.dart`
-  (`_getCurrentTextEditingValue`).
-- What: once it is deleted the caret is at the start of what is left, and the
-  platform is told that the selection starts at the start of the text.
-- Why: the offset in the divider, equation, image or table was used in the text:
-  "X" typed over the divider and "hello " of "hello world" gave "wXorld".
-- Test: `packages/boxes/note/test/note_block_selected_test.dart`.
+- Files: `lib/src/editor/command/selection_commands.dart` (`deleteSelection`,
+  `_deleteFromBlock`) and, in `lib/src/editor/editor_component/service/`,
+  `keyboard_service_widget.dart` (`_getCurrentTextEditingValue`),
+  `shortcuts/character/insert_newline.dart` and `slash_command.dart`; and
+  `lib/src/service/internal_key_event_handlers/copy_paste_handler.dart` (Cut).
+- What: a selection that starts at a block without text (a divider, equation,
+  image or table) leaves the caret at the start of the first line that is left
+  of it, else of the line that comes in its place, else of an empty line, added
+  in the same undo step. Table cells stay, each with a line. What the selection
+  leaves out stays too: a table it ends in, and the rest of a line; and what it
+  holds goes, also when it ends at such a block. The platform is told where it
+  starts and ends in the text, and Enter and `/` go where the caret is.
+- Why: the offset in the divider was used in the text ("X" typed over the
+  divider and "hello " of "hello world" gave "wXorld"); into or out of a cell
+  the deletion threw and nothing happened; and with no line left what was typed
+  next was lost or went below an image.
+- Tests: `note_block_selected_test.dart` and `note_delete_selection_test.dart`
+  in `packages/boxes/note/test/`.
+
+## 29. Nested lines after the selection stay
+
+- File: `lib/src/editor/command/selection_commands.dart` (`deleteSelection`).
+- What: when the last line of a selection is merged into the first, or the
+  selection ends at a nested block without text, the nested lines after the
+  selection go under the line that is left, in their order and with their own
+  nesting: those of the last line, as before, and now also those after it and
+  after the lines it is in. They are copies. Under a block that takes no nested
+  lines (a heading) they come after it, unless it holds the last line itself.
+- Why: list `a`, and `b` with `c` and `d` nested; from the middle of `a` to the
+  middle of `c`, Delete took `d` too, which nobody selected.
+- Tests: `note_delete_selection_test.dart` in `packages/boxes/note/test/`.
