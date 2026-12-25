@@ -336,21 +336,38 @@ void main() {
     });
 
     // Area-data-integrity 2026-12-20, R-2.
-    test('a list that can\'t be confirmed on disk is read again: the entry is there once, the older list kept', () async {
+    List<String> keptLists() => [
+      for (final f in access.parent.listSync().whereType<File>())
+        if (RegExp('-(conflict|recovered)-').hasMatch(f.path)) f.readAsStringSync(),
+    ];
+    String listOf(Map<String, String> folders) => jsonEncode({
+      'version': 1,
+      'folders': [for (final e in folders.entries) {'path': e.key, 'bookmark': e.value}],
+    });
+
+    test('a list that can\'t be confirmed on disk is read again: changed once, and the list it was made from goes', () async {
       addTearDown(() => stampDoubtForTest = false);
       final f = make();
       final a = dir('A'), b = dir('B');
       await f.pick(pickDirectory: () async => a.path);
-      final before = access.readAsStringSync();
       stampDoubtForTest = true;
       await f.pick(pickDirectory: () async => b.path);
+      await f.released(a.path, () => [b.path]);
       stampDoubtForTest = false;
-      expect({for (final e in entries()) e['path']}, {real(a), real(b)});
-      expect(entries(), hasLength(2));
-      expect(access.parent.listSync().whereType<File>().any((e) => e.path != access.path && e.readAsStringSync() == before), isTrue);
-      final f2 = make();
-      await f2.start();
-      expect(entries(), hasLength(2));
+      expect({for (final e in entries()) e['path']}, {real(b)});
+      expect(entries(), hasLength(1));
+      expect(keptLists(), isEmpty);
+    });
+
+    test('at the start a kept list goes when every folder of it is in the list; any other stays', () async {
+      access.parent.createSync(recursive: true);
+      access.writeAsStringSync(listOf({'/a': 'x', '/b': 'y'}));
+      final part = listOf({'/a': 'x'}), older = listOf({'/a': 'older'}), more = listOf({'/a': 'x', '/c': 'z'});
+      File('${access.parent.path}/folder-access-conflict-0a1b2c3d.json').writeAsStringSync(part);
+      File('${access.parent.path}/folder-access-recovered-0a1b2c3e.json').writeAsStringSync(older);
+      File('${access.parent.path}/folder-access-conflict-0a1b2c3f.json').writeAsStringSync(more);
+      await make().start();
+      expect(keptLists(), unorderedEquals([older, more]));
     });
 
     test('a new list that can\'t be confirmed is read back: a new list, not an unavailable one', () async {
@@ -363,6 +380,8 @@ void main() {
       stampDoubtForTest = false;
       expect(f.listState, CloudListState.restarted);
       expect(jsonDecode(access.readAsStringSync()), {'version': 1, 'folders': <Object>[]});
+      expect(keptLists(), isEmpty, reason: 'its bytes are in folder-access-unreadable-*');
+      expect(access.parent.listSync().whereType<File>().where((e) => e.readAsStringSync() == '{ not json'), hasLength(1));
     });
 
     test('a file of another version counts as unreadable and is kept', () async {

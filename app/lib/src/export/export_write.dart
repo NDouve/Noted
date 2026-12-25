@@ -322,7 +322,7 @@ class ExportWriter {
           ExportWriteKind.failed,
           '$name was replaced by another app meanwhile. Nothing was exported.${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also',
         );
-      // Only for a page file (`.canvas`): the export may have landed.
+      // The export may have landed: the file couldn't be confirmed to hold it.
       case ReplaceOutcome.publishedUnconfirmed:
         onPublished();
         return ExportWriteResult(

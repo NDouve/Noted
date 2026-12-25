@@ -106,6 +106,18 @@ void main() {
       expect(names(), ['out.txt'], reason: 'the aside and the temp are gone');
     });
 
+    test('replaced but not confirmed on disk: says it may have been exported, and keeps the old file', () async {
+      addTearDown(() => stampDoubtForTest = false);
+      File(target).writeAsStringSync('old');
+      stampDoubtForTest = true;
+      final r = await write(writer(), 'new');
+      stampDoubtForTest = false;
+      expect(r.kind, ExportWriteKind.failed);
+      expect(r.message, contains('may have been exported'));
+      expect(File(target).readAsStringSync(), 'new');
+      expect([for (final n in names()) File(path(n)).readAsStringSync()], unorderedEquals(['new', 'old']));
+    });
+
     test('a name taken meanwhile (during the bytes) is asked about, not overwritten silently', () async {
       final r = await writer().write(target, () async {
         File(target).writeAsStringSync('someone else');

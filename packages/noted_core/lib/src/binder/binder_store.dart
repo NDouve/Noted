@@ -38,7 +38,11 @@ final class BinderUnreadable extends BinderRead {
   final String reason;
 }
 
-/// Why [BinderStore.update] wrote nothing.
+/// The [BinderRefused.reason] of [BinderRefusal.unconfirmed].
+const String binderUnconfirmedText =
+    'The change may have been saved, but the binder file changed meanwhile. Check the binder before trying again';
+
+/// Why [BinderStore.update] wrote nothing, or can't say that it wrote.
 enum BinderRefusal {
   /// The binder file is not there.
   gone,
@@ -65,6 +69,12 @@ enum BinderRefusal {
   /// The caller's `stillAllowed` said no at the publish (the steward's code
   /// was withdrawn while the write waited). Not tried again.
   denied,
+
+  /// The change was published by one of the tries, and the file doesn't hold
+  /// it as published now, or can't be read: it may have been saved (another
+  /// device may have it). Never told as "not saved"; the caller reads the file
+  /// again.
+  unconfirmed,
 }
 
 // Thrown by [BinderStore.update]'s move-aside check when the caller's
@@ -159,6 +169,13 @@ final class BinderDelta {
   final Set<String> filedProposalIds = <String>{};
 }
 
+// What one [BinderStore.update] did so far: the files kept, and the text a try
+// published without being able to confirm it.
+final class _UpdateRun {
+  final List<String> kept = [];
+  String? published;
+}
+
 /// The result of [BinderStore.update].
 sealed class BinderUpdate {
   const BinderUpdate(this.kept);
@@ -178,7 +195,8 @@ final class BinderUpdated extends BinderUpdate {
   final bool wrote;
 }
 
-/// Nothing was written. [reason] is a sentence for the user.
+/// Nothing was written, or, for [BinderRefusal.unconfirmed], the change may have
+/// been. [reason] is a sentence for the user.
 final class BinderRefused extends BinderUpdate {
   const BinderRefused(this.kind, this.reason, {List<String> kept = const []}) : super(kept);
 
@@ -336,7 +354,11 @@ class BinderStore {
   ///   as it is and the set-aside copy kept (listed in `kept`). So is a file
   ///   that can't be confirmed to hold the change once it was published: the
   ///   change is applied to what is there now, and nothing is written again if
-  ///   the file has it.
+  ///   the file has it. From then on no refusal says that nothing was written:
+  ///   the file is read once more, and unless it holds the change as published
+  ///   the answer is [BinderRefusal.unconfirmed].
+  ///
+  /// Of the files kept with equal contents one stays ([dropEqualKept]).
   ///
   /// Temporary files are never deleted here; see [removeTemps].
   ///
@@ -363,7 +385,53 @@ class BinderStore {
   }) async {
     final id = d.binderId;
     if (id == null) throw ArgumentError('the delta has no binder id');
-    final kept = <String>[];
+    final run = _UpdateRun();
+    BinderUpdate r;
+    try {
+      r = await _update(
+        d,
+        id,
+        run,
+        stillAllowed: stillAllowed,
+        beforeMoveAside: beforeMoveAside,
+        afterRead: afterRead,
+        beforePublish: beforePublish,
+        beforeRestore: beforeRestore,
+      );
+    } on Exception {
+      if (run.published == null) rethrow;
+      r = BinderRefused(BinderRefusal.unconfirmed, binderUnconfirmedText, kept: run.kept);
+    }
+    if (run.published != null && r is BinderRefused) r = await _lookAgain(run);
+    await dropEqualKept(run.kept, expect: d.expect);
+    return r;
+  }
+
+  // The answer of a [run] that published its change and then ended in a refusal.
+  Future<BinderUpdate> _lookAgain(_UpdateRun run) async {
+    try {
+      final r = await readStored(file.path);
+      if (r is StoredBytes) {
+        final text = utf8.decode(r.bytes);
+        if (text == run.published) return BinderUpdated(Binder.parse(text), text, wrote: true, kept: run.kept);
+      }
+    } on Exception {
+      // Not known.
+    }
+    return BinderRefused(BinderRefusal.unconfirmed, binderUnconfirmedText, kept: run.kept);
+  }
+
+  Future<BinderUpdate> _update(
+    BinderDelta d,
+    String id,
+    _UpdateRun run, {
+    required bool Function()? stillAllowed,
+    required void Function()? beforeMoveAside,
+    required void Function()? afterRead,
+    required void Function()? beforePublish,
+    required void Function()? beforeRestore,
+  }) async {
+    final kept = run.kept;
     BinderRefused last = BinderRefused(
       BinderRefusal.keepsChanging,
       'The binder file keeps changing',
@@ -374,8 +442,6 @@ class BinderStore {
       'The binder file is in use by another program${_reasonOf(e)}',
       kept: kept,
     );
-    // What an earlier try published without being able to confirm it.
-    String? published;
     for (var attempt = 1; attempt <= tries; attempt++) {
       // U2. Read.
       final f = file;
@@ -432,14 +498,14 @@ class BinderStore {
         );
       }
       // Published by an earlier try, and it is there: not applied twice.
-      if (text == published) return BinderUpdated(parsed, text, wrote: true, kept: kept);
+      if (text == run.published) return BinderUpdated(parsed, text, wrote: true, kept: kept);
       // U3. Reapply.
       final next = _reapply(d, parsed);
       final written = next.write();
       // A change that hands back the object it was given is no change, whatever the
       // file's own spelling (an indented file is not rewritten compactly for it).
       if (identical(next, parsed) || written == text) {
-        return BinderUpdated(next, text, wrote: published != null, kept: kept);
+        return BinderUpdated(next, text, wrote: run.published != null, kept: kept);
       }
       // U4. Temporary file.
       if (!_isWritable(f.path)) {
@@ -538,7 +604,7 @@ class BinderStore {
         case ReplaceOutcome.changedKept || ReplaceOutcome.supersededKept || ReplaceOutcome.publishedUnconfirmed:
           if (r.outcome == ReplaceOutcome.publishedUnconfirmed) {
             // The temporary file became the binder file, whatever is there now.
-            published = written;
+            run.published = written;
             final path = tmp.path;
             d.temps.removeWhere((t) => t.path == path);
           }
