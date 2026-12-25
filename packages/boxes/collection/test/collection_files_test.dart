@@ -258,6 +258,52 @@ void main() {
       expect(built([]).fields, isEmpty);
     });
 
+    test('columns at the end with neither a name nor a value are left out', () {
+      List<String> names(List<List<String>> rows) => [for (final field in built(rows).fields) field.name];
+      expect(
+        names([
+          ['Name', 'Qty', '', ' ', ''],
+          ['Saw', '1', '', '', ''],
+        ]),
+        ['Name', 'Qty'],
+      );
+      expect(
+        names([
+          ['Name', ...List.filled(70, '')],
+          ['Saw', ...List.filled(70, '')],
+        ]),
+        ['Name'],
+      );
+      // A value in one keeps it, with those before it.
+      expect(
+        names([
+          ['Name', '', '', '', ''],
+          ['Saw', '', '', 'x', ''],
+          ['Drill'],
+        ]),
+        ['Name', 'Column 2', 'Column 3', 'Column 4'],
+      );
+      expect(names([['', '', '']]), isEmpty);
+    });
+
+    test('the cap counts the columns that are left', () {
+      CollectionBuild build(List<List<String>> rows) {
+        final builder = CollectionBuilder();
+        rows.every(builder.addRow);
+        return builder.finish();
+      }
+
+      final most = const CollectionLimits().fields;
+      List<String> row(int filled) => [for (var i = 0; i < filled; i++) 'a$i', ...List.filled(500, '')];
+      expect((build([row(most), row(most)]) as CollectionBuilt).data.fields, hasLength(most));
+      for (final over in [
+        [row(most + 1)],
+        [row(1), row(most + 1)],
+      ]) {
+        expect((build(over) as CollectionBuildRefused).reason, CollectionRefusalReason.tooManyFields);
+      }
+    });
+
     test('a column has a type only when every filled value reads as one', () {
       CollectionFieldType typeOf(List<String> values) => built([
         ['A', 'B'],

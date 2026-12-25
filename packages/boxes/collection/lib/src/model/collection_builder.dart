@@ -39,7 +39,8 @@ final class CollectionBuildRefused extends CollectionBuild {
 /// one has the names of the fields, the others are records.
 ///
 /// Call [addRow] for each. As soon as it gives false the rows are over a cap:
-/// stop reading, and [finish] says which. Rows without any text are left out,
+/// stop reading, and [finish] says which. Columns at the end with neither a name
+/// nor a value are left out and don't count. Rows without any text are left out,
 /// and a name that is too long is cut; [CollectionBuilt.notes] says both.
 final class CollectionBuilder {
   CollectionBuilder({this.limits = const CollectionLimits(), this.clock = DateTime.now});
@@ -81,9 +82,14 @@ final class CollectionBuilder {
   bool addRow(List<String> fields) {
     if (_refused != null) return false;
     if (!_hasNames) {
-      if (fields.length > limits.fields) return _tooManyFields();
+      // Columns after the last name are only made for a value in one.
+      var named = fields.length;
+      while (named > 0 && oneLine(flowCsvUnguard(fields[named - 1])).isEmpty) {
+        named--;
+      }
+      if (named > limits.fields) return _tooManyFields();
       _hasNames = true;
-      for (final field in fields) {
+      for (final field in fields.take(named)) {
         final name = flowCsvUnguard(field);
         final whole = oneLine(name);
         if (whole.length > CollectionLimits.nameLength) {
@@ -133,8 +139,8 @@ final class CollectionBuilder {
     _Column(freeName(cleanName(name, 'Column ${_columns.length + 1}'), [for (final column in _columns) column.name])),
   );
 
-  /// The collection, with a table view; it has no fields when there were no
-  /// rows.
+  /// The collection, with a table view; it has no fields when the rows had
+  /// neither a name nor a value.
   CollectionBuild finish() {
     if (_refused case final refused?) return refused;
     if (_columns.isEmpty) return CollectionBuilt(CollectionData());
