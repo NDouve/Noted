@@ -153,10 +153,10 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
       KindPicker(kinds: ChartKind.values.where(canDraw).toList(), value: _chart.kind, onChosen: _setKind),
       SizedBox(height: NotedMetrics.of(context).space2),
       if (_chart.kind case final kind?) ..._fields(kind),
-      const SetupHeading('Title and units'),
+      const SetupHeading('Title'),
       SetupField(
         name: 'title',
-        label: 'Title',
+        label: 'Chart title',
         value: _data.title,
         canvas: _edits.canvas,
         boxId: _edits.boxId,
@@ -166,6 +166,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
           return null;
         },
       ),
+      const SetupHeading('Settings of a column'),
       ..._units(),
     ],
   ];
@@ -572,14 +573,14 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
     return [
       SetupMenu<String>(
         key: setupKey('field'),
-        label: 'Field',
+        label: 'Column',
         value: id,
         choices: _choices(),
         onChosen: (id) => setState(() => _field = id),
       ),
       SetupMenu<FieldType>(
         key: setupKey('type'),
-        label: 'Type',
+        label: 'Kind of data',
         value: field.type,
         choices: _types,
         onChosen: (type) => _edits.change((now) => VisualCommands.setFieldType(now, id, type)),

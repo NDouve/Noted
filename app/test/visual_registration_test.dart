@@ -67,8 +67,7 @@ Future<void> _chart(WidgetTester t, ShellWorld w) async {
   await w.settle(t);
   w.canvas(t).commands[VisualCommandIds.insert]!.run();
   await w.settle(t);
-  final offer = find.descendant(of: find.byType(SourcePicker), matching: find.byIcon(Icons.table_chart_outlined));
-  await t.tap(offer.evaluate().isEmpty ? find.textContaining('Main · Sheet') : offer);
+  await t.tap(find.descendant(of: find.byType(SourcePicker), matching: find.text('Main')));
   await _until(t, () => _saved(w).source != null);
   await w.settle(t);
 }

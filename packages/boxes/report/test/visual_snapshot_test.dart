@@ -225,15 +225,15 @@ void main() {
   test('the snapshot of a slicer: title, field and pick', () {
     String of(SlicerData data) => const SlicerCodec().snapshotText(data);
     final data = slicerOf(slicerJson());
-    expect(of(data), 'Where\nChart filter (slicer)\nRegion: North, —');
-    expect(of(SlicerCommands.pickAll(data)), 'Where\nChart filter (slicer)\nRegion: all');
-    expect(of(SlicerCommands.pickNone(data)), 'Where\nChart filter (slicer)\nRegion: none');
-    expect(of(slicerOf({'v': 1})), 'Chart filter (slicer)');
+    expect(of(data), 'Where\nChart filter\nRegion: North, —');
+    expect(of(SlicerCommands.pickAll(data)), 'Where\nChart filter\nRegion: all');
+    expect(of(SlicerCommands.pickNone(data)), 'Where\nChart filter\nRegion: none');
+    expect(of(slicerOf({'v': 1})), 'Chart filter');
     final amount = SlicerCommands.pickField(slicerOf({'v': 1}), const TableColumn('N'), number);
     // As in its fields: it can be a year.
-    expect(of(SlicerCommands.pickRange(amount, 2024.0, null)), 'Chart filter (slicer)\nN: from 2024');
-    expect(of(SlicerCommands.pickRange(amount, null, 5.0)), 'Chart filter (slicer)\nN: to 5');
-    expect(of(SlicerCommands.pickRange(amount, 1.0, 5.0)), 'Chart filter (slicer)\nN: 1 to 5');
+    expect(of(SlicerCommands.pickRange(amount, 2024.0, null)), 'Chart filter\nN: from 2024');
+    expect(of(SlicerCommands.pickRange(amount, null, 5.0)), 'Chart filter\nN: to 5');
+    expect(of(SlicerCommands.pickRange(amount, 1.0, 5.0)), 'Chart filter\nN: 1 to 5');
     final many = of(SlicerCommands.pickValues(data, [for (var i = 0; i < 2000; i++) '€€€€€ $i\t']));
     expect(utf8.encode(many).length, lessThanOrEqualTo(8 * 1024));
     expect(many, endsWith(', …'));

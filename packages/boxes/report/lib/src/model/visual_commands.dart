@@ -83,7 +83,7 @@ abstract final class VisualCommands {
       ...switch (kind) {
         ChartKind.scatter => {
           if (chart.x == null) 'x': numbers.firstOrNull?.id,
-          if (chart.y == null) 'y': (numbers.length > 1 ? numbers[1] : numbers.firstOrNull)?.id,
+          if (chart.y == null) 'y': numbers.where((field) => field.id != (chart.x ?? numbers.first.id)).firstOrNull?.id,
         },
         ChartKind.histogram => {if (chart.x == null) 'x': numbers.firstOrNull?.id},
         ChartKind.table => {

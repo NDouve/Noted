@@ -56,6 +56,7 @@ class _VisualBoxViewState extends State<VisualBoxView> {
   bool _isSettling = false;
 
   late final FocusNode _root = FocusNode(debugLabel: 'Visual', skipTraversal: true);
+  final FocusNode _firstOffer = FocusNode(debugLabel: 'Visual first offer');
 
   // The canvas around a Visual in Focus view.
   FocusNode? _canvasFocus;
@@ -67,6 +68,11 @@ class _VisualBoxViewState extends State<VisualBoxView> {
   void initState() {
     super.initState();
     widget.module.setupIsOpen.addListener(_changed);
+    if (widget.box.autofocus) {
+      _afterFrame(() {
+        if (_offersOnPage && _firstOffer.context != null) _firstOffer.requestFocus();
+      });
+    }
   }
 
   @override
@@ -101,6 +107,11 @@ class _VisualBoxViewState extends State<VisualBoxView> {
       widget.module.setupIsOpen.addListener(_changed);
     }
     if (oldWidget.box.data.source != _data.source) _isReplacing = false;
+    if (!_inFocusView && _root.hasFocus && !_offersOnPage) {
+      // The offers go: the canvas has the keyboard again, for the box as a whole.
+      final canvas = _focusAround;
+      _afterFrame(() => canvas?.requestFocus());
+    }
     _show();
     _syncFocusView();
   }
@@ -110,6 +121,7 @@ class _VisualBoxViewState extends State<VisualBoxView> {
     widget.module.setupIsOpen.removeListener(_changed);
     _letGoOfCanvas();
     _leaveReader();
+    _firstOffer.dispose();
     _root.dispose();
     super.dispose();
   }
@@ -165,6 +177,9 @@ class _VisualBoxViewState extends State<VisualBoxView> {
   // Focus view ----------------------------------------------------------------
 
   bool get _canEdit => _canvas != null && !_canvas!.readOnly && !widget.box.readOnly && !_data.isNewer;
+
+  /// Whether it offers its sources on the page, where they take the keyboard.
+  bool get _offersOnPage => !_inFocusView && _canEdit && _data.source == null;
 
   bool get _showsSetup => widget.editing && _canEdit && _data.source != null && widget.module.setupIsOpen.value;
 
@@ -272,8 +287,8 @@ class _VisualBoxViewState extends State<VisualBoxView> {
     // Read aloud, it is what the canvas has around the box.
     includeSemantics: false,
     // On the page the canvas's keys act on the box, so nothing in it takes the
-    // focus.
-    descendantsAreFocusable: _inFocusView,
+    // focus but the offers of an empty one.
+    descendantsAreFocusable: _inFocusView || _offersOnPage,
     onKeyEvent: _onKey,
     child: Semantics(
       container: true,
@@ -342,6 +357,7 @@ class _VisualBoxViewState extends State<VisualBoxView> {
               child: SingleChildScrollView(
                 child: SourcePicker(
                   edits: edits,
+                  first: _firstOffer,
                   onPicked: () => _setReplacing(false),
                   onCancel: _isReplacing ? () => _setReplacing(false) : null,
                 ),

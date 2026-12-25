@@ -600,6 +600,15 @@ void main() {
     expect(w.saved.title, '');
   });
 
+  testWidgets('the title is apart from what belongs to one column', (t) async {
+    final w = await open(t);
+    // A kind of chart is called "Column" too.
+    double top(String text) => t.getTopLeft(find.descendant(of: w.setup, matching: find.text(text)).last).dy;
+    final order = ['Title', 'Chart title', 'Settings of a column', 'Column', 'Kind of data', 'Unit'];
+    final tops = [for (final text in order) top(text)];
+    expect(tops, [...tops]..sort());
+  });
+
   // Reach --------------------------------------------------------------------
 
   testWidgets('Tab goes through every control, and Enter or Space works it', (t) async {

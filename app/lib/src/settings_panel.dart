@@ -75,7 +75,7 @@ String? boxTypeNote(String typeId) => switch (typeId) {
   // Its snapshot has no more (visual_snapshot.dart).
   'noted.visual' => 'Search finds the title of a chart, the name of its source and its first 20 rows.',
   // Its snapshot's words (slicer_data.dart).
-  'noted.slicer' => 'Search finds a chart filter by "filter" or "slicer", its title, its field and what is picked.',
+  'noted.slicer' => 'Search finds a chart filter by "chart filter", its title, its field and what is picked.',
   _ => null,
 };
 

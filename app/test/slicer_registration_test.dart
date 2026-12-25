@@ -73,8 +73,7 @@ Future<void> _clickAway(WidgetTester t, ShellWorld w) async {
 Future<void> _chart(WidgetTester t, ShellWorld w) async {
   w.canvas(t).commands[VisualCommandIds.insert]!.run();
   await w.settle(t);
-  final offer = find.descendant(of: find.byType(SourcePicker), matching: find.byIcon(Icons.table_chart_outlined));
-  await t.tap(offer.evaluate().isEmpty ? find.textContaining('Main · Sheet') : offer);
+  await t.tap(find.descendant(of: find.byType(SourcePicker), matching: find.text('Main')));
   await _until(t, () => _of(w.nb.current!.page, VisualCodec.id).snapshotText.contains('North'));
   await w.settle(t);
 }
@@ -187,7 +186,8 @@ void main() {
       await t.pump();
       final row = find.byKey(const ValueKey('settings-type-noted.slicer'));
       expect(find.descendant(of: row, matching: find.text('Chart filters')), findsOneWidget);
-      expect(find.textContaining('by "filter" or "slicer"'), findsOneWidget);
+      expect(find.textContaining('by "chart filter", its title'), findsOneWidget);
+      expect(find.textContaining('"slicer"'), findsNothing);
       expect((boxTypeName(SlicerCodec.id), boxTypeSingularName(SlicerCodec.id)), ('Chart filters', 'Chart filter'));
     });
   });
@@ -285,7 +285,7 @@ void main() {
       });
       final saved = again.current!.page;
       expect((_of(saved, SlicerCodec.id).data!.text, chart(saved)), (picked, snapshot));
-      expect(_of(saved, SlicerCodec.id).snapshotText, 'Chart filter (slicer)\nRegion: North');
+      expect(_of(saved, SlicerCodec.id).snapshotText, 'Chart filter\nRegion: North');
       // The saved page on a canvas of its own: the chart is filtered there too.
       final reader = CanvasController(saved, buildModules());
       expect(chart(reader.page), isNot(contains('South')));

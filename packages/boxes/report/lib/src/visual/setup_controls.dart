@@ -483,10 +483,11 @@ class SetupSwitch extends StatelessWidget {
 
 /// A button with an outline.
 class SetupButton extends StatelessWidget {
-  const SetupButton({super.key, required this.text, required this.onPressed, this.icon});
+  const SetupButton({super.key, required this.text, required this.onPressed, this.icon, this.focusNode});
 
   final String text;
   final IconData? icon;
+  final FocusNode? focusNode;
 
   /// Null when it can't be pressed now.
   final VoidCallback? onPressed;
@@ -501,6 +502,7 @@ class SetupButton extends StatelessWidget {
         heightFactor: 1,
         widthFactor: 1,
         child: OutlinedButton.icon(
+          focusNode: focusNode,
           onPressed: onPressed,
           style: OutlinedButton.styleFrom(
             minimumSize: Size(0, metrics.controlSize),

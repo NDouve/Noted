@@ -24,7 +24,17 @@ List<SlicerOffer> slicerOffers(PageBoxes boxes) {
     if (source == null || offers.any((offer) => sameSource(offer.source, source))) continue;
     offers.add((source: source, name: _name(boxes, source)));
   }
-  return offers;
+  bool isAlone(SlicerOffer offer) => offers.where((other) => other.name == offer.name).length == 1;
+  return [
+    for (final offer in offers)
+      switch (offer.source) {
+        SheetRef(:final box) when !isAlone(offer) && boxes[box] != null => (
+          source: offer.source,
+          name: '${offer.name} · ${sheetBoxPlace(boxes, box)}',
+        ),
+        _ => offer,
+      },
+  ];
 }
 
 String _name(PageBoxes boxes, ReportSource source) {
@@ -39,7 +49,7 @@ String _name(PageBoxes boxes, ReportSource source) {
       var name = found.title.isEmpty ? 'Sheet' : found.title;
       if (found.data case final SheetData data) {
         final at = data.indexOf(sheet);
-        if (at >= 0) name = sheetPickerLabel(found, data.sheets[at]);
+        if (at >= 0) name = data.sheets[at].name;
       }
       return range == null ? name : '$name · ${areaText(range)}';
   }

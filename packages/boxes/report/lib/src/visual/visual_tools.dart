@@ -4,9 +4,9 @@
 
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart';
 
 import '../model/visual_codec.dart';
+import 'box_place.dart';
 import 'visual_module.dart';
 
 /// The ids of the module's commands.
@@ -30,7 +30,9 @@ List<Command> visualCommands(VisualModule module, CommandHost host) {
       text: () => 'Chart',
       enabled: () => !canvas.readOnly,
       listenable: canvas,
-      invoke: () => insertVisualBox(canvas, host.viewCentre),
+      // It offers its sources on the page. A phone shows all of it, or its button
+      // for the setup would be off the screen.
+      invoke: () => insertInFreePlace(host, const VisualCodec(), newVisualBoxSize, leastWidth: 240),
     ),
     Command(
       id: VisualCommandIds.setup,
@@ -45,27 +47,4 @@ List<Command> visualCommands(VisualModule module, CommandHost host) {
       },
     ),
   ];
-}
-
-/// Adds an empty Visual box in the middle of the view, or else below the
-/// selected box or the page's content, and selects it. It offers its sources on
-/// the page.
-void insertVisualBox(CanvasController canvas, Offset? centre) {
-  if (canvas.readOnly) return;
-  const size = newVisualBoxSize;
-  var x = 40.0, y = 40.0;
-  if (centre != null) {
-    x = centre.dx - size.width / 2;
-    y = centre.dy - size.height / 2;
-  } else {
-    final selected = canvas.selectedId == null ? null : canvas.page.node(canvas.selectedId!)?.bounds;
-    final all = canvas.page.nodes.map((node) => node.bounds).nonNulls.toList();
-    final beside = selected ?? (all.isEmpty ? null : all.reduce((a, b) => a.union(b)));
-    if (beside != null) {
-      x = beside.x;
-      y = beside.bottom + 16;
-    }
-  }
-  final box = createBox(const VisualCodec(), Bounds(x, y, size.width, size.height), device: canvas.deviceName);
-  canvas.insertBox(box, autofocus: true);
 }

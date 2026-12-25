@@ -7,7 +7,6 @@ import 'dart:async';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/noted_box_report.dart';
-import 'package:noted_box_sheet/sheet_model.dart' show SheetData;
 import 'package:noted_core/noted_core.dart';
 
 import 'page_test_support.dart';
@@ -39,10 +38,7 @@ void main() {
     expect(rowsOf(reader.state), _sums);
     expect(reader.settled, same(reader.state));
     // Not the title of the box, which is text of its cells.
-    expect((reader.state! as VisualReady).sourceName, 'Main');
-    final box = rig.controller.boxes['s']!;
-    expect(sheetPickerLabel(box, (box.data! as SheetData).sheets.single), 'Main · Box · cells');
-  });
+    expect((reader.state! as VisualReady).sourceName, 'Main');  });
 
   reportTest(
     'a range says so in the name of its source, and blank rows are no group',
