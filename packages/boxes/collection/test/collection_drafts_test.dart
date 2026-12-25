@@ -269,6 +269,17 @@ void main() {
       expect(w.editor.data, w.saved);
     });
 
+    testWidgets('a checkbox isn\'t turned over a value that isn\'t shown yet', (t) async {
+      final w = CollectionWorld(t, small);
+      await w.pump();
+      await w.click('r3', 'checkbox');
+      w.outsideEdit((c) => c.commitText('r3', 'checkbox', 'perhaps', forced: true));
+      w.state.toggle();
+      expect(w.cell('r3', 'checkbox'), 'perhaps');
+      await t.pump();
+      expect(find.text('The collection changed. Try again.'), findsOneWidget);
+    });
+
     testWidgets('a picked choice goes over nothing it wasn\'t picked for', (t) async {
       final w = CollectionWorld(t, small);
       await w.pump();

@@ -319,8 +319,15 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     if (!_canEdit || record == null || field == null) return;
     // A text that doesn't fit isn't thrown away by a click.
     if (cell is KeptCell || cell is UnreadableCell) return _beginDraft();
-    final isOn = cell is CheckboxCell && cell.isOn;
-    _editor.write((commands) => commands.setCell(record, field.id, CheckboxCell(!isOn)), oneCell: true);
+    final isOn = cell is CheckboxCell && cell.isOn, shown = CollectionDraft.begin(_editor.data, record, field.id);
+    if (shown == null) return;
+    _editor.write(
+      // Another device may have written there since.
+      (commands) => shown.isInPlace(commands.data)
+          ? commands.setCell(record, field.id, CheckboxCell(!isOn))
+          : CollectionRefused(CollectionRefusalReason.gone, widget.module.limits),
+      oneCell: true,
+    );
   }
 
   // Writes the draft, and goes on from its cell.
