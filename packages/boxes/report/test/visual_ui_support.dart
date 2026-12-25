@@ -202,7 +202,9 @@ final class VisualWorld {
       await t.ensureVisible(what);
       await t.pump();
     }
-    await t.tap(what, kind: kind);
+    // A button is narrower than its line.
+    final button = find.descendant(of: what, matching: find.byType(OutlinedButton));
+    await t.tap(button.evaluate().length == 1 ? button : what, kind: kind);
     await t.pump(const Duration(milliseconds: 350));
     await settle();
   }
