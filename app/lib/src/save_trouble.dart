@@ -5,7 +5,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:noted_core/noted_core.dart' show ContentIdentity;
+import 'package:noted_core/noted_core.dart' show ContentIdentity, NotedPage;
 
 /// The pieces of R-1 v5 (failed saves never lose edits) that don't need the
 /// notebook: the save chain (L1), the open page's session, the outcome of a
@@ -172,6 +172,18 @@ class SaveSession {
 
   /// The recovery generations this session wrote, by the snapshot they hold.
   final Map<String, int> own = {};
+
+  /// The boxes whose files this session moved between the page and its folder,
+  /// as they embed them. Undo and Redo go between the two forms, so these files
+  /// may be nowhere else.
+  final List<NotedPage> embedded = [];
+
+  /// The last snapshot in which such a box came back or changed: until it is
+  /// saved, each save looks for the files of [embedded] in the folder.
+  int touched = 0;
+
+  /// What a save has to look for besides the file it replaces.
+  List<NotedPage> get atRisk => touched > 0 ? embedded : const [];
 
   /// Set when the session is over (the page was closed).
   bool ended = false;

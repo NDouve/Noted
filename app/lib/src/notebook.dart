@@ -5156,14 +5156,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Exactly the record that the page file held when last read or written.
       sourceSaved: (box) => _base?.node(box)?.toRaw() == c.page.node(box)?.toRaw(),
     );
-    if (r.changed > 0) _rememberMoves(before, c.page);
+    if (r.changed > 0) _rememberMoves(session, before, c.page);
     return r;
   }
 
   // Notes each file that a conversion moved between the page ([before], [after])
   // and its folder, either way: an undo makes the other move.
-  void _rememberMoves(NotedPage before, NotedPage after) {
+  void _rememberMoves(SaveSession session, NotedPage before, NotedPage after) {
     final codecs = _mergeCodecs(after.id, [after]);
+    final embedding = <BoxRecord>{};
     for (final now in after.nodes) {
       final was = before.node(now.id);
       if (now is! BoxRecord || was is! BoxRecord || now.isSealed || was.isSealed || now.data == was.data) continue;
@@ -5176,6 +5177,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           for (final y in inFolder.codec.attachments(inFolder.data)) {
             final name = y.file;
             if (y.hash != x.hash || y.isEmbedded || name == null) continue;
+            embedding.add(embedded);
             (_attachmentMoves[after.id] ??= []).add(
               AttachmentMove(embedded: embedded, folder: folder, name: name, identity: ContentIdentity(bytes.length, x.hash)),
             );
@@ -5186,6 +5188,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       note(was, a, now, b);
       note(now, b, was, a);
     }
+    if (embedding.isNotEmpty) session.embedded.add(NotedPage.fromParts(after.top, after.meta, [...embedding]));
   }
 
   /// A test seam: runs synchronously in the check of the folder files, after
@@ -16364,10 +16367,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (box == null) return (page: page, box: null, what: 'the page "$title"');
     final b = c.page.id == page ? c.page.node(box) : null;
     if (b is! BoxRecord || !c.canDelete(box)) {
-      throw const NotebookException('Open the page with that box first.');
+      throw NotebookException(_whyBoxStays(b) ?? 'Open the page with that box first.');
     }
     final first = b.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
     return (page: page, box: box, what: first.isEmpty ? 'a box on "$title"' : 'the box "$first"');
+  }
+
+  // Why [CanvasController.canDelete] refuses [box], on the open page: this
+  // device can't run it (0035). Null: another reason, or it isn't there.
+  String? _whyBoxStays(CanvasNode? box) {
+    if (box is! BoxRecord || (_current?.readOnly ?? true)) return null;
+    final codec = modules.codecs.codecFor(box.typeId);
+    if (codec == null) return "This box can't be changed.";
+    return box.dataVersion > codec.dataVersion ? 'This box was set up by a newer version of Noted.' : null;
   }
 
   /// Delete… on a delete request: checks it again ([stewardDeleteTarget]),
@@ -17700,7 +17712,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Any other locked place: the save is refused and the page kept in recovery.
     if (_preview != null) return; // a preview is never saved
     final s = _session;
-    if (s != null && s.pageId == page.id) s.seq++;
+    if (s != null && s.pageId == page.id) {
+      s.seq++;
+      if (s.embedded.isNotEmpty && from != null && _touchesMoved(s, from, page)) s.touched = s.seq;
+    }
     // What the save will hold beyond the file last seen: this app's own edits
     // (a sync revert merged in by _mergeOpen moved the base along, so it isn't).
     if (_current?.page.id == page.id) _noteOwnEdits(page.id, _base, page);
@@ -17714,6 +17729,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _saveTimer?.cancel();
     // Made outside any job that changed the page: the job doesn't wait for it.
     _saveTimer = _spawnOutside(() => Timer(saveDelay, () => unawaited(flush())));
+  }
+
+  // Whether [to] has a box of a type whose files were moved in [s] that [from]
+  // hasn't, or has otherwise: an undo or redo may have brought back a reference
+  // to a folder file that has gone. Compared as objects, never decoded.
+  static bool _touchesMoved(SaveSession s, NotedPage from, NotedPage to) {
+    final types = {for (final p in s.embedded) for (final n in p.nodes) if (n is BoxRecord) n.typeId};
+    return to.nodes.any((n) => n is BoxRecord && types.contains(n.typeId) && !identical(from.node(n.id), n));
   }
 
   /// A test seam (tracing only): told, for each save, how it was queued and
@@ -17861,7 +17884,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // A save of a page a delete holds (the close save that timed out and
           // detached, B10) writes only the file it was queued against: the delete
           // drops the store's path, and by id the write would land in another file.
-          final w = await _writeIfUnchangedFull(loc, toSave, known, wantIdentity: wantIdentity, onlyAtPath: _deleteHolds(page.id) ? path : null, marked: _isMarked(snapshotBase.text));
+          final w = await _writeIfUnchangedFull(loc, toSave, known, wantIdentity: wantIdentity, onlyAtPath: _deleteHolds(page.id) ? path : null, marked: _isMarked(snapshotBase.text), older: session?.atRisk ?? const []);
           landed = w.landed;
           identity = w.identity;
           toSave = w.written ?? toSave;
@@ -17903,6 +17926,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return r;
       }
       if (session != null && savedSeq < session.floor) session.landedPastFloor = true;
+      if (session != null && savedSeq >= session.touched) session.touched = 0;
       if (_current?.page.id == toSave.id && (session == null || identical(session, _session))) {
         _base = toSave;
         _baseMarked = _isMarked(_known[_key(st.pathFor(toSave.id))]);
@@ -18367,7 +18391,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   //
   // [canvasHeld]: entries that are passed over as well, but whose edits are in
   // [page]. [onGen] hears each generation before it is written; [older] deletes the
-  // other entries, before any look. The entry written last.
+  // other entries, before any look. [atRisk]: boxes whose embedded files may be
+  // in no file at all ([SaveSession.atRisk]). The entry written last.
   Future<RecoveryEntry> _writeKept(
     RecoveryStore rec,
     RecoveryTx tx,
@@ -18379,6 +18404,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     required Set<String> passOver,
     Set<String> canvasHeld = const {},
     void Function(String gen)? onGen,
+    List<NotedPage> atRisk = const [],
     required Future<void> Function(RecoveryEntry written) older,
   }) async {
     final copies = <RecoveryEntry, RecoveryEntry>{}; // each with the entry it is of
@@ -18435,6 +18461,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final base = baseText == null ? null : _tryRead(baseText);
     final risk = _attachmentRisk(
       [
+        ...atRisk,
         for (final e in entries)
           if (e.ai == null) ..._pagesHeld(e.pageText, e.baseText),
       ],
@@ -18914,6 +18941,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       passOver: consumed,
       // Recorded before writing: a tmp file that gets promoted is recognised.
       onGen: (g) => session.own[g] = seq,
+      atRisk: session.atRisk,
       older: older,
     );
     // A generation the write replaced is gone from the disk (a tmp left by an

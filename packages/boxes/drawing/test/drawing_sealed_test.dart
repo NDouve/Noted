@@ -101,4 +101,32 @@ void main() {
       expect(c.canUndo, isFalse);
     },
   );
+
+  test('a drawing that a newer version replaces is not erased, nor deleted during the drag that emptied it', () {
+    setup([30]);
+    final plain = c.page.node(boxId)! as BoxRecord;
+    final box = commitBox(createBox(codec, plain.bounds).withId(boxId), codec, codec.decode(plain.data!.decode(), 1));
+    final newer = box.withContent(
+      data: const RawJson.trusted('{"later":[1, 2]}'),
+      dataVersion: codec.dataVersion + 1,
+      snapshotText: '',
+      newRev: 'r-newer',
+    );
+    for (final during in [false, true]) {
+      final page = c.page.replaceNode(during ? box : newer);
+      final d = CanvasController(page, c.modules);
+      d.beginToolMark();
+      final s = drawing.eraser.start(_Ctx(d), _at(250, 100))!;
+      d.beginToolSession();
+      s.update(_at(250, 300));
+      if (during) {
+        expect(codec.decode((d.page.node(boxId)! as BoxRecord).data!.decode(), 1).strokes, isEmpty, reason: 'set-up');
+        d.applyExternal(page.replaceNode(newer));
+      }
+      s.end();
+      d.endToolSession();
+      expect(d.page.node(boxId)?.toRaw(), newer.toRaw(), reason: 'during: $during');
+      d.dispose();
+    }
+  });
 }

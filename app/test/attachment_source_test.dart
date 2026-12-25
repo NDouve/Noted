@@ -307,6 +307,129 @@ void main() {
       expect(holders(bytes), isNotEmpty, reason: 'the second failed save replaced the only copy');
       await survivesRestart(nb, a, {id: bytes});
     });
+
+    // A step that brings a reference to a folder file back over the saved,
+    // embedded version. What sync does to that file, when, and how the page is
+    // left: every combination.
+    final losses = <String, void Function(File)>{
+      'removed': (f) => f.deleteSync(),
+      'removed with its folder': (f) => f.parent.deleteSync(recursive: true),
+      'only partly there': (f) => f.writeAsBytesSync(bytes.sublist(0, 5)),
+      'empty': (f) => f.writeAsBytesSync(const []),
+      'other bytes of the same length': (f) => f.writeAsBytesSync(foreign),
+    };
+    for (final redo in [true, false]) {
+      for (final MapEntry(key: what, value: lose) in losses.entries) {
+        for (final before in [true, false]) {
+          for (final end in ['a page switch', 'a quit', 'a failed save']) {
+            final step = redo ? 'redo of a move to the folder' : 'undo of a move to the page';
+            test('$step, the file $what ${before ? 'before' : 'after'} it, then $end', () async {
+              final nb = make();
+              await nb.load();
+              final a = nb.currentId!;
+              if (redo) await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
+              final id = await attach(nb, bytes);
+              await nb.flush();
+              expect((await nb.convertAttachments(a, redo ? AttachmentStorage.folder : AttachmentStorage.embedded)).changed, 1);
+              final c = nb.current!;
+              if (redo) c.undo();
+              await nb.flush();
+              expect(refs(nb)[id]!.isEmbedded, isTrue, reason: 'set-up');
+              expect(pageFile(a).readAsStringSync(), contains(base64Encode(bytes)), reason: 'set-up');
+              if (before) lose(asset(a, bytes));
+              redo ? c.redo() : c.undo();
+              expect(refs(nb)[id]!.isEmbedded, isFalse, reason: 'set-up: the step brought the reference back');
+              if (!before) lose(asset(a, bytes));
+              expect(holders(bytes), [pageFile(a).path], reason: 'set-up: the last copy');
+              switch (end) {
+                case 'a page switch':
+                  await nb.createPage();
+                  expect(nb.currentId, isNot(a), reason: 'set-up');
+                  await nb.open(a);
+                  expect(refs(nb)[id]!.bytes, bytes, reason: 'the page embeds the file again');
+                case 'a failed save':
+                  store.failWith = accessDenied();
+                  await nb.flush();
+                  expect(holders(bytes), isNotEmpty);
+              }
+              await survivesRestart(nb, a, {id: bytes});
+              expect(refs(opened.last)[id]!.bytes, bytes, reason: 'the page embeds the file again');
+            });
+          }
+        }
+      }
+    }
+
+    test('the file goes after the redo was saved: undo brings it back into the page', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      await toFolder(nb, a);
+      nb.current!.undo();
+      await nb.flush();
+      nb.current!.redo();
+      await nb.flush();
+      expect(holders(bytes), [asset(a, bytes).path], reason: 'set-up');
+      asset(a, bytes).deleteSync();
+      nb.current!.undo();
+      await nb.createPage();
+      expect(holders(bytes), [pageFile(a).path]);
+      await survivesRestart(nb, a, {id: bytes});
+    });
+
+    // The embedded copy is in no file any more, only in the undo history.
+    for (final fails in [false, true]) {
+      final how = fails ? ', and that save fails' : '';
+
+      // A page with a box moved to the folder and not saved since.
+      Future<(Notebook, String, String)> moved() async {
+        final (nb, a) = await embeddedPage();
+        final id = await attach(nb, bytes);
+        await nb.flush();
+        await toFolder(nb, a);
+        return (nb, a, id);
+      }
+
+      Future<void> comesBack(Notebook nb, String a, String id) async {
+        expect(refs(nb)[id]!.isEmbedded, isFalse, reason: 'set-up: the reference is back');
+        expect(holders(bytes), isEmpty, reason: 'set-up: only the history has it');
+        if (fails) {
+          store.failWith = accessDenied();
+          await nb.flush();
+          expect(holders(bytes).single, contains('/rec/'));
+        }
+        await survivesRestart(nb, a, {id: bytes});
+        expect(refs(opened.last)[id]!.bytes, bytes, reason: 'the page embeds the file again');
+      }
+
+      test('undo of a delete after a move, the file gone before the delete is saved$how', () async {
+        final (nb, a, id) = await moved();
+        nb.current!.delete(id);
+        asset(a, bytes).deleteSync();
+        await nb.flush();
+        nb.current!.undo();
+        await comesBack(nb, a, id);
+      });
+
+      test('undo of a delete that was saved before the file went$how', () async {
+        final (nb, a, id) = await moved();
+        nb.current!.delete(id);
+        await nb.flush();
+        asset(a, bytes).deleteSync();
+        nb.current!.undo();
+        await comesBack(nb, a, id);
+      });
+
+      test('undo and redo with no save between, the file gone since the move was saved$how', () async {
+        final (nb, a, id) = await moved();
+        await nb.flush();
+        asset(a, bytes).deleteSync();
+        nb.current!
+          ..undo()
+          ..redo();
+        await comesBack(nb, a, id);
+      });
+    }
   });
 
   group('other retirements', () {
