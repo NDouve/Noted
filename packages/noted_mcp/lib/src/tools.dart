@@ -63,8 +63,35 @@ const Map<String, Set<int>> boxDataVersions = {
 bool isSupportedBox(BoxRecord b, [Set<String> off = const {}]) =>
     !off.contains(b.typeId) && (boxDataVersions[b.typeId]?.contains(b.dataVersion) ?? false);
 
+/// The box types the server shows but never writes, with the data versions it
+/// shows (0282, 0098): the code block and the text file box. They are not in
+/// [boxDataVersions], which stays the only gate for writes, revisions and merge
+/// requests, so no write or decode path can reach them. The two tables are
+/// disjoint; `version_gate_test.dart` checks that each top version here is the
+/// module's `dataVersion`.
+const Map<String, Set<int>> boxReadOnlyVersions = {
+  'noted.code': {1},
+  'noted.textfile': {1},
+};
+
+/// The names [boxType] gives the types of [boxReadOnlyVersions].
+const Map<String, String> boxReadOnlyNames = {
+  'noted.code': 'code',
+  'noted.textfile': 'text file',
+};
+
+/// Whether the server can show box [b]: [isSupportedBox], or a type of
+/// [boxReadOnlyVersions] at one of its versions (and not in [off]). Used only
+/// by [NotedTools.boxType]; no write path asks it.
+bool isReadableBox(BoxRecord b, [Set<String> off = const {}]) =>
+    isSupportedBox(b, off) ||
+    (!off.contains(b.typeId) && (boxReadOnlyVersions[b.typeId]?.contains(b.dataVersion) ?? false));
+
 /// Decodes a box's data. The one place the server parses box data, so only
-/// after [isSupportedBox] (a source scan in `invariant_test.dart` keeps it so).
+/// after [isSupportedBox] (the write, revision and merge gate) or
+/// [isReadableBox] (rendering). The counting-decode tests in
+/// `version_gate_test.dart` and `code_read_test.dart` keep it so, and a
+/// source scan there checks which gate each call site uses.
 Object? decodeBoxData(RawJson data) => data.decode();
 
 /// How box data is decoded: [decodeBoxData], or a counting stand-in in tests.
@@ -359,20 +386,23 @@ final class NotedTools {
   // An id from a file, kept inside its code span.
   static String _idText(String id) => id.replaceAll(RegExp(r'[`\r\n]'), '');
 
-  /// The kind of box [n] is: note, drawing, image, file, ai, flow, encrypted or
-  /// unsupported (a type in [off], passed by merge requests only, is
-  /// unsupported).
+  /// The kind of box [n] is: note, drawing, image, file, ai, flow, code, text
+  /// file, encrypted or unsupported (a type in [off], passed by merge requests
+  /// only, is unsupported).
   String boxType(CanvasNode n, [Set<String> off = const {}]) {
     if (n is! BoxRecord) return 'unsupported';
     if (isEncrypted(n)) return 'encrypted';
-    if (!isSupportedBox(n, off)) return 'unsupported';
-    return boxTypeNames[n.typeId] ?? 'unsupported';
+    if (!isReadableBox(n, off)) return 'unsupported';
+    return boxTypeNames[n.typeId] ?? boxReadOnlyNames[n.typeId] ?? 'unsupported';
   }
 
   /// The content of box [n] as text for AI: a note as markdown, a drawing
   /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`, a
-  /// flow as its snapshot and canonical data (`flowAiText`), and any other
-  /// box as a placeholder that holds none of its data.
+  /// flow as its snapshot and canonical data (`flowAiText`), a code block as a
+  /// fenced block (`codeBlockAiText`), a text file as its name and fenced text
+  /// (`textFileAiText`), and any other box as a placeholder that holds none of
+  /// its data. Data is decoded only for a type [boxType] named; a code block or
+  /// text file whose data isn't exactly the v1 layout is a placeholder too.
   String boxText(CanvasNode n, [Set<String> off = const {}, LibraryPage? page]) {
     switch (boxType(n, off)) {
       case 'encrypted':
@@ -398,6 +428,10 @@ final class NotedTools {
         return '[file: $name]';
       case 'noted.flow':
         return _flowText(data, ai: true, page: page, boxId: box.id);
+      case 'noted.code':
+        return codeBlockAiText(data) ?? '[unsupported box]';
+      case 'noted.textfile':
+        return textFileAiText(data) ?? '[unsupported box]';
     }
     return '[unsupported box]';
   }
@@ -453,10 +487,17 @@ final class NotedTools {
   static final RegExp _bareLink = RegExp(r'noted:[^\s)\]]+', caseSensitive: false);
 
   // What search matches in box [n]: a flow's snapshot, any other box's text.
-  String _searchText(CanvasNode n) =>
-      boxType(n) == 'flow' ? _flowText(_decodeSafe(n as BoxRecord), ai: false) : boxText(n);
+  // A text file's name is searched as it is, not as escaped for Markdown.
+  String _searchText(CanvasNode n) {
+    final type = boxType(n);
+    if (type == 'flow') return _flowText(_decodeSafe(n as BoxRecord), ai: false);
+    if (n is BoxRecord && n.typeId == 'noted.textfile' && type == boxReadOnlyNames[n.typeId]) {
+      return textFileAiText(_decodeSafe(n), escapeName: false) ?? '[unsupported box]';
+    }
+    return boxText(n);
+  }
 
-  // Only reached for a box [boxType] found supported.
+  // Only reached for a box [boxType] named (supported or read-only).
   Object? _decodeSafe(BoxRecord box) {
     try {
       final raw = box.data;

@@ -77,8 +77,8 @@ const String aiMcpResultBinderUnusable = 'binder_unusable';
 const Duration defaultClosedHoldLimit = Duration(seconds: 5);
 
 /// The data version of an AI box this build writes, and the only one it
-/// writes into. Apart from the read table ([boxDataVersions]): what the server
-/// can show never decides what it stamps. A test keeps it in that table.
+/// writes into. Apart from the supported versions ([boxDataVersions]): what the
+/// server can show never decides what it stamps. A test keeps it in that table.
 const int aiWriteVersion = 1;
 
 final Random _random = Random.secure();

@@ -296,8 +296,8 @@ void main() {
         if (f.path.endsWith('.dart') && f.path.replaceAll('\\', '/').contains('/lib/')) f.path,
     ];
     // Box types with a codec that the server deliberately doesn't render.
-    // The code block, text file, sheet and plan show as [unsupported box] over MCP (rendering is parked).
-    const unrendered = {'noted.template.sticky-label', 'noted.code', 'noted.textfile', 'noted.sheet', 'noted.plan'};
+    // The sheet and the plan show as [unsupported box] over MCP for now.
+    const unrendered = {'noted.template.sticky-label', 'noted.sheet', 'noted.plan'};
 
     /// type id -> data version, for every codec class in [codecFiles].
     Map<String, int> moduleVersions() {
@@ -326,11 +326,57 @@ void main() {
         final top = e.value.reduce((a, b) => a > b ? a : b);
         expect(top, v, reason: '${e.key}: update the MCP renderer for v$v, then add $v');
       }
+      for (final e in boxReadOnlyVersions.entries) {
+        final v = modules[e.key];
+        expect(v, isNotNull, reason: 'no codec found for ${e.key}');
+        expect(e.value.reduce((a, b) => a > b ? a : b), v, reason: '${e.key}: update the MCP reader for v$v, then add $v');
+      }
       expect(
         modules.keys.toSet().difference(unrendered),
-        boxDataVersions.keys.toSet(),
+        {...boxDataVersions.keys, ...boxReadOnlyVersions.keys},
         reason: 'a box module the server neither lists nor deliberately leaves unrendered',
       );
+    });
+
+    test('new behaviour: the code block and text file box are rendered, and the two tables are disjoint', () {
+      expect(unrendered, isNot(contains('noted.code')));
+      expect(unrendered, isNot(contains('noted.textfile')));
+      expect(boxReadOnlyVersions.keys.toSet(), {'noted.code', 'noted.textfile'});
+      expect(boxDataVersions.keys.toSet().intersection(boxReadOnlyVersions.keys.toSet()), isEmpty);
+      for (final e in boxReadOnlyVersions.entries) {
+        expect(e.value, {1}, reason: e.key);
+      }
+    });
+
+    test('new behaviour: the read-only table is used only by boxType, and the write gates use isSupportedBox', () {
+      final files = {
+        for (final f in Directory('lib').listSync(recursive: true).whereType<File>())
+          if (f.path.endsWith('.dart'))
+            f.uri.pathSegments.last: f.readAsStringSync().replaceAll('\r\n', '\n').replaceAll(RegExp(r'(?<!:)//[^\n]*'), ''),
+      };
+      for (final e in files.entries) {
+        for (final name in ['isReadableBox', 'boxReadOnlyVersions', 'boxReadOnlyNames']) {
+          if (e.key != 'tools.dart') expect(e.value, isNot(contains(name)), reason: '$name in ${e.key}');
+        }
+      }
+      final tools = files['tools.dart']!;
+      // Definitions, plus the one call in boxType (and its use of the names).
+      expect(RegExp(r'isReadableBox\(').allMatches(tools).length, 2, reason: 'definition and boxType');
+      final boxType = tools.substring(tools.indexOf('String boxType('), tools.indexOf('String boxText('));
+      expect(boxType, contains('isReadableBox(n, off)'));
+      // The write, revision and merge gates keep the write table.
+      final closed = files['closed_access.dart']!;
+      final writable = closed.substring(closed.indexOf('AiLinkError? _writableRefusal('));
+      expect(writable.substring(0, writable.indexOf('\n  }\n')), contains('isSupportedBox('));
+      final revision = tools.substring(tools.indexOf('String? contentRevision('));
+      expect(revision.substring(0, revision.indexOf('\n  }\n')), contains('isSupportedBox('));
+      final conflict = tools.substring(tools.indexOf('conflictVersions(String pageId'));
+      expect(conflict.substring(0, conflict.indexOf('return (mine: mine')), contains('isSupportedBox('));
+      // Neither write file renders a box.
+      for (final f in ['closed_access.dart', 'toolbox.dart']) {
+        expect(files[f], isNot(contains('boxType(')), reason: f);
+        expect(files[f], isNot(contains('boxText(')), reason: f);
+      }
     });
 
     test('supported is exactly {1} today', () {
