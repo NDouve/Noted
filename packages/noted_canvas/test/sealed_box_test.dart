@@ -135,6 +135,11 @@ void main() {
       expect(c.canUndo, isFalse, reason: 'the repair is no step of its own');
       c.redo();
       expect((c.page.node(_id)! as BoxRecord).data, RawJson.encode('second'));
+      // A conversion's step expects the box's content as it left it.
+      expect(c.replaceBoxData({_id: 'moved'}), 1);
+      c.putRepairedBoxes([commitBox(c.page.node(_id)! as BoxRecord, const _Codec(), 'embedded again')]);
+      c.undo();
+      expect((c.page.node(_id)! as BoxRecord).data, RawJson.encode('second'));
       c.readOnly = true;
       expect(c.putRepairedBoxes([repaired]), isFalse);
       c.dispose();

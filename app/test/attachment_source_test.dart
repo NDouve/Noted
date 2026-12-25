@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -12,9 +13,11 @@ import 'package:noted/src/attachment_copy.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
+import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/counting_io.dart';
 import 'support/io_trace.dart' show IoTrace, TracingFile;
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied;
@@ -50,11 +53,12 @@ void main() {
     await deleteTestFolder(root);
   });
 
-  Notebook make({Duration saveDelay = const Duration(minutes: 5), PageStore? at}) {
+  Notebook make({Duration saveDelay = const Duration(minutes: 5), PageStore? at, Duration leaveSaveLimit = const Duration(seconds: 5)}) {
     final nb = Notebook(
       at ?? store,
       buildModules(),
       saveDelay: saveDelay,
+      leaveSaveLimit: leaveSaveLimit,
       bindersFile: File('${root.path}/app/binders.json'),
       templatesDirectory: Directory('${root.path}/app/templates'),
       recoveryDirectory: rec,
@@ -82,8 +86,8 @@ void main() {
   };
 
   // A saved, empty page whose new attachments go into the page file.
-  Future<(Notebook, String)> embeddedPage() async {
-    final nb = make();
+  Future<(Notebook, String)> embeddedPage({Duration leaveSaveLimit = const Duration(seconds: 5)}) async {
+    final nb = make(leaveSaveLimit: leaveSaveLimit);
     await nb.load();
     final a = nb.currentId!;
     await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
@@ -426,21 +430,227 @@ void main() {
 
     test('the location goes between the save and the commit', () async {
       final (nb, a) = await embeddedPage();
-      final id = await attach(nb, bytes);
+      final x = await attach(nb, bytes);
+      final y = await attach(nb, second, name: 'b.txt');
       final away = '${root.path}/away';
+      // With the first file stored and verified, as the second is published.
+      var published = 0;
       attachmentPublishHook = (tmp, target) async {
         final ok = await publishExclusive(tmp, target);
+        if (++published < 2) return ok;
         pages.renameSync(away);
         await nb.checkFolders();
         return ok;
       };
       final r = await nb.convertAttachments(a, AttachmentStorage.folder);
       attachmentPublishHook = null;
+      expect(published, 2, reason: 'set-up');
       expect(r.changed, 0);
-      expect(refs(nb)[id]!.bytes, bytes);
+      expect([refs(nb)[x]!.bytes, refs(nb)[y]!.bytes], [bytes, second]);
       Directory(away).renameSync(pages.path);
       await nb.checkFolders();
+      await survivesRestart(nb, a, {x: bytes, y: second});
+    });
+  });
+
+  group('a save that embeds a file again', () {
+    // A page saved with [bytes] embedded once for each of [names], then moved
+    // to the folder, whose file has gone.
+    Future<(Notebook, String, List<String>, List<String>)> lost({int boxes = 1, Duration leaveSaveLimit = const Duration(seconds: 5)}) async {
+      final (nb, a) = await embeddedPage(leaveSaveLimit: leaveSaveLimit);
+      final ids = [for (var i = 0; i < boxes; i++) await attach(nb, bytes)];
+      await nb.flush();
+      await toFolder(nb, a, changed: boxes);
+      asset(a, bytes).deleteSync();
+      final notices = <String>[];
+      final sub = nb.attachmentNotices.listen(notices.add);
+      addTearDown(sub.cancel);
+      return (nb, a, ids, notices);
+    }
+
+    test('shows it, keeps an edit made in the same save, and says so once', () async {
+      final (nb, a, ids, notices) = await lost();
+      final other = await attach(nb, second, name: 'b.txt');
+      await nb.flush();
+      expect(refs(nb)[ids.single]!.bytes, bytes, reason: 'on screen without a reload');
+      expect(refs(nb).keys, contains(other));
+      expect(nb.unsavedDescription ?? '', isNot(contains('autosave')), reason: 'what is on screen is what was written');
+      expect(readPage(pageFile(a).readAsStringSync()).node(ids.single)!.toRaw(), nb.current!.page.node(ids.single)!.toRaw());
+      await attach(nb, foreign, name: 'c.txt');
+      await nb.flush();
+      expect(notices, [contains('missing from the folder')]);
+      // Moved, lost and embedded once more: said already.
+      await toFolder(nb, a, changed: 3);
+      asset(a, bytes).deleteSync();
+      await nb.flush();
+      expect(refs(nb)[ids.single]!.bytes, bytes, reason: 'embedded a second time');
+      expect(notices, hasLength(1));
+      await survivesRestart(nb, a, {ids.single: bytes, other: second});
+    });
+
+    test('an edit made while the save runs stays, in the same box too', () async {
+      final (nb, a, ids, _) = await lost();
+      final c = nb.current!;
+      final id = ids.single;
+      store.onAttempt = () {
+        store.onAttempt = null;
+        final ref = refs(nb)[id]!;
+        c.commit(id, FileData(ref: AttachmentRef(name: 'renamed.txt', size: ref.size, hash: ref.hash, file: ref.file)));
+      };
+      await nb.flush();
+      await nb.flush();
+      expect((refs(nb)[id]!.name, refs(nb)[id]!.hash), ('renamed.txt', contentHash(bytes)));
+      expect(refs(nb)[id]!.bytes, bytes);
       await survivesRestart(nb, a, {id: bytes});
+    });
+
+    test('two boxes with one file are one file, and both get it', () async {
+      final (nb, a, ids, notices) = await lost(boxes: 2);
+      await nb.flush();
+      expect([for (final id in ids) refs(nb)[id]!.bytes], [bytes, bytes]);
+      expect(notices, [startsWith('An attached file was')]);
+      await survivesRestart(nb, a, {for (final id in ids) id: bytes});
+    });
+
+    test('undo and redo go on across it', () async {
+      final (nb, a, ids, notices) = await lost();
+      final c = nb.current!;
+      String shown() => c.page.node(ids.single)!.toRaw().text;
+      final embedded = readPage(pageFile(a).readAsStringSync()).node(ids.single)!.toRaw().text;
+      await nb.flush();
+      final repaired = shown();
+      c.undo(); // the move: not stale, though the save changed its box
+      expect((shown(), embedded == repaired), (embedded, false));
+      await nb.flush();
+      c.redo(); // back to what was there before the undo
+      expect(shown(), repaired);
+      expect(c.canUndo, isTrue);
+      await nb.flush();
+      expect(refs(nb)[ids.single]!.bytes, bytes);
+      expect(notices, hasLength(1));
+      await survivesRestart(nb, a, {ids.single: bytes});
+    });
+
+    test('a pasted copy of a converted box whose original is deleted', () async {
+      final (nb, a, ids, _) = await lost();
+      const codec = FileCodec();
+      final copy = commitBox(createBox(codec, const Bounds(200, 10, 100, 50)), codec, FileData(ref: refs(nb)[ids.single]!));
+      nb.current!.insertBox(copy);
+      nb.current!.delete(ids.single);
+      await nb.flush();
+      expect(refs(nb).keys, [copy.id]);
+      expect(refs(nb)[copy.id]!.bytes, bytes);
+      await survivesRestart(nb, a, {copy.id: bytes});
+    });
+
+    test('the picture of a Plan', () async {
+      final (nb, a) = await embeddedPage();
+      const codec = PlanCodec();
+      final hash = contentHash(bytes);
+      final data = codec.decode({
+        ...codec.encode(PlanData.empty())! as Map<String, Object?>,
+        'image': {
+          'file': {'name': 'a.png', 'size': bytes.length, 'hash': hash, 'data': base64Encode(bytes)},
+          'width': 3,
+          'height': 2,
+          'at': [0, 0],
+          'metersPerPixel': 1,
+        },
+      }, 1);
+      final box = commitBox(createBox(codec, const Bounds(10, 10, 300, 200)), codec, data);
+      nb.current!.insertBox(box);
+      BoxAttachment picture() => codec.attachments(codec.decode((nb.current!.page.node(box.id)! as BoxRecord).data!.decode(), 1)).single;
+      await toFolder(nb, a);
+      expect((picture().file, picture().bytes), ('$hash.png', null), reason: 'set-up');
+      File('${pages.path}/$a.assets/$hash.png').deleteSync();
+      await nb.flush();
+      expect(picture().bytes, bytes);
+      await nb.open(await nb.createPage());
+      await nb.open(a);
+      expect(picture().bytes, bytes);
+    });
+
+    test('the file goes between the check and the unlink: the older version stays, and the page gets it back', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      await toFolder(nb, a);
+      nb.asideDeleteHookForTest = (_) async {
+        nb.asideDeleteHookForTest = null;
+        asset(a, bytes).deleteSync();
+      };
+      await nb.flush();
+      expect(holders(bytes), isNotEmpty, reason: 'the older version was kept');
+      await survivesRestart(nb, a, {id: bytes});
+    });
+
+    test('a quit during the first save, and leaving the page', () async {
+      final (nb, a, ids, notices) = await lost();
+      store.stall = Completer<void>();
+      final saving = nb.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final quit = nb.prepareToExit();
+      store.stall!.complete();
+      store.stall = null;
+      expect(await quit, isTrue);
+      await saving;
+      expect(notices, isEmpty, reason: 'a page being left is not changed on screen');
+      await survivesRestart(nb, a, {ids.single: bytes});
+    });
+
+    for (final quits in [false, true]) {
+      test('a folder file that never answers holds up ${quits ? 'quitting' : 'leaving'} for half the save limit', () async {
+        final (nb, a) = await embeddedPage(leaveSaveLimit: const Duration(seconds: 2));
+        final id = await attach(nb, bytes);
+        final b = await nb.createPage();
+        await nb.open(a);
+        await toFolder(nb, a);
+        final io = _StuckFile(asset(a, bytes).path);
+        final clock = Stopwatch()..start();
+        await IOOverrides.runWithIOOverrides(() async {
+          if (quits) {
+            expect(await nb.prepareToExit(), isTrue);
+          } else {
+            await nb.open(b);
+          }
+        }, io);
+        expect(clock.elapsed, lessThan(const Duration(seconds: 2)), reason: 'the save landed within its limit');
+        expect((io.asked, io.blocked), (true, false), reason: 'never opened on this isolate');
+        expect(readPage(pageFile(a).readAsStringSync()).node(id)!.toRaw().text, contains(base64Encode(bytes)));
+      });
+    }
+
+    test('no folder file is looked at for a page that embeds nothing, or a deleted box', () async {
+      final log = IoLog();
+      int looks() => log.ops.where((o) => o.path.contains('.assets')).length;
+      await countingIo(log, () async {
+        final (nb, a) = await embeddedPage();
+        await nb.setAttachmentStorage(a, AttachmentStorage.folder);
+        await attach(nb, bytes);
+        await nb.flush();
+        log.clear();
+        nb.current!.updateMeta(nb.current!.page.meta.withTitle('Again'));
+        await nb.flush();
+        expect(log.writes('.tmp'), isPositive, reason: 'set-up: the page was saved');
+        expect(looks(), 0, reason: 'a page without embedded data');
+
+        await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
+        final gone = await attach(nb, second, name: 'b.txt');
+        await nb.flush();
+        nb.current!.delete(gone);
+        log.clear();
+        await nb.flush();
+        expect(log.writes('.tmp'), isPositive, reason: 'set-up: the page was saved');
+        expect(looks(), 0, reason: 'a deleted box');
+
+        final kept = await attach(nb, second, name: 'b.txt');
+        await nb.flush();
+        await toFolder(nb, a);
+        log.clear();
+        await nb.flush();
+        expect(looks(), 2, reason: 'one file, read before the write and at the unlink');
+        expect(refs(nb)[kept]!.isEmbedded, isFalse);
+      });
     });
   });
 
@@ -589,6 +799,39 @@ base class _UnlinkOnOpen extends IOOverrides {
 }
 
 base class _Plain extends IOOverrides {}
+
+/// A file at [path] on a drive that stopped answering: opening it never ends.
+base class _StuckFile extends IOOverrides {
+  _StuckFile(this.path);
+  final String path;
+  bool asked = false;
+
+  /// It was opened synchronously, which would hang the app.
+  bool blocked = false;
+
+  @override
+  File createFile(String p) {
+    final f = IOOverrides.runWithIOOverrides(() => File(p), _UnlinkOnOpen._plain);
+    return p.replaceAll('\\', '/') == path ? _Stuck(f, this) : f;
+  }
+}
+
+class _Stuck extends TracingFile {
+  _Stuck(File real, this._io) : super(real, IoTrace());
+  final _StuckFile _io;
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) {
+    _io.asked = true;
+    return Completer<RandomAccessFile>().future;
+  }
+
+  @override
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) {
+    _io.blocked = true;
+    throw const FileSystemException('never answers');
+  }
+}
 
 class _UnlinkedFile extends TracingFile {
   _UnlinkedFile(this._real, this._io) : super(_real, IoTrace());
