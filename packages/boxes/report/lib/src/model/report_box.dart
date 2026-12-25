@@ -116,12 +116,15 @@ MergeResult<D> mergeReports<D extends ReportData>(D base, D mine, D theirs) {
 /// What a snapshot takes from a source: its name, and the first rows of the
 /// result as shown.
 final class KeptResult {
-  const KeptResult({required this.sourceName, required this.lines});
+  const KeptResult({required this.sourceName, required this.lines, this.note});
 
   final String sourceName;
 
   /// The header and the rows.
   final List<String> lines;
+
+  /// Says which values the rows leave out; null for none.
+  final String? note;
 }
 
 final Expando<KeptResult> _kept = Expando();

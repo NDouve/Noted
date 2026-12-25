@@ -4,12 +4,11 @@
 
 import '../data/data_value.dart';
 import '../data/query.dart' show DateBucket;
+import '../model/shown_value.dart' show monthNames;
 
 /// A date on an axis: its short name, and what is written under the first one
 /// and where it changes.
 typedef DateTick = ({double at, String text, String? under});
-
-const List<String> _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const double _daySeconds = 86400;
 
@@ -20,24 +19,13 @@ double? daysOf(Object? value) => switch (value) {
   _ => null,
 };
 
-/// The name of a [bucket] that begins on [date], or null when the date itself
-/// is its name.
-String? bucketText(DateBucket? bucket, DataDate date) {
-  final (:year, :month, day: _) = date.parts;
-  return switch (bucket) {
-    DateBucket.month => '${_months[month - 1]} $year',
-    DateBucket.quarter => 'Q${(month + 2) ~/ 3} $year',
-    _ => null,
-  };
-}
-
 ({String text, String under}) shortDate(DataDate date, DateBucket? bucket) {
   final (:year, :month, :day) = date.parts;
   return (
     text: switch (bucket) {
-      DateBucket.month => _months[month - 1],
+      DateBucket.month => monthNames[month - 1],
       DateBucket.quarter => 'Q${(month + 2) ~/ 3}',
-      _ => '$day ${_months[month - 1]}',
+      _ => '$day ${monthNames[month - 1]}',
     },
     under: '$year',
   );

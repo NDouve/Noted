@@ -112,6 +112,8 @@ void main() {
       data = VisualCommands.setFieldType(data, idOf(data, 'Day'), _text);
       final next = picked({'Region': _text, 'Amount': FieldType.integer, 'Day': FieldType.integer}, data);
       expect({for (final f in next.fields) f.name: f.type}, {'Region': _text, 'Amount': _number, 'Day': _text});
+      data = VisualCommands.setFieldType(data, idOf(data, 'Amount'), FieldType.integer);
+      expect(picked({'Region': _text, 'Amount': _number}, data, 'other').fields.last.type, FieldType.integer);
     });
   });
 

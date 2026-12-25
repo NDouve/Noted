@@ -23,7 +23,15 @@ import 'chart_labels.dart';
 import 'chart_look.dart';
 import 'chart_plot.dart' show CutLine;
 
-typedef TableColumnData = ({String title, DataField? field, String? unit, DateBucket? bucket, bool isNumber});
+/// A column; [isGroup] when it names the groups.
+typedef TableColumnData = ({
+  String title,
+  DataField? field,
+  String? unit,
+  DateBucket? bucket,
+  bool isNumber,
+  bool isGroup,
+});
 
 /// The columns and rows of a table, as text when they are asked for.
 final class ChartTableData {
@@ -33,6 +41,7 @@ final class ChartTableData {
     ChartWords words = const ChartWords(),
     ReportLimits limits = const ReportLimits(),
   }) {
+    final isGrouped = query.columns.isEmpty;
     TableColumnData column(String? id, [DateBucket? bucket]) {
       final field = ChartData.fieldOf(query, id);
       return (
@@ -41,10 +50,10 @@ final class ChartTableData {
         unit: field?.unit,
         bucket: bucket,
         isNumber: field?.type.isNumeric ?? false,
+        isGroup: isGrouped,
       );
     }
 
-    final isGrouped = query.columns.isEmpty;
     final columns = isGrouped
         ? [
             if (query.dimension != null) column(query.dimension, query.bucket),
@@ -58,6 +67,7 @@ final class ChartTableData {
                   unit: unit,
                   bucket: null,
                   isNumber: true,
+                  isGroup: false,
                 );
               }(),
           ]
@@ -82,9 +92,12 @@ final class ChartTableData {
 
   /// The text of a cell. A missing value has a dash.
   String textAt(int row, int column) {
-    final value = _rows[row][column], one = columns[column];
-    return value == null ? '—' : (value == '' ? '' : words.groupOf(value, one.field, one.bucket));
+    final value = _rows[row][column];
+    return value == null ? '—' : (value == '' ? '' : _textOf(value, columns[column]));
   }
+
+  String _textOf(Object? value, TableColumnData column) =>
+      column.isGroup || value == '' ? words.groupOf(value, column.bucket) : words.format(value, column.field);
 
   /// What assistive technology and the details say of a cell.
   String spokenAt(int row, int column) {
@@ -92,7 +105,7 @@ final class ChartTableData {
     if (value == null) return noValue;
     final text = columns[column].isNumber
         ? withUnit(textAt(row, column), columns[column].unit)
-        : words.groupOf(value, columns[column].field, columns[column].bucket);
+        : _textOf(value, columns[column]);
     return shortened(text);
   }
 

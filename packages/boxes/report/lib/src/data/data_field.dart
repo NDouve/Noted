@@ -83,6 +83,9 @@ Object? convertValue(FieldType type, Object? value) {
 /// The type of each column of [table]: the one that all its values have, else
 /// text. Null when the run was cancelled.
 ///
+/// Whole numbers are [FieldType.number]: the next one may have a fraction. A
+/// field is [FieldType.integer] only when the user says so.
+///
 /// Text counts as a number only in a table that [SourceTable.isUntyped], and
 /// not with a leading zero or plus sign: those are identifiers, and would lose
 /// it. In a table that [PointsMayGroup], `1.234` could be 1.234 or 1234, so its
@@ -125,6 +128,7 @@ final class _Guess {
 
   FieldType get type {
     final type = _type ?? FieldType.text;
+    if (type == FieldType.integer) return FieldType.number;
     return type == FieldType.number && pointsMayGroup && !_provesPoint ? FieldType.text : type;
   }
 

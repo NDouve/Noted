@@ -153,11 +153,18 @@ final class CannotDraw extends VisualState {
   final bool isOfDevice;
 }
 
+List<({String name, int count})> invalidOf(QueryResult result) => [
+  for (final (:field, :count) in result.invalidValues) (name: field.name, count: count),
+];
+
 /// No row passes the slicers, or the source has none.
 final class NothingMatches extends VisualState {
-  const NothingMatches(this.filters);
+  const NothingMatches(this.filters, {this.invalid = const []});
 
   final VisualFilters filters;
+
+  /// See [VisualReady.invalid]. They can be why.
+  final List<({String name, int count})> invalid;
 
   @override
   String get text => 'No rows match.';
@@ -192,9 +199,7 @@ final class VisualReady extends VisualState {
   final String? sourceNote;
 
   /// The fields with values that aren't of their type, and how many.
-  List<({String name, int count})> get invalid => [
-    for (final (:field, :count) in result.invalidValues) (name: field.name, count: count),
-  ];
+  List<({String name, int count})> get invalid => invalidOf(result);
 
   @override
   String? get text => null;

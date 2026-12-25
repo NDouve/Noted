@@ -114,7 +114,7 @@ final class VisualReader extends SourceReader<VisualData, VisualState> {
       for (final (id, _, filter) in slicers.used)
         if (result.ignoredFilters.contains(filter)) id,
     });
-    if (result.notes.contains(NoteCode.emptyResult)) return NothingMatches(filters);
+    if (result.notes.contains(NoteCode.emptyResult)) return NothingMatches(filters, invalid: invalidOf(result));
     if (result.notes.contains(NoteCode.negativePie)) {
       return const CannotDraw('A value is below zero, so it has no slice. Pick another chart.');
     }
@@ -148,9 +148,9 @@ final class VisualReader extends SourceReader<VisualData, VisualState> {
           filters: filters,
           sourceNote: sourceNote,
         );
-      case NothingMatches():
+      case NothingMatches(:final invalid):
         final filters = now(state.filters);
-        return filters == state.filters ? null : NothingMatches(filters);
+        return filters == state.filters ? null : NothingMatches(filters, invalid: invalid);
       default:
         return null;
     }

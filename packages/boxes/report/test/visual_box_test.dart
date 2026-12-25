@@ -377,6 +377,60 @@ void main() {
     ]);
     await w.pump();
     expect(t.widget<Text>(find.byKey(visualStatusKey)).data, 'Main · 1 value in “Amount” can\'t be used');
+    expect(w.snapshot, isEmpty, reason: 'nothing was edited');
+    await w.editSheet([
+      ..._odd,
+      ['East', 'none'],
+      ['East', 'many'],
+    ]);
+    expect(w.snapshot, endsWith('\nSouth\t815\n2 values in “Amount” can\'t be used'));
+  });
+
+  testWidgets('a date with a time, or a text among yes and no, is never left out without a word', (t) async {
+    for (final (type, first, next) in [('date', '2024-02-29', '2024-02-29T10:30:00Z'), ('boolean', true, 'maybe')]) {
+      final w = VisualWorld(t, [
+        placed(
+          visual('v', {
+            ...sumJson(),
+            'fields': [
+              {'id': 'r', 'name': 'Region', 'type': type},
+              {'id': 'a', 'name': 'Amount', 'type': 'number'},
+            ],
+          }),
+          // Too small for the line when all is well.
+          const Bounds(40, 40, 480, 90),
+        ),
+        sheetAt([
+          ['Region', 'Amount'],
+          [first, 1],
+        ]),
+      ]);
+      await w.pump();
+      expect(find.byKey(visualStatusKey), findsNothing);
+      await w.editSheet([
+        ['Region', 'Amount'],
+        [first, 1],
+        [next, 2],
+      ]);
+      expect(t.widget<Text>(find.byKey(visualStatusKey)).data, 'Main · 1 value in “Region” can\'t be used');
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('no row that matches names the values that don\'t fit', (t) async {
+    final w = VisualWorld(t, [
+      placed(visual('v', sumJson())),
+      sheetAt([
+        ['Region', 'Amount'],
+        ['North', 'many'],
+      ]),
+      slicer('f', regionSlicer({'mode': 'range', 'min': 1}, field: 'Amount', type: 'number')),
+    ]);
+    await w.pump();
+    expect(
+      t.widget<Text>(find.byKey(visualStatusKey)).data,
+      'Filtered by “Amount” · 1 value in “Amount” can\'t be used',
+    );
   });
 
   // Setup opens --------------------------------------------------------------

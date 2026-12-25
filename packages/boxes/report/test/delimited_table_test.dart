@@ -135,7 +135,7 @@ void main() {
     test('says whether a point can group thousands', () async {
       expect(await inferTypes(await csv('a;b\n1.234;1.234\n5.678;1.5')), [text, number]);
       expect(await inferTypes(await csv('n;v\na;950\nb;1.200\n')), [text, text]);
-      expect(await inferTypes(await csv('a,b\n1.234,1\n5.678,2')), [number, integer]);
+      expect(await inferTypes(await csv('a,b\n1.234,1\n5.678,2')), [number, number]);
     });
 
     test('a decimal comma doesn\'t pass for one', () async {

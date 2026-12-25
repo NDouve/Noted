@@ -29,12 +29,14 @@ String numberText(double value) {
 }
 
 /// The text of a tick of an axis that goes in steps of [step] up to [largest]:
-/// `1.5M`, and as many decimals as the step needs.
-String tickText(double value, double step, double largest) {
+/// `1.5M`, and as many decimals as the step needs. One that [isName] of a group,
+/// such as a year, has all its digits and no commas.
+String tickText(double value, double step, double largest, {bool isName = false}) {
   if (value == 0) return '0';
   if (largest >= 1e15 || step < 1e-6) {
     return _exponential(value, (_magnitude(value.abs()) - _magnitude(step) + 1).clamp(0, 15));
   }
+  if (isName) return value.toStringAsFixed(_decimalsOf(step));
   for (final (size, sign) in const [(1e12, 'T'), (1e9, 'B'), (1e6, 'M'), (1e3, 'K')]) {
     if (largest < size || largest < 10000) continue;
     final decimals = _decimalsOf(step / size);

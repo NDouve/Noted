@@ -55,6 +55,19 @@ void main() {
     expect(t.widget<Text>(find.text('8')).style!.fontFeatures, contains(const FontFeature.tabularFigures()));
   });
 
+  test('a year that names a group has no commas, and a number of a row does', () async {
+    final groups = await ask(ChartKind.table, [
+      [2024, 'x', 1500],
+    ], by: FieldType.number);
+    final table = ChartTableData(groups.query, groups.result);
+    expect([table.textAt(0, 0), table.textAt(0, 1)], ['2024', '1,500']);
+    expect(table.spokenAt(0, 0), '2024');
+    final rows = await ask(ChartKind.table, [
+      ['a', 'x', 1500],
+    ], columns: everything);
+    expect(ChartTableData(rows.query, rows.result).textAt(0, 2), '1,500');
+  });
+
   testWidgets('groups over the limit are cut, and rows aren\'t', (t) async {
     final groups = await made(
       t,

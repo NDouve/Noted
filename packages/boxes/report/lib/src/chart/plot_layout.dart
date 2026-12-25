@@ -115,8 +115,19 @@ final class RoundPlot extends PlotLayout {
         style: look.small.copyWith(fontSize: _hole >= 44 ? 18 : 13, fontWeight: FontWeight.w600, color: look.text),
       );
       // Half a number is worse than none.
-      if (sum.width <= room && sum.height <= _hole) {
-        final word = texts.of('Total', look);
+      final word = texts.of(data.wholeName, look);
+      if (data.ofText case final ofText?) {
+        // Without its name it would be taken for the total.
+        final all = [word, sum, texts.of(ofText, look)];
+        final lines = _fitsHole(all) ? all : all.sublist(0, 2);
+        if (_fitsHole(lines)) {
+          var top = center.dy - lines.fold(0.0, (sum, line) => sum + line.height) / 2;
+          for (final line in lines) {
+            labels.add(PlacedLabel(line, Offset(center.dx - line.width / 2, top)));
+            top += line.height;
+          }
+        }
+      } else if (sum.width <= room && sum.height <= _hole) {
         final hasWord = sum.height + word.height <= _hole * 1.2 && word.width <= room;
         final top = center.dy - (sum.height + (hasWord ? word.height : 0)) / 2;
         labels.add(PlacedLabel(sum, Offset(center.dx - sum.width / 2, top)));
@@ -134,6 +145,13 @@ final class RoundPlot extends PlotLayout {
 
   /// How many slices have an arc.
   int get drawnSlices => _drawn;
+
+  /// Whether [lines], one under the other, have room in the middle.
+  bool _fitsHole(List<TextPainter> lines) {
+    final width = lines.fold(0.0, (most, line) => math.max(most, line.width));
+    final height = lines.fold(0.0, (sum, line) => sum + line.height);
+    return width * width + height * height <= 4 * _hole * _hole;
+  }
 
   Offset _direction(int slice) => Offset.fromDirection(_starts[slice] + _sweeps[slice] / 2);
 

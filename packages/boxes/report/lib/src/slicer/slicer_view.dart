@@ -721,7 +721,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     );
   }
 
-  static String _label(Object? value) => value == null ? '(blank)' : shownValue(value);
+  static String _label(Object? value) => value == null ? '(blank)' : groupText(value);
 
   static bool _isOf(SlicerData answered, SlicerData data) {
     final a = answered.field, b = data.field;

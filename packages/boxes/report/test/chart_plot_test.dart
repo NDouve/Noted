@@ -582,6 +582,77 @@ void main() {
       );
       expect(labelOf(plot, 'Total'), isNull);
     });
+
+    group('of a top list', () {
+      Future<Asked> askTop(ChartKind kind, {int top = 2}) => ask(kind, [
+        ['a', 'x', 50],
+        ['b', 'x', 30],
+        ['c', 'x', 20],
+      ], top: top);
+
+      test('say what the middle is the sum of', () async {
+        final plot = plotOf<RoundPlot>(await askTop(ChartKind.donut));
+        final [name, sum, rest] = [
+          for (final text in ['Top 2', '80', 'of 100']) labelOf(plot, text)!.rect,
+        ];
+        expect((name.bottom <= sum.top, sum.bottom <= rest.top), (true, true));
+        expect(labelOf(plot, 'Total'), isNull);
+        // A smaller hole has the name, and no hole has the number alone.
+        for (var side = 60.0; side < 300; side += 4) {
+          final small = plotOf<RoundPlot>(await askTop(ChartKind.donut), size: Size.square(side));
+          if (labelOf(small, '80') != null) expect(labelOf(small, 'Top 2'), isNotNull, reason: '$side');
+        }
+      });
+
+      test('say of what each share is', () async {
+        for (final kind in [ChartKind.pie, ChartKind.donut]) {
+          final data = dataOf(await askTop(kind));
+          expect(data.detailsOf(0).lines.last, (name: 'Share of the top 2', value: '63%'));
+          expect(data.spokenRow(1), endsWith('Share of the top 2: 38%'));
+          expect(data.cutLine, 'Shares of the top 2.');
+        }
+      });
+
+      test('that leaves nothing out are of the total', () async {
+        final asked = await askTop(ChartKind.donut, top: 3);
+        expect(labelOf(plotOf(asked), 'Total'), isNotNull);
+        expect(dataOf(asked).detailsOf(0).lines.last.name, 'Share');
+        expect(dataOf(asked).cutLine, isNull);
+        expect(dataOf(await askTop(ChartKind.column)).cutLine, isNull);
+      });
+    });
+  });
+
+  group('a year or a code as a name has no commas', () {
+    const years = [
+      [2023, 'x', 1500],
+      [2024, 'x', 2500],
+      [10115, 'x', 3500],
+    ];
+
+    test('under columns, in details and in words', () async {
+      final asked = await ask(ChartKind.column, years, by: FieldType.number);
+      final data = dataOf(asked);
+      expect(data.detailsOf(1).title, '2024');
+      expect(data.detailsOf(1).lines.single.value, '2,500');
+      expect(data.summary, contains('Highest: 10115, 3,500.'));
+      expect(labelOf(plotOf(asked), '10115'), isNotNull);
+      expect(labelOf(plotOf(asked), '2024'), isNotNull);
+    });
+
+    test('on the scale of a line and under a scatter chart', () async {
+      final line = plotOf(
+        await ask(ChartKind.line, [
+          for (var year = 2020; year < 2026; year++) [year, 'x', 1],
+        ], by: FieldType.number),
+      );
+      expect(labelOf(line, '2022'), isNotNull);
+      final points = await ask(ChartKind.scatter, [
+        for (var year = 2020; year < 2026; year++) ['a', 'x', year, 1],
+      ]);
+      expect(labelOf(plotOf(points), '2022'), isNotNull);
+      expect(dataOf(points).detailsOf(4).lines.first.value, '2024');
+    });
   });
 
   group('axes', () {

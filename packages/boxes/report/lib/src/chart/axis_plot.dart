@@ -213,7 +213,11 @@ final class AxisPlot extends PlotLayout {
   List<PlacedLabel> _numbersBelow(ValueScale scale, double left, double right, List<double> shown) => _level(
     [
       for (final tick in scale.ticks)
-        (left + scale.at(tick) * (right - left), _texts.of(tickText(tick, scale.step, scale.largest), look)),
+        (
+          left + scale.at(tick) * (right - left),
+          // Under a scatter chart it can be a year.
+          _texts.of(tickText(tick, scale.step, scale.largest, isName: _isScatter && scale.largest < 10000), look),
+        ),
     ],
     kept: shown,
     places: scale.ticks,
@@ -262,7 +266,8 @@ final class AxisPlot extends PlotLayout {
     if (low < high && field.type.isNumeric) {
       final scale = ValueScale.nice((min: low, max: high), intervals: most, tight: true);
       placed = _level([
-        for (final tick in scale.ticks) (x(tick), _texts.of(tickText(tick, scale.step, scale.largest), look)),
+        for (final tick in scale.ticks)
+          (x(tick), _texts.of(tickText(tick, scale.step, scale.largest, isName: true), look)),
       ]);
     } else if (low < high) {
       final ticks = dateTicks(
