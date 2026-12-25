@@ -366,5 +366,5 @@ void main() {
     expect(made.first.snapshotText, contains(r'Body $1 & [x]'));
     await t.runAsync(() async => again.dispose());
     await w.close(t);
-  });
+  }, timeout: const Timeout(Duration(minutes: 4))); // settleSaves' own limit ends first and says what still runs
 }
