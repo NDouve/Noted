@@ -46,13 +46,16 @@ ConvertedNotes convertToNotesNow(ImportFormat format, String name, Uint8List byt
         result = txtToBlocks(bytes, name);
       case ImportFormat.markdown:
         final (:text, :malformed) = decodeImportText(bytes);
-        final blocks = markdownToNoteBlocks(text);
+        final MarkdownFileBlocks(:blocks, :left) = markdownFileToNoteBlocks(text);
         if (blocks.isEmpty) throw const ImportException('has no text to import');
         // A table over the note limits is cut by rows, header repeated (0191).
         result = BlocksResult([
           for (final b in blocks)
             ...splitNoteTable(b, maxCells: limits.noteCells, maxBytes: limits.noteBytes),
-        ], [if (malformed) notUtf8Notice(name)]);
+        ], [
+          if (left.isNotEmpty) '"$name": left out ${left.join('; ')}.',
+          if (malformed) notUtf8Notice(name),
+        ]);
       case ImportFormat.word:
         result = docxToBlocks(bytes, limits, name);
       case ImportFormat.sheet:

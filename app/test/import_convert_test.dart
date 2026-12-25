@@ -70,6 +70,15 @@ void main() {
       expect(blocksOf(r), markdownToNoteBlocks(md));
     });
 
+    test('footnotes and images leave their text, and what is lost is named', () {
+      const md = 'Claim[^1].\n\n![plan](img/plan.png)\n\n[^1]: The note.\n';
+      final r = conv(ImportFormat.markdown, 'n.md', utf8.encode(md));
+      expect(blocksOf(r).map(textOf), ['Claim[1].', 'plan (img/plan.png)', '[1] The note.']);
+      expect(r.notices, ['"n.md": left out images (their text and address stay).']);
+      // An image was the only thing in it: refused before.
+      expect(conv(ImportFormat.markdown, 'n.md', utf8.encode('![plan](p.png)')).error, isNull);
+    });
+
     // A table of [cols] columns and [rows] rows, the header included.
     String mdTable(int cols, int rows) {
       String line(String Function(int c) f) => '| ${[for (var c = 0; c < cols; c++) f(c)].join(' | ')} |';
@@ -412,6 +421,120 @@ void main() {
       expect(of('$open${'<w:x>' * 300}${'</w:x>' * 300}$close').error, contains('nested too deeply'));
       expect(of('$open${'<w:x>' * 200}${'</w:x>' * 200}${wp('ok')}$close').error, isNull);
       expect(of('$open<w:p>').error, isNotNull, reason: 'unclosed');
+    });
+
+    test('lists by the paragraph style, its base style and its levels', () {
+      String style(String id, {String? basedOn, String? num, int? level}) =>
+          '<w:style w:type="paragraph" w:styleId="$id">${basedOn == null ? '' : '<w:basedOn w:val="$basedOn"/>'}<w:pPr>'
+          '${num == null ? '' : '<w:numPr>${level == null ? '' : '<w:ilvl w:val="$level"/>'}<w:numId w:val="$num"/></w:numPr>'}</w:pPr></w:style>';
+      const numbering =
+          '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>'
+          '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl>'
+          '<w:lvl w:ilvl="1"><w:numFmt w:val="lowerLetter"/><w:pStyle w:val="Letters"/></w:lvl></w:abstractNum>'
+          '<w:abstractNum w:abstractNumId="2"><w:numStyleLink w:val="Linked"/></w:abstractNum>'
+          '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+          '<w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>';
+      final r = conv(
+        ImportFormat.word,
+        'd.docx',
+        buildDocx(
+          wp('dot', style: 'ListBullet') +
+              wp('one', style: 'ListNumber') +
+              wp('child', style: 'Child') +
+              wp('a', style: 'Letters') +
+              wp('off', style: 'ListBullet', numId: '0') +
+              wp('own', style: 'ListBullet', numId: '1') +
+              wp('linked', numId: '3') +
+              wp('loop', style: 'Loop') +
+              wp('plain', style: 'Normal'),
+          numbering: numbering,
+          parts: {
+            'styles': style('ListBullet', num: '2') +
+                style('ListNumber', num: '1') +
+                style('Child', basedOn: 'ListNumber') +
+                style('Letters', num: '2') +
+                style('Linked', num: '1') +
+                style('Loop', basedOn: 'Loop') +
+                style('Normal'),
+          },
+        ),
+      );
+      expect({for (final b in blocksOf(r)) textOf(b): b['type']}, {
+        'dot': 'bulleted_list',
+        'one': 'numbered_list',
+        'child': 'numbered_list',
+        'a': 'numbered_list',
+        'off': 'paragraph',
+        'own': 'numbered_list',
+        'linked': 'numbered_list',
+        'loop': 'paragraph',
+        'plain': 'paragraph',
+      });
+      expect(r.notices, isEmpty);
+    });
+
+    test('an image leaves its description, and is named once', () {
+      String image(String attributes) =>
+          '<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Picture 1" $attributes/><a:blip r:embed="rId1"/></wp:inline></w:drawing></w:r></w:p>';
+      final r = conv(
+        ImportFormat.word,
+        'd.docx',
+        buildDocx(
+          '${image('descr="Site &amp; plan"')}${image('')}'
+              '<w:p><w:r><w:t>old </w:t><w:pict><v:shape alt="Logo"><v:imagedata r:id="rId2"/></v:shape></w:pict></w:r></w:p>'
+              '<w:tbl><w:tr><w:tc>${image('title="In a cell"')}</w:tc></w:tr></w:tbl>',
+        ),
+      );
+      final b = blocksOf(r);
+      expect(b.take(3).map(textOf), ['[image: Site & plan]', '[image]', 'old [image: Logo]']);
+      expect(rowsOf(b[3]).single, ['[image: In a cell]']);
+      expect(r.notices, ['"d.docx": left out images (their descriptions stay).']);
+    });
+
+    test('text boxes, footnotes and endnotes keep their text', () {
+      const note = '<w:footnote w:id="0"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>';
+      final r = conv(
+        ImportFormat.word,
+        'd.docx',
+        buildDocx(
+          '<w:p><w:r><w:t>Claim</w:t><w:footnoteReference w:id="7"/></w:r><w:r><w:t>, and</w:t><w:endnoteReference w:id="7"/></w:r>'
+          '<w:r><mc:AlternateContent><mc:Choice><w:drawing><wps:txbx><w:txbxContent>${wp('boxed')}</w:txbxContent></wps:txbx></w:drawing></mc:Choice>'
+          '<mc:Fallback><w:pict><v:textbox><w:txbxContent>${wp('boxed')}</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>'
+          '${wp('after')}',
+          parts: {
+            'footnotes': '$note<w:footnote w:id="7">${wp('The note.')}${wp('More.')}</w:footnote>',
+            'endnotes': '<w:endnote w:id="7">${wp('The end.')}</w:endnote>',
+          },
+        ),
+      );
+      expect(blocksOf(r).map(textOf), ['Claim[1], and[2]', 'boxed', 'after', '[1] The note.', 'More.', '[2] The end.']);
+      expect(r.notices, isEmpty);
+    });
+
+    test('what a note does not have is named in one notice', () {
+      final r = conv(
+        ImportFormat.word,
+        'd.docx',
+        buildDocx(
+          '<w:p><w:hyperlink r:id="rId3"><w:r><w:t>site</w:t></w:r></w:hyperlink>'
+          '<m:oMath><m:r><m:t>x+1</m:t></m:r></m:oMath>'
+          '<w:r><w:sym w:char="F0B7"/><w:object/><w:commentReference w:id="0"/><w:footnoteReference w:id="9"/></w:r></w:p>',
+          parts: {'header1': wp('Company')},
+        ),
+      );
+      expect(textOf(blocksOf(r).single), 'sitex+1[1]');
+      expect(r.notices, [
+        '"d.docx": left out embedded objects; the layout of equations; characters of a symbol font; link addresses; '
+            'comments; headers and footers; parts that can’t be read.',
+      ]);
+    });
+
+    test('content in a wrapper is read, and a styles part that is broken does not refuse the file', () {
+      final wrapped = conv(ImportFormat.word, 'd.docx', buildDocx('<w:customXml>${wp('in')}</w:customXml><w:ins>${wp('new')}</w:ins>'));
+      expect(blocksOf(wrapped).map(textOf), ['in', 'new']);
+      final broken = conv(ImportFormat.word, 'd.docx', buildDocx(wp('text'), parts: {'styles': '<w:style>'}));
+      expect(blocksOf(broken).map(textOf), ['text']);
+      expect(broken.notices.single, contains('can’t be read'));
     });
 
     test('a Word file with no text, a non-Word zip and a broken zip are refused', () {
