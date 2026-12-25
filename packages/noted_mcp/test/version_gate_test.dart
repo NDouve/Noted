@@ -304,6 +304,7 @@ void main() {
       'noted.sheet',
       'noted.plan',
       'noted.map',
+      'noted.model',
     };
 
     /// type id -> data version, for every codec class in [codecFiles].

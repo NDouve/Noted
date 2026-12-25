@@ -1,0 +1,180 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert' show base64Encode;
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:noted_box_attachments/noted_box_attachments.dart' show AttachmentRef, convertAttachment;
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import '../../model_model.dart';
+import '../model/model_budget.dart';
+import '../render/create_model_renderer.dart';
+import 'model_box_view.dart';
+import 'model_control.dart';
+import 'model_tools.dart';
+import 'model_viewport.dart';
+
+/// The size of a new Model box, in page units.
+const Size newModelBoxSize = Size(480, 360);
+
+/// Asks the user for one model file; null when none is picked.
+typedef PickModelFile = Future<OfferedFile?> Function();
+
+/// The caps on files for [platform] (design section 4).
+ModelLimits modelLimitsFor(TargetPlatform platform) => switch (platform) {
+  TargetPlatform.android || TargetPlatform.iOS => ModelLimits.phone,
+  _ => ModelLimits.desktop,
+};
+
+/// Whether the panel is open in Focus view, for the session.
+final class ModelPanelState extends ChangeNotifier {
+  bool isOpen = true;
+
+  void toggle() {
+    isOpen = !isOpen;
+    notifyListeners();
+  }
+}
+
+/// The box in Focus view, if one is. It tells of what that one tells, too.
+final class ModelActive extends ChangeNotifier {
+  ModelControl? _value;
+  ModelControl? get value => _value;
+
+  void enter(ModelControl control) {
+    if (identical(_value, control)) return;
+    _value?.removeListener(notifyListeners);
+    _value = control..addListener(notifyListeners);
+    notifyListeners();
+  }
+
+  void leave(ModelControl control) {
+    if (!identical(_value, control)) return;
+    control.removeListener(notifyListeners);
+    _value = null;
+    notifyListeners();
+  }
+}
+
+/// The Model box module (`noted.model`): a viewer for STL and 3MF files.
+final class ModelModule extends BoxModule<ModelData> {
+  ModelModule({
+    this.pickFile,
+    this.newUnits,
+    ModelLimits? limits,
+    this.renderer = createModelRenderer,
+    @visibleForTesting this.isBrowser = kIsWeb,
+  }) : limits = limits ?? modelLimitsFor(defaultTargetPlatform);
+
+  /// Asks the user for a file. Without it none can be added.
+  final PickModelFile? pickFile;
+
+  /// The units a new box starts with.
+  final ModelUnits Function()? newUnits;
+
+  final ModelLimits limits;
+
+  /// Makes the renderer of one model.
+  final ModelRendererMaker renderer;
+
+  final bool isBrowser;
+
+  /// The memory of all loaded models.
+  late final ModelBudget budget = ModelBudget(limits.allHeldBytes);
+
+  @override
+  final BoxCodec<ModelData> codec = const ModelCodec();
+
+  /// The box that is in Focus view, for the toolbar.
+  final ModelActive active = ModelActive();
+
+  final ModelPanelState panel = ModelPanelState();
+
+  /// New boxes that ask for their file when they are first shown.
+  final Set<String> wantsFile = {};
+
+  // Where the user left each box in Focus view, by box id. For this session
+  // only.
+  final Map<String, ModelPlace> _places = {};
+
+  ModelPlace? placeOf(String boxId) => _places[boxId];
+
+  void keepPlace(String boxId, ModelPlace? place) {
+    if (place == null) {
+      _places.remove(boxId);
+    } else {
+      _places[boxId] = place;
+    }
+  }
+
+  @override
+  List<Command> commands(CommandHost host) => modelCommands(this, host);
+
+  @override
+  FocusLayout get focusLayout => FocusLayout.fill;
+
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<ModelData> box) => _view(context, box);
+
+  @override
+  Widget buildFocusEditor(BuildContext context, BoxContext<ModelData> box) => _view(context, box, editing: true);
+
+  @override
+  Widget buildView(BuildContext context, BoxContext<ModelData> box) => _view(context, box);
+
+  // A canvas wraps a box it can edit differently from one it can't, and shows
+  // one in Focus view differently. With a key the model, and what waits, come
+  // through that.
+  final Expando<Map<String, GlobalKey>> _viewKeys = Expando();
+
+  Widget _view(BuildContext context, BoxContext<ModelData> box, {bool editing = false}) {
+    final canvas = context.findAncestorStateOfType<PageCanvasState>();
+    final key = canvas == null || box.offscreen
+        ? null
+        : (_viewKeys[canvas] ??= {})[box.boxId] ??= GlobalKey(debugLabel: 'Model box');
+    return ListenableBuilder(
+      key: key,
+      listenable: panel,
+      builder: (context, _) => ModelBoxView(module: this, box: box, editing: editing),
+    );
+  }
+
+  /// A file over the limit for a page stays in the folder.
+  @override
+  Future<ModelData?> convertAttachments(
+    ModelData data,
+    AttachmentStorage to,
+    AttachmentStore store,
+    List<String> overLimit,
+  ) async {
+    // What can't be saved can't be written another way.
+    final ref = data.isWritable ? AttachmentRef.fromJson(data.file) : null;
+    if (ref == null) return null;
+    final other = await convertAttachment(ref, to, store, overLimit);
+    if (other == null) return null;
+    final bytes = other.bytes;
+    final outcome = ModelCommands(data)
+        .storeFiles({ref.hash: (file: other.file, data: bytes == null ? null : base64Encode(bytes))});
+    return outcome is ModelChanged ? outcome.data : null;
+  }
+
+  static const Size minTemplateSize = Size(240, 180);
+  static const Size maxTemplateSize = Size(960, 720);
+
+  /// The size the user gave it, within limits: the picture has its proportions.
+  @override
+  Size? templateSize(ModelData data, Size current) {
+    if (data.picture == null || current.isEmpty) return null;
+    final share = math.min(
+      1.0,
+      math.min(maxTemplateSize.width / current.width, maxTemplateSize.height / current.height),
+    );
+    final size = current * share;
+    return Size(math.max(size.width, minTemplateSize.width), math.max(size.height, minTemplateSize.height));
+  }
+}
