@@ -79,8 +79,14 @@ void main() {
     test('two AIs at once: both entries, one after the other', () async {
       await start();
       final other = await d.connect();
-      expect(await Future.wait([d.file('One', 'e'), d.file('Two', 'e', by: other)]), [('filed', null), ('filed', null)]);
-      expect(d.texts..sort(), ['Milk', 'One', 'Two']);
+      late final Future<(String, String?)> second;
+      at(WriteStep.session, () async {
+        second = d.file('Two', 'e', by: other);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      });
+      expect(await d.file('One', 'e'), ('filed', null));
+      expect(await second, ('filed', null));
+      expect(d.texts, ['Milk', 'One', 'Two']);
       expect(steps(), [...whole, ...whole], reason: 'they take turns, so none is refused');
     });
 
