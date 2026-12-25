@@ -438,7 +438,9 @@ void main() {
       expect(Directory(inside).existsSync(), isTrue);
     });
 
-    test('on a Mac, access to the folder it is in; one inside it that Noted has access to keeps the name', () async {
+    // A folder-access entry holds the real path of its folder. The binder's may go through a link.
+    for (final linked in [false, if (!Platform.isWindows) true]) {
+    test('on a Mac, access to the folder it is in; one inside it that Noted has access to keeps the name${linked ? ' (through a link)' : ''}', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       Notebook withCloud(FakeCloudFolderChannel channel, List<String> own) {
         final f = IcloudFolders(channel: channel, file: File('${root.path}${sep}app${sep}folder-access.json'), platform: CloudPlatform.macos, ownFolders: own);
@@ -455,7 +457,9 @@ void main() {
         return nb;
       }
 
-      final shelf = Directory('${root.path}${sep}Shelf${sep}Mine')..createSync(recursive: true);
+      final top = '${root.path}${sep}Shelf';
+      if (linked) Link(top).createSync((Directory('${root.path}${sep}Real')..createSync()).path);
+      final shelf = Directory('$top${sep}Mine')..createSync(recursive: true);
       File('${shelf.path}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'aaaaaaaaaaaaaaaa', title: 'Work', color: 'blue').write());
       final channel = FakeCloudFolderChannel();
       final nb = withCloud(channel, ['${root.path}${sep}app', '${root.path}${sep}pages']);
@@ -484,6 +488,7 @@ void main() {
       await expectLater(again.renameBinderFolderToTitle(c.path), throwsA(isA<NotebookException>()));
       expect(shelf.existsSync(), isTrue);
     });
+    }
 
     test('files that aren\'t downloaded on a Mac: they are asked for, and the folder keeps its name', () async {
       final nb = await started();
@@ -1014,17 +1019,34 @@ void main() {
   });
 
   test('a folder another device renames is found on the watcher event, with no check', () async {
-    final nb = await started(watch: true);
-    final path = (await nb.createBinder(name: 'Work')).path;
-    await nb.flush();
-    await nb.discoverBinders();
+    // Away since before the start, so no watcher of its own folder can end and ask for a check.
+    final before = await started();
+    final path = (await before.createBinder(name: 'Work')).path;
+    await close(before);
     final away = '${root.path}${sep}away';
     Directory(path).renameSync(away);
-    await nb.checkFolders();
-    await realIoUntil(() => nb.binders.single.missing, 'the folder to be missed');
-    await nb.discoveryIdle;
+    final nb = await started(watch: true);
+    await settleNotebooks(notebooks: [nb]);
+    expect(nb.binders.single.missing, isTrue);
     Directory(away).renameSync(at('Theirs'));
     await realIoUntil(() => last(nb.binders.single.path) == 'Theirs' && nb.binders.single.available, 'the look');
+  });
+
+  test('a binder file that arrives after its renamed folder is found by the pass that sees it', () async {
+    final nb = await started();
+    final path = (await nb.createBinder(name: 'Work')).path;
+    await nb.flush();
+    final file = File('${at('Theirs')}$sep$binderFileName');
+    final text = File('$path$sep$binderFileName').readAsStringSync();
+    Directory(path).deleteSync(recursive: true);
+    file.parent.createSync();
+    await nb.checkFolders();
+    expect(nb.binders.single.missing, isTrue);
+    file.writeAsStringSync(text);
+    await nb.discoverBinders();
+    await settleNotebooks(notebooks: [nb]);
+    expect(last(nb.binders.single.path), 'Theirs');
+    expect(nb.binders.single.available, isTrue);
   });
 
   test('a folder the OS can not rename says so, and is not tried again by itself', () async {

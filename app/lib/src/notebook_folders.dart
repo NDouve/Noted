@@ -1566,7 +1566,7 @@ extension NotebookFolders on Notebook {
     }
     final access = icloud;
     if (access != null) {
-      if (access.entries.any((e) => inside(e.path) && Notebook._key(_normalizePath(e.path)) != key)) {
+      if (access.hasEntryInside(path)) {
         return 'This folder is, or has in it, another folder Noted uses, so it keeps its name.';
       }
       if (access.statusOf(Directory(path).parent.path) != null) return 'Noted has no access to the folder it is in.';

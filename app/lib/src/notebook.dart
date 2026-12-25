@@ -24961,6 +24961,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _movedTo.toString() != movedTo.toString() ||
         _duplicateIds.toString() != duplicates.toString() ||
         _capNotes.map((n) => n.reason).join() != capNotes.map((n) => n.reason).join();
+    // A missing binder seen in another folder: looked for now, not at a later folder tick.
+    final seenAgain = _binders.values.any((b) {
+      final now = movedTo[_key(b.path)];
+      return b.missing && now != null && !listEquals(now, _movedTo[_key(b.path)]);
+    });
     _alsoIn = alsoIn;
     _capNotes = capNotes;
     _movedTo = movedTo;
@@ -24978,6 +24983,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (recorded || closed) await _saveSettings();
     if (_disposed) return;
     if (changed || recorded || holds != _keptHolds.length) notifyListeners();
+    if (seenAgain) _spawnOutside(() => unawaited(_findMissing()));
 
     if (rehomes.isNotEmpty) {
       final chain = _rehomeInTurn(rehomes);

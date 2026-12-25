@@ -167,7 +167,7 @@ void main() {
         final nb = make();
         await nb.load();
         final dir = Directory('${root.path}${sep}Late')..createSync();
-        final coordinator = _Swapping(dir.resolveSymbolicLinksSync());
+        final coordinator = _Swapping(dir.path);
         registerCoordinator(coordinator.root, coordinator);
         addTearDown(() => unregisterCoordinator(coordinator.root));
         coordinator.beforeBody = () {
@@ -1108,17 +1108,15 @@ void main() {
   // Codex discovery 3 (D-5): the made folder's identity is read inside the
   // coordinated creation, and the removal checks it inside its own grant.
   group('identity across the coordination (D-5)', () {
-    late String real;
     late _Swapping coordinator;
 
     Future<Notebook> started() async {
       final nb = make();
       await nb.load();
       await binderRoot().create(recursive: true);
-      real = binderRoot().resolveSymbolicLinksSync();
-      coordinator = _Swapping(real);
-      registerCoordinator(real, coordinator);
-      addTearDown(() => unregisterCoordinator(real));
+      coordinator = _Swapping(binderRoot().path);
+      registerCoordinator(coordinator.root, coordinator);
+      addTearDown(() => unregisterCoordinator(coordinator.root));
       return nb;
     }
 
@@ -1164,7 +1162,8 @@ void main() {
 }
 
 // Runs every call; [beforeBody] and [afterBody] (once each, when they return
-// true) run around the body of a call that writes in [root].
+// true) run around the body of a call that writes in [root], written as the notebook
+// does: the resolved path of a Windows temp folder is another one (RUNNER~1).
 class _Swapping implements StorageCoordinator {
   _Swapping(this.root);
 
