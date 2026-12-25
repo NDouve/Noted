@@ -32,6 +32,9 @@ const Set<String> imageExtensions = {
   'bmp',
 };
 
+/// Shown when a picked, pasted or dropped picture named [name] can't be decoded.
+String unreadablePictureNotice(String name) => '"$name" could not be read as a picture.';
+
 /// The longest side, in pixels, of an image's display copy.
 const int displayCopyMaxSide = 1600;
 
@@ -64,7 +67,10 @@ final class ImageModule extends BoxModule<ImageData?> {
     AttachmentStore store,
   ) async {
     final size = await imageSize(file.bytes);
-    if (size == null) return null;
+    if (size == null) {
+      store.notify(unreadablePictureNotice(file.name));
+      return null;
+    }
     final ref = await storeIncomingOrNotify(file, store);
     if (ref == null) return null;
     final (w, h) = size;

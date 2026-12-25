@@ -717,6 +717,20 @@ void main() {
     expect(s.notices, ['"Plan.pdf" could not be added: the page\x27s folder could not be written.']);
   });
 
+  testWidgets('a damaged picture is named and makes no box, and the others still go in', (t) async {
+    final cut = Uint8List.sublistView(redPng, 0, 40);
+    await pump(t);
+    store.toPick = [IncomingFile('cut.png', cut), IncomingFile('red.png', redPng)];
+    await t.runAsync(() => canvas(t).commands.invoke(ImageCommands.insert));
+    await t.runAsync(() => canvas(t).insertFiles([IncomingFile('words.jpg', utf8.encode('not a picture'))]));
+    await t.pump();
+    expect(boxes().map((b) => b.typeId), [ImageCodec.id]);
+    expect(store.notices, [
+      '"cut.png" could not be read as a picture.',
+      '"words.jpg" could not be read as a picture.',
+    ]);
+  });
+
   testWidgets('one box that cannot be moved to the folder is left embedded and the other still converts', (t) async {
     final s = PageFolderFakeStore(storage: AttachmentStorage.embedded);
     store = s;
