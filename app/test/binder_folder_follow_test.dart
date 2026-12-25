@@ -1,0 +1,459 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// A test that hangs fails after 5 minutes instead of holding the run.
+@Timeout(Duration(minutes: 5))
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart' show Uint8List;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart' show buildModules;
+import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
+import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
+
+import 'support/alias_world.dart';
+import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+
+// A binder whose folder got another name outside this notebook (another device,
+// or a rename of its own that was stopped after the move) is found again by id.
+void main() {
+  late Directory root;
+  late List<Notebook> opened;
+  late List<AppSettings> openedSettings;
+  late _Store? store;
+  final sep = Platform.pathSeparator;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('noted_folder_follow');
+    opened = [];
+    openedSettings = [];
+    store = null;
+  });
+
+  tearDown(() async {
+    unregisterCoordinator(root.path);
+    Notebook.forceCopyMoveForTest = false;
+    Notebook.placeholderMarksForTest = {};
+    Notebook.syncRootOfForTest = null;
+    for (final nb in [...opened]) {
+      nb.binderHook = null;
+      await nb.discoveryIdle;
+      await nb.flush();
+      nb.dispose();
+    }
+    for (final s in openedSettings) {
+      s.dispose();
+    }
+    await deleteTestFolder(root);
+  });
+
+  String standalone(Notebook nb) => nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id;
+  File binders() => File('${root.path}${sep}app${sep}binders.json');
+  String last(String p) => p.split(RegExp(r'[\\/]')).last;
+  Map<String, Object?> saved() => jsonDecode(binders().readAsStringSync()) as Map<String, Object?>;
+  List<String> listedOnDisk() => [for (final p in saved()['binders'] as List) last(p as String)];
+  String at(String name) => '${root.path}${sep}Shelf$sep$name';
+  void renameOnDisk(String from, String to) => Directory(at(from)).renameSync(at(to));
+
+  Notebook make() {
+    final s = AppSettings(File('${root.path}${sep}app${sep}settings.json'));
+    openedSettings.add(s);
+    final nb = Notebook(
+      PageStore(Directory('${root.path}${sep}pages')),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: binders(),
+      settings: s,
+      folderCheckInterval: Duration.zero,
+      storeFactory: (dir) => store = _Store(dir),
+    );
+    opened.add(nb);
+    return nb;
+  }
+
+  Future<void> close(Notebook nb) async {
+    await nb.flush();
+    nb.dispose();
+    opened.remove(nb);
+  }
+
+  // A binder "Old" with a page [page] and its subpage [sub], between two others.
+  Future<({Notebook nb, String page, String sub, String id})> started() async {
+    final nb = make();
+    await nb.load();
+    late String page, sub, id;
+    for (final name in ['First', 'Old', 'Third']) {
+      final b = await nb.addBinder((Directory(at(name))..createSync(recursive: true)).path);
+      if (name != 'Old') continue;
+      page = await nb.createPage(binderPath: b.path);
+      sub = await nb.createPage(parentId: page);
+      id = b.binder!.id;
+    }
+    await nb.open(standalone(nb));
+    await nb.flush();
+    return (nb: nb, page: page, sub: sub, id: id);
+  }
+
+  BinderSection byId(Notebook nb, String id) => nb.binders.singleWhere((b) => nb.binderIdForTest(b.path) == id);
+
+  // Another folder on the shelf whose binder file says it is binder [id].
+  Directory twin(String name, String id) {
+    final d = Directory(at(name))..createSync();
+    File('${d.path}$sep$binderFileName').writeAsStringSync(Binder.create(id: id, title: name, color: 'blue').write());
+    return d;
+  }
+
+  group('another device renames the folder', () {
+    test('while Noted runs: the binder keeps its place, its pages and the open page, and the list is saved', () async {
+      final t = await started();
+      await t.nb.open(t.page);
+      final box = t.nb.current!.createBoxAt(const Bounds(10, 10, 0, 0)).id;
+      await t.nb.flush();
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      expect(t.nb.binders.map((b) => last(b.path)), ['First', 'New', 'Third']);
+      expect(byId(t.nb, t.id).available, isTrue);
+      expect(t.nb.binderOfPage(t.sub), at('New'));
+      expect(t.nb.currentId, t.page);
+      expect(t.nb.current!.readOnly, isFalse);
+      expect(t.nb.current!.page.node(box), isNotNull);
+      expect(listedOnDisk(), ['First', 'New', 'Third']);
+      expect((saved()['removedBinders'] as List?) ?? const [], isEmpty);
+      // What is typed from now on is saved in the new folder; the old one stays gone.
+      final next = t.nb.current!.createBoxAt(const Bounds(10, 300, 0, 0)).id;
+      await t.nb.flush();
+      expect(File('${at('New')}$sep${t.page}.canvas').readAsStringSync(), contains(next));
+      expect(Directory(at('Old')).existsSync(), isFalse);
+    });
+
+    test('while Noted is closed: it is found after the launch, without a folder check', () async {
+      final t = await started();
+      await close(t.nb);
+      renameOnDisk('Old', 'New');
+      final again = make();
+      await again.load();
+      await realIoUntil(() => again.binders[1].available, 'the binder to be found');
+      expect(again.binders.map((b) => last(b.path)), ['First', 'New', 'Third']);
+      expect(again.binderOfPage(t.sub), at('New'));
+      await again.flush();
+      expect(listedOnDisk(), ['First', 'New', 'Third']);
+    });
+
+    test('and back: A to B to A ends at A, where the binder is written again', () async {
+      final t = await started();
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      renameOnDisk('New', 'Old');
+      await t.nb.checkFolders();
+      expect(t.nb.binders.map((b) => last(b.path)), ['First', 'Old', 'Third']);
+      final page = await t.nb.createPage(binderPath: at('Old'));
+      expect(File('${at('Old')}$sep$page.canvas').existsSync(), isTrue);
+      expect(Directory(at('New')).existsSync(), isFalse);
+    });
+
+    test('a conflict copy that came with the rename is merged in the new folder', () async {
+      final t = await started();
+      final text = File('${at('Old')}$sep${t.page}.canvas').readAsStringSync();
+      final page = readPage(text);
+      final box = BoxRecord.create(
+        id: 'fromcopy', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'copy', rev: 'r-copy',
+      );
+      File('${at('Old')}$sep${t.page}-DESKTOP-4QK2N8L.canvas').writeAsStringSync(writePage(NotedPage.fromParts(page.top, page.meta, [...page.nodes, box])));
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      await t.nb.checkFolders();
+      expect(File('${at('New')}$sep${t.page}-DESKTOP-4QK2N8L.canvas').existsSync(), isFalse);
+      expect(readPage(File('${at('New')}$sep${t.page}.canvas').readAsStringSync()).node('fromcopy'), isNotNull);
+    });
+  });
+
+  group('waits while it can\'t be sure', () {
+    // The binder stays "not found" at its old folder, and nothing is written.
+    void stillAway(Notebook nb, String id, String why) {
+      expect(last(byId(nb, id).path), 'Old', reason: why);
+      expect(byId(nb, id).missing, isTrue, reason: why);
+      expect(listedOnDisk(), ['First', 'Old', 'Third'], reason: why);
+      expect(Directory(at('Old')).existsSync(), isFalse, reason: why);
+    }
+
+    test('two folders with the id: none is taken until one is left', () async {
+      final t = await started();
+      renameOnDisk('Old', 'New');
+      final other = twin('Copy', t.id);
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'two matches');
+      other.deleteSync(recursive: true);
+      await t.nb.checkFolders();
+      expect(last(byId(t.nb, t.id).path), 'New');
+    });
+
+    test('a neighbour whose binder file is a stub, or not downloaded', () async {
+      final t = await started();
+      renameOnDisk('Old', 'New');
+      final other = twin('Maybe', 'ffffffffffffffff');
+      final file = '${other.path}$sep$binderFileName';
+      final stub = File('${other.path}$sep.$binderFileName.icloud');
+      File(file).renameSync(stub.path);
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'a stub');
+      stub.renameSync(file);
+      debugMarkDataless(file);
+      addTearDown(() => debugUnmarkDataless(file));
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'not downloaded');
+      debugUnmarkDataless(file);
+      await t.nb.checkFolders();
+      expect(last(byId(t.nb, t.id).path), 'New');
+    });
+
+    test('a neighbour that can\'t be read now', () async {
+      final t = await started();
+      renameOnDisk('Old', 'New');
+      twin('Held', 'ffffffffffffffff');
+      t.nb.binderHook = (point, path) async {
+        if (point == 'candidate-read' && path.contains('Held')) throw const FileSystemException('in use');
+      };
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'one can\'t be read');
+      t.nb.binderHook = null;
+      await t.nb.checkFolders();
+      expect(last(byId(t.nb, t.id).path), 'New');
+    });
+
+    test('more folders than Noted looks at, or a parent that can\'t be listed', () async {
+      final t = await started();
+      renameOnDisk('Old', 'New');
+      t.nb.setDiscoveryLimitsForTest(folders: 2);
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'cut short');
+      t.nb.setDiscoveryLimitsForTest(folders: 1000);
+      t.nb.folderSeams.list = (_) => throw const FileSystemException('denied');
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'not listed');
+      t.nb.folderSeams.list = null;
+      await t.nb.checkFolders();
+      expect(last(byId(t.nb, t.id).path), 'New');
+    });
+
+    test('an edit kept for the old folder: it stays reachable there, and the binder follows once it is gone', () async {
+      final t = await started();
+      final rec = t.nb.recoveryStoreForTest!;
+      final page = readPage(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync());
+      final e = await rec.write(folder: at('Old'), page: page, baseText: null, time: DateTime.now());
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'a kept edit');
+      await rec.transaction((tx) => tx.delete(e));
+      await t.nb.checkFolders();
+      expect(last(byId(t.nb, t.id).path), 'New');
+    });
+
+    test('a page typed in after the folder went: what is typed stays, and lands when the folder is named back', () async {
+      final t = await started();
+      await t.nb.open(t.page);
+      final hold = _Refuser((w) => w.intents.any((i) => i.path.contains(t.page)));
+      registerCoordinator(root.path, hold);
+      final box = t.nb.current!.createBoxAt(const Bounds(10, 10, 0, 0)).id;
+      await t.nb.flush();
+      unregisterCoordinator(root.path);
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'unsaved edits');
+      expect(t.nb.currentId, t.page);
+      expect(t.nb.current!.page.node(box), isNotNull);
+      renameOnDisk('New', 'Old');
+      await t.nb.checkFolders();
+      await t.nb.flush();
+      await t.nb.recoverNowForTest();
+      expect(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync(), contains(box));
+    });
+
+    test('a delete whose Undo failed holds its pages in memory for the old folder', () async {
+      final t = await started();
+      final st = store!;
+      final d = await t.nb.delete(t.page);
+      final was = st.directory.path;
+      _Store.failNew = true;
+      addTearDown(() => _Store.failNew = false);
+      await expectLater(t.nb.undoDelete(d), throwsA(isA<PagesNotRestoredException>()), reason: was);
+      expect(t.nb.isHeldDelete(d), isTrue);
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'a held delete');
+      _Store.failNew = false;
+      renameOnDisk('New', 'Old');
+      await t.nb.checkFolders();
+      await t.nb.undoDelete(d);
+      expect(File('${at('Old')}$sep${t.page}.canvas').existsSync(), isTrue);
+    });
+  });
+
+  group('what the session knows goes along', () {
+    test('a file chosen for a page stays the chosen one', () async {
+      final t = await started();
+      final page = readPage(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync());
+      final box = BoxRecord.create(
+        id: 'fromalt', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'alt', rev: 'r-alt',
+      );
+      final alt = File('${at('Old')}${sep}alternate.canvas')..writeAsStringSync(writePage(NotedPage.fromParts(page.top, page.meta, [...page.nodes, box])));
+      await t.nb.adoptUnlistedPageFile(alt.path, t.page);
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      expect(t.nb.chosenFileForTest(t.page).path, '${at('New')}${sep}alternate.canvas');
+      await t.nb.open(t.page);
+      expect(t.nb.current!.page.node('fromalt'), isNotNull);
+    });
+
+    test('a chosen file that holds another page by then is not chosen any more', () async {
+      final t = await started();
+      final alt = File('${at('Old')}${sep}alternate.canvas')..writeAsStringSync(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync());
+      await t.nb.adoptUnlistedPageFile(alt.path, t.page);
+      renameOnDisk('Old', 'New');
+      File('${at('New')}${sep}alternate.canvas').writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: 'dddddddddddddddd', title: 'Other', order: 9))));
+      await t.nb.checkFolders();
+      expect(t.nb.chosenFileForTest(t.page).path, isNull);
+      expect(t.nb.pageTitleOf('dddddddddddddddd'), 'Other');
+      expect(t.nb.binderOfPage(t.page), at('New'));
+    });
+
+    test('attachments an Undo still owes are put back in the new folder', () async {
+      final t = await started();
+      final bytes = Uint8List.fromList(List.generate(30, (i) => i));
+      final name = attachmentFileName(contentHash(bytes), 'bin');
+      File('${at('Old')}$sep${assetsFolderName(t.sub)}$sep$name')
+        ..parent.createSync()
+        ..writeAsBytesSync(bytes);
+      Notebook.forceCopyMoveForTest = true; // set aside in the page's own folder
+      final d = await t.nb.delete(t.sub);
+      Notebook.forceCopyMoveForTest = false;
+      registerCoordinator(root.path, _Refuser((w) => w.intents.any((i) => i.kind == CoordinationKind.move && i.path.contains('.deleted-'))));
+      await expectLater(t.nb.undoDelete(d), throwsA(isA<NotebookException>()));
+      t.nb.discardDeleted(d);
+      expect(t.nb.assetsOwedAtExit.single.inPlace, isTrue);
+      unregisterCoordinator(root.path);
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      await t.nb.checkFolders();
+      final back = File('${at('New')}$sep${assetsFolderName(t.sub)}$sep$name');
+      await realIoUntil(back.existsSync, 'the attachments to be put back');
+      expect(back.readAsBytesSync(), bytes);
+      expect(t.nb.assetsOwedAtExit, isEmpty);
+      expect(Directory(at('New')).listSync().where((e) => e.path.contains('.deleted-')), isEmpty);
+    });
+
+    test('the place of a moved page that wasn\'t downloaded is written when it is next opened', () async {
+      final t = await started();
+      final moved = await t.nb.createPage();
+      await t.nb.open(standalone(t.nb));
+      await t.nb.flush();
+      Notebook.syncRootOfForTest = (_) => const SyncRoot(1, 1);
+      Notebook.placeholderMarksForTest = {fileStamp('${root.path}${sep}pages$sep$moved.canvas')!};
+      expect(await t.nb.move(moved, parentId: t.page), isTrue);
+      Notebook.placeholderMarksForTest = {};
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      await t.nb.open(moved);
+      await t.nb.flush();
+      expect(readPage(File('${at('New')}$sep$moved.canvas').readAsStringSync()).meta.parentId, t.page);
+    });
+
+    test('a cover change that waited for the folder lands in the new one', () async {
+      final t = await started();
+      registerCoordinator(root.path, _Refuser((w) => w.intents.any((i) => i.path.contains('noted-binder'))));
+      await t.nb.updateBinder(at('Old'), description: 'typed before');
+      expect(t.nb.coverPendingCountForTest(at('Old')), 1);
+      unregisterCoordinator(root.path);
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      await t.nb.flush();
+      expect(Binder.parse(File('${at('New')}$sep$binderFileName').readAsStringSync()).description, 'typed before');
+      expect(t.nb.coverPendingCountForTest(at('New')), 0);
+    });
+  });
+
+  test('codes and their aliases, a binder\'s template, and the MCP server\'s lookup work after it is found again', () async {
+    final w = await AliasWorld.boot();
+    addTearDown(w.close);
+    final token = await w.issueWithAlias('Mine');
+    final code = parseAiToken(token)!.id;
+    await w.nb.savePageAsTemplate(w.p2, name: 'T', inBinder: true);
+    await w.nb.flush();
+    final to = '${w.root.path}${sep}Renamed';
+    Directory(w.binderPath).renameSync(to);
+    await w.nb.checkFolders();
+    final b = w.nb.binders.single;
+    expect(b.path, to);
+    expect((await w.nb.aiFindCode(code))?.pageId, w.p1);
+    expect(await w.service.aliasCodeState(code), AiAliasCodeState.live);
+    expect(w.aliasNames(), {'Mine'});
+    final templates = await w.nb.listTemplates(TemplateKind.page, binderPath: to);
+    expect(templates.items.map((i) => i.template.name), contains('T'));
+    await w.nb.flush();
+    final library = await NotedLibrary.load(w.data);
+    expect(library.binders.map((x) => x.path), [to]);
+    expect(library.pages.map((p) => p.page.id), containsAll([w.p1, w.p2]));
+    expect(library.unusableBinders, isEmpty);
+  });
+
+  test('a new binder on disk waits while a neighbour\'s binder file is only a stub', () async {
+    final nb = make();
+    await nb.load();
+    final dir = Directory(nb.defaultBinderFolderPath)..createSync(recursive: true);
+    void put(String name, String id) {
+      final d = Directory('${dir.path}$sep$name')..createSync();
+      File('${d.path}$sep$binderFileName').writeAsStringSync(Binder.create(id: id, title: name, color: 'blue').write());
+    }
+
+    put('Arrived', 'aaaaaaaaaaaaaaaa');
+    put('Coming', 'bbbbbbbbbbbbbbbb');
+    final file = File('${dir.path}${sep}Coming$sep$binderFileName');
+    final stub = file.renameSync('${file.parent.path}$sep.$binderFileName.icloud');
+    await nb.discoverBinders();
+    expect(nb.binders, isEmpty, reason: 'the stub may be the same binder');
+    stub.renameSync(file.path);
+    await nb.discoverBinders();
+    expect(nb.binders.map((b) => last(b.path)), unorderedEquals(['Arrived', 'Coming']));
+  });
+}
+
+// A page store whose new files can be made to fail (an Undo's).
+class _Store extends PageStore {
+  _Store(super.directory);
+
+  static bool failNew = false;
+
+  @override
+  Future<bool> saveNew(
+    NotedPage page, {
+    Future<void> Function()? beforePublish,
+    void Function(FileStamp?)? onPublishStamp,
+    String? at,
+    bool Function()? stillAllowed,
+    CoordinationCheck? expect,
+  }) async {
+    if (failNew) throw const FileSystemException('injected');
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
+  }
+}
+
+// Refuses what [refuse] says, as a busy file does.
+class _Refuser implements StorageCoordinator {
+  _Refuser(this.refuse);
+
+  final bool Function(CoordinatedWrite write) refuse;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) {
+    if (refuse(write)) throw StorageBusy(StorageBusyReason.coordination, const []);
+    return body();
+  }
+}

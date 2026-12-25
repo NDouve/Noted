@@ -237,9 +237,12 @@ extension NotebookFolders on Notebook {
     final before = _naming;
     final mine = Completer<void>();
     _naming = mine.future;
+    _namers++;
     await before;
     return () {
-      if (!mine.isCompleted) mine.complete();
+      if (mine.isCompleted) return;
+      _namers--;
+      mine.complete();
     };
   }
 
@@ -577,6 +580,312 @@ extension NotebookFolders on Notebook {
     return (valid: valid, release: claim.release);
   }
 
+  // A binder whose folder got another name (0280): listed there, found again ----
+
+  // [path], which is in the folder [from], as it is once that folder is [to];
+  // null for one that is somewhere else.
+  static String? _movedPath(String path, String from, String to) {
+    final full = _normalizePath(path);
+    if (!Notebook._key(full).startsWith('${Notebook._key(from)}/')) return null;
+    return '$to${full.substring(from.length)}';
+  }
+
+  // Lists the binder [section] in the folder [to], which holds it now: away, in the
+  // same place of the list, until [_binderBack] reads it. One synchronous step, so
+  // no job sees the binder at neither folder or at both. What is kept by folder
+  // moves only where the disk can't tell it again: the cover changes that wait
+  // (each names its binder), the attachments still owed, and the files chosen for
+  // pages in [chosen] (their new paths, by page id). Everything else is read again.
+  //
+  // False when the binder is no longer listed (Remove binder): then nothing is
+  // listed, and its old folder is only marked as left.
+  bool _listAt(BinderSection section, String to, String id, {Map<String, String> chosen = const {}}) {
+    final from = section.path;
+    final fromKey = Notebook._key(from), toKey = Notebook._key(to);
+    _leftFolders[fromKey] = id;
+    _leftFolders.remove(toKey); // back in a folder it left
+    _renameSeq++;
+    if (_disposed || !identical(_binders[from], section)) return false;
+    bool isIn(String path) => Notebook._key(path).startsWith('$fromKey/');
+
+    for (final files in [_adoptedFiles, _autoPromoted, _pinned]) {
+      for (final e in files.entries.toList()) {
+        if (!isIn(e.value)) continue;
+        final now = chosen[e.key];
+        now != null && now == _movedPath(e.value, from, to) ? files[e.key] = now : files.remove(e.key);
+      }
+    }
+    _goneChosen.removeWhere((_, path) => isIn(path));
+    _forgetPagesAt(from);
+
+    final away = BinderSection._(to, BinderStatus.unavailable, binder: section.binder, missing: true, reason: section.reason)
+      ..saved = section.saved
+      ..lastEdited = section.lastEdited
+      ..returnTo = section.returnTo
+      ..fallbackId = section.fallbackId;
+    final entries = _binders.entries.toList();
+    _binders.clear();
+    for (final e in entries) {
+      identical(e.value, section) ? _binders[to] = away : _binders[e.key] = e.value;
+    }
+    _binderIds
+      ..remove(fromKey)
+      ..[toKey] = id;
+    if (_coverPath == from) _coverPath = to;
+    if (_coverTypingPath == from) _coverTypingPath = to;
+    if (_coverPending.remove(fromKey) case final waiting?) (_coverPending[toKey] ??= []).addAll(waiting);
+    _carryOwed(from, to);
+
+    _dropLastDeletedIn(from);
+    _dropLandedIn(from);
+    _asidePending.removeWhere((r) => r.loc == from); // they only wait to be deleted: the folder stays
+    _pendingCopies.removeWhere(isIn);
+    _candidateReads.removeWhere((path, _) => isIn(path));
+    _movePublish.removeWhere((key, _) => key.startsWith('$fromKey/'));
+    _owedStuck.removeWhere((key, _) => key.startsWith('$fromKey/'));
+    _assetsSeen.removeWhere((key, _) => key.startsWith('$fromKey/'));
+    _strayWatch.removeWhere((key, _) => key.startsWith('$fromKey/'));
+    _binderText.remove(fromKey);
+    _ownKeptTemps.remove(fromKey);
+    _realKeys.remove(fromKey);
+    _rehomeNotes.remove(fromKey);
+    _alsoIn = {..._alsoIn}..remove(fromKey);
+    _movedTo = {..._movedTo}..remove(fromKey);
+    _coverDelay.remove(fromKey);
+    _coverHalted.remove(fromKey);
+    _coverTimers.remove(fromKey)?.cancel();
+    _asideTimers.remove(fromKey)?.cancel();
+    for (final key in _debounce.keys.toList()) {
+      if (key.startsWith('$fromKey/') || key == 'copies:$fromKey') _debounce.remove(key)?.cancel();
+    }
+    _trackerForget(from);
+    _inboxForget(from);
+    return true;
+  }
+
+  // The attachments a failed Undo still owes to pages of the binder: a set-aside in
+  // the folder moved with it, and nothing else looks for one.
+  void _carryOwed(String from, String to) {
+    for (final d in _assetsOwed) {
+      for (final id in d._assetsLeft) {
+        final dir = d._assets[id];
+        final rec = d._records[id];
+        final path = dir == null ? null : _movedPath(dir.path, from, to);
+        if (path != null) {
+          d._assets[id] = Directory(path);
+          if (d._keepTrash.remove(dir!.path)) d._keepTrash.add(path);
+        }
+        if (rec == null || (path == null && rec.loc != from)) continue;
+        d._records[id] = _AsideRecord(
+          pageId: rec.pageId,
+          title: rec.title,
+          loc: rec.loc == from ? to : rec.loc,
+          dir: path == null ? rec.dir : Directory(path),
+          inPlace: rec.inPlace,
+          identities: rec.identities,
+        );
+      }
+    }
+  }
+
+  // Whether the binder file [file], which isn't there, is only not downloaded: a
+  // stub stands for it. Then it is asked for.
+  Future<bool> _binderFileAway(String file) async {
+    if (!hasStub(file)) return false;
+    await _read(file);
+    return true;
+  }
+
+  // Looks for every binder whose folder isn't there, once.
+  Future<void> _findMissing() async {
+    if (!_binders.values.any((b) => b.missing)) return;
+    try {
+      await _queued(() async {
+        for (final b in _binders.values.toList()) {
+          if (b.missing) await _findRenamed(b);
+        }
+      });
+    } on Object catch (e) {
+      debugPrint('Looking for renamed binder folders failed: $e');
+    }
+  }
+
+  // Whether something only this session knows is tied to the folder [path]: a
+  // delete that isn't settled, a page being opened, moved or put back, or the open
+  // page's edits that aren't saved. Then the binder's folder stays the one listed.
+  bool _tiedTo(String path) {
+    bool of(DeletedPages d) => d._location == path || d._locations.containsValue(path);
+    final last = _lastDeleted;
+    if ((last != null && of(last)) || _held.any(of) || _undoRuns.values.any(of) || _undoing.keys.any(of)) return true;
+    if (_openingLoc == path || _retryingOwed || _leaving > 0) return true;
+    if (_loc.entries.any((e) => e.value == path && (_isBusy(e.key) || _deleting.containsKey(e.key)))) return true;
+    final open = _openIn(path);
+    return open != null &&
+        (_preview != null || _pendingSave != null || (_saveTimer?.isActive ?? false) || (_trouble.isTrouble && _trouble.pageId == open));
+  }
+
+  // The open page, when it is one of the folder [path], also while that is away.
+  String? _openIn(String path) {
+    final id = currentId;
+    return id != null && (_loc[id] == path || (_loc[id] == null && _orphanLoc == path)) ? id : null;
+  }
+
+  // Looks beside the old folder of the missing binder [section] for the one that
+  // holds it now, by the binder's id: another device renamed the folder, or this
+  // one stopped between the move and the save of the list. Acts only when exactly
+  // one folder there has the id and every other could be read; otherwise the
+  // binder stays "not found" and the next folder check looks again. Runs in a
+  // `_checking` job. Reads only, apart from the list itself.
+  Future<void> _findRenamed(BinderSection section) async {
+    final from = section.path;
+    final id = _binderIds[Notebook._key(from)];
+    bool may() =>
+        !_disposed &&
+        !_exiting &&
+        _settingsHeld == null &&
+        id != null &&
+        section.missing &&
+        section._hold == null &&
+        section.pending.isEmpty &&
+        !_pullOnly(from) &&
+        identical(_binders[from], section) &&
+        _binderIds[Notebook._key(from)] == id &&
+        !_editKeptFor(from) &&
+        !_tiedTo(from) &&
+        !Directory(from).existsSync();
+    if (!may() || !await _nothingKeptFor(from)) return;
+    final to = await _folderWithId(id!, from);
+    if (to == null || !may() || _pullOnly(to) || _nameKeptByList(to)) return;
+    final claim = _claimFolder(to, _FolderUse.adding);
+    if (claim == null) return;
+    try {
+      final chosen = await _chosenAt(from, to);
+      if (chosen == null) return; // one of them can't be read now
+      if (await _lockRunUngated(Directory(to), () => _idOnDisk(Directory(to))) != id || !may()) return;
+      final open = _openIn(from);
+      final placed = {
+        for (final e in _heldPlacement.entries)
+          if (_loc[e.key] == from) e.key: e.value,
+      };
+      if (open != null) _disposeCurrent(); // it has no edits; it is opened again below
+      _listAt(section, to, id, chosen: chosen);
+      _syncReadOnly();
+      _rebuildTree();
+      _syncWatchers();
+      await icloud?.bookmarkCreated(to);
+      await _saveSettings();
+      await _binderBack(to);
+      placed.forEach((page, place) {
+        if (_loc[page] == to) _heldPlacement.putIfAbsent(page, () => place);
+      });
+      _cloudReleased(from);
+      if (open != null) await _openAgainAt(open, to);
+    } finally {
+      claim.release();
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  // Opens [page] in the folder [path], where it is now, or another page when that
+  // fails; one the user opened meanwhile stays.
+  Future<void> _openAgainAt(String page, String path) async {
+    if (_disposed || _current != null || _openingId != null) return;
+    try {
+      if (_loc[page] == path) await _openFresh(page);
+    } on _OpenSuperseded {
+      return;
+    } on Object catch (e) {
+      debugPrint('Opening page $page in its renamed folder failed: $e');
+    }
+    if (_disposed || _current != null || _openingId != null) return;
+    try {
+      await _openFallback(path);
+    } on Object catch (e) {
+      debugPrint('Opening a page after its folder was renamed failed: $e');
+    }
+  }
+
+  // Whether a listed binder, a standalone folder or a default folder is at [path].
+  bool _nameKeptByList(String path) {
+    final key = Notebook._key(path);
+    bool at(String? p) => p != null && Notebook._key(_normalizePath(p)) == key;
+    return _binders.keys.any(at) ||
+        _folders.keys.any(at) ||
+        at(defaultFolderPath) ||
+        at(defaultBinderFolderPath) ||
+        at(settings?.defaultPageFolder);
+  }
+
+  // Whether recovery surely keeps nothing for [path]. No while a new folder is
+  // being named: reading would make what that one read stale, and waiting for it
+  // here, inside a queued job, could wait for ever.
+  Future<bool> _nothingKeptFor(String path) async {
+    if (_namers > 0) return false;
+    try {
+      return await inNamingTurn(() async => !((await _reservationsForNames())?.reserves(path) ?? false));
+    } on NotebookException {
+      return false;
+    }
+  }
+
+  // The one folder beside [from] that holds the binder [id], or null: none, more
+  // than one, or one of them can't be told now (not listed, not read, not
+  // downloaded, or more of them than Noted looks at).
+  Future<String?> _folderWithId(String id, String from) async {
+    final parent = File(from).parent.path;
+    final folders = <String>[];
+    try {
+      await for (final e in (folderSeams.list ?? (Directory d) => d.list(followLinks: false))(Directory(parent))) {
+        if (e is Directory && !_notABinderFolderName(_folderName(e.path))) folders.add(_normalizePath(e.path));
+      }
+    } on FileSystemException catch (e) {
+      debugPrint('Listing $parent for a renamed binder failed: ${e.message}');
+      return null;
+    }
+    if (folders.length > _folderCap) return null;
+    String? found;
+    var sure = true;
+    for (final path in folders) {
+      if (_disposed) return null;
+      final file = '$path${Platform.pathSeparator}$binderFileName';
+      if (await FileSystemEntity.type(file, followLinks: false) != FileSystemEntityType.file) {
+        if (await _binderFileAway(file)) sure = false; // the others are still asked for
+        continue;
+      }
+      final read = await _readCandidate(file);
+      if (read.failed) {
+        sure = false;
+      } else if (read.id == id) {
+        if (found != null) return null;
+        found = path;
+      }
+    }
+    return sure ? found : null;
+  }
+
+  // The files chosen for pages in the folder [from], as they are in [to] and only
+  // while each still holds its page, by page id. Null when one can't be read now.
+  Future<Map<String, String>?> _chosenAt(String from, String to) async {
+    final out = <String, String>{};
+    for (final e in [..._adoptedFiles.entries, ..._pinned.entries]) {
+      final path = _movedPath(e.value, from, to);
+      if (path == null || out.containsKey(e.key)) continue;
+      switch (await _read(path)) {
+        case final StoredBytes b:
+          try {
+            if (readPage(b.pageText).id == e.key) out[e.key] = path;
+          } on Object {
+            // Not this page now: the choice ends, as it does while the folder is there.
+          }
+        case StoredMissing():
+          break;
+        case StoredNotDownloaded() || StoredFailed():
+          return null;
+      }
+    }
+    return out;
+  }
+
   // The binder id recorded for [folder] now, captured when a job is queued.
   String? _recordedAt(Directory folder) => _binderIds.isEmpty ? null : _binderIds[Notebook._key(_normalizePath(folder.path))];
 
@@ -632,4 +941,12 @@ extension NotebookFolders on Notebook {
   /// Records [id] for [path], as listing a binder there does.
   @visibleForTesting
   void recordBinderIdForTest(String path, String id) => _binderIds[Notebook._key(_normalizePath(path))] = id;
+
+  /// The binder id recorded for the listed folder [path].
+  @visibleForTesting
+  String? binderIdForTest(String path) => _binderIds[Notebook._key(_normalizePath(path))];
+
+  /// The binder id `binders.json` holds on disk for the folder [path].
+  @visibleForTesting
+  String? savedBinderIdForTest(String path) => _savedIds[Notebook._key(_normalizePath(path))];
 }
