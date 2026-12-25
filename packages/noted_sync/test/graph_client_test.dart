@@ -13,6 +13,30 @@ import 'fake_graph.dart';
 import 'helpers.dart';
 
 void main() {
+  test('an item is found by its name in a folder with one request, and is null '
+      'when it is not there', () async {
+    final fake = await FakeGraph.start();
+    addTearDown(fake.close);
+    fake.addFile('Noted/Trips/noted-binder.json', [1, 2]);
+    final graph = GraphClient(
+      origin: fake.origin,
+      token: ({bool forceRefresh = false}) async => fake.expectedToken,
+    );
+    addTearDown(graph.close);
+    final trips = fake.idOf('Noted/Trips');
+    final found = await graph.childNamed(
+      FakeGraph.driveId,
+      trips,
+      'noted-binder.json',
+    );
+    expect(found!.id, fake.idOf('Noted/Trips/noted-binder.json'));
+    expect(fake.requests, hasLength(1));
+    expect(
+      await graph.childNamed(FakeGraph.driveId, trips, 'other 100%.json'),
+      isNull,
+    );
+  });
+
   late FakeGraph fake;
   late FakeClock clock;
   late Directory tmp;

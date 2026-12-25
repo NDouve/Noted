@@ -1,0 +1,81 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_sync/noted_sync.dart';
+
+import 'harness.dart';
+
+/// [retireCopy]: the end of a working copy.
+void main() {
+  late Harness h;
+
+  setUp(() async {
+    h = await Harness.create(rootName: 'Trips');
+    h.engine = h.newEngine(binderRoot: true);
+    h.fake
+      ..addFile('Trips/noted-binder.json', Harness.b('{}'))
+      ..addFile('Trips/a.canvas', Harness.b('a'))
+      ..addFile('Trips/b.canvas', Harness.b('b'));
+    expect((await h.round()).error, isNull);
+  });
+  tearDown(() => h.close());
+
+  Future<List<String>> retire() async => [
+    for (final p in await retireCopy(workingCopy: h.work, stateDir: h.state))
+      p.split(RegExp(r'[\\/]')).last,
+  ]..sort();
+
+  test('an untouched copy goes whole, with its state', () async {
+    expect(await retire(), isEmpty);
+    expect(h.work.existsSync(), isFalse);
+    expect(h.state.existsSync(), isFalse);
+    expect(await retire(), isEmpty, reason: 'made again');
+  });
+
+  test('a file the journal does not list, and one that was changed here, stay '
+      'and are named', () async {
+    h
+      ..write('mine.txt', 'mine')
+      ..write('own/deep.txt', 'mine')
+      ..write('a.canvas', 'changed');
+    File('${h.state.path}/base/note').writeAsStringSync('mine');
+    expect(await retire(), [
+      'a.canvas',
+      'deep.txt',
+      'journal.json',
+      'mine.txt',
+      'note',
+    ]);
+    expect(h.tree(), ['a.canvas', 'mine.txt', 'own/deep.txt']);
+    expect(h.read('a.canvas'), 'changed');
+  });
+
+  test('a journal that can not be read leaves everything', () async {
+    syncJournalFile(h.state).writeAsStringSync('{"v":1');
+    final before = h.tree();
+    expect(await retire(), containsAll(['a.canvas', 'journal.json']));
+    expect(h.tree(), before);
+  });
+
+  test('a link is never followed: not at the copy, not at a file in it', () async {
+    final elsewhere = await Directory.systemTemp.createTemp('retire');
+    addTearDown(() => elsewhere.delete(recursive: true));
+    for (final n in ['a.canvas', 'b.canvas']) {
+      File('${elsewhere.path}/$n').writeAsStringSync(n[0]);
+    }
+    // The copy's own folder is now a link to a folder with the same files.
+    await h.work.delete(recursive: true);
+    await Link(h.work.path).create(elsewhere.path);
+    addTearDown(() async {
+      if (FileSystemEntity.isLinkSync(h.work.path)) {
+        await Link(h.work.path).delete();
+      }
+    });
+    expect(await retire(), ['work']);
+    expect(elsewhere.listSync(), hasLength(2));
+  });
+}

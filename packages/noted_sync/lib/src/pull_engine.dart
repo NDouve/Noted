@@ -3,7 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:noted_core/noted_core.dart';
 
@@ -50,12 +52,19 @@ typedef HeldFile = ({
 class BinderCopy {
   const BinderCopy({
     required this.name,
+    required this.since,
     required this.listedAt,
     required this.files,
   });
 
   /// The folder's own name.
   final String name;
+
+  /// The folder held exactly this at every moment from [since] to [listedAt].
+  /// None is known while [since] is the later one: only a second listing with
+  /// nothing new shows that the first one's pages belong together. Several
+  /// folders were as their copies say at one moment when all these times overlap.
+  final DateTime since;
   final DateTime listedAt;
   final List<HeldFile> files;
 }
@@ -163,11 +172,14 @@ class PullEngine {
   /// bytes aren't checked: whoever reads them compares the identity.
   BinderCopy? get binderCopy {
     final j = _journal;
-    final at = j?.listedAt;
-    if (!binderRoot || j == null || at == null || j.applying) return null;
+    final at = j?.listedAt, since = j?.since;
+    if (!binderRoot || j == null || at == null || since == null || j.applying) {
+      return null;
+    }
     final view = _viewOf(j);
     return BinderCopy(
       name: j.map[rootItemId]?.name ?? '',
+      since: DateTime.fromMillisecondsSinceEpoch(since),
       listedAt: DateTime.fromMillisecondsSinceEpoch(at),
       files: [
         for (final d in view.desired.values) _held(d, j.files[d.key]),
@@ -347,6 +359,9 @@ class PullEngine {
     }
     _roundIssues.addAll(fetched.issues);
     _step('deltaFetched');
+    final got = _clock.now().millisecondsSinceEpoch;
+    final wasWhole = binderRoot && !j.applying && j.listedAt != null;
+    final before = wasWhole ? _contentOf(_viewOf(j), j) : null;
     if (binderRoot) j.applying = true;
     j.map = fetched.map;
     j.deltaLink = fetched.cursor;
@@ -369,7 +384,12 @@ class PullEngine {
     try {
       await _completeMoving();
       await _apply(view);
-      if (binderRoot && _question == null) await _finish(j, asked);
+      if (binderRoot && _question == null) {
+        final same = before != null && before == _contentOf(view, j);
+        final since = j.since;
+        // Never later than now, after the clock was set back.
+        await _finish(j, asked, same && since != null ? min(since, asked) : got);
+      }
     } finally {
       _issues = _roundIssues;
       _notify();
@@ -392,20 +412,32 @@ class PullEngine {
   }
 
   /// Records that the listing asked for at [asked] is applied whole.
-  Future<void> _finish(Journal j, int asked) async {
-    final before = j.listedAt;
+  Future<void> _finish(Journal j, int asked, int since) async {
+    final before = (j.listedAt, j.since);
     j
       ..applying = false
+      ..since = since
       ..listedAt = asked;
     try {
       await _save();
     } catch (_) {
       j
         ..applying = true
-        ..listedAt = before;
+        ..listedAt = before.$1
+        ..since = before.$2;
       rethrow;
     }
   }
+
+  /// What the binder's folder holds by [view], as one text to compare.
+  String _contentOf(RemoteView view, Journal j) => jsonEncode([
+    j.map[rootItemId]?.name,
+    [
+      for (final d in view.desired.values)
+        [d.item.name, d.item.id, d.item.cTag],
+    ]..sort((a, b) => a.first!.compareTo(b.first!)),
+    [...view.unusable]..sort(),
+  ]);
 
   Future<void> _save() => _store.save(_journal!);
 

@@ -14,6 +14,7 @@ export 'src/remote_item.dart';
 export 'src/journal.dart' show JournalUnreadable, RemoteEntry, syncJournalFile;
 export 'src/pull_engine.dart';
 export 'src/remote_tree.dart' show isSafeName;
+export 'src/retire.dart';
 export 'src/types.dart';
 export 'src/webdav/webdav_client.dart';
 export 'src/webdav/webdav_driver.dart';

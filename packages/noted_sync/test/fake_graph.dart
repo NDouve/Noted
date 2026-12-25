@@ -511,6 +511,20 @@ class FakeGraph implements RemoteFake {
     if (rest.isNotEmpty && rest[0] == 'root') {
       scopeId = driveRootId;
       tail = rest.length > 1 ? rest[1] : '';
+    } else if (rest.length == 3 &&
+        rest[0] == 'items' &&
+        rest[1].endsWith(':')) {
+      // An item by its name in a folder.
+      final parent = rest[1].substring(0, rest[1].length - 1);
+      scopeId = '';
+      for (final i in items.values) {
+        if (!i.gone &&
+            i.parent == parent &&
+            i.name.toLowerCase() == rest[2].toLowerCase()) {
+          scopeId = i.id;
+        }
+      }
+      tail = '';
     } else if (rest.length >= 2 && rest[0] == 'items') {
       scopeId = rest[1];
       tail = rest.length > 2 ? rest[2] : '';

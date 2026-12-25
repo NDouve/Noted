@@ -139,6 +139,24 @@ class GraphClient {
         await _getJson(_api([..._drive(driveId), 'items', itemId])),
       );
 
+  /// The item [name] directly in the folder [parentId], or null: one request,
+  /// however much the folder holds.
+  Future<RemoteItem?> childNamed(
+    String driveId,
+    String parentId,
+    String name,
+  ) async {
+    try {
+      return RemoteItem.fromJson(
+        await _getJson(
+          _api([..._drive(driveId), 'items', '$parentId:', name]),
+        ),
+      );
+    } on GraphNotFound {
+      return null;
+    }
+  }
+
   /// First page of a delta listing of [itemId]'s folder, or of the whole drive
   /// when [itemId] is null. Throws [GraphNotSupported] when the folder form
   /// isn't available (400 or 501 with a not-supported code).

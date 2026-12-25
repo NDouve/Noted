@@ -233,6 +233,10 @@ class Journal {
   /// asked for (ms since the epoch).
   int? listedAt;
 
+  /// With `binderRoot` only: since when the folder is known to hold what that
+  /// listing holds (ms since the epoch).
+  int? since;
+
   Map<String, dynamic> toJson() => {
     'v': 1,
     'endpoint': endpoint,
@@ -248,6 +252,7 @@ class Journal {
     'mismatches': mismatches,
     if (applying) 'applying': true,
     'listedAt': ?listedAt,
+    'since': ?since,
   };
 
   /// A path read from the journal is used for writes and deletes, so it must
@@ -309,6 +314,7 @@ class Journal {
     }
     out.applying = j['applying'] == true;
     out.listedAt = j['listedAt'] as int?;
+    out.since = j['since'] as int?;
     final link = out.deltaLink;
     if (link != null) {
       final u = Uri.tryParse(link);

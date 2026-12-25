@@ -160,6 +160,37 @@ void main() {
     expect(h.engine.binderCopy!.listedAt.isAfter(at), isTrue);
   });
 
+  test('a copy says since when it is known to be so: not from one listing, but '
+      'from a second one with nothing new', () async {
+    h.fake.addFile('Trips/a.canvas', b('a1'));
+    // Each listing takes a second.
+    h.fake.onAnyRequest = () => h.clock.advance(const Duration(seconds: 1));
+    Future<bool> known() async {
+      expect((await h.round()).error, isNull);
+      final c = h.engine.binderCopy!;
+      return !c.since.isAfter(c.listedAt);
+    }
+
+    expect(await known(), isFalse);
+    expect(await known(), isTrue);
+    final since = h.engine.binderCopy!.since;
+    h.engine = h.newEngine(binderRoot: true);
+    expect(await known(), isTrue);
+    expect(h.engine.binderCopy!.since, since, reason: 'kept over a restart');
+    h.fake.replaceFile('Trips/a.canvas', b('a2'));
+    expect(await known(), isFalse);
+    expect(await known(), isTrue);
+    expect(h.engine.binderCopy!.since.isAfter(since), isTrue);
+    h.fake.rename('Trips', 'Journeys');
+    expect(await known(), isFalse);
+    // The clock is set back: what is known starts anew, not in the future.
+    h.clock.advance(const Duration(days: -1));
+    await known();
+    expect(await known(), isTrue);
+    h.clock.advance(const Duration(days: -1));
+    expect(await known(), isTrue);
+  });
+
   test('a removed page leaves the copy at once, and its file when the guard '
       'question is answered', () async {
     h.fake
@@ -198,6 +229,7 @@ void main() {
             as Map<String, dynamic>;
     expect(journal.keys, isNot(contains('applying')));
     expect(journal.keys, isNot(contains('listedAt')));
+    expect(journal.keys, isNot(contains('since')));
     expect((journal['map'] as Map)[h.rootId]['n'], '');
     expect(
       (journal['map'] as Map)[h.fake.idOf('Trips/a.canvas')]['c'],
