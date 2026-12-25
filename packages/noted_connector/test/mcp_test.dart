@@ -53,7 +53,7 @@ void main() {
 
     test('initialize agrees on a version it knows, and offers tools only', () async {
       final c = await connected();
-      for (final (asked, given) in [('2025-11-25', '2025-11-25'), ('2025-06-18', '2025-06-18'), ('2099-01-01', '2025-11-25')]) {
+      for (final (asked, given) in [('2025-11-25', '2025-11-25'), ('2025-06-18', '2025-06-18'), ('2024-11-05', '2025-11-25'), ('2099-01-01', '2025-11-25')]) {
         final a = await c.send(
           {
             'id': 'one',

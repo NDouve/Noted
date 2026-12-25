@@ -78,6 +78,8 @@ void main() {
     final id = c.connectionId;
 
     await bench.restart();
+    // The second start reads what the first one compacted.
+    await bench.restart();
     expect(bench.store.state.connections[id]!.grants, {'b1': Permission.readAndFile});
     await reads(c);
     expect((await c.call('file_to_inbox', entry)).$1, 'already_filed');
