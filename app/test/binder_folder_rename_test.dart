@@ -726,6 +726,48 @@ void main() {
       expect(nb.binderMovedTo(at('Work')), isEmpty);
     });
 
+    test('renamed twice during one look for binders: the name in between is never shown as a second place', () async {
+      final nb = await started();
+      final b = await nb.createBinder();
+      // Read after it, by its name.
+      final zoo = Directory(at('Zoo'))..createSync();
+      File('${zoo.path}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'aaaaaaaaaaaaaaaa', title: 'Zoo', color: 'blue').write());
+      final listing = Completer<void>(), list = Completer<void>(), reading = Completer<void>(), read = Completer<void>();
+      nb.binderHook = (point, path) async {
+        if (point == 'root-list' && !listing.isCompleted) {
+          listing.complete();
+          await list.future;
+        }
+        if (point == 'candidate-read' && path.contains('Zoo') && !reading.isCompleted) {
+          reading.complete();
+          await read.future;
+        }
+      };
+      final noted = <String>{};
+      void look() {
+        for (final b in nb.binders) {
+          noted.addAll([...nb.binderAlsoIn(b.path), ...nb.binderMovedTo(b.path)]);
+        }
+      }
+
+      nb.addListener(look);
+      final pass = nb.discoverBinders();
+      await listing.future; // the pass took the binders listed now
+      expect(await nb.updateBinder(b.path, title: 'Work'), isTrue);
+      await nb.renameBinderFolderToTitle(b.path);
+      list.complete();
+      await reading.future; // it has read the folder under its second name
+      expect(await nb.updateBinder(at('Work'), title: 'Plans'), isTrue);
+      await nb.renameBinderFolderToTitle(at('Work'));
+      read.complete();
+      await pass;
+      look();
+      await nb.discoveryIdle;
+      look();
+      expect(folders(), ['Plans', 'Zoo']);
+      expect(noted, isEmpty);
+    });
+
     test('with the folders watched: renamed once, and a change from outside is seen in the new folder', () async {
       final nb = await started(watch: true);
       final b = await nb.createBinder();
