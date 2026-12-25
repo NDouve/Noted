@@ -240,7 +240,7 @@ void main() {
       expect(w.saved.field('choice')!.choices, hasLength(3), reason: 'one step');
     });
 
-    testWidgets('a choice: the arrows and a click pick; an exact name wins over the first in the list', (t) async {
+    testWidgets('a choice: the arrows and a click pick', (t) async {
       final w = await open(t, one(CollectionFieldType.choice));
       await w.click('r1', 'choice');
       await w.key(LogicalKeyboardKey.f2);
@@ -252,6 +252,30 @@ void main() {
       await t.tap(find.byKey(const ValueKey('collection-choice-lamp')), kind: PointerDeviceKind.mouse);
       await w.settle();
       expect((w.cell('r1', 'choice'), w.draft), ('Lamp', null));
+    });
+
+    testWidgets('a choice: an exact name wins over the first one in the list that has it', (t) async {
+      final w = await open(
+        t,
+        box(
+          {'r1': {}},
+          fields: [
+            {
+              'id': 'c',
+              'name': 'C',
+              'type': 'choice',
+              'options': [
+                {'id': 'jig', 'name': 'Jigsaw'},
+                {'id': 'saw', 'name': 'Saw'},
+              ],
+            },
+          ],
+        ),
+      );
+      await w.click('r1', 'c');
+      await w.type('saw');
+      await w.enter();
+      expect(w.cell('r1', 'c'), 'Saw');
     });
 
     testWidgets('a choice: the arrows scroll a long list', (t) async {
