@@ -35,7 +35,7 @@ typedef HeaderAction = ({
 /// The views of a box, its search and its record count, over the records.
 ///
 /// [actions] are between the search and the count, or in the menu that [onMore]
-/// opens when the box is narrow.
+/// opens when the box is narrow. That menu is there too when not all views fit.
 class CollectionHeader extends StatefulWidget {
   const CollectionHeader({
     super.key,
@@ -85,9 +85,9 @@ class CollectionHeader extends StatefulWidget {
   /// Opens the menu of the view that shows, below [at] (global).
   final ValueChanged<Rect>? onMenu;
 
-  /// Opens the one menu of a narrow header, below a place (global): the search
-  /// ([CollectionHeaderState.openSearch]), [actions], and the view's and the
-  /// headings' menus.
+  /// Opens the one menu of a header that is narrow or can't show all views,
+  /// below a place (global): the search ([CollectionHeaderState.openSearch]),
+  /// [actions], the views, and the view's and the headings' menus.
   final ValueChanged<Rect>? onMore;
   final List<HeaderAction> actions;
 
@@ -164,6 +164,9 @@ class CollectionHeaderState extends State<CollectionHeader> {
   final Map<String, GlobalKey> _tabKeys = {};
   List<Object?>? _tabShownFor;
 
+  // Where the row of tabs is cut, and whether they need a menu as they don't fit.
+  ({bool left, bool right, bool menu}) _tabsCut = (left: false, right: false, menu: false);
+
   // The search has the line of a narrow header.
   bool _isOpen = false;
 
@@ -238,6 +241,7 @@ class CollectionHeaderState extends State<CollectionHeader> {
           return Row(
             children: [
               Expanded(child: searching ? _searchField(context) : _tabs(context, narrow: narrow)),
+              if (widget.onMore case final more? when !narrow && _tabsCut.menu) _more(context, more, isMarked: false),
               if (widget.onSearch != null && !narrow)
                 SizedBox(width: (box.maxWidth * 0.28).clamp(90, 180), child: _searchField(context)),
               if (!narrow)
@@ -328,6 +332,11 @@ class CollectionHeaderState extends State<CollectionHeader> {
     );
   }
 
+  static double _buttonSize(BuildContext context) {
+    final metrics = NotedMetrics.of(context);
+    return metrics.touch ? metrics.touchTarget : 28;
+  }
+
   // [count] over 0 marks the button.
   Widget _button(
     BuildContext context,
@@ -340,7 +349,7 @@ class CollectionHeaderState extends State<CollectionHeader> {
   }) {
     final metrics = NotedMetrics.of(context), scheme = Theme.of(context).colorScheme;
     final isSet = count > 0;
-    final size = metrics.touch ? metrics.touchTarget : 28.0;
+    final size = _buttonSize(context);
     return Tooltip(
       message: label,
       excludeFromSemantics: true,
@@ -400,9 +409,9 @@ class CollectionHeaderState extends State<CollectionHeader> {
     showsCount: action.hasCount,
   );
 
-  // It is marked when anything in it is.
-  Widget _more(BuildContext context, ValueChanged<Rect> open) {
-    final set = widget.actions.where((action) => action.count > 0);
+  // It is marked when anything in it is, unless that has a button beside it.
+  Widget _more(BuildContext context, ValueChanged<Rect> open, {bool isMarked = true}) {
+    final set = widget.actions.where((action) => isMarked && action.count > 0);
     final states = set.map((action) => '${action.label}: ${action.state}').join(', ');
     return _menuButton(
       states.isEmpty ? 'Search and view' : 'Search and view. $states',
@@ -423,23 +432,77 @@ class CollectionHeaderState extends State<CollectionHeader> {
           box.maxWidth,
           for (final view in widget.views) ...[view.id, view.name],
         ]);
-        return SingleChildScrollView(
-          controller: _tabScroll,
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (final view in widget.views)
-                KeyedSubtree(
-                  key: _tabKeys.putIfAbsent(view.id, GlobalKey.new),
-                  child: _tab(context, view, narrow: narrow, room: box.maxWidth),
+        // The menu takes its width from the tabs. They are as wide without it,
+        // or they would fit and not fit in turn.
+        final menu = narrow || widget.onMore == null ? 0.0 : _buttonSize(context);
+        final room = box.maxWidth - (_tabsCut.menu ? 0 : menu);
+        return NotificationListener<ScrollMetricsNotification>(
+          onNotification: (note) => _tabsMoved(note.metrics, menu),
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (note) => _tabsMoved(note.metrics, menu),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                SingleChildScrollView(
+                  controller: _tabScroll,
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final view in widget.views)
+                        KeyedSubtree(
+                          key: _tabKeys.putIfAbsent(view.id, GlobalKey.new),
+                          child: _tab(context, view, narrow: narrow, room: room),
+                        ),
+                      if (add != null && !narrow)
+                        _menuButton('Add view', Icons.add_rounded, const ValueKey('collection-add-view'), add),
+                    ],
+                  ),
                 ),
-              if (add != null && !narrow)
-                _menuButton('Add view', Icons.add_rounded, const ValueKey('collection-add-view'), add),
-            ],
+                if (_tabsCut.left) _fade(context, isLeft: true),
+                if (_tabsCut.right) _fade(context, isLeft: false),
+              ],
+            ),
           ),
         );
       },
     );
+  }
+
+  // The tabs go on past this edge of their row.
+  Widget _fade(BuildContext context, {required bool isLeft}) {
+    final color = Theme.of(context).colorScheme.surfaceContainerLow;
+    final colors = [color, color.withValues(alpha: 0)];
+    return Positioned(
+      key: ValueKey('collection-tabs-cut-${isLeft ? 'left' : 'right'}'),
+      left: isLeft ? 0 : null,
+      right: isLeft ? null : 0,
+      top: 0,
+      bottom: 0,
+      width: NotedMetrics.of(context).space3,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(gradient: LinearGradient(colors: isLeft ? colors : colors.reversed.toList())),
+        ),
+      ),
+    );
+  }
+
+  // [menu] is the width of the button that is there while not all tabs fit.
+  bool _tabsMoved(ScrollMetrics tabs, double menu) {
+    final all = tabs.maxScrollExtent + tabs.viewportDimension;
+    final cut = (
+      left: tabs.extentBefore > 0.5,
+      right: tabs.extentAfter > 0.5,
+      menu: all > tabs.viewportDimension + (_tabsCut.menu ? menu : 0) + 0.5,
+    );
+    if (cut != _tabsCut) {
+      // Notifications can arrive during layout.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && cut != _tabsCut) setState(() => _tabsCut = cut);
+      });
+      WidgetsBinding.instance.scheduleFrame();
+    }
+    return false;
   }
 
   // Brings the shown view's tab and its menu into view when one of [now]
@@ -466,7 +529,7 @@ class CollectionHeaderState extends State<CollectionHeader> {
     final type = NotedTypography.of(context), metrics = NotedMetrics.of(context);
     final shown = view.id == widget.shown, menu = widget.onMenu, move = widget.onMove;
     final hasMenu = shown && menu != null && !narrow;
-    final most = math.max(48.0, room - (hasMenu ? (metrics.touch ? metrics.touchTarget : 28) : 0));
+    final most = math.max(48.0, room - (hasMenu ? _buttonSize(context) : 0));
     final plain = GestureDetector(
       excludeFromSemantics: true,
       onTapDown: (_) => widget.onShow(view.id),

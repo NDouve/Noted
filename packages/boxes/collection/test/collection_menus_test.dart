@@ -346,6 +346,52 @@ void main() {
       expect(t.renderObject<RenderParagraph>(name).didExceedMaxLines, isTrue);
     });
 
+    /// Whether the row of tabs shows that it goes on to the left and the right.
+    (bool, bool) cues(WidgetTester t) => (
+      _key('collection-tabs-cut-left').evaluate().isNotEmpty,
+      _key('collection-tabs-cut-right').evaluate().isNotEmpty,
+    );
+
+    testWidgets('that do not fit a new Equipment box are in its menu, with the new views, and show it', (t) async {
+      final data = CollectionStart.equipment.make();
+      await open(t, width: newCollectionBoxSize.width, data: data);
+      await w.clickAt(t.getCenter(find.byKey(recordTableKey)));
+      expect((isWhole(t, data.views.last.id), cues(t)), (false, (false, true)));
+      await openByKeys('collection-more');
+      expect(_shown(t).keys, containsAll(_newViewTools));
+      for (final view in data.views) {
+        expect(_key('menu-collection-view-${view.id}'), findsOneWidget, reason: view.name);
+      }
+      await choose('menu-collection-view-${data.views[2].id}');
+      expect((w.editor.view!.name, isWhole(t, data.views[2].id), cues(t)), ('By status', true, (true, true)));
+      await openByKeys('collection-more');
+      await choose('menu-${CollectionTool.addFormView.id}');
+      expect((w.saved.views.length, w.editor.isForm), (5, true));
+    });
+
+    testWidgets('have a menu of their own only where they do not fit, at any width', (t) async {
+      final two = changed(on(small).addView('Other', CollectionViewKind.table)).data;
+      final has = <bool>[];
+      for (var width = 400.0; width <= 1000; width += 20) {
+        // With two answers in turn this would not settle.
+        await open(t, width: width, data: two);
+        await w.click('r1', 'text');
+        await t.pumpAndSettle();
+        final more = _key('collection-more').evaluate().isNotEmpty;
+        final row = t.state<ScrollableState>(
+          find.descendant(
+            of: find.ancestor(of: _key('collection-view-v'), matching: find.byType(SingleChildScrollView)).first,
+            matching: find.byType(Scrollable),
+          ),
+        );
+        if (!more) expect((row.position.maxScrollExtent, cues(t)), (0, (false, false)), reason: '$width');
+        has.add(more);
+        await t.pumpWidget(const SizedBox());
+      }
+      expect((has.first, has.last), (true, false));
+      expect(has.lastIndexOf(true), has.indexOf(false) - 1, reason: 'one width where it goes');
+    });
+
     testWidgets('keep the keyboard when one is chosen with it', (t) async {
       await open(t, data: many);
       await w.click('r1', 'text');
