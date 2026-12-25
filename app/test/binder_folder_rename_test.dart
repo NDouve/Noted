@@ -495,15 +495,17 @@ void main() {
       final file = File('${shelf.path}$sep$binderFileName');
       final own = file.readAsStringSync();
       file.writeAsStringSync(Binder.create(id: 'bbbbbbbbbbbbbbbb', title: 'Other', color: 'blue').write());
-      await nb.checkFolders();
+      // A write there meets the other file, and the binder is held.
+      await expectLater(nb.lockRunForTest(b.path, () async {}), throwsA(anything));
+      expect(nb.binders.single.hold, BinderHold.otherBinder);
       await expectLater(
         nb.renameBinderFolderToTitle(b.path),
         throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'That binder is not available.')),
       );
       expect(shelf.existsSync(), isTrue);
       file.writeAsStringSync(own);
-      await nb.checkFolders();
-      expect(nb.binderFolderRenameReason(b.path), isNull);
+      await nb.checkBinderFile(file.path); // as the watcher does
+      await realIoUntil(() => nb.binderFolderRenameReason(b.path) == null, 'the binder to be its own again');
       await close(nb);
       expect(nb.binderFolderRenameReason(b.path)?.text, 'Noted is closing.');
 
