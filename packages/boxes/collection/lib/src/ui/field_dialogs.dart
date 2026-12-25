@@ -15,11 +15,15 @@ import 'dialog_parts.dart';
 const String _fieldGone = 'This field was deleted, so nothing was changed.';
 
 /// Edits the field [field]: its name, type, unit and choices. The name and the
-/// unit are written together when it is done, the others at once.
-Future<void> showFieldSettings(BuildContext context, CollectionEditor editor, String field) => showDialog<void>(
-  context: context,
-  builder: (_) => _FieldSettings(editor: editor, field: field),
-);
+/// unit are written together when it is done, the others at once. Nothing opens
+/// for a box that is gone from the screen.
+Future<void> showFieldSettings(BuildContext context, CollectionEditor editor, String field) async {
+  if (editor.hasLeft) return;
+  await showDialog<void>(
+    context: context,
+    builder: (_) => _FieldSettings(editor: editor, field: field),
+  );
+}
 
 /// Shows what giving the field [field] the type [to] would do, and does it when
 /// the user says so.
@@ -72,9 +76,12 @@ class _FieldSettingsState extends State<_FieldSettings> {
   void _done() {
     final field = _field;
     if (field == null) return Navigator.pop(context);
+    // A typed choice that wasn't added yet is meant too.
+    if ((field.type?.hasChoices ?? false) && !_addChoice()) return;
     // What wasn't touched here may have changed elsewhere since, and stays.
     final name = _name.text == _startName ? field.name : _name.text;
-    final unit = _unit.text == _startUnit ? field.unit : _unit.text;
+    final hasUnit = field.type == CollectionFieldType.number && _unit.text != _startUnit;
+    final unit = hasUnit ? _unit.text : field.unit;
     final problem = _editor.writeFromDialog((commands) => commands.editField(field.id, name: name, unit: unit));
     problem == null ? Navigator.pop(context) : setState(() => _problem = problem);
   }
@@ -83,12 +90,14 @@ class _FieldSettingsState extends State<_FieldSettings> {
   void _write(CollectionOutcome Function(CollectionCommands commands) change) =>
       setState(() => _problem = _editor.writeFromDialog(change));
 
-  void _addChoice() {
-    if (_choice.text.trim().isEmpty) return;
+  // False when the typed choice was refused, and stays.
+  bool _addChoice() {
+    if (_choice.text.trim().isEmpty) return true;
     final problem = _editor.writeFromDialog((commands) => commands.addChoice(widget.field, _choice.text));
     setState(() => _choiceProblem = problem);
     if (problem == null) _choice.clear();
     _choiceFocus.requestFocus();
+    return problem == null;
   }
 
   Future<void> _renameChoice(CollectionChoice choice) async {
@@ -116,9 +125,9 @@ class _FieldSettingsState extends State<_FieldSettings> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => BoxListener(
     listenable: _editor,
-    builder: (context, _) {
+    builder: (context) {
       final field = _field, metrics = NotedMetrics.of(context), type = NotedTypography.of(context);
       final gap = SizedBox(height: metrics.space3);
       return CollectionDialog(

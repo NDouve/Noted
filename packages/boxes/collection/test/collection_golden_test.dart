@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_collection/noted_box_collection.dart';
+import 'package:noted_box_collection/src/ui/table_selection.dart';
 
 import 'collection_ui_support.dart';
 import 'model_test_support.dart';
@@ -80,6 +81,21 @@ final CollectionData _tools = box(
     ],
   },
 );
+
+/// [_tools] with a filter, one rule of which no longer fits.
+final CollectionData _filtered = changed(
+  on(_tools).setFilter(
+    'v',
+    const CollectionFilter(
+      match: CollectionFilter.matchAny,
+      rules: [
+        CollectionRule('power', 'ge', value: 12),
+        CollectionRule('name', 'before', value: '2026-01-01'),
+        CollectionRule('kind', 'anyOf', value: ['saw', 'lamp']),
+      ],
+    ),
+  ),
+).data;
 
 Future<void> _loadFonts() async {
   final loader = FontLoader('Inter');
@@ -155,6 +171,75 @@ void main() {
       await t.pump(const Duration(milliseconds: 400));
       await t.pump();
       await matches('phone_$look');
+    }, skip: skip);
+
+    /// The settled box with [tool] run on the active cell r1.[field].
+    Future<CollectionWorld> ran(
+      WidgetTester t,
+      CollectionTool tool, {
+      String field = 'power',
+      Size size = const Size(520, 420),
+      Size window = const Size(560, 460),
+      bool touch = false,
+    }) async {
+      final w = await open(t, _filtered, size: size, window: window, touch: touch);
+      await w.clickAt(w.heading('name'));
+      w.editor.select(TableSelection(0, w.editor.columnOf(field)));
+      await w.settle();
+      await w.run(tool);
+      await t.pumpAndSettle();
+      return w;
+    }
+
+    testWidgets('an open record, $look', (t) async {
+      final w = await open(t, _tools, size: const Size(560, 400), window: const Size(600, 460));
+      await w.click('r2', 'name');
+      await w.run(CollectionTool.openRecord);
+      await matches('record_$look');
+      await w.key(LogicalKeyboardKey.tab);
+      await w.key(LogicalKeyboardKey.tab);
+      await w.enter();
+      await matches('record_choice_$look');
+    }, skip: skip);
+
+    testWidgets('a form on a phone, $look', (t) async {
+      final form = changed(on(_tools).addView('Form', CollectionViewKind.form));
+      final w = CollectionWorld(t, form.data, size: const Size(330, 380));
+      w.module.showsView(w.id, form.item!);
+      await w.pump(window: const Size(370, 480), brightness: brightness, field: false, touch: true);
+      await matches('form_phone_$look');
+    }, skip: skip);
+
+    testWidgets('the filter, $look', (t) async {
+      await ran(t, CollectionTool.filter);
+      await matches('filter_$look');
+    }, skip: skip);
+
+    testWidgets('the sort, $look', (t) async {
+      await ran(t, CollectionTool.sort);
+      await matches('sort_$look');
+    }, skip: skip);
+
+    testWidgets('the fields, $look', (t) async {
+      await ran(t, CollectionTool.fields);
+      await matches('fields_$look');
+    }, skip: skip);
+
+    testWidgets('a field\'s settings on a phone, and a type change, $look', (t) async {
+      await ran(
+        t,
+        CollectionTool.fieldSettings,
+        field: 'kind',
+        size: const Size(330, 500),
+        window: const Size(360, 560),
+        touch: true,
+      );
+      await matches('settings_$look');
+      await t.tap(find.byKey(const ValueKey('collection-field-type')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Number').last);
+      await t.pumpAndSettle();
+      await matches('type_change_$look');
     }, skip: skip);
   }
 }

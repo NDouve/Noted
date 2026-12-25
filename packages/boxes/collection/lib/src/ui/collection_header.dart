@@ -277,6 +277,7 @@ class CollectionHeaderState extends State<CollectionHeader> {
       message: label,
       excludeFromSemantics: true,
       child: Semantics(
+        container: true,
         button: true,
         label: label,
         excludeSemantics: true,

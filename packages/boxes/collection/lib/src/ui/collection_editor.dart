@@ -19,8 +19,9 @@ import 'table_selection.dart';
 /// Said when a write can't reach the page now.
 const String collectionBlockedNotice = "This collection can't be changed now.";
 
-/// Said in a dialog whose box isn't on the screen any more.
-const String collectionLeftNotice = "The collection isn't open any more, so nothing was changed.";
+/// Said in a dialog whose box isn't on the screen any more, or can only be
+/// read.
+const String collectionLeftNotice = "The collection can't be changed from here any more, so nothing was changed.";
 
 /// Said when a text went to a new record, because its own cell is gone or was
 /// changed.
@@ -179,7 +180,8 @@ final class CollectionEditor extends ChangeNotifier {
     return problem;
   }
 
-  // The box is gone from the screen.
+  /// Whether the box is gone from the screen. Nothing can listen to it then.
+  bool get hasLeft => _hasLeft;
   bool _hasLeft = false;
 
   static final String _changedNotice = collectionRefusalMessage(CollectionRefusalReason.gone, const CollectionLimits());

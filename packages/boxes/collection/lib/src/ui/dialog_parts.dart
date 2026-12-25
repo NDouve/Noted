@@ -5,6 +5,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
@@ -84,6 +85,44 @@ class CollectionDialog extends StatelessWidget {
   }
 }
 
+/// Builds a dialog again when the [listenable] box changes. The box can change
+/// while the page is built, which is too late for that frame's dialog.
+class BoxListener extends StatefulWidget {
+  const BoxListener({super.key, required this.listenable, required this.builder});
+
+  final Listenable listenable;
+  final WidgetBuilder builder;
+
+  @override
+  State<BoxListener> createState() => _BoxListenerState();
+}
+
+class _BoxListenerState extends State<BoxListener> {
+  @override
+  void initState() {
+    super.initState();
+    widget.listenable.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    widget.listenable.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.persistentCallbacks) return setState(() {});
+    SchedulerBinding.instance
+      ..addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      })
+      ..scheduleFrame();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}
+
 /// A line that says something about what is above it.
 class DialogNote extends StatelessWidget {
   const DialogNote(this.text, {super.key, this.isProblem = false});
@@ -140,36 +179,44 @@ class PickField<T extends Object> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final metrics = NotedMetrics.of(context), body = NotedTypography.of(context).body;
-    Widget row(String label, IconData? icon) => Row(
-      children: [
-        if (icon != null) ...[Icon(icon, size: metrics.icon), SizedBox(width: metrics.space2)],
-        Expanded(
-          child: Text(label, style: body, maxLines: 1, overflow: TextOverflow.ellipsis),
-        ),
-      ],
+    // The whole height of the field can be tapped.
+    Widget row(String label, IconData? icon) => ConstrainedBox(
+      constraints: BoxConstraints(minHeight: metrics.touch ? metrics.touchTarget : 32),
+      child: Row(
+        children: [
+          if (icon != null) ...[Icon(icon, size: metrics.icon), SizedBox(width: metrics.space2)],
+          Expanded(
+            child: Text(label, style: body, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+        ],
+      ),
     );
-    return InputDecorator(
-      decoration: InputDecoration(labelText: label, enabled: onPicked != null),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<T>(
-          value: value,
-          hint: hint == null ? null : row(hint!, null),
-          disabledHint: value == null ? null : row(items.firstWhere((item) => item.value == value).label, null),
-          isExpanded: true,
-          isDense: true,
-          itemHeight: null,
-          items: [
-            for (final item in items)
-              DropdownMenuItem(
-                value: item.value,
-                child: Padding(
-                  padding: EdgeInsets.symmetric(vertical: metrics.space1),
-                  child: row(item.label, item.icon),
-                ),
-              ),
-          ],
-          selectedItemBuilder: (_) => [for (final item in items) row(item.label, item.icon)],
-          onChanged: onPicked == null ? null : (picked) => picked == null ? null : onPicked!(picked),
+    return MergeSemantics(
+      child: InputDecorator(
+        decoration: InputDecoration(
+          labelText: label,
+          enabled: onPicked != null,
+          contentPadding: EdgeInsets.only(top: metrics.space2),
+        ),
+        // It turns nothing, and hides the baseline: an icon's or another font's
+        // would move the line, and it can't be asked for while the items change.
+        child: RotatedBox(
+          quarterTurns: 0,
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<T>(
+              value: value,
+              // It takes a menu item's height also when it doesn't show.
+              hint: hint == null || value != null ? null : row(hint!, null),
+              disabledHint: value == null ? null : row(items.firstWhere((item) => item.value == value).label, null),
+              isExpanded: true,
+              itemHeight: null,
+              items: [
+                for (final item in items) DropdownMenuItem(value: item.value, child: row(item.label, item.icon)),
+              ],
+              selectedItemBuilder: (_) => [for (final item in items) row(item.label, item.icon)],
+              onChanged: onPicked == null ? null : (picked) => picked == null ? null : onPicked!(picked),
+            ),
+          ),
         ),
       ),
     );

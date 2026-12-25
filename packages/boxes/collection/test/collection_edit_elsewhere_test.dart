@@ -38,6 +38,7 @@ final Map<String, CollectionOutcome Function(CollectionCommands on)> operations 
   'add a field': (on) => on.addField('New', CollectionFieldType.date, after: 'text', inView: 'v'),
   'rename a field': (on) => on.renameField('text', 'Renamed'),
   'set a unit': (on) => on.setUnit('number', 'kg'),
+  'set a name and a unit': (on) => on.editField('number', name: 'Weight', unit: 'kg'),
   'move a field': (on) => on.moveField('text', after: 'number'),
   'delete a field': (on) => on.deleteField('choice'),
   'change a type': (on) => on.changeType(on.typeChange('text', CollectionFieldType.choice)!),

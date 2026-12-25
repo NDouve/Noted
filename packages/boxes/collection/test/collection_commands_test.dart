@@ -242,6 +242,10 @@ void main() {
       expect(changed(commands.renameField('text', 'x' * 100)).data.fields.first.name, hasLength(100));
       expect(refusalOf(commands.setUnit('number', 'x' * 13)), CollectionRefusalReason.badUnit);
       expect(changed(commands.setUnit('number', 'x' * 12)).data.field('number')!.unit, hasLength(12));
+      expect(refusalOf(commands.editField('number', name: 'x', unit: 'x' * 13)), CollectionRefusalReason.badUnit);
+      expect(refusalOf(commands.editField('number', name: 'the text', unit: 'kg')), isNotNull);
+      expect(commands.editField('number', name: 'The number ', unit: ' W'), isA<CollectionUnchanged>());
+      expect(changed(commands.editField('number', name: 'x', unit: ' ')).data.field('number')!.heading, 'x');
     });
 
     test('a renamed field or choice, a move and a view change no record', () {

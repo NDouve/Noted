@@ -251,9 +251,9 @@ class _FilterDialogState extends State<_FilterDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => BoxListener(
     listenable: _editor,
-    builder: (context, _) {
+    builder: (context) {
       if (!identical(_counted, _data) && !(_wait?.isActive ?? false)) _count();
       final metrics = NotedMetrics.of(context), total = _data.records.length;
       final isFull = _rules.length >= _limits.rules;
@@ -371,7 +371,9 @@ class _FilterDialogState extends State<_FilterDialog> {
                     SizedBox(height: metrics.space2),
                     if (beside)
                       Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        // The lines under both are level, unless one says why
+                        // its text can't be used.
+                        crossAxisAlignment: draft.problem == null ? CrossAxisAlignment.end : CrossAxisAlignment.start,
                         children: [
                           Expanded(child: asks),
                           SizedBox(width: metrics.space2),
@@ -546,9 +548,9 @@ class _SortDialogState extends State<_SortDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => BoxListener(
     listenable: _editor,
-    builder: (context, _) {
+    builder: (context) {
       final isFull = _sorts.length >= _limits.sorts;
       return CollectionDialog(
         title: 'Sort "${_data.view(widget.view)?.name ?? ''}"',
@@ -676,9 +678,9 @@ class _FieldsDialogState extends State<_FieldsDialog> {
       setState(() => _problem = _editor.writeFromDialog(change));
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => BoxListener(
     listenable: _editor,
-    builder: (context, _) {
+    builder: (context) {
       final data = _editor.data, view = data.view(widget.view);
       final fields = [
         if (_isBox)
