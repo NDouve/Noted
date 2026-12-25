@@ -282,10 +282,10 @@ void main() {
   });
 
   group('toolbar layout data', () {
-    test('Tabs: Home, Insert, Draw, View, and Sheet and Plan for their boxes; Undo/Redo and Search outside them', () {
+    test('Tabs: Home, Insert, Draw, View, and Sheet, Plan and Photos for their boxes; Undo/Redo and Search outside them', () {
       const l = tabbedToolbarLayout;
-      expect(l.tabs.map((t) => t.label), ['Home', 'Insert', 'Draw', 'View', 'Sheet', 'Plan']);
-      expect(l.tabs.map((t) => t.whileEnabled), [false, false, false, false, true, true]);
+      expect(l.tabs.map((t) => t.label), ['Home', 'Insert', 'Draw', 'View', 'Sheet', 'Plan', 'Photos']);
+      expect(l.tabs.map((t) => t.whileEnabled), [false, false, false, false, true, true, true]);
       expect(l.leading, [
         ['canvas.undo', 'canvas.redo'],
       ]);
