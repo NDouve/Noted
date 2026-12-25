@@ -331,7 +331,7 @@ class AppMenuBarState extends State<AppMenuBar> {
           id: AppCommands.helpShortcuts,
           label: 'Keyboard shortcuts',
           icon: Icons.keyboard_rounded,
-          invoke: () => showShortcutsDialog(context, _shortcutRegistries()),
+          invoke: () => showShortcutsDialog(context, _shortcutRegistries(), widget.canvas.value),
         ),
       );
     final ms = widget.microsoft;
@@ -372,7 +372,7 @@ class AppMenuBarState extends State<AppMenuBar> {
   List<CommandRegistry?> _shortcutRegistries() {
     final header = _headerRegistry();
     // The header registry is read now and not kept.
-    final rows = [widget.canvas.value, header, ..._appRegistries];
+    final rows = [header, ..._appRegistries];
     Future<void>.microtask(header.dispose);
     return rows;
   }
