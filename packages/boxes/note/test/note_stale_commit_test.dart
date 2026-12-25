@@ -319,7 +319,11 @@ void main() {
 
     String? inline() {
       final delta = ((live().data!.decode()! as Map)['document'] as Map)['children'][0]['data']['delta'] as List;
-      return [for (final op in delta) ((op as Map)['attributes'] as Map?)?['formula']].nonNulls.join(',');
+      // Two of one formula side by side are one run of two characters.
+      return [
+        for (final op in delta)
+          if (((op as Map)['attributes'] as Map?)?['formula'] case final f?) ...List.filled((op['insert'] as String).length, f),
+      ].join(',');
     }
 
     testWidgets('inline: committed once, then changed by Done', (t) async {
