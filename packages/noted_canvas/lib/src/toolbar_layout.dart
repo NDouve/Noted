@@ -378,7 +378,9 @@ const ToolbarLayout planTools = [
 ];
 
 /// The commands that act on the active Collection box: in the toolbar while
-/// there is one, and in its context menu.
+/// there is one, and in its context menu. The others of its commands are in the
+/// menus of the box: a field's in its heading's, a view's in its tab's, and all
+/// in the one of a narrow box.
 const ToolbarLayout collectionTools = [
   ['noted.collection.cut', 'noted.collection.copyCells', 'noted.collection.paste', 'noted.collection.clearCells'],
   [
@@ -388,35 +390,16 @@ const ToolbarLayout collectionTools = [
     'noted.collection.moveRecordUp',
     'noted.collection.moveRecordDown',
   ],
+  // A link has no other way to it with the keyboard.
   ['noted.collection.openRecord', 'noted.collection.openLink'],
   [
     'noted.collection.search',
     'noted.collection.filter',
     'noted.collection.sort',
-    'noted.collection.sortAscending',
-    'noted.collection.sortDescending',
-    'noted.collection.clearSort',
     'noted.collection.group',
     'noted.collection.fields',
   ],
-  [
-    'noted.collection.addField',
-    'noted.collection.fieldSettings',
-    'noted.collection.renameField',
-    'noted.collection.moveFieldLeft',
-    'noted.collection.moveFieldRight',
-    'noted.collection.hideField',
-    'noted.collection.deleteField',
-  ],
-  [
-    'noted.collection.addView',
-    'noted.collection.addCardsView',
-    'noted.collection.addFormView',
-    'noted.collection.renameView',
-    'noted.collection.moveViewLeft',
-    'noted.collection.moveViewRight',
-    'noted.collection.deleteView',
-  ],
+  ['noted.collection.addField', 'noted.collection.fieldSettings'],
 ];
 
 /// The commands that act on the box being worked in, for its context menu. A

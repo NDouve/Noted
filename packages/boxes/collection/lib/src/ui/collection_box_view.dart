@@ -1204,10 +1204,31 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     _afterFrame(() {
       _syncActive();
       unawaited(
-        _menu(at, items, (id) => run(CollectionTool.values.byName(id))),
+        _menu(
+          at,
+          items,
+          (id) => id == _field
+              ? fieldMenu(at)
+              : id.startsWith(_show)
+              ? _editor.showView(id.substring(_show.length))
+              : run(CollectionTool.values.byName(id)),
+        ),
       );
     });
   }
+
+  static const String _field = 'field';
+
+  // The active field's menu, for the keyboard, which can't open it at its heading.
+  List<PopupMenuEntry<String>> get _fieldItem => [
+    if (_editor.activeField case final field?)
+      NotedMenuItem(
+        key: const ValueKey('menu-collection-field'),
+        value: _field,
+        label: 'Field "${field.name}"…',
+        icon: Icons.view_column_outlined,
+      ),
+  ];
 
   static const Map<CollectionTool, CollectionViewKind> _viewKinds = {
     CollectionTool.addView: CollectionViewKind.table,
@@ -1225,13 +1246,21 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     _item(CollectionTool.renameView),
     _item(CollectionTool.moveViewLeft),
     _item(CollectionTool.moveViewRight),
+    // Cards have no headings whose menu has it.
+    if (_editor.isCards) _item(CollectionTool.clearSort),
     const NotedMenuDivider(),
     _item(CollectionTool.deleteView, isDestructive: true),
   ];
 
   void _addViewMenu(Rect at) => _headerMenu(at, () => _newViews(isAlone: true));
 
-  void _viewMenu(Rect at) => _headerMenu(at, () => _viewItems);
+  void _viewMenu(Rect at) => _headerMenu(
+    at,
+    () => [
+      ..._viewItems,
+      if (_editor.activeField != null) ...[const NotedMenuDivider(), ..._fieldItem],
+    ],
+  );
 
   // The header's buttons of the shown view.
   List<CollectionTool> get _viewTools => [
@@ -1241,7 +1270,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     CollectionTool.fields,
   ];
 
-  // Everything of a narrow header, and the settings of the active field.
+  // Everything of a narrow header, the views, and the menu of the active field.
   void _moreMenu(Rect at) => _headerMenu(
     at,
     () => [
@@ -1249,8 +1278,15 @@ class CollectionBoxViewState extends State<CollectionBoxView>
       for (final tool in _viewTools)
         _item(tool, label: _countOf(tool) == 0 ? null : '${tool.label}: ${_stateOf(tool)}', hasIcon: true),
       const NotedMenuDivider(),
-      if (_editor.activeField case final field?)
-        _item(CollectionTool.fieldSettings, label: 'Settings of "${field.name}"'),
+      for (final view in _editor.data.shownViews)
+        NotedMenuItem(
+          key: ValueKey('menu-collection-view-${view.id}'),
+          value: '$_show${view.id}',
+          label: view.name,
+          leading: MenuCheckMark(checked: view.id == _editor.view?.id),
+        ),
+      const NotedMenuDivider(),
+      ..._fieldItem,
       _item(CollectionTool.addField),
       const NotedMenuDivider(),
       ..._newViews(isAlone: false),

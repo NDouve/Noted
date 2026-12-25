@@ -783,11 +783,13 @@ void main() {
       expect(find.byKey(collectionSearchKey), findsNothing);
       expect(find.bySemanticsLabel('Search and view. Sort: 1 field'), findsOneWidget);
       await t.hit('more');
-      for (final label in ['Search records', 'Filter', 'Sort: 1 field', 'Fields', 'Settings of "The text"']) {
+      for (final label in ['Search records', 'Filter', 'Sort: 1 field', 'Fields', 'Field "The text"…']) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
       expect(find.text('Add form view'), findsOneWidget);
-      await t.tap(find.text('Settings of "The text"'));
+      await t.tap(find.text('Field "The text"…'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Field settings'));
       await t.pumpAndSettle();
       expect(t.widget<TextField>(_key('field-name')).controller!.text, 'The text');
       handle.dispose();

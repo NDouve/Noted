@@ -78,14 +78,39 @@ void main() {
     expect(c.page.nodes.single, page.nodes.single);
   });
 
-  testWidgets('the toolbars and the context menu name exactly the commands there are', (t) async {
+  testWidgets('the toolbars and the context menu have the commands of cells and records, not of the box\'s menus', (
+    t,
+  ) async {
     final commands = await pump(t);
     Set<String> collection(Iterable<String> ids) => {
       for (final id in ids)
         if (id.startsWith('noted.collection.')) id,
     };
     final registered = collection(commands.commands.map((command) => command.id));
-    expect(collectionTools.expand((g) => g).toSet(), registered.difference({CollectionCommandIds.insert}));
+    expect(registered.difference(collectionTools.expand((g) => g).toSet()), {
+      CollectionCommandIds.insert,
+      for (final tool in const [
+        // A heading's menu.
+        CollectionTool.sortAscending,
+        CollectionTool.sortDescending,
+        CollectionTool.clearSort,
+        CollectionTool.renameField,
+        CollectionTool.moveFieldLeft,
+        CollectionTool.moveFieldRight,
+        CollectionTool.hideField,
+        CollectionTool.deleteField,
+        // The menus of the views.
+        CollectionTool.addView,
+        CollectionTool.addCardsView,
+        CollectionTool.addFormView,
+        CollectionTool.renameView,
+        CollectionTool.moveViewLeft,
+        CollectionTool.moveViewRight,
+        CollectionTool.deleteView,
+      ])
+        tool.id,
+    });
+    expect(registered, containsAll(collectionTools.expand((g) => g)));
     expect(collection(boxTools.expand((g) => g)), collectionTools.expand((g) => g).toSet());
     for (final insert in [
       tabbedToolbarLayout.tabs.firstWhere((tab) => tab.id == 'insert').groups,
