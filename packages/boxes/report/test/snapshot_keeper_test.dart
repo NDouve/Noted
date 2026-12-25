@@ -71,6 +71,44 @@ void main() {
       text: _noRows,
       before: (rig) => rig.report.limits = const ReportLimits(rows: 1),
     );
+    // Also of a kind that this version doesn't draw: its rows only stay while the
+    // source can be read.
+    for (final (kind, name) in [('matrix', 'Matrix'), ('histogram', 'Histogram'), ('combo', 'Combo chart')]) {
+      final undrawn = visual('v', sumJson(chart: {'kind': kind, 'x': 'a', 'series': 'r'}), text: shownRows);
+      opens('leaves those of a $kind', [sheet(regions), undrawn], text: null);
+      opens('takes those of a $kind out when the Sheet is gone', [undrawn], text: name);
+      opens('takes those of a $kind out when the Sheet is encrypted', [
+        boxOf('s', 'noted.sheet', _sealedSheet, isEncrypted: true),
+        undrawn,
+      ], text: name);
+      opens(
+        'takes those of a $kind out when Sheets are not allowed',
+        [sheet(regions), undrawn],
+        text: name,
+        before: (rig) => rig.controller.fileDisallowedTypes = {'noted.sheet'},
+      );
+      opens(
+        'takes those of a $kind out when the source is too large',
+        [sheet(regions), undrawn],
+        text: name,
+        before: (rig) => rig.report.limits = const ReportLimits(rows: 1),
+      );
+      opens(
+        'leaves those of a $kind when Sheets are switched off on this device',
+        [sheet(regions), undrawn],
+        text: null,
+        before: (rig) => rig.controller.disallowedTypes = {'noted.sheet'},
+      );
+      reportTest('takes those of a $kind out when its Sheet gets encrypted', [sheet(regions), undrawn], (rig) async {
+        final reader = rig.watch('v');
+        await rig.wait();
+        expect(reader.settled, isA<CannotDraw>());
+        expect(rig.snapshot('v'), shownRows);
+        rig.replace(boxOf('s', 'noted.sheet', _sealedSheet, isEncrypted: true, rev: 'r2'));
+        await rig.wait();
+        expect(rig.snapshot('v'), name);
+      });
+    }
     opens(
       'leaves them when Sheets are switched off on this device',
       [sheet(regions), stored],
@@ -466,6 +504,32 @@ void main() {
       owner,
       ofFile,
     ], (rig) async => expect(await settle(rig), isEmpty));
+    // Beside an encrypted one, a Visual that may be the one with the file.
+    void stays(String name, BoxRecord other, {void Function(ReportRig rig)? before}) =>
+        reportTest('not while $name may have the file', [sealedVisual, other, ofFile], (rig) async {
+          before?.call(rig);
+          expect(await settle(rig), isEmpty);
+          expect(rig.snapshot('f'), 'Slicer\nRegion: North');
+          final reader = rig.readSlicer('f');
+          await rig.wait();
+          expect((reader.settled! as SlicerBlocked).why, isA<SourceGone>());
+        });
+    stays('one that is off here', owner, before: (rig) => rig.controller.disallowedTypes = {'noted.visual'});
+    stays('one the page doesn\'t allow', owner, before: (rig) => rig.controller.fileDisallowedTypes = {'noted.visual'});
+    stays('one that can\'t be read', boxOf('v', 'noted.visual', 3));
+    stays(
+      'one with a file from a newer version',
+      visual('v', sumJson(source: {'kind': 'file', 'format': 'parquet', 'file': file})),
+    );
+    stays(
+      'the other version of one',
+      visual('v', sumJson()).withConflicts([BoxConflict.other(node: owner.toRaw(), at: 5)]),
+    );
+    reportTest('is cleared beside a Visual with another source', [
+      sealedVisual,
+      visual('v', sumJson()),
+      ofFile,
+    ], (rig) async => expect(await settle(rig), hasLength(1)));
     reportTest('not when its file is gone and no Visual is encrypted', [
       visual('v', sumJson()),
       ofFile,

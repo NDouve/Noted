@@ -2,11 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show scheduleMicrotask;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart' show BoxRecord;
 
 import '../data/chart_query.dart';
 import '../model/visual_snapshot.dart' show kindName;
@@ -213,7 +215,7 @@ class _SetupFieldState extends State<SetupField> {
       // Nothing can change while the tree is built.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final problem = widget.onDone(text, isLast: true);
-        if (problem != null && !isSaid) widget.notice?.call(_notTaken(widget.label, problem));
+        if (problem != null && !isSaid) _say(widget, problem);
       });
     }
     _end();
@@ -221,7 +223,12 @@ class _SetupFieldState extends State<SetupField> {
     super.dispose();
   }
 
-  static String _notTaken(String label, String problem) => '“$label” of the chart wasn\'t changed. $problem';
+  /// Says that the text of [field] wasn't taken, unless its box is gone.
+  static void _say(SetupField field, String problem) {
+    final box = field.canvas.page.node(field.boxId);
+    if (box is! BoxRecord || box.isSealed) return;
+    field.notice?.call('“${field.label}” of the chart wasn\'t changed. $problem');
+  }
 
   void _follow() {
     if (_text.text != widget.value) _text.value = TextEditingValue(text: widget.value, selection: _all(widget.value));
@@ -261,7 +268,9 @@ class _SetupFieldState extends State<SetupField> {
     if (!mounted || problem == null) return true;
     if (isLast && _said != _text.text) {
       _said = _text.text;
-      widget.notice?.call(_notTaken(widget.label, problem));
+      // A box that is being deleted is still there until its text is asked for.
+      final field = widget;
+      scheduleMicrotask(() => _say(field, problem));
     }
     _before = before;
     widget.canvas.addEditorCommit(_save, boxId: widget.boxId);

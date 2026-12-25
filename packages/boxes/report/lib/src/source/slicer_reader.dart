@@ -22,7 +22,11 @@ import 'visual_state.dart';
 /// What one Slicer has to pick from. The choices are those of the whole source,
 /// whatever other Slicers pick.
 final class SlicerReader extends SourceReader<SlicerData, SlicerState> {
-  SlicerReader(super.report);
+  SlicerReader(super.report, {this.isConflicted});
+
+  /// Whether the box with an id has another version waiting. The page's boxes
+  /// don't say it; null counts none as conflicted.
+  final bool Function(String boxId)? isConflicted;
 
   @override
   SlicerState blocked(VisualState why) => SlicerBlocked(why);
@@ -45,13 +49,28 @@ final class SlicerReader extends SourceReader<SlicerData, SlicerState> {
     return null;
   }
 
-  /// No Visual that can be read has the file. An encrypted one may have it, and
-  /// nobody can tell, so the pick is taken for values of an encrypted source.
+  /// No Visual that can be read has the file. When only an encrypted one can have
+  /// it, the pick is taken for values of an encrypted source. That clears it for
+  /// good, so not while a Visual that isn't encrypted may have the file.
   @override
-  VisualState get missing =>
-      report.boxes?.ofType(VisualCodec.id).any((box) => box.state == PageBoxState.encrypted) ?? false
-      ? const SourceEncrypted()
-      : const SourceGone(isFile: true);
+  VisualState get missing {
+    final visuals = report.boxes?.ofType(VisualCodec.id) ?? const <PageBox>[];
+    return visuals.any((box) => box.state == PageBoxState.encrypted) && !visuals.any(_mayHaveFile)
+        ? const SourceEncrypted()
+        : const SourceGone(isFile: true);
+  }
+
+  /// Whether [box] can have a file that isn't seen here.
+  bool _mayHaveFile(PageBox box) => switch (box.state) {
+    PageBoxState.off || PageBoxState.unreadable || PageBoxState.notAllowed => true,
+    PageBoxState.live =>
+      (isConflicted?.call(box.id) ?? false) ||
+          switch (box.data) {
+            VisualData(isNewer: true, source: null) => true,
+            _ => false,
+          },
+    PageBoxState.encrypted || PageBoxState.gone => false,
+  };
 
   @override
   Object questionOf(SlicerData data) => switch (data.field) {
