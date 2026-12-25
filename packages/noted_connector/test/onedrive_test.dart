@@ -257,6 +257,13 @@ void main() {
       await refused(c, OneDriveStorage.signedOut);
     });
 
+    test('holds too when Microsoft renews it and Graph still refuses: not an old copy as when it is out of reach', () async {
+      final c = await connected();
+      expect((await read(c)).$1, 'ok');
+      microsoft.graph.fail('/v1.0/', status: 401, times: 1000);
+      await refused(c, OneDriveStorage.signedOut);
+    });
+
     test('is over when the owner signs in to the same account: the folders and connections stay', () async {
       final c = await connected();
       microsoft.renewError = 'invalid_grant';
@@ -317,6 +324,17 @@ void main() {
       final (status, data) = await read(c);
       expect(status, 'ok');
       expect(data, allOf(contains('The tram is yellow.'), contains('minutes ago')));
+    });
+
+    test('folders that were never seen as they are at one moment give no answer', () async {
+      final c = await connected(folders: ['Noted/Trips', 'Noted/Taxes'], binders: ['b1', 'b2']);
+      expect((await read(c)).$1, 'ok');
+      clock.time = clock.time.add(const Duration(minutes: 5));
+      // One folder can't be asked about any more, and the other one changed since.
+      microsoft.graph
+        ..fail('/items/${microsoft.graph.idOf('Noted/Trips')}/', lose: true, times: 1000)
+        ..replaceFile('Noted/Taxes/$form.canvas', pageBytes(note(form, 'Form 12', 'Due in May.')));
+      await refused(c, OneDriveStorage.changing);
     });
 
     test('nothing can be chosen or allowed meanwhile, and the page says why', () async {
@@ -542,8 +560,7 @@ void main() {
     await choose('Noted/Trips');
     microsoft.graph.slow = (path) => path.endsWith('/content') ? go.future : Future.value();
     microsoft.graph.replaceFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is red.')));
-    final (status, _) = await read(c);
-    expect(status, 'storage_unavailable');
+    await refused(c, OneDriveStorage.loading);
     go.complete();
   });
 
