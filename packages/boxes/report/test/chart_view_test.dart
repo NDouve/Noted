@@ -131,6 +131,8 @@ void main() {
         final number = find.text('123,456,789,012.25 €', findRichText: true);
         final rect = t.getRect(number), box = t.getRect(find.byKey(chartKey));
         expect(box.contains(rect.topLeft) && box.contains(rect.bottomRight - const Offset(0.01, 0.01)), isTrue);
+        final text = t.renderObject<RenderBox>(number);
+        expect(text.size.width, greaterThanOrEqualTo(text.getMaxIntrinsicWidth(double.infinity)));
         expect(find.text('Sold'), findsOneWidget);
       }
       expect(find.bySemanticsLabel('Sold: 123,456,789,012.25 €'), findsOneWidget);

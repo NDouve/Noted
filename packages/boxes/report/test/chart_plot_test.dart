@@ -50,6 +50,12 @@ void main() {
       expect(data.series.map((one) => one.name), ['b · Sold', 'b · Sum of Costs', 'z · Sold', 'z · Sum of Costs']);
       expect([for (final point in data.points) (point.series, point.value)], [(0, 3), (1, 4), (2, 1), (3, 2)]);
       expect(data.valueTitle, '€, kg');
+      // Not in the order the rows have them.
+      final later = await ask(ChartKind.column, [
+        ['a', 'z', 1],
+        ['b', 'b', 3],
+      ], series: true);
+      expect(dataOf(later).series.map((one) => one.name), ['b', 'z']);
     });
 
     test('a count has no unit, unless it is given one', () async {
@@ -372,6 +378,7 @@ void main() {
       expect(plot.hit(plot.center), isNull);
       for (final direction in [0.1, 1.6, 3.1, 4.6]) {
         expect(plot.hit(plot.center + Offset.fromDirection(direction, 90)), 0);
+        expect(plot.ringOf(0).contains(plot.center + Offset.fromDirection(direction, 90)), isTrue);
       }
       expect(labelOf(plot, '1,234 €'), isNotNull);
     });

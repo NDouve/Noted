@@ -169,6 +169,9 @@ void main() {
     test('are the quarters or months of a bucket, never something between', () {
       final quarters = dateTicks(day(2023, 7), day(2024, 4), most: 8, bucket: DateBucket.quarter);
       expect(texts(quarters), ['Q3/2023', 'Q4', 'Q1/2024', 'Q2']);
+      // Also where there is room for every month.
+      final half = dateTicks(day(2024), day(2024, 6), most: 20, bucket: DateBucket.quarter);
+      expect(texts(half), ['Q1/2024', 'Q2']);
       final months = dateTicks(day(2024), day(2024, 3), most: 20, bucket: DateBucket.month);
       expect(texts(months), ['Jan/2024', 'Feb', 'Mar']);
       final weeks = dateTicks(day(2024), day(2024, 1, 15), most: 20, bucket: DateBucket.week);

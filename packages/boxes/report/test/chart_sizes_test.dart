@@ -155,6 +155,22 @@ void main() {
     }
   }
 
+  testWidgets('the names of bars are apart at every height', (t) async {
+    for (final count in [2, 3, 5, 8, 13, 30]) {
+      final asked = (await t.runAsync(
+        () => ask(ChartKind.bar, [
+          for (var i = 0; i < count; i++) ['Name $i', 'x', i],
+        ]),
+      ))!;
+      for (var height = 20.0; height <= 240; height += 5) {
+        final size = Size(300, height);
+        await t.pumpChart(asked, size: size);
+        final layout = t.state<ChartPlotState>(find.byType(ChartPlot)).plot;
+        _expectApart(layout.labels, layout.size, '$count bars, $size');
+      }
+    }
+  });
+
   for (final (type, rows) in [
     (
       FieldType.date,
