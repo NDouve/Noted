@@ -104,6 +104,20 @@ void main() {
     expect(await textOf(readNode(box.conflicts.single.node!, fallbackId: 'e') as BoxRecord), contains('mineTYPED'));
   });
 
+  testWidgets('over the same content at a newer data version: both versions stay', (t) async {
+    await open(t);
+    final raw = record.toRaw().text;
+    expect(raw, contains('"v":1'));
+    final theirs = readNode(RawJson.parse(raw.replaceFirst('"v":1', '"v":2')), fallbackId: 'e') as BoxRecord;
+    c.applyExternal(c.page.replaceNode(theirs), save: false);
+    await editor.insertTextAtCurrentSelection('TYPED');
+    await t.pumpAndSettle();
+    final box = reread();
+    expect(box.dataVersion, 1);
+    expect(await textOf(box), contains('mineTYPED'));
+    expect(box.conflicts.single.node, theirs.toRaw());
+  });
+
   // Invariant 3: an open formula never reaches the page but sealed, by Done.
   testWidgets('a formula in the equation dialog is registered nowhere, and a page that locks stores nothing of it', (t) async {
     await open(t);

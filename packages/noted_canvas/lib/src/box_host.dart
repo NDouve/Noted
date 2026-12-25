@@ -951,11 +951,6 @@ class _BoxHostState extends State<BoxHost> {
     final mine = commitBox(base, codec, data, device: c.deviceName, at: c.deviceName == null ? null : now);
     var page = c.page;
     final theirs = page.node(base.id)! as BoxRecord;
-    // Saved at a newer data version than this build reads: it stays as it is.
-    if (theirs.dataVersion > codec.dataVersion) {
-      _shown = mine;
-      return _placeBeside(c, theirs, mine, codec, now);
-    }
     // A sealed box records the module's last commit, which this one holds too.
     if (theirs.isSealed) {
       final raw = base.toRaw();
