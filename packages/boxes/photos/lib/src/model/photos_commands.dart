@@ -218,7 +218,7 @@ final class PhotosCommands {
   PhotosOutcome setScale(String photo, PhotoPoint a, PhotoPoint b, double meters) => _edit(() {
     final old = _photo(photo);
     if (!(meters > 0) || meters > PhotosLimits.scaleMeters) throw const _Refusal(PhotosRefusalReason.invalidLength);
-    final from = _inside(old, a), to = _inside(old, b);
+    final from = _inside(old, a, from: old.scale?.a), to = _inside(old, b, from: old.scale?.b);
     if (from.distanceTo(to) < PhotosLimits.scalePixels) throw const _Refusal(PhotosRefusalReason.scaleTooShort);
     final scale = changedJson(_partOf(old, 'scale', old.scale != null), {
       'a': from.json,
@@ -359,40 +359,61 @@ final class PhotosCommands {
     return _finish(data.withPhoto(photo, {'marks': marks}), created: [id]);
   });
 
-  /// Moves marks together, no farther than the edge of their photos.
+  /// Moves marks together, no farther than the edge of their photos. A mark a
+  /// file has outside its photo moves inwards only, and an axis that isn't moved
+  /// keeps its numbers.
   PhotosOutcome moveMarks(Iterable<String> marks, double dx, double dy) => _edit(() {
     if (!dx.isFinite || !dy.isFinite) throw const _Refusal(PhotosRefusalReason.outsidePhoto);
     final ids = _marks(marks);
+    // Zero is always between them: marks can lie outside, on both sides too.
     var left = double.negativeInfinity, top = left, right = double.infinity, bottom = right;
     for (final id in ids) {
       final photo = data.photoOfMark(id)!;
       for (final point in data.mark(id)!.points) {
-        left = math.max(left, -point.x);
-        top = math.max(top, -point.y);
-        right = math.min(right, photo.width - point.x);
-        bottom = math.min(bottom, photo.height - point.y);
+        left = math.max(left, math.min(0, -point.x));
+        top = math.max(top, math.min(0, -point.y));
+        right = math.min(right, math.max(0, photo.width - point.x));
+        bottom = math.min(bottom, math.max(0, photo.height - point.y));
       }
     }
-    // Stored marks can lie on both sides of a photo.
-    if (left > right || top > bottom) throw const _Refusal(PhotosRefusalReason.outsidePhoto);
     final by = PhotoPoint(roundTo(dx.clamp(left, right), 100), roundTo(dy.clamp(top, bottom), 100));
     if (by.x == 0 && by.y == 0) return const PhotosUnchanged();
     return _finish(
-      data.withMarks(
-        ids,
-        (mark) => changedJson(mark.json, {
-          'points': List<Object?>.unmodifiable([for (final point in mark.points) (point + by).rounded.json]),
-        }),
-      ),
+      data.withMarks(ids, (mark) {
+        final stored = mark.json['points']! as List<Object?>;
+        return changedJson(mark.json, {
+          'points': List<Object?>.unmodifiable([
+            for (final (index, point) in mark.points.indexed)
+              _movedJson(stored[index], PhotoPoint(_moved(point.x, by.x), _moved(point.y, by.y))),
+          ]),
+        });
+      }),
     );
   });
 
-  /// Moves the point [index] of a mark.
+  /// [from] moved [by], to 0.01; as it is when it doesn't move.
+  static double _moved(double from, double by) => by == 0 ? from : roundTo(from + by, 100);
+
+  /// [to], in the photo or no farther outside than [from] is.
+  static double _within(double from, double to, int size) =>
+      to.clamp(math.min(0.0, from), math.max(size.toDouble(), from));
+
+  /// The point [stored] is, at [to]: a number that stays is kept as it is.
+  static List<Object?> _movedJson(Object? stored, PhotoPoint to) {
+    final [x, y] = stored! as List<Object?>;
+    return List.unmodifiable([x == to.x ? x : jsonNumber(to.x), y == to.y ? y : jsonNumber(to.y)]);
+  }
+
+  /// Moves the point [index] of a mark. One a file has outside the photo can move
+  /// inwards, or along an axis.
   PhotosOutcome movePoint(String mark, int index, PhotoPoint to) => _edit(() {
     final old = _mark(mark);
     if (index < 0 || index >= old.points.length) throw const _Refusal(PhotosRefusalReason.notFound);
-    final points = [...old.points]..[index] = _inside(data.photoOfMark(mark)!, to);
-    return _finish(data.withMarks([mark], (_) => changedJson(old.json, {'points': _pointsJson(old.kind, points)})));
+    final point = _inside(data.photoOfMark(mark)!, to, from: old.points[index]);
+    if (old.kind.points > 1) _checkLength([...old.points]..[index] = point);
+    final stored = old.json['points']! as List<Object?>;
+    final points = List<Object?>.unmodifiable([...stored]..[index] = _movedJson(stored[index], point));
+    return _finish(data.withMarks([mark], (_) => changedJson(old.json, {'points': points})));
   });
 
   /// An empty [label] takes it away; a text mark needs one.
@@ -616,12 +637,26 @@ final class PhotosCommands {
   static Map<String, Object?> _partOf(Photo photo, String key, bool isUsable) =>
       isUsable ? photo.json[key]! as Map<String, Object?> : const {};
 
-  static PhotoPoint _inside(Photo photo, PhotoPoint point) =>
-      point.isFinite && photo.contains(point) ? point.rounded : throw const _Refusal(PhotosRefusalReason.outsidePhoto);
+  /// [point] to 0.01, when it is in the photo. A point moved [from] one a file has
+  /// outside may be there too, but no farther out, and keeps an axis that didn't
+  /// move.
+  static PhotoPoint _inside(Photo photo, PhotoPoint point, {PhotoPoint? from}) {
+    double axis(double to, double? from, int size) {
+      if (to == from) return to;
+      if (!to.isFinite || _within(from ?? 0, to, size) != to) throw const _Refusal(PhotosRefusalReason.outsidePhoto);
+      return _within(from ?? 0, roundTo(to, 100), size);
+    }
+
+    return PhotoPoint(axis(point.x, from?.x, photo.width), axis(point.y, from?.y, photo.height));
+  }
 
   static List<Object?> _pointsJson(MarkKind kind, List<PhotoPoint> points) {
-    if (kind.points > 1 && pathLength(points) == 0) throw const _Refusal(PhotosRefusalReason.noLength);
+    if (kind.points > 1) _checkLength(points);
     return List.unmodifiable([for (final point in points) point.json]);
+  }
+
+  static void _checkLength(List<PhotoPoint> points) {
+    if (pathLength(points) == 0) throw const _Refusal(PhotosRefusalReason.noLength);
   }
 
   static int _number(int number) => number >= 1 && number <= PhotosLimits.pinNumber

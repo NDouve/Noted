@@ -84,6 +84,12 @@ void main() {
     expect(thinLine(const [], tolerance: 1), isEmpty);
   });
 
+  test('huge points stay finite, and the thinning ends', () {
+    expect(thinLine([at(1e307, 1), at(0, 0)], tolerance: 1), [at(1e307, 1), at(0, 0)]);
+    final far = [for (var i = 0; i < 9; i++) at(i.isEven ? 1.7e308 : -1.7e308, i)];
+    expect(thinLine(far, tolerance: 1, most: 2), [far.first, far.last]);
+  });
+
   test('a thinned line becomes an outline', () {
     final data = boxOf(photos: [photo('p')]);
     final thin = thinLine([for (var i = 0; i < 300; i++) at(i, 50 + 40 * math.sin(i / 20))], tolerance: 0.75);

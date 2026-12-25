@@ -27,6 +27,8 @@ List<PhotoPoint> thinLine(List<PhotoPoint> points, {required double tolerance, i
   while (true) {
     final thin = _thin(drawn, within);
     if (thin.length <= most) return thin;
+    // Of points too far apart for a double to measure.
+    if (!within.isFinite) return [drawn.first, drawn.last];
     within *= 2;
   }
 }

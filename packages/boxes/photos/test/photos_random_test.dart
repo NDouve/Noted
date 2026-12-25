@@ -15,6 +15,9 @@ final class RandomEdits {
   final Random random;
   int _ids = 0;
 
+  /// The last move of whole marks.
+  (double, double) by = (0, 0);
+
   T pick<T>(List<T> from) => from[random.nextInt(from.length)];
 
   /// Mostly inside a photo of 400 by 300.
@@ -45,6 +48,26 @@ final class RandomEdits {
               ],
             ),
             photo('a'),
+            photo(
+              'out',
+              marks: [
+                mark('far', 'pin', [
+                  [1e307, 1.23456],
+                ]),
+                mark('near', 'line', [
+                  [500, 10],
+                  [-20.12345, 290],
+                ]),
+                mark('deep', 'outline', [
+                  [5, -1e307],
+                  [6, 1e15],
+                  [7, 7],
+                ]),
+                mark('right', 'pin', [
+                  [500, 10],
+                ]),
+              ],
+            ),
             {'id': 'half'},
             photo('c', date: 'soon', more: {'align': 1, 'scale': 2}),
           ],
@@ -100,7 +123,10 @@ final class RandomEdits {
           ),
         );
       }(),
-      13 => ('move', edit.moveMarks(some(), random.nextInt(200) - 100, random.nextDouble() * 9)),
+      13 => () {
+        by = (pick([0, random.nextInt(200) - 100.0]), pick([0, random.nextDouble() * 9]));
+        return ('move', edit.moveMarks(some(), by.$1, by.$2));
+      }(),
       14 => ('move point', edit.movePoint(pick(marks), random.nextInt(3), point())),
       15 => ('label', edit.setLabel(pick(marks), text())),
       16 => ('color', edit.setColor(some(), pick(MarkColor.values))),
@@ -140,10 +166,18 @@ void main() {
         final after = outcome.data;
         // No edit makes an item unusable, or brings one to life.
         if (name != 'delete photo' && name != 'repair') expect(after.unusable, hasLength(unusable), reason: reason);
-        // Nothing an edit wrote is outside its photo.
+        // Nothing an edit wrote is outside its photo, or farther outside than
+        // it was; and a move leaves an axis it isn't along.
         for (final photo in after.photos) {
           for (final mark in photo.marks) {
-            expect(mark.points.every(photo.contains), isTrue, reason: reason);
+            final old = data.mark(mark.id)?.points;
+            for (final (index, point) in mark.points.indexed) {
+              final was = old?[index] ?? at(0, 0);
+              expect(point.x, inInclusiveRange(min(0, was.x), max(photo.width, was.x)), reason: reason);
+              expect(point.y, inInclusiveRange(min(0, was.y), max(photo.height, was.y)), reason: reason);
+              if (name == 'move' && edits.by.$1 == 0) expect(point.x, was.x, reason: reason);
+              if (name == 'move' && edits.by.$2 == 0) expect(point.y, was.y, reason: reason);
+            }
           }
         }
         // A frame is never one photo alone, but where it was so.

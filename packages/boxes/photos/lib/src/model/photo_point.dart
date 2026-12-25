@@ -40,8 +40,12 @@ final class PhotoPoint {
   String toString() => '($x, $y)';
 }
 
-/// [value] to one part in [parts].
-double roundTo(double value, int parts) => (value * parts).roundToDouble() / parts + 0.0;
+/// [value] to one part in [parts]. One so large that a double has no finer part
+/// stays as it is: a file can hold any number.
+double roundTo(double value, int parts) {
+  final scaled = value * parts;
+  return scaled.abs() < 9007199254740992 ? scaled.roundToDouble() / parts + 0.0 : value;
+}
 
 /// The point [json] is, or null when it isn't two finite numbers.
 PhotoPoint? readPoint(Object? json) {
