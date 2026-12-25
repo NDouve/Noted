@@ -1,0 +1,301 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_connector/src/command_line.dart';
+import 'package:noted_connector/src/data_folder.dart';
+import 'package:noted_connector/src/store.dart';
+import 'package:noted_connector/src/tokens.dart';
+import 'package:noted_core/noted_core_read.dart' show binderFileName;
+
+import 'support/faulty_files.dart';
+
+void main() {
+  late Directory temp;
+  late String data;
+
+  setUp(() {
+    temp = Directory.systemTemp.createTempSync('noted_connector_start');
+    data = '${temp.path}/data';
+  });
+  tearDown(() => temp.deleteSync(recursive: true));
+
+  Future<(int, String, String)> run(List<String> arguments) async {
+    final out = StringBuffer(), err = StringBuffer();
+    return (await runConnector(arguments, out: out, err: err), '$out', '$err');
+  }
+
+  T withStore<T>(T Function(ConnectorStore store) use) {
+    final folder = DataFolder.open(data);
+    try {
+      return use(ConnectorStore.open(StoreFiles(folder)));
+    } finally {
+      folder.close();
+    }
+  }
+
+  test('init prints the owner key once on standard output, and the store keeps only its hash', () async {
+    final (code, out, err) = await run(['init', '--data-dir', data]);
+    expect(code, 0);
+    final key = out.trim();
+    expect(key, matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
+    expect(out, '$key\n', reason: 'the key and nothing else');
+    expect(err, isNot(contains(key)));
+    expect(err, contains('Data folder: '));
+    expect(withStore((s) => s.state.ownerHash), hashOf(key));
+    expect(filesOf(data).values.join(), isNot(contains(key)));
+  });
+
+  test('init never replaces a store', () async {
+    await run(['init', '--data-dir', data]);
+    final before = filesOf(data);
+    final (code, out, err) = await run(['init', '--data-dir', data]);
+    expect((code, out), (1, ''));
+    expect(err, contains('replace-owner'));
+    expect(filesOf(data), before);
+  });
+
+  test('replace-owner prints a new key once; the old one is gone and the rest stays', () async {
+    final first = (await run(['init', '--data-dir', data])).$2.trim();
+    final salt = withStore((s) {
+      s.change('callback', {'uri': 'https://example.com/callback'});
+      return s.state.salt;
+    });
+    final (code, out, _) = await run(['replace-owner', '--data-dir', data]);
+    expect(code, 0);
+    expect(out.trim(), isNot(first));
+    withStore((s) {
+      expect(s.state.ownerHash, hashOf(out.trim()));
+      expect(s.state.salt, salt);
+      expect(s.state.callbacks, ['https://example.com/callback']);
+    });
+  });
+
+  test('replace-owner without a store says which command to run and makes nothing', () async {
+    for (final made in [false, true]) {
+      if (made) Directory(data).createSync();
+      final (code, out, err) = await run(['replace-owner', '--data-dir', data]);
+      expect((code, out), (1, ''));
+      expect(err, contains('Run "noted_connector init" first.'));
+      expect(made ? filesOf(data) : Directory(data).existsSync(), made ? isEmpty : isFalse);
+    }
+  });
+
+  group('nothing is made, the lock included,', () {
+    late String binder;
+    setUp(() {
+      binder = '${temp.path}/binders/Trips';
+      Directory(binder).createSync(recursive: true);
+    });
+    // Everything under the test's folder, by path.
+    Map<String, String> tree() => {
+      for (final e in temp.listSync(recursive: true)) e.path.substring(temp.path.length).replaceAll(r'\', '/'): e is File ? e.readAsStringSync() : 'a folder',
+    };
+    Future<void> refused(List<String> arguments, String says) async {
+      final before = tree();
+      final (code, out, err) = await run(arguments);
+      expect(tree(), before, reason: '$arguments');
+      expect((code, out), (1, ''), reason: '$arguments');
+      expect(err, contains(says), reason: '$arguments');
+    }
+
+    const inBinder = 'is a binder, or lies in one';
+    for (final (what, name) in [
+      ('a binder', binderFileName),
+      ('a binder whose file is only in the cloud', '.$binderFileName.icloud'),
+      ('a folder with a page', 'a000000000000001.canvas'),
+      ('a folder with a page that is only in the cloud', '.a000000000000001.canvas.icloud'),
+    ]) {
+      test('by any command in $what, or in a folder in it', () async {
+        File('$binder/$name').writeAsStringSync('{}');
+        final serve = ['--binder-root', '${temp.path}/binders', '--public-origin', 'https://noted.example.com', '--port', '0'];
+        for (final at in [binder, '$binder/made']) {
+          Directory(at).createSync();
+          await refused(['--data-dir', at, ...serve], 'There is no store in this folder');
+          await refused(['replace-owner', '--data-dir', at], 'There is no store in this folder');
+          await refused(['init', '--data-dir', at], inBinder);
+        }
+        await refused(['init', '--data-dir', '$binder/new/er'], inBinder);
+        // Nor with a store in it, from before the binder.
+        File('$binder/made/state.v1.jsonl').writeAsStringSync('x');
+        await refused(['replace-owner', '--data-dir', '$binder/made'], inBinder);
+        await refused(['--data-dir', '$binder/made', ...serve], inBinder);
+      });
+    }
+
+    test('by init in a folder that holds something else', () async {
+      Directory(data).createSync();
+      File('$data/letter.txt').writeAsStringSync('x');
+      await refused(['init', '--data-dir', data], 'a new or an empty folder');
+    });
+
+    test('by the server for a data folder among the binders, or without the binder folder', () async {
+      final inside = '${temp.path}/binders/data';
+      for (final (at, root, says) in [
+        (inside, 'binders', 'The data folder is in the binder folder'),
+        (data, 'none', 'There is no binder folder there'),
+      ]) {
+        await run(['init', '--data-dir', at]);
+        File('$at/${DataFolder.lockName}').deleteSync();
+        await refused(['--data-dir', at, '--binder-root', '${temp.path}/$root', '--public-origin', 'https://noted.example.com', '--port', '0'], says);
+      }
+    });
+  });
+
+  test('init can be run again after a disk that was full', () async {
+    final folder = DataFolder.open(data, create: true);
+    final files = FaultyFiles(folder)..failAt = (operation) => operation.startsWith('create state');
+    expect(() => ConnectorStore.create(files), throwsA(isA<FileSystemException>()));
+    folder.close();
+    expect((await run(['init', '--data-dir', data])).$1, 0);
+  });
+
+  test('both commands are refused while a server holds the folder', () async {
+    await run(['init', '--data-dir', data]);
+    final held = DataFolder.open(data);
+    final before = filesOf(data);
+    for (final command in ['init', 'replace-owner']) {
+      final (code, out, err) = await run([command, '--data-dir', data]);
+      expect((code, out), (1, ''), reason: command);
+      expect(err, contains('in use'));
+    }
+    expect(filesOf(data), before);
+    held.close();
+    expect((await run(['replace-owner', '--data-dir', data])).$1, 0);
+  });
+
+  test('another process that holds the lock is seen', () async {
+    await run(['init', '--data-dir', data]);
+    final other = await Process.start('dart', ['test/support/hold_lock.dart', '$data/${DataFolder.lockName}'], runInShell: true);
+    final held = await other.stdout.map(String.fromCharCodes).firstWhere((t) => t.contains('held'), orElse: () => '');
+    expect(held, contains('held'));
+    try {
+      expect(() => DataFolder.open(data), throwsA(isA<DataFolderProblem>()));
+    } finally {
+      await other.stdin.close();
+      await other.exitCode;
+    }
+    DataFolder.open(data).close();
+  });
+
+  test('a wrong command line prints how to start it, and exits with an error', () async {
+    for (final args in [
+      <String>[],
+      ['init'],
+      ['init', '--data-dir'],
+      ['init', '--data-dir', data, '--extra', 'x'],
+      ['start-it', '--data-dir', data],
+      ['init', '--data-dir', data, '--data-dir', data],
+    ]) {
+      final (code, out, err) = await run(args);
+      expect((code, out), (64, ''), reason: '$args');
+      expect(err, contains('noted_connector init --data-dir'));
+    }
+  });
+
+  test('a link in the data folder, or the folder being one, is refused', () async {
+    await run(['init', '--data-dir', data]);
+    // A junction on Windows, a symbolic link elsewhere: neither needs rights.
+    void link(String at, String target) => Platform.isWindows
+        ? Process.runSync('cmd', ['/c', 'mklink', '/J', at.replaceAll('/', r'\'), target.replaceAll('/', r'\')])
+        : Link(at).createSync(target);
+    final other = Directory('${temp.path}/other')..createSync();
+    link('${temp.path}/linked', data);
+    expect(() => DataFolder.open('${temp.path}/linked'), throwsA(isA<DataFolderProblem>()));
+    link('$data/elsewhere', other.path);
+    expect(() => DataFolder.open(data), throwsA(isA<DataFolderProblem>()));
+  });
+
+  test('macOS and Linux: made 0700 and 0600, and refused when others can open one', () async {
+    await run(['init', '--data-dir', data]);
+    await run(['replace-owner', '--data-dir', data]);
+    int mode(String path) => FileStat.statSync(path).mode & 0x1ff;
+    expect(mode(data), 0x1c0);
+    for (final f in Directory(data).listSync()) {
+      expect(mode(f.path), 0x180, reason: f.path);
+    }
+    Process.runSync('chmod', ['640', '$data/state.v1.jsonl']);
+    expect(() => DataFolder.open(data), throwsA(isA<DataFolderProblem>()));
+    Process.runSync('chmod', ['600', '$data/state.v1.jsonl']);
+    Process.runSync('chmod', ['750', data]);
+    expect(() => DataFolder.open(data), throwsA(isA<DataFolderProblem>()));
+  }, skip: Platform.isWindows ? 'dart:io has no ACLs' : null);
+
+  group('the server', () {
+    late String binders;
+    setUp(() => Directory(binders = '${temp.path}/binders').createSync());
+    List<String> start([Map<String, String?> changes = const {}]) => [
+      for (final e in {'data-dir': data, 'binder-root': binders, 'public-origin': 'https://noted.example.com', 'port': '0', ...changes}.entries)
+        if (e.value case final value?) ...['--${e.key}', value],
+    ];
+
+    test('starts without a key on any output, says which folders it uses, answers on this computer, and stops', () async {
+      final key = (await run(['init', '--data-dir', data])).$2.trim();
+      final out = StringBuffer(), err = StringBuffer();
+      final stop = Completer<void>();
+      final ended = runConnector(start(), out: out, err: err, stop: stop.future);
+      while (!'$err'.contains('Listening')) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect('$err', allOf(contains('Data folder: ${Directory(data).resolveSymbolicLinksSync()}'), contains('Binder folder: ')));
+      expect('$err', contains('Listening on 127.0.0.1 port '));
+      final port = RegExp(r'port (\d+)').firstMatch('$err')![1]!;
+      final http = HttpClient();
+      final request = await http.getUrl(Uri.parse('http://127.0.0.1:$port/.well-known/oauth-protected-resource/mcp'));
+      request.headers.set('host', 'noted.example.com');
+      expect((await request.close()).statusCode, 200);
+      http.close(force: true);
+      stop.complete();
+      expect(await ended, 0);
+      expect('$out', '');
+      expect('$err', isNot(contains(key)));
+      DataFolder.open(data).close();
+    });
+
+    test('without a store it says which command to run, prints no key and makes nothing', () async {
+      for (final made in [false, true]) {
+        if (made) Directory(data).createSync();
+        final (code, out, err) = await run(start());
+        expect((code, out), (1, ''));
+        expect(err, contains('Run "noted_connector init" first.'));
+        expect(made ? filesOf(data) : Directory(data).existsSync(), made ? isEmpty : isFalse);
+      }
+    });
+
+    test('refuses a public address that isn\'t a plain https origin, and other wrong options', () async {
+      await run(['init', '--data-dir', data]);
+      for (final changes in [
+        for (final origin in [
+          'http://noted.example.com', 'https://noted.example.com/mcp', 'https://u:p@noted.example.com', 'https://noted.example.com?x', //
+          'https://noted.example.com#x', 'noted.example.com', null,
+        ])
+          {'public-origin': origin},
+        {'listen': 'localhost'},
+        {'port': '70000'},
+        {'port': 'x'},
+        {'binder-root': null},
+        {'more': 'x'},
+      ]) {
+        final (code, out, err) = await run(start(changes));
+        expect((code, out), (64, ''), reason: '$changes');
+        expect(err, usage);
+      }
+    });
+
+    test('refuses a data folder among the binders, a binder folder that isn\'t there, and an address in use', () async {
+      await run(['init', '--data-dir', data]);
+      expect((await run(start({'binder-root': temp.path}))).$3, contains('The data folder is in the binder folder'));
+      expect((await run(start({'binder-root': '${temp.path}/none'}))).$3, contains('no binder folder'));
+      final taken = await ServerSocket.bind('127.0.0.1', 0);
+      final (code, _, err) = await run(start({'port': '${taken.port}'}));
+      expect(code, 1);
+      expect(err, contains('Can\'t listen there'));
+      await taken.close();
+      DataFolder.open(data).close();
+    });
+  });
+}

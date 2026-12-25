@@ -126,5 +126,7 @@ abstract interface class FolderSource {
 
 /// Where a connector logs its calls, in the format of the local server's log.
 abstract interface class AuditSink {
-  Future<void> record(AiMcpLogEntry entry);
+  /// [binderId] is the binder that [entry]'s target was read from or is, or null
+  /// when nothing was reached.
+  Future<void> record(AiMcpLogEntry entry, {String? binderId});
 }

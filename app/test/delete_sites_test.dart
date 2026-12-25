@@ -290,6 +290,12 @@ const List<Site> deleteSites = [
     1,
     'the connection file in the app-private state folder; Disconnect forgets it',
   ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'if (exists(name)) folder.file(name).deleteSync();',
+    1,
+    'dropTemporary: a `.new` file the journal left in the connector\'s own locked data folder when it was stopped before its rename; any other name is refused just before, and it never took a file\'s place, so what it was to replace is still there',
+  ),
 ];
 
 const String _ownTemp =
@@ -425,6 +431,12 @@ final List<Site> renameSites = [
     'await tmp.rename(cache.path);',
     1,
     'app-private: the display-copy cache entry, its own fixed-name temp renamed over it',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'folder.file(from).renameSync(folder.file(to).path);',
+    1,
+    'the journal\'s own `.new` file, read back and compared just before, over its state, heads or previous file in the connector\'s own data folder, whose lock one process holds; a repair or a compaction first keeps the state and heads it replaces under another name (a compaction in place of the ones kept before)',
   ),
 ];
 
@@ -633,6 +645,20 @@ const List<Site> writeSites = [
     '$_coordinatedMark: TemplateStore.save\'s folder create, write: the folder (C2)',
   ),
   ('packages/noted_core/lib/src/template/template.dart', 'await tmp.writeAsString(template.write(), flush: true);', 1, _freshTemp),
+  ('packages/noted_connector/lib/src/data_folder.dart', 'folder.createSync(recursive: true);', 1, '$_outsideMark: init makes the connector\'s own data folder, only when nothing is at the path'),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    "file = File('\$real/\$lockName').openSync(mode: FileMode.append);",
+    1,
+    '$_outsideMark: the lock file in the connector\'s own data folder; nothing is written to it',
+  ),
+  ('packages/noted_connector/lib/src/data_folder.dart', 'folder.file(name).createSync(exclusive: true);', 1, '$_outsideMark: a new file of the journal in the connector\'s own data folder; fails when the name is there'),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'final f = folder.file(name).openSync(mode: FileMode.append);',
+    1,
+    '$_outsideMark: the journal and the access log in the connector\'s own data folder, only added to',
+  ),
   ('packages/noted_mcp/lib/src/closed_writer.dart', 'final raf = await _log.open(mode: FileMode.append);', 1, '$_outsideMark: the server\'s own access log'),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',

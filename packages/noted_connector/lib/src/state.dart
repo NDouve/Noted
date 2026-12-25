@@ -1,0 +1,423 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:noted_mcp/noted_mcp.dart' show Binding, Fallback, Permission;
+
+/// An authorization code that was given out: its hash and all it is bound to.
+final class IssuedCode {
+  const IssuedCode({required this.hash, required this.challenge, required this.redirectUri, required this.expires});
+
+  final String hash;
+
+  /// The PKCE S256 challenge.
+  final String challenge;
+  final String redirectUri;
+
+  /// In milliseconds since the epoch, as every time here.
+  final int expires;
+}
+
+/// One AI's connection as the store keeps it. Codes and tokens are hashes.
+final class ConnectionRecord {
+  const ConnectionRecord({
+    required this.id,
+    required this.label,
+    required this.clientName,
+    required this.clientHost,
+    required this.clientHash,
+    required this.redirectHost,
+    required this.resource,
+    required this.scope,
+    required this.created,
+    required this.revision,
+    required this.grants,
+    this.code,
+    this.codeUsed = false,
+    this.refresh,
+    this.previousRefresh,
+    this.spentRefresh = const [],
+    this.access = const {},
+  });
+
+  final String id;
+  final String label;
+
+  /// What the client calls itself.
+  final String clientName;
+
+  /// The host whose metadata document named the client; null for one that
+  /// registered itself, which nothing vouches for.
+  final String? clientHost;
+  final String clientHash;
+  final String redirectHost;
+
+  /// The address its tokens are for.
+  final String resource;
+  final String scope;
+  final int created;
+
+  /// The number of the last change to what the connection may do, the end of its
+  /// tokens too.
+  final int revision;
+
+  /// What it may do in each binder, by binder id.
+  final Map<String, Permission> grants;
+
+  final IssuedCode? code;
+  final bool codeUsed;
+
+  /// The refresh token to be used next; null when the connection has no tokens.
+  final String? refresh;
+
+  /// The one before it, which may be sent again while [refresh] wasn't used.
+  final String? previousRefresh;
+  final List<String> spentRefresh;
+
+  /// The access tokens given out, with the time each ends.
+  final Map<String, int> access;
+
+  bool get isSignedIn => refresh != null;
+
+  ConnectionRecord _with({
+    String? label,
+    int? revision,
+    Map<String, Permission>? grants,
+    bool? codeUsed,
+    ({String? refresh, String? previous, List<String> spent, Map<String, int> access})? tokens,
+  }) => ConnectionRecord(
+    id: id,
+    label: label ?? this.label,
+    clientName: clientName,
+    clientHost: clientHost,
+    clientHash: clientHash,
+    redirectHost: redirectHost,
+    resource: resource,
+    scope: scope,
+    created: created,
+    revision: revision ?? this.revision,
+    grants: grants ?? this.grants,
+    code: code,
+    codeUsed: codeUsed ?? this.codeUsed,
+    refresh: tokens == null ? refresh : tokens.refresh,
+    previousRefresh: tokens == null ? previousRefresh : tokens.previous,
+    spentRefresh: tokens == null ? spentRefresh : tokens.spent,
+    access: tokens == null ? access : tokens.access,
+  );
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'label': label,
+    'clientName': clientName,
+    'clientHost': clientHost,
+    'clientHash': clientHash,
+    'redirectHost': redirectHost,
+    'resource': resource,
+    'scope': scope,
+    'created': created,
+    'revision': revision,
+    'grants': {for (final g in grants.entries) g.key: g.value.name},
+    if (code case final c?) 'code': {'hash': c.hash, 'challenge': c.challenge, 'redirectUri': c.redirectUri, 'expires': c.expires},
+    'codeUsed': codeUsed,
+    'refresh': refresh,
+    'previousRefresh': previousRefresh,
+    'spentRefresh': spentRefresh,
+    'access': access,
+  };
+
+  static ConnectionRecord fromJson(Map<String, Object?> j, {int? revision, Map<String, Permission>? grants}) {
+    final code = j['code'];
+    return ConnectionRecord(
+      id: j['id']! as String,
+      label: j['label']! as String,
+      clientName: j['clientName']! as String,
+      clientHost: j['clientHost'] as String?,
+      clientHash: j['clientHash']! as String,
+      redirectHost: j['redirectHost']! as String,
+      resource: j['resource']! as String,
+      scope: j['scope']! as String,
+      created: j['created']! as int,
+      revision: revision ?? j['revision']! as int,
+      grants: grants ?? _permissions(j['grants']),
+      code: code is Map<String, Object?>
+          ? IssuedCode(
+              hash: code['hash']! as String,
+              challenge: code['challenge']! as String,
+              redirectUri: code['redirectUri']! as String,
+              expires: code['expires']! as int,
+            )
+          : null,
+      codeUsed: j['codeUsed'] as bool? ?? false,
+      refresh: j['refresh'] as String?,
+      previousRefresh: j['previousRefresh'] as String?,
+      spentRefresh: [for (final s in j['spentRefresh'] as List<Object?>? ?? const []) s! as String],
+      access: {for (final e in (j['access'] as Map<String, Object?>? ?? const {}).entries) e.key: e.value! as int},
+    );
+  }
+}
+
+/// Everything the connector keeps: the owner key's hash, the settings and the
+/// connections. A change gives a new state ([after]); the old one stays as it
+/// is.
+final class ConnectorState {
+  const ConnectorState._({
+    required this.ownerHash,
+    required this.salt,
+    required this.registrationKey,
+    this.storage,
+    this.revision = 0,
+    this.folders = const {},
+    this.names = const {},
+    this.defaults = const {},
+    this.bindings = const {},
+    this.callbacks = const [],
+    this.connections = const {},
+  });
+
+  final String ownerHash;
+
+  /// The one salt of every project phrase here.
+  final String salt;
+
+  /// The key of the MAC in a registered client's id.
+  final String registrationKey;
+
+  /// The kind of storage the owner chose; null before that.
+  final String? storage;
+
+  /// The number of the last change the setup page shows. Tokens don't count.
+  final int revision;
+
+  /// Each binder's folder in the storage, by binder id.
+  final Map<String, String> folders;
+
+  /// Each binder's name when the owner last set something for it, by binder id:
+  /// what a page calls one that can't be read.
+  final Map<String, String> names;
+
+  /// What a new connection may do, by binder id.
+  final Map<String, Permission> defaults;
+  final Map<String, Binding> bindings;
+
+  /// The redirect addresses the owner allowed beside Claude's.
+  final List<String> callbacks;
+  final Map<String, ConnectionRecord> connections;
+
+  /// The state after the change [event] with [data], recorded as number [seq].
+  /// [before] is null for the first. Throws a [FormatException] for a change
+  /// that can't be: nothing unknown is passed over.
+  static ConnectorState after(ConnectorState? before, int seq, String event, Map<String, Object?> data) {
+    try {
+      return _after(before, seq, event, data);
+    } on TypeError {
+      throw FormatException('Not a "$event" change.');
+    }
+  }
+
+  static ConnectorState _after(ConnectorState? before, int seq, String event, Map<String, Object?> d) {
+    if (event == 'snapshot') return _fromJson(d);
+    if (event == 'init') {
+      if (before != null) throw const FormatException('A second start.');
+      return ConnectorState._(ownerHash: d['owner']! as String, salt: d['salt']! as String, registrationKey: d['registration']! as String);
+    }
+    final s = before;
+    if (s == null) throw const FormatException('Not a first change.');
+    ConnectionRecord connection() => s.connections[d['connection']! as String] ?? (throw const FormatException('No such connection.'));
+    ConnectorState put(ConnectionRecord c, {bool settings = false}) =>
+        s._with(connections: {...s.connections, c.id: c}, revision: settings ? seq : null);
+    Map<String, String>? named(String binder) => switch (d['name'] as String?) {
+      final name? when name.isNotEmpty => {...s.names, binder: name},
+      _ => null,
+    };
+
+    switch (event) {
+      case 'owner':
+        return s._with(ownerHash: d['owner']! as String);
+      case 'storage':
+        return s._with(storage: d['kind']! as String, revision: seq, touched: (seq, null));
+      case 'default':
+        final binder = d['binder']! as String;
+        // Nothing for new connections; the others keep what they have.
+        if (d['permission'] == null) return s._with(defaults: {...s.defaults}..remove(binder), revision: seq);
+        final folder = d['folder']! as String;
+        return s._with(
+          folders: {...s.folders, binder: folder},
+          names: named(binder),
+          defaults: {...s.defaults, binder: _permission(d['permission'])},
+          revision: seq,
+          touched: s.folders[binder] == folder ? null : (seq, binder),
+        );
+      case 'callback':
+        final uri = d['uri']! as String;
+        return s._with(callbacks: {...s.callbacks, uri}.toList(), revision: seq);
+      case 'callback_removed':
+        return s._with(
+          callbacks: [
+            for (final c in s.callbacks)
+              if (c != d['uri']) c,
+          ],
+          revision: seq,
+        );
+      case 'remove':
+        final binder = d['binder']! as String;
+        return s._with(
+          defaults: {...s.defaults}..remove(binder),
+          connections: {
+            for (final c in s.connections.values)
+              c.id: c.grants.containsKey(binder) ? c._with(revision: seq, grants: {...c.grants}..remove(binder)) : c,
+          },
+          revision: seq,
+        );
+      case 'bind':
+        final binder = d['binder']! as String;
+        final binding = _binding(d);
+        return s._with(bindings: {...s.bindings, binder: binding}, names: named(binder), revision: seq, touched: (seq, binder));
+      case 'unbind':
+        final binder = d['binder']! as String;
+        return s._with(bindings: {...s.bindings}..remove(binder), revision: seq, touched: (seq, binder));
+      case 'connect':
+        // A copy of the defaults as they are at this row.
+        final c = ConnectionRecord.fromJson(d, revision: seq, grants: {...s.defaults});
+        if (c.id.isEmpty || s.connections.containsKey(c.id) || c.code == null) throw const FormatException('Not a new connection.');
+        return put(c, settings: true);
+      case 'label':
+        return put(connection()._with(label: d['label']! as String, revision: seq), settings: true);
+      case 'grant':
+        final c = connection();
+        final binder = d['binder']! as String, permission = d['permission'];
+        final folder = d['folder'] as String?;
+        final next = c._with(
+          revision: seq,
+          grants: permission == null ? ({...c.grants}..remove(binder)) : {...c.grants, binder: _permission(permission)},
+        );
+        if (permission != null && folder == null) throw const FormatException('No folder.');
+        return s._with(
+          folders: folder == null ? null : {...s.folders, binder: folder},
+          names: named(binder),
+          connections: {...s.connections, c.id: next},
+          revision: seq,
+          touched: folder == null || s.folders[binder] == folder ? null : (seq, binder),
+        );
+      case 'revoke':
+        return s._with(connections: {...s.connections}..remove(connection().id), revision: seq);
+      case 'exchange':
+        final c = connection();
+        if (c.codeUsed || c.code == null) throw const FormatException('A code used twice.');
+        return put(
+          c._with(
+            codeUsed: true,
+            tokens: (
+              refresh: d['refresh']! as String,
+              previous: null,
+              spent: const [],
+              access: {d['access']! as String: d['expires']! as int},
+            ),
+          ),
+        );
+      case 'refresh':
+        // Also a refresh whose answer was lost, asked for again: `again`.
+        final c = connection();
+        final now = d['now']! as int, access = d['access']! as String, expires = d['expires']! as int;
+        final live = {
+          for (final a in c.access.entries)
+            if (a.value > now) a.key: a.value,
+          access: expires,
+        };
+        if (c.refresh == null) throw const FormatException('No tokens to refresh.');
+        if (d['again'] == true) {
+          return put(c._with(tokens: (refresh: c.refresh, previous: c.previousRefresh, spent: c.spentRefresh, access: live)));
+        }
+        return put(
+          c._with(
+            tokens: (refresh: d['refresh']! as String, previous: c.refresh, spent: [...c.spentRefresh, ?c.previousRefresh], access: live),
+          ),
+        );
+      case 'end_tokens':
+        // A new revision: a filing that is under way isn't written.
+        return put(
+          connection()._with(revision: seq, codeUsed: true, tokens: (refresh: null, previous: null, spent: const [], access: const {})),
+        );
+      default:
+        throw const FormatException('An unknown change.');
+    }
+  }
+
+  // [touched] is the number of a change that every connection granted a binder
+  // (or, with no binder, every connection) is changed by.
+  ConnectorState _with({
+    String? ownerHash,
+    String? storage,
+    int? revision,
+    Map<String, String>? folders,
+    Map<String, String>? names,
+    Map<String, Permission>? defaults,
+    Map<String, Binding>? bindings,
+    List<String>? callbacks,
+    Map<String, ConnectionRecord>? connections,
+    (int, String?)? touched,
+  }) {
+    final all = connections ?? this.connections;
+    return ConnectorState._(
+      ownerHash: ownerHash ?? this.ownerHash,
+      salt: salt,
+      registrationKey: registrationKey,
+      storage: storage ?? this.storage,
+      revision: revision ?? this.revision,
+      folders: folders ?? this.folders,
+      names: names ?? this.names,
+      defaults: defaults ?? this.defaults,
+      bindings: bindings ?? this.bindings,
+      callbacks: callbacks ?? this.callbacks,
+      connections: touched == null
+          ? all
+          : {for (final c in all.values) c.id: touched.$2 == null || c.grants.containsKey(touched.$2) ? c._with(revision: touched.$1) : c},
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'owner': ownerHash,
+    'salt': salt,
+    'registration': registrationKey,
+    'storage': storage,
+    'revision': revision,
+    'folders': folders,
+    if (names.isNotEmpty) 'names': names,
+    'defaults': {for (final d in defaults.entries) d.key: d.value.name},
+    'bindings': {for (final b in bindings.entries) b.key: bindingJson(b.value)},
+    'callbacks': callbacks,
+    'connections': [for (final c in connections.values) c.toJson()],
+  };
+
+  static ConnectorState _fromJson(Map<String, Object?> d) => ConnectorState._(
+    ownerHash: d['owner']! as String,
+    salt: d['salt']! as String,
+    registrationKey: d['registration']! as String,
+    storage: d['storage'] as String?,
+    revision: d['revision']! as int,
+    folders: {for (final e in (d['folders']! as Map<String, Object?>).entries) e.key: e.value! as String},
+    names: {for (final e in (d['names'] as Map<String, Object?>? ?? const {}).entries) e.key: e.value! as String},
+    defaults: _permissions(d['defaults']),
+    bindings: {for (final e in (d['bindings']! as Map<String, Object?>).entries) e.key: _binding(e.value! as Map<String, Object?>)},
+    callbacks: [for (final c in d['callbacks']! as List<Object?>) c! as String],
+    connections: {
+      for (final c in d['connections']! as List<Object?>)
+        (c! as Map<String, Object?>)['id']! as String: ConnectionRecord.fromJson(c as Map<String, Object?>),
+    },
+  );
+
+  /// What a `bind` change holds of [b].
+  static Map<String, Object?> bindingJson(Binding b) => {'salt': b.salt, 'hash': b.hash, 'fallback': b.fallback.name};
+}
+
+Permission _permission(Object? name) =>
+    Permission.values.where((p) => p.name == name).firstOrNull ?? (throw const FormatException('Not a permission.'));
+
+Map<String, Permission> _permissions(Object? json) => {
+  for (final e in (json! as Map<String, Object?>).entries) e.key: _permission(e.value),
+};
+
+Binding _binding(Map<String, Object?> d) => Binding(
+  d['salt']! as String,
+  d['hash']! as String,
+  Fallback.values.where((f) => f.name == d['fallback']).firstOrNull ?? (throw const FormatException('Not a fallback.')),
+);
