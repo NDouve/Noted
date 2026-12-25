@@ -104,6 +104,27 @@ void main() {
     expect(rewrite('=Main!A:A+B1', const SheetDeleted('Main'), home: 'Other'), '=#REF!+B1');
   });
 
+  test('moving cells on their sheet', () {
+    // B2:C3 to E5.
+    check(const CellsMoved('Main', CellRange(0, 1, 1, 2, 2), 'Main', 4, 4), {
+      r'=B2+$C$3+c2': r'=E5+$F$6+F5',
+      '=A1+D4': '=A1+D4',
+      '=SUM(B2:C3)+SUM(C3:B2)': '=SUM(E5:F6)+SUM(F6:E5)',
+      '=SUM(B2:C4)+SUM(B:B)': '=SUM(B2:C4)+SUM(B:B)',
+      '=main!B2+Other!B2+"B2"': '=main!E5+Other!B2+"B2"',
+      '=SUM(B2': '=SUM(B2',
+    });
+  });
+
+  test('moving cells to another sheet', () {
+    const edit = CellsMoved('Main', CellRange(0, 1, 1, 2, 2), "Bob's", 0, 0);
+    expect(rewrite("=B2+Main!C3+A1+'Bob''s'!A1", edit), "='Bob''s'!A1+'Bob''s'!B2+A1+'Bob''s'!A1");
+    expect(rewrite('=Main!B2:C3+B2', edit, home: "Bob's"), "='Bob''s'!A1:B2+B2");
+    // The moved formulas themselves.
+    expect(rewriteFormula('=B2+A1+Main!A1+Other!A1+A:A', edit, home: 'Main', newHome: "Bob's"),
+        '=A1+Main!A1+Main!A1+Other!A1+Main!A:A');
+  });
+
   test('a copy moves only the parts without a dollar sign', () {
     expect(offsetFormula(r'=a1+$a1+A$1+$A$1', 2, 1), r'=B3+$a3+B$1+$A$1');
     expect(offsetFormula(r'=SUM(B2:$A$1)', 1, 1), r'=SUM(C3:$A$1)');
