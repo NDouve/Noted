@@ -154,8 +154,8 @@ abstract class BoxCodec<D> {
   /// The picture snapshot (0035): a PNG shown, with [snapshotText] as its
   /// description, where the box can't run. Null (the default) for none. It is
   /// asked on every content write, so return bytes the data already holds.
-  /// At most 64 KiB and 1,024 pixels on each side; anything else, or a throw,
-  /// counts as null. Never return one made from encrypted content.
+  /// At most 64 KiB and 1,024 pixels on each side, and not animated; anything
+  /// else, or a throw, counts as null. Never return one made from encrypted content.
   Uint8List? snapshotPicture(D data) => null;
 
   /// Whether the box holds nothing worth keeping. An empty box is removed

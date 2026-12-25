@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:convert';
+import 'dart:io' show ZLibCodec;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -58,6 +59,33 @@ class _Module extends BoxModule<String> {
 
 const _pictured = _Codec('test.pic', picture: true);
 
+/// A whole PNG of [width] x [height] gray pixels: small to store, large decoded.
+Uint8List _gray(int width, int height) {
+  int crc(List<int> bytes) {
+    var c = 0xFFFFFFFF;
+    for (final b in bytes) {
+      c ^= b;
+      for (var k = 0; k < 8; k++) {
+        c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+      }
+    }
+    return c ^ 0xFFFFFFFF;
+  }
+
+  List<int> word(int v) => (ByteData(4)..setUint32(0, v)).buffer.asUint8List();
+  List<int> chunk(String type, List<int> data) {
+    final body = [...ascii.encode(type), ...data];
+    return [...word(data.length), ...body, ...word(crc(body))];
+  }
+
+  return Uint8List.fromList([
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, //
+    ...chunk('IHDR', [...word(width), ...word(height), 8, 0, 0, 0, 0]),
+    ...chunk('IDAT', ZLibCodec().encode(Uint8List((width + 1) * height))),
+    ...chunk('IEND', const []),
+  ]);
+}
+
 /// A box of [type] whose header holds [picture] as stored.
 BoxRecord _stored(Object? picture, {String type = 'test.unknown'}) => BoxRecord.create(
   id: 'b',
@@ -99,12 +127,27 @@ void main() {
       t.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: UnsupportedBoxView(text: text, label: label, picture: picture),
+            body: UnsupportedBoxView(
+              text: text,
+              label: label,
+              picture: picture == null ? null : RawJson.encode(picture),
+            ),
           ),
         ),
       );
 
-  Uint8List shown(WidgetTester t) => (t.widget<Image>(find.byType(Image)).image as MemoryImage).bytes;
+  Uint8List shown(WidgetTester t) {
+    final image = t.widget<Image>(find.byType(Image)).image;
+    return ((image is ResizeImage ? image.imageProvider : image) as MemoryImage).bytes;
+  }
+
+  /// The pixels held for the picture once it is decoded.
+  Future<(int, int)> decoded(WidgetTester t) async {
+    await t.runAsync(() => precacheImage(t.widget<Image>(find.byType(Image)).image, t.element(find.byType(Image))));
+    await t.pump();
+    final image = t.widget<RawImage>(find.byType(RawImage)).image!;
+    return (image.width, image.height);
+  }
 
   testWidgets('module off: the picture shows with the text as its description, and the node stays byte for byte', (
     t,
@@ -160,9 +203,10 @@ void main() {
   });
 
   testWidgets('a picture with a good header that does not decode gives the text', (t) async {
-    // The header passes; the image data is cut off.
-    final cut = base64Encode(base64Decode(_pixel).sublist(0, 40));
-    expect(decodeBoxPicture(cut), isNotNull);
+    // The chunks pass; the image data is garbage.
+    final bytes = base64Decode(_pixel)..fillRange(41, 54, 0xFF);
+    final cut = base64Encode(bytes);
+    expect(decodeBoxPicture(RawJson.encode(cut)), isNotNull);
     await t.runAsync(() async {
       await pumpView(t, cut);
       for (var i = 0; i < 200 && find.text('the text').evaluate().isEmpty; i++) {
@@ -200,5 +244,59 @@ void main() {
     expect(shown(t), other);
     await pumpView(t, null);
     expect(find.text('the text'), findsOneWidget);
+  });
+
+  testWidgets('moving the box does not decode it again', (t) async {
+    final c = await pump(t, _stored(_pixel));
+    final first = shown(t);
+    final box = c.page.node('b')! as BoxRecord;
+    await pump(t, box.withBounds(const Bounds(90, 70, 300, 200)));
+    expect(shown(t), same(first));
+  });
+
+  testWidgets('decoded near the size it is drawn at, never larger than it is', (t) async {
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final large = base64Encode(_gray(1024, 512));
+    expect(large.length, lessThan(4000));
+    await pump(t, _stored(large));
+    // The box is 300 wide, less its padding.
+    expect(await decoded(t), (320, 160));
+
+    final small = base64Encode(_gray(40, 20));
+    await pumpView(t, small);
+    expect(await decoded(t), (40, 20));
+  });
+
+  testWidgets('a zoom decodes it again only when it passes a power of two', (t) async {
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final large = _stored(base64Encode(_gray(1024, 512)));
+    final c = CanvasController(_pageOf(large), modules);
+    addTearDown(c.dispose);
+    final key = GlobalKey<PageCanvasState>();
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PageCanvas(key: key, controller: c),
+        ),
+      ),
+    );
+    ImageProvider image() => t.widget<Image>(find.byType(Image)).image;
+    Future<Object> at(double scale) async {
+      key.currentState!.zoomTo(scale);
+      await t.pump();
+      expect(key.currentState!.scale, closeTo(scale, 0.001));
+      return image();
+    }
+
+    final one = await at(1);
+    final some = await at(1.2);
+    expect(await at(1.9), some);
+    expect(some, isNot(one));
+    expect(await at(1), one);
+    expect(await at(0.6), one);
+    await at(1.5);
+    expect(await decoded(t), (576, 288));
   });
 }

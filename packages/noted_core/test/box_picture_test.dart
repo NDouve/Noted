@@ -11,9 +11,17 @@ import 'package:noted_core/noted_core.dart';
 // The picture snapshot (0035, `noted.picture`, Box API 0.35): written with the
 // content, and never lost, stale or leaked by what rewrites a box.
 
-/// A PNG as far as a picture snapshot is checked: the signature, an IHDR and
-/// [more] after it.
-Uint8List png({int width = 4, int height = 3, List<int> more = const []}) {
+/// A PNG chunk, its CRC left 0: a picture snapshot's isn't checked.
+List<int> chunk(String type, [List<int> data = const []]) => [
+  ...(ByteData(4)..setUint32(0, data.length)).buffer.asUint8List(),
+  ...ascii.encode(type),
+  ...data,
+  0, 0, 0, 0, //
+];
+
+/// A PNG as far as a picture snapshot is checked: the signature, an IHDR, the
+/// chunks [before] and an IDAT of [more].
+Uint8List png({int width = 4, int height = 3, List<int> before = const [], List<int> more = const []}) {
   final d = ByteData(33)
     ..setUint32(0, 0x89504E47)
     ..setUint32(4, 0x0D0A1A0A)
@@ -23,7 +31,7 @@ Uint8List png({int width = 4, int height = 3, List<int> more = const []}) {
     ..setUint32(20, height)
     ..setUint8(24, 8)
     ..setUint8(25, 6);
-  return Uint8List.fromList([...d.buffer.asUint8List(), ...more]);
+  return Uint8List.fromList([...d.buffer.asUint8List(), ...before, ...chunk('IDAT', more)]);
 }
 
 /// The picture [_Codec] gives for the text [text].
@@ -121,14 +129,55 @@ BoxRecord noteWith(Object? picture) => withStored(
 void main() {
   group('what may be a picture', () {
     test('at most 64 KiB', () {
-      final most = png(more: Uint8List(boxPictureMaxBytes - 33));
+      final most = png(more: Uint8List(boxPictureMaxBytes - 45));
       expect(most, hasLength(64 * 1024));
       expect(isBoxPicture(most), isTrue);
-      expect(decodeBoxPicture(base64Encode(most)), most);
-      final over = png(more: Uint8List(boxPictureMaxBytes - 32));
+      expect(decodeBoxPicture(RawJson.encode(base64Encode(most))), most);
+      final over = png(more: Uint8List(boxPictureMaxBytes - 44));
       expect(isBoxPicture(over), isFalse);
       expect(encodeBoxPicture(over), isNull);
-      expect(decodeBoxPicture(base64Encode(over)), isNull);
+      expect(decodeBoxPicture(RawJson.encode(base64Encode(over))), isNull);
+    });
+
+    test('stored text too long to be one is refused by its length, before it is decoded', () {
+      // The largest picture with every "/" escaped is still read.
+      final most = png(more: List.filled(boxPictureMaxBytes - 45, 0xFF));
+      final slashes = RawJson.parse('"${base64Encode(most).replaceAll('/', r'\/')}"');
+      expect(slashes.text.length, greaterThan(170000));
+      expect(decodeBoxPicture(slashes), most);
+
+      // A good picture, had it been decoded.
+      final good = base64Encode(png(more: Uint8List(30000)));
+      String escaped(int c) => '\\u${c.toRadixString(16).padLeft(4, '0')}';
+      final long = RawJson.parse('"${good.codeUnits.map(escaped).join()}"');
+      expect(long.decode(), good);
+      expect(boxPictureText(long), isNull);
+      expect(decodeBoxPicture(long), isNull);
+    });
+
+    test('not an animated PNG, whatever stands before its acTL', () {
+      final still = [
+        ...chunk('gAMA', [0, 0, 0, 1]),
+        ...chunk('PLTE', [1, 2, 3]),
+      ];
+      expect(isBoxPicture(png(before: still)), isTrue);
+      expect(isBoxPicture(png(before: chunk('acTL', Uint8List(8)))), isFalse);
+      expect(isBoxPicture(png(before: [...still, ...chunk('acTL', Uint8List(8))])), isFalse);
+      // The letters in another chunk's data are not a chunk.
+      expect(isBoxPicture(png(before: chunk('tEXt', chunk('acTL')))), isTrue);
+    });
+
+    test('whole chunks up to the first IDAT', () {
+      final good = png(more: [1, 2, 3]);
+      expect(isBoxPicture(good), isTrue);
+      expect(isBoxPicture(Uint8List.sublistView(good, 0, 33)), isFalse, reason: 'no IDAT');
+      expect(isBoxPicture(Uint8List.sublistView(good, 0, good.length - 1)), isFalse, reason: 'cut off');
+      for (final length in [0x7FFFFFFF, 0xFFFFFFFF]) {
+        final long = png(before: chunk('gAMA', [0, 0, 0, 1]));
+        ByteData.sublistView(long).setUint32(33, length);
+        expect(isBoxPicture(long), isFalse, reason: '$length');
+      }
+      expect(isBoxPicture(png(before: const [0, 0, 0])), isFalse, reason: 'out of step');
     });
 
     test('a PNG signature and a whole IHDR first', () {
@@ -154,7 +203,7 @@ void main() {
 
     test('stored text that is not base64 gives none and never throws', () {
       for (final s in ['', '=', 'a', 'not base64!', '\u0000', '\u{1F600}', '%%%%', 'AAAA']) {
-        expect(decodeBoxPicture(s), isNull, reason: s);
+        expect(decodeBoxPicture(RawJson.encode(s)), isNull, reason: s);
       }
       expect(decodeBoxPicture(null), isNull);
     });
@@ -189,6 +238,7 @@ void main() {
           'big': () => png(more: Uint8List(boxPictureMaxBytes)),
           'text': () => Uint8List.fromList(utf8.encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>')),
           'wide': () => png(width: 1025),
+          'animated': () => png(before: chunk('acTL', Uint8List(8))),
         },
       );
       for (final t in codec.odd.keys) {

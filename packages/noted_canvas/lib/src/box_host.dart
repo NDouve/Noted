@@ -312,7 +312,7 @@ class _BoxHostState extends State<BoxHost> {
           ForeignNode() => node.text ?? '',
         },
         // Never for an encrypted box, whatever its header holds (invariant 3).
-        picture: node is BoxRecord && !isEncryptedBox(node) ? node.picture : null,
+        picture: node is BoxRecord && !isEncryptedBox(node) ? node.rawPicture : null,
         label: node is BoxRecord
             ? (widget.disallowedTypes.contains(node.typeId)
                   ? 'Not allowed on this page'
@@ -986,17 +986,50 @@ class UnsupportedBoxView extends StatefulWidget {
   final String text;
   final String label;
 
-  /// The box's picture snapshot as stored ([BoxRecord.picture]), shown instead
+  /// The box's picture snapshot as stored ([BoxRecord.rawPicture]), shown instead
   /// of [text], which then describes it. [text] shows when there is none or it
   /// can't be shown.
-  final String? picture;
+  final RawJson? picture;
 
   @override
   State<UnsupportedBoxView> createState() => _UnsupportedBoxViewState();
 }
 
+// [png], a picture snapshot, decoded no larger than [area] (in screen pixels)
+// needs: its longer side in steps of 64, and never more than it has. A picture
+// of 1 KB can hold a megapixel, and a page many such boxes.
+ImageProvider _sized(Uint8List png, Size area) {
+  final image = MemoryImage(png);
+  // The IHDR's sides, checked by decodeBoxPicture.
+  final d = ByteData.sublistView(png);
+  final width = d.getUint32(16), height = d.getUint32(20);
+  final longer = math.max(width, height);
+  final drawn = longer * math.min(area.width / width, area.height / height);
+  if (drawn >= longer) return image;
+  final side = math.max(1, (drawn / 64).ceil()) * 64;
+  return side >= longer ? image : ResizeImage(image, width: side, height: side, policy: ResizeImagePolicy.fit);
+}
+
+/// The canvas zoom rounded up to a power of two, for a box's content that is
+/// prepared at the size it is drawn at. Only what asks for it is built again,
+/// and only when the step changes, so zooming still rebuilds no box.
+class CanvasZoomStep extends InheritedWidget {
+  CanvasZoomStep({super.key, required double scale, required super.child})
+    : step = scale > 0 && scale.isFinite ? math.pow(2, (math.log(scale) / math.ln2).ceil()).toDouble() : 1;
+
+  final double step;
+
+  /// The step around [context], or 1 outside a canvas.
+  static double of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<CanvasZoomStep>()?.step ?? 1;
+
+  @override
+  bool updateShouldNotify(CanvasZoomStep old) => old.step != step;
+}
+
 class _UnsupportedBoxViewState extends State<UnsupportedBoxView> {
-  // Decoded once for each stored picture, not on every build.
+  // Decoded once for each stored picture, not on every build: moving the box
+  // keeps the stored value.
   late Uint8List? _png = decodeBoxPicture(widget.picture);
 
   @override
@@ -1036,14 +1069,19 @@ class _UnsupportedBoxViewState extends State<UnsupportedBoxView> {
             Expanded(
               child: png == null
                   ? text
-                  : SizedBox.expand(
-                      child: Image.memory(
-                        png,
-                        fit: BoxFit.contain,
-                        filterQuality: FilterQuality.medium,
-                        gaplessPlayback: true,
-                        semanticLabel: widget.text,
-                        errorBuilder: (_, _, _) => text,
+                  : LayoutBuilder(
+                      builder: (context, constraints) => SizedBox.expand(
+                        child: Image(
+                          image: _sized(
+                            png,
+                            constraints.biggest * MediaQuery.devicePixelRatioOf(context) * CanvasZoomStep.of(context),
+                          ),
+                          fit: BoxFit.contain,
+                          filterQuality: FilterQuality.medium,
+                          gaplessPlayback: true,
+                          semanticLabel: widget.text,
+                          errorBuilder: (_, _, _) => text,
+                        ),
                       ),
                     ),
             ),

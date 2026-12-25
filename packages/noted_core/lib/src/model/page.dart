@@ -5,6 +5,7 @@
 import '../json/raw_json.dart';
 import 'bounds.dart';
 import 'box_layout.dart';
+import 'box_picture.dart';
 import 'box_seal.dart';
 
 /// The page file format version this build reads and writes.
@@ -176,9 +177,9 @@ final class BoxRecord extends CanvasNode {
   RawJson? get rawPicture => noted['picture'];
 
   /// The picture snapshot (0035): a PNG as base64, shown where the box can't
-  /// run, or null if absent or not a string. As stored, not checked: read it
-  /// with `decodeBoxPicture`.
-  late final String? picture = noted.string('picture');
+  /// run, or null if absent, not a string or too long to be one. Not checked
+  /// further: `decodeBoxPicture` of [rawPicture] gives the bytes.
+  String? get picture => boxPictureText(rawPicture);
 
   /// The computer that last wrote this box's content (`noted.device`), or
   /// null if unknown.

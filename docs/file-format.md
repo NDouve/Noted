@@ -323,9 +323,11 @@ data and is overwritten at the next content write.
 
 `noted.picture` holds a picture of the content as well, for a box type that
 has one: a PNG of at most 64 KiB and 1 to 1,024 pixels on each side, as
-base64. It is written with `data`, under the same `rev`. A value that is
-anything else is not shown and is kept as written until the next content
-write. An encrypted box never has one, and one in its header is never shown.
+base64 (in JSON with no escape but `\/`). An animated PNG (an `acTL` chunk
+before the first `IDAT`) is not a picture snapshot. It is written with
+`data`, under the same `rev`. A value that is anything else is not shown and
+is kept as written until the next content write. An encrypted box never has
+one, and one in its header is never shown.
 
 ### 4.3 Unsupported boxes
 
