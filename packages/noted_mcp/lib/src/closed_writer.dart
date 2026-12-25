@@ -368,7 +368,7 @@ final class ClosedWriter {
   // synchronously: a plain file (never through a link), not a stub or a file
   // that is not downloaded, not the running-lock file (POSIX, checked before
   // the read), and the same type, size and time before and after the read. Any
-  // doubt or error is false.
+  // doubt is false; a read that fails is thrown, for [dropVerified] to try again.
   bool _holdsSync(String path, List<int> text) {
     try {
       if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
@@ -389,6 +389,8 @@ final class ClosedWriter {
         return false;
       }
       return _same(bytes, text);
+    } on FileSystemException {
+      rethrow;
     } on Object {
       return false;
     }

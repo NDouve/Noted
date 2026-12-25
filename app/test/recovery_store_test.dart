@@ -12,6 +12,7 @@ import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
+import 'support/held_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 
@@ -1921,6 +1922,88 @@ void main() {
       expect(await other.writeLandedMark(e, done), LandedMarkOutcome.failed);
       expect(publishes, 1);
       expect(e.file.readAsStringSync(), text);
+    });
+
+    for (final (what, times) in [('for a moment', 1), ('for longer', 5)]) {
+      test('a marked file held $what right after its publish: marked once, no copy left', () async {
+        final (_, e) = await one();
+        var left = 0;
+        final s = store(
+          hook: (p) async {
+            if (p == 'mark-final-check') left = times;
+          },
+        );
+        final r = await withHeldFile(e.file.path, () => left > 0 && left-- > 0, () => s.writeLandedMark(e, done));
+        expect(r, LandedMarkOutcome.published);
+        expect(meta()['landed'], {'done': true});
+        expect(dir.listSync(), hasLength(1));
+      });
+    }
+
+    // Another program puts another version of the entry in its place, once, at
+    // each step of a write, a mark and a delete.
+    group('an entry replaced once:', () {
+      final other = _page('p1', 'theirs');
+
+      // Runs [op] with the replacement at [step]; returns what the files hold.
+      Future<List<String>> at(String step, Future<void> Function(RecoveryStore s, RecoveryEntry e) op) async {
+        final (_, e) = await one();
+        final theirs = jsonEncode(meta()..['page'] = writePage(other));
+        var times = 0;
+        void replace(String now) {
+          if (now == step && times++ == 0) e.file.writeAsStringSync(theirs);
+        }
+
+        addTearDown(() => debugBeforeCompare = debugAfterMoveAside = null);
+        debugBeforeCompare = (t) => t == e.file.path ? replace('compared') : null;
+        debugAfterMoveAside = (t) async => t == e.file.path ? replace('moved') : null;
+        // As the notebook's guard: what holds edits nothing else has stays.
+        final s = store(hook: (p) async => replace(p))
+          ..mayGo = (going, by, others, looks) async => () => !going.page.contains('theirs');
+        await op(s, e);
+        debugBeforeCompare = debugAfterMoveAside = null;
+        expect(times, greaterThan(0), reason: 'the step was reached');
+        final texts = [for (final f in dir.listSync().whereType<File>()) f.readAsStringSync()];
+        expect(texts, contains(theirs), reason: 'their version, as they wrote it');
+        return texts;
+      }
+
+      for (final step in ['mark-landed', 'mark-read', 'compared', 'moved', 'mark-aside-delete', 'mark-final-check']) {
+        test('a mark, at $step', () async {
+          final texts = await at(step, (s, e) async {
+            expect(await s.writeLandedMark(e, done), LandedMarkOutcome.newer);
+          });
+          // Once it is moved aside only this store holds the entry.
+          final ours = step == 'moved' || step == 'mark-aside-delete' || step == 'mark-final-check';
+          expect(texts.where((t) => t.contains('kept')), hasLength(ours ? 1 : 0));
+        });
+      }
+
+      for (final step in ['write', 'tmp-written']) {
+        test('new edits, at $step', () async {
+          var refused = false;
+          final texts = await at(step, (s, e) async {
+            try {
+              await s.write(folder: '/Notes', page: _page('p1', 'edited'), baseText: null, time: later);
+            } on RecoveryRefused {
+              refused = true;
+              await s.write(folder: '/Notes', page: _page('p1', 'edited'), baseText: null, time: later);
+            }
+          });
+          expect(refused, step == 'tmp-written');
+          expect(texts.where((t) => t.contains('edited')), hasLength(1));
+        });
+      }
+
+      for (final step in ['delete', 'compared']) {
+        test('a delete, at $step', () async {
+          await at(step, (s, e) async {
+            s.guardRetire(e.gen, () => true);
+            await s.delete(e, guarded: true);
+            expect(s.takeRetire(e.gen), RetireOutcome.newer);
+          });
+        });
+      }
     });
 
     test('F: a leftover whose slot changes before the delete is kept', () async {

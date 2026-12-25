@@ -97,6 +97,20 @@ class _HeldFile implements File {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
 }
 
+/// A page file another program holds: each synchronous read fails while [fail]
+/// says so.
+class _BusyPage extends _HeldFile {
+  _BusyPage(File f, this.fail) : super(f, () {});
+
+  final bool Function() fail;
+
+  @override
+  FileStat statSync() => _f.statSync();
+
+  @override
+  Uint8List readAsBytesSync() => fail() ? super.readAsBytesSync() : _f.readAsBytesSync();
+}
+
 void main() {
   late Directory root;
   late Directory data;
@@ -1477,6 +1491,29 @@ void main() {
       expect(FileSystemEntity.typeSync(asidePath), isNot(FileSystemEntityType.notFound));
       expect(names(), hasLength(2), reason: 'the page and the aside only');
     });
+
+    for (final (times, answer) in [(1, PageReplace.done), (1000, PageReplace.unconfirmed)]) {
+      test('a new page held by another program for $times read(s): ${answer.name}', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        var left = 0, failed = 0;
+        w.beforeFinalCheck = (_) async => left = times;
+        final r = await IOOverrides.runZoned(
+          () => w.replacePage(f.path, expected: old, text: fresh),
+          createFile: (path) {
+            final real = Zone.root.run(() => File(path));
+            if (left == 0 || path != f.path) return real;
+            return _BusyPage(real, () {
+              failed++;
+              return left-- > 0;
+            });
+          },
+        );
+        expect(r, answer);
+        expect(failed, answer == PageReplace.done ? 1 : 5);
+        expect(f.readAsStringSync(), 'new');
+        expect(names(), hasLength(answer == PageReplace.done ? 1 : 2));
+      });
+    }
 
     // The aside is dropped only if, under a fresh name, it still holds the old bytes.
     List<String> verified() => names().where((n) => n.endsWith('.cas-verified')).toList();

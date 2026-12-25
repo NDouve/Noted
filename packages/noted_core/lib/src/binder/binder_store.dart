@@ -174,6 +174,7 @@ final class BinderDelta {
 final class _UpdateRun {
   final List<String> kept = [];
   String? published;
+  List<int>? from; // what [published] was put over
 }
 
 /// The result of [BinderStore.update].
@@ -396,23 +397,43 @@ class BinderStore {
       beforePublish: beforePublish,
       beforeRestore: beforeRestore,
     );
-    if (run.published != null && r is BinderRefused) r = await _lookAgain(run);
+    if (run.published != null && r is BinderRefused) r = await _lookAgain(run, d.expect);
     await dropEqualKept(run.kept, expect: d.expect);
     return r;
   }
 
   // The answer of a [run] that published its change and then ended in a refusal.
-  Future<BinderUpdate> _lookAgain(_UpdateRun run) async {
+  Future<BinderUpdate> _lookAgain(_UpdateRun run, CoordinationCheck? expect) async {
     try {
       final r = await readStored(file.path);
       if (r is StoredBytes) {
         final text = utf8.decode(r.bytes);
-        if (text == run.published) return BinderUpdated(Binder.parse(text), text, wrote: true, kept: run.kept);
+        if (text == run.published) {
+          await _dropReplaced(run, r.bytes, expect);
+          return BinderUpdated(Binder.parse(text), text, wrote: true, kept: run.kept);
+        }
       }
     } on Exception {
       // Not known.
     }
     return BinderRefused(BinderRefusal.unconfirmed, binderUnconfirmedText, kept: run.kept);
+  }
+
+  // The file holds what [run] published ([now]) after all: the kept copy of the
+  // file it was put over goes, as it does when that is confirmed at once.
+  Future<void> _dropReplaced(_UpdateRun run, List<int> now, CoordinationCheck? expect) async {
+    final from = run.from;
+    if (from == null) return;
+    for (final path in List.of(run.kept)) {
+      try {
+        final r = await deleteFileIfMatches(path, bytes: from, stillRedundant: () => _holds(file.path, now), expect: expect);
+        if (r.outcome == DeleteOutcome.changed) continue;
+        run.kept.remove(path);
+        run.kept.addAll([?r.keptPath, ...r.alsoKept]);
+      } on FileSystemException {
+        // Kept, and listed.
+      }
+    }
   }
 
   Future<BinderUpdate> _update(
@@ -607,6 +628,7 @@ class BinderStore {
           // The temporary file became the binder file, whatever is there now:
           // no further try. [update] answers from what the file holds.
           run.published = written;
+          run.from = bytes;
           final path = tmp.path;
           d.temps.removeWhere((t) => t.path == path);
           if (r.keptPath != null) kept.add(r.keptPath!);
