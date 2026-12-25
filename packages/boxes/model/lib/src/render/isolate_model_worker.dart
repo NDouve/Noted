@@ -19,6 +19,9 @@ import 'model_work.dart';
 final class IsolateModelWorker implements ModelWorker {
   final RawReceivePort _answers = RawReceivePort();
   final Queue<Completer<Object?>> _waiting = Queue();
+  // Images are answered when they are done, each by its number.
+  final Map<int, Completer<Object?>> _images = {};
+  int _lastImage = 0;
   final Completer<void> _ended = Completer();
   bool _hasStarted = false;
   bool _isStopped = false;
@@ -77,6 +80,26 @@ final class IsolateModelWorker implements ModelWorker {
   void dropView() => _jobs?.send(const _DropView());
 
   @override
+  Future<ModelFrame?> image(ModelDrawRequest request) async {
+    final jobs = _jobs;
+    if (jobs == null || _hasEnded || _isStopped) throw ModelStopped(hasFailed: !_isStopped);
+    final number = ++_lastImage, answer = Completer<Object?>();
+    _images[number] = answer;
+    jobs.send(_ImageJob(number, request));
+    final drawn = await answer.future as _Drawn?;
+    if (drawn == null) return null;
+    final (width, height, rgba, isComplete) = drawn;
+    return ModelFrame(
+      width: width,
+      height: height,
+      rgba: rgba.materialize().asUint8List(),
+      camera: request.camera,
+      moving: false,
+      isComplete: isComplete,
+    );
+  }
+
+  @override
   Future<ModelHit?> pick(ModelPickRequest request) => _ask(request);
 
   @override
@@ -113,6 +136,8 @@ final class IsolateModelWorker implements ModelWorker {
         _waiting.removeFirst().complete(description);
       case _Done(:final result):
         _waiting.removeFirst().complete(result);
+      case _ImageDone(:final number, :final drawn):
+        _images.remove(number)?.complete(drawn);
       case _Refused(:final error):
         _waiting.removeFirst().completeError(error);
       case null:
@@ -131,12 +156,30 @@ final class IsolateModelWorker implements ModelWorker {
       answer.completeError(ModelStopped(hasFailed: !_isStopped));
     }
     _waiting.clear();
+    for (final answer in _images.values) {
+      answer.completeError(ModelStopped(hasFailed: !_isStopped));
+    }
+    _images.clear();
     if (!_ended.isCompleted) _ended.complete();
   }
 }
 
 typedef _Start = (SendPort answers, TransferableTypedData bytes, ModelFormat format, ModelLimits limits);
 typedef _Drawn = (int width, int height, TransferableTypedData rgba, bool isComplete);
+
+final class _ImageJob {
+  const _ImageJob(this.number, this.request);
+
+  final int number;
+  final ModelDrawRequest request;
+}
+
+final class _ImageDone {
+  const _ImageDone(this.number, this.drawn);
+
+  final int number;
+  final _Drawn? drawn;
+}
 
 final class _DropView {
   const _DropView();
@@ -196,6 +239,11 @@ final class _Jobs {
       _isDropped = _hasView;
       return;
     }
+    // Not in the line: it takes its turns between the jobs that are.
+    if (job is _ImageJob) {
+      unawaited(_image(job));
+      return;
+    }
     if (job is ModelDrawRequest) _hasView = true;
     _next.add(job!);
     if (!_isAtWork) unawaited(_run());
@@ -213,6 +261,21 @@ final class _Jobs {
       _answers.send(_Done(result));
     }
     _isAtWork = false;
+  }
+
+  // Without memory for it the model stays for its views.
+  Future<void> _image(_ImageJob job) async {
+    _Drawn? drawn;
+    try {
+      drawn = await _work.image<_Drawn>(
+        job.request,
+        (width, height, rgba, isComplete) => (width, height, TransferableTypedData.fromList([rgba]), isComplete),
+        turn: () => Future.delayed(Duration.zero),
+      );
+    } on Object {
+      drawn = null;
+    }
+    _answers.send(_ImageDone(job.number, drawn));
   }
 
   Future<_Drawn?> _draw(ModelDrawRequest view) async {

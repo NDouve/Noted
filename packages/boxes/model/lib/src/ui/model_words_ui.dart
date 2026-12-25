@@ -27,6 +27,7 @@ abstract final class ModelText {
   static const String pageLink = 'Linked to a page';
   static const String notOpened = 'This isn\'t a link that can be opened.';
   static const String badLink = 'Type an address that starts with http:// or https://, or pick a page.';
+  static const String replacedWhileExporting = 'The file was replaced. Nothing was exported.';
   static const String noMemoryToExport = 'Other models are using the memory. Nothing was exported.';
   static const String keptCopy = 'A copy is kept in the page\'s folder.';
   static const String selectToShow = 'Select to show the model';

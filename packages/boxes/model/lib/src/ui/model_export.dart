@@ -80,32 +80,46 @@ Future<ExportedFile?> _picture(ModelModule module, ModelData data, ExportContext
       if (_isSame(control.data.json, data.json)) control,
   ];
   bool isStopped() => views.isNotEmpty && !views.any(module.live.contains);
+  bool isReplaced() =>
+      !isStopped() && views.isNotEmpty && views.where(module.live.contains).every((c) => c.data.fileHash != data.fileHash);
   final live = views.where((control) => control.viewport.camera != null).firstOrNull;
   final shown = live?.viewport.camera;
   final look = live?.look;
   final side = module.exports.side, isTransparent = module.exports.isTransparent;
 
-  // The loader and the budget of a view: the same caps and words.
-  final loader = ModelLoader(
-    budget: module.budget,
-    limits: module.limits,
-    maker: module.renderer,
-    isBrowser: module.isBrowser,
-  );
+  // The box's own model, if it has one or is getting it: the file isn't held
+  // twice. Without one, the loader and the budget of a view, with the same
+  // caps and words.
+  final own = views
+      .where((c) => c.loader.hash == data.fileHash && (c.loader.isReady || c.loader.state == ModelLoad.loading))
+      .firstOrNull;
+  final made = own != null
+      ? null
+      : ModelLoader(
+          budget: module.budget,
+          limits: module.limits,
+          maker: module.renderer,
+          isBrowser: module.isBrowser,
+        );
+  final loader = own?.loader ?? made!;
+  // The pixels, held beside the model, which stays while they are drawn.
+  final pixels = module.budget.share(onEvicted: () {})..isWaiting = () => true;
   final done = Completer<void>();
   void check() {
-    if (!done.isCompleted && (isStopped() || loader.state != ModelLoad.loading)) done.complete();
+    if (!done.isCompleted && (isStopped() || isReplaced() || loader.state != ModelLoad.loading)) done.complete();
   }
 
+  own?.beginExport();
   // A box that goes is heard of from the module: nothing else may come.
   module.liveChanges.addListener(check);
-  loader
-    ..addListener(check)
-    ..update(data, context.attachments, wanted: true);
+  loader.addListener(check);
+  made?.share.isWaiting = () => true;
+  made?.update(data, context.attachments, wanted: true);
   check();
   try {
     await done.future;
     if (isStopped()) return null;
+    if (isReplaced()) throw const ExportRefused(ModelText.replacedWhileExporting);
     final renderer = loader.renderer, description = loader.description;
     if (renderer == null || description == null) {
       throw ExportRefused(_sentence(loader.message ?? ModelText.unavailable));
@@ -113,15 +127,15 @@ Future<ExportedFile?> _picture(ModelModule module, ModelData data, ExportContext
     final camera = shown ?? modelCamera(description, data, context.size);
     final ratio = side / (camera.width > camera.height ? camera.width : camera.height);
     final width = (camera.width * ratio).round().clamp(1, side), height = (camera.height * ratio).round().clamp(1, side);
-    final bytes = description.heldBytes + _pixelBytes * width * height;
-    if (bytes > module.limits.heldBytes) {
+    final bytes = _pixelBytes * width * height;
+    if (description.heldBytes + bytes > module.limits.heldBytes) {
       throw const ExportRefused('${ModelText.tooLarge}. Choose a smaller size.');
     }
-    if (!loader.share.take(bytes)) throw const ExportRefused(ModelText.noMemoryToExport);
-    final frame = await renderer.draw(
-      ModelDrawRequest(camera: camera, pixelRatio: ratio, hidden: data.hidden, isFullSize: true),
-    );
-    if (frame == null || isStopped()) return null;
+    if (!pixels.take(bytes)) throw const ExportRefused(ModelText.noMemoryToExport);
+    final frame = await renderer.image(ModelDrawRequest(camera: camera, pixelRatio: ratio, hidden: data.hidden));
+    if (isStopped()) return null;
+    if (isReplaced()) throw const ExportRefused(ModelText.replacedWhileExporting);
+    if (frame == null) throw const ExportRefused(ModelText.noMemoryToExport);
     final png = await _compose(
       frame,
       camera,
@@ -132,10 +146,13 @@ Future<ExportedFile?> _picture(ModelModule module, ModelData data, ExportContext
     return isStopped() || png == null ? null : ExportedFile('', png);
   } on ModelStopped {
     if (isStopped()) return null;
-    throw const ExportRefused('${ModelText.stopped}. Nothing was exported.');
+    throw ExportRefused(isReplaced() ? ModelText.replacedWhileExporting : '${ModelText.stopped}. Nothing was exported.');
   } finally {
     module.liveChanges.removeListener(check);
-    loader.dispose();
+    loader.removeListener(check);
+    pixels.dispose();
+    made?.dispose();
+    own?.endExport();
   }
 }
 

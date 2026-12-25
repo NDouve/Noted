@@ -25,6 +25,11 @@ abstract interface class ModelRenderer {
   /// at rest that is being drawn is left off for a newer one, and gives null.
   Future<ModelFrame?> draw(ModelDrawRequest request);
 
+  /// Draws a view with every pixel, for a file: apart from the views of [draw],
+  /// which go on meanwhile and neither drop it nor give it their frames. Null
+  /// when there is no memory for it.
+  Future<ModelFrame?> image(ModelDrawRequest request);
+
   /// What is at a place on a view, or null when nothing is.
   Future<ModelHit?> pick(ModelPickRequest request);
 
@@ -108,13 +113,7 @@ final class ModelPartDescription {
 /// A view to draw without the parts whose keys are in [hidden]. While the user
 /// is [moving] it, it is drawn with fewer triangles and pixels.
 final class ModelDrawRequest {
-  const ModelDrawRequest({
-    required this.camera,
-    required this.pixelRatio,
-    this.moving = false,
-    this.hidden = const {},
-    this.isFullSize = false,
-  });
+  const ModelDrawRequest({required this.camera, required this.pixelRatio, this.moving = false, this.hidden = const {}});
 
   final ModelCamera camera;
 
@@ -122,10 +121,6 @@ final class ModelDrawRequest {
   final double pixelRatio;
   final bool moving;
   final Set<String> hidden;
-
-  /// Every pixel of the view at [pixelRatio], for an export: more than a screen
-  /// is given.
-  final bool isFullSize;
 }
 
 /// A drawn view, to be stretched over all of it.

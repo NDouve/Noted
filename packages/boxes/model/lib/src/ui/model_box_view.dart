@@ -232,7 +232,7 @@ class ModelBoxViewState extends State<ModelBoxView> {
   Widget build(BuildContext context) {
     final control = _control!;
     if (!widget.box.offscreen) {
-      final waiting = control.edits?.isWaiting ?? false;
+      final waiting = (control.edits?.isWaiting ?? false) || control.isExporting;
       // Nothing is read before the box is selected or opened.
       final wanted = waiting || (_onScreen && (_inFocusView || _isSelected) && _canvas != null);
       control.loader.update(control.data, widget.box.attachments, wanted: wanted);
