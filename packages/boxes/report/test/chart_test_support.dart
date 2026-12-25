@@ -76,11 +76,16 @@ ChartData dataOf(Asked asked, {ChartWords words = const ChartWords(), ReportLimi
     ChartData.of(asked.query, asked.result, words: words, limits: limits);
 
 /// The drawing of [asked] in [size], without its legend.
-T plotOf<T extends PlotLayout>(Asked asked, {Size size = const Size(480, 300), double textScale = 1}) {
+T plotOf<T extends PlotLayout>(
+  Asked asked, {
+  Size size = const Size(480, 300),
+  double textScale = 1,
+  ReportLimits limits = const ReportLimits(),
+}) {
   final labels = ChartLabels();
   addTearDown(labels.dispose);
   final look = ChartLook.from(lightTheme, scaler: TextScaler.linear(textScale));
-  return PlotLayout.of(dataOf(asked), size, look, labels) as T;
+  return PlotLayout.of(dataOf(asked, limits: limits), size, look, labels) as T;
 }
 
 /// The label that says [text], or null.

@@ -222,6 +222,31 @@ void main() {
       }
     });
 
+    testWidgets('of a category whose series are all cut say so', (t) async {
+      final handle = t.ensureSemantics();
+      final asked = await made(
+        t,
+        () => ask(ChartKind.line, [
+          ['Ann', 'a', 1],
+          ['Bob', 'c', 50],
+          ['Cid', 'b', 3],
+          ['Dee', 'c', 70],
+        ], series: true),
+      );
+      await t.pumpChart(asked, limits: const ReportLimits(drawnGroups: 2));
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.sendKeyEvent(LogicalKeyboardKey.end);
+      await t.pump();
+      expect(card(t), ['Dee', 'Values aren\'t shown']);
+      final pointer = await mouse(t, markAt(t, 1));
+      expect(card(t), ['Bob', 'Values aren\'t shown']);
+      await pointer.moveTo(markAt(t, 2));
+      await t.pump();
+      expect(card(t), ['Cid', 'b', '3']);
+      expect(find.semantics.byLabel('Dee, Values aren\'t shown'), findsOne);
+      handle.dispose();
+    });
+
     testWidgets('go away with a tap beside the chart and with the focus', (t) async {
       await t.pumpChart(await made(t, twoSeries));
       await t.tapAt(markAt(t, 0));
@@ -317,7 +342,6 @@ void main() {
       final paint = arguments[1] as Paint;
       return paint.color.toARGB32() == accent.toARGB32() && paint.style == PaintingStyle.stroke;
     }
-
 
     expect(
       marks,

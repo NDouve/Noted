@@ -82,7 +82,11 @@ final class AxisPlot extends PlotLayout {
 
   /// The parts of each line between its gaps, thinned.
   final List<List<List<Offset>>> runs = [];
-  final List<List<Offset>> _markers = [];
+
+  /// The points of each line that have a marker, and its size.
+  final List<List<Offset>> markers = [];
+  final List<double> _markerRadius = [];
+  static const double _marker = 3.5;
 
   bool get _isBar => data.kind == ChartKind.bar;
   bool get _isScatter => data.kind == ChartKind.scatter;
@@ -223,8 +227,13 @@ final class AxisPlot extends PlotLayout {
     final end = hasRest && data.categoryCount > 1 ? right - math.max(inset * 2, width * 0.08) : right - inset;
     if (place == null) return data.categoryCount == 1 ? (left + right) / 2 : right - inset;
     final (low, high) = _ends;
-    return low == high ? (left + end) / 2 : left + inset + (place - low) / (high - low) * (end - left - inset);
+    return low == high ? (left + end) / 2 : left + inset + _between(place, low, high) * (end - left - inset);
   }
+
+  /// How far [at] is from [low] to [high]. Their distance can be past the last
+  /// double there is, and then half of it isn't.
+  static double _between(double at, double low, double high) =>
+      (high - low).isFinite ? (at - low) / (high - low) : (at / 2 - low / 2) / (high / 2 - low / 2);
 
   /// The first and the last place on the scale.
   late final (double, double) _ends = () {
@@ -242,7 +251,7 @@ final class AxisPlot extends PlotLayout {
     final hasRest = data.placeOf(last) == null;
     double x(double place) {
       final first = _onScale(0, left, right), end = _onScale(math.max(0, hasRest ? last - 1 : last), left, right);
-      return low == high ? first : first + (place - low) / (high - low) * (end - first);
+      return low == high ? first : first + _between(place, low, high) * (end - first);
     }
 
     final rest = hasRest ? _texts.of(data.categoryText(last), look, maxWidth: size.width / 3) : null;
@@ -437,8 +446,7 @@ final class AxisPlot extends PlotLayout {
     for (final point in data.points) {
       _spots.add(Offset(xs[point.category], point.value == null ? baseline : _up(point.value!)));
     }
-    final isApart = data.isOnScale && data.categoryCount > 0 && data.placeOf(data.categoryCount - 1) == null;
-    for (final indexes in data.seriesPoints) {
+    for (final (series, indexes) in data.seriesPoints.indexed) {
       final parts = <List<Offset>>[];
       var isOpen = false;
       for (final i in indexes) {
@@ -449,24 +457,31 @@ final class AxisPlot extends PlotLayout {
           isOpen = false;
           continue;
         }
-        if (isApart && point.category == data.categoryCount - 1) isOpen = false;
+        if (data.isLastApart && point.category == data.categoryCount - 1) isOpen = false;
         if (!isOpen) parts.add([]);
         isOpen = true;
         parts.last.add(_spots[i]);
       }
+      // A place without a row has no marker, so then all rows have one; small
+      // ones, that leave the place free, and one for each pixel.
+      final hasSkips = data.hasSkips(series);
       final markers = <Offset>[];
+      var radius = _marker;
       for (final part in parts) {
-        final isSparse = part.length == 1 || (part.last.dx - part.first.dx) / (part.length - 1) >= 14;
-        if (!isSparse && data.series.length == 1) continue;
+        final between = part.length == 1 ? double.infinity : (part.last.dx - part.first.dx) / (part.length - 1);
+        final isSparse = between >= 14;
+        if (!isSparse && !hasSkips && data.series.length == 1) continue;
+        if (hasSkips) radius = math.min(radius, math.max(1.5, between / 4));
         var before = double.negativeInfinity;
         for (final spot in part) {
-          if (!isSparse && spot.dx < before + 56) continue;
+          if (!isSparse && spot.dx < before + (hasSkips ? 1 : 56)) continue;
           before = spot.dx;
           markers.add(spot);
         }
       }
       runs.add([for (final part in parts) thinLine(part)]);
-      _markers.add(markers);
+      this.markers.add(markers);
+      _markerRadius.add(radius);
     }
   }
 
@@ -570,13 +585,13 @@ final class AxisPlot extends PlotLayout {
       ..color = look.surface
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2;
-    for (final (i, spots) in _markers.indexed) {
+    for (final (i, spots) in markers.indexed) {
       final style = data.series[i].style, fill = Paint()..color = look.colorOf(style);
       for (final spot in spots) {
-        final path = markerPath(style.marker, spot, 3.5);
-        canvas
-          ..drawPath(path, gap)
-          ..drawPath(path, fill);
+        final path = markerPath(style.marker, spot, _markerRadius[i]);
+        // Around small markers it would hide the line.
+        if (_markerRadius[i] == _marker) canvas.drawPath(path, gap);
+        canvas.drawPath(path, fill);
       }
     }
   }

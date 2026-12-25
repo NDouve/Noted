@@ -24,6 +24,12 @@ bool canDraw(ChartKind kind) => switch (kind) {
 
 const String noValue = 'No value';
 
+/// Of a series whose line goes on through a category it has no row in.
+const String noRows = 'No rows';
+
+/// Of a category whose series are all cut.
+const String notShown = 'Values aren\'t shown';
+
 /// How a chart writes its names and values.
 final class ChartWords {
   const ChartWords({this.names = const {}, this.units = const {}, this.format = chartValueText});
@@ -89,7 +95,10 @@ final class ChartSeries {
 
 /// One value of a chart: a bar, a point or a slice.
 final class ChartPoint {
-  const ChartPoint(this.category, this.series, this.value, {this.x});
+  const ChartPoint(this.category, this.series, this.value, {this.x}) : isPlace = false;
+
+  /// Keeps the place of a [category] whose series are all cut.
+  const ChartPoint.place(this.category) : series = 0, value = null, x = null, isPlace = true;
 
   final int category;
   final int series;
@@ -99,6 +108,9 @@ final class ChartPoint {
 
   /// The first number of a point in a scatter chart.
   final double? x;
+
+  /// Whether it is no value of the result, and of no series.
+  final bool isPlace;
 }
 
 /// What the details say about one value.
@@ -138,7 +150,7 @@ final class ChartData {
         _starts.add(i);
         categories++;
       }
-      seriesPoints[point.series].add(i);
+      if (!point.isPlace) seriesPoints[point.series].add(i);
     }
     _starts.add(points.length);
   }
@@ -187,14 +199,16 @@ final class ChartData {
       }
     }
 
-    final points = <ChartPoint>[];
+    final points = <ChartPoint>[], empty = {for (var i = 0; i < categories.length; i++) i};
     for (final row in rows) {
       final category = categoryAt[row.first], part = partAt[isSplit ? row[1] : null];
       if (category == null || part == null) continue;
+      empty.remove(category);
       for (var i = 0; i < measures.length; i++) {
         points.add(ChartPoint(category, part * measures.length + i, row[firstMeasure + i] as double?));
       }
     }
+    points.addAll(empty.map(ChartPoint.place));
     points.sort((a, b) => a.category != b.category ? a.category - b.category : a.series - b.series);
 
     final units = {for (final one in series) one.unit ?? ''}..remove('');
@@ -278,7 +292,7 @@ final class ChartData {
   /// has none: there each point is a category.
   final List<Object?> categories;
 
-  /// By category, and in one by series.
+  /// By category, and in one by series. Each category has at least one.
   final List<ChartPoint> points;
 
   /// The indexes of the points of each series.
@@ -310,7 +324,44 @@ final class ChartData {
   DataField? get dimension => fieldOf(query, query.dimension);
 
   /// Whether categories are at their value on a scale, and not side by side.
-  bool get isOnScale => (kind == ChartKind.line || kind == ChartKind.area) && _isScale(dimension);
+  bool get isOnScale => isLine && _isScale(dimension);
+  bool get isLine => kind == ChartKind.line || kind == ChartKind.area;
+
+  /// Whether the last category has no place on the scale, so that no line goes
+  /// there.
+  late final bool isLastApart = isOnScale && categoryCount > 0 && placeOf(categoryCount - 1) == null;
+
+  /// The first and the last category that the line of each series goes to.
+  late final List<(int, int)> _reaches = [
+    for (final indexes in seriesPoints)
+      () {
+        final at = [for (final i in indexes) points[i].category];
+        if (isLastApart && at.lastOrNull == categoryCount - 1) at.removeLast();
+        return at.isEmpty ? (0, -1) : (at.first, at.last);
+      }(),
+  ];
+
+  /// Whether the line of [series] goes through a category it has no row in.
+  bool hasSkips(int series) {
+    final (first, last) = _reaches[series];
+    final count = seriesPoints[series].length;
+    final isApart = isLastApart && count > 0 && points[seriesPoints[series].last].category == categoryCount - 1;
+    return isLine && last - first + 1 > (isApart ? count - 1 : count);
+  }
+
+  /// The names of the series whose lines go through [category] without a row.
+  List<String> _skipping(int category) {
+    if (!isLine) return const [];
+    final (first, end) = pointsIn(category);
+    final there = {
+      for (var i = first; i < end; i++)
+        if (!points[i].isPlace) points[i].series,
+    };
+    return [
+      for (final (i, (first, last)) in _reaches.indexed)
+        if (first < category && category < last && !there.contains(i)) series[i].name,
+    ];
+  }
 
   /// Where [category] is on a scale: its number, or its days since 1970.
   double? placeOf(int category) => switch (categories[category]) {
@@ -351,11 +402,18 @@ final class ChartData {
         (name: one.field?.name ?? '', value: value),
       ], one.style);
     }
+    final skipping = _skipping(point.category);
     return ChartDetails(categoryText(point.category), [
-      (name: one.name, value: value),
+      point.isPlace ? (name: '', value: notShown) : (name: one.name, value: value),
       if (isRound && point.value != null) (name: 'Share', value: shareText(shareOf(point))),
-    ], styleOf(point));
+      for (final name in skipping.take(_mostSkipping)) (name: name, value: noRows),
+      if (skipping.length > _mostSkipping)
+        (name: '${groupDigits('${skipping.length - _mostSkipping}')} more', value: noRows),
+    ], point.isPlace ? null : styleOf(point));
   }
+
+  /// A card names this many series without a row.
+  static const int _mostSkipping = 5;
 
   /// All values of [category], for assistive technology.
   String spokenRow(int category) {
@@ -365,8 +423,11 @@ final class ChartData {
       [
         categoryText(category),
         for (var i = first; i < end; i++)
-          '${series[points[i].series].name}: '
-              '${words.valueOf(points[i].value, series[points[i].series].field, series[points[i].series].unit)}',
+          points[i].isPlace
+              ? notShown
+              : '${series[points[i].series].name}: '
+                    '${words.valueOf(points[i].value, series[points[i].series].field, series[points[i].series].unit)}',
+        for (final name in _skipping(category)) '$name: $noRows',
       ].join(', '),
     );
   }

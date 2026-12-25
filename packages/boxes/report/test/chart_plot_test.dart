@@ -118,6 +118,155 @@ void main() {
       expect((data.series.length, data.cutLine), (200, 'Showing 200 of 300 series.'));
     });
 
+    group('a category whose series are all cut keeps its place:', () {
+      const limits = ReportLimits(drawnGroups: 2);
+      // The series a and b are drawn, and c isn't.
+      List<List<Object?>> rows(List<Object> names) => [
+        [names[0], 'a', 1],
+        [names[1], 'c', 50],
+        [names[2], 'b', 3],
+        [names[3], 'c', 70],
+      ];
+      for (final (name, kind, by, names) in <(String, ChartKind, FieldType, List<Object>)>[
+        ('line', ChartKind.line, FieldType.text, ['Ann', 'Bob', 'Cid', 'Dee']),
+        (
+          'dated line',
+          ChartKind.line,
+          FieldType.date,
+          [
+            for (final day in [0, 10, 40, 60]) DataDate(day),
+          ],
+        ),
+        ('area', ChartKind.area, FieldType.text, ['Ann', 'Bob', 'Cid', 'Dee']),
+        ('column', ChartKind.column, FieldType.text, ['Ann', 'Bob', 'Cid', 'Dee']),
+        ('bar', ChartKind.bar, FieldType.text, ['Ann', 'Bob', 'Cid', 'Dee']),
+      ]) {
+        test(name, () async {
+          final asked = await ask(kind, rows(names), by: by, series: true);
+          final plot = plotOf<AxisPlot>(asked, limits: limits), data = plot.data;
+          final isBar = kind == ChartKind.bar, isLine = kind == ChartKind.line || kind == ChartKind.area;
+          final drawn = isLine ? 4 : 2;
+          expect((data.categoryCount, data.points.length), (drawn, drawn));
+          expect(data.cutLine, '${isLine ? '' : 'Showing 2 of 4. '}Showing 2 of 3 series.');
+          for (var i = 0; i < drawn; i++) {
+            final area = plot.areaOf(i), title = data.categoryText(i);
+            expect(plot.hit(area.center), i);
+            expect(area.inflate(1).contains(plot.anchorOf(i).center), isTrue);
+            expect(data.detailsOf(i).title, title);
+            expect(data.spokenRow(i), startsWith(title));
+            if (i == 0) continue;
+            final before = plot.areaOf(i - 1);
+            expect(isBar ? area.top - before.top : area.left - before.left, greaterThan(20));
+            expect(data.step(i - 1, ChartStep.nextCategory), i);
+            expect(data.step(i, ChartStep.previousCategory), i - 1);
+          }
+          for (final i in isLine ? [1, 3] : [1]) {
+            expect(data.detailsOf(i).lines, [(name: '', value: 'Values aren\'t shown')]);
+            expect(data.detailsOf(i).style, isNull);
+            expect(data.spokenRow(i), '${data.categoryText(i)}, Values aren\'t shown');
+            expect(data.step(i, ChartStep.nextSeries), i);
+          }
+        });
+      }
+
+      test('between bars, stacked or not', () async {
+        for (final kind in [ChartKind.column, ChartKind.bar]) {
+          for (final stacked in [false, true]) {
+            final asked = await ask(
+              kind,
+              [
+                ['Ann', 'a', 1],
+                ['Bob', 'd', 50],
+                ['Cid', 'b', 3],
+                ['Dee', 'c', 70],
+              ],
+              series: true,
+              stacked: stacked,
+            );
+            final plot = plotOf<AxisPlot>(asked, limits: const ReportLimits(drawnGroups: 3)), data = plot.data;
+            expect(data.cutLine, 'Showing 3 of 4. Showing 3 of 4 series.');
+            expect([for (var i = 0; i < 3; i++) plot.hit(plot.areaOf(i).center)], [0, 1, 2]);
+            expect(
+              [for (var i = 0; i < 3; i++) data.spokenRow(i)],
+              ['Ann, a: 1', 'Bob, Values aren\'t shown', 'Cid, b: 3'],
+            );
+          }
+        }
+      });
+    });
+
+    test('eight measures leave room for 25 series, and no category is lost', () async {
+      final data = dataOf(
+        await ask(
+          ChartKind.column,
+          [
+            for (var i = 0; i < 30; i++) ['c${'$i'.padLeft(2, '0')}', 's${'$i'.padLeft(2, '0')}', i],
+          ],
+          series: true,
+          measures: [for (var i = 0; i < 8; i++) Measure(id: 'm$i', field: 'v', aggregation: Aggregation.sum)],
+        ),
+      );
+      expect((data.categoryCount, data.points.length), (30, 25 * 8 + 5));
+      expect(data.cutLine, 'Showing 200 of 240 series.');
+      expect(data.spokenRow(29), 'c29, Values aren\'t shown');
+    });
+
+    test('a series whose line goes on without a row is named with it, and not beyond its ends', () async {
+      final asked = await ask(ChartKind.line, [
+        ['1', 'a', 1],
+        ['2', 'b', 1],
+        ['3', 'a', null],
+        ['3', 'b', 2],
+        ['4', 'c', 2],
+        ['5', 'a', 2],
+      ], series: true);
+      final data = dataOf(asked);
+      expect(data.detailsOf(1).lines, [(name: 'b', value: '1'), (name: 'a', value: 'No rows')]);
+      expect(data.spokenRow(1), '2, b: 1, a: No rows');
+      expect(data.spokenRow(2), '3, a: No value, b: 2');
+      expect(data.spokenRow(3), '4, c: 2, a: No rows');
+      expect(data.spokenRow(4), '5, a: 2');
+      // Bars have no line that goes on.
+      expect(
+        dataOf(
+          await ask(ChartKind.column, [
+            ['1', 'a', 1],
+            ['2', 'b', 1],
+            ['3', 'a', 1],
+          ], series: true),
+        ).spokenRow(1),
+        '2, b: 1',
+      );
+      // Nor does a line go to a date that is missing.
+      final dated = dataOf(
+        await ask(
+          ChartKind.line,
+          [
+            [const DataDate(0), 'a', 1],
+            [const DataDate(1), 'b', 1],
+            [null, 'a', 1],
+          ],
+          by: FieldType.date,
+          series: true,
+        ),
+      );
+      expect(dated.spokenRow(1), '1970-01-02, b: 1');
+      expect([dated.hasSkips(0), dated.hasSkips(1)], [false, false]);
+    });
+
+    test('a card names five series without a row, and counts the rest', () async {
+      final data = dataOf(
+        await ask(ChartKind.line, [
+          for (final day in ['1', '3'])
+            for (var i = 0; i < 9; i++) [day, 's$i', 1],
+          ['2', 's0', 1],
+        ], series: true),
+      );
+      final lines = data.detailsOf(data.pointsIn(1).$1).lines;
+      expect(lines.map((line) => line.name), ['s0', 's1', 's2', 's3', 's4', 's5', '3 more']);
+      expect(data.spokenRow(1), endsWith('s8: No rows'));
+    });
+
     test('the points of a large scatter chart are the same each time, from all of it', () async {
       final asked = await ask(ChartKind.scatter, [
         for (var i = 0; i < 12000; i++) ['a', 'x', i, i % 7],
@@ -290,6 +439,42 @@ void main() {
         ], series: true),
       );
       expect(plot.runs.map((runs) => runs.length), [1, 2]);
+    });
+
+    test('in a dense line, one that goes on without a row has a marker at each row', () async {
+      final plot = plotOf<AxisPlot>(
+        await ask(
+          ChartKind.line,
+          [
+            for (var i = 0; i < 100; i++) ...[
+              if (i != 50) [i, 'a', i],
+              [i, 'b', i],
+            ],
+          ],
+          by: FieldType.number,
+          series: true,
+        ),
+      );
+      final places = [for (var i = 0; i < 100; i++) plot.areaOf(i).center.dx];
+      final marked = plot.markers.first.map((spot) => spot.dx).toList();
+      expect(marked, hasLength(99));
+      expect(marked.any((x) => (x - places[50]).abs() < 1), isFalse);
+      expect(plot.markers.last.length, lessThan(12));
+    });
+
+    test('are apart between the largest numbers there are', () async {
+      for (final kind in [ChartKind.line, ChartKind.area]) {
+        final plot = plotOf<AxisPlot>(
+          await ask(kind, [
+            for (final x in [-1.7e308, 0, 1.7e308]) [x, 'x', 1],
+          ], by: FieldType.number),
+        );
+        final x = [for (var i = 0; i < 3; i++) plot.anchorOf(i).center.dx];
+        expect(x[1] - x[0], closeTo(x[2] - x[1], 1e-6));
+        expect(x[1] - x[0], greaterThan(100));
+        final zero = labelOf(plot, '0')!;
+        expect(zero.rect.center.dx, closeTo(x[1], 1));
+      }
     });
 
     test('are at their date, and a missing date is apart at the end', () async {
