@@ -496,6 +496,10 @@ class CanvasController extends ChangeNotifier {
   // frame, hands it the new one.
   final Map<String, List<BoxRecord>> _replacedOutside = {};
 
+  /// How many versions of replaced boxes are remembered.
+  @visibleForTesting
+  int get debugReplacedVersions => _replacedOutside.values.fold(0, (sum, was) => sum + was.length);
+
   void _noteReplaced(NotedPage before, NotedPage after) {
     if (!hasListeners) return; // no canvas shows the page
     final noted = <String, List<BoxRecord>>{};
@@ -504,6 +508,16 @@ class CanvasController extends ChangeNotifier {
       final now = after.node(n.id);
       if (identical(now, n) || now is! BoxRecord) continue;
       if (!now.isSealed && now.typeId == n.typeId && now.dataVersion == n.dataVersion && now.data == n.data) continue;
+      // Hidden, no frame ends the memory: the first version, which the module
+      // still shows, is enough.
+      if (_isAppHidden && _replacedOutside.containsKey(n.id)) continue;
+      noted[n.id] = (_replacedOutside[n.id] ??= [])..add(n);
+    }
+    // A box that is back may have been deleted here in this frame: its module, still
+    // on screen, shows a version no page holds now ([_madeFrom]).
+    for (final n in after.nodes) {
+      if (n is! BoxRecord || n.isSealed || before.node(n.id) != null) continue;
+      if (_isAppHidden && _replacedOutside.containsKey(n.id)) continue;
       noted[n.id] = (_replacedOutside[n.id] ??= [])..add(n);
     }
     if (noted.isEmpty) return;
@@ -523,30 +537,48 @@ class CanvasController extends ChangeNotifier {
     }
   }
 
-  // The version in [_replacedOutside] that [data] was made from, or null when it
-  // was made from [now], the box as it is: [undo] tells what [data] was before.
+  // The version of a box replaced in this frame that [data] was made from, or
+  // null when it was made from [now], the box as it is: [undo] tells what [data]
+  // was before. When that is none of [_replacedOutside] (an undo came between), it
+  // is a version made of it, so that [data] is never written over [now].
   BoxRecord? _madeFrom(BoxRecord now, Object? data, BoxEdit? undo) {
     final was = _replacedOutside[now.id];
     if (was == null || undo == null) return null;
-    final Object? before;
+    Object? before;
+    var isKnown = true;
     try {
       before = undo.apply(data).$1;
     } on Object {
-      return null;
+      isKnown = false;
     }
-    bool holds(BoxRecord r) {
+    bool holds(BoxRecord r, Object? data) {
       if (_disallowed.contains(r.typeId)) return false;
       final live = modules.codecs.resolve(r);
       if (live is! LiveBox) return false;
       try {
-        return jsonSame(live.codec.encode(before), live.codec.encode(live.data));
+        return jsonSame(live.codec.encode(data), live.codec.encode(live.data));
       } on Object {
         return false; // another module's data
       }
     }
 
-    if (!now.isSealed && holds(now)) return null;
-    return was.reversed.where(holds).firstOrNull;
+    if (isKnown) {
+      if (!now.isSealed && holds(now, before)) return null;
+      final from = was.reversed.where((r) => holds(r, before)).firstOrNull;
+      if (from != null) return from;
+    }
+    if (!now.isSealed && holds(now, data)) return null;
+    for (final r in was.reversed) {
+      final codec = modules.codecs.codecFor(r.typeId);
+      if (codec == null || r.dataVersion > codec.dataVersion || _disallowed.contains(r.typeId)) continue;
+      try {
+        codec.encode(data);
+        return commitBox(r, codec, isKnown ? before : codec.create());
+      } on Object {
+        continue; // another module's data
+      }
+    }
+    return null;
   }
 
   // [editBox] with [data] made from [base], which box [id] no longer holds.
@@ -557,8 +589,11 @@ class CanvasController extends ChangeNotifier {
     if (bounds != null) mine = mine.withBounds(bounds);
     final page = _page;
     commitOver(this, base, mine, codec, now: now);
-    // The caller's next edit may be made from this one.
-    _replacedOutside[id] = [mine];
+    // The caller's next edit may be made from this one. The same list, which the
+    // end of the frame forgets.
+    _replacedOutside[id]!
+      ..clear()
+      ..add(mine);
     final live = _page.node(id);
     if (live is! BoxRecord) return null;
     if (undo != null && !identical(_page, page) && !live.isSealed && live.typeId == mine.typeId) {

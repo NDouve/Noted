@@ -356,7 +356,23 @@ void main() {
       await t.pumpAndSettle();
       await press(t, 'Cancel');
       expect((live().rev, live().data), (theirs.rev, theirs.data));
-      expect(find.text('This note was changed elsewhere, so the equation you cancelled is still in the note: x^2'), findsOneWidget);
+      expect(find.text('This note was changed elsewhere, so cancelling left it as it is now.'), findsOneWidget);
+    });
+
+    testWidgets('Cancel after the equation was deleted elsewhere, also on a locked page, never says it is still there', (t) async {
+      for (final locked in [false, true]) {
+        await block(t, 'x^2');
+        c.commitOpenEditors();
+        final gone = commitBox(live(), const NoteCodec(), const NoteCodec().create());
+        c.applyExternal(c.page.replaceNode(gone), save: false);
+        c.readOnly = locked;
+        await t.pumpAndSettle();
+        await press(t, 'Cancel');
+        expect(live().data, gone.data);
+        expect(find.textContaining('still in the note'), findsNothing);
+        expect(find.text('This note was changed elsewhere, so cancelling left it as it is now.'), findsOneWidget);
+        await t.pumpWidget(const SizedBox());
+      }
     });
 
     testWidgets('while the page is locked, Done and Cancel say it is locked', (t) async {
