@@ -668,7 +668,10 @@ bool _holdsVersion(BoxRecord d, BoxRecord x) =>
 /// its id or, for a box that took a new id, by revision, then by content, that
 /// is the same version, was edited from it (`baseRev`), or records it in its
 /// `conflicts`; in each case the disk box also holds every one of the copy
-/// box's own `conflicts`, and a landed marker when the copy box has one. Each
+/// box's own `conflicts`, and a landed marker when the copy box has one. A
+/// version that isn't in the box at its id is held too when a box with an id the
+/// copy doesn't have is that version: Place both, on another computer, keeps the
+/// revision (not for a sealed box, whose placed copy has no seal). Each
 /// node Noted doesn't own needs a disk node equal to it but for the id, or a
 /// record in the `conflicts` of the box at its id. The disk's own AI access
 /// must be at least as strict as the copy's ([aiAccessRank] at [topOfChain]).
@@ -714,14 +717,19 @@ String? consumedCopyHeld(
       if (c is BoxRecord && !touched.contains(c.id)) c,
   ];
   final unmatched = <BoxRecord>[];
+  final beside = <(BoxRecord, String)>[];
   for (final c in boxes) {
     final i = claim((d) => d is BoxRecord && d.id == c.id);
     if (i == null) {
       unmatched.add(c);
       continue;
     }
-    final why = holds(c, disk[i] as BoxRecord);
-    if (why != null) return why;
+    final d = disk[i] as BoxRecord;
+    final why = holds(c, d);
+    if (why == null) continue;
+    // Only the version is missing: it may be placed beside the box.
+    if (c.isSealed || !holdsConflictRecords(d, c) || (c.landed != null && d.landed == null)) return why;
+    beside.add((c, why));
   }
   // A box that took a new id: a node of its own with the same version (revision
   // and content; content alone without a revision) or the same revision (an
@@ -747,6 +755,9 @@ String? consumedCopyHeld(
     return 'box ${c.id} is missing';
   }
   used.addAll(matched.values.map((j) => free[j]));
+  for (final (c, why) in beside) {
+    if (claim((d) => d is BoxRecord && copy.node(d.id) == null && sameBoxVersion(d, c)) == null) return why;
+  }
   for (final c in copy.nodes) {
     if (c is! ForeignNode || touched.contains(c.id)) continue;
     final at = onDisk.node(c.id);

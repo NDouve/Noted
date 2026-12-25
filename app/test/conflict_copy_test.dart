@@ -1039,4 +1039,53 @@ void main() {
       expect((onDisk(id).node(plain.id)! as BoxRecord).isConflicted, isFalse, reason: 'what was settled stays settled');
     });
   });
+
+  // Another computer settles the conflict this one's merge of a copy recorded,
+  // and its file arrives before the re-check (S-4).
+  group('a conflict settled on another computer', () {
+    late String id;
+    late BoxRecord box;
+    late BoxRecord theirs;
+
+    Future<void> merged() async {
+      await start();
+      (id, box) = await closedPageWithBox();
+      final disk = await other.load(id);
+      await saveAsOther(disk.replaceNode(withText(box, 'typed here')));
+      await nb.filesChanged([pathOf(id)]);
+      theirs = withText(box, 'typed there');
+      final path = copyPath(id, 'DESKTOP-4QK2N8L');
+      await writeCopy(path, disk.replaceNode(theirs));
+      await nb.checkFile(path);
+      expect(File(path).existsSync(), isFalse);
+      expect((onDisk(id).node(box.id)! as BoxRecord).conflicts, hasLength(1));
+    }
+
+    // The page as the other computer saves it after [settle].
+    Future<String> settledThere(void Function(CanvasController c) settle) async {
+      final c = CanvasController(onDisk(id), modules);
+      settle(c);
+      await saveAsOther(c.page);
+      c.dispose();
+      await nb.filesChanged([pathOf(id)]);
+      return File(pathOf(id)).readAsStringSync();
+    }
+
+    test('Place both there: not merged again', () async {
+      await merged();
+      final text = await settledThere((c) => c.resolveKeepBoth(box.id));
+      expect(onDisk(id).nodes, hasLength(2));
+      await recheck();
+      expect(File(pathOf(id)).readAsStringSync(), text);
+      expect(await entries(), isEmpty, reason: 'both versions are on the page');
+    });
+
+    test('Keep the other version there: not merged again', () async {
+      await merged();
+      final text = await settledThere((c) => c.resolveKeepTheirs(box.id));
+      await recheck();
+      expect(File(pathOf(id)).readAsStringSync(), text);
+      expect(await entries(), isEmpty);
+    });
+  });
 }
