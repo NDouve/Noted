@@ -142,6 +142,7 @@ void main() {
     final w = await _open(t);
     await _click(w, _corner);
     final turn = w.control.viewport.camera!.turn;
+    w.fake.hit = _other;
     await w.drag(const Offset(80, 0));
     expect(w.control.viewport.camera!.turn, isNot(turn));
     expect(w.control.measure.first, _corner.point);
