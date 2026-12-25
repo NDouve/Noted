@@ -201,6 +201,40 @@ void main() {
     });
   });
 
+  // The check settles conflicts and an open shows the body: they must agree.
+  test('the body tag check answers as an open does, and decrypts nothing', () {
+    final key = newDataKey();
+    final kid = newKid();
+    final body = sealBody(key, bodyPlaintext('noted.note', 1, '{"document":{}}'), kid);
+    SealedField flipped(String name, int at) {
+      final bytes = List<int>.of(unb64(body.json[name]! as String));
+      bytes[at < 0 ? bytes.length + at : at] ^= 1;
+      return SealedField.read({...body.json, name: b64(bytes)});
+    }
+
+    final cases = <String, (SecretKeyData, SealedField, String, bool)>{
+      'good': (key, body, kid, true),
+      'the tag': (key, flipped('c', -1), kid, false),
+      'the ciphertext': (key, flipped('c', 0), kid, false),
+      'the nonce, its first part': (key, flipped('n', 0), kid, false),
+      'the nonce, its last part': (key, flipped('n', -1), kid, false),
+      'the associated data': (key, body, newKid(), false),
+      'another data key': (newDataKey(), body, kid, false),
+    };
+    for (final MapEntry(key: name, value: (k, b, id, good)) in cases.entries) {
+      debugSealCounters.reset();
+      expect(bodyAuthentic(k, b, id), good, reason: name);
+      expect(debugSealCounters.decryptions, 0, reason: name);
+      var opens = true;
+      try {
+        openBody(k, b, id);
+      } on SealException {
+        opens = false;
+      }
+      expect(opens, good, reason: 'an open: $name');
+    }
+  });
+
   test('the remembered-KEK key name hides the scope', () {
     final kdf = KdfParams.create(salt: List<int>.filled(16, 7));
     final name = rememberKeyName('binder:secret-binder', kdf);

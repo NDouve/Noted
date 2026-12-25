@@ -1677,7 +1677,7 @@ void main() {
       expect(module.keepBlocker(null), isNotNull);
       access.openAvailable = true;
       expect(module.keepBlocker(null), 'That version can’t be unlocked here.');
-      expect(await module.unlockToKeep(conflicted, null, keepTheirs: true), isFalse);
+      expect(await module.unlockToKeep(conflicted, null, keepTheirs: true), ConflictUnlockResult.refused);
     });
 
     testWidgets('a kept side of a newer data version, or of another type, is not read: no unlock', (t) async {
@@ -1694,7 +1694,7 @@ void main() {
       final newer = at(conflicted.typeId, 2);
       expect(module.keepBlocker(at(conflicted.typeId, 1)), isNull, reason: 'the same data at a readable version can be tried');
       expect(module.keepBlocker(newer), 'That version can’t be unlocked here.');
-      expect(await module.unlockToKeep(newer, theirs, keepTheirs: false), isFalse);
+      expect(await module.unlockToKeep(newer, theirs, keepTheirs: false), ConflictUnlockResult.refused);
       final other = at('noted.other', 1);
       expect(module.keepBlocker(other), 'That version can’t be unlocked here.');
     });

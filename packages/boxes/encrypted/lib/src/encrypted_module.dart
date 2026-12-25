@@ -167,31 +167,44 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
   /// Asks for the passphrase of the version a conflict would keep: [theirs]
   /// when [keepTheirs], else [mine] (0020). Each side has its own wrap, scope
   /// and key setting (a rewrap can change them on one side), so the kept
-  /// side's own wrap must open. True when this run already holds a key that
+  /// side's own wrap must open. Unlocked when this run already holds a key that
   /// opens it (no question), or after the scope's remembered key (after
-  /// biometrics) or a typed passphrase opened it. A wrong passphrase asks
-  /// again. False when the user cancels, a lock all happens during the wait,
-  /// or the kept side can't be read or opened here. Nothing is decrypted or
-  /// shown: a key is only checked against the wrapped data key. A held key
-  /// that doesn't open this wrap is left in the session.
-  Future<bool> unlockToKeep(BoxRecord mine, BoxRecord? theirs, {required bool keepTheirs}) async {
+  /// biometrics) or a typed passphrase opened it; damaged when that key opens
+  /// the wrap but the body isn't what its data key sealed. A wrong passphrase
+  /// asks again. Refused when the user cancels, a lock all happens during the
+  /// wait, or the kept side can't be read or opened here. The body is never
+  /// decrypted or shown: a key is checked against the wrapped data key, and that
+  /// against the body's tag. A held key that doesn't open this wrap is left in
+  /// the session.
+  Future<ConflictUnlockResult> unlockToKeep(BoxRecord mine, BoxRecord? theirs, {required bool keepTheirs}) async {
     final d = _keptData(keepTheirs ? theirs : mine);
-    if (d == null || keepBlocker(keepTheirs ? theirs : mine) != null) return false;
+    const refused = ConflictUnlockResult.refused;
+    if (d == null || keepBlocker(keepTheirs ? theirs : mine) != null) return refused;
     final generation = session.generation;
     bool stop() => session.generation != generation;
-    bool opens(SecretKeyData k) {
+    // Null when [k] doesn't open the wrap.
+    ConflictUnlockResult? check(SecretKeyData k) {
+      final SecretKeyData dataKey;
       try {
-        unwrapDataKey(k, d).destroy();
-        return true;
+        dataKey = unwrapDataKey(k, d);
       } on SealException {
-        return false;
+        return null;
       } on StateError {
-        return false;
+        return null;
+      }
+      try {
+        final body = d.body;
+        return body == null || bodyAuthentic(dataKey, body, d.kid)
+            ? ConflictUnlockResult.unlocked
+            : ConflictUnlockResult.damaged;
+      } finally {
+        dataKey.destroy();
       }
     }
 
     final held = session.kek(d.scope, d.kdf);
-    if (held != null && opens(held)) return true;
+    final byHeld = held == null ? null : check(held);
+    if (byHeld != null) return byHeld;
     // Another box's key for the scope is never replaced by one that opens only
     // this wrap.
     void keep(SecretKeyData k) {
@@ -200,16 +213,17 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
 
     if (access.canRemember) {
       final stored = await access.readKek(rememberKeyName(d.scope, d.kdf));
-      if (stop()) return false;
+      if (stop()) return refused;
       if (stored != null) {
         final ok = await access.authenticate('Keep a version of the encrypted box');
-        if (stop()) return false;
+        if (stop()) return refused;
         if (ok) {
           final k = SecretKeyData(Uint8List.fromList(stored), overwriteWhenDestroyed: true);
-          if (opens(k)) {
+          final result = check(k);
+          if (result != null) {
             keep(k);
             if (!identical(session.kek(d.scope, d.kdf), k)) k.destroy();
-            return true;
+            return result;
           }
           k.destroy();
         }
@@ -218,7 +232,7 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
     String? error;
     while (true) {
       final context = access.dialogContext;
-      if (context == null || !context.mounted) return false;
+      if (context == null || !context.mounted) return refused;
       final r = await showPassphraseDialog(
         context,
         title: 'Unlock',
@@ -226,17 +240,18 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
         canRemember: access.canRemember,
         error: error,
       );
-      if (r == null || stop()) return false;
+      if (r == null || stop()) return refused;
       final k = await deriveKek(r.passphrase, d.kdf);
       if (stop()) {
         k.destroy();
-        return false;
+        return refused;
       }
-      if (opens(k)) {
+      final result = check(k);
+      if (result != null) {
         // Remembered and kept only when no key is held for the scope.
         if (held != null) {
           k.destroy();
-          return true;
+          return result;
         }
         if (r.remember && access.canRemember) {
           final bytes = List<int>.of(k.bytes);
@@ -248,11 +263,11 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
           // A lock all during the write: nothing goes back into the session.
           if (stop()) {
             k.destroy();
-            return false;
+            return refused;
           }
         }
         session.put(d.scope, d.kdf, k);
-        return true;
+        return result;
       }
       k.destroy();
       error = 'Wrong passphrase';
@@ -646,6 +661,11 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   String? _lastJson;
   _Inner _inner = _Inner.note;
 
+  /// The page didn't take the editor's last commit (it was read-only): what
+  /// the editor shows is committed once the box is writable again
+  /// ([_commitUnsaved]).
+  bool _unsaved = false;
+
   /// Why the box is locked, when it isn't just locked.
   String? _error;
 
@@ -712,6 +732,22 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// Takes the live record as the one this editor shows (it built from it, or
   /// committed to it).
   void _markBuilt() => _built = _liveRecord();
+
+  /// The box's data on the canvas now, or null when the box is gone or this
+  /// build doesn't read it.
+  EncryptedBoxData? _liveData() {
+    final node = _canvas?.page.node(widget.box.boxId);
+    return EncryptedModule._keptData(node is BoxRecord ? node : null);
+  }
+
+  /// Whether the live record holds the key id and body of [data], what the
+  /// editor holds. A commit can end elsewhere: merged with a version the editor
+  /// doesn't show yet, or refused. Without a canvas there is nothing to ask.
+  bool _liveHolds(EncryptedBoxData data) {
+    if (_canvas == null) return true;
+    final live = _liveData();
+    return live != null && live.kid == data.kid && live.body == data.body;
+  }
 
   /// A new editor generation begins: its copies carry a fresh origin.
   void _beginGeneration() {
@@ -851,6 +887,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _dataKey = null;
     _kid = null;
     _inner = _Inner.note;
+    _unsaved = false;
     // At once, before anything else can run: no copy of this generation is
     // sent after this, whatever the editor still in the tree is asked to do.
     _endGeneration();
@@ -919,6 +956,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       // a resize, a managed layout move, an undo of one) rebuilds the record
       // with a new rev, and that is a build, not a replacement (R1).
       if (identical(d, _current)) _markBuilt();
+      _commitUnsaved();
       return;
     }
     final before = _current;
@@ -940,11 +978,13 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       // A rewrap, or the same content again: the editor already shows it, and
       // keeps its generation (waiting copies, a Cut, images, dialogs).
       _markBuilt();
+      _commitUnsaved();
       return;
     }
     // A new body: the editor is replaced, so its generation ends before the
     // new body is read (R2).
     _endGeneration();
+    _unsaved = false;
     if (body == null) {
       const codec = NoteCodec();
       _plain = codec.create();
@@ -981,13 +1021,34 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final json = jsonEncode(codec.encode(note));
     _plain = note;
     // Unlocking and mounting never re-encrypt.
-    if (json == _lastJson) return;
-    final body = sealBody(key, bodyPlaintext(NoteCodec.id, codec.dataVersion, json), kid);
+    if (json == _lastJson) {
+      _unsaved = false;
+      return;
+    }
+    final next = _current.withBody(sealBody(key, bodyPlaintext(NoteCodec.id, codec.dataVersion, json), kid));
+    widget.box.commit(next);
+    // Locked by what the commit told: nothing of the note is kept.
+    if (!identical(_dataKey, key)) return;
+    // Refused, or beside a version the editor doesn't show.
+    if (!_liveHolds(next)) {
+      _unsaved = true;
+      return;
+    }
+    _unsaved = false;
     _lastJson = json;
-    _current = _current.withBody(body);
-    widget.box.commit(_current);
+    _current = next;
     // The record now holds what the editor committed (a new `rev`).
     _markBuilt();
+  }
+
+  /// Commits what the editor shows when the page refused it and the box is
+  /// writable again. After the frame: a commit changes the page.
+  void _commitUnsaved() {
+    if (!_unsaved || !widget.editable || widget.box.readOnly) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final plain = _plain;
+      if (mounted && _unsaved && plain != null) _sealAndCommit(plain);
+    });
   }
 
   /// Whether this build may derive or open this box: not on a build that
@@ -1091,9 +1152,14 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     if (ref == null || key == null || kid == null) return;
     final kek = _m.session.kek(ref.scope, ref.kdf)!;
     final wrap = wrapDataKey(kek, key.bytes, scope: ref.scope, kid: kid, kdf: ref.kdf);
-    setState(() => _current = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap));
-    widget.box.commit(_current);
-    _markBuilt();
+    final next = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap);
+    widget.box.commit(next);
+    // Refused: the box keeps the passphrase it has.
+    if (_canvas != null && _liveData()?.wrap != wrap) return;
+    setState(() => _current = next);
+    // Merged into a synced body: the editor shows the older one until the next
+    // frame, and a Cut is refused until then.
+    if (_liveHolds(_current)) _markBuilt();
     _m.references.replace(_current, pageId: _pageId);
   }
 
