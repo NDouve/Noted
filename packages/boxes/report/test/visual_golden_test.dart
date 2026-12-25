@@ -5,6 +5,8 @@
 @TestOn('linux || windows')
 library;
 
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
@@ -44,8 +46,12 @@ final Map<String, Object?> _chart = {
 void main() {
   setUpAll(loadUiFonts);
 
-  Future<void> expectGolden(String name) =>
-      expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/visual_$name.png'));
+  // Text is drawn differently on each system, so the pictures are compared on
+  // Linux only, as in the other packages. Elsewhere the page is still laid out.
+  Future<void> expectGolden(String name) async {
+    expect(find.byType(MaterialApp), findsOneWidget);
+    if (Platform.isLinux) await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/visual_$name.png'));
+  }
 
   List<BoxRecord> page([Map<String, Object?>? data]) => [
     placed(visual('v', data ?? _chart)),
