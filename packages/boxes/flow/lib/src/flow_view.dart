@@ -56,6 +56,17 @@ abstract interface class FlowBoxTarget {
   void makeTracker();
 }
 
+/// [target] is going away: it is no longer [module]'s focused box. Cleared after
+/// the current frame, as the note does: during it, while the tree is torn down,
+/// the toolbar can't be rebuilt, and would show the box's commands until the next
+/// frame that something else asks for.
+void releaseFlowFocus(FlowModule module, FlowBoxTarget target) {
+  if (!identical(module.focused.value, target)) return;
+  scheduleMicrotask(() {
+    if (identical(module.focused.value, target)) module.focused.value = null;
+  });
+}
+
 /// Why Make tracker is off for [data] ([editable] false: the box takes no
 /// input), or null.
 String? flowMakeTrackerBlocked(FlowData data, {required bool editable}) {
@@ -384,7 +395,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     _records?.removeListener(_onRecords);
     _panelFocus.dispose();
     _boxNode.dispose();
-    if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
+    releaseFlowFocus(widget.module, this);
     _focus.dispose();
     _editor.dispose();
     _editorFocus.dispose();

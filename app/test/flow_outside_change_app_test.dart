@@ -110,10 +110,11 @@ void main() {
     });
   }
 
-  for (final deleted in [false, true]) {
-    testWidgets('a date that can\'t be saved${deleted ? ', of an item deleted elsewhere' : ''}, at a page change: the notice has it', (t) async {
+  for (final (deleted, framed) in [(false, false), (true, false), (false, true), (true, true)]) {
+    testWidgets('a date that can\'t be saved${deleted ? ', of an item deleted elsewhere' : ''}, at a page change${framed ? ' a frame later' : ''}: the notice has it', (t) async {
       await typing(t, 'end', 'not a date');
       await change(t, (items) => deleted ? items.removeAt(0) : (items.first! as Map)['title'] = 'Theirs');
+      if (framed) await w.settle(t);
       await openSecond(t);
       expect(find.byKey(const ValueKey('typed-text-notice')), findsOneWidget);
       expect(find.text('not a date'), findsOneWidget);
