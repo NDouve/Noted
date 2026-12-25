@@ -7,7 +7,8 @@ import '../box_api/codec_registry.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
 import '../model/page.dart';
-import 'conflict_copy.dart' show sameBoxContent;
+import 'conflict_copy.dart' show recordedForm, sameBoxContent, sameBoxVersion;
+import 'conflict_records.dart';
 import 'merge_rules.dart';
 import 'page_issues.dart';
 
@@ -50,6 +51,9 @@ final class PageMerge {
 /// A box added only on the [theirs] side that overlaps a box the other side
 /// couldn't see there is marked landed (see [markLandedIfOverlapping]); pass
 /// [markLanded] false to skip that (the recovery merge).
+///
+/// A recorded version has no conflicts of its own: those are combined into the
+/// box's, each version once ([flatRecords]).
 ///
 /// Nodes this device can't run, and nodes Noted doesn't own, are never
 /// decoded. Anything that ends up unchanged is the original node, so it is
@@ -101,7 +105,8 @@ PageMerge mergePage(
     } else if (b != null && _same(b, m)) {
       out.add(t);
     } else if (m is BoxRecord) {
-      out.add(m.withConflict(BoxConflict.other(node: t.toRaw(), at: theirsTime, device: t is BoxRecord ? t.device : null)));
+      final other = BoxConflict.other(node: t.toRaw(), at: theirsTime, device: t is BoxRecord ? t.device : null);
+      out.add(m.withConflicts(flatRecords(m, [...m.conflicts, other])));
       conflicted.add(m.id);
     } else {
       // Mine is a node Noted doesn't own and both changed it: keep mine and
@@ -237,6 +242,10 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     r = m;
   } else if (!mineChanged) {
     r = t;
+  } else if (sameBoxVersion(m, t)) {
+    // The same edit on both sides (the file has this device's own save): one
+    // version, never recorded as a conflict with itself.
+    r = m;
   } else if (reciprocalBases(m, t) && !sameBoxContent(m, t)) {
     // Both changed and each names the other as its base: neither is newer, so
     // the codec, which sees only `data`, doesn't merge them.
@@ -300,10 +309,10 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     want = [
       ...mc,
       for (final c in tc)
-        if (!mc.contains(c)) c,
+        if (!holdsRecord(mc, c)) c,
     ];
   }
-  if (!_sameList(want, r.conflicts)) r = r.withConflicts(want);
+  if (!_sameList(want, r.conflicts)) r = r.withConflicts(flatRecords(r, want));
 
   // The landed marker is core-owned too, a three-way choice: theirs if mine
   // is unchanged from base, else mine (a clear or a new marker made here).
@@ -318,8 +327,11 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
 
   if (isConflict) {
     final o = recordOther ?? t;
-    final other = BoxConflict.other(node: o.toRaw(), at: theirsTime, device: o.device);
-    if (!r.conflicts.any((c) => c.node == other.node)) r = r.withConflict(other);
+    // Its own records are in [want] already, but for those settled on this side.
+    final other = BoxConflict.other(node: recordedForm(o, within: r), at: theirsTime, device: o.device);
+    if (!r.conflicts.any((c) => c.node == other.node)) {
+      r = r.withConflicts(flatRecords(r, [...r.conflicts, other]));
+    }
   }
   return (r, isConflict);
 }

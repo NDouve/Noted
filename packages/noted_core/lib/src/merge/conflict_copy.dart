@@ -13,6 +13,7 @@ import '../model/bounds.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
 import '../model/page.dart';
+import 'conflict_records.dart';
 import 'merge_rules.dart';
 import 'page_issues.dart';
 import 'page_merge.dart';
@@ -85,8 +86,10 @@ final Random _nameRandom = Random.secure();
 ///
 /// [forRecovery] is the replay of a kept version (0120: the recovery merge never
 /// marks): no new landed marker is set, while one already on either side is
-/// kept, and a version recorded in a box's `conflicts` has no `conflicts` of its
-/// own (those are combined separately), so a repeat merge doesn't nest.
+/// kept.
+///
+/// A version recorded in a box's `conflicts` has no `conflicts` of its own: those
+/// are combined into the box's, each version once ([flatRecords]).
 PageMerge mergeConflictCopy(
   NotedPage original,
   NotedPage copy,
@@ -108,7 +111,7 @@ PageMerge mergeConflictCopy(
       continue;
     }
     if (o is BoxRecord && c is BoxRecord) {
-      final (node, isConflict) = _mergeBox(o, c, copyTime, forRecovery);
+      final (node, isConflict) = _mergeBox(o, c, copyTime);
       out.add(node);
       if (isConflict) conflicted.add(o.id);
     } else if (o is BoxRecord) {
@@ -166,12 +169,21 @@ PageMerge mergeConflictCopy(
   return PageMerge(merged, conflicted);
 }
 
-/// The form in which [c] is recorded in a box's `conflicts`: for a recovery
-/// merge without its own `conflicts`, which are combined separately.
-RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
-    forRecovery && c is BoxRecord && c.conflicts.isNotEmpty ? c.withConflicts(const []).toRaw() : c.toRaw();
+/// The form in which [c] is recorded in the `conflicts` of [within]: without its
+/// own `conflicts`, which are combined separately, unless one of those doesn't
+/// read here and [within] lacks it.
+RawJson recordedForm(BoxRecord c, {required BoxRecord within}) =>
+    c.hasRecordedConflicts && _holdsUnreadable(within, c) ? c.withoutConflicts().toRaw() : c.toRaw();
 
-(BoxRecord, bool) _mergeBox(BoxRecord o, BoxRecord c, int copyTime, bool forRecovery) {
+// Whether [d] records [x]: without its own `conflicts`, or whole (one that
+// doesn't read, or a merge of an earlier build).
+bool _records(BoxRecord d, CanvasNode x) {
+  final whole = x.toRaw();
+  final plain = x is BoxRecord ? x.withoutConflicts().toRaw() : whole;
+  return d.conflicts.any((k) => k.node == plain || k.node == whole);
+}
+
+(BoxRecord, bool) _mergeBox(BoxRecord o, BoxRecord c, int copyTime) {
   var r = o;
   var isConflict = false;
   final bothRev = o.rev != null && c.rev != null;
@@ -204,13 +216,15 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
   // Conflicts already recorded on either side are all kept.
   final want = <BoxConflict>[...r.conflicts];
   for (final x in loser.conflicts) {
-    if (!want.contains(x)) want.add(x);
+    if (!holdsRecord(want, x)) want.add(x);
   }
+  if (want.length != r.conflicts.length) r = r.withConflicts(flatRecords(r, want));
   if (isConflict) {
-    final other = BoxConflict.other(node: _recordedForm(loser, forRecovery), at: copyTime);
-    if (!want.any((x) => x.node == other.node)) want.add(other);
+    final other = BoxConflict.other(node: recordedForm(loser, within: r), at: copyTime);
+    if (!r.conflicts.any((x) => x.node == other.node)) {
+      r = r.withConflicts(flatRecords(r, [...r.conflicts, other]));
+    }
   }
-  if (want.length != r.conflicts.length) r = r.withConflicts(want);
 
   // The landed marker has no base either: kept when either side has it.
   if (r.landed == null) {
@@ -256,15 +270,25 @@ Set<String>? _recordTexts(RawJson raw) {
 }
 
 /// Whether [disk] holds every entry of [source]'s `conflicts`, as written, so
-/// also one this build can't read. The same entry twice is one record. A field
-/// that can't be split into entries must be there unchanged.
+/// also one this build can't read. The same entry twice is one record, and so are
+/// two of the same version; one with records inside it may be there with them
+/// lifted out ([flatRecords]). A field that can't be split into entries must be
+/// there unchanged.
 bool holdsConflictRecords(BoxRecord disk, BoxRecord source) {
   final want = source.noted['conflicts'];
   final have = disk.noted['conflicts'];
   if (want == null || want.text == have?.text) return true;
   final texts = _recordTexts(want);
   if (texts == null) return false;
-  return texts.isEmpty || (have != null && (_recordTexts(have)?.containsAll(texts) ?? false));
+  if (texts.isEmpty) return true;
+  final there = have == null ? null : _recordTexts(have);
+  if (there == null) return false;
+  final records = disk.conflicts;
+  return texts.every((t) {
+    if (there.contains(t)) return true;
+    final e = BoxConflict.tryRead(RawJson.trusted(t));
+    return e != null && (holdsRecord(records, e) || holdsLifted(disk, e));
+  });
 }
 
 // As [holdsConflictRecords], for the entries this build can't read only.
@@ -356,7 +380,7 @@ bool _holdsEntry(BoxRecord d, String entry) {
   if (RawObject.parse(entry).entries.any((e) => !known.contains(e.$1))) return false;
   final c = BoxConflict.tryRead(raw)!;
   if (c.deleted) return d.conflicts.any((k) => k.deleted && k.node == null);
-  return d.conflicts.any((k) => k.node == c.node) || _nodeIsVersion(c.node!, d);
+  return d.conflicts.any((k) => k.node == c.node) || _nodeIsVersion(c.node!, d) || holdsLifted(d, c);
 }
 
 /// Returns [b] without the entries of its `conflicts` written as one of
@@ -513,7 +537,8 @@ bool sameBoxContent(BoxRecord x, BoxRecord y) =>
 /// has (or one the original has as a foreign node) is matched by revision or
 /// content, as it may have taken a new id.
 ///
-/// [forRecovery] checks the form [mergeConflictCopy] gives with the same flag.
+/// [forRecovery] is the flag the merge had. Both forms record a version alike, so
+/// the check is the same.
 /// The AI access on disk must be at least as strict as either side's
 /// ([aiAccessRank] at [topOfChain]).
 ///
@@ -593,7 +618,7 @@ String? verifyConflictCopyMerge(
     final c = boxes[i];
     final d = free[j];
     return d is BoxRecord &&
-        (sameBoxVersion(d, c) || d.conflicts.any((k) => k.node == _recordedForm(c, forRecovery))) &&
+        (sameBoxVersion(d, c) || _records(d, c)) &&
         holdsConflictRecords(d, c);
   });
   for (var i = 0; i < boxes.length; i++) {
@@ -606,7 +631,7 @@ String? verifyConflictCopyMerge(
       // have replaced it before this read (the page on screen can equal the
       // copy then). The same content is enough: a layout change mints a rev too.
       final d = onDisk.node(o.id);
-      if (o is BoxRecord && d is BoxRecord && !sameBoxContent(d, o) && !_holdsVersion(d, o, forRecovery)) {
+      if (o is BoxRecord && d is BoxRecord && !sameBoxContent(d, o) && !_holdsVersion(d, o)) {
         return 'the version of box ${o.id} was lost';
       }
       continue;
@@ -616,7 +641,7 @@ String? verifyConflictCopyMerge(
     if (d is! BoxRecord) return 'box ${o.id} is no longer a box';
     // A box on disk without a rev can only be matched by its content.
     bool isVersion(BoxRecord x) => sameBoxVersion(d, x);
-    bool covered(BoxRecord x) => _holdsVersion(d, x, forRecovery);
+    bool covered(BoxRecord x) => _holdsVersion(d, x);
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
@@ -631,10 +656,8 @@ String? verifyConflictCopyMerge(
 
 /// Whether the box [d] on disk holds [x]'s version: it is that version, records
 /// it, or was edited from it.
-bool _holdsVersion(BoxRecord d, BoxRecord x, bool forRecovery) =>
-    sameBoxVersion(d, x) ||
-    d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
-    directlyDescends(d, x);
+bool _holdsVersion(BoxRecord d, BoxRecord x) =>
+    sameBoxVersion(d, x) || _records(d, x) || directlyDescends(d, x);
 
 /// Checks, on the page file read again some time after a conflict [copy] was
 /// merged into it, that the file still holds what the copy held: the copy half
@@ -679,7 +702,7 @@ String? consumedCopyHeld(
   String? holds(BoxRecord c, BoxRecord d) {
     final same = sameBoxVersion(d, c);
     final derived = directlyDescends(d, c);
-    final recorded = d.conflicts.any((k) => k.node == _recordedForm(c, false) || k.node == _recordedForm(c, true));
+    final recorded = _records(d, c);
     if (!same && !derived && !recorded) return 'box ${c.id} holds an older version';
     if (!holdsConflictRecords(d, c)) return 'a recorded version of box ${c.id} is missing';
     if (c.landed != null && d.landed == null) return 'the landed marker of box ${c.id} is missing';

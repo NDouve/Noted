@@ -3855,7 +3855,7 @@ void main() {
     // the entry its delete left behind is replayed.
     for (final own in [false, true]) {
       test('7b: the copy published, the entry\'s delete fails, then a kill: both are replayed; '
-          '${own ? 'a box with its own record has the version twice, one nested, nothing lost' : 'one record, no nesting'}', () async {
+          '${own ? 'a box with its own record has the version once, beside its record' : 'one record, no nesting'}', () async {
         await treeWithBoxes(ownRecord: own);
         final text = writePage(fileVersion);
         counting.onFailDelete = () => File(pathOf(parent)).writeAsStringSync(text);
@@ -3887,10 +3887,9 @@ void main() {
         final a = merged.node(boxA)! as BoxRecord;
         final records = a.conflicts.where((k) => k.node!.text.contains('a in the deleted version'));
         final nested = a.conflicts.where((k) => k.node!.text.contains('conflicts'));
-        // The normal merge of a copy records the whole box, as it does for
-        // every conflict copy; only the recovery merge strips it.
-        expect(records, hasLength(own ? 2 : 1));
-        expect(nested, hasLength(own ? 1 : 0));
+        // Both merges record the box without its own records: one version.
+        expect(records, hasLength(1));
+        expect(nested, isEmpty);
       });
     }
 
@@ -3925,7 +3924,7 @@ void main() {
         final a = merged.node(boxA)! as BoxRecord;
         final records = a.conflicts.where((k) => k.node!.text.contains('a in the deleted version'));
         expect(records, hasLength(1), reason: 'the version is held once: the entry was not merged on top');
-        expect(a.conflicts.where((k) => k.node!.text.contains('conflicts')), hasLength(own ? 1 : 0), reason: 'only the copy merge nests');
+        expect(a.conflicts.where((k) => k.node!.text.contains('conflicts')), isEmpty, reason: 'no merge nests');
       });
     }
 
