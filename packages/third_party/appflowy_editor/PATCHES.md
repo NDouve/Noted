@@ -232,7 +232,8 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - What: lines pasted into a cell go in its one block of text, with line breaks
   as Shift+Enter makes them; blocks that are no text go below the table. A cell
   that holds several blocks already shows all of them, and the row's height
-  counts them.
+  counts them (`_measuredHeight`, used by the measuring
+  of 22 too).
 - Why: each pasted line became a block of the cell, and a cell showed and
   measured only its first block.
 

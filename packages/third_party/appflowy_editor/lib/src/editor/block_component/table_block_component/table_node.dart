@@ -183,18 +183,21 @@ class TableNode {
     }
   }
 
+  // The height of the tallest cell of [row], as laid out. Noted patch: all the
+  // cell's blocks count, not only the first. The extra 8 is because of paragraph
+  // padding.
+  double _measuredHeight(int row) => _cells
+      .map<double>(
+        (c) => c[row].children.fold(8, (h, block) => h + block.rect.height),
+      )
+      .reduce(max);
+
   void updateRowHeight(
     int row, {
     EditorState? editorState,
     Transaction? transaction,
   }) {
-    // The extra 8 is because of paragraph padding
-    final double maxHeight = _cells
-        .map<double>(
-          // Noted patch: all the cell's blocks count, not only the first.
-          (c) => c[row].children.fold(8, (h, block) => h + block.rect.height),
-        )
-        .reduce(max);
+    final double maxHeight = _measuredHeight(row);
 
     if (_cells[0][row].attributes[TableCellBlockKeys.height] != maxHeight &&
         !maxHeight.isNaN) {
@@ -263,10 +266,7 @@ class TableNode {
 
     final heights = <int, double>{};
     for (final row in rows) {
-      // The extra 8 is because of paragraph padding
-      final maxHeight = _cells
-          .map<double>((c) => c[row].children.first.rect.height + 8)
-          .reduce(max);
+      final maxHeight = _measuredHeight(row);
       if (maxHeight.isNaN ||
           _cells[0][row].attributes[TableCellBlockKeys.height] == maxHeight) {
         continue;
