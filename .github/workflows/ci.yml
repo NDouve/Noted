@@ -158,6 +158,7 @@ jobs:
         run: |
           dart .github/scripts/test/test_annotations_test.dart
           dart .github/scripts/test/quarantine_test.dart
+          dart .github/scripts/test/slowest_tests_test.dart
           dart .github/scripts/test/ci_base_test.dart
           bash .github/scripts/test/retry_test.sh
           bash .github/scripts/test/retry_cancelled_mac_test.sh
@@ -195,7 +196,8 @@ jobs:
       # - the annotation: the exception with its operation, errno and file, the
       #   file-operation trace for a sharing violation and the test's last
       #   printed lines;
-      # - the job summary: the same for every failed test, with more output;
+      # - the job summary: the same for every failed test, with more output, and
+      #   the shard's slowest tests;
       # - the test-logs artifact: each package's whole log and JSON stream.
       # On Windows NOTED_IO_TRACE=1 makes the tests note every file operation, so
       # a sharing violation (errno 32) says what else in the process had the
@@ -278,6 +280,8 @@ jobs:
               echo "::endgroup::"
             fi
           done
+          # Passed or failed: where the shard's test time went.
+          dart "$GITHUB_WORKSPACE/.github/scripts/slowest_tests.dart" "$RUNNER_TEMP"/test-*.json >> "$GITHUB_STEP_SUMMARY" || true
           if [ -n "$failed" ]; then
             echo "::error::Tests failed in:$failed"
             head -n 5 "$first"
