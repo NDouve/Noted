@@ -290,6 +290,40 @@ void main() {
       ]);
     });
 
+    test('it says which headings it cut and how many blank rows it left out', () {
+      List<String> notes(List<List<String>> rows) {
+        final builder = CollectionBuilder();
+        rows.forEach(builder.addRow);
+        return (builder.finish() as CollectionBuilt).notes;
+      }
+
+      final long = 'a' * 100;
+      expect(
+        notes([
+          [long, 'B'],
+          ['1', '2'],
+        ]),
+        isEmpty,
+      );
+      expect(
+        notes([
+          ['${long}b'],
+          ['1'],
+          [''],
+        ]),
+        ['1 column name was cut to 100 characters: "${long}b".', '1 blank row was left out.'],
+      );
+      expect(
+        notes([
+          ['${long}c', "'=${long}d"],
+          [],
+          ['', ''],
+          ['1'],
+        ]),
+        ['2 column names were cut to 100 characters: "${long}c", "=${long}d".', '2 blank rows were left out.'],
+      );
+    });
+
     test('it stops at the first record over a cap, and there is no box', () {
       void stops(CollectionLimits limits, List<List<String>> rows, int at, String message) {
         final builder = CollectionBuilder(limits: limits);
@@ -410,6 +444,60 @@ void main() {
       );
     });
 
+    test('names a box would not take are refused, and data on a page keeps them', () {
+      final saw = {'id': 'a', 'name': 'Saw'};
+      Map<String, Object?> json({String field = 'B', String view = 'W', String choice = 'Drill'}) => {
+        'v': 1,
+        'fields': [
+          {
+            'id': 'f',
+            'name': 'A',
+            'type': 'choice',
+            'options': [
+              saw,
+              {'id': 'b', 'name': choice},
+            ],
+          },
+          {'id': 'g', 'name': field, 'type': 'text'},
+        ],
+        'views': [
+          {'id': 'v', 'name': 'Table', 'kind': 'table'},
+          {'id': 'w', 'name': view, 'kind': 'table'},
+        ],
+      };
+      expect(decodeCollectionFile(utf8.encode(_file(json()))), isA<CollectionFileOk>());
+      for (final (bad, reason) in [
+        (json(field: 'a'), 'has two fields called "a"'),
+        (json(view: 'TABLE'), 'has two views called "TABLE"'),
+        (json(choice: 'saw'), 'has two choices called "saw" in the field "A"'),
+        (json(field: 'x\ny'), 'has a line break in the name of a field'),
+        (json(view: 'x\u2028y'), 'has a line break in the name of a view'),
+        (json(choice: 'x\ry'), 'has a line break in the name of a choice'),
+        (json(choice: 'x;y'), 'has a choice with a semicolon, "x;y". A semicolon separates choices'),
+      ]) {
+        expect(refusal(_file(bad)), reason);
+        final onPage = decoded(bad);
+        expect(changed(on(onPage).addRecord()).data.records, hasLength(1), reason: reason);
+      }
+      // A choice of one field may have the name of another field's.
+      final two = json();
+      (two['fields']! as List).add({
+        'id': 'h',
+        'name': 'C',
+        'type': 'choices',
+        'options': [saw..['id'] = 'c'],
+      });
+      expect(decodeCollectionFile(utf8.encode(_file(two))), isA<CollectionFileOk>());
+    });
+
+    test('a heading with a next-line character makes a file that is read', () {
+      final data = built([
+        ['a\u0085b'],
+      ]);
+      expect(data.fields.single.name, 'a b');
+      expect(decodeCollectionFile(encodeCollectionFile(data)), isA<CollectionFileOk>());
+    });
+
     test('its size is checked before it is read, and then every cap', () {
       const limits = CollectionLimits(encodedBytes: 1000);
       expect(refusal('{' * 1257, limits: limits), 'is over a limit. A Collection box holds 1,000 bytes of data.');
@@ -443,3 +531,5 @@ void main() {
 }
 
 String collectionSnapshotOf(CollectionData data) => codec.snapshotText(data);
+
+String _file(Object? data) => jsonEncode({'format': 'noted-collection', 'v': 1, 'data': data});

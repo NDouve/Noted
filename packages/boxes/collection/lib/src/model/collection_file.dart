@@ -9,6 +9,7 @@ import 'collection_caps.dart';
 import 'collection_codec.dart';
 import 'collection_data.dart';
 import 'collection_limits.dart';
+import 'collection_names.dart';
 
 // The `.noted-collection.json` file: `{"format": "noted-collection", "v": 1, "data":
 // <the box's data>}`. An import makes it in memory for the module to read.
@@ -53,7 +54,8 @@ final class CollectionFileRefused extends CollectionFileRead {
 }
 
 /// Reads a collection file as saved data is read. Refused: not a collection file, a
-/// newer version, data that can't be read, and data over a cap. The size is
+/// newer version, data that can't be read, data over a cap, and names that
+/// aren't unique, hold a line break or, for a choice, a `;`. The size is
 /// checked before anything is read.
 CollectionFileRead decodeCollectionFile(List<int> bytes, {CollectionLimits limits = const CollectionLimits()}) {
   CollectionFileRefused over(CollectionRefusalReason reason) =>
@@ -79,5 +81,31 @@ CollectionFileRead decodeCollectionFile(List<int> bytes, {CollectionLimits limit
     return const CollectionFileRefused('holds a collection that can\'t be read');
   }
   final reason = firstCapOver(data, limits);
-  return reason == null ? CollectionFileOk(data) : over(reason);
+  if (reason != null) return over(reason);
+  final names = _namesProblem(data);
+  return names == null ? CollectionFileOk(data) : CollectionFileRefused(names);
+}
+
+/// Why the names of [data] can't come from a file, or null. Data on a page
+/// with such names is still read.
+String? _namesProblem(CollectionData data) {
+  String? of(String kind, Iterable<String> names, [String where = '']) {
+    final seen = <String>{};
+    for (final name in names) {
+      if (hasLineBreak(name)) return 'has a line break in the name of a $kind';
+      if (!seen.add(foldCase(name))) return 'has two ${kind}s called "$name"$where';
+    }
+    return null;
+  }
+
+  if (of('field', data.fields.map((field) => field.name)) case final problem?) return problem;
+  if (of('view', data.views.map((view) => view.name)) case final problem?) return problem;
+  for (final field in data.fields) {
+    final choices = field.choices.map((choice) => choice.name);
+    if (of('choice', choices, ' in the field "${field.name}"') case final problem?) return problem;
+    for (final name in choices) {
+      if (name.contains(';')) return 'has a choice with a semicolon, "$name". A semicolon separates choices';
+    }
+  }
+  return null;
 }

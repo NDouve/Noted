@@ -37,6 +37,12 @@ String freeName(String wanted, Iterable<String> taken) {
 /// [name] on one line and within the length of a name; [or] if nothing is
 /// left.
 String cleanName(String name, String or) {
-  final clean = cutText(name.replaceAll(RegExp(r'\s+'), ' ').trim(), CollectionLimits.nameLength).trim();
+  final clean = cutText(oneLine(name), CollectionLimits.nameLength).trim();
   return clean.isEmpty ? or : clean;
 }
+
+// `\s` leaves out U+0085, which is a line break too.
+final RegExp _spaces = RegExp('[\\s\u0085]+');
+
+/// [name] with each run of spaces and line breaks as one space.
+String oneLine(String name) => name.replaceAll(_spaces, ' ').trim();

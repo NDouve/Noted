@@ -112,6 +112,26 @@ void main() {
     expect(plan.firstKept, ['a', 'b', 'c', 'd', 'e']);
   });
 
+  test('the preview: page titles that will not be kept, and the first five', () {
+    final titles = ['Home', '', 'Saw', 'Drill', 'Lamp', 'Axe', 'Plane'];
+    final data = box({
+      for (final (i, title) in titles.indexed)
+        'r$i': {
+          'page': {'page': pageA, 'title': title},
+        },
+      'kept': {
+        'page': {'text': 'Shed'},
+      },
+    });
+    for (final to in CollectionFieldType.values) {
+      if (to == CollectionFieldType.page) continue;
+      final plan = titled(data).typeChange('page', to)!;
+      expect(plan.lostTitles, 6, reason: to.name);
+      expect(plan.firstLostTitles, ['Home', 'Saw', 'Drill', 'Lamp', 'Axe'], reason: to.name);
+    }
+    expect(on(data).typeChange('text', CollectionFieldType.number)!.lostTitles, 0);
+  });
+
   test('to a choice: names that differ in case become one, made up to the cap', () {
     final data = box({
       for (final (i, text) in ['Plane', 'plane', 'SAW', 'Axe', 'Saw'].indexed) 'r$i': {'text': text},

@@ -43,6 +43,12 @@ final class CollectionTypeChange {
   int get unreadable => _unreadable;
   int _unreadable = 0;
 
+  /// How many page titles won't be kept, and the first ones.
+  int get lostTitles => _lostTitles;
+  int _lostTitles = 0;
+  List<String> get firstLostTitles => List.unmodifiable(_firstLostTitles);
+  final List<String> _firstLostTitles = [];
+
   /// The choices that would be made.
   List<CollectionChoice> get newChoices => _newChoices;
   List<CollectionChoice> _newChoices = const [];
@@ -103,6 +109,11 @@ CollectionTypeChange planTypeChange(
           change._firstRewritten.add((text, read.plainText));
         }
       }
+    }
+    // No other type has a place for a page's title.
+    if (old case PageCell(:final title) when title.isNotEmpty) {
+      change._lostTitles++;
+      if (change._firstLostTitles.length < CollectionTypeChange.examples) change._firstLostTitles.add(title);
     }
     final stored = (read ?? KeptCell(text)).json;
     if (jsonEquals(stored, record.values[field.id])) continue;

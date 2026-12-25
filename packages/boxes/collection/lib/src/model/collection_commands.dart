@@ -10,6 +10,7 @@ import 'collection_data.dart';
 import 'collection_edit.dart';
 import 'collection_limits.dart';
 import 'collection_names.dart';
+import 'csv_writer.dart' show guardedText;
 import 'json_value.dart';
 import 'type_change.dart';
 import 'value_reader.dart';
@@ -243,17 +244,30 @@ final class CollectionCommands {
 
   /// Empties the cells of [records] in [fields], those that can't be read
   /// included.
-  CollectionOutcome clear(List<String> records, List<String> fields) {
+  CollectionOutcome clear(List<String> records, List<String> fields) => _clear(records, fields, isCut: false);
+
+  /// What a cut takes after `copyValues`: [clear], but a value that isn't read,
+  /// or one in a field of a type this version doesn't know, stays, because the
+  /// copy can't carry it.
+  CollectionOutcome cut(List<String> records, List<String> fields) => _clear(records, fields, isCut: true);
+
+  CollectionOutcome _clear(List<String> records, List<String> fields, {required bool isCut}) {
     final patches = <String, RecordPatch>{};
     for (final id in records) {
       final record = data.record(id);
       final values = {
         for (final field in fields)
-          if (record?.values.containsKey(field) ?? false) field: noValue,
+          if (record != null && record.values.containsKey(field) && !(isCut && !_isCarried(record, field)))
+            field: noValue,
       };
       if (values.isNotEmpty) patches[id] = _patch(values);
     }
     return _apply([if (patches.isNotEmpty) SetValues(patches)], records: [...patches.keys]);
+  }
+
+  bool _isCarried(CollectionRecord record, String field) {
+    final of = data.field(field);
+    return of?.type != null && cellOf(of!, record).isEditable;
   }
 
   /// How many columns of [rows] have no field when pasted over [fields].
@@ -267,6 +281,9 @@ final class CollectionCommands {
   /// ones at the end. Texts that don't fit are kept ones; missing choices are
   /// made. With more columns than fields it is refused until [more] says what
   /// to do with them.
+  ///
+  /// A cell whose text is what `copyValues` gives for it isn't touched. A blank
+  /// leaves a value that isn't read, and one in a field of an unknown type.
   CollectionOutcome paste(
     List<List<String>> rows, {
     required List<String> records,
@@ -310,9 +327,12 @@ final class CollectionCommands {
       for (var across = 0; across < row.length && across < targets.length; across++) {
         final field = targets[across], text = flowCsvUnguard(row[across]);
         final old = record == null ? const BlankCell() : cellOf(field, record);
+        // Its own copy changes nothing, though the text may read otherwise.
+        if (row[across] == guardedText(old)) continue;
         final cell = readers[across].readOrKeep(text);
         if (_isSame(old, cell)) continue;
-        if (cell is! BlankCell && (!old.isEditable || field.type == null)) {
+        if (!old.isEditable || field.type == null) {
+          if (cell is BlankCell) continue;
           return _refused(CollectionRefusalReason.unreadable);
         }
         if (_isTooLong(cell, old)) return _refused(CollectionRefusalReason.textTooLong);
@@ -557,16 +577,18 @@ final class CollectionCommands {
   int choiceUses(String field, String id) => _usesOf(field, id).length;
 
   Map<String, Object?> _usesOf(String field, String id) {
-    if (!(data.field(field)?.type?.hasChoices ?? false)) return const {};
+    final of = data.field(field);
+    if (!(of?.type?.hasChoices ?? false)) return const {};
     return {
       for (final record in data.records)
-        if (record.values[field] case final stored? when !identical(_without(stored, id), stored))
+        if (record.values[field] case final stored?
+            when !identical(_without(stored, id), stored) && cellOf(of!, record) is ChoicesCell)
           record.id: _without(stored, id),
     };
   }
 
   /// Deletes a choice, from the records that have it and from filter rules
-  /// too.
+  /// too. A value that isn't read stays as it is.
   CollectionOutcome deleteChoice(String field, String id) {
     if (data.field(field)?.choice(id) == null) return _gone;
     final uses = _usesOf(field, id);
