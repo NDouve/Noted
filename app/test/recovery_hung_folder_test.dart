@@ -41,8 +41,8 @@ void main() {
 
   Future<void> inHungWorld(Future<void> Function() body) => IOOverrides.runWithIOOverrides(() => clock.run(body), io);
 
-  Future<Notebook> start({Duration backoff = const Duration(hours: 1)}) async {
-    final nb = w.make(leaveLimit: const Duration(seconds: 5), busyWindow: const Duration(seconds: 5), backoffFirst: backoff, backoffMax: backoff);
+  Future<Notebook> start({Duration backoff = const Duration(hours: 1), Duration? most}) async {
+    final nb = w.make(leaveLimit: const Duration(seconds: 5), busyWindow: const Duration(seconds: 5), backoffFirst: backoff, backoffMax: most ?? backoff);
     await nb.load();
     nb.recoveryStoreForTest!.uptime = () => clock.now;
     return nb;
@@ -588,6 +588,252 @@ void main() {
     }));
   });
 
+  // Nothing is asked, written or listed without end: what one try in each state
+  // does, and what ten minutes of tries do.
+  group('ten minutes of tries', () {
+    late int lists, writes;
+    void count(Notebook nb, {Future<void> Function(String point)? then}) {
+      lists = writes = 0;
+      nb.recoveryStoreForTest!.hook = (point) async {
+        if (point == 'list') lists++;
+        if (point == 'write') writes++;
+        await then?.call(point);
+      };
+    }
+
+    Future<void> tenMinutes(Notebook nb) => clock.forward(
+      const Duration(minutes: 10),
+      () {
+        // Idle for a while: a try has moments with nothing in flight.
+        var idle = 0;
+        return realIoUntil(
+          () => nb.backoffScheduledForTest || (idle = nb.inFlightForTest == null ? idle + 1 : 0) > 50,
+          'the try to end',
+        );
+      },
+    );
+
+    // 2, 4, 8, 16 and then every 30 seconds.
+    final polls = allOf(greaterThan(15), lessThan(27));
+
+    // A page in the default folder that is not the open one.
+    Future<(Notebook, NotedPage)> withClosed() async {
+      final disk = closed('disk');
+      final nb = await start(backoff: const Duration(seconds: 2), most: const Duration(seconds: 30));
+      await nb.addStandaloneFolder(w.other.path);
+      await nb.open(await nb.createPage());
+      await nb.flush();
+      expect(nb.backoffScheduledForTest, isFalse, reason: 'set-up');
+      return (nb, disk);
+    }
+
+    Future<RecoveryEntry> edits(Notebook nb, NotedPage disk, String folder, {NotedPage? page, RecoveryLanded? landed}) => nb.recoveryStoreForTest!.write(
+      folder: folder,
+      page: page ?? typed(disk, 'typed words'),
+      baseText: writePage(disk),
+      time: DateTime.utc(2026),
+      landed: landed,
+    );
+
+    for (final kind in ['a kept copy', 'an entry deleted for the user']) {
+      test('$kind, the folder hung: one look waits for it, nothing is written', () => inHungWorld(() async {
+        final (nb, disk) = await withClosed();
+        final page = withFile(disk, 0);
+        final copy = kind == 'a kept copy';
+        final e = await nb.recoveryStoreForTest!.write(
+          folder: w.pages.path,
+          page: page,
+          baseText: copy ? writePage(page) : null,
+          time: DateTime.utc(2026),
+          landed: copy ? RecoveryLanded.settle(out: writePage(page), superseded: true) : null,
+        );
+        if (!copy) nb.recoveryStoreForTest!.markLanded(e.gen);
+        count(nb);
+        var asked = 0;
+        io
+          ..hung = true
+          ..onAsk = () => asked++;
+        await nb.recoverNowForTest();
+        final files = kept().length;
+        await tenMinutes(nb);
+        expect((asked, io.blocked), (1, 0));
+        expect(lists, polls);
+        expect(writes, lessThanOrEqualTo(copy ? 0 : 1));
+        expect(kept(), hasLength(files));
+        io.hung = false;
+        await tenMinutes(nb);
+        expect(kept(), isEmpty, reason: 'it answered: they went');
+        expect(nb.backoffScheduledForTest, isFalse);
+      }));
+    }
+
+    test('an entry whose edits a later save holds, the folder hung: one look waits for it, nothing is written', () => inHungWorld(() async {
+      final (nb, disk) = await withClosed();
+      final saved = typed(disk, 'typed words');
+      File('${w.pages.path}/disk.canvas').writeAsStringSync(writePage(saved));
+      await edits(nb, disk, w.pages.path, landed: RecoveryLanded.settle(out: writePage(saved), superseded: true));
+      var asked = 0;
+      io.onAsk = () => asked++;
+      nb.recoveryStoreForTest!.hook = (point) async {
+        if (point == 'delete') throw accessDenied();
+      };
+      await nb.recoverNowForTest();
+      expect(kept(), hasLength(1), reason: 'set-up');
+      io.hung = true;
+      count(nb);
+      await tenMinutes(nb);
+      expect((asked, io.blocked), (1, 0));
+      expect(lists, polls);
+      expect(writes, 0);
+      nb.recoveryStoreForTest!.hook = null;
+      io.hung = false;
+      await tenMinutes(nb);
+      expect(kept(), isEmpty);
+    }));
+
+    test('edits in two folders of a page listed nowhere: nothing is written', () => inHungWorld(() async {
+      final (nb, _) = await withClosed();
+      final page = NotedPage.create(PageMeta.create(id: 'gone', title: 'gone', order: 5));
+      await edits(nb, page, w.pages.path);
+      await nb.recoveryStoreForTest!.write(folder: w.other.path, page: typed(page, 'other words'), baseText: writePage(page), time: DateTime.utc(2026));
+      count(nb);
+      await nb.recoverNowForTest();
+      await tenMinutes(nb);
+      expect(lists, polls);
+      expect(writes, 0);
+      expect(kept(), hasLength(2));
+    }));
+
+    test('recovery can not be listed, with something kept: tried again; with nothing kept: not', () => inHungWorld(() async {
+      final (nb, disk) = await withClosed();
+      Future<void> fails(String point) async {
+        if (point == 'list') throw accessDenied();
+      }
+
+      count(nb, then: fails);
+      await nb.recoverNowForTest();
+      await tenMinutes(nb);
+      expect((lists, nb.backoffScheduledForTest), (1, false), reason: 'nothing kept');
+      await edits(nb, disk, w.pages.path);
+      count(nb, then: fails);
+      await nb.recoverNowForTest();
+      await tenMinutes(nb);
+      expect(lists, polls);
+      expect(writes, 0);
+    }));
+
+    test('a list of recovery that never returns: no second one is started', () => inHungWorld(() async {
+      final (nb, disk) = await withClosed();
+      await edits(nb, disk, w.pages.path);
+      final returns = Completer<void>();
+      count(nb, then: (point) async {
+        if (point == 'list') await returns.future;
+      });
+      final first = nb.recoverNowForTest();
+      await realIoUntil(() => lists == 1, 'the list to start');
+      clock.pass(const Duration(seconds: 11));
+      await first;
+      await tenMinutes(nb);
+      expect((lists, writes), (1, 0));
+      returns.complete();
+      nb.recoveryStoreForTest!.hook = null;
+      await tenMinutes(nb);
+      expect(kept(), isEmpty, reason: 'it returned: the edits land');
+    }));
+
+    test('the page file can not be written: the edits land at a later try', () => inHungWorld(() async {
+      final (nb, disk) = await withClosed();
+      await edits(nb, disk, w.pages.path);
+      final pages = w.storeFor(w.pages)
+        ..failWith = accessDenied()
+        ..attempts = 0;
+      count(nb);
+      await nb.recoverNowForTest();
+      expect(nb.backoffScheduledForTest, isTrue);
+      await tenMinutes(nb);
+      expect(pages.attempts, polls, reason: 'one write a try');
+      expect(writes, 0);
+      expect(kept(), hasLength(1));
+      pages.failWith = null;
+      await tenMinutes(nb);
+      expect(kept(), isEmpty);
+      expect(File('${w.pages.path}/disk.canvas').readAsStringSync(), contains('typed words'));
+      expect(nb.backoffScheduledForTest, isFalse);
+    }));
+
+    for (final what in ['can not be read', 'changes at each write', 'changes at each read']) {
+      test('the page file $what: the edits wait, and go at a later try', () => inHungWorld(() async {
+        final store = w.stores[w.pages.path] = _ChangingStore(w.pages);
+        final (nb, disk) = await withClosed();
+        final file = File('${w.pages.path}/disk.canvas');
+        final page = typed(disk, 'typed words');
+        var n = 0;
+        void change() => file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).withMeta(disk.meta.withTitle('title ${n++}'))));
+        await edits(nb, disk, w.pages.path, page: page);
+        switch (what) {
+          case 'can not be read':
+            io.locked = true;
+          case 'changes at each write':
+            store.onAttempt = change;
+          default:
+            file.writeAsStringSync(writePage(page)); // it holds the edits: nothing to write
+            store.onRead = change;
+        }
+        store.attempts = 0;
+        count(nb);
+        await nb.recoverNowForTest();
+        expect(nb.backoffScheduledForTest, isTrue);
+        await tenMinutes(nb);
+        expect(lists, polls);
+        expect(store.attempts, what == 'changes at each write' ? lessThanOrEqualTo(5 * lists) : 0);
+        expect((writes, kept().length), (0, 1));
+        io.locked = false;
+        store
+          ..onAttempt = null
+          ..onRead = null;
+        await tenMinutes(nb);
+        expect(kept(), isEmpty);
+        expect(file.readAsStringSync(), contains('typed words'));
+      }));
+    }
+
+    // An entry under the key of a folder its page is not in is written again for
+    // the page's folder, and that fails.
+    for (final (what, point, marked) in [
+      ('the entry can not be written', 'write', false),
+      ('the marked copy can not be written', 'write', true),
+      ('the marked copy does not read back', 'verify', true),
+      ('the mark can not be written to the same entry there', 'mark-landed', true),
+    ]) {
+      test('a page in another folder than its entry, $what', () => inHungWorld(() async {
+        final (nb, disk) = await withClosed();
+        final saved = typed(disk, 'typed words');
+        await edits(nb, disk, w.other.path, page: saved, landed: marked ? RecoveryLanded.settle(out: writePage(saved)) : null);
+        if (point == 'mark-landed') await edits(nb, disk, w.pages.path, page: saved);
+        count(nb, then: (at) async {
+          if (at != point) return;
+          if (point != 'verify') throw accessDenied();
+          // The copy that was just written.
+          for (final f in w.rec.listSync().whereType<File>()) {
+            if (f.path.endsWith('.entry') && (jsonDecode(f.readAsStringSync()) as Map)['folder'] == w.pages.path) f.deleteSync();
+          }
+        });
+        await nb.recoverNowForTest();
+        expect(nb.backoffScheduledForTest, isTrue);
+        expect(kept(), hasLength(1), reason: 'the same entry there has landed, if there was one');
+        await tenMinutes(nb);
+        if (point != 'mark-landed') {
+          expect(lists, polls);
+          expect(writes, lessThanOrEqualTo(lists), reason: 'at most one write a try');
+          expect(kept(), hasLength(1), reason: 'and none that stays');
+        }
+        nb.recoveryStoreForTest!.hook = null;
+        await tenMinutes(nb);
+        expect(kept(), isEmpty);
+      }));
+    }
+  });
+
   // The two-key rule: a page that is listed nowhere is not made in one folder
   // while an entry for it waits in another.
   group('a page listed nowhere, kept for two folders', () {
@@ -678,6 +924,20 @@ class _Clock {
     _step();
   }
 
+  /// Lets [d] pass, a timer at a time; [settled] waits for what one started.
+  Future<void> forward(Duration d, Future<void> Function() settled) async {
+    final end = now + d;
+    while (true) {
+      final due = _timers.where((t) => t.at <= end).toList()..sort((a, b) => a.at.compareTo(b.at));
+      if (due.isEmpty) break;
+      if (due.first.at > now) now = due.first.at;
+      _timers.remove(due.first);
+      due.first.end();
+      await settled();
+    }
+    if (now < end) now = end;
+  }
+
   void _step() => Zone.root.createTimer(const Duration(milliseconds: 5), () {
     final due = _timers.where((t) => t.at <= _until).toList()..sort((a, b) => a.at.compareTo(b.at));
     if (due.isEmpty) {
@@ -707,13 +967,38 @@ class _ClockTimer implements Timer {
   int get tick => 0;
 }
 
-/// While [hung], nothing under [folder] answers: an async question never ends,
-/// and a synchronous one, which would hang the app, is counted and refused.
+/// A page folder whose files change as they are read.
+class _ChangingStore extends FailStore {
+  _ChangingStore(super.directory);
+  void Function()? onRead;
+
+  @override
+  Future<String> readText(String pageId) {
+    onRead?.call();
+    return super.readText(pageId);
+  }
+}
+
+/// While [hung], nothing under [folder] answers: an async question ends (in an
+/// error) only when it is not hung any more, and a synchronous one, which would
+/// hang the app, is counted and refused. While [locked], its files can't be read.
 base class _HungFolder extends IOOverrides {
   _HungFolder(this.folder, this.clock);
   final String folder;
   final _Clock clock;
-  bool hung = false;
+  bool locked = false;
+
+  bool get hung => _hung;
+  bool _hung = false;
+  final List<void Function()> _waiting = [];
+  set hung(bool value) {
+    _hung = value;
+    if (value) return;
+    for (final end in [..._waiting]) {
+      end();
+    }
+    _waiting.clear();
+  }
 
   /// The synchronous questions from recovery.
   int blocked = 0;
@@ -730,7 +1015,9 @@ base class _HungFolder extends IOOverrides {
 
   Future<T> never<T>() {
     clock.pass(const Duration(milliseconds: 2600));
-    final f = Completer<T>().future;
+    final c = Completer<T>();
+    _waiting.add(() => c.completeError(const FileSystemException('it was gone')));
+    final f = c.future;
     final told = onAsk;
     if (told != null) scheduleMicrotask(() => _past(told));
     return f;
@@ -738,7 +1025,7 @@ base class _HungFolder extends IOOverrides {
 
   Never block(String p) {
     // A save asks it as well, outside recovery.
-    if ('${StackTrace.current}'.contains(RegExp(r'RecoveryStore\.|_checkPageHolds'))) blocked++;
+    if ('${StackTrace.current}'.contains(RegExp(r'RecoveryStore\.|_checkPageHolds|_retireSuperseded'))) blocked++;
     throw FileSystemException('never answers', p);
   }
 
@@ -746,6 +1033,7 @@ base class _HungFolder extends IOOverrides {
   File createFile(String path) {
     final f = _past(() => File(path));
     if (disk case final d? when path.startsWith(d.folder.path) && path.endsWith('.tmp')) return _DiskFile(f, d, this);
+    if (locked && path.startsWith(folder)) return _LockedFile(f);
     return _stuck(path) ? _HungFile(f, this) : f;
   }
 
@@ -795,6 +1083,15 @@ class _DiskFile extends TracingFile {
 }
 
 base class _Plain extends IOOverrides {}
+
+class _LockedFile extends TracingFile {
+  _LockedFile(File real) : super(real, IoTrace());
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async => throw accessDenied(path);
+  @override
+  Future<Uint8List> readAsBytes() async => throw accessDenied(path);
+}
 
 class _HungFile extends TracingFile {
   _HungFile(File real, this._io) : super(real, IoTrace());

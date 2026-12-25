@@ -19229,9 +19229,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return tx.list();
       });
     } on Object catch (e) {
-      // The index keeps what it knew; the next tick lists again.
+      // The index keeps what it knew; the next tick lists again. With nothing
+      // known to be kept there is none: the next keep, or the next start, lists.
       debugPrint('Listing recovery failed: $e');
-      if (!_disposed) _backoff.schedule();
+      _tryKeptAgain(rec, (_) => true);
       return;
     }
     _recoveryProblems = listing.problems;
@@ -19373,6 +19374,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (ex) {
       // A write failure; the reading failures are _ReplayFailures above.
       debugPrint('Recovering page ${e.pageId} failed: $ex');
+      if (!_disposed) _backoff.schedule();
       _replayProblems[key] = (
         path: path,
         why:
@@ -19398,6 +19400,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final loc = _loc[e.pageId] ?? _locOfFolder(e.folder);
       if (published == null || loc == null || _isLocked(loc)) return;
       final path = _storeOf(loc).pathFor(e.pageId);
+      // Tried again and again, so a folder that has stopped answering is asked
+      // first: the read would block on it.
+      final there = await rec.transaction((tx) => tx.looks.soon(File(path).parent.path, leaveSaveLimit ~/ 2, () => FileSystemEntity.type(path, followLinks: false)));
+      if (there == null) return _tryKeptAgain(rec, (x) => x.gen == e.gen);
       final read = await _read(path);
       if (read is StoredBytes && read.pageText == published) {
         await _deleteEntry(rec, e, _pageHolds(path, published));
@@ -20284,8 +20290,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final other = rec.entriesOfPage(id).any((o) => o.gen != e.gen && _key(o.folder) != _key(e.folder) && !_isKeptCopy(o));
       if (!other) return null;
       // Nothing tells when the page is listed again or the other entry goes.
-      if (!_disposed) _backoff.schedule();
-      return false;
+      return _waits();
     }
     final PageStore toSt;
     try {
@@ -20306,9 +20311,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final mark = cleared ? null : (_markOf(e.gen) ?? e.landed);
       if (mark != null && kept.landed == null && _lockProblem() == null) {
         try {
-          if (await rec.writeLandedMark(kept, mark) != LandedMarkOutcome.published) return false;
+          if (await rec.writeLandedMark(kept, mark) != LandedMarkOutcome.published) return _waits();
         } on Object {
-          return false;
+          return _waits();
         }
         _adoptMarks([for (final x in rec.indexEntries) if (x.gen == kept.gen) x]);
       }
@@ -20354,7 +20359,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
       } on Object catch (ex) {
         debugPrint('Writing the marked re-keyed copy failed: $ex');
-        return false;
+        return _waits();
       }
       _carryAi(e.gen, copy.gen);
       _adoptMarks([for (final x in rec.indexEntries) if (x.gen == copy.gen) x]);
@@ -20374,7 +20379,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // The copy is marked, so it is harmless; the source stays.
         _landedText.remove(copy.gen);
         await _deleteEntry(rec, copy);
-        return false;
+        return _waits();
       }
       await _deleteEntry(rec, e);
       return true;
@@ -20389,9 +20394,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       baseFileText: e.baseText,
       exactBase: true,
     );
-    if (!out.safe) return false;
+    if (!out.safe) return _waits();
     await _deleteEntry(rec, e);
     return true;
+  }
+
+  // [_twoKeys]'s answer for an entry that waits because of a failed write or
+  // read: the backoff tries again.
+  bool _waits() {
+    if (!_disposed) _backoff.schedule();
+    return false;
   }
 
   // The target part of an AI-origin entry's check on [page] (the file as read,
@@ -20516,6 +20528,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             await Future<void>.delayed(const Duration(milliseconds: 50));
             continue;
           }
+          if (!_disposed) _backoff.schedule();
           throw _ReplayFailure(
             "the saved file of $label can't be read just now",
             detail: ex.message,
@@ -20616,6 +20629,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (back != out) {
         // The file changed since it was read.
         if (attempt < 4) continue;
+        if (!_disposed) _backoff.schedule();
         throw _ReplayFailure(
           'the saved file of $label keeps changing',
           detail: 'the page file changed on every attempt to merge into it',
@@ -20637,6 +20651,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!await _deleteEntry(rec, e, _pageHolds(path, back))) _retireKept(label);
       return true;
     }
+    if (!_disposed) _backoff.schedule();
     throw _ReplayFailure(
       'the saved file of $label keeps changing',
       detail: 'the page file changed on every attempt to merge into it',
@@ -27826,8 +27841,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final p = _preview;
     if (p == null) return;
     if (_isBusy(p.id)) {
-      // A pass already holds the page. When it fails it schedules nothing, so
-      // the press must: else a preview with no wait running stays as it is.
+      // A pass already holds the page. Not every failure of it schedules a try,
+      // so the press must: else a preview with no wait running stays as it is.
       if (!_disposed) _backoff.schedule();
       return;
     }
