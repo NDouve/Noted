@@ -6,6 +6,7 @@ import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
+import '../json/raw_json.dart';
 import '../model/page.dart';
 import 'conflict_copy.dart' show recordedForm, sameBoxContent, sameBoxVersion;
 import 'conflict_records.dart';
@@ -94,8 +95,10 @@ PageMerge mergePage(
       continue;
     }
     if (m is BoxRecord && t is BoxRecord && (b == null || b is BoxRecord)) {
-      final (node, isConflict) = _mergeBox(b as BoxRecord?, m, t, codecs, theirsTime);
-      out.add(node);
+      final (BoxRecord node, isConflict) = _mergeBox(b as BoxRecord?, m, t, codecs, theirsTime);
+      // The same fields as in the file, in another order, are no change: two
+      // devices that each keep their own order would save in turn for ever.
+      out.add(_sameButOrder(node.fields, t.fields) ? t : node);
       if (isConflict) conflicted.add(m.id);
       continue;
     }
@@ -155,9 +158,10 @@ PageMerge mergePage(
     out.insert(at, add);
   }
 
+  final meta = mergeMeta(base.meta, mine.meta, theirs.meta);
   final merged = NotedPage.fromParts(
     mergeTop(base.top, mine.top, theirs.top),
-    mergeMeta(base.meta, mine.meta, theirs.meta),
+    _sameButOrder(meta.fields, theirs.meta.fields) ? theirs.meta : meta,
     out,
   );
   return PageMerge(merged, conflicted);
@@ -191,10 +195,26 @@ void _takeTheirOrder(NotedPage base, NotedPage mine, NotedPage theirs, List<Canv
 
 bool _same(CanvasNode a, CanvasNode b) => a.toRaw() == b.toRaw();
 
+// Whether [a] and [b] have the same fields with the same text, in any order, also
+// in a box's `noted` header. A name that is there twice counts as a difference.
+bool _sameButOrder(RawObject a, RawObject b) {
+  if (a.entries.length != b.entries.length) return false;
+  final other = {for (final (k, v) in b.entries) k: v};
+  if (other.length != b.entries.length || {for (final (k, _) in a.entries) k}.length != other.length) return false;
+  for (final (k, v) in a.entries) {
+    final o = other[k];
+    if (o == null) return false;
+    if (v.text == o.text) continue;
+    if (k != 'noted' || !v.isObject || !o.isObject) return false;
+    if (!_sameButOrder(RawObject.parse(v.text), RawObject.parse(o.text))) return false;
+  }
+  return true;
+}
+
 // Unchanged for the delete rule: the same, or moved only by a reflow (N1).
 bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a, b);
 
-(CanvasNode, bool) _mergeBox(
+(BoxRecord, bool) _mergeBox(
   BoxRecord? b,
   BoxRecord m,
   BoxRecord t,

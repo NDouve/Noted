@@ -5,7 +5,6 @@
 // An older version of a page file put back by sync, as the device that wrote the
 // newer one takes it in.
 
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -66,17 +65,6 @@ class _Device {
     page = merged;
     return writePage(page) != writePage(file);
   }
-}
-
-// [p] without the order of its fields: two devices can put a box's label and its
-// `landed` mark in turn before each other, also with mergePage alone.
-String _form(NotedPage p) {
-  Object? sorted(Object? v) => switch (v) {
-    final Map<String, Object?> m => {for (final k in m.keys.toList()..sort()) k: sorted(m[k])},
-    final List<Object?> l => [for (final e in l) sorted(e)],
-    _ => v,
-  };
-  return jsonEncode(sorted(jsonDecode(writePage(p))));
 }
 
 // How many runs of the devices; more with --dart-define=DEVICE_RUNS=100000.
@@ -323,14 +311,14 @@ void main() {
         // A save takes in what is in the file first.
         if (r.nextBool()) {
           take(d);
-          if (_form(d.page) != _form(files.last)) save(d);
+          if (writePage(d.page) != writePage(files.last)) save(d);
         }
       }
       var saves = 0;
       for (var quiet = 0, i = 0; quiet < devices.length; i++) {
         final d = devices[i % devices.length];
         take(d);
-        if (_form(d.page) == _form(files.last)) {
+        if (writePage(d.page) == writePage(files.last)) {
           quiet++;
           continue;
         }
@@ -338,7 +326,7 @@ void main() {
         save(d);
         expect(++saves, lessThanOrEqualTo(12), reason: 'run $seed: $log');
       }
-      expect({for (final d in devices) _form(d.page)}, hasLength(1), reason: 'run $seed: $log');
+      expect({for (final d in devices) writePage(d.page)}, hasLength(1), reason: 'run $seed: $log');
     }
   });
 
