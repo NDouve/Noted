@@ -1621,7 +1621,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // changes.
   Future<void> _heldSteps(BinderSection first) async {
     final path = first.path;
-    await flush();
+    await _flushSaves();
     var s = _binders[path];
     if (_disposed || s == null || s._hold == null) return; // cleared meanwhile: L takes over
     await _captureHeld(s);
@@ -2909,7 +2909,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The rename of a binder's folder that runs now (one at a time, see [_renameBinderFolder]).
   _FolderRename? _renaming;
   // A folder found again that is being listed where it is now.
-  Completer<void>? _relisting;
+  _FolderRename? _relisting;
+  // The settings that wait for a folder move, by the page or binder asked for (see [_setting]).
+  final Map<String, ({String title, Future<bool> done})> _settingsWaiting = {};
   // Binders whose folder may be named after their title now, by id, and those being tried.
   final Set<String> _renameWanted = {};
   final Set<String> _renameRuns = {};
@@ -4370,7 +4372,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A sync client's conflict copy of a listed page is merged the usual way.
     if (await PageStore.findConflictOriginal(path, page, preferred: _adoptedFiles[page.id]) != null) return;
     final st = _storeOf(loc);
-    await flush();
+    await _flushSaves();
     String? blockedWhy;
     final closedId = id == currentId ? id : null;
     if (id == currentId) {
@@ -4454,7 +4456,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _openPage(String id, {bool fallback = false}) async {
     // A fallback isn't asked for by anyone: it never ends the wait of an open that is.
     final asked = fallback ? _openAsked : ++_openAsked;
-    if (_renameEnd(page: id) case final end?) {
+    if (_moveHolding(page: id) case final end?) {
       await end;
       if (_disposed || asked != _openAsked) return; // another page was asked for meanwhile
     }
@@ -4517,7 +4519,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final turn = fallback ? _openTurn : ++_openTurn;
     if (syncHook case final hook?) await hook('open-closed', id);
     // One that began while the other page was saved. A page opened meanwhile stays.
-    if (_renameEnd(page: id) case final end?) {
+    if (_moveHolding(page: id) case final end?) {
       await end;
       if (_disposed || turn != _openTurn) throw const _OpenSuperseded();
     }
@@ -4725,9 +4727,43 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   AiAccess? ownAiAccess(String id) =>
       ((id == currentId ? _current?.page.meta : null) ?? _metas[id])?.aiAccess;
 
-  // A setting the user chose is saved, or the user is told (BF2-1): while a
-  // binder's folder is moved or listed again its setter waits, then looks the
-  // page or binder up again.
+  // A setting the user chose is saved, or the user is told (BF2-1): while the
+  // folder of its binder is moved or listed again it waits, then looks the page
+  // or binder up again. One that waits is unfinished work, which exit and flush
+  // wait for.
+
+  // Runs [set] at once, unless a folder move holds what it changes ([move]) or an
+  // earlier setting of [target] still waits: then after both, so the last chosen
+  // is the one saved. [title] names it to the user at exit.
+  Future<void> _setting(String target, String title, Future<void>? Function() move, Future<void> Function() set) {
+    final before = _settingsWaiting[target];
+    if (before == null && move() == null) return set();
+    final run = () async {
+      if (before != null) await before.done;
+      for (var end = move(); end != null; end = move()) {
+        await end;
+      }
+      await set();
+    }();
+    final done = run.then((_) => true, onError: (Object _) => false);
+    _settingsWaiting[target] = (title: title, done: done);
+    unawaited(done.then((_) {
+      if (_settingsWaiting[target]?.done == done) _settingsWaiting.remove(target);
+    }));
+    return run;
+  }
+
+  Future<void> _pageSetting(String id, Future<void> Function() set) =>
+      _setting('page $id', _titleOrUntitled(_metas[id]?.title ?? ''), () => _moveHolding(page: id), set);
+
+  // [set] is run on the binder that was in the folder [path], wherever it is then.
+  Future<void> _binderSetting(String path, Future<void> Function(BinderSection s) set) {
+    final id = _binderIds[_key(path)] ?? _leftFolders[_key(_normalizePath(path))];
+    return _setting('binder ${id ?? path}', _titleOrUntitled(_binders[path]?.title ?? ''), () => _moveHolding(path: path), () async {
+      final s = _binderToSet(path, id);
+      if (s != null) await set(s);
+    });
+  }
 
   // Where page [id] is, for a setting. A page that isn't listed any more throws.
   String _locToSet(String id) {
@@ -4754,8 +4790,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Sets page [id]'s own AI choice (null: follow the parent). Only the
   /// header changes.
-  Future<void> setAiAccess(String id, AiAccess? value) async {
-    if (folderMoveEnd != null) await _folderMoved();
+  Future<void> setAiAccess(String id, AiAccess? value) => _pageSetting(id, () => _setAiAccessNow(id, value));
+
+  Future<void> _setAiAccessNow(String id, AiAccess? value) async {
     final loc = _locToSet(id);
     _assertWritable(loc);
     final c = _current;
@@ -4994,11 +5031,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Sets binder [path]'s AI choice (null: the app default, Guarded), which
   /// its pages follow and may only tighten.
-  Future<void> setBinderAiAccess(String path, AiAccess? value) async {
-    final binderId = _binderIds[_key(path)];
-    if (folderMoveEnd != null) await _folderMoved();
-    final s = _binderToSet(path, binderId);
-    if (s == null) return;
+  Future<void> setBinderAiAccess(String path, AiAccess? value) => _binderSetting(path, (s) async {
     final b = s.binder!;
     final next = b.withAiAccess(value);
     if (identical(next, b)) return;
@@ -5008,7 +5041,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       (x) => x.withAiAccess(value),
       field: BinderAiField(base: b.aiAccess, request: value),
     );
-  }
+  });
 
   /// The title of page [id] as the settings panel names it, or null if the
   /// page isn't known.
@@ -5046,8 +5079,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Sets page [id]'s own choice for [typeId] (null: inherit). Only the
   /// header changes; boxes of the type stay as they are.
-  Future<void> setBoxType(String id, String typeId, bool? allowed) async {
-    if (folderMoveEnd != null) await _folderMoved();
+  Future<void> setBoxType(String id, String typeId, bool? allowed) => _pageSetting(id, () => _setBoxTypeNow(id, typeId, allowed));
+
+  Future<void> _setBoxTypeNow(String id, String typeId, bool? allowed) async {
     final loc = _locToSet(id);
     _assertWritable(loc);
     final c = _current;
@@ -5074,11 +5108,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Sets binder [path]'s choice for [typeId] (null: no choice, so allowed),
   /// which its pages follow and may only tighten.
-  Future<void> setBinderBoxType(String path, String typeId, bool? allowed) async {
-    final binderId = _binderIds[_key(path)];
-    if (folderMoveEnd != null) await _folderMoved();
-    final s = _binderToSet(path, binderId);
-    if (s == null) return;
+  Future<void> setBinderBoxType(String path, String typeId, bool? allowed) => _binderSetting(path, (s) async {
     final b = s.binder!;
     final next = b.withBoxType(typeId, allowed);
     if (identical(next, b)) return;
@@ -5088,7 +5118,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       (x) => x.withBoxType(typeId, allowed),
       field: BinderBoxTypeField(typeId, base: b.boxTypeChoice(typeId), request: allowed),
     );
-  }
+  });
 
   // Attachments (images and files) -----------------------------------------
 
@@ -5131,8 +5161,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Sets page [id]'s own choice (null: follow the parent). Only the header
   /// changes; existing boxes keep their files where they are (see
   /// [convertAttachments]).
-  Future<void> setAttachmentStorage(String id, AttachmentStorage? value) async {
-    if (folderMoveEnd != null) await _folderMoved();
+  Future<void> setAttachmentStorage(String id, AttachmentStorage? value) => _pageSetting(id, () => _setAttachmentStorageNow(id, value));
+
+  Future<void> _setAttachmentStorageNow(String id, AttachmentStorage? value) async {
     final loc = _locToSet(id);
     _assertWritable(loc);
     final c = _current;
@@ -5156,15 +5187,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Sets binder [path]'s "Store images and files" choice, which its pages
   /// follow unless they have their own.
-  Future<void> setBinderAttachmentStorage(String path, AttachmentStorage value) async {
-    final binderId = _binderIds[_key(path)];
-    if (folderMoveEnd != null) await _folderMoved();
-    final s = _binderToSet(path, binderId);
-    if (s == null) return;
+  Future<void> setBinderAttachmentStorage(String path, AttachmentStorage value) => _binderSetting(path, (s) async {
     final b = s.binder!;
     if (b.attachmentStorage == value) return;
     await _queueSetting(s, 'images and files', (x) => x.withAttachmentStorage(value));
-  }
+  });
 
   /// "Embed attachments" / "Move attachments to folder" on page [id]
   /// (opened first if it isn't): every image and file box keeps its file
@@ -6015,8 +6042,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return loc;
   }
 
-  Future<void> rename(String id, String title) async {
-    if (folderMoveEnd != null) await _folderMoved();
+  Future<void> rename(String id, String title) => _pageSetting(id, () => _renameNow(id, title));
+
+  Future<void> _renameNow(String id, String title) async {
     _assertWritable(_locToSet(id));
     final c = _current;
     if (c != null && c.page.id == id) {
@@ -6038,8 +6066,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Chooses the background of page [id]. The open page changes through its
   /// controller (one undo step, autosaved); another page is loaded, changed
   /// in its header only, and saved.
-  Future<void> setBackground(String id, PageBackground background) async {
-    if (folderMoveEnd != null) await _folderMoved();
+  Future<void> setBackground(String id, PageBackground background) => _pageSetting(id, () => _setBackgroundNow(id, background));
+
+  Future<void> _setBackgroundNow(String id, PageBackground background) async {
     _assertWritable(_locToSet(id));
     final c = _current;
     if (c != null && c.page.id == id) {
@@ -6066,8 +6095,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// `layout`). The open page changes through its controller (one undo step,
   /// autosaved, and reflowed); another page is loaded, changed in its header
   /// only, and saved: it reflows when it is opened.
-  Future<void> setManagedLayout(String id, bool managed) async {
-    if (folderMoveEnd != null) await _folderMoved();
+  Future<void> setManagedLayout(String id, bool managed) => _pageSetting(id, () => _setManagedLayoutNow(id, managed));
+
+  Future<void> _setManagedLayoutNow(String id, bool managed) async {
     _assertWritable(_locToSet(id));
     final c = _current;
     if (c != null && c.page.id == id) {
@@ -9732,7 +9762,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (reopen != null) {
         await _closeCurrent();
       } else {
-        await flush();
+        await _flushSaves();
       }
     } on Object {
       for (final p in ids) {
@@ -9993,7 +10023,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// written, the new folder is removed again.
   Future<BinderSection> createBinderFromTemplateInDefault(NotedTemplate template) async {
     _refuseWhileHeld();
-    await flush(); // before the name is chosen: a kept save would make it stale
+    await _flushSaves(); // before the name is chosen: a kept save would make it stale
     final claim = await _newBinderFolder(template.name, inside: _longestIn(template));
     try {
       await _binderSeam('made', claim.path);
@@ -10125,7 +10155,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       // Without a binder file one may be made: no other new folder is named meanwhile.
       if (create && !await BinderStore(Directory(path)).file.exists()) {
-        await flush();
+        await _flushSaves();
         claim._endTurn = await _namingTurn();
       } else {
         create = false;
@@ -10480,7 +10510,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       if (_folders.containsKey(path)) return path; // another call listed it meanwhile
       await checkStandaloneFolder(path);
-      await flush();
+      await _flushSaves();
       final folder = await _openFolder(path);
       if (!folder.available) throw NotebookException(folder.reason ?? 'That folder is not available.');
       _folders[path] = folder;
@@ -10740,7 +10770,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _TemplateSnap snap,
   ) async {
     final dir = _templatesDirFor(binder);
-    await flush();
+    await _flushSaves();
     // A template carries no grants: codes, owners and auto-commit are left out
     // of every box's settings (0239).
     final page = withoutCopiedSettings(
@@ -10958,7 +10988,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw const NotebookException('That binder is not available.');
     }
     final dir = _templatesDirFor(null);
-    await flush();
+    await _flushSaves();
     final ids = [for (final e in _loc.entries) if (e.value == path) e.key];
     // Parents before children, in tree order.
     final ordered = <String>[];
@@ -11323,7 +11353,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final claim = await _takeFolder(path, _FolderUse.making);
     try {
-      await flush();
+      await _flushSaves();
       claim._endTurn = await _namingTurn();
       await _readKeptFor(claim);
       if (claim.problem() case final no?) throw no;
@@ -11344,7 +11374,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }) async {
     final path = claim.path;
     final inNew = claim.made != null;
-    if (!inNew) await flush();
+    if (!inNew) await _flushSaves();
     _assertTested(path);
     // The folder's registration as it is now: the rollback below removes only
     // what this check still covers, never under a fresh one (t2c, round 2).
@@ -11807,7 +11837,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> coverHidden() async {
     _takeCoverTyping();
     _queueCoverTries(force: true);
-    await flush();
+    await _flushSaves();
   }
 
   // Queues one more try of each folder's pending cover changes. A folder whose
@@ -12858,7 +12888,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       // What the file holds now: let the pending save land, then read it.
       final failures = _saveFailures[pageId] ?? 0;
-      await flush();
+      await _flushSaves();
       // A save that failed (in this call, or earlier: the screen is then ahead of
       // the file) or edits still waiting mean the file is an older page than the
       // screen: a proposal built from it would be stale.
@@ -13623,7 +13653,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // refused by the job.
       if (op == 'rollover_box' && writes.contains(_current?.page.id)) {
         try {
-          await flush();
+          await _flushSaves();
         } on Object {
           // A save that failed leaves the page in trouble, which the job sees.
         }
@@ -13674,7 +13704,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A change made through the open page's controller is saved now, after
       // the job; a save that fails is reported.
       if (response.ok && writes.contains(_current?.page.id)) {
-        await flush();
+        await _flushSaves();
         for (final e in failures.entries) {
           if ((_saveFailures[e.key] ?? 0) != e.value) {
             return AiLinkResponse.error(AiLinkCode.saveFailed, "Noted kept the change on screen but couldn't save it.");
@@ -14502,7 +14532,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var no = stop();
     if (no == null && _current?.page.id == pageId) {
       try {
-        await flush();
+        await _flushSaves();
       } on Object {
         // A save that failed leaves the page in trouble, which stop() sees.
       }
@@ -15922,7 +15952,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw const NotebookException("Noted couldn't change the box, so nothing was changed.");
     }
     final failures = _saveFailures[pageId] ?? 0;
-    await flush();
+    await _flushSaves();
     if ((_saveFailures[pageId] ?? 0) != failures) {
       throw const NotebookException("Noted couldn't save the page, so nothing was changed.");
     }
@@ -15957,7 +15987,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       createBox(sc, Bounds(40, y, 360, 200), device: deviceName, at: at),
       createBox(ic, Bounds(420, y, 360, 200), device: deviceName, at: at),
     ]);
-    await flush();
+    await _flushSaves();
   }
 
   /// Connect a steward: issues an Organize code with [label] into the steward
@@ -16143,7 +16173,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (live is! StewardInboxData) throw const NotebookException("This inbox can't be changed here.");
     final next = live.withStatus(entryId, status, filed: filedPage == null ? null : (page: filedPage, box: filedBox));
     if (c.replaceBoxData({boxId: next}) == 0) throw const NotebookException("This inbox can't be changed here.");
-    await flush();
+    await _flushSaves();
   }
 
   Future<void> addInboxEntry(String boxId, String text, {required String to}) async {
@@ -16164,7 +16194,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     });
     if (next.openBytes > stewardInboxMaxBytes) throw const NotebookException(stewardInboxFullText);
     if (c.replaceBoxData({boxId: next}) == 0) throw const NotebookException("This inbox can't be changed here.");
-    await flush();
+    await _flushSaves();
   }
 
   /// The Organize codes of the open page's binder approved on this machine,
@@ -16253,7 +16283,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else {
       final c = _current!;
       c.delete(t.box!);
-      await flush();
+      await _flushSaves();
     }
     if (_current?.page.node(inboxId) != null) await setInboxEntryStatus(inboxId, entryId, 'dismissed');
   }
@@ -16496,7 +16526,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final next = change(open.settings);
     if (c.commitBoxSettings(boxId, next) == null) return false;
     final failures = _saveFailures[pageId] ?? 0;
-    await flush();
+    await _flushSaves();
     return (_saveFailures[pageId] ?? 0) == failures && !(_trouble.isTrouble && _trouble.pageId == pageId);
   }
 
@@ -16750,7 +16780,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final wrote = _contentRevision(c.page, boxId);
     final failures = _saveFailures[pageId] ?? 0;
     final queuedOn = _chain.generation;
-    await flush();
+    await _flushSaves();
     if ((_saveFailures[pageId] ?? 0) != failures) return null;
     final after = await _savedBoxState(pageId, boxId);
     if (_chain.generation != queuedOn && after.revision != wrote) return null;
@@ -16852,7 +16882,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (unsettled()) {
       // The file decides about an earlier try: what waits is saved first, or it
       // would be neither the box before nor the one after.
-      await flush();
+      await _flushSaves();
     }
     RawJson? onScreen() => switch (c.page.node(req.box)) {
       final BoxRecord b => b.toRaw(),
@@ -16935,7 +16965,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiLinkCode? Function() recheck,
   ) async {
     final pageId = c.page.id;
-    await flush();
+    await _flushSaves();
     if (_trouble.isTrouble && _trouble.pageId == pageId) return _aiTroubled();
     final queuedOn = _chain.generation;
     return _afterSaves(
@@ -17496,6 +17526,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       else
         for (final w in _unfinished) '$w started and not finished',
       if (!_chain.isIdle) 'the save chain has a job queued or running',
+      if (_settingsWaiting.isNotEmpty) '${_settingsWaiting.length} setting(s) waiting for a folder move',
       if (!_disposed && (_debounce.isNotEmpty || (_rootDebounce?.isActive ?? false))) 'a watcher debounce timer pending',
       for (final e in _flights.entries) '${e.key}${e.value > 1 ? ' x${e.value}' : ''} running',
       // A page write's whole life (its wait for readings, the folder lock, the
@@ -17523,8 +17554,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   static final Set<Notebook> liveForTest = {};
 
-  /// Writes any unsaved change now.
-  Future<void> flush() async {
+  /// Writes any unsaved change now, after the settings that wait for a folder move.
+  Future<void> flush() => _settingsWaiting.isEmpty
+      ? _flushSaves()
+      : Future.wait([for (final w in _settingsWaiting.values) w.done]).then((_) => flush());
+
+  // As [flush] without that wait, for Noted's own use: a move may wait for it.
+  Future<void> _flushSaves() async {
     _assertNoZipJob('flush()');
     _saveTimer?.cancel();
     _saveTimer = null;
@@ -17557,7 +17593,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _setConflict(page.id, hasConflicts(page));
     _saveTimer?.cancel();
     // Made outside any job that changed the page: the job doesn't wait for it.
-    _saveTimer = _spawnOutside(() => Timer(saveDelay, () => unawaited(flush())));
+    _saveTimer = _spawnOutside(() => Timer(saveDelay, () => unawaited(_flushSaves())));
   }
 
   /// A test seam (tracing only): told, for each save, how it was queued and
@@ -21439,7 +21475,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     assert(!_chain.insideJob, 'mergeRemote runs inside a save-chain job: it would wait on itself');
     if (_disposed) return const RemoteMergeResult.refused('the notebook is closed');
     try {
-      await flush();
+      await _flushSaves();
       final loc = _locationOf(path);
       if (loc == null) return const RemoteMergeResult.refused('the file is not in a joined location');
       final NotedPage basePage;
@@ -23790,7 +23826,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final dropped = _copyMergeProblem(merged, writePage(merged), original, copy, codecs, topOfChain: top);
       if (dropped != null) return (failure: dropped, passing: false);
       if (writePage(merged) != writePage(original)) _applyMerged(c, merged);
-      await flush();
+      await _flushSaves();
       // What was read back after the save differing from it can be another
       // writer's file: that failure passes.
       // What was read back may be another writer's file: a valid page that differs passes.
@@ -25965,7 +26001,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Pending edits of the open page are written first if that is still
     // possible; if not, they stay in the page on screen.
     _commitDraftsAt(loc);
-    await flush();
+    await _flushSaves();
     if (_disposed) return;
     _commitDraftsAt(loc); // one opened meanwhile
     final ids = [for (final e in _loc.entries) if (e.value == loc) e.key];
@@ -26003,7 +26039,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _binderGone(BinderSection section) async {
     final path = section.path;
     if (identical(_binders[path], section)) _commitDraftsAt(path);
-    await flush();
+    await _flushSaves();
     if (_disposed || _binders[path] != section || section.missing) return;
     // A pull-only binder is also "gone" when only its binder file is (G6).
     final fileOnly = _pullOnly(path) && await Directory(path).exists();
@@ -26100,7 +26136,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final s = _session;
     if (resumed.ran && c != null && s != null && s.own.isNotEmpty) {
       if (resumed.theirs == null) _pageChanged(c.page);
-      await flush(); // lands the page and retires its kept changes
+      await _flushSaves(); // lands the page and retires its kept changes
     }
   }
 
@@ -27675,6 +27711,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final clock = Stopwatch()..start();
     Duration left() => clock.elapsed >= bound ? Duration.zero : bound - clock.elapsed;
     if (!await _saveHeldAtExit(left)) return false;
+    if (!await _waitingSettingsAtExit(left)) return false;
     // One more try of each cover change that is not written yet.
     _queueCoverTries(force: true);
     // Other queued writes get the same time; what hangs is left behind.
@@ -27715,6 +27752,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (rec.indexEntries.any((e) => _superseded.containsKey(e.gen))) _exitLandedLeft = true;
     }
     return true;
+  }
+
+  // The settings that wait for a folder move get the same time as other work;
+  // one that isn't saved by then, or fails, is asked about. False: the user
+  // chose to stay.
+  Future<bool> _waitingSettingsAtExit(Duration Function() left) async {
+    final lost = <String>[];
+    for (final w in [..._settingsWaiting.values]) {
+      if (!await w.done.timeout(left(), onTimeout: () => false)) lost.add(w.title);
+    }
+    return lost.isEmpty || await _ask(UserQuestion.leaveAndLose, lost.join(', '));
   }
 
   // At exit, pages a failed delete left only in memory ([_held]) are written

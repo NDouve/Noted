@@ -1486,7 +1486,7 @@ extension NotebookSteward on Notebook {
     String boxId,
     Object? Function(Object? data) change,
   ) async {
-    if (_current?.page.id == pageId) await flush();
+    if (_current?.page.id == pageId) await _flushSaves();
     var changed = false;
     final published = await _stewardPublishPage(loc, pageId, (p) {
       changed = false;
@@ -1526,7 +1526,7 @@ extension NotebookSteward on Notebook {
     NotedPage? Function(NotedPage p) change, {
     AiLinkCode? Function()? authorize,
   }) async {
-    if (_current?.page.id == pageId) await flush();
+    if (_current?.page.id == pageId) await _flushSaves();
     final published = await _updateClosedPage(
       loc,
       pageId,
@@ -1725,7 +1725,7 @@ extension NotebookSteward on Notebook {
       throw const NotebookException('No page here allows the steward inbox.');
     }
     final page = target;
-    if (_current?.page.id == page) await flush();
+    if (_current?.page.id == page) await _flushSaves();
     final made = await _updateClosedPage(binderPath, page, (p) {
       var bottom = 0.0;
       for (final b in p.nodes.whereType<BoxRecord>()) {
@@ -2144,7 +2144,7 @@ extension NotebookSteward on Notebook {
           "The entries couldn't be carried over, so both inboxes were kept.",
         );
       }
-      if (_current?.page.id == op) await flush();
+      if (_current?.page.id == op) await _flushSaves();
       var changed = false;
       var notHeld = false;
       final samePage = op == page;
@@ -2520,7 +2520,7 @@ extension NotebookSteward on Notebook {
     String? onlyBox,
     List<StewardSkip> skipped,
   ) async {
-    if (_current?.page.id == pageId) await flush();
+    if (_current?.page.id == pageId) await _flushSaves();
     final done = <String>[];
     final skips = <StewardSkip>[];
     try {
@@ -2852,7 +2852,7 @@ extension NotebookSteward on Notebook {
         throw const NotebookException('That box is not there any more.');
       }
       c.delete(box);
-      await flush();
+      await _flushSaves();
     }
     await markStewardEntryHandled(binderPath, entryId);
   }

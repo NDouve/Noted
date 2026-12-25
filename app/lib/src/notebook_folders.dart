@@ -552,7 +552,7 @@ extension NotebookFolders on Notebook {
     String? made,
     bool create = true,
   }) async {
-    await flush();
+    await _flushSaves();
     final r = await _queued(() => _listBinder(claim.path, found: false, made: made, making: create ? claim : null));
     if (r == null) throw const NotebookException('Noted is closing.');
     final refused = r.refused;
@@ -981,7 +981,11 @@ extension NotebookFolders on Notebook {
       }
       final open = _openIn(from);
       final places = _placesIn(from);
-      _relisting = Completer<void>(); // ended below, however this goes
+      // Ended below, however this goes.
+      _relisting = _FolderRename(from, to, {
+        for (final e in _loc.entries)
+          if (e.value == from) e.key,
+      });
       if (open != null) _disposeCurrent(); // it has no edits but kept ones; it is opened again below
       _listAt(section, to, id, chosen: chosen);
       _syncReadOnly();
@@ -1000,11 +1004,10 @@ extension NotebookFolders on Notebook {
       await _binderBack(to);
       _holdPlaces(places, to);
       _cloudReleased(from);
+      _endRelisting(); // it is listed: what waited may go, and the open below must not wait for itself
       if (open != null) await _openAgainAt(open, to);
     } finally {
-      final relisted = _relisting;
-      _relisting = null;
-      relisted?.complete();
+      _endRelisting();
       claim.release();
     }
     if (!_disposed) notifyListeners();
@@ -1502,14 +1505,29 @@ extension NotebookFolders on Notebook {
   /// The end of the move or relisting of a binder's folder that runs now, or null.
   /// While it runs that binder's pages are not listed and it can't be written: ask
   /// again after it before calling one gone or refusing a change.
-  Future<void>? get folderMoveEnd => _renaming?.done.future ?? _relisting?.future;
+  Future<void>? get folderMoveEnd => _renaming?.done.future ?? _relisting?.done.future;
 
-  // Until there is none. As [_noRename], never awaited in a save-chain or folder job.
-  Future<void> _folderMoved() async {
-    while (folderMoveEnd != null) {
+  // The end of the move or relisting that holds the page [page], or the binder
+  // listed in [path]: one of its pages or folders as they were when it began, or
+  // one that isn't listed while it runs. Null when nothing holds it. As
+  // [_noRename], never awaited in a save-chain or folder job.
+  Future<void>? _moveHolding({String? page, String? path}) {
+    final key = path == null ? null : Notebook._key(_normalizePath(path));
+    for (final m in [?_renaming, ?_relisting]) {
+      final holds = page != null
+          ? m.pages.contains(page) || (_loc[page] == null && _current?.page.id != page)
+          : key == Notebook._key(m.from) || key == Notebook._key(m.to) || !_binders.containsKey(path);
+      if (!holds) continue;
       _assertMayAwaitRename();
-      await folderMoveEnd;
+      return m.done.future;
     }
+    return null;
+  }
+
+  void _endRelisting() {
+    final relisted = _relisting;
+    _relisting = null;
+    relisted?.done.complete();
   }
 
   // The end of the rename that is moving the page [page], or the folder [path]; null
@@ -1614,7 +1632,7 @@ extension NotebookFolders on Notebook {
     final id = _binderIds[Notebook._key(path)];
     if (_coverTypingPath == path) _takeCoverTyping();
     await _tryCovers(path);
-    await flush();
+    await _flushSaves();
     final section = _binders[path];
     if (section == null || id == null) throw const NotebookException('That binder is not available.');
     if (_renameBlocker(section, open: true) case final why?) throw NotebookException(why);
