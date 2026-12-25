@@ -5,8 +5,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:noted_box_sheet/sheet_model.dart';
-import 'package:noted_box_sheet/src/model/sheet_snapshot.dart';
+import 'package:noted_core/sheet.dart';
 
 import 'model_test_support.dart';
 

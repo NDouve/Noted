@@ -140,6 +140,12 @@ final class Evaluator {
     return value;
   }
 
+  /// Forgets the progress of a formula that won't go on.
+  void drop() {
+    _chains.clear();
+    _calls.clear();
+  }
+
   /// The single value of [node]; an error value is thrown.
   ///
   /// Work is counted after an operand has its value, so a pause inside it
@@ -403,7 +409,7 @@ final class Arguments {
 
   /// A number without its fraction, kept in the range an int holds exactly on
   /// every platform.
-  int integer(int i) => number(i).clamp(-9e15, 9e15).truncate();
+  int integer(int i) => number(i).clamp(-9e15, 9e15).toInt();
 
   bool logical(int i) => once(() => evaluator.toLogical(evaluator.scalar(nodes[i])));
 

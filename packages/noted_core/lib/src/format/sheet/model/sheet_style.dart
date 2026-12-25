@@ -23,7 +23,7 @@ final class SheetNumberFormat {
     final decimals = json['p'], currency = json['c'], code = json['x'];
     return SheetNumberFormat(
       SheetFormatKind.values.asNameMap()[json['k']],
-      decimals: decimals is num && decimals >= 0 && decimals <= maxDecimals && decimals == decimals.truncate()
+      decimals: decimals is num && decimals >= 0 && decimals <= maxDecimals && decimals == decimals.toInt()
           ? decimals.toInt()
           : null,
       grouping: json['g'] == true,

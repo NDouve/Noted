@@ -4,10 +4,9 @@
 
 import 'dart:convert';
 
-import 'json_value.dart';
+import 'package:noted_core/sheet.dart';
+
 import 'sheet_codec.dart';
-import 'sheet_data.dart';
-import 'sheet_limits.dart';
 
 /// How often [encodedBytes] ran, for the tests that count encodes.
 int exactSizes = 0;
