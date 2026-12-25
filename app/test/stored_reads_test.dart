@@ -175,6 +175,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/import/folder_store.dart::_Forward.open::open': (count: 1, reason: _notFile),
   'app/lib/src/import/import_images.dart::renderPdfPages::open': (count: 1, reason: _notFile),
 
+  'app/lib/src/import/import_source.dart::ImportSource.ImportSource.fromFile::openRead': (count: 1, reason: _picked),
   'app/lib/src/import/import_source.dart::ImportSource.ImportSource.fromFile::readAsBytes': (count: 1, reason: _picked),
   'app/lib/src/notebook.dart::Notebook._mergeConflictCopy::open': (count: 1, reason: _notFile),
   'app/lib/src/notebook.dart::Notebook._postIncomplete::copy': (count: 5, reason: _notFile),
