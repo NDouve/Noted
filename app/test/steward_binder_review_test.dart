@@ -814,6 +814,77 @@ void main() {
       expect((await tool(code, 'steward_info')).ok, isTrue);
     });
 
+    // Codex R-1: what a listing showed of a page's file is never dropped by a
+    // later one. Each refusal is busy, never a binder without the page.
+    Future<String> olderCode() async {
+      final (box, _) = await olderBox();
+      final code = await nb.connectSteward(box, 'New');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.flush();
+      return code;
+    }
+
+    Future<void> expectBusy(String code) async {
+      final r = await tool(code, 'steward_info');
+      NotebookSteward.filesListedHookForTest = null;
+      NotebookSteward.stewardPageReadHookForTest = null;
+      expect(r, isA<AiLinkError>(), reason: 'never answered without the page');
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+    }
+
+    test('R-1: a page registered at a conflict-copy name, gone between listing and read: busy', () async {
+      final code = await olderCode();
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      final copy = pageFile(home).renameSync('$binderPath/$home-conflict-0123abcd.canvas');
+      await nb.reopenForTest(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      expect(nb.registeredPathForTest(home), endsWith('$home-conflict-0123abcd.canvas'));
+      final away = '${root.path}/away.bin';
+      NotebookSteward.filesListedHookForTest = (folder) async {
+        if (copy.existsSync()) copy.renameSync(away);
+      };
+      await expectBusy(code);
+      File(away).renameSync(copy.path);
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+    });
+
+    // '-' lists before '.canvas' and '.s' after it (NTFS order).
+    for (final (order, suffix) in [('before', '-conflict-0123abcd'), ('after', '.sync-conflict-20261225-000000-ABCDEFG')]) {
+      test('R-1: the own file and a copy listed $order it both gone in one pass: busy', () async {
+        final code = await olderCode();
+        final f = pageFile(home);
+        final copy = f.copySync('$binderPath/$home$suffix.canvas');
+        final away = '${root.path}/away.bin';
+        NotebookSteward.filesListedHookForTest = (folder) async {
+          if (copy.existsSync()) copy.deleteSync();
+          if (f.existsSync()) f.renameSync(away);
+        };
+        await expectBusy(code);
+        File(away).renameSync(f.path);
+        expect((await tool(code, 'steward_info')).ok, isTrue);
+      });
+    }
+
+    test('R-1: a copy gone at the first listing, the own file gone before the second: busy', () async {
+      final code = await olderCode();
+      final f = pageFile(home);
+      final copy = f.copySync('$binderPath/$home-conflict-0123abcd.canvas');
+      final away = '${root.path}/away.bin';
+      var listings = 0;
+      NotebookSteward.filesListedHookForTest = (folder) async {
+        if (++listings != 1) return;
+        copy.deleteSync();
+        NotebookSteward.stewardPageReadHookForTest = (phase) async {
+          if (phase == 'reading' && f.existsSync()) f.renameSync(away);
+        };
+      };
+      await expectBusy(code);
+      expect(listings, greaterThan(1));
+      File(away).renameSync(f.path);
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+    });
+
     test('D: a page being removed that can\'t be read refuses, even after the box was retired', () async {
       final (box, _) = await olderBox();
       await nb.prepareStewardSettings(binderPath);

@@ -174,11 +174,40 @@ extension NotebookSteward on Notebook {
   static Future<void>? Function(String phase)? stewardPageReadHookForTest;
 
   // Every `*.canvas` file of [s]'s folder as saved now (rule 3).
+  //
+  // [shown]: what the listings of this call showed, by path key, with the pages
+  // registered at each then. A file may be left out of the result, as a copy
+  // merged and removed, only if it is neither `<id>.canvas` nor a file a page
+  // is registered at; every other one is read or reported unreadable.
   Future<List<StewardPageFile>> _stewardFilesOf(
     BinderSection s,
     Binder binder, {
     int listing = 1,
+    Map<String, ({String path, Set<String> registered})>? shown,
   }) async {
+    final seen = shown ?? {};
+    void note(String name) {
+      final path = '${s.path}${Platform.pathSeparator}$name';
+      final key = Notebook._key(path);
+      final entry = seen[key] ??= (path: path, registered: <String>{});
+      if (_pathId[key] case final id?) entry.registered.add(id);
+    }
+
+    bool mayDrop(String path) {
+      final key = Notebook._key(path);
+      return !_stewardOwnPageFile.hasMatch(path.split(RegExp(r'[\\/]')).last) &&
+          !_pathId.containsKey(key) &&
+          (seen[key]?.registered.isEmpty ?? true);
+    }
+
+    // The ids a page file that can't be read may hold: its name's, and those
+    // registered at it. A name without an id stays "any page".
+    Set<String> mayBe(String path) {
+      final named = _stewardIdInName.firstMatch(path.split(RegExp(r'[\\/]')).last)?.group(1);
+      final key = Notebook._key(path);
+      return named == null ? const {} : {named, ...?seen[key]?.registered, ?_pathId[key]};
+    }
+
     final out = <StewardPageFile>[];
     final dir = Directory(s.path);
     var listed = <FileSystemEntity>[];
@@ -193,6 +222,13 @@ extension NotebookSteward on Notebook {
         return [StewardPageFile.unreadable(s.path)];
       }
       replacing = _stewardPagesBeingReplaced(listed);
+      for (final e in listed) {
+        if (e is! File) continue;
+        final name = e.path.split(RegExp(r'[\\/]')).last;
+        final real = stubTargetName(name) ?? name;
+        if (real.endsWith('.canvas')) note(real);
+      }
+      replacing.forEach(note);
       if (replacing.isEmpty || tries == 4) break;
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
@@ -225,11 +261,10 @@ extension NotebookSteward on Notebook {
       final m = _stewardIdInName.firstMatch(name);
       switch (await _stewardPageRead(() => _read(e.path))) {
         // A copy listed, then gone (merged and removed meanwhile): the folder
-        // is listed again, a few times. Never for a page's own file: it may be
-        // absent for a moment in a replace, and the next listing would miss it.
-        case StoredMissing()
-            when listing < 4 && !_stewardOwnPageFile.hasMatch(name):
-          return _stewardFilesOf(s, binder, listing: listing + 1);
+        // is listed again, a few times. Never for a page's own or registered
+        // file: it may be absent for a moment in a replace.
+        case StoredMissing() when listing < 4 && mayDrop(e.path):
+          return _stewardFilesOf(s, binder, listing: listing + 1, shown: seen);
         case final StoredBytes r:
           try {
             final page = readPage(r.pageText);
@@ -249,10 +284,16 @@ extension NotebookSteward on Notebook {
             out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
           }
         default:
-          // A page's own file that is gone, a copy gone after the last listing,
-          // or a file that can't be read: it may hold the box.
-          out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
+          // A page's own or registered file that is gone, a copy gone after the
+          // last listing, or a file that can't be read: it may hold the box.
+          out.add(StewardPageFile.unreadable(e.path, mayBe: mayBe(e.path)));
       }
+    }
+    // Shown by an earlier listing and not by the last one.
+    final held = {for (final f in out) Notebook._key(f.path)};
+    for (final MapEntry(:key, value: (:path, registered: _)) in seen.entries) {
+      if (held.contains(key) || mayDrop(path)) continue;
+      out.add(StewardPageFile.unreadable(path, mayBe: mayBe(path)));
     }
     return out;
   }
