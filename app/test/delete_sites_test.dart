@@ -296,6 +296,12 @@ const List<Site> deleteSites = [
     1,
     'the remote server\'s folder of a copy it ended, below cache in its own locked data folder: $_emptyDir',
   ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'Directory(\'\${_at(key, number)}/\$_beside\').deleteSync();',
+    1,
+    'the remote server\'s mark, an empty folder it made itself, that a new copy isn\'t used yet, below cache in its own locked data folder: $_emptyDir',
+  ),
   ('packages/noted_connector/lib/src/microsoft.dart', 'await _store.delete(AuthSession.refreshKey(key));', 1, _call),
   (
     'packages/noted_sync/lib/src/retire.dart',
