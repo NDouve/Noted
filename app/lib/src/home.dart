@@ -282,7 +282,7 @@ class _HomeState extends State<Home> {
     if (canvas == null || !canvas.viewportContains(d.globalPosition)) return;
     final target = canvas.captureImportTarget(canvas.pageAtGlobal(d.globalPosition));
     if (target == null) return;
-    await runImport(context, canvas, target, [for (final f in d.files) ImportSource.fromFile(f)]);
+    await offerAndImport(context, canvas, target, [for (final f in d.files) ImportSource.fromFile(f)]);
   }
 
   // Import…: the target is taken first, then the open dialog.
