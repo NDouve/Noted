@@ -117,7 +117,12 @@ final class ModelWork {
   }) async {
     bool isLeftOff() => !request.moving && (isDropped?.call() ?? false);
     if (isLeftOff()) return null;
-    final (width, height) = framePixels(request.camera, request.pixelRatio, moving: request.moving);
+    final (width, height) = framePixels(
+      request.camera,
+      request.pixelRatio,
+      moving: request.moving,
+      isFullSize: request.isFullSize,
+    );
     _raster.start(
       request.moving ? _lighter : _shape,
       request.camera,
@@ -162,15 +167,18 @@ final class ModelWork {
 
 /// The size of a frame: the screen's pixels, half of them each way while it
 /// moves, and fewer for a view with more than the cap.
-(int, int) framePixels(ModelCamera camera, double pixelRatio, {required bool moving}) {
+(int, int) framePixels(ModelCamera camera, double pixelRatio, {required bool moving, bool isFullSize = false}) {
   final ratio = moving ? pixelRatio / 2 : pixelRatio;
   final width = camera.width * ratio, height = camera.height * ratio;
   // Also false for what isn't a number.
   if (!(width > 0 && height > 0 && width < 1e9 && height < 1e9)) return (1, 1);
   final longest = math.max(width, height);
-  final fit = math.min(
-    1.0,
-    math.min(math.sqrt((moving ? mostMovingPixels : mostPixels) / (width * height)), ModelRaster.mostSide / longest),
-  );
+  final most = isFullSize
+      ? double.infinity
+      : moving
+      ? mostMovingPixels
+      : mostPixels;
+  final fit = math.min(1.0, math.min(math.sqrt(most / (width * height)), ModelRaster.mostSide / longest));
+  if (isFullSize) return (math.max(1, (width * fit).round()), math.max(1, (height * fit).round()));
   return (math.max(1, (width * fit).floor()), math.max(1, (height * fit).floor()));
 }

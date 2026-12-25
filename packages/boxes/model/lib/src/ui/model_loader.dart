@@ -60,6 +60,13 @@ final class ModelLoader extends ChangeNotifier {
   /// The content hash of the file [state] is about.
   String? hash;
 
+  /// More about [message] than the drawing has room for.
+  String? detail;
+
+  // The file that was last found damaged: it stays so while it is missing, as
+  // it was set aside.
+  ({String file, String words, String? detail})? _damaged;
+
   /// Files asked for and read, for the tests.
   int reads = 0;
 
@@ -124,6 +131,7 @@ final class ModelLoader extends ChangeNotifier {
     _drop();
     state = ModelLoad.idle;
     message = null;
+    detail = null;
     hash = null;
   }
 
@@ -228,11 +236,22 @@ final class ModelLoader extends ChangeNotifier {
         final length = await store.length(file);
         if (generation != _generation) return;
         _length = length;
-        if (length == null || length < ref.size) return _say(ModelLoad.syncing, ModelText.syncing);
+        final key = '${ref.hash}|$file';
+        if (length == null || length < ref.size) {
+          if (_damaged case final damaged? when damaged.file == key) {
+            detail = damaged.detail;
+            return _say(ModelLoad.damaged, damaged.words);
+          }
+          return _say(ModelLoad.syncing, ModelText.syncing);
+        }
         if (length > cap) return _say(ModelLoad.tooLarge, ModelText.tooLarge);
         final read = await _read(ref, store);
         if (generation != _generation) return;
-        if (read.bytes == null) return _say(read.state, read.words);
+        if (read.bytes == null) {
+          if (read.state == ModelLoad.damaged) _damaged = (file: key, words: read.words!, detail: detail);
+          return _say(read.state, read.words);
+        }
+        _damaged = null;
         bytes = read.bytes!;
       }
       if (bytes.length > cap) return _say(ModelLoad.tooLarge, ModelText.tooLarge);
@@ -272,7 +291,9 @@ final class ModelLoader extends ChangeNotifier {
             ? '${ModelText.damaged}. It was left where it is.'
             : '${ModelText.damaged}. A copy is kept as "$kept" in the page\'s folder.';
         store.notify('"${ref.name}": $words');
-        return (bytes: null, state: ModelLoad.damaged, words: words);
+        if (kept == null) return (bytes: null, state: ModelLoad.damaged, words: words);
+        detail = words;
+        return (bytes: null, state: ModelLoad.damaged, words: '${ModelText.damaged}. ${ModelText.keptCopy}');
       }
       return _found(found.state, found.bytes);
     }

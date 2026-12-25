@@ -7,6 +7,7 @@
 // into both kinds of page, which then goes with its page: to another folder, a
 // template, a .zip, and with the module off.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -16,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/binder_zip/binder_zip_flow.dart';
+import 'package:noted/src/export/export_flow.dart';
 import 'package:noted/src/export/export_write.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/settings_panel.dart';
@@ -66,6 +68,18 @@ void _answerPicker(List<String> paths) {
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(channel, (call) async => paths);
   addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+}
+
+/// Adds the wedge through Insert, the file dialog and the question of its unit.
+Future<void> _addWedge(WidgetTester t, ShellWorld w) async {
+  File('${w.dir.path}/wedge.stl').writeAsBytesSync(_bytes);
+  _answerPicker(['${w.dir.path}/wedge.stl']);
+  w.canvas(t).commands[ModelCommandIds.insert]!.run();
+  final add = find.widgetWithText(FilledButton, 'Add');
+  await _until(t, () => add.evaluate().isNotEmpty, 'the question of the unit');
+  await t.tap(add);
+  await _until(t, () => _saved(w.nb.current!.page).picture != null, 'the file and its picture');
+  await w.settle(t);
 }
 
 void main() {
@@ -145,9 +159,9 @@ void main() {
       );
       await t.pump();
       final row = find.byKey(const ValueKey('settings-type-noted.model'));
-      expect(find.descendant(of: row, matching: find.text('Models')), findsOneWidget);
+      expect(find.descendant(of: row, matching: find.text('3D models')), findsOneWidget);
       expect(find.text('Search finds only the first 50 part names of a model.'), findsOneWidget);
-      expect((boxTypeName(ModelCodec.id), boxTypeSingularName(ModelCodec.id)), ('Models', '3D model'));
+      expect((boxTypeName(ModelCodec.id), boxTypeSingularName(ModelCodec.id)), ('3D models', '3D model'));
     });
   });
 
@@ -173,14 +187,7 @@ void main() {
       final w = await ShellWorld.open(t, size: const Size(1440, 900), picker: ({required imagesOnly}) async => []);
       final page = w.nb.currentId!;
       await w.run(t, () => w.nb.setAttachmentStorage(page, storage));
-      File('${w.dir.path}/wedge.stl').writeAsBytesSync(_bytes);
-      _answerPicker(['${w.dir.path}/wedge.stl']);
-      w.canvas(t).commands[ModelCommandIds.insert]!.run();
-      final add = find.widgetWithText(FilledButton, 'Add');
-      await _until(t, () => add.evaluate().isNotEmpty, 'the question of the unit');
-      await t.tap(add);
-      await _until(t, () => _saved(w.nb.current!.page).picture != null, 'the file and its picture');
-      await w.settle(t);
+      await _addWedge(t, w);
 
       final data = _saved(w.nb.current!.page), ref = data.file!;
       expect((data.fileName, data.fileUnit, data.summary.triangles), ('wedge.stl', ModelFileUnit.mm, 1));
@@ -283,6 +290,50 @@ void main() {
     expect(File('$opened$sep$id.assets$sep$name').readAsBytesSync(), _bytes);
   });
 
+  testWidgets('a page copied to another place keeps the model and its file, and the original', (t) async {
+    final w = await ShellWorld.open(t, size: const Size(1440, 900), picker: ({required imagesOnly}) async => []);
+    final page = w.nb.currentId!;
+    await _addWedge(t, w);
+    final text = _box(w.nb.current!.page).data!.text, name = _saved(w.nb.current!.page).file!['file']! as String;
+    await settleSaves(t, w.nb);
+    // A folder a rename can't reach, as another drive is.
+    Notebook.forceCopyMoveForTest = true;
+    addTearDown(() => Notebook.forceCopyMoveForTest = false);
+    final extra = Directory('${w.dir.path}/Elsewhere')..createSync();
+    // It was copied, and says that the original is still there.
+    Object? said;
+    unawaited(w.nb.moveToFolder(page, extra.path).then<void>((_) => said = 'moved', onError: (Object e) => said = e));
+    await _until(t, () => said != null, 'the copy');
+    expect('$said', contains('was copied'));
+    await settleSaves(t, w.nb);
+    for (final folder in ['${w.dir.path}/pages', extra.path]) {
+      expect(_box(readPage(File('$folder/$page.canvas').readAsStringSync())).data!.text, text, reason: folder);
+      expect(File('$folder/$page.assets/$name').readAsBytesSync(), _bytes, reason: folder);
+    }
+    await w.close(t);
+  });
+
+  testWidgets('switched off on the page the model shows its picture, and comes back as it was', (t) async {
+    final w = await ShellWorld.open(t, size: const Size(1440, 900), picker: ({required imagesOnly}) async => []);
+    final page = w.nb.currentId!;
+    await _addWedge(t, w);
+    await settleSaves(t, w.nb);
+    final before = _box(w.nb.current!.page).toRaw().text;
+    final file = File('${w.dir.path}/pages/$page.canvas');
+    await w.run(t, () => w.nb.setBoxType(page, ModelCodec.id, false));
+    await w.settle(t);
+    expect(find.byType(ModelBoxView), findsNothing);
+    expect(find.descendant(of: find.byType(PageCanvas), matching: find.byType(Image)), findsOneWidget);
+    expect(w.canvas(t).commands[ModelCommandIds.insert]!.enabled, isFalse);
+    await settleSaves(t, w.nb);
+    expect(_box(readPage(file.readAsStringSync())).toRaw().text, before);
+    await w.run(t, () => w.nb.setBoxType(page, ModelCodec.id, null));
+    await w.settle(t);
+    expect(find.byType(ModelBoxView), findsOneWidget);
+    expect(_box(w.nb.current!.page).toRaw().text, before);
+    await w.close(t);
+  });
+
   testWidgets('with the module off the saved picture shows, and the box is as it was, byte for byte', (t) async {
     const codec = ModelCodec();
     final data = codec.decode({
@@ -301,4 +352,108 @@ void main() {
     expect(find.textContaining('Bracket'), findsWidgets);
     expect(_box(c.page).toRaw().text, box.toRaw().text);
   });
+
+  testWidgets('a link is opened by the app: a page, a web address, and a page that is not there', (t) async {
+    final launched = <String>[];
+    const channel = MethodChannel('plugins.flutter.io/url_launcher');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'launch') launched.add((call.arguments as Map)['url'] as String);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final w = await ShellWorld.open(t, size: const Size(1440, 900), picker: ({required imagesOnly}) async => []);
+    final page = w.nb.currentId!, other = w.first == page ? w.second : w.first;
+    await _addWedge(t, w);
+    final box = _box(w.nb.current!.page).id;
+    expect(w.nb.current!.enterFocusView(box), isTrue);
+    await w.settle(t);
+
+    Future<void> press(String words) async {
+      await t.ensureVisible(find.text(words));
+      await t.tap(find.text(words));
+      await w.settle(t);
+    }
+
+    Future<void> link(String address) async {
+      await press(find.text('Add link').evaluate().isEmpty ? 'Change' : 'Add link');
+      await t.enterText(find.widgetWithText(TextField, 'Web address'), address);
+      await press('Save link');
+      expect(_saved(w.nb.current!.page).linkText, address);
+    }
+
+    await link('https://example.org/rack');
+    await press('Open');
+    expect(launched, ['https://example.org/rack']);
+
+    await link('noted:page/ffffffffffffffff');
+    await press('Open');
+    expect(find.text(pageGoneNotice), findsOneWidget);
+    expect(w.nb.currentId, page);
+
+    await press('Change');
+    await t.enterText(find.widgetWithText(TextField, 'Web address'), 'file:///c/run.exe');
+    await press('Save link');
+    expect(find.text('Type an address that starts with http:// or https://, or pick a page.'), findsOneWidget);
+    expect(_saved(w.nb.current!.page).linkText, 'noted:page/ffffffffffffffff');
+    await press('Cancel');
+
+    await press('Change');
+    await press('Choose page');
+    await t.tap(find.byKey(ValueKey('link-picker-item-$other')));
+    await w.settle(t);
+    expect(_saved(w.nb.current!.page).linkText, 'noted:page/$other');
+    await press('Open');
+    await _until(t, () => w.nb.currentId == other, 'the linked page');
+    await w.settle(t);
+    expect(launched, hasLength(1));
+    await w.close(t);
+  });
+
+  testWidgets('Export writes the original byte for byte and a picture of the chosen size', (t) async {
+    final out = Directory.systemTemp.createTempSync('noted_model_export');
+    final picker = exportFormatPicker, save = exportSavePicker;
+    var format = ExportFormat.original;
+    final offered = <ExportFormat>[], names = <String>[];
+    exportFormatPicker = (context, label, formats) async {
+      offered
+        ..clear()
+        ..addAll(formats);
+      return format;
+    };
+    exportSavePicker = (name, format) async {
+      names.add(name);
+      return '${out.path}/$name';
+    };
+    addTearDown(() {
+      exportFormatPicker = picker;
+      exportSavePicker = save;
+      out.deleteSync(recursive: true);
+    });
+    final w = await ShellWorld.open(t, size: const Size(1440, 900), picker: ({required imagesOnly}) async => []);
+    await _addWedge(t, w);
+    w.nb.current!.select(_box(w.nb.current!.page).id);
+    await w.settle(t);
+
+    Future<Uint8List> export(ExportFormat as) async {
+      format = as;
+      final before = names.length;
+      w.canvas(t).commands[CanvasCommands.exportBox]!.run();
+      await _until(t, () => names.length > before && File('${out.path}/${names.last}').existsSync(), 'the file');
+      await w.settle(t);
+      return File('${out.path}/${names.last}').readAsBytesSync();
+    }
+
+    expect(await export(ExportFormat.original), _bytes);
+    expect(offered, [ExportFormat.png, ExportFormat.jpeg, ExportFormat.pdf, ExportFormat.original]);
+    expect(names.last, 'wedge.stl');
+
+    final png = await export(ExportFormat.png);
+    expect(names.last, endsWith('.png'));
+    final image = (await t.runAsync(() => decodeToRgba(png, 'x')))!;
+    final view = t.getSize(find.byKey(modelSurfaceKey));
+    expect((image.width, image.height), (2048, (2048 * view.height / view.width).round()), reason: 'as shown');
+    await w.close(t);
+  });
 }
+

@@ -93,7 +93,7 @@ class ModelBoxViewState extends State<ModelBoxView> {
       store: () => mounted ? widget.box.attachments : null,
       askUnit: (name) => mounted ? askModelUnit(context, name) : Future.value(),
     )..addListener(_changed);
-    _navigation = ModelNavigation(control.viewport, onDoubleClick: _doubleClick);
+    _navigation = ModelNavigation(control.viewport, measure: control.measure, onDoubleClick: _doubleClick);
   }
 
   void _end() {
@@ -152,10 +152,15 @@ class ModelBoxViewState extends State<ModelBoxView> {
     final isActive = inFocus || _isSelected;
     if (isActive && !_wasActive) control.loader.share.touch();
     _wasActive = isActive;
+    // A view turned on the page lasts as long as the box is selected.
+    if (!isActive) control.viewport.place = null;
     if (inFocus == _inFocusView) return;
     _inFocusView = inFocus;
     _navigation!.reset();
-    control.viewport.place = inFocus ? widget.module.placeOf(widget.box.boxId) : null;
+    // Focus view starts from the view as it was turned on the page.
+    final turned = inFocus ? control.viewport.place : null;
+    if (turned != null) widget.module.keepPlace(widget.box.boxId, turned);
+    control.viewport.place = inFocus ? turned ?? widget.module.placeOf(widget.box.boxId) : null;
     if (inFocus) {
       _afterFrame(() {
         if (!_inFocusView) return;
@@ -165,6 +170,9 @@ class ModelBoxViewState extends State<ModelBoxView> {
       });
     } else {
       _letGoOfCanvas();
+      // After the frame: the commands listen to it.
+      _afterFrame(control.measure.stop);
+      _afterFrame(control.commitLink);
       final hadFocus = _root.hasFocus, canvas = _focusAround;
       _afterFrame(() {
         widget.module.active.leave(this.control);

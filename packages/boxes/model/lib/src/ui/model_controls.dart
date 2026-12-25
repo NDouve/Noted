@@ -10,7 +10,10 @@ import 'package:noted_canvas/noted_canvas.dart';
 
 /// A button with words.
 class ModelTextButton extends StatelessWidget {
-  const ModelTextButton({super.key, required this.label, required this.onPressed, this.icon});
+  const ModelTextButton({super.key, required this.label, required this.onPressed, this.icon, this.isOutlined = false});
+
+  /// Framed, where words alone would read as a heading.
+  final bool isOutlined;
 
   final String label;
   final VoidCallback? onPressed;
@@ -19,13 +22,20 @@ class ModelTextButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final metrics = NotedMetrics.of(context);
-    return TextButton(
+    final style = TextButton.styleFrom(
+      minimumSize: Size(metrics.controlSize, metrics.controlSize),
+      padding: EdgeInsets.symmetric(horizontal: metrics.space2),
+      textStyle: NotedTypography.of(context).small.copyWith(fontWeight: FontWeight.w600),
+    );
+    return (isOutlined ? OutlinedButton.new : TextButton.new)(
       onPressed: onPressed,
-      style: TextButton.styleFrom(
-        minimumSize: Size(metrics.controlSize, metrics.controlSize),
-        padding: EdgeInsets.symmetric(horizontal: metrics.space2),
-        textStyle: NotedTypography.of(context).small.copyWith(fontWeight: FontWeight.w600),
-      ),
+      style: isOutlined
+          ? OutlinedButton.styleFrom(
+              minimumSize: style.minimumSize!.resolve({}),
+              padding: style.padding!.resolve({}),
+              textStyle: style.textStyle!.resolve({}),
+            )
+          : style,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

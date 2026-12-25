@@ -24,14 +24,25 @@ class ModelTitleField extends StatefulWidget {
 class _ModelTitleFieldState extends State<ModelTitleField> {
   late final TextEditingController _text = TextEditingController(text: widget.control.data.title);
   late final FocusNode _focus = FocusNode(debugLabel: 'Model title')..addListener(_focusChanged);
-  late String _start = _text.text;
+  // Both set when the field is made, not when first read: by then it holds what
+  // was typed.
+  late String _start;
+  // The box's title as it was last seen: a title that waits isn't in it yet.
+  late String _seen;
   CanvasController? _registered;
+
+  @override
+  void initState() {
+    super.initState();
+    _start = _seen = _text.text;
+  }
 
   @override
   void didUpdateWidget(ModelTitleField oldWidget) {
     super.didUpdateWidget(oldWidget);
     final title = widget.control.data.title;
-    if (_registered == null && title != _start) {
+    if (_registered == null && title != _seen) {
+      _seen = title;
       _start = title;
       _text.text = title;
     }
@@ -50,10 +61,9 @@ class _ModelTitleFieldState extends State<ModelTitleField> {
     _registered = null;
     canvas.removeEditorCommit(_commit);
     if (_text.text == _start) return;
+    // Behind a picture that waits, if one does.
     widget.control.setTitle(_text.text);
     _start = _text.text;
-    // Now, not after a picture that waits.
-    widget.control.edits?.flush();
   }
 
   void _focusChanged() {

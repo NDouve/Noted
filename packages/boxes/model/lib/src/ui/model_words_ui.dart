@@ -17,6 +17,22 @@ abstract final class ModelText {
   static const String syncing = 'Still syncing';
   static const String unavailable = 'The file isn\'t available';
   static const String damaged = 'The file is damaged';
+  static const String link = 'Link';
+  static const String address = 'Web address';
+  static const String addLink = 'Add link';
+  static const String saveLink = 'Save link';
+  static const String changeLink = 'Change';
+  static const String removeLink = 'Remove';
+  static const String choosePage = 'Choose page';
+  static const String pageLink = 'Linked to a page';
+  static const String notOpened = 'This isn\'t a link that can be opened.';
+  static const String badLink = 'Type an address that starts with http:// or https://, or pick a page.';
+  static const String noMemoryToExport = 'Other models are using the memory. Nothing was exported.';
+  static const String keptCopy = 'A copy is kept in the page\'s folder.';
+  static const String selectToShow = 'Select to show the model';
+  static const String keepView = 'Keep this view';
+  static const String kept = 'Kept';
+  static const String name = '3D model';
   static const String tooLarge = 'Too large for this device';
   static const String stopped = 'The model couldn\'t be shown';
   static const String noRoom = 'Shown as a picture: other models are using the memory';
@@ -27,18 +43,19 @@ abstract final class ModelText {
   static const String openLabel = 'Open';
   static const String changed = 'The model changed. Try again.';
   static const String dropped = 'A change to a model was dropped: the box can\'t be changed now.';
+  static const String replaced = 'A change to a model was dropped: its file was replaced.';
   static const String blocked = 'This model can\'t be changed now.';
 }
 
 /// The name of the file of [data], or a word for one without a name.
 String modelFileName(ModelData data) => shownName(data.fileName).isEmpty ? 'The file' : shownName(data.fileName);
 
-/// The title, or else the file's name, or else `Model`.
+/// The title, or else the file's name, or else `3D model`.
 String modelName(ModelData data) {
   final title = shownName(data.title);
   if (title.isNotEmpty) return title;
   final file = shownName(data.fileName);
-  return file.isEmpty ? 'Model' : file;
+  return file.isEmpty ? ModelText.name : file;
 }
 
 /// The size of everything, or null when it isn't known.

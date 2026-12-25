@@ -12,6 +12,7 @@ import '../../model_model.dart';
 import 'model_control.dart';
 import 'model_controls.dart';
 import 'model_loader.dart';
+import 'model_measure_painter.dart';
 import 'model_navigation.dart';
 import 'model_words_ui.dart';
 import 'on_screen.dart';
@@ -74,7 +75,7 @@ class ModelDrawing extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(child: _area(context)),
-            if (hasStatus) SizedBox(height: line, child: _status(context)),
+            if (hasStatus) SizedBox(height: line, child: _status(context, constraints.maxWidth)),
           ],
         );
       },
@@ -85,6 +86,7 @@ class ModelDrawing extends StatelessWidget {
     final data = control.data, loader = control.loader, viewport = control.viewport;
     final theme = Theme.of(context).colorScheme, own = _colorsOf(data.background);
     final back = own?.surface ?? theme.surface;
+    control.look = (back: back, ink: _inkOf(context, own));
     final size = modelSizeWords(data);
     final state = loader.state == ModelLoad.loading ? ModelText.loading : loader.message;
     Widget drawing = LayoutBuilder(
@@ -102,7 +104,7 @@ class ModelDrawing extends StatelessWidget {
           navigation
             ..canTurn = isLive && viewport.camera != null
             ..isFocus = control.isInFocusView;
-          return _picture(context, back);
+          return _picture(context, back, control.look!.ink);
         },
       ),
     );
@@ -111,6 +113,7 @@ class ModelDrawing extends StatelessWidget {
     drawing = Listener(
       key: modelSurfaceKey,
       behavior: HitTestBehavior.opaque,
+      onPointerHover: navigation.hover,
       onPointerDown: (event) {
         if (control.isInFocusView) surfaceFocus.requestFocus();
         navigation.down(event);
@@ -132,7 +135,18 @@ class ModelDrawing extends StatelessWidget {
               (_) {},
             ),
         },
-        child: MouseRegion(cursor: turns ? SystemMouseCursors.grab : MouseCursor.defer, child: drawing),
+        child: ListenableBuilder(
+          listenable: control.measure,
+          builder: (context, child) => MouseRegion(
+            cursor: control.measure.isOn
+                ? SystemMouseCursors.precise
+                : turns
+                ? SystemMouseCursors.grab
+                : MouseCursor.defer,
+            child: child,
+          ),
+          child: drawing,
+        ),
       ),
     );
     return Stack(
@@ -141,11 +155,22 @@ class ModelDrawing extends StatelessWidget {
         Semantics(
           container: true,
           explicitChildNodes: true,
-          label: ['3D model: ${modelName(data)}', ?size, ?state].join(', '),
+          label: [
+            modelName(data) == ModelText.name ? ModelText.name : '${ModelText.name}: ${modelName(data)}',
+            ?size,
+            ?state,
+          ].join(', '),
           child: Focus(
             focusNode: surfaceFocus,
             onKeyEvent: (node, event) => control.isInFocusView
-                ? modelKey(viewport, event, undo: () => control.canvas?.undo(), redo: () => control.canvas?.redo())
+                ? modelKey(
+                    viewport,
+                    control.measure,
+                    event,
+                    undo: () => control.canvas?.undo(),
+                    redo: () => control.canvas?.redo(),
+                    onMeasure: control.canEdit && control.hasModel ? control.measure.toggle : null,
+                  )
                 : KeyEventResult.ignored,
             child: drawing,
           ),
@@ -161,11 +186,40 @@ class ModelDrawing extends StatelessWidget {
     );
   }
 
-  Widget _picture(BuildContext context, Color back) {
+  ModelInk _inkOf(BuildContext context, DesignColors? own) {
+    final theme = Theme.of(context).colorScheme;
+    return (
+      line: own?.accent ?? theme.primary,
+      around: own?.surface ?? theme.surface,
+      words: own?.text ?? theme.onSurface,
+      text: NotedTypography.of(context).small,
+    );
+  }
+
+  Widget _picture(BuildContext context, Color back, ModelInk ink) {
     final data = control.data, viewport = control.viewport;
     final Widget? shown;
     if (viewport.image case final image?) {
-      shown = CustomPaint(key: modelFrameKey, size: Size.infinite, painter: _FramePainter(image));
+      final frame = CustomPaint(key: modelFrameKey, size: Size.infinite, painter: _FramePainter(image));
+      final camera = viewport.shown;
+      // Over the drawing while the box is selected or open; the saved picture
+      // has none.
+      shown = !isLive || camera == null
+          ? frame
+          : ListenableBuilder(
+              listenable: control.measure,
+              builder: (context, child) => CustomPaint(
+                foregroundPainter: _MeasurePainter(
+                  camera: camera,
+                  data: data,
+                  ink: ink,
+                  first: control.measure.first,
+                  hover: control.measure.hover,
+                ),
+                child: child,
+              ),
+              child: frame,
+            );
     } else if (data.pictureBytes case final bytes?) {
       shown = Image.memory(
         bytes,
@@ -192,6 +246,9 @@ class ModelDrawing extends StatelessWidget {
     final metrics = NotedMetrics.of(context);
     final busy = control.isAdding || loader.state == ModelLoad.loading;
     final addable = data.file == null && control.canEdit && control.module.pickFile != null;
+    // Without a picture there is nothing to see until the box is selected.
+    final unseen =
+        data.file != null && data.pictureBytes == null && !isLive && control.canvas != null && loader.message == null;
     final empty = data.file != null
         ? null
         : !control.canEdit
@@ -218,7 +275,7 @@ class ModelDrawing extends StatelessWidget {
         top: metrics.space1,
         bottom: 0,
         child: Align(
-          alignment: empty != null ? Alignment.center : Alignment.bottomCenter,
+          alignment: empty != null || unseen ? Alignment.center : Alignment.bottomCenter,
           child: SingleChildScrollView(
             primary: false,
             physics: control.isInFocusView ? null : const NeverScrollableScrollPhysics(),
@@ -231,6 +288,10 @@ class ModelDrawing extends StatelessWidget {
                     action: addable && isLive
                         ? ModelTextButton(label: ModelText.addFile, onPressed: control.addFile)
                         : null,
+                  ),
+                if (unseen)
+                  IgnorePointer(
+                    child: ModelCard(text: [modelName(data), ?modelSizeWords(data), ModelText.selectToShow].join('\n')),
                   ),
                 if (busy)
                   IgnorePointer(child: ModelCard(text: control.isAdding ? ModelText.adding : ModelText.loading)),
@@ -256,10 +317,27 @@ class ModelDrawing extends StatelessWidget {
     ];
   }
 
-  Widget _status(BuildContext context) {
+  /// On the page, once the model is seen another way than the box keeps.
+  Widget _keep(BuildContext context, double width) => ListenableBuilder(
+    listenable: control.viewport,
+    builder: (context, _) {
+      final viewport = control.viewport;
+      if (viewport.place == null || viewport.isKept(control.data.view)) return const SizedBox.shrink();
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: width * 0.4),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: ModelTextButton(label: ModelText.keepView, isOutlined: true, onPressed: control.keepView),
+        ),
+      );
+    },
+  );
+
+  Widget _status(BuildContext context, double boxWidth) {
     final data = control.data, metrics = NotedMetrics.of(context), colors = Theme.of(context).colorScheme;
     final style = NotedTypography.of(context).small.copyWith(color: colors.onSurfaceVariant);
-    final words = [if (data.file != null || data.title.isNotEmpty) modelName(data), ?modelSizeWords(data)].join(' · ');
+    final named = data.file != null || data.title.isNotEmpty ? modelName(data) : null, size = modelSizeWords(data);
+    final words = [?named, ?size].join(' · ');
     return DecoratedBox(
       decoration: BoxDecoration(
         color: colors.surface,
@@ -273,9 +351,29 @@ class ModelDrawing extends StatelessWidget {
               child: Tooltip(
                 message: words,
                 excludeFromSemantics: true,
-                child: Text(words, key: modelStatusKey, style: style, maxLines: 1, overflow: TextOverflow.ellipsis),
+                // The size keeps its room: the name is what is cut.
+                child: LayoutBuilder(
+                  key: modelStatusKey,
+                  builder: (context, constraints) => Row(
+                    children: [
+                      Flexible(child: Text(named ?? '', style: style, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      if (size != null)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: constraints.maxWidth),
+                          child: Text(
+                            named == null ? size : ' · $size',
+                            style: style,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
+            if (!control.isInFocusView && isLive && control.canEdit && control.hasModel) _keep(context, boxWidth),
             if (onOpen != null)
               ModelIconButton(label: ModelText.openLabel, icon: Icons.open_in_full_rounded, onPressed: onOpen),
             if (control.isInFocusView) ...[
@@ -314,4 +412,22 @@ class _FramePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_FramePainter old) => !identical(old.image, image);
+}
+
+final class _MeasurePainter extends CustomPainter {
+  const _MeasurePainter({required this.camera, required this.data, required this.ink, this.first, this.hover});
+
+  final ModelCamera camera;
+  final ModelData data;
+  final ModelInk ink;
+  final ModelPoint? first;
+  final ModelHit? hover;
+
+  @override
+  void paint(Canvas canvas, Size size) =>
+      paintModelMeasurements(canvas, camera, data, ink, first: first, hover: hover);
+
+  @override
+  bool shouldRepaint(_MeasurePainter old) =>
+      old.camera != camera || old.data != data || old.ink != ink || old.first != first || old.hover != hover;
 }

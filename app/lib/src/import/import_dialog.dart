@@ -3,13 +3,18 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:noted_box_model/model_model.dart' show ModelFileUnit;
+import 'package:noted_box_model/noted_box_model.dart' show modelUnitName;
 
 import 'csv_delimiter.dart';
 import 'import_format.dart';
 
 /// What the user chose for one file.
 final class ImportDecision {
-  const ImportDecision(this.choice, {this.useForAll = false, this.delimiter});
+  const ImportDecision(this.choice, {this.useForAll = false, this.delimiter, this.unit});
+
+  /// The unit of an STL imported as a model.
+  final ModelFileUnit? unit;
 
   final ImportChoice choice;
 
@@ -23,21 +28,42 @@ final class ImportDecision {
 /// Asks how to import the file [fileName] of [format]: its [options], the
 /// first enabled one chosen. [more] is how many other files of the same
 /// format follow; with any, *Use for all* is offered. With more than one
-/// of [delimiters], "As a sheet" asks which it is, the first one set. Null if
-/// cancelled.
+/// of [delimiters], "As a sheet" asks which it is, the first one set. With
+/// [asksUnit], "3D model" asks which unit the file is in, millimeters set.
+/// [allByDefault] ticks *Use for all* at the start. Null if cancelled.
 Future<ImportDecision?> showImportDialog(
   BuildContext context, {
   required String fileName,
   required List<ImportOption> options,
   int more = 0,
   List<CsvDelimiter> delimiters = const [],
+  bool asksUnit = false,
+  bool allByDefault = false,
 }) => showDialog<ImportDecision>(
   context: context,
-  builder: (context) => ImportDialog(fileName: fileName, options: options, more: more, delimiters: delimiters),
+  builder: (context) => ImportDialog(
+    fileName: fileName,
+    options: options,
+    more: more,
+    delimiters: delimiters,
+    asksUnit: asksUnit,
+    allByDefault: allByDefault,
+  ),
 );
 
 class ImportDialog extends StatefulWidget {
-  const ImportDialog({super.key, required this.fileName, required this.options, this.more = 0, this.delimiters = const []});
+  const ImportDialog({
+    super.key,
+    required this.fileName,
+    required this.options,
+    this.more = 0,
+    this.delimiters = const [],
+    this.asksUnit = false,
+    this.allByDefault = false,
+  });
+
+  final bool asksUnit;
+  final bool allByDefault;
 
   final String fileName;
   final List<ImportOption> options;
@@ -50,8 +76,11 @@ class ImportDialog extends StatefulWidget {
 
 class _ImportDialogState extends State<ImportDialog> {
   late ImportChoice? _choice = _first();
-  bool _all = false;
+  late bool _all = widget.allByDefault;
+  ModelFileUnit _unit = ModelFileUnit.mm;
   late CsvDelimiter? _delimiter = widget.delimiters.firstOrNull;
+
+  bool get _asksUnit => widget.asksUnit && _choice == ImportChoice.asModel;
 
   bool get _asksDelimiter => _choice == ImportChoice.asSheet && widget.delimiters.length > 1;
 
@@ -77,6 +106,35 @@ class _ImportDialogState extends State<ImportDialog> {
                       : null,
                 ),
                 onSelected: (_) => setState(() => _delimiter = d),
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
+
+  Widget _unitChoice(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Unit of the file', style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final unit in ModelFileUnit.values)
+              ChoiceChip(
+                key: ValueKey('import-unit-${unit.name}'),
+                label: Text(modelUnitName(unit)),
+                selected: _unit == unit,
+                side: WidgetStateBorderSide.resolveWith(
+                  (states) => states.contains(WidgetState.focused)
+                      ? BorderSide(color: Theme.of(context).colorScheme.primary, width: 2)
+                      : null,
+                ),
+                onSelected: (_) => setState(() => _unit = unit),
               ),
           ],
         ),
@@ -117,6 +175,7 @@ class _ImportDialogState extends State<ImportDialog> {
                   onTap: o.enabled ? () => setState(() => _choice = o.choice) : null,
                 ),
               if (_asksDelimiter) _delimiterChoice(context),
+              if (_asksUnit) _unitChoice(context),
               if (widget.more > 0)
                 CheckboxListTile(
                   key: const ValueKey('import-use-all'),
@@ -151,6 +210,7 @@ class _ImportDialogState extends State<ImportDialog> {
                     _choice!,
                     useForAll: _all && widget.more > 0,
                     delimiter: _asksDelimiter ? _delimiter : null,
+                    unit: _asksUnit ? _unit : null,
                   ),
                 ),
           child: const Text('Import'),

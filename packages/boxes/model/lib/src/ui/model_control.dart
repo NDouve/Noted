@@ -6,6 +6,8 @@ import 'dart:async';
 import 'dart:io' show FileSystemException;
 import 'dart:ui' show Size;
 
+import 'dart:ui' show Color;
+
 import 'package:flutter/foundation.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -15,6 +17,8 @@ import '../../model_model.dart';
 import '../render/model_renderer.dart';
 import 'model_edits.dart';
 import 'model_loader.dart';
+import 'model_measure.dart';
+import 'model_measure_painter.dart';
 import 'model_module.dart';
 import 'model_picture_maker.dart';
 import 'model_viewport.dart';
@@ -34,6 +38,7 @@ final class ModelControl extends ChangeNotifier {
     required this._store,
     required this.askUnit,
   }) {
+    module.addLive(this);
     viewport = ModelViewport(
       onMoved: (place) {
         if (isInFocusView) module.keepPlace(boxId, place);
@@ -46,6 +51,14 @@ final class ModelControl extends ChangeNotifier {
       maker: module.renderer,
       isBrowser: module.isBrowser,
     )..addListener(_tell);
+    measure = ModelMeasure(
+      pick: (at, within) => viewport.pickAt(at, snapWithin: within),
+      file: () => loader.isReady ? loader.hash : null,
+      add: _addMeasurement,
+      onToggled: _tell,
+    );
+    loader.addListener(measure.fileChanged);
+    loader.share.isWaiting = () => edits?.isWaiting ?? false;
     if (canvas case final canvas?) {
       edits = ModelEdits(
         canvas: canvas,
@@ -70,6 +83,7 @@ final class ModelControl extends ChangeNotifier {
 
   late final ModelViewport viewport;
   late final ModelLoader loader;
+  late final ModelMeasure measure;
   ModelEdits? edits;
 
   bool isInFocusView = false;
@@ -81,6 +95,9 @@ final class ModelControl extends ChangeNotifier {
   String? notice;
 
   ModelData get data => _data();
+
+  /// What the drawing was last shown with, for an export of it.
+  ({Color back, ModelInk ink})? look;
 
   bool get canEdit => !isReadOnly && edits != null;
 
@@ -124,7 +141,7 @@ final class ModelControl extends ChangeNotifier {
     if (!canEdit || renderer == null || description == null) return;
     notice = null;
     _noticed = _store();
-    edits!.add(change, picture: (after) => _picture(renderer, description, after));
+    edits!.add(change, file: loader.hash, picture: (after) => _picture(renderer, description, after));
     _tell();
   }
 
@@ -140,6 +157,45 @@ final class ModelControl extends ChangeNotifier {
   void setBackground(ModelBackground? background) => _edit((c, _) => c.setBackground(background));
   void removeProblem(ModelProblem problem) => _edit((c, _) => c.removeProblem(problem));
   void removeUnwritable() => _edit((c, _) => c.removeUnwritable());
+
+  // A measurement placed on one file isn't added to another.
+  void _addMeasurement(ModelPoint a, ModelPoint b, String file) {
+    if (!canEdit) return;
+    notice = null;
+    edits!.add((c, _) => c.addMeasurement(a, b), file: file);
+    _tell();
+  }
+
+  /// Links the box to a web address or a page; empty for none.
+  void setLink(String link) => _edit((c, _) => c.setLink(link));
+
+  /// The address that is typed and not yet added: kept here, as the panel is
+  /// gone by the time a view that is left is asked for it.
+  String? linkDraft;
+  CanvasController? _drafting;
+
+  void draftLink(String text) {
+    linkDraft = text;
+    if (_drafting != null) return;
+    _drafting = canvas;
+    // It must not be lost with the view.
+    _drafting?.addEditorCommit(commitLink, boxId: boxId);
+  }
+
+  void dropLink() {
+    linkDraft = null;
+    _drafting?.removeEditorCommit(commitLink);
+    _drafting = null;
+  }
+
+  /// Adds the typed address, if it is one.
+  void commitLink() {
+    final typed = linkDraft;
+    dropLink();
+    if (typed != null && ModelLink.tryParse(typed) != null) setLink(typed);
+  }
+
+  void removeMeasurement(String id) => _edit((c, _) => c.removeMeasurement(id));
 
   /// Makes what is seen what the page shows.
   void keepView() {
@@ -254,8 +310,11 @@ final class ModelControl extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    module.removeLive(this);
+    _drafting?.removeEditorCommit(commitLink);
     edits?.dispose();
     loader.dispose();
+    measure.dispose();
     viewport.dispose();
     super.dispose();
   }

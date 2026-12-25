@@ -108,7 +108,13 @@ final class ModelPartDescription {
 /// A view to draw without the parts whose keys are in [hidden]. While the user
 /// is [moving] it, it is drawn with fewer triangles and pixels.
 final class ModelDrawRequest {
-  const ModelDrawRequest({required this.camera, required this.pixelRatio, this.moving = false, this.hidden = const {}});
+  const ModelDrawRequest({
+    required this.camera,
+    required this.pixelRatio,
+    this.moving = false,
+    this.hidden = const {},
+    this.isFullSize = false,
+  });
 
   final ModelCamera camera;
 
@@ -116,6 +122,10 @@ final class ModelDrawRequest {
   final double pixelRatio;
   final bool moving;
   final Set<String> hidden;
+
+  /// Every pixel of the view at [pixelRatio], for an export: more than a screen
+  /// is given.
+  final bool isFullSize;
 }
 
 /// A drawn view, to be stretched over all of it.

@@ -122,6 +122,8 @@ ModuleRegistry buildModules({
       ..register(
         ModelModule(
           pickFile: () async => (await pickOfferedFiles(extensions: modelFileExtensions)).firstOrNull,
+          pickPage: pickPage,
+          openLink: openLink,
           newUnits: () => switch (newBoxUnits?.call()) {
             UnitSystem.imperial => ModelUnits.inch,
             UnitSystem.metric || null => ModelUnits.mm,

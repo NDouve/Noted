@@ -9,6 +9,9 @@ import 'package:noted_canvas/noted_canvas.dart';
 import '../../model_model.dart';
 import 'model_control.dart';
 import 'model_controls.dart';
+import 'model_export.dart';
+import 'model_link_section.dart';
+import 'model_measure_painter.dart';
 import 'model_title_field.dart';
 import 'model_unit_dialog.dart';
 import 'model_words_ui.dart';
@@ -75,6 +78,7 @@ class ModelPanel extends StatelessWidget {
     final canLook = control.canEdit && control.hasModel;
     final head = <Widget>[
       ModelTitleField(control: control, onLeave: onLeave),
+      if (control.loader.detail case final detail?) Text(detail, style: muted),
       if (data.file != null) ...[
         heading('Size'),
         ..._sizes(data, text.body, muted),
@@ -98,12 +102,27 @@ class ModelPanel extends StatelessWidget {
           ),
         ],
         heading('On the page'),
-        Wrap(
-          spacing: metrics.space1,
-          children: [
-            ModelTextButton(label: 'Keep this view', onPressed: canLook ? control.keepView : null),
-            ModelTextButton(label: 'Fit on the page', onPressed: canLook ? control.fitOnPage : null),
-          ],
+        ListenableBuilder(
+          listenable: control.viewport,
+          builder: (context, _) {
+            final isKept = control.viewport.isKept(data.view);
+            return Wrap(
+              spacing: metrics.space1,
+              runSpacing: metrics.space1,
+              children: [
+                ModelTextButton(
+                  label: isKept ? ModelText.kept : ModelText.keepView,
+                  isOutlined: true,
+                  onPressed: canLook && !isKept ? control.keepView : null,
+                ),
+                ModelTextButton(
+                  label: 'Fit on the page',
+                  isOutlined: true,
+                  onPressed: canLook && data.view != null ? control.fitOnPage : null,
+                ),
+              ],
+            );
+          },
         ),
       ],
       heading('Background'),
@@ -118,6 +137,20 @@ class ModelPanel extends StatelessWidget {
         },
         onSelected: control.canEdit ? control.setBackground : null,
       ),
+      if (data.shownMeasurements.isNotEmpty) ...[
+        heading('Measurements'),
+        for (final (index, measurement) in data.shownMeasurements.indexed)
+          Row(
+            children: [
+              Expanded(child: Text(modelLength(data, measurement.a, measurement.b), style: text.body)),
+              ModelIconButton(
+                label: 'Remove measurement ${index + 1}',
+                icon: Icons.delete_outline_rounded,
+                onPressed: control.canEdit ? () => control.removeMeasurement(measurement.id) : null,
+              ),
+            ],
+          ),
+      ],
       if (data.problems.isNotEmpty) ...[
         heading('Needs repair'),
         for (final problem in data.problems)
@@ -133,13 +166,17 @@ class ModelPanel extends StatelessWidget {
       ],
       if (!data.isWritable && !data.hasUnwritableField)
         ModelTextButton(label: 'Remove what can\'t be saved', onPressed: control.removeUnwritable),
+      ModelLinkSection(control: control),
       if (data.file != null) ...[
         heading(count == 1 ? '1 part' : '${grouped(count)} parts'),
-        if (data.hidden.isNotEmpty)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: ModelTextButton(label: 'Show all', onPressed: canLook ? control.showAll : null),
+        // Always there: nothing under it moves when a part is hidden.
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ModelTextButton(
+            label: 'Show all',
+            onPressed: canLook && data.hidden.isNotEmpty ? control.showAll : null,
           ),
+        ),
       ],
     ];
     final tail = <Widget>[
@@ -147,6 +184,32 @@ class ModelPanel extends StatelessWidget {
       if (data.file != null) ...[
         heading(modelCount(triangles, 'triangle', 'triangles')),
         for (final note in notes) Text(note, style: muted),
+        ListenableBuilder(
+          listenable: control.module.exports,
+          builder: (context, _) {
+            final exports = control.module.exports;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                heading('Image export'),
+                _choice<int>(
+                  context,
+                  values: modelExportSides,
+                  selected: exports.side,
+                  label: (side) => '${grouped(side)} px',
+                  onSelected: exports.setSide,
+                ),
+                _choice<bool>(
+                  context,
+                  values: const [false, true],
+                  selected: exports.isTransparent,
+                  label: (value) => value ? 'Transparent' : 'With background',
+                  onSelected: exports.setTransparent,
+                ),
+              ],
+            );
+          },
+        ),
       ],
     ];
     Widget part(({String key, String name, int triangles}) part, int index) {
@@ -155,7 +218,11 @@ class ModelPanel extends StatelessWidget {
       return Row(
         children: [
           Expanded(
-            child: Text(name, style: text.body, maxLines: 2, overflow: TextOverflow.ellipsis),
+            child: Tooltip(
+              message: name,
+              excludeFromSemantics: true,
+              child: Text(name, style: text.body, maxLines: 2, overflow: TextOverflow.ellipsis),
+            ),
           ),
           ModelIconButton(
             label: shown ? 'Hide $name' : 'Show $name',
@@ -221,9 +288,22 @@ class ModelPanel extends StatelessWidget {
     return [
       for (final (name, value) in [('Width', size.x), ('Depth', size.y), ('Height', size.z)])
         Text('$name ${data.units.length(value, unit)}', style: style),
-      if (shown != null)
-        Text('Shown: ${data.units.size((x: shown.width, y: shown.depth, z: shown.height), unit)}', style: muted),
-      if (hidesAll) Text('Shown: nothing', style: muted),
+      // Its room is kept when nothing is hidden.
+      Visibility(
+        visible: shown != null || hidesAll,
+        maintainSize: true,
+        maintainAnimation: true,
+        maintainState: true,
+        child: Text(
+          hidesAll
+              ? 'Shown: nothing'
+              : 'Shown: ${data.units.size(switch (shown ?? description?.bounds) {
+                  final box? => (x: box.width, y: box.depth, z: box.height),
+                  null => size,
+                }, unit)}',
+          style: muted,
+        ),
+      ),
     ];
   }
 

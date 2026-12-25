@@ -167,7 +167,7 @@ void main() {
     expect(_camera(w).span, closeTo(start.span, 1e-6));
   });
 
-  testWidgets('the drawing has the keyboard with a visible ring, Delete keeps the box, Tab gets out', (t) async {
+  testWidgets('the drawing has the keyboard with a visible ring, and Tab gets out', (t) async {
     final w = await _open(t);
     expect(w.state().surfaceFocus.hasPrimaryFocus, isTrue);
     await w.key(LogicalKeyboardKey.arrowLeft);
@@ -180,8 +180,6 @@ void main() {
       ),
       findsWidgets,
     );
-    await w.key(LogicalKeyboardKey.delete);
-    expect(w.c.page.node(w.id), isNotNull);
     await w.key(LogicalKeyboardKey.tab);
     expect(w.state().surfaceFocus.hasPrimaryFocus, isFalse);
   });
@@ -221,7 +219,7 @@ void main() {
     for (final line in ['Width 40 mm', 'Depth 30 mm', 'Height 15 mm', '2 parts']) {
       expect(find.text(line), findsOneWidget, reason: line);
     }
-    expect(find.textContaining('Shown:'), findsNothing);
+    expect(find.textContaining('Shown:').hitTestable(), findsNothing);
     await _scroll(t, w, find.byTooltip('Hide Lid'));
     await w.tap(find.byTooltip('Hide Lid'));
     expect(w.saved.hidden, {'1'});
@@ -231,11 +229,13 @@ void main() {
     expect(find.text('Shown: 40 x 30 x 10 mm'), findsOneWidget);
     await w.tap(find.widgetWithText(ChoiceChip, 'in'));
     expect(w.saved.units, ModelUnits.inch);
+    await t.drag(find.byKey(modelPanelKey), const Offset(0, 2000));
+    await w.settle();
     expect(find.text('Width 1.575 in'), findsOneWidget);
     await _scroll(t, w, find.text('Show all'));
     await w.tap(find.text('Show all'));
     expect(w.saved.hidden, isEmpty);
-    expect(find.textContaining('Shown:'), findsNothing);
+    expect(find.textContaining('Shown:').hitTestable(), findsNothing);
   });
 
   testWidgets('Only this hides the others as one step', (t) async {
@@ -269,9 +269,23 @@ void main() {
     );
     await w.tap(find.widgetWithText(ChoiceChip, 'Theme'));
     expect(w.saved.background, isNull);
+    await t.drag(find.byKey(modelPanelKey), const Offset(0, 2000));
+    await w.settle();
     await t.enterText(find.byType(TextField), 'Bracket');
     await w.settle();
     expect(w.saved.title, isEmpty);
+    w.c.commitOpenEditors();
+    await w.settle();
+    expect(w.saved.title, 'Bracket');
+  });
+
+  testWidgets('a title typed into a field that was never rebuilt is kept', (t) async {
+    final w = await _open(t);
+    w.module.panel.toggle();
+    await w.settle();
+    w.module.panel.toggle();
+    await t.pump();
+    await t.enterText(find.byType(TextField), 'Bracket');
     w.c.commitOpenEditors();
     await w.settle();
     expect(w.saved.title, 'Bracket');

@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:convert' show base64Encode;
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -15,6 +16,8 @@ import '../../model_model.dart';
 import '../model/model_budget.dart';
 import '../render/create_model_renderer.dart';
 import 'model_box_view.dart';
+import 'model_export.dart';
+import 'model_import.dart';
 import 'model_control.dart';
 import 'model_tools.dart';
 import 'model_viewport.dart';
@@ -24,6 +27,13 @@ const Size newModelBoxSize = Size(480, 360);
 
 /// Asks the user for one model file; null when none is picked.
 typedef PickModelFile = Future<OfferedFile?> Function();
+
+/// Asks the user for one of [host]'s pages; null when none is picked.
+typedef PickModelPage = Future<LinkablePage?> Function(BuildContext context, NotedLinkHost host);
+
+/// Opens a link with the checks of a note's: the question before a program's
+/// own, and the notices for a page that is gone or away.
+typedef OpenModelLink = Future<void> Function(String url, {BuildContext? context});
 
 /// The caps on files for [platform] (design section 4).
 ModelLimits modelLimitsFor(TargetPlatform platform) => switch (platform) {
@@ -65,6 +75,8 @@ final class ModelActive extends ChangeNotifier {
 final class ModelModule extends BoxModule<ModelData> {
   ModelModule({
     this.pickFile,
+    this.pickPage,
+    this.openLink,
     this.newUnits,
     ModelLimits? limits,
     this.renderer = createModelRenderer,
@@ -73,6 +85,12 @@ final class ModelModule extends BoxModule<ModelData> {
 
   /// Asks the user for a file. Without it none can be added.
   final PickModelFile? pickFile;
+
+  /// Asks for a page to link. Without it only an address can be typed.
+  final PickModelPage? pickPage;
+
+  /// Opens the box's link. Without it none is opened.
+  final OpenModelLink? openLink;
 
   /// The units a new box starts with.
   final ModelUnits Function()? newUnits;
@@ -112,6 +130,31 @@ final class ModelModule extends BoxModule<ModelData> {
     }
   }
 
+  /// The boxes on a screen now.
+  final Set<ModelControl> live = Set.identity();
+
+  final _Told _liveChanges = _Told();
+
+  /// Tells when one of [live] goes.
+  Listenable get liveChanges => _liveChanges;
+
+  void addLive(ModelControl control) => live.add(control);
+
+  void removeLive(ModelControl control) {
+    live.remove(control);
+    // Not while the tree is taken down.
+    scheduleMicrotask(_liveChanges.tell);
+  }
+
+  final ModelExportSettings exports = ModelExportSettings();
+
+  @override
+  List<ExportFormat> exportFormats(ModelData data) => modelExportFormats(data);
+
+  @override
+  Future<ExportedFile?> export(ModelData data, ExportFormat format, ExportContext context) =>
+      exportModel(this, data, format, context);
+
   @override
   List<Command> commands(CommandHost host) => modelCommands(this, host);
 
@@ -142,6 +185,30 @@ final class ModelModule extends BoxModule<ModelData> {
       listenable: panel,
       builder: (context, _) => ModelBoxView(module: this, box: box, editing: editing),
     );
+  }
+
+  // What an import read of a file, by the object it hands the page.
+  final Expando<ModelImport> _imports = Expando();
+
+  /// Why a file isn't to be read as a model here; null to try.
+  String? importRefusal(String name, int length) => modelImportRefusal(this, name, length);
+
+  /// Reads a file for [createFromFile], which takes only what this gives: the
+  /// page isn't changed until both have. [unit] is the user's answer for an
+  /// STL. Throws a [ModelImportRefused].
+  Future<IncomingFile> prepareImport(String name, Uint8List bytes, ModelFileUnit? unit) async {
+    final read = await readModelImport(this, name, bytes, unit);
+    final file = IncomingFile(name, bytes);
+    _imports[file] = read;
+    return file;
+  }
+
+  @override
+  Future<(ModelData, Size)?> createFromFile(IncomingFile file, AttachmentStore store) async {
+    final read = _imports[file];
+    if (read == null) return null;
+    final data = await keepModelImport(this, read, file, store);
+    return data == null ? null : (data, newModelBoxSize);
   }
 
   /// A file over the limit for a page stays in the folder.
@@ -177,4 +244,8 @@ final class ModelModule extends BoxModule<ModelData> {
     final size = current * share;
     return Size(math.max(size.width, minTemplateSize.width), math.max(size.height, minTemplateSize.height));
   }
+}
+
+final class _Told extends ChangeNotifier {
+  void tell() => notifyListeners();
 }

@@ -119,8 +119,11 @@ void main() {
   testWidgets('a damaged file says where the copy is kept', (t) async {
     final folder = _Verifying();
     final w = await _selected(t, folder: folder, data: modelData(folder, rackStl()));
-    _shows(w, 'The file is damaged. A copy is kept as "rack-damaged.stl" in the page\'s folder.');
-    expect(folder.notices, hasLength(1));
+    _shows(w, 'The file is damaged. A copy is kept in the page\'s folder.');
+    expect(folder.notices.single, contains('rack-damaged.stl'));
+    // In full in the panel.
+    await w.enter();
+    expect(find.textContaining('rack-damaged.stl'), findsOneWidget);
   });
 
   testWidgets('a folder that can\'t tell lengths has no file, and is never asked for bytes', (t) async {
@@ -286,6 +289,17 @@ void main() {
       expect(said, ['b evicted']);
       expect(b.take(600), isFalse);
       expect(a.heldBytes, 600);
+    });
+
+    test('takes nothing from one with a waiting edit, in Focus view either', () {
+      final a = share('a')..touch(), b = share('b')..isFocused = true;
+      a.isWaiting = () => true;
+      expect(a.take(600), isTrue);
+      expect(b.take(600), isFalse);
+      expect(a.heldBytes, 600);
+      a.isWaiting = () => false;
+      expect(b.take(600), isTrue);
+      expect(said, ['a evicted']);
     });
 
     test('takes nothing away when that would not make it fit', () {
