@@ -292,8 +292,8 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     return true;
   }
 
-  // A part that has the focus is about to go: the box keeps it, so that an
-  // empty one isn't taken for left.
+  // A part that has the focus is about to go: the box keeps it, or the keys
+  // would go to the canvas, where Delete takes the box.
   bool _holdFocus() {
     final had = _root.hasFocus;
     if (had) _root.requestFocus();

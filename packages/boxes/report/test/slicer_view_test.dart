@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -237,6 +238,33 @@ void main() {
       expect(world.text('Filter by', id), findsOneWidget);
       await world.press(LogicalKeyboardKey.enter);
       expect(world.slicerData(id).field!.name, 'Region');
+    });
+
+    testWidgets('keeps the keyboard in the box while the fields are read', (t) async {
+      final east = _records(['East']), west = _records(['West']);
+      final first = fileJson(jsonEncode(east), name: 'east.json');
+      final second = fileJson(jsonEncode(west), name: 'west.json');
+      final world = SlicerWorld(t, [
+        _fileVisual(east, file: first),
+        placed(_fileVisual(west, id: 'x', file: second), 340, 340, 200, 100),
+        _slicer(_empty),
+      ]);
+      world.files.folder[first['file']! as String] = bytesOf(jsonEncode(east));
+      world.files.folder[second['file']! as String] = bytesOf(jsonEncode(west));
+      final gate = world.files.gate = Completer<void>();
+      await world.pump();
+      // Focus that didn't come from inside the box.
+      final label = find.descendant(of: world.within(find.byType(TextButton)).first, matching: find.byType(Text));
+      Focus.of(t.element(label)).requestFocus();
+      await world.settle();
+      await world.press(LogicalKeyboardKey.enter);
+      expect(world.c.page.node('f'), isNotNull);
+      expect(world.text('Reading…'), findsOneWidget);
+      // Not on the canvas, where Delete would take the box.
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'Slicer');
+      gate.complete();
+      await world.settle();
+      expect(world.text('Filter by'), findsOneWidget);
     });
 
     testWidgets('reads the file of a chart, and keeps its hash only', (t) async {
@@ -751,6 +779,16 @@ void main() {
       world.files.arrive(file['file']! as String, bytesOf(content));
       await world.settle();
       expect(world.text('East'), findsOneWidget);
+    });
+
+    testWidgets('a file that comes while a field is chosen', (t) async {
+      final rows = _records(['East']), content = jsonEncode(rows);
+      final file = fileJson(content, name: 'sales.json');
+      final world = await open(t, [_fileVisual(rows, file: file), _slicer(_empty)]);
+      expect(world.text('The file is still syncing.'), findsOneWidget);
+      world.files.arrive(file['file']! as String, bytesOf(content));
+      await world.settle();
+      expect(world.text('Filter by'), findsOneWidget);
     });
 
     testWidgets('a damaged file', (t) async {
