@@ -1696,6 +1696,24 @@ void main() {
       expect(l.problems, isNotEmpty, reason: 'the kept file is reported');
     });
 
+    test('F: a leftover whose slot changes before the delete is kept', () async {
+      final (_, e) = await one();
+      final stem = e.file.path.split(RegExp(r'[\\/]')).last.replaceFirst('.entry', '');
+      final left = File('${dir.path}/$stem-recovered-0a1b2c3d.entry')..writeAsBytesSync(e.file.readAsBytesSync());
+      final s = store(
+        hook: (p) async {
+          if (p == 'leftover-delete') e.file.writeAsStringSync(jsonEncode(meta()..['page'] = writePage(_page('p1', 'different'))));
+        },
+      );
+      await s.list();
+      final text = writePage(e.page);
+      expect(
+        [for (final f in dir.listSync().whereType<File>()) if ((jsonDecode(f.readAsStringSync()) as Map)['page'] == text) f.path],
+        hasLength(1),
+        reason: 'the only file that holds it (${left.path})',
+      );
+    });
+
     test('F: a leftover with other content is kept and reported, never deleted', () async {
       final (s, e) = await one();
       final other = File('${dir.path}/${e.file.path.split(RegExp(r'[\\/]')).last.replaceFirst('.entry', '')}-conflict-0a1b2c3d.entry');

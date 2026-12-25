@@ -2459,8 +2459,8 @@ class RecoveryStore {
   // beside a slot (a crash, or a delete of the set-aside file that failed) and
   // that holds the same key, id, text and base as a slot is removed against the
   // bytes read. It holds the slot's earlier bytes, so a mark it has that the
-  // slot lacks is carried to the slot first. Other content is never touched
-  // (the listing reports it). Never throws.
+  // slot lacks is carried to the slot first. The slot is read again at the
+  // unlink. Other content is never touched (the listing reports it). Never throws.
   Future<void> _removeLeftovers(RecoveryTx? tx, {bool sweep = true}) async {
     try {
       if (!await directory.exists()) return;
@@ -2501,13 +2501,36 @@ class RecoveryStore {
             if (m.outcome != LandedMarkOutcome.published) continue;
           }
           if (tx?.abandoned ?? false) return;
-          await deleteFileIfUnchanged(l.path, bytes);
+          await deleteFileIfMatches(
+            l.path,
+            bytes: bytes,
+            beforeDelete: () async => await hook?.call('leftover-delete'),
+            stillRedundant: () => _slotStillHolds(slot.env.path, env),
+          );
         } on Object {
           // Kept; the listing reports it.
         }
       }
     } on Object {
       // Never stops a listing.
+    }
+  }
+
+  // Whether the entry file at [path] still holds what [env] does, and a mark if
+  // [env] has one (read synchronously, for the guard of a leftover's delete).
+  bool _slotStillHolds(String? path, _Env env) {
+    if (path == null) return false;
+    try {
+      final e = _parse(File(path).readAsStringSync());
+      return e.key == env.key &&
+          e.id == env.id &&
+          e.text == env.text &&
+          e.base == env.base &&
+          e.ai == env.ai &&
+          (env.landed == null || e.landed != null) &&
+          (env.consumed == null || e.consumed != null || e.landed != null || env.landed != null);
+    } on Object {
+      return false;
     }
   }
 
