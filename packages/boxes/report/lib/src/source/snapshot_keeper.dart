@@ -51,11 +51,8 @@ final class SnapshotKeeper {
       isEncrypted: settled is SourceEncrypted,
     );
     report.markSettled(boxId);
-    if (!isDue) return false;
-    final next = data.fresh();
-    keepResult(next, keptResult(data));
-    report.commitSnapshot(() => commit(next));
-    return true;
+    if (isDue) report.commitSnapshot(() => commit(data));
+    return isDue;
   }
 
   /// Clears the pick of a Slicer whose source is encrypted: it holds values of

@@ -112,13 +112,7 @@ final class VisualReader extends SourceReader<VisualData, VisualState> {
       return const CannotDraw('A value is below zero, so it has no slice. Pick another chart.');
     }
     if (result.notes.contains(NoteCode.zeroPieTotal)) return const CannotDraw('The values add up to zero.');
-    return VisualReady(
-      data: data,
-      result: result,
-      sourceName: source.name,
-      filters: filters,
-      sourceNote: source.note,
-    );
+    return VisualReady(data: data, result: result, sourceName: source.name, filters: filters, sourceNote: source.note);
   }
 
   static VisualFilters _filters(_Slicers slicers, Set<String> skipped) => VisualFilters(
@@ -172,7 +166,8 @@ final class _Question {
       data.asksTheSame(other.data) &&
       slicers.used.length == other.slicers.used.length &&
       slicers.used.indexed.every((entry) {
-        final (id, slicer, _) = entry.$2, (otherId, otherSlicer, _) = other.slicers.used[entry.$1];
+        final (id, slicer, _) = entry.$2;
+        final (otherId, otherSlicer, _) = other.slicers.used[entry.$1];
         return id == otherId &&
             jsonEquals(slicer.json['field'], otherSlicer.json['field']) &&
             jsonEquals(slicer.json['pick'], otherSlicer.json['pick']);

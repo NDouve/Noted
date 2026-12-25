@@ -69,9 +69,13 @@ abstract class SourceReader<D extends ReportData, S extends Object> extends Chan
     report.attachments = attachments;
     if (!identical(data, _data)) {
       _data = data;
+      final before = _source;
       look();
-      _drop(_candidate);
-      _candidate = null;
+      // The source that was looked into is picked, or another one is.
+      if (!identical(_source, before)) {
+        _drop(_candidate);
+        _candidate = null;
+      }
       report.schedule();
     }
     _isQuiet = false;

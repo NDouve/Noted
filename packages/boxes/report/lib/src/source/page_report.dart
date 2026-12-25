@@ -30,18 +30,15 @@ final class PageReport {
 
   final PageBoxes? boxes;
 
+  // Only a test sets the clock or the limits, or reads the counts.
+
   /// The time `TODAY()` and `NOW()` read.
-  @visibleForTesting
   DateTime Function() clock = DateTime.now;
 
-  @visibleForTesting
   ReportLimits limits = const ReportLimits();
 
-  /// How often a source was read and a question answered, for the tests that
-  /// count work.
-  @visibleForTesting
+  /// How often a source was read, and how often a question was answered.
   int loads = 0;
-  @visibleForTesting
   int queries = 0;
 
   final List<PageSource> _sources = [];
@@ -93,9 +90,7 @@ final class PageReport {
     if (source == null) {
       _sources.add(source = PageSource(this, ref));
     } else {
-      source
-        ..offer(ref)
-        ..look();
+      source.offer(ref);
     }
     source.users.add(reader);
     schedule();
@@ -110,13 +105,17 @@ final class PageReport {
   }
 
   void _pageChanged() {
+    _look();
+    schedule();
+  }
+
+  void _look() {
     for (final source in List.of(_sources)) {
       source.look();
     }
     for (final reader in List.of(_readers)) {
       reader.look();
     }
-    schedule();
   }
 
   void _filesChanged() {
@@ -147,6 +146,8 @@ final class PageReport {
       _pause = null;
       _work();
     });
+    // The day may have changed, and the page has not.
+    if (_sources.any((source) => source.isOfAnotherDay)) _look();
     for (final source in List.of(_sources)) {
       source.load();
     }

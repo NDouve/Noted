@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'package:noted_canvas/noted_canvas.dart' show PageBox;
+
 import '../data/data_field.dart';
 import '../data/query.dart';
 import '../data/query_run.dart';
@@ -37,7 +39,7 @@ final class SlicerReader extends SourceReader<SlicerData, SlicerState> {
   ReportSource? targetOf(SlicerData data) {
     final source = data.source;
     if (source is! FileHashRef) return source;
-    for (final box in report.boxes?.ofType(VisualCodec.id) ?? const []) {
+    for (final box in report.boxes?.ofType(VisualCodec.id) ?? const <PageBox>[]) {
       if (box.data case VisualData(source: final FileRef file) when file.hash == source.hash) return file;
     }
     return null;

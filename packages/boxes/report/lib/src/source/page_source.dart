@@ -86,14 +86,15 @@ final class PageSource {
 
   /// Another box has the same file, perhaps in a place where it can be read.
   void offer(ReportSource other) {
-    if (other is! FileRef || !_canArrive) return;
+    if (other is! FileRef || !(_isAway || _problem is BadFile)) return;
     final ours = (_ref as FileRef).file;
     if (ours['file'] == other.file['file'] && ours['data'] == other.file['data']) return;
     _ref = other;
     _isStale = true;
   }
 
-  bool get _canArrive => _problem is SourceSyncing || _problem is SourceDamaged || _problem is BadFile;
+  /// Whether the file may still come.
+  bool get _isAway => _problem is SourceSyncing || _problem is SourceDamaged;
 
   /// Looks at the Sheet box after a change of the page: at once, so that nothing
   /// of a source that can't be read any more stays on the screen. Reads nothing.
@@ -114,7 +115,7 @@ final class PageSource {
       _drop();
       _data = data;
       _isStale = true;
-    } else if (_table != null && _day != _today()) {
+    } else if (isOfAnotherDay) {
       _day = _today();
       if (!readsClock(data!)) return;
       _drop();
@@ -139,6 +140,9 @@ final class PageSource {
     };
   }
 
+  /// Whether the Sheet was last calculated, or looked at, before today.
+  bool get isOfAnotherDay => _ref is SheetRef && _table != null && _day != _today();
+
   DateTime _today() {
     final now = report.clock();
     return DateTime(now.year, now.month, now.day);
@@ -149,7 +153,7 @@ final class PageSource {
     if (_ref is! FileRef) return;
     if (_run != null) {
       _changedSince = true;
-    } else if (_canArrive) {
+    } else if (_isAway) {
       _isStale = true;
     }
   }
@@ -260,5 +264,8 @@ final class PageSource {
         : await JsonTable.parse(bytes, token: run, limits: report.limits);
   }
 
-  void dispose() => _run?.cancel();
+  void dispose() {
+    _run?.cancel();
+    _next?.complete();
+  }
 }
