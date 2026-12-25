@@ -46,11 +46,25 @@ void main() {
       expect(found('name;price\na;1,5\nb;2,5\n'), [CsvDelimiter.semicolon], reason: 'not in the first line');
     });
 
-    test('two that fit are both given, the likelier one first', () {
-      expect(found('1,5;2,5\n3,5;4,5\n'), [CsvDelimiter.semicolon, CsvDelimiter.comma]);
+    test('two that fit are both given, the file\'s own first', () {
+      expect(found('1,5;2,5\n3,5;4,5\n'), [CsvDelimiter.comma, CsvDelimiter.semicolon]);
       expect(found('a,b;c\n1,2;3\n4,5\n6,7\n8,9;1\n'), [CsvDelimiter.comma, CsvDelimiter.semicolon]);
       expect(found('City, State\tPop\nA, B\t1\n', 'a.tsv'), [CsvDelimiter.tab, CsvDelimiter.comma]);
-      expect(found('Prices\n1,5;2,5\n3,5;4,5\n'), [CsvDelimiter.semicolon, CsvDelimiter.comma], reason: 'a title line');
+      expect(found('Prices\n1,5;2,5\n3,5;4,5\n'), [CsvDelimiter.comma, CsvDelimiter.semicolon], reason: 'a title line');
+      expect(found('a;b\tc\n1;2\t3\n'), [CsvDelimiter.tab, CsvDelimiter.semicolon], reason: 'neither is its own');
+    });
+
+    test('another than the file\'s own needs clear evidence', () {
+      const comma = CsvDelimiter.comma, semicolon = CsvDelimiter.semicolon;
+      expect(found('Name,Tags (a; b)\nx,1; 2\ny,3; 4\n').first, comma, reason: 'its own splits the first line');
+      expect(found('Comment\nyes; but later\nfine\n').first, comma, reason: 'not in the first line');
+      expect(found('Good; bad\nyes\nno; never\nfine\n').first, comma, reason: 'not in every line');
+      expect(found('a;b\n1;2\n3;4;5\n').first, comma, reason: 'not the same number of columns');
+      expect(found('a;b\n1;2\n3;4\n5;6\nTotal\n').first, semicolon, reason: 'one line of five');
+      expect(found('a;b\n${'1;2\n' * 18}x\n').first, semicolon, reason: 'one of twenty');
+      expect(found('a;b\n${'1;2\n' * 16}x\nx\nx\n').first, comma, reason: 'three of twenty');
+      expect(found('a,b\n1,2\n', 'a.tsv').first, comma);
+      expect(found('Note\none, two\nthree\n', 'a.tsv').first, CsvDelimiter.tab);
     });
 
     test('a tsv without tabs is one column first', () {
@@ -111,7 +125,7 @@ void main() {
 
     test('the chosen delimiter is the one used', () {
       expect(_row('1,5;2,5', delimiter: CsvDelimiter.comma), const [NumberValue(1), TextValue('5;2'), NumberValue(5)]);
-      expect(_row('1,5;2,5'), const [TextValue('1,5'), TextValue('2,5')]);
+      expect(_row('1,5;2,5', delimiter: CsvDelimiter.semicolon), const [TextValue('1,5'), TextValue('2,5')]);
     });
   });
 

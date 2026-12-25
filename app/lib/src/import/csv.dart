@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:noted_core/noted_core.dart';
 
+import 'csv_delimiter.dart';
 import 'import_limits.dart';
 import 'import_result.dart';
 import 'import_text.dart';
@@ -14,10 +15,14 @@ import 'sheet_blocks.dart';
 /// A `.csv` or `.tsv` as one table: RFC 4180 quoting, a quoted
 /// cell may hold a newline (kept as a line break inside the cell). The same
 /// row and column limits as a sheet.
-BlocksResult csvToBlocks(Uint8List bytes, ImportLimits limits, String fileName, {required String delimiter}) {
+BlocksResult csvToBlocks(Uint8List bytes, ImportLimits limits, String fileName, {required CsvDelimiter delimiter}) {
   final (:text, :malformed) = decodeImportText(bytes);
-  final made = sheetsToBlocks([csvSheet(text, limits, delimiter)], limits, fileName);
-  return BlocksResult(made.blocks, [...made.notices, if (malformed) notUtf8Notice(fileName)]);
+  final made = sheetsToBlocks([csvSheet(text, limits, delimiter.character)], limits, fileName);
+  return BlocksResult(made.blocks, [
+    ...made.notices,
+    ?delimiterNotice(fileName, delimiter),
+    if (malformed) notUtf8Notice(fileName),
+  ]);
 }
 
 /// Reads the fields of [text] (RFC 4180): [field] gets each with its line

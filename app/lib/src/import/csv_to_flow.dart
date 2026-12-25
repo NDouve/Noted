@@ -16,8 +16,6 @@ import 'import_text.dart';
 /// How much of a CSV is read for its header before the dialog.
 const int csvHeaderReadBytes = 64 * 1024;
 
-String _delimiter(String name, Uint8List bytes) => csvDelimiters(name, bytes).first.character;
-
 /// [platform] with a flow's row limit: 2,000 items and the header.
 ImportLimits flowCsvLimits(ImportLimits platform) => ImportLimits(
   sourceBytes: platform.sourceBytes,
@@ -48,7 +46,8 @@ bool csvFitsFlow(String name, Uint8List bytes, ImportLimits platform) {
       rows: 1,
       columns: limits.columns,
     ),
-    _delimiter(name, head),
+    // From the whole file, as [csvToFlowFile] does.
+    csvDelimiters(name, bytes).first.character,
   );
   return sheet.rows.isNotEmpty && flowCsvHeaderFits(sheet.rows.first);
 }
@@ -71,13 +70,14 @@ final class CsvFlow {
 CsvFlow csvToFlowFile(String name, Uint8List bytes, ImportLimits platform) {
   try {
     final (:text, :malformed) = decodeImportText(bytes);
-    final sheet = csvSheet(text, flowCsvLimits(platform), _delimiter(name, bytes));
+    final delimiter = csvDelimiters(name, bytes).first;
+    final sheet = csvSheet(text, flowCsvLimits(platform), delimiter.character);
     final r = flowFromCsvRows(sheet.rows, rowsCut: sheet.rowsCut);
     final data = r.data;
     if (data == null) return CsvFlow(error: r.error ?? 'can’t be read');
     final dot = name.lastIndexOf('.');
     final stem = dot > 0 ? name.substring(0, dot) : name;
-    final notices = [?r.notice(name), if (malformed) notUtf8Notice(name)];
+    final notices = [?r.notice(name), ?delimiterNotice(name, delimiter), if (malformed) notUtf8Notice(name)];
     return CsvFlow(
       file: IncomingFile('$stem$flowFileSuffix', encodeFlowFile(data)),
       notice: notices.isEmpty ? null : notices.join(' '),

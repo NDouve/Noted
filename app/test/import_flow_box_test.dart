@@ -126,10 +126,18 @@ void main() {
       final made = csvToFlowFile('p.csv', bytes, ImportLimits.desktop);
       expect(_imported(made).items.single.title, 'Café, bar');
       expect(_imported(made).items.single.start, '2026-12-01');
-      expect(made.notice, isNull);
+      expect(made.notice, '"p.csv": columns split at semicolons.');
       final old = csvToFlowFile('p.csv', latin1.encode(text.replaceAll(';', '\t')), ImportLimits.desktop);
       expect(_imported(old).items.single.start, '2026-12-01');
       expect(old.notice, contains('UTF-8'));
+    });
+
+    test('semicolons in the text of a comma CSV stay text', () {
+      final bytes = utf8.encode('name,start,tags (a; b)\nShip,2026-12-01,1; 2\n');
+      expect(csvFitsFlow('p.csv', bytes, ImportLimits.desktop), isTrue);
+      final made = csvToFlowFile('p.csv', bytes, ImportLimits.desktop);
+      expect(_imported(made).items.single.title, 'Ship');
+      expect(made.notice ?? '', isNot(contains('split at')));
     });
 
     test('rows past 2,000 are cut and named in the notice', () {

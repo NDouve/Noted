@@ -61,7 +61,7 @@ ConvertedNotes convertToNotesNow(ImportFormat format, String name, Uint8List byt
       case ImportFormat.sheet:
         result = xlsxToBlocks(bytes, limits, name);
       case ImportFormat.csv:
-        result = csvToBlocks(bytes, limits, name, delimiter: csvDelimiters(name, bytes).first.character);
+        result = csvToBlocks(bytes, limits, name, delimiter: csvDelimiters(name, bytes).first);
       case ImportFormat.pdf || ImportFormat.slides || ImportFormat.image || ImportFormat.flow:
         throw const ImportException('can’t be imported as text');
     }
@@ -118,13 +118,16 @@ ConvertedSheets convertToSheetsNow(ImportFormat format, String name, Uint8List b
   try {
     final List<SheetData> all;
     var malformed = false;
+    String? split;
     switch (format) {
       case ImportFormat.sheet:
         all = xlsxSheets(bytes, limits, allFormats: true);
       case ImportFormat.csv:
         final decoded = decodeImportText(bytes);
         malformed = decoded.malformed;
-        all = [csvSheet(decoded.text, limits, csvDelimiters(name, bytes).first.character)];
+        final delimiter = csvDelimiters(name, bytes).first;
+        split = delimiterNotice(name, delimiter);
+        all = [csvSheet(decoded.text, limits, delimiter.character)];
       default:
         throw const ImportException('can’t be imported as an image');
     }
@@ -163,6 +166,7 @@ ConvertedSheets convertToSheetsNow(ImportFormat format, String name, Uint8List b
         if (parts.isNotEmpty) '"$name": left out ${parts.join('; ')}.',
         if (long) '"$name": long cells were shortened.',
         ?plainFormatsNotice(name, all),
+        ?split,
         if (malformed) notUtf8Notice(name),
       ],
     );

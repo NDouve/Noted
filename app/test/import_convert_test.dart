@@ -2,11 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/import/convert.dart';
+import 'package:noted/src/import/docx.dart';
 import 'package:noted/src/import/import_format.dart';
 import 'package:noted/src/import/import_limits.dart';
 import 'package:noted/src/import/import_result.dart';
@@ -14,6 +16,27 @@ import 'package:noted/src/import/zip_reader.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/zip_builder.dart';
+
+/// A list that counts how many of its items are read.
+class _CountedList<T> extends ListBase<T> {
+  final List<T> _items = [];
+  int reads = 0;
+
+  @override
+  int get length => _items.length;
+  @override
+  set length(int value) => _items.length = value;
+  @override
+  void add(T element) => _items.add(element);
+  @override
+  T operator [](int index) {
+    reads++;
+    return _items[index];
+  }
+
+  @override
+  void operator []=(int index, T value) => _items[index] = value;
+}
 
 ConvertedNotes conv(ImportFormat f, String name, List<int> bytes, [ImportLimits limits = ImportLimits.desktop]) =>
     convertToNotesNow(f, name, Uint8List.fromList(bytes), limits);
@@ -234,8 +257,30 @@ void main() {
         ['Name', 'Prijs'],
         ['Kaas', '1,50'],
       ]);
-      expect(r.notices, isEmpty);
+      expect(r.notices, ['"a.csv": columns split at semicolons.']);
     });
+
+    const semicolons = ['"a.csv": columns split at semicolons.'], tabs = ['"a.csv": columns split at tabs.'];
+    // Split at its own delimiter unless another is clear, which is then named.
+    for (final (text, rows, notices) in [
+      ('Name,Tags (a; b)\nx,1; 2\ny,3; 4\n', [['Name', 'Tags (a; b)'], ['x', '1; 2'], ['y', '3; 4']], const <String>[]),
+      ('Comment\nyes; but later\nfine\n', [['Comment'], ['yes; but later'], ['fine']], const <String>[]),
+      ('Name;Prijs\nKaas;1,50\nBrood;2,25\n', [['Name', 'Prijs'], ['Kaas', '1,50'], ['Brood', '2,25']], semicolons),
+      ('a\tb\n1,5\t2\n', [['a', 'b'], ['1,5', '2']], tabs),
+      ('"a;b"\n"1;2"\n', [['a;b'], ['1;2']], const <String>[]),
+      ('"a,b";c\n"1,2";3\n', [['a,b', 'c'], ['1,2', '3']], semicolons),
+      ('Only\none\n', [['Only'], ['one']], const <String>[]),
+    ]) {
+      test('the columns of ${jsonEncode(text)}', () {
+        final bytes = utf8.encode(text);
+        final table = conv(ImportFormat.csv, 'a.csv', bytes);
+        expect(rowsOf(blocksOf(table).single), rows, reason: text);
+        expect(table.notices, notices, reason: text);
+        final image = convertToSheetsNow(ImportFormat.csv, 'a.csv', bytes, ImportLimits.desktop);
+        expect(image.sheets.single.rows, rows, reason: text);
+        expect(image.notices, notices, reason: text);
+      });
+    }
 
     test('characters that are not UTF-8 are named, as a table and as an image', () {
       for (final (name, text) in [('a.csv', 'Name,City\nJosé,Málaga\n'), ('a.tsv', 'Name\tCity\nJosé\tMálaga\n')]) {
@@ -527,6 +572,21 @@ void main() {
         '"d.docx": left out embedded objects; the layout of equations; characters of a symbol font; link addresses; '
             'comments; headers and footers; parts that can’t be read.',
       ]);
+    });
+
+    test('each note is looked up once, however many there are', () {
+      final order = _CountedList<(String, String)>();
+      final notes = DocxNotes(order: order);
+      for (var i = 0; i < 1000; i++) {
+        expect(notes.numberOf(('footnotes', '$i')), i + 1);
+      }
+      expect(notes.numberOf(('footnotes', '7')), 8);
+      order.reads = 0;
+      for (var n = 1; n <= 1000; n++) {
+        expect(notes.at(n), ('footnotes', '${n - 1}'));
+      }
+      expect(notes.at(1001), isNull);
+      expect(order.reads, 1000);
     });
 
     test('content in a wrapper is read, and a styles part that is broken does not refuse the file', () {
