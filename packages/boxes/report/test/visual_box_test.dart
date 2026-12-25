@@ -45,7 +45,9 @@ class _PointedAt implements CommandHost {
 void main() {
   /// Everywhere a value of the source could be left.
   void expectNowhere(VisualWorld w, List<String> values) {
-    final places = {'the screen': w.words().join('\n'), 'the saved page': w.text};
+    // The digits of an id can be those of a value.
+    final saved = w.text.replaceAll(RegExp('"[0-9a-f]{16}"'), '""');
+    final places = {'the screen': w.words().join('\n'), 'the saved page': saved};
     for (final MapEntry(key: place, value: text) in places.entries) {
       for (final value in values) {
         expect(text, isNot(contains(value)), reason: '$value on $place');

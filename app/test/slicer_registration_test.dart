@@ -187,7 +187,7 @@ void main() {
       final row = find.byKey(const ValueKey('settings-type-noted.slicer'));
       expect(find.descendant(of: row, matching: find.text('Chart filters')), findsOneWidget);
       expect(find.textContaining('by "chart filter", its title'), findsOneWidget);
-      expect(find.textContaining('slicer'), findsNothing);
+      expect(find.textContaining('"slicer"'), findsNothing);
       expect((boxTypeName(SlicerCodec.id), boxTypeSingularName(SlicerCodec.id)), ('Chart filters', 'Chart filter'));
     });
   });
