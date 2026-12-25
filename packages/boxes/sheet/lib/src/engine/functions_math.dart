@@ -150,8 +150,17 @@ CellValue _mod(Arguments a) {
   if (divisor == 0) return const ErrorValue(FormulaError.divisionByZero);
   final quotient = number / divisor;
   if (!quotient.isFinite) return const ErrorValue(FormulaError.number);
-  return CellValue.number(number - divisor * quotient.floorToDouble());
+  if (number.abs() < _modExactFrom && quotient.abs() < _modExactFrom) {
+    return CellValue.number(number - divisor * quotient.floorToDouble());
+  }
+  final rest = number.remainder(divisor);
+  return CellValue.number(rest != 0 && rest.isNegative != divisor.isNegative ? rest + divisor : rest);
 }
+
+/// From here on the quotient and the product are rounded too much, and `MOD`
+/// takes the exact remainder. That one would give 0.1 for `MOD(1,0.1)`, since
+/// 0.1 is stored as a little more.
+const double _modExactFrom = 1e15;
 
 CellValue _int(Arguments a) => NumberValue(a.number(0).floorToDouble());
 
