@@ -145,7 +145,7 @@ class FakeWorker implements ModelWorker {
   Uint8List? bytes;
 
   /// Draws that wait, oldest first.
-  final List<Completer<ModelFrame>> held = [];
+  final List<Completer<ModelFrame?>> held = [];
   final List<Completer<ModelPicture>> pictures = [];
   Completer<ModelDescription>? reading;
 
@@ -195,13 +195,21 @@ class FakeWorker implements ModelWorker {
   );
 
   @override
-  Future<ModelFrame> draw(ModelDrawRequest request) {
+  Future<ModelFrame?> draw(ModelDrawRequest request) {
     drawn.add(request);
     if (all.failsDrawing) return Future.error(const ModelStopped(hasFailed: true));
     if (!all.holdsDrawing) return Future.value(frameFor(request));
-    final frame = Completer<ModelFrame>();
+    final frame = Completer<ModelFrame?>();
     held.add(frame);
     return frame.future;
+  }
+
+  @override
+  void dropView() {
+    if (drawn.last.moving) return;
+    for (final frame in held) {
+      if (!frame.isCompleted) frame.complete();
+    }
   }
 
   @override

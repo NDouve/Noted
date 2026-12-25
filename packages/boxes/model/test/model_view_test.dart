@@ -110,11 +110,14 @@ void main() {
     for (var i = 0; i < 4; i++) {
       await w.drag(const Offset(30, 0));
     }
-    expect(fake.draws, 1);
-    fake.last.held.first.complete(fake.last.frameFor(fake.last.drawn.first));
-    await w.settle();
+    // The view at rest gave way to the first move; that one is in work still.
     expect(fake.draws, 2);
+    expect(fake.last.drawn.last.moving, isTrue);
+    fake.last.held.last.complete(fake.last.frameFor(fake.last.drawn.last));
+    await w.settle();
+    expect(fake.draws, 3);
     expect(fake.last.drawn.last.camera.turn, w.control.viewport.camera!.turn);
+    expect(fake.last.drawn.last.moving, isFalse);
   });
 
   testWidgets('loading shows progress, and deselecting stops it', (t) async {
@@ -196,22 +199,17 @@ void main() {
     final w = ModelWorld(t, folder: folder, fake: fake, data: modelData(folder, rackStl()));
     await w.pump();
     await w.select();
-    final renderer = w.control.loader.renderer!;
     final other = ModelDrawRequest(
-      camera: ModelCamera(turn: ModelTurn.top, center: const (x: 0, y: 0, z: 0), span: 10, width: 5, height: 5),
+      camera: ModelCamera(turn: ModelTurn.left, center: const (x: 0, y: 0, z: 0), span: 10, width: 5, height: 5),
       pixelRatio: 1,
     );
     fake.holdsDrawing = true;
-    unawaited(renderer.draw(other));
-    w.control.viewport.turnBy(0.5, 0, resting: false);
+    w.control.viewport.fit(ModelTurn.top);
     await t.pump();
-    unawaited(renderer.draw(other));
     fake.holdsDrawing = false;
-    for (final frame in fake.last.held) {
-      frame.complete(fake.last.frameFor(other));
-    }
+    unawaited(w.control.loader.renderer!.draw(other));
     await w.settle();
-    expect(fake.last.drawn.map((request) => request.camera.turn), contains(w.control.viewport.camera!.turn));
+    expect(fake.last.drawn.where((request) => request.camera.turn == ModelTurn.top), hasLength(2));
   });
 
   testWidgets('the real renderer draws the file it reads, and makes the picture of a kept view', (t) async {
