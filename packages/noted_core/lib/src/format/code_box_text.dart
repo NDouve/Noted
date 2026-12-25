@@ -106,7 +106,14 @@ String? codeBlockAiText(Object? json, {String Function(String text)? filter}) {
 /// isn't exactly the v1 layout (see 0098 for the file reference). Never holds
 /// the file's hash, its folder file name, its embedded data or the draft's
 /// owner. [filter] is as in [codeBlockAiText], and the name goes through it too.
-String? textFileAiText(Object? json, {bool escapeName = true, String Function(String text)? filter}) {
+/// A preview that is, or may be, only the start of the file goes through
+/// [cutFilter] instead, which can also take out what the cut left at its end.
+String? textFileAiText(
+  Object? json, {
+  bool escapeName = true,
+  String Function(String text)? filter,
+  String Function(String text)? cutFilter,
+}) {
   final m = _exactKeys(json, const {'file', 'preview', 'draft', 'draftBy'}, const {'file', 'preview'});
   if (m == null) return null;
   final preview = m['preview'], draft = m['draft'], draftBy = m['draftBy'];
@@ -122,10 +129,11 @@ String? textFileAiText(Object? json, {bool escapeName = true, String Function(St
   if (!ref.containsKey('file') && !ref.containsKey('data')) return null;
 
   final String body = draft is String ? draft : preview;
-  final whole = filter == null ? body : filter(body);
+  final omission = draft is String ? _Omission.none : _previewOmission(size, body);
+  final bodyFilter = omission == _Omission.none ? filter : cutFilter ?? filter;
+  final whole = bodyFilter == null ? body : bodyFilter(body);
   final shown = cutUtf8(whole, textFileReadMaxBytes);
   final readerCut = shown.length < whole.length;
-  final omission = draft is String ? _Omission.none : _previewOmission(size, body);
   final total = draft is String ? _utf8Length(draft) : size;
   final fence = codeFenceFor(shown);
   return [

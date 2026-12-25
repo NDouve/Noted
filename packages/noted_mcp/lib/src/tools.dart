@@ -452,7 +452,8 @@ final class NotedTools {
   /// decoded only for a type [boxType] named, and a plan's or a map's never; a code block,
   /// text file or sheet whose data isn't exactly the v1 layout is a placeholder too,
   /// and so is a plan or a map without a snapshot. Code, text files, plans, maps and sheets go
-  /// through the link filter ([_withoutHiddenAddresses]).
+  /// through the link filter ([_withoutHiddenAddresses]), and what the app cut
+  /// also loses an address cut short ([_withoutHiddenOrCutAddresses]).
   String boxText(CanvasNode n, [Set<String> off = const {}, LibraryPage? page]) {
     switch (boxType(n, off)) {
       case 'encrypted':
@@ -462,7 +463,7 @@ final class NotedTools {
       case 'drawing':
         return '[drawing]';
       case 'plan' || 'map':
-        return snapshotAiText((n as BoxRecord).snapshotText, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
+        return snapshotAiText((n as BoxRecord).snapshotText, filter: _withoutHiddenOrCutAddresses) ?? '[unsupported box]';
       case 'sheet':
         return _sheetText(n as BoxRecord).text;
     }
@@ -485,7 +486,7 @@ final class NotedTools {
       case 'noted.code':
         return codeBlockAiText(data, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
       case 'noted.textfile':
-        return textFileAiText(data, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
+        return textFileAiText(data, filter: _withoutHiddenAddresses, cutFilter: _withoutHiddenOrCutEnd) ?? '[unsupported box]';
     }
     return '[unsupported box]';
   }
@@ -572,6 +573,27 @@ final class NotedTools {
     return String.fromCharCodes(out);
   }
 
+  // For a stored snapshot, whose lines and cells the app cuts: also without a
+  // page or box address cut short at the end of a line or before "…", since it
+  // can't be told whether the AI may follow it.
+  String _withoutHiddenOrCutAddresses(String s) => _withoutHiddenAddresses(s).splitMapJoin(_cutPlace, onNonMatch: _withoutCutEnd);
+
+  // The same for a text file's preview, which is cut at its end only.
+  String _withoutHiddenOrCutEnd(String s) => _withoutCutEnd(_withoutHiddenAddresses(s));
+
+  static String _withoutCutEnd(String s) {
+    var end = s.length;
+    while (true) {
+      final from = end - _addressMaxLength;
+      final address = _cutAddress.firstMatch(s.substring(from < 0 ? 0 : from, end))?[0];
+      if (address == null) return s.substring(0, end);
+      end -= address.length; // what is before it may be one too
+    }
+  }
+
+  static final RegExp _cutPlace = RegExp('[\n…]');
+  static final RegExp _cutAddress = RegExp('noted:(?:page|box)/[0-9a-f]{1,${_idLength - 1}}\$', caseSensitive: false);
+
   // The addresses asked about so far: a sheet asks for each of its cells.
   final Map<String, bool> _hidden = {};
 
@@ -625,7 +647,13 @@ final class NotedTools {
     final type = boxType(n);
     if (type == 'flow') return _flowText(_decodeSafe(n as BoxRecord), ai: false);
     if (n is BoxRecord && n.typeId == 'noted.textfile' && type == boxReadOnlyNames[n.typeId]) {
-      return textFileAiText(_decodeSafe(n), escapeName: false, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
+      return textFileAiText(
+            _decodeSafe(n),
+            escapeName: false,
+            filter: _withoutHiddenAddresses,
+            cutFilter: _withoutHiddenOrCutEnd,
+          ) ??
+          '[unsupported box]';
     }
     return boxText(n);
   }
@@ -662,7 +690,7 @@ final class NotedTools {
     }
     if (texts == null || texts.tooLarge) {
       // Cleaned, filtered and cut as a plan's snapshot is.
-      final text = fencedText(snapshotAiText(box.snapshotText, filter: _withoutHiddenAddresses) ?? '') ?? '';
+      final text = fencedText(snapshotAiText(box.snapshotText, filter: _withoutHiddenOrCutAddresses) ?? '') ?? '';
       final ranges = q.rangesIn(text);
       return ranges == null ? const [] : ['box ${box.id} (sheet): ${snippetOf(text, ranges).text}'];
     }

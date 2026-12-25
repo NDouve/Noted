@@ -311,6 +311,68 @@ Entries that need repair: 1''';
       expect((await tools()).readBox('plan1').text, allOf(endsWith('xy\n```'), isNot(contains('noted:'))));
     });
 
+    // An address the app cut short holds up to 15 characters of a hidden id.
+    final short = 'noted:page/${hidden.substring(0, 15)}', shortBox = 'NOTED:Box/${hidden.substring(0, 1).toUpperCase()}';
+
+    test('an address cut short at the end of a line, before … or at the end of a snapshot is left out', () async {
+      final text = 'okapi $short\n- okapi $shortBox… and\n- okapi $short, $seen\nokapi $gone$short$shortBox';
+      const shown = 'okapi \n- okapi … and\n- okapi SHORT, $seen\nokapi ';
+      for (final type in ['noted.plan', 'noted.map']) {
+        put(_open, [_plan('b1', type: type, snapshot: text)]);
+        final t = await tools();
+        expect(t.readBox('b1').text, endsWith('\n```\n${shown.replaceFirst('SHORT', short)}\n```'), reason: type);
+        final matches = t.searchEntries('okapi')!.singleWhere((r) => r['id'] == _open)['matches']! as List;
+        expect([for (final m in matches) if ('$m'.contains(RegExp('noted:', caseSensitive: false))) m], [contains('okapi $short,')], reason: type);
+        put(_open, [_plan('b1', type: type, snapshot: 'okapi $short')]);
+        expect((await tools()).searchEntries(short), isEmpty, reason: type);
+      }
+    });
+
+    test('an address cut short at the end of a preview that is or may be cut is left out', () async {
+      // A preview of 16 KiB may be a file that ends there; a larger file proves the cut.
+      final full = '${'x' * (16384 - 7 - short.length)}\nokapi $short';
+      for (final (preview, size) in [('okapi $short', 5000), (full, full.length)]) {
+        put(_open, [box('tf1', 'noted.textfile', {...file('a.txt', preview), 'file': {'name': 'a.txt', 'size': size, 'hash': 'h', 'data': ''}}, const Bounds(0, 200, 100, 40))]);
+        final t = await tools();
+        expect(t.readBox('tf1').text, allOf(contains('okapi \n```\n'), isNot(contains('noted:'))), reason: '$size');
+        expect('${t.searchEntries('okapi')}', allOf(contains('tf1'), isNot(contains('noted:'))), reason: '$size');
+        expect(t.searchEntries(short), isEmpty, reason: '$size');
+      }
+    });
+
+    test('an address cut short in the snapshot of a sheet too large to read is not found', () async {
+      final sheet = BoxRecord.create(
+        id: 'sh1',
+        typeId: 'noted.sheet',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 100, 40),
+        data: RawJson.encode({'x': 'x' * sheetReadMaxLength}),
+        snapshotText: 'Costs\nokapi $short… | $shortBox…\nokapi $short',
+        rev: 'r',
+      );
+      put(_open, [sheet]);
+      final t = await tools();
+      expect('${t.searchEntries('okapi')}', allOf(contains('box sh1 (sheet): '), contains('okapi … | …'), isNot(contains('noted:'))));
+      expect(t.searchEntries(short), isEmpty);
+    });
+
+    test('pin: a short address in a code block, a draft, a complete preview or the middle of a cut one stays', () async {
+      final text = 'okapi $short\n$short…\n$short';
+      final cut = {'name': 'a.txt', 'size': 5000, 'hash': 'h', 'data': ''};
+      final boxes = {
+        'code1': box('code1', 'noted.code', {'language': 'plain', 'text': text}, const Bounds(0, 100, 100, 40)),
+        'tf1': box('tf1', 'noted.textfile', file('a.txt', text), const Bounds(0, 200, 100, 40)),
+        'tf2': box('tf2', 'noted.textfile', {...file('a.txt', 'x', draft: text), 'file': cut}, const Bounds(0, 300, 100, 40)),
+        'tf3': box('tf3', 'noted.textfile', {...file('a.txt', '$text.'), 'file': cut}, const Bounds(0, 400, 100, 40)),
+      };
+      put(_open, boxes.values.toList());
+      final t = await tools();
+      for (final id in boxes.keys) {
+        expect(t.readBox(id).text, contains('\n```\n$text${id == 'tf3' ? '.' : ''}\n```'), reason: id);
+      }
+      expect('${t.searchEntries(short)}', stringContainsInOrder([for (final id in boxes.keys) 'box $id (']));
+    });
+
     test('a long line of brackets does not hold the server up', () async {
       for (final part in ['[', '[](', '[a](b', '/', 'noted:page/0']) {
         final long = 'noted:x ${part * (250000 ~/ part.length)}';
