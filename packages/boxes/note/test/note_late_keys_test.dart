@@ -481,7 +481,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 11));
     expect(p.text, 'helelaabta');
     expect(p.editor.selection, Selection.collapsed(Position(path: [0], offset: 2)));
-    await p.frames(); // a phone scrolls to the caret 250 ms later
+    await p.frames(8); // a phone scrolls to the caret 250 ms later
   });
 
   testWidgets('Ctrl+A works right after a composition (android)', (t) async {
