@@ -96,6 +96,7 @@ class Harness {
     void Function(String step)? onStep,
     String? root,
     RemoteDriver? driver,
+    bool binderRoot = false,
   }) =>
       PullEngine(
         workingCopy: work,
@@ -108,10 +109,12 @@ class Harness {
                     graph: newGraph(),
                     driveId: FakeGraph.driveId,
                     rootItemId: root ?? rootId,
+                    binderRoot: binderRoot,
                   )
                 : newDavDriver()),
         clock: clock,
         onStep: onStep,
+        binderRoot: binderRoot,
       );
 
   /// An engine that throws [Killed] at [step] (the [nth] time it is reached).

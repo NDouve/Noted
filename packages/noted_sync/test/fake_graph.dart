@@ -12,7 +12,8 @@ import 'remote_fake.dart';
 
 /// A request the fake server saw.
 class SeenRequest {
-  SeenRequest(this.path, this.query, this.authorization, this.at);
+  SeenRequest(this.path, this.query, this.authorization, this.at, {this.method = 'GET'});
+  final String method;
   final String path;
   final Map<String, String> query;
   final String? authorization;
@@ -69,8 +70,24 @@ class FakeGraph implements RemoteFake {
     return g;
   }
 
+  /// On a server the caller bound, reached at [origin].
+  static FakeGraph on(HttpServer server, Uri origin) {
+    final g = FakeGraph._(server).._origin = origin;
+    g.items[driveRootId] = FakeItem(driveRootId, null, 'root', folder: true);
+    unawaited(g._serve());
+    return g;
+  }
+
   final HttpServer _server;
-  Uri get origin => Uri.parse('http://127.0.0.1:${_server.port}');
+  Uri? _origin;
+  Uri get origin => _origin ?? Uri.parse('http://127.0.0.1:${_server.port}');
+
+  /// What `/me/drive` says the account's drive is.
+  String myDriveId = driveId;
+  String driveType = 'personal';
+
+  /// Asked first about every request; true when it answered it.
+  Future<bool> Function(HttpRequest req)? before;
   @override
   Future<void> close() => _server.close(force: true);
 
@@ -359,12 +376,14 @@ class FakeGraph implements RemoteFake {
 
   Future<void> _handle(HttpRequest req) async {
     final path = req.uri.path;
+    if (before != null && await before!(req)) return;
     requests.add(
       SeenRequest(
         path,
         req.uri.queryParameters,
         req.headers.value('authorization'),
         ++_clock,
+        method: req.method,
       ),
     );
     onRequest?.call(path);
@@ -477,6 +496,10 @@ class FakeGraph implements RemoteFake {
     List<String> rest;
     if (seg[1] == 'me' && seg[2] == 'drive') {
       rest = seg.sublist(3);
+      if (rest.isEmpty) {
+        await _body(req, {'id': myDriveId, 'driveType': driveType});
+        return;
+      }
     } else if (seg[1] == 'drives' && seg.length >= 3) {
       rest = seg.sublist(3);
     } else {

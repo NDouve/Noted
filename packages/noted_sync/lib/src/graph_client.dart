@@ -123,6 +123,17 @@ class GraphClient {
   List<String> _drive(String? driveId) =>
       driveId == null ? ['me', 'drive'] : ['drives', driveId];
 
+  /// The signed-in account's own drive: its id, and Graph's name for its type
+  /// (`personal`, `business`).
+  Future<({String id, String type})> myDrive() async {
+    final json = await _getJson(_api(_drive(null)));
+    final id = json['id'];
+    if (id is! String || id.isEmpty) {
+      throw GraphException('OneDrive sent an answer without a drive');
+    }
+    return (id: id, type: '${json['driveType'] ?? ''}');
+  }
+
   Future<RemoteItem> getItem(String driveId, String itemId) async =>
       RemoteItem.fromJson(
         await _getJson(_api([..._drive(driveId), 'items', itemId])),

@@ -36,6 +36,30 @@ class _MoveHolder {
   final bool wait;
 }
 
+/// One of a binder's files as OneDrive lists it: [path] and [identity] say where
+/// that very version is on this device, null when it isn't.
+typedef HeldFile = ({
+  String name,
+  String? version,
+  String? path,
+  ContentIdentity? identity,
+});
+
+/// What a [PullEngine] with `binderRoot` holds: every file the binder's folder
+/// had when it was listed at [listedAt].
+class BinderCopy {
+  const BinderCopy({
+    required this.name,
+    required this.listedAt,
+    required this.files,
+  });
+
+  /// The folder's own name.
+  final String name;
+  final DateTime listedAt;
+  final List<HeldFile> files;
+}
+
 /// The read-only pull of one remote folder into a working copy (stage 3),
 /// through a [RemoteDriver].
 ///
@@ -54,6 +78,7 @@ class PullEngine {
     required this.driver,
     Clock? clock,
     this.onStep,
+    this.binderRoot = false,
   }) : _clock = clock ?? const SystemClock(),
        _store = JournalStore(stateDir),
        _blobs = BlobStore(
@@ -65,6 +90,11 @@ class PullEngine {
   final Directory stateDir;
   final FolderLocks locks;
   final RemoteDriver driver;
+
+  /// The root is one binder's own folder ([buildBinderView]), and a file is the
+  /// remote's only while its version is: see [binderCopy]. Needs a driver whose
+  /// entries carry a version for every change.
+  final bool binderRoot;
 
   String get rootItemId => driver.rootId;
   String get _name => driver.displayName;
@@ -123,6 +153,45 @@ class PullEngine {
   GuardQuestion? get guardQuestion => _question;
   List<SyncIssue> get issues => List.unmodifiable(_issues);
   Stream<void> get changes => _changes.stream;
+
+  RemoteView _viewOf(Journal j) => binderRoot
+      ? buildBinderView(j.map, rootItemId, provider: _name)
+      : buildView(j.map, rootItemId, provider: _name);
+
+  /// With [binderRoot], what the last listing holds. Null before a listing was
+  /// applied whole, and while a later one is only partly applied. The files'
+  /// bytes aren't checked: whoever reads them compares the identity.
+  BinderCopy? get binderCopy {
+    final j = _journal;
+    final at = j?.listedAt;
+    if (!binderRoot || j == null || at == null || j.applying) return null;
+    final view = _viewOf(j);
+    return BinderCopy(
+      name: j.map[rootItemId]?.name ?? '',
+      listedAt: DateTime.fromMillisecondsSinceEpoch(at),
+      files: [
+        for (final d in view.desired.values) _held(d, j.files[d.key]),
+        for (final n in view.unusable)
+          (name: n, version: null, path: null, identity: null),
+      ],
+    );
+  }
+
+  HeldFile _held(DesiredFile d, FileRecord? rec) {
+    final base = rec?.base;
+    final held =
+        rec != null &&
+        base != null &&
+        !rec.retained &&
+        rec.itemId == d.item.id &&
+        _sameRemote(rec, d.item);
+    return (
+      name: d.item.name,
+      version: '${d.item.id} ${d.item.cTag}',
+      path: held ? _abs(rec.path) : null,
+      identity: held ? base : null,
+    );
+  }
 
   /// Runs one round. Never overlaps: a call during a round returns the
   /// running one. Never throws; [RoundResult.error] says what stopped it.
@@ -250,6 +319,7 @@ class PullEngine {
       SyncState.rootGone,
       'The $_name folder is gone',
     );
+    final asked = _clock.now().millisecondsSinceEpoch;
     RemoteFetch? fetched;
     try {
       fetched = await driver.fetch(
@@ -277,11 +347,12 @@ class PullEngine {
     }
     _roundIssues.addAll(fetched.issues);
     _step('deltaFetched');
+    if (binderRoot) j.applying = true;
     j.map = fetched.map;
     j.deltaLink = fetched.cursor;
     j.endpoint = fetched.endpoint;
     j.seq = fetched.seq;
-    final view = buildView(j.map, rootItemId, provider: _name);
+    final view = _viewOf(j);
     if (fetched.resync?.uploadDifferences ?? false) {
       // A path missing remotely is kept and listed, never turned into a delete.
       for (final e in j.files.entries) {
@@ -298,6 +369,7 @@ class PullEngine {
     try {
       await _completeMoving();
       await _apply(view);
+      if (binderRoot && _question == null) await _finish(j, asked);
     } finally {
       _issues = _roundIssues;
       _notify();
@@ -316,6 +388,22 @@ class PullEngine {
       );
     } else {
       _setStatus(const SyncStatus(SyncState.idle));
+    }
+  }
+
+  /// Records that the listing asked for at [asked] is applied whole.
+  Future<void> _finish(Journal j, int asked) async {
+    final before = j.listedAt;
+    j
+      ..applying = false
+      ..listedAt = asked;
+    try {
+      await _save();
+    } catch (_) {
+      j
+        ..applying = true
+        ..listedAt = before;
+      rethrow;
     }
   }
 
@@ -1058,6 +1146,12 @@ class PullEngine {
   }
 
   bool _sameRemote(FileRecord r, RemoteEntry e) {
+    if (binderRoot) {
+      return e.cTag != null &&
+          r.cTag == e.cTag &&
+          r.hash == e.hash &&
+          r.size == e.size;
+    }
     if (r.hash != null && e.hash != null) {
       return r.hash == e.hash && r.size == e.size;
     }

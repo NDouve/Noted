@@ -48,6 +48,13 @@ void main() {
     await tmp.delete(recursive: true);
   });
 
+  test('the account\'s own drive says its id and its type', () async {
+    fake.driveType = 'business';
+    expect(await client().myDrive(), (id: FakeGraph.driveId, type: 'business'));
+    expect(fake.requests.single.path, '/v1.0/me/drive');
+    expect(fake.requests.single.method, 'GET');
+  });
+
   test(
     'item, delta and children carry the token to the Graph origin',
     () async {

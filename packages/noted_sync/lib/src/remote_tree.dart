@@ -73,6 +73,7 @@ class RemoteView {
     required this.skippedIds,
     required this.binderKeys,
     required this.issues,
+    this.unusable = const [],
   });
 
   /// Mirrored files by case-folded path.
@@ -88,6 +89,10 @@ class RemoteView {
   /// `noted-binder.json`.
   final Set<String> binderKeys;
   final List<SyncIssue> issues;
+
+  /// From [buildBinderView] only: the names of a binder's own files that can't
+  /// be mirrored.
+  final List<String> unusable;
 
   /// Folders (case-folded) that mirrored files need.
   Set<String> get neededFolders {
@@ -216,6 +221,49 @@ RemoteView buildView(
     issues: issues,
   );
 }
+
+/// The view for a root that is itself one binder's folder: its pages, its binder
+/// file and their copies, directly in it, and nothing else. What can't be
+/// mirrored (an unusable name, two names that differ in case only, a shortcut) is
+/// in [RemoteView.unusable], so that a reader knows the binder isn't whole.
+RemoteView buildBinderView(
+  Map<String, RemoteEntry> map,
+  String rootId, {
+  String provider = 'OneDrive',
+}) {
+  final byKey = <String, List<RemoteEntry>>{};
+  for (final e in map.values) {
+    if (e.id == rootId || e.parent != rootId || !_isBinderFile(e.name)) continue;
+    (byKey[foldKey(e.name)] ??= []).add(e);
+  }
+  final desired = <String, DesiredFile>{};
+  final skipped = <String>{};
+  final issues = <SyncIssue>[];
+  final unusable = <String>[];
+  for (final MapEntry(:key, value: entries) in byKey.entries) {
+    final e = entries.first;
+    if (entries.length == 1 && !e.folder && !e.special && isSafeName(e.name)) {
+      desired[key] = DesiredFile(key: key, segs: [e.name], item: e, isAttachment: false);
+      continue;
+    }
+    for (final e in entries) {
+      skipped.add(e.id);
+      unusable.add(e.name);
+      issues.add(SyncIssue(e.name, '$provider sent a file that can\'t be used here'));
+    }
+  }
+  return RemoteView(
+    desired: desired,
+    treePaths: byKey.keys.toSet(),
+    skippedIds: skipped,
+    binderKeys: const {},
+    issues: issues,
+    unusable: unusable..sort(),
+  );
+}
+
+bool _isBinderFile(String name) =>
+    name.endsWith('.canvas') || name == binderFileName || isStewardCopyName(name);
 
 enum _Kind { skip, mirrored, rootBinder }
 

@@ -18,7 +18,13 @@ class GraphDriver implements RemoteDriver {
     required this.graph,
     required this.driveId,
     required String rootItemId,
+    this.binderRoot = false,
   }) : rootId = rootItemId;
+
+  /// For a [PullEngine] with the same option: an entry's version is its eTag, so
+  /// that a change of the item always counts, and the root's entry carries its
+  /// name.
+  final bool binderRoot;
 
   final GraphClient graph;
   final String driveId;
@@ -55,6 +61,15 @@ class GraphDriver implements RemoteDriver {
   Future<void> download(RemoteEntry entry, File dest) =>
       graph.download(driveId, entry.id, dest);
 
+  RemoteEntry _rootEntry(RemoteItem root) => RemoteEntry(
+    id: rootId,
+    parent: null,
+    name: binderRoot ? root.name ?? '' : '',
+    folder: true,
+  );
+
+  String? _version(RemoteItem it) => binderRoot ? it.eTag : it.cTag;
+
   @override
   Future<RemoteFetch?> fetch(
     Map<String, RemoteEntry> map,
@@ -71,18 +86,14 @@ class GraphDriver implements RemoteDriver {
     var rootDeleted = false;
 
     Future<bool> seed() async {
+      final RemoteItem root;
       try {
-        final root = await graph.getItem(driveId, rootItemId);
+        root = await graph.getItem(driveId, rootItemId);
         if (root.deleted || !root.isFolder) return false;
       } on GraphNotFound {
         return false;
       }
-      working[rootItemId] = RemoteEntry(
-        id: rootItemId,
-        parent: null,
-        name: '',
-        folder: true,
-      );
+      working[rootItemId] = _rootEntry(root);
       return true;
     }
 
@@ -123,7 +134,11 @@ class GraphDriver implements RemoteDriver {
           for (final it in page.items) {
             seq++;
             if (it.id == rootItemId) {
-              if (it.deleted) rootDeleted = true;
+              if (it.deleted) {
+                rootDeleted = true;
+              } else if (binderRoot && it.name != null) {
+                working[rootItemId] = _rootEntry(it);
+              }
               continue;
             }
             if (it.deleted) {
@@ -148,7 +163,7 @@ class GraphDriver implements RemoteDriver {
               name: it.name ?? '',
               folder: it.isFolder && !it.isSpecial,
               special: it.isSpecial,
-              cTag: it.cTag,
+              cTag: _version(it),
               hash: it.quickXorHash,
               size: it.size,
               seq: seq,
@@ -204,7 +219,7 @@ class GraphDriver implements RemoteDriver {
               name: k.name ?? '',
               folder: k.isFolder && !k.isSpecial,
               special: k.isSpecial,
-              cTag: k.cTag,
+              cTag: _version(k),
               hash: k.quickXorHash,
               size: k.size,
               seq: seq,

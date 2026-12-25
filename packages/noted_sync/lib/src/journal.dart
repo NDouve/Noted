@@ -225,6 +225,14 @@ class Journal {
   /// Hash mismatches per path, since the last good download.
   Map<String, int> mismatches = {};
 
+  /// With `binderRoot` only: a round's listing is saved and not all of it is
+  /// applied yet, so what is on disk is no state the folder was ever in.
+  bool applying = false;
+
+  /// With `binderRoot` only: when the listing that was last applied whole was
+  /// asked for (ms since the epoch).
+  int? listedAt;
+
   Map<String, dynamic> toJson() => {
     'v': 1,
     'endpoint': endpoint,
@@ -238,6 +246,8 @@ class Journal {
     'approved': approved.toList()..sort(),
     'moving': moving?.toJson(),
     'mismatches': mismatches,
+    if (applying) 'applying': true,
+    'listedAt': ?listedAt,
   };
 
   /// A path read from the journal is used for writes and deletes, so it must
@@ -297,6 +307,8 @@ class Journal {
     for (final e in (j['mismatches'] as Map).entries) {
       out.mismatches[e.key as String] = e.value as int;
     }
+    out.applying = j['applying'] == true;
+    out.listedAt = j['listedAt'] as int?;
     final link = out.deltaLink;
     if (link != null) {
       final u = Uri.tryParse(link);
