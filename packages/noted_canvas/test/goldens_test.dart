@@ -151,9 +151,9 @@ void main() {
     });
 
     test('a channel off by the noise everywhere', () {
-      final off = Uint8List.fromList([for (final v in white) v - goldenNoise]);
+      final off = Uint8List.fromList([for (final v in white) v - 2]);
       expect(diffGoldenPixels(white, off, 400, 300).differing, 0);
-      final shade = Uint8List.fromList([for (final v in white) v - goldenNoise - 1]);
+      final shade = Uint8List.fromList([for (final v in white) v - 3]);
       expect(diffGoldenPixels(white, shade, 400, 300).passes, isFalse);
     });
   });
