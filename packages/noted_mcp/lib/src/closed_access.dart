@@ -83,6 +83,10 @@ const int aiWriteVersion = 1;
 
 final Random _random = Random.secure();
 
+/// Why [e] blocks, without the name of a copy that does: an AI isn't told what
+/// else is in the binder's folder.
+String _blockedText(StewardBlocked e) => e.copies.isEmpty ? e.reason : "A copy of the binder file can't be read.";
+
 // A fresh revision id: 16 lowercase hex digits, as the app makes them.
 String _newRev() {
   final b = StringBuffer();
@@ -1389,14 +1393,14 @@ final class ClosedAccess {
       final ai = stored.toAiCode(local: approval?.asLocalRow, revoked: b.steward!.data.revoked.contains(parsed.id));
       if (!verifyAiCode(token, [ai], _clock()).ok) return _error(AiLinkCode.badCode);
       final why = switch (effective) {
-        StewardBlocked(:final reason) => AiLinkError(AiLinkCode.busy, reason),
+        final StewardBlocked e => AiLinkError(AiLinkCode.busy, _blockedText(e)),
         StewardSwitchedOff() => AiLinkError(AiLinkCode.notWritable, stewardTypeOffText),
         // The settings are in a later folder of this binder, not its first.
         _ => AiLinkError(AiLinkCode.busy, stewardOtherFolderText),
       };
       await _log(writer, ai, AiCodeTarget.binder(b.id), 'steward_$op', why.wireCode);
       if (op == 'steward_info' && approval != null && approval.isApproved) {
-        return AiLinkStewardDone({'label': stored.label, 'problem': why.message, 'boxes': const <Object?>[]});
+        return AiLinkStewardDone({'problem': why.message, 'boxes': const <Object?>[]});
       }
       return why;
     }
@@ -1436,7 +1440,7 @@ final class ClosedAccess {
       if (verdict.failure == AiCodeFailure.expired) return refuse(_error(AiLinkCode.expired));
       return _error(AiLinkCode.badCode);
     }
-    if (effective is StewardBlocked) return refuse(AiLinkError(AiLinkCode.busy, effective.reason));
+    if (effective is StewardBlocked) return refuse(AiLinkError(AiLinkCode.busy, _blockedText(effective)));
     if (approval == null || !approval.isApproved) {
       return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst), aiMcpResultPendingApproval);
     }

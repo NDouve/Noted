@@ -357,8 +357,22 @@ void main() {
       ],
     });
     expect(out.isError, isTrue);
-    expect(out.text, contains('not the expected'));
+    expect(out.text, contains('Status expectation failed.'));
     expect(text(Ids.binderPriv), before);
+  });
+
+  // Review 2026-12-25, steward R-1.
+  test('a stale expect says nothing of what the box holds now', () async {
+    install();
+    approve();
+    final id = await created();
+    Future<ToolOutput> edit(Map<String, Object?> op) => call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [op]});
+    Map<String, Object?> rename(String to, String from) => {'op': 'updateItem', 'id': 's1', 'fields': {'title': to}, 'expect': {'title': from}};
+    final now = flowOf(Ids.binderPriv, id).itemsById['s1']!.title;
+    expect((await edit(rename('Sentinel title', now))).isError, isFalse);
+    final out = await edit(rename('Other', now));
+    expect(out.isError, isTrue);
+    expect(out.text, 'Item expectation failed.');
   });
 
   test('a v2, encrypted, disallowed or conflicted flow box is refused, the file byte for byte', () async {

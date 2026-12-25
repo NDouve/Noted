@@ -1079,7 +1079,7 @@ void main() {
         put('mineAi', owned({_id: 'write'}));
         expect(await listed(), isNot(contains('mineAi')));
         final move = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'x': 5, 'y': 6});
-        expect(move.text, contains('needs Organize; this box gives this steward Read'));
+        expect(move.text, allOf(contains('needs Organize'), isNot(contains('Read'))));
         final edit = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'content': 'x', 'mode': 'append'});
         expect(edit.text, linkErrorOutput(AiLinkError(AiLinkCode.notWritable)).text);
       });
@@ -1096,7 +1096,7 @@ void main() {
         });
         final out = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'theirs', 'x': 5, 'y': 6});
         expect(out.isError, isTrue);
-        expect(out.text, contains('needs Organize; this box gives this steward Read'));
+        expect(out.text, allOf(contains('needs Organize'), isNot(contains('Read'))));
         expect(await listed(), isNot(contains('theirs')));
       });
 

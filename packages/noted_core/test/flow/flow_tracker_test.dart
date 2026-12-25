@@ -302,9 +302,9 @@ void main() {
   });
 
   group('the user\'s rules', () {
-    test('one Active phase: a second is refused with the other\'s name; unrelated edits on an invalid box are not', () {
+    test('one Active phase: a second is refused; unrelated edits on an invalid box are not', () {
       final t = tracker();
-      expect(userRefusal(t, [FlowWireOp.updateItem('p2', {'state': 'active'})]), 'Finish or move M1 first.');
+      expect(userRefusal(t, [FlowWireOp.updateItem('p2', {'state': 'active'})]), 'Finish or move the other active phase first.');
       expect(userRefusal(t, [FlowWireOp.updateItem('p1', {'state': 'later'}), FlowWireOp.updateItem('p2', {'state': 'active'})]), isNull);
       final two = tracker(more: [item('p3', order: 'e', more: {'kind': 'phase', 'state': 'active'})]);
       expect(two.activePhases, hasLength(2));
@@ -317,16 +317,16 @@ void main() {
       String? done(FlowData d, [List<FlowOp> before = const []]) =>
           userRefusal(userOps(d, before), [FlowWireOp.updateItem('p1', {'state': 'done'})]);
       expect(done(t, [FlowWireOp.updateItem('p1', {'exit': null})]), contains('exit line'));
-      expect(done(t), contains('Confirm M1'));
+      expect(done(t), contains('Confirm the phase'));
       final confirmed = [FlowWireOp.updateItem('p1', {'exitConfirmed': flowExitHash('Ship it')})];
-      expect(done(t, confirmed), 'Close or move 1 item first.');
+      expect(done(t, confirmed), 'Close or move its open items first.');
       final closed = [...confirmed, FlowWireOp.setStatus(['s1'], 'done')];
       expect(done(t, closed), isNull);
       // Moved instead of closed.
       expect(done(t, [...confirmed, FlowWireOp.move('s1', {'parent': 'p2'})]), isNull);
       // Two open items.
       final d2 = tracker(more: [item('s3', order: 'c', more: {'parent': 'p1', 'type': 'bug', 'priority': 'p2'})]);
-      expect(done(d2, confirmed), 'Close or move 2 items first.');
+      expect(done(d2, confirmed), 'Close or move its open items first.');
     });
 
     test('an exit line edited after the confirmation is unconfirmed, whoever edits it', () {
@@ -335,12 +335,12 @@ void main() {
       expect(userRefusal(c, [FlowWireOp.updateItem('p1', {'state': 'done'})]), isNull);
       final edited = userOps(c, [FlowWireOp.updateItem('p1', {'exit': 'Ship it now'})]);
       expect(edited.itemsById['p1']!.exitConfirmed, isFalse);
-      expect(userRefusal(edited, [FlowWireOp.updateItem('p1', {'state': 'done'})]), contains('Confirm M1'));
+      expect(userRefusal(edited, [FlowWireOp.updateItem('p1', {'state': 'done'})]), contains('Confirm the phase'));
       // A steward's edit does the same.
       final stew = ok(swrite(c, [
         {'op': 'updateItem', 'id': 'p1', 'fields': {'exit': 'Different'}, 'expect': {'exit': 'Ship it'}},
       ]));
-      expect(userRefusal(stew, [FlowWireOp.updateItem('p1', {'state': 'done'})]), contains('Confirm M1'));
+      expect(userRefusal(stew, [FlowWireOp.updateItem('p1', {'state': 'done'})]), contains('Confirm the phase'));
     });
 
     test('Inbox and Triage can\'t be removed or turned into something else; other items can', () {

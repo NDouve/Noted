@@ -253,7 +253,7 @@ void main() {
       p.s.editItem('p2');
       await t.pumpAndSettle();
       await tap(t, 'flow-phase-active');
-      expect(find.text('Finish or move Phase one first.'), findsOneWidget);
+      expect(find.text('Finish or move the other active phase first.'), findsOneWidget);
       expect(p.saved.itemsById['p2']!.trackerState, 'later');
       expect(p.c.canUndo, isFalse);
       await tap(t, 'flow-item-close');
@@ -281,7 +281,7 @@ void main() {
       expect(t.widget<TextField>(key('flow-phase-exit')).controller!.text, 'Ship it');
       expect(t.widget<CheckboxListTile>(key('flow-phase-exit-met')).value, isFalse);
       await tap(t, 'flow-phase-done');
-      expect(find.text('Confirm Phase one\'s exit line before marking it Done.'), findsOneWidget);
+      expect(find.text('Confirm the phase\'s exit line before marking it Done.'), findsOneWidget);
       expect(p.c.canUndo, isFalse);
       // Ticking confirms the line: one undo step that sets the hash.
       await tap(t, 'flow-phase-exit-met');
@@ -301,7 +301,7 @@ void main() {
       p.s.editItem('p1');
       await t.pumpAndSettle();
       await tap(t, 'flow-phase-done');
-      expect(find.text('Close or move 2 items first.'), findsOneWidget);
+      expect(find.text('Close or move its open items first.'), findsOneWidget);
       expect(p.saved.itemsById['p1']!.trackerState, 'active');
     });
 

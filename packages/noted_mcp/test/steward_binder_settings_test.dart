@@ -228,6 +228,27 @@ void main() {
     });
   }
 
+  // Review 2026-12-25, steward R-1.
+  for (final migrated in [true, false]) {
+    test('a copy that blocks is not named, nor the code\'s label (settings in the ${migrated ? 'binder file' : 'box'})', () async {
+      final d = boxData();
+      installBox(d);
+      if (migrated) migrate(d);
+      approve();
+      expect((await call('list_binder')).isError, isFalse, reason: 'the control');
+      File('$trips/noted-binder-PHONE.json').writeAsStringSync('{"binderId":"$binderId", oops');
+      for (final (op, args) in [
+        ('steward_info', const <String, Object?>{}),
+        ('list_binder', const <String, Object?>{}),
+        ('create_page', const <String, Object?>{'title': 'X'}),
+      ]) {
+        final out = await call(op, args);
+        expect(out.text, contains("A copy of the binder file can't be read."), reason: op);
+        expect(out.text, isNot(anyOf(contains('PHONE'), contains('noted-binder'), contains('Steward $_id'))), reason: op);
+      }
+    });
+  }
+
   test('rule 3 (R-1): closed writes off only in a conflict version refuses a closed write', () async {
     final d = boxData();
     installBox(d, conflict: d.withClosedWrites(false));
