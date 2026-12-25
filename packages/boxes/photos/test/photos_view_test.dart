@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_photos/src/ui/photo_pane.dart';
 import 'package:noted_box_photos/src/ui/photo_viewport.dart';
+import 'package:noted_box_photos/src/ui/photos_detail_controls.dart';
 import 'package:noted_box_photos/src/ui/photos_details.dart';
 import 'package:noted_box_photos/src/ui/photos_look.dart';
 import 'package:noted_box_photos/src/ui/photos_strip.dart';
@@ -18,6 +19,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'photos_test_support.dart';
 import 'photos_ui_support.dart';
+import 'pictures_test_support.dart' as pictures;
 
 // How the box is shown on the page and in Focus view: which photo, the strip,
 // zoom and pan, the pictures that are asked for, and the files that are taken.
@@ -281,7 +283,74 @@ void main() {
   });
 
   group('zoom and pan', () {
-    testWidgets('the photo, the zoom and the place are kept for the session, for each photo', (t) async {
+    group('the photo in sight stays when the dates change the order:', () {
+    /// A caption and a mark made now are for the photo [id].
+    Future<void> expectWorkOn(PhotosWorld w, String id) async {
+      expect((w.active.photo!.id, w.pane.photo.id), (id, id));
+      w.active
+        ..showDetailsTab(PhotosDetailsTab.photo)
+        ..showsDetails = true;
+      await w.settle();
+      await w.t.enterText(find.byKey(photosFieldKey('caption')), 'Attic');
+      await w.t.testTextInput.receiveAction(TextInputAction.done);
+      await w.settle();
+      await w.tool(PhotosTool.pin);
+      await w.click(w.middle);
+      expect([
+        for (final photo in w.saved.photos)
+          if (photo.caption == 'Attic' && photo.marks.length == 1) photo.id,
+      ], [id]);
+      expect(w.saved.photos.expand((photo) => photo.marks), hasLength(1));
+    }
+
+    testWidgets('a date typed for a photo that was just added', (t) async {
+      final store = MemoryStore(), w = PhotosWorld(t, boxOf(), store: store);
+      await w.pump();
+      await w.enter();
+      store.toPick = [
+        _file('a.png', pictures.pngOf(400, 300, taken: '2024:01:01 10:00:00')),
+        _file('b.png', pictures.pngOf(400, 300, shade: 9, taken: '2025:01:01 10:00:00')),
+      ];
+      await t.tap(find.text('Add photos'));
+      await w.load();
+      final b = w.active.photo!;
+      expect((w.saved.photos.length, b.file['name']), (2, 'b.png'));
+      w.active
+        ..showDetailsTab(PhotosDetailsTab.photo)
+        ..showsDetails = true;
+      await w.settle();
+      await t.enterText(find.byKey(photosFieldKey('date')), '2023-01-01');
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await w.settle();
+      expect(w.saved.shown.photos.first.id, b.id);
+      await expectWorkOn(w, b.id);
+    });
+
+    testWidgets('a change from outside', (t) async {
+      final w = PhotosWorld(t, boxOf(photos: [photo('a', date: '2024-01-01'), photo('b', date: '2025-01-01')]));
+      await w.pump();
+      await w.enter();
+      expect(w.active.photo!.id, 'b');
+      w.outside(boxOf(photos: [photo('a', date: '2024-01-01'), photo('b', date: '2023-01-01')]));
+      await w.settle();
+      await expectWorkOn(w, 'b');
+    });
+  });
+
+  testWidgets('Focus view begins with the photo the page shows, a newer one that came too', (t) async {
+    final all = [for (final (index, id) in ['a', 'b', 'c'].indexed) photo(id, date: '202$index-01-01')];
+    final w = PhotosWorld(t, boxOf(photos: [all.first]));
+    await w.pump();
+    for (final count in [2, 3]) {
+      w.outside(boxOf(photos: all.sublist(0, count)));
+      await w.settle();
+    }
+    expect(w.pane.photo.id, 'c');
+    await w.enter();
+    expect(w.active.photo!.id, 'c');
+  });
+
+  testWidgets('the photo, the zoom and the place are kept for the session, for each photo', (t) async {
       final w = PhotosWorld(t, _three());
       await w.pump();
       await w.enter();

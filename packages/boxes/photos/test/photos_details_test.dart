@@ -318,6 +318,25 @@ void main() {
     });
   });
 
+  testWidgets('a mark that follows one past those that are shown says which', (t) async {
+    final w = await _open(
+      t,
+      data: boxOf(
+        tracks: [for (var i = 0; i <= PhotosLimits.tracks; i++) track('t$i', 'Name $i')],
+        photos: [
+          photo('one', marks: [line('a', 50, track: 't${PhotosLimits.tracks}')]),
+        ],
+      ),
+    );
+    expect(w.active.data.shown.tracks, hasLength(PhotosLimits.tracks));
+    w.active.select(['a']);
+    await w.settle();
+    expect(t.takeException(), isNull);
+    expect(find.text('Name ${PhotosLimits.tracks}'), findsOneWidget);
+    await _choose(w, 'Name ${PhotosLimits.tracks}', 'Name 99');
+    expect(w.saved.mark('a')!.trackId, 't99');
+  });
+
   group('the followed marks', () {
     testWidgets('a row for each photo, with the change since the first', (t) async {
       final w = await _open(t);

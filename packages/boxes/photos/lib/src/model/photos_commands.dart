@@ -18,6 +18,33 @@ import 'photos_limits.dart';
 import 'photos_text.dart';
 import 'photos_units.dart';
 
+/// How far marks can be moved together.
+final class MarkMoveLimits {
+  const MarkMoveLimits._(this._least, this._most);
+
+  /// Each of [marks] stops at the edge of its photo. Not moving is always
+  /// within the limits: marks a file has can lie outside, on both sides too.
+  factory MarkMoveLimits.of(Iterable<(PhotoMark, Photo)> marks) {
+    var left = double.negativeInfinity, top = left, right = double.infinity, bottom = right;
+    for (final (mark, photo) in marks) {
+      for (final point in mark.points) {
+        left = math.max(left, math.min(0, -point.x));
+        top = math.max(top, math.min(0, -point.y));
+        right = math.min(right, math.max(0, photo.width - point.x));
+        bottom = math.min(bottom, math.max(0, photo.height - point.y));
+      }
+    }
+    return MarkMoveLimits._(PhotoPoint(left, top), PhotoPoint(right, bottom));
+  }
+
+  final PhotoPoint _least;
+  final PhotoPoint _most;
+
+  /// [by], or as much of it as the marks can move.
+  PhotoPoint nearest(PhotoPoint by) =>
+      PhotoPoint(by.x.clamp(_least.x, _most.x).toDouble(), by.y.clamp(_least.y, _most.y).toDouble());
+}
+
 /// What an edit came to.
 sealed class PhotosOutcome {
   const PhotosOutcome();
@@ -365,18 +392,8 @@ final class PhotosCommands {
   PhotosOutcome moveMarks(Iterable<String> marks, double dx, double dy) => _edit(() {
     if (!dx.isFinite || !dy.isFinite) throw const _Refusal(PhotosRefusalReason.outsidePhoto);
     final ids = _marks(marks);
-    // Zero is always between them: marks can lie outside, on both sides too.
-    var left = double.negativeInfinity, top = left, right = double.infinity, bottom = right;
-    for (final id in ids) {
-      final photo = data.photoOfMark(id)!;
-      for (final point in data.mark(id)!.points) {
-        left = math.max(left, math.min(0, -point.x));
-        top = math.max(top, math.min(0, -point.y));
-        right = math.min(right, math.max(0, photo.width - point.x));
-        bottom = math.min(bottom, math.max(0, photo.height - point.y));
-      }
-    }
-    final by = PhotoPoint(roundTo(dx.clamp(left, right), 100), roundTo(dy.clamp(top, bottom), 100));
+    final limits = MarkMoveLimits.of([for (final id in ids) (data.mark(id)!, data.photoOfMark(id)!)]);
+    final by = limits.nearest(PhotoPoint(dx, dy)).rounded;
     if (by.x == 0 && by.y == 0) return const PhotosUnchanged();
     return _finish(
       data.withMarks(ids, (mark) {

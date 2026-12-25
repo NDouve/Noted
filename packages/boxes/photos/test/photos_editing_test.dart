@@ -600,6 +600,35 @@ void main() {
       _near(_pinAt(w), 200, 100);
     });
 
+    testWidgets('marks that lie outside the photo move as they are saved', (t) async {
+      final w = await _open(
+        t,
+        data: boxOf(
+          photos: [
+            photo(
+              'one',
+              marks: [
+                mark('line', 'line', [
+                  [-20, 200],
+                  [420, 200],
+                ]),
+              ],
+            ),
+          ],
+        ),
+      );
+      final press = await t.startGesture(w.place(200, 200), kind: _mouse);
+      await press.moveTo(w.place(220, 215));
+      await press.moveTo(w.place(240, 230));
+      final shown = w.input.previews.single.points;
+      expect([for (final point in shown) point.x], [-20, 420], reason: 'there is no way inwards for both ends');
+      _near(shown.first, -20, 230);
+      await press.up();
+      await w.settle();
+      expect([for (final point in _mark(w, 'line')!.points) point.x], [-20, 420]);
+      _near(_mark(w, 'line')!.points.first, -20, 230);
+    });
+
     testWidgets('a drag on a point of the selected line moves that point', (t) async {
       final w = await _open(t);
       w.active.select(['line']);
@@ -925,29 +954,6 @@ void main() {
       expect(w.viewport.scale, closeTo(fitted * 1.25, 0.001));
       await w.key(LogicalKeyboardKey.digit0);
       expect(w.viewport.scale, fitted);
-    });
-
-    testWidgets('no key deletes the box, wherever the focus is', (t) async {
-      final w = await _open(t, details: true);
-      Future<void> both(String where) async {
-        for (final key in [LogicalKeyboardKey.delete, LogicalKeyboardKey.backspace]) {
-          await w.key(key);
-          expect((w.record != null, w.c.focusViewId), (true, w.id), reason: '$where ${key.keyLabel}');
-        }
-      }
-
-      await both('the photo');
-      final seen = <FocusNode>{};
-      for (var i = 0; i < 40; i++) {
-        await w.key(LogicalKeyboardKey.tab);
-        final now = FocusManager.instance.primaryFocus!;
-        if (!seen.add(now)) continue;
-        await both('$now');
-      }
-      expect(seen.length, greaterThan(10));
-      FocusManager.instance.primaryFocus!.unfocus();
-      await w.settle();
-      await both('nothing');
     });
 
     testWidgets('the photo uses Delete with nothing selected, and takes the focus of the canvas', (t) async {

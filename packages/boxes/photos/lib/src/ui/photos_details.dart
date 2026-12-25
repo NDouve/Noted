@@ -310,7 +310,12 @@ class PhotosDetailsPanel extends StatelessWidget {
           PhotosDetailMenu<String?>(
             label: 'Follow as',
             value: track?.id,
-            choices: {null: 'Nothing', for (final track in box.data.shown.tracks) track.id: trackName(track)},
+            choices: {
+              null: 'Nothing',
+              for (final track in box.data.shown.tracks) track.id: trackName(track),
+              // One past those that are shown.
+              if (track != null) track.id: trackName(track),
+            },
             onChosen: box.follow,
           ),
         if (track == null) ...[

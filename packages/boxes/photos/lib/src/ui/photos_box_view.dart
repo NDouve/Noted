@@ -153,7 +153,8 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     if (!identical(oldWidget.module, widget.module)) _endActive(oldWidget.module);
     _syncFocusView();
     _active?.load(widget.box.data);
-    if (_active == null) _sight.sync(widget.box.data);
+    // On the page the newest shows, and Focus view begins with that one.
+    if (_active == null && _inFocusView) _sight.sync(widget.box.data);
     _syncTaker();
   }
 

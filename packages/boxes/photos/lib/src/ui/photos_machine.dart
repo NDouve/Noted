@@ -83,30 +83,17 @@ final class _Press {
 sealed class _Drag {}
 
 final class _Move extends _Drag {
-  _Move(this.marks, this.grabbed, this._least, this._most);
-
-  /// Of [marks], one photo's, from [grabbed]. They stop at its edge together,
-  /// as the edit has them.
-  factory _Move.of(List<PhotoMark> marks, Photo photo, PhotoPoint grabbed) {
-    var left = double.negativeInfinity, top = left, right = double.infinity, bottom = right;
-    for (final point in marks.expand((mark) => mark.points)) {
-      left = math.max(left, -point.x);
-      top = math.max(top, -point.y);
-      right = math.min(right, photo.width - point.x);
-      bottom = math.min(bottom, photo.height - point.y);
-    }
-    return _Move(marks, grabbed, PhotoPoint(left, top), PhotoPoint(math.max(left, right), math.max(top, bottom)));
-  }
+  /// Of [marks], those of [photo], from [grabbed].
+  _Move(this.marks, Photo photo, this.grabbed)
+    : _limits = MarkMoveLimits.of([for (final mark in marks) (mark, photo)]);
 
   final List<PhotoMark> marks;
   final PhotoPoint grabbed;
-  final PhotoPoint _least;
-  final PhotoPoint _most;
+  final MarkMoveLimits _limits;
 
   PhotoPoint _shift = const PhotoPoint(0, 0);
   PhotoPoint get shift => _shift;
-  set shift(PhotoPoint value) =>
-      _shift = PhotoPoint(value.x.clamp(_least.x, _most.x).toDouble(), value.y.clamp(_least.y, _most.y).toDouble());
+  set shift(PhotoPoint value) => _shift = _limits.nearest(value);
 }
 
 final class _MovePoint extends _Drag {
@@ -482,7 +469,7 @@ final class PhotosMachine extends ChangeNotifier {
         _drag = _MovePoint(box.selectedMark!, handle);
       } else if (under != null && (box.selection.contains(under.id) || press.aim == PhotoAim.fine)) {
         if (!box.selection.contains(under.id)) box.select([under.id], toggles: press.adds);
-        _drag = _Move.of(box.selectedMarks, pane.photo, pane.toPhoto(at));
+        _drag = _Move(box.selectedMarks, pane.photo, pane.toPhoto(at));
       } else {
         // On the photo itself: it goes with the pointer.
         _press = null;
@@ -667,7 +654,7 @@ final class PhotosMachine extends ChangeNotifier {
       return navigation.view.panBy(Offset(-x, -y) * 16 * times);
     }
     if (_press != null) return;
-    final drag = _drag ??= _Move.of(box.selectedMarks, pane.photo, const PhotoPoint(0, 0));
+    final drag = _drag ??= _Move(box.selectedMarks, pane.photo, const PhotoPoint(0, 0));
     if (drag is! _Move) return;
     _arrows.add(key);
     drag.shift = drag.shift + on(nudgeStep);

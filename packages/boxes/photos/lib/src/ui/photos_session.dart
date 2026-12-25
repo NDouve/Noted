@@ -64,13 +64,13 @@ final class PhotoSight {
   /// Null in a box without photos.
   Photo? get photo => _photo;
 
-  /// Takes the box's data: the chosen photo stays, or the one in its place
-  /// comes. True when it is another photo.
+  /// Takes the box's data: the photo in sight stays, or the one in its
+  /// place comes. True when it is another photo.
   bool sync(PhotosData data) {
     final shown = data.shown.photos, old = _photo;
     final next = shown.isEmpty
         ? null
-        : _shownPhoto(data, session.photoId) ??
+        : _shownPhoto(data, session.photoId ?? old?.id) ??
               (old == null ? newestPhoto(data)! : shown[math.min(_index, shown.length - 1)]);
     _photo = next;
     if (next == null) return old != null;

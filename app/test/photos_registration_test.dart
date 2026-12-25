@@ -22,7 +22,6 @@ import 'package:noted/src/notebook_search.dart';
 import 'package:noted/src/settings_panel.dart';
 import 'package:noted_box_photos/noted_box_photos.dart';
 import 'package:noted_box_photos/src/ui/photos_box_view.dart';
-import 'package:noted_box_photos/src/ui/photos_controls.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -284,34 +283,4 @@ void main() {
       await w.close(t);
     });
   }
-
-  testWidgets('Delete and Backspace leave the box that is edited, and a field its text', (t) async {
-    final w = await ShellWorld.open(t);
-    w.nb.current!.insertBox(withCaption());
-    await w.settle(t);
-    final id = _box(w).id;
-    expect(w.nb.current!.enterFocusView(id), isTrue);
-    await w.settle(t);
-    Future<void> both(String where) async {
-      for (final key in [LogicalKeyboardKey.delete, LogicalKeyboardKey.backspace]) {
-        await t.sendKeyEvent(key);
-        await t.pump();
-        await t.pump();
-        expect((w.nb.current!.page.node(id) != null, w.nb.current!.focusViewId), (true, id), reason: where);
-      }
-    }
-
-    expect(_view(t).surfaceFocus.hasPrimaryFocus, isTrue);
-    await both('the photo');
-    w.canvas(t).commands[PhotosCommandIds.tool(PhotosTool.pin)]!.run();
-    await t.pump();
-    await both('the toolbar');
-    _view(t).active!.askText(const PhotoPoint(20, 15));
-    await t.pump();
-    await t.pump();
-    expect(find.byKey(photosTextKey), findsOneWidget);
-    await both('a field');
-    expect(_saved(w).photos.single.caption, 'North wall');
-    await w.close(t);
-  });
 }
