@@ -404,6 +404,15 @@ void _cases(RemoteKind kind) {
       });
     }
 
+    test('a set-aside file someone put in the made folder before its first file: refused, and not swept in the next round', () async {
+      seedBinder();
+      at('blobWritten', () => h.write('B1/p.canvas.77-1-2.cas-old', 'old'));
+      await h.round();
+      await h.round();
+      expect(h.tree(), ['B1/p.canvas.77-1-2.cas-old']);
+      expect(issues(), refuses('B1'));
+    });
+
     test('a folder with anything in it is refused: an empty folder, a hidden file, or a link in its place', () async {
       seedBinder();
       dir('B1/sub').createSync(recursive: true);
@@ -982,6 +991,32 @@ void _cases(RemoteKind kind) {
       await h.round();
       expect(h.read('B2/b.canvas'), 'B');
       expect(h.tree(), ['B2/b.canvas', 'B2/q.canvas.77-1-2.cas-old']);
+      await h.round();
+      expect(h.tree(), contains('B2/q.canvas.77-1-2.cas-old'), reason: 'not swept in the next round either');
+    });
+
+    renameTest('a new attachment while the old files are being replaced: no folder is made below the new one before its download', () async {
+      seedBinder();
+      await h.round();
+      h.remote.rename('Noted/B1', 'B2');
+      h.remote.addFile('Noted/B2/b.assets/x.bin', Harness.b('X'));
+      List<FileSystemEntity>? there;
+      engine((s) {
+        if (s == 'mapSaved') {
+          for (final f in ['b.canvas', 'noted-binder.json']) {
+            h.file('B1/$f').renameSync('${h.path('B1/$f')}.77-1-2.cas-old');
+          }
+        }
+        if (s == 'downloaded') {
+          there = dir('B2').listSync();
+          throw Killed(s);
+        }
+      });
+      expect((await h.round()).error, isA<Killed>());
+      expect(there, isEmpty);
+      engine();
+      await h.round();
+      expect(h.tree(), ['B2/b.assets/x.bin', ...moved]);
     });
   });
 }
