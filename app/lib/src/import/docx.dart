@@ -197,6 +197,22 @@ bool _on(XmlElement? e) {
   return v == null || !(v == '0' || v == 'false' || v == 'off');
 }
 
+/// The footnotes and endnotes a document refers to, by part and id, in the
+/// order they are first named.
+final class DocxNotes {
+  /// [order] may be given to count what is read of it (tests).
+  DocxNotes({List<(String, String)>? order}) : _order = order ?? [];
+
+  final Map<(String, String), int> _numbers = {};
+  final List<(String, String)> _order;
+
+  /// The number of [note], from 1; a new one for a note not named before.
+  int numberOf((String, String) note) => _numbers[note] ??= (_order..add(note)).length;
+
+  /// The note with the number [number]; null past the last.
+  (String, String)? at(int number) => number <= _order.length ? _order[number - 1] : null;
+}
+
 /// Reads a document's paragraphs and tables into [blocks]; what it leaves out
 /// goes in [left].
 class _DocxReader {
@@ -210,9 +226,7 @@ class _DocxReader {
   bool cutColumns = false;
   bool longCells = false;
 
-  /// The footnotes and endnotes the text refers to, by part and id, with
-  /// their numbers.
-  final Map<(String, String), int> _notes = {};
+  final DocxNotes _notes = DocxNotes();
 
   /// The number the next block starts with.
   String? _number;
@@ -265,8 +279,10 @@ class _DocxReader {
   void addNotes(XmlElement? Function(String name) part) {
     final parts = <String, Map<String?, XmlElement>>{};
     // One note may refer to another, which is then added too.
-    for (var n = 1; n <= _notes.length; n++) {
-      final (kind, id) = _notes.keys.elementAt(n - 1);
+    for (var n = 1; ; n++) {
+      final named = _notes.at(n);
+      if (named == null) break;
+      final (kind, id) = named;
       final byId = parts[kind] ??= {
         for (final e in part(kind)?.elements ?? const <XmlElement>[]) e.attributes['id']: e,
       };
@@ -351,7 +367,7 @@ class _DocxReader {
           final id = x.attributes['id'];
           if (id == null) break;
           final kind = x.name == 'footnoteReference' ? 'footnotes' : 'endnotes';
-          add('[${_notes[(kind, id)] ??= _notes.length + 1}]');
+          add('[${_notes.numberOf((kind, id))}]');
         case 'commentReference':
           left.add(_Left.comments);
         case 'instrText':
