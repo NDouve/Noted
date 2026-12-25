@@ -111,3 +111,38 @@ void reorderLike(List<CanvasNode> out, Set<String> common, List<String> order) {
   }
   if (last != null) out.addAll(after[last] ?? const []);
 }
+
+/// Whether [a] and [b] differ at most in the saved text and what is written
+/// with it (`rev`, `baseRev`, `device`, `at`). The text is derived from `data`
+/// and from what the page shows, so two devices write it though nobody edited
+/// the box. Compares raw JSON and decodes nothing. Never for a sealed box, a
+/// box without a `rev`, or an equal `rev` with other content (0199).
+///
+/// [asVersion] also leaves out what isn't part of a version: the place, the
+/// recorded `conflicts` and the landed marker.
+bool differOnlyInSavedText(BoxRecord a, BoxRecord b, {bool asVersion = false}) {
+  if (a.isSealed || b.isSealed || a.rev == null || b.rev == null || a.rev == b.rev) return false;
+  String rest(BoxRecord x) {
+    var fields = x.fields.remove('text').remove('noted');
+    var noted = x.noted.remove('rev').remove('baseRev').remove('device').remove('at');
+    if (asVersion) {
+      for (final key in const ['x', 'y', 'width', 'height']) {
+        fields = fields.remove(key);
+      }
+      noted = noted.remove('layout').remove('fixedHeight').remove('conflicts').remove('landed');
+    }
+    return '${fields.toRaw().text}${noted.toRaw().text}';
+  }
+
+  return rest(a) == rest(b);
+}
+
+/// Of two boxes with the same `data` and other saved text, the one whose text
+/// every device keeps, whichever side it has it on: the later written, then the
+/// greater `rev`, then the greater text.
+BoxRecord laterSavedText(BoxRecord a, BoxRecord b) {
+  var order = (a.editedAt ?? 0).compareTo(b.editedAt ?? 0);
+  if (order == 0) order = (a.rev ?? '').compareTo(b.rev ?? '');
+  if (order == 0) order = a.snapshotText.compareTo(b.snapshotText);
+  return order < 0 ? b : a;
+}
