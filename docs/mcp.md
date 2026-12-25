@@ -341,7 +341,7 @@ In setup, choose OneDrive as the storage, sign in, then choose the binder folder
 
 ### Filing on OneDrive
 
-`--onedrive-filing` is off by default, because Microsoft doesn't document every answer it relies on. Check them on your account first, from `packages/noted_connector`, with a scratch folder that has no `Inbox.md`: `dart run tool/graph_probe.dart "FOLDER"`. It asks you to sign in and writes only that folder's `Inbox.md`. Leave filing off when a check fails.
+`--onedrive-filing` is off by default, because Microsoft doesn't document every answer it relies on. Check them on your account first, from `packages/noted_connector`, with a scratch folder that has no `Inbox.md`: `dart run tool/graph_probe.dart "FOLDER"`. It asks you to sign in and writes only that folder's `Inbox.md`, over nothing but its own. It can't delete a file, so near the end it asks you to delete and rename that one by hand. It stops at the first check that fails: leave filing off then.
 
 - **What is written.** Only the `Inbox.md` directly in the folder of a binder the connection may file to. Each filing reads it from OneDrive, adds one entry and replaces it only if it is still the version that was read, up to five times. A missing one is made first. Copies of it are never touched, and don't stop a filing.
 - **What is left alone**, with `not_filed`: an `Inbox.md` that isn't the binder's inbox (no header, and not chosen in Noted), of a newer Noted, not UTF-8, full (16 MB), not a file, or named in other case.

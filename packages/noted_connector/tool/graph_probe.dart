@@ -22,8 +22,10 @@ dart run tool/graph_probe.dart FOLDER
 
 Checks how OneDrive answers the writes of --onedrive-filing. FOLDER is a scratch
 folder of a personal OneDrive, such as "Noted probe", without an Inbox.md. It writes
-only that Inbox.md. Nothing is kept on this computer. NOTED_MS_CLIENT_ID is the id of
-your app registration at Microsoft.
+only that Inbox.md, and only over what it wrote there itself. It can't delete or
+rename a file: near the end it asks you to do that. It stops at the first check that
+fails. Nothing is kept on this computer. NOTED_MS_CLIENT_ID is the id of your app
+registration at Microsoft.
 ''';
 
 Future<void> main(List<String> arguments) async {
@@ -57,14 +59,14 @@ Future<int> runProbe(
       out.writeln('There is no such folder. Nothing was written.');
       return 1;
     }
-    final probe = GraphProbe(graph, http, drive.id, folder, out);
+    final probe = GraphProbe(graph, http, drive.id, folder, out, clock);
     if (await probe.inbox.read(folder) is! RemoteInboxMissing) {
       out.writeln('The folder has an $inboxFileName already. Choose another folder. Nothing was written.');
       return 1;
     }
     final isGood = await probe.run();
     out.writeln(isGood ? 'Every check passed.' : 'Not every check passed: leave --onedrive-filing off.');
-    out.writeln('Delete the $inboxFileName in that folder by hand.');
+    out.writeln(await probe.whatIsLeft());
     return isGood ? 0 : 1;
   } on AuthException catch (e) {
     out.writeln(e.message);
@@ -100,14 +102,19 @@ Future<String?> _folder(GraphClient graph, String drive, String path) async {
 }
 
 /// The checks, with the code that files ([GraphInbox]) as two writers of one inbox.
+///
+/// Whatever else comes into the folder stays: a write is over a version whose bytes
+/// were seen to be the ones written here, or makes a file where there is none.
 final class GraphProbe {
-  GraphProbe(GraphClient graph, this._http, String drive, this._folder, this._out) : _other = GraphInbox(graph, drive, client: _http) {
+  GraphProbe(GraphClient graph, this._http, String drive, this._folder, this._out, this._clock)
+    : _other = GraphInbox(graph, drive, client: _http) {
     inbox = GraphInbox(graph, drive, client: _steps);
   }
 
   final http.Client _http;
   final String _folder;
   final StringSink _out;
+  final Clock _clock;
 
   late final _Steps _steps = _Steps(_http);
   late final GraphInbox inbox;
@@ -115,23 +122,48 @@ final class GraphProbe {
   // The other writer, who comes between the steps of [inbox].
   final GraphInbox _other;
 
-  int _made = 0;
+  final List<Uint8List> _made = [];
 
   // Contents nothing had before.
-  Uint8List _next() => Uint8List.fromList([...inboxNewFileBytes(), ...utf8.encode('Probe ${++_made}\n')]);
+  Uint8List _next() {
+    final bytes = Uint8List.fromList([...inboxNewFileBytes(), ...utf8.encode('Probe ${_made.length + 1}\n')]);
+    _made.add(bytes);
+    return bytes;
+  }
+
+  // The bytes that were last seen to be in the inbox, or null while there is none.
+  Uint8List? _written;
 
   static bool _yes() => true;
 
-  Future<RemoteInboxFile> _now() async => switch (await _other.read(_folder)) {
-    final RemoteInboxFile f => f,
-    _ => throw const _Failed('there is no inbox now'),
+  // The inbox at a version that was written here.
+  Future<RemoteInboxFile> _own() async => switch (await _other.read(_folder)) {
+    final RemoteInboxFile f when _written != null && _same(f.bytes, _written!) => f,
+    RemoteInboxMissing() => throw const _Failed('there is no inbox now'),
+    _ => throw const _Failed('the inbox isn\'t the one this check wrote'),
   };
 
-  Future<void> _holds(Uint8List bytes, String whose) async {
-    if (!_same((await _now()).bytes, bytes)) throw _Failed('$whose isn\'t what the inbox holds');
+  // Whether there is no inbox. One that isn't from here ends the checks.
+  Future<bool> _isGone() async {
+    if (await _other.read(_folder) is RemoteInboxMissing) return true;
+    await _own();
+    return false;
   }
 
-  Future<void> _put(Uint8List bytes) async => _is(await _other.replace(_folder, await _now(), bytes, _yes), RemoteWriteEnd.landed, 'the other writer\'s edit');
+  Future<RemoteInboxFile> _holds(Uint8List bytes, String whose) async => switch (await _other.read(_folder)) {
+    final RemoteInboxFile f when _same(f.bytes, bytes) => (f, _written = bytes).$1,
+    _ => throw _Failed('$whose isn\'t what the inbox holds'),
+  };
+
+  Future<void> _put(Uint8List bytes) async {
+    _is(await _other.replace(_folder, await _own(), bytes, _yes), RemoteWriteEnd.landed, 'the other writer\'s edit');
+    await _holds(bytes, 'the other writer\'s edit');
+  }
+
+  Future<void> _create(Uint8List bytes) async {
+    _is(await _other.create(_folder, bytes, _yes), RemoteWriteEnd.landed, 'the other writer\'s new file');
+    await _holds(bytes, 'the other writer\'s new file');
+  }
 
   static void _is(RemoteWrite w, RemoteWriteEnd end, String what, {bool wasSent = true}) {
     if (w.end != end || w.wasSent != wasSent) throw _Failed('$what: ${w.end.name}, ${w.wasSent ? 'at' : 'before'} the commit');
@@ -144,26 +176,43 @@ final class GraphProbe {
       ('a stale If-Match is refused when the session is made', _stale),
       ('an edit between the session and the commit survives, and the commit fails', _between),
       ('a commit that is repeated doesn\'t land twice, nor over a later edit', _repeated),
+      ('a file that was deleted between the session and the commit stays deleted', _deleted),
+      ('a file that was renamed between the session and the commit doesn\'t come back', _renamed),
     ];
-    var isGood = true;
     for (final (what, check) in all) {
       _steps.clear();
       try {
         await check();
         _out.writeln('ok: $what');
       } on Exception catch (e) {
-        isGood = false;
-        _out.writeln('FAILED: $what: $e');
+        _out.writeln('FAILED: $what: ${_steps.failure ?? e}');
+        return false;
       }
     }
-    return isGood;
+    return true;
+  }
+
+  /// What the person is told to do with the inbox that is there now.
+  Future<String> whatIsLeft() async {
+    try {
+      switch (await _other.read(_folder)) {
+        case RemoteInboxMissing():
+          return 'That folder has no $inboxFileName now. A file you renamed is still there.';
+        case final RemoteInboxFile f when _made.any((m) => _same(m, f.bytes)):
+          return 'Delete the $inboxFileName in that folder by hand, if its last line is still "${_lastLine(f.bytes)}".';
+        default:
+          return 'The $inboxFileName in that folder isn\'t the one this check wrote. Leave it as it is.';
+      }
+    } on Exception {
+      return 'OneDrive didn\'t show what is in that folder now. Look into an $inboxFileName there before you do anything with it.';
+    }
   }
 
   Future<void> _appears() async {
     final theirs = _next();
     _steps.beforeCommit = () async {
       if (await _other.read(_folder) is! RemoteInboxMissing) throw const _Failed('the bytes were published before the commit');
-      _is(await _other.create(_folder, theirs, _yes), RemoteWriteEnd.landed, 'the other writer\'s new file');
+      await _create(theirs);
     };
     final mine = await inbox.create(_folder, _next(), _yes);
     await _holds(theirs, 'the other writer\'s file');
@@ -171,7 +220,7 @@ final class GraphProbe {
   }
 
   Future<void> _isThere() async {
-    final before = await _now();
+    final before = await _own();
     final mine = await inbox.create(_folder, _next(), _yes);
     await _holds(before.bytes, 'the file that was there');
     _is(mine, RemoteWriteEnd.changed, 'the session', wasSent: false);
@@ -179,7 +228,7 @@ final class GraphProbe {
   }
 
   Future<void> _stale() async {
-    final old = await _now(), theirs = _next();
+    final old = await _own(), theirs = _next();
     await _put(theirs);
     final mine = await inbox.replace(_folder, old, _next(), _yes);
     await _holds(theirs, 'the other writer\'s edit');
@@ -192,7 +241,7 @@ final class GraphProbe {
   }
 
   Future<void> _between() async {
-    final found = await _now(), theirs = _next();
+    final found = await _own(), theirs = _next();
     _steps.beforeCommit = () => _put(theirs);
     final mine = await inbox.replace(_folder, found, _next(), _yes);
     await _holds(theirs, 'the other writer\'s edit');
@@ -201,15 +250,45 @@ final class GraphProbe {
 
   Future<void> _repeated() async {
     final mine = _next(), theirs = _next();
-    _is(await inbox.replace(_folder, await _now(), mine, _yes), RemoteWriteEnd.landed, 'the first commit');
-    final landed = await _now();
+    _is(await inbox.replace(_folder, await _own(), mine, _yes), RemoteWriteEnd.landed, 'the first commit');
+    final landed = await _holds(mine, 'the first commit\'s file');
     await _steps.repeatCommit();
-    final after = await _now();
+    final after = await _own();
     if (after.version != landed.version) throw const _Failed('the repeated commit wrote again');
     await _put(theirs);
     await _steps.repeatCommit();
     await _holds(theirs, 'the later edit');
   }
+
+  static String _lastLine(Uint8List bytes) => const LineSplitter().convert(utf8.decode(bytes)).last;
+
+  Future<void> _deleted() => _byHand('Delete the $inboxFileName in that folder now, by hand.');
+
+  Future<void> _renamed() async {
+    await _create(_next());
+    await _byHand('Rename the $inboxFileName in that folder now, by hand, to any other name.');
+  }
+
+  // A commit for an inbox that a person took away after its session was made.
+  Future<void> _byHand(String ask) async {
+    final found = await _own();
+    _steps.beforeCommit = () async {
+      _out.writeln('$ask Its last line is "${_lastLine(found.bytes)}"; leave any other one as it is. This goes on when it is gone.');
+      final ends = _clock.now().add(_patience);
+      while (!await _isGone()) {
+        if (!_clock.now().isBefore(ends)) throw const _Failed('the file was still there after ten minutes');
+        await _clock.delay(const Duration(seconds: 3));
+      }
+      _written = null;
+    };
+    final mine = await inbox.replace(_folder, found, _next(), _yes);
+    if (await _other.read(_folder) is! RemoteInboxMissing) throw const _Failed('an inbox is there again');
+    if (!mine.wasSent || mine.end == RemoteWriteEnd.landed || mine.end == RemoteWriteEnd.unanswered) {
+      throw _Failed('the commit: ${mine.end.name}');
+    }
+  }
+
+  static const Duration _patience = Duration(minutes: 10);
 
   static bool _same(Uint8List a, Uint8List b) => a.length == b.length && Iterable<int>.generate(a.length).every((i) => a[i] == b[i]);
 }
@@ -231,15 +310,26 @@ final class _Steps extends http.BaseClient {
   final List<http.Request> sent = [];
   Future<void> Function()? beforeCommit;
 
+  // What ended [beforeCommit]: the writer only says that nothing was sent.
+  Object? failure;
+
   void clear() {
     sent.clear();
     beforeCommit = null;
+    failure = null;
   }
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final r = request as http.Request;
-    if (r.url.path.endsWith(':/$inboxFileName')) await beforeCommit?.call();
+    if (r.url.path.endsWith(':/$inboxFileName')) {
+      try {
+        await beforeCommit?.call();
+      } on Exception catch (e) {
+        failure = e;
+        rethrow;
+      }
+    }
     sent.add(r);
     return _inner.send(r);
   }

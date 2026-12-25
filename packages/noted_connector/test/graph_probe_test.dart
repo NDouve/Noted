@@ -35,9 +35,21 @@ void main() {
     await microsoft.close();
   });
 
-  Future<(int, List<String>)> probe([List<String> args = const ['Notes/Probe'], String? id = 'app-id']) async {
-    final out = StringBuffer();
-    final code = await runProbe(args, client, clientId: id, out: out, clock: _NoWait());
+  const inbox = 'Notes/Probe/Inbox.md';
+  final out = StringBuffer();
+
+  // Does what the probe asks for by hand, when it is still the probe's own file.
+  void person() {
+    if (graph.lookup(inbox) case final f? when utf8.decode(f.bytes).contains('Probe ')) {
+      final asked = const LineSplitter().convert('$out').lastWhere((l) => l.contains('Inbox.md'), orElse: () => '');
+      if (asked.startsWith('Delete ')) graph.delete(inbox);
+      if (asked.startsWith('Rename ')) graph.rename(inbox, 'Old.md');
+    }
+  }
+
+  Future<(int, List<String>)> probe({List<String> args = const ['Notes/Probe'], String? id = 'app-id', void Function()? onDelay}) async {
+    out.clear();
+    final code = await runProbe(args, client, clientId: id, out: out, clock: _NoWait(onDelay ?? person));
     for (final secret in [graph.expectedToken, 'device-secret', 'refresh-', 'tempauth', '/upload/']) {
       expect('$out', isNot(contains(secret)));
     }
@@ -53,40 +65,83 @@ void main() {
     final (code, lines) = await probe();
     expect(failed(lines), isEmpty);
     expect(code, 0);
-    expect(lines.where((l) => l.startsWith('ok: ')), hasLength(5));
+    expect(lines.where((l) => l.startsWith('ok: ')), hasLength(7));
     expect(lines.first, contains('ABCD-1234'));
     expect(graph.foreignWrites, isEmpty);
-    expect(graph.lookup('Notes/Probe/Inbox.md'), isNotNull);
+    expect(graph.lookup(inbox), isNull);
+    expect(lines.last, contains('no Inbox.md'));
   });
 
-  for (final (name, change, fails) in <(String, void Function(FakeGraph g), List<String>)>[
-    ('a session that takes a stale version', (g) => g.ignoresCondition.add(WriteStep.session), ['already at the session', 'when the session is made']),
-    ('a commit that takes a stale version', (g) => g.ignoresCondition.add(WriteStep.commit), ['conflictBehavior: fail', 'an edit between']),
+  // The fault starts with the session of that number: with the first of its check.
+  for (final (name, from, change, fails) in <(String, int, void Function(FakeGraph g), String)>[
+    ('a commit that replaces a file that appeared', 1, (g) => g.ignoresCondition.add(WriteStep.commit), 'conflictBehavior: fail'),
+    ('bytes that are published before the commit', 1, (g) => g.ignoresDefer = true, 'conflictBehavior: fail'),
+    ('a session for a new file where one is', 3, (g) => g.ignoresCondition.add(WriteStep.session), 'already at the session'),
+    ('a session that takes a stale version', 5, (g) => g.ignoresCondition.add(WriteStep.session), 'when the session is made'),
+    ('a commit that takes a stale version', 6, (g) => g.ignoresCondition.add(WriteStep.commit), 'an edit between'),
     (
       'a commit that lands twice',
+      8,
       (g) => g
         ..ignoresCondition.add(WriteStep.commit)
         ..keepsSessions = true,
-      ['conflictBehavior: fail', 'an edit between', 'repeated'],
+      'repeated',
     ),
-    ('bytes that are published before the commit', (g) => g.ignoresDefer = true, ['conflictBehavior: fail', 'a stale If-Match', 'an edit between', 'repeated']),
+    ('a commit that brings a deleted file back', 10, (g) => g.ignoresCondition.add(WriteStep.commit), 'was deleted'),
+    ('a commit that brings a renamed file back', 12, (g) => g.ignoresCondition.add(WriteStep.commit), 'was renamed'),
   ]) {
-    test('finds $name', () async {
-      change(graph);
+    test('finds $name, and stops there', () async {
+      graph.onWrite = (step, _) async {
+        if (graph.writes(WriteStep.session).length == from) change(graph);
+      };
       final (code, lines) = await probe();
       expect(code, 1);
-      final found = failed(lines);
-      expect(found, hasLength(fails.length), reason: found.join('\n'));
-      for (final (i, f) in fails.indexed) {
-        expect(found[i], contains(f));
-      }
+      expect(failed(lines).single, contains(fails));
+      final at = lines.indexWhere((l) => l.startsWith('FAILED'));
+      expect(lines.skip(at).where((l) => l.startsWith('ok: ')), isEmpty);
+      expect(lines, contains('Not every check passed: leave --onedrive-filing off.'));
     });
   }
 
+  test('an inbox that somebody else puts there or changes stays as it is, whenever that is', () async {
+    final mine = utf8.encode('# Mine\n');
+    await probe();
+    final all = graph.requests.length;
+    expect(all, greaterThan(50));
+    var kept = 0;
+    for (var i = 1; i <= all; i++) {
+      graph.onRequest = null;
+      for (final path in [inbox, 'Notes/Probe/Old.md']) {
+        if (graph.lookup(path) != null) graph.delete(path);
+      }
+      graph.requests.clear();
+      var here = 0;
+      graph.onRequest = (_) {
+        if (graph.requests.length != i) return;
+        here++;
+        graph.lookup(inbox) == null ? graph.addFile(inbox, mine) : graph.replaceFile(inbox, mine);
+      };
+      final (code, lines) = await probe();
+      if (here == 0) continue;
+      kept++;
+      expect(utf8.decode(graph.lookup(inbox)?.bytes ?? const []), '# Mine\n', reason: 'request $i\n${lines.join('\n')}');
+      expect(lines.last, isNot(startsWith('Delete')), reason: 'request $i');
+      if (i < all) expect(code, 1, reason: 'request $i');
+    }
+    expect(kept, greaterThan(50));
+  });
+
+  test('a person who doesn\'t delete the file ends the checks, and is told what is left', () async {
+    final (code, lines) = await probe(onDelay: () {});
+    expect(code, 1);
+    expect(failed(lines).single, contains('was deleted'));
+    expect(lines.last, startsWith('Delete the Inbox.md in that folder by hand, if its last line is still "Probe '));
+  });
+
   test('writes nothing to a work account, a folder that isn\'t there or one with an inbox', () async {
     graph.addFile('Notes/Mine/Inbox.md', utf8.encode('mine'));
-    expect((await probe(['Notes/None'])).$2.last, contains('no such folder'));
-    expect((await probe(['Notes/Mine'])).$2.last, contains('Choose another folder'));
+    expect((await probe(args: ['Notes/None'])).$2.last, contains('no such folder'));
+    expect((await probe(args: ['Notes/Mine'])).$2.last, contains('Choose another folder'));
     graph.driveType = 'business';
     expect((await probe()).$2.last, contains('isn\'t a personal OneDrive'));
     expect(graph.writes(), isEmpty);
@@ -94,7 +149,7 @@ void main() {
 
   test('asks nobody without a folder and an app id', () async {
     for (final (args, id) in <(List<String>, String?)>[([], 'id'), (['a', 'b'], 'id'), (['--help'], 'id'), (['a'], null), (['a'], ' ')]) {
-      expect((await probe(args, id)).$1, 64);
+      expect((await probe(args: args, id: id)).$1, 64);
     }
     expect([microsoft.forms, graph.requests], [isEmpty, isEmpty]);
   });
@@ -112,11 +167,17 @@ void main() {
 }
 
 final class _NoWait implements Clock {
+  _NoWait(this._onDelay);
+
+  final void Function() _onDelay;
   DateTime _time = DateTime.utc(2026, 12, 24);
 
   @override
   DateTime now() => _time;
 
   @override
-  Future<void> delay(Duration d) async => _time = _time.add(d);
+  Future<void> delay(Duration d) async {
+    _onDelay();
+    _time = _time.add(d);
+  }
 }
