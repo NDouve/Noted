@@ -50,10 +50,22 @@ BlocksResult docxToBlocks(Uint8List bytes, ImportLimits limits, String fileName)
   if (zip.names.where(aside.hasMatch).toList().any((path) => _hasText(part(path)))) left.add(_Left.headers);
   return BlocksResult(read.blocks, [
     if (left.isNotEmpty)
-      '"$fileName": left out ${[
+      leftOutNotice(fileName, [
         for (final l in _Left.values)
-          if (left.contains(l)) l.phrase,
-      ].join('; ')}.',
+          if (left.contains(l))
+            l != _Left.images
+                ? l.phrase
+                : read.pictures == 1
+                ? 'one picture'
+                : '${read.pictures} pictures',
+      ]),
+    if (read.described > 0)
+      switch ((read.described, read.pictures)) {
+        (1, 1) => 'The description of the picture was kept.',
+        (1, _) => 'The description of one picture was kept.',
+        (final n, final all) when n == all => 'The descriptions of the pictures were kept.',
+        (final n, _) => 'The descriptions of $n pictures were kept.',
+      },
     if (read.cutColumns) '"$fileName": table columns past $docxMaxColumns were left out.',
     if (read.longCells) '"$fileName": long cells were shortened.',
   ]);
@@ -78,7 +90,7 @@ Iterable<XmlElement> _under(XmlElement e, String name) sync* {
 
 /// What a note leaves out of a Word document, in the order it is told.
 enum _Left {
-  images('images (their descriptions stay)'),
+  images('pictures'),
   objects('embedded objects'),
   equations('the layout of equations'),
   symbols('characters of a symbol font'),
@@ -221,6 +233,9 @@ class _DocxReader {
   final ImportLimits _limits;
   final _Lists _lists;
   final Set<_Left> left;
+
+  /// How many pictures were left out, and how many of them left a description.
+  int pictures = 0, described = 0;
 
   final List<Map<String, Object?>> blocks = [];
   bool cutColumns = false;
@@ -384,6 +399,7 @@ class _DocxReader {
     _boxes.addAll(boxes);
     if (boxes.isNotEmpty && _under(e, 'blip').isEmpty && _under(e, 'imagedata').isEmpty) return;
     left.add(_Left.images);
+    pictures++;
     String? said;
     for (final (name, attribute) in const [('docPr', 'descr'), ('docPr', 'title'), ('shape', 'alt')]) {
       for (final p in _under(e, name)) {
@@ -391,6 +407,7 @@ class _DocxReader {
         if (text.isNotEmpty) said ??= text;
       }
     }
+    if (said != null) described++;
     add(said == null ? '[image]' : '[image: $said]');
   }
 

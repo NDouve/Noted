@@ -102,7 +102,7 @@ BlocksResult sheetsToBlocks(List<SheetData> sheets, ImportLimits limits, String 
     if (colsCut.isNotEmpty) 'columns past ${limits.columns}${where(colsCut)}',
   ];
   return BlocksResult(blocks, [
-    if (parts.isNotEmpty) '"$fileName": left out ${parts.join('; ')}.',
+    if (parts.isNotEmpty) leftOutNotice(fileName, parts),
     if (longCells) '"$fileName": long cells were shortened.',
     ?plainFormatsNotice(fileName, sheets),
   ]);

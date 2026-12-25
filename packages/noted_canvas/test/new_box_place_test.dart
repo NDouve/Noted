@@ -199,6 +199,25 @@ void main() {
     expect(s.view!.scale, 2);
   });
 
+  testWidgets('a box larger than the view shows its start on an empty page too', (t) async {
+    final s = await pump(t);
+    s.zoomTo(3);
+    await t.pump();
+    await s.commands.invoke('test.large');
+    await t.pump();
+    await t.pump();
+    final inserted = s.view!.toScreen(rect(0).topLeft);
+    c.undo();
+    await s.insertImportInto(s.captureImportTarget(null)!, [_file('a')]);
+    await t.pump();
+    await t.pump();
+    final imported = s.view!.toScreen(rect(0).topLeft);
+    for (final at in [inserted, imported]) {
+      expect(at.dx, inInclusiveRange(0, 100));
+      expect(at.dy, inInclusiveRange(0, 100));
+    }
+  });
+
   testWidgets('files with no point given: the first is centred, all are clear of each other', (t) async {
     final s = await pump(t);
     final at = centre(s);
