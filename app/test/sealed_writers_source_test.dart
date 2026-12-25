@@ -158,12 +158,12 @@ const Map<String, (int, String)> _callers = {
     'alt text merged into a changed box: returns before it when the shown or current record is sealed',
   ),
   'packages/boxes/code/lib/src/code_editor_box.dart|commit': (
-    3,
-    'BoxContext.commit: read-only binding; CanvasController.commit refuses (null: the editor reports the refusal and keeps its text, _write)',
+    4,
+    'BoxContext.commit: read-only binding, and over a box sealed since, the host records the edit in it (commitOver); CanvasController.commit refuses (null: the editor reports the refusal and keeps its text, _write)',
   ),
   'packages/boxes/code/lib/src/code_editor_box.dart|editBox': (
-    2,
-    'editBox refuses a sealed record (null): the editor reports it (_refused) and ends the session without an undo step; a sealed box opens no editor (read-only binding)',
+    3,
+    'editBox refuses a sealed record (null), or records in it an edit made before the seal: the editor reports it (_refused) and ends the session without an undo step; a sealed box opens no editor (read-only binding)',
   ),
   'packages/boxes/code/lib/src/text_file_module.dart|commitBox': (
     1,
