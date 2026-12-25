@@ -228,6 +228,31 @@ void main() {
     await s.insertFiles([_file('a')]);
     expect((rect(2).topLeft - at).distance, lessThan(0.1), reason: 'its corner is in the middle');
   });
+
+  testWidgets('on an inked page a new box stays in the view, clear of the other boxes', (t) async {
+    final s = await pump(t);
+    final ink = BoxRecord.create(
+      id: 'ink',
+      typeId: 'noted.drawing',
+      dataVersion: 1,
+      bounds: const Bounds(-1000, -1000, 5000, 5000),
+      data: RawJson.encode({}),
+      snapshotText: '',
+      rev: 'r',
+    );
+    c.insertBox(ink);
+    await t.pump();
+    final (view, at) = (s.view, centre(s));
+    await s.commands.invoke('test.insert');
+    await t.pump();
+    await t.pump();
+    expect(rect(1).center, within(distance: 1, from: at));
+    expect(s.view, view);
+    await s.commands.invoke('test.insert');
+    await t.pump();
+    expect(rect(2).overlaps(rect(1)), isFalse);
+    expect(rect(2).top, rect(1).bottom + newBoxGap);
+  });
 }
 
 Size viewSize(PageCanvasState s) {

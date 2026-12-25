@@ -12,11 +12,20 @@ import 'geometry.dart';
 /// Space left between a new box and the box it was moved clear of.
 const double newBoxGap = 16;
 
+// The Drawing module's type id. The canvas can't import the module.
+const String _drawingType = 'noted.drawing';
+
 /// Where a new box meant for [at] goes on [page]: there if it would lie on no
 /// other box, else straight below or straight right of what is in the way,
 /// whichever is nearer (below when they are equal).
+///
+/// Drawing boxes don't count: one can span the whole page with little ink in
+/// it, and the new box would go beyond all of it.
 Bounds freePlaceFor(NotedPage page, Bounds at) {
-  final taken = [for (final n in page.nodes) ?n.bounds?.rect];
+  final taken = [
+    for (final n in page.nodes)
+      if (n is! BoxRecord || n.typeId != _drawingType) ?n.bounds?.rect,
+  ];
   final start = at.rect;
   // Each step clears at least one box for good, so this ends.
   double step(double Function(Rect hit) edge, Rect Function(double by) moved) {
