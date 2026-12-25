@@ -957,7 +957,10 @@ extension NotebookFolders on Notebook {
       final chosen = await _chosenAt(from, to);
       if (chosen == null) return; // one of them can't be read now
       final recovery = await _keptNow();
-      if (recovery == null) return;
+      if (recovery == null) {
+        section._findWait = wait();
+        return;
+      }
       await _binderSeam('find-kept-read', to);
       var kept = recovery.kept;
       var carried = const <_Rekey>[];
@@ -985,7 +988,11 @@ extension NotebookFolders on Notebook {
       _syncWatchers();
       await icloud?.bookmarkCreated(to);
       await _saveSettings();
-      await _settleRekeys(carried, {for (final k in carried) k.id});
+      if (_recovery case final rec? when carried.isNotEmpty) {
+        final files = {for (final e in rec.indexEntries) e.gen: e.file.path};
+        _carriedKept.addAll([for (final k in carried) (key: k, file: files[k.freshGen]!, to: to, id: id)]);
+        await _settleCarried(rec);
+      }
       await _binderBack(to);
       _holdPlaces(places, to);
       _cloudReleased(from);
@@ -1046,6 +1053,10 @@ extension NotebookFolders on Notebook {
       for (final c in copies) {
         final e = entries.firstWhere((e) => _sameEdit(c, e));
         if (!await rec.transaction((tx) => tx.verify(e))) return null;
+        // It may have landed there while the list could not be saved: it is not merged as a new edit then.
+        if (c.landed case final m? when !m.done && e.landed == null) {
+          if (await rec.transaction((tx) => tx.mark(e, m)) != LandedMarkOutcome.published) return null;
+        }
         await _deleteEntry(rec, c);
       }
       if (of(to).isNotEmpty || _disposed) return null;
@@ -1076,6 +1087,24 @@ extension NotebookFolders on Notebook {
     });
   }
 
+  // The old entries of [_carryKept] go once the list on disk names the folder the binder is in, or
+  // the copy has landed. Before that a stop would leave the list at the old folder with nothing kept for it.
+  Future<void> _settleCarried(RecoveryStore rec) async {
+    for (final c in [..._carriedKept]) {
+      final index = rec.indexEntries;
+      final copy = index.any((e) => e.gen == c.key.freshGen);
+      // A copy that a listing only couldn't read is still there.
+      if (!copy && File(c.file).existsSync() && !index.any((e) => e.file.path == c.file)) continue;
+      final landed = !copy || rec.isLanded(c.key.freshGen);
+      if (!landed && !_listSaved(c.to, c.id)) continue;
+      if (_disposed || !_carriedKept.remove(c)) continue;
+      landed ? await _deleteEntry(rec, c.key.old) : await _settleRekeys([c.key], {c.key.id});
+    }
+  }
+
+  // Whether the binder list on disk has the binder [id] in the folder [path].
+  bool _listSaved(String path, String? id) => bindersFile == null || _savedIds[Notebook._key(path)] == id;
+
   // Deletes [e], kept for a folder that is neither listed nor there, when the folder its page is
   // listed in keeps an exact copy: a stop between the two halves of [_carryKept] left both, and the
   // edit would hold the old folder's name for ever. True when it is gone. The caller holds the page.
@@ -1083,6 +1112,7 @@ extension NotebookFolders on Notebook {
     try {
       final listed = _loc[e.pageId];
       if (listed == null || _isLocked(listed) || _locOfFolder(e.folder) != null || Directory(e.folder).existsSync()) return false;
+      if (_binders.containsKey(listed) && !_listSaved(listed, _binderIds[Notebook._key(listed)])) return false; // see [_settleCarried]
       final copies = [
         for (final o in rec.entriesFor(_normalizePath(_storeOf(listed).directory.path), e.pageId))
           if (_sameEdit(o, e)) o,

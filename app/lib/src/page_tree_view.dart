@@ -810,7 +810,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       padding: EdgeInsets.only(left: 36, right: m.space3, top: b.other == null ? m.space2 : m.space1, bottom: m.space1),
       child: Text(
         'Changes to $pages ${pages == 1 ? 'page' : 'pages'} kept'
-        '${b.missing ? '. They are saved when its folder is back under the name "${b.path.split(RegExp(r'[\\/]')).last}".' : ''}',
+        '${b.missing && !_nb.isPullOnlyLocation(b.path) ? '. They are saved when its folder is back where it was, as "${b.path.split(RegExp(r'[\\/]')).last}".' : ''}',
         style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
     );

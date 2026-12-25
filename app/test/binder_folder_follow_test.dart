@@ -16,7 +16,7 @@ import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/notebook.dart';
-import 'package:noted/src/recovery_store.dart' show RecoveryEntry;
+import 'package:noted/src/recovery_store.dart' show RecoveryEntry, RecoveryLanded;
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
@@ -192,6 +192,19 @@ void main() {
       expect(byId(nb, id).missing, isTrue);
       busy = false;
       expect(await ticks(3), 1);
+      expect(last(byId(nb, id).path), 'New');
+    });
+
+    test('is looked for less often too while recovery can\'t be read', () async {
+      final newer = File('${root.path}${sep}app${sep}recovery${sep}eeeeeeeeeeeeeeee-0.entry')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{"format": 3}');
+      Directory('${root.path}${sep}gone').renameSync(at('New'));
+      expect(await ticks(3), 1);
+      expect(await ticks(9), 1, reason: 'then not for 12 s');
+      expect(byId(nb, id).missing, isTrue);
+      newer.deleteSync();
+      await nb.checkFolders();
       expect(last(byId(nb, id).path), 'New');
     });
 
@@ -696,6 +709,86 @@ void main() {
       expect(entries(), isEmpty, reason: 'an old entry left would be merged again, and keep the old name taken');
       await nb.open(t.page);
       expect(nb.readOnlyReason, isNull);
+    });
+
+    group('the list can\'t be saved', () {
+      late Set<String> refused;
+      late ({Notebook nb, String page, String sub, String id}) t;
+
+      setUp(() async {
+        t = await started();
+        await keep(t, t.page, 'Kept');
+        renameOnDisk('Old', 'New');
+        refused = {'binders.json.tmp'};
+        registerCoordinator(root.path, _Refuser((w) => w.intents.any((i) => refused.any(i.path.endsWith))));
+      });
+
+      Future<void> startAgain() async {
+        await close(t.nb);
+        expect(listedOnDisk(), contains('Old'));
+        unregisterCoordinator(root.path);
+        final nb = make();
+        await nb.load();
+        await nb.checkFolders();
+        expect(last(byId(nb, t.id).path), 'New');
+      }
+
+      test('the edit lands, its old entry goes with it, and a start does not merge it again', () async {
+        await t.nb.checkFolders();
+        expect((last(byId(t.nb, t.id).path), titleNow(t.page)), ('New', 'Kept'));
+        expect(entries(), isEmpty);
+        await t.nb.rename(t.page, 'Later');
+        await startAgain();
+        expect(titleNow(t.page), 'Later');
+      });
+
+      test('and the page can\'t be written: both entries stay, also over a start, and the edit lands once', () async {
+        refused.add('${t.page}.canvas');
+        await t.nb.checkFolders();
+        await t.nb.recoverNowForTest();
+        await t.nb.checkFolders();
+        expect(keptFor(), ['New', 'Old']);
+        await startAgain();
+        expect(titleNow(t.page), 'Kept');
+        expect(entries(), isEmpty);
+      });
+
+      test('and the copy is discarded: its old entry goes at the next look', () async {
+        refused.add('${t.page}.canvas');
+        await t.nb.checkFolders();
+        final rec = t.nb.recoveryStoreForTest!;
+        await rec.transaction((tx) => tx.delete(rec.indexEntries.singleWhere((e) => last(e.folder) == 'New')));
+        await t.nb.checkFolders();
+        expect(entries(), isEmpty, reason: 'or a start would bring back what was discarded');
+      });
+
+      test('and it landed but could not be settled: the next start copies the entry with that mark', () async {
+        final e = t.nb.recoveryStoreForTest!.indexEntries.single;
+        final mark = RecoveryLanded.settle(out: e.pageText);
+        await t.nb.recoveryStoreForTest!.transaction(
+          (tx) => tx.write(folder: at('New'), page: e.page, baseText: e.baseText, time: DateTime.now(), freshSlot: true, landed: mark),
+        );
+        RecoveryLanded? copied;
+        t.nb.binderHook = (point, _) async {
+          if (point != 'find-kept-carried') return;
+          copied = t.nb.recoveryStoreForTest!.indexEntries.singleWhere((x) => last(x.folder) == 'New').landed;
+        };
+        await t.nb.checkFolders();
+        expect(copied, mark);
+      });
+
+      test('and the page can\'t be written: the old entry goes once the list is saved', () async {
+        refused.add('${t.page}.canvas');
+        await t.nb.checkFolders();
+        refused.remove('binders.json.tmp');
+        await t.nb.addBinder((Directory(at('Fourth'))..createSync()).path);
+        await t.nb.checkFolders();
+        expect(keptFor(), ['New']);
+        refused.clear();
+        await t.nb.recoverNowForTest();
+        expect(titleNow(t.page), 'Kept');
+        expect(entries(), isEmpty);
+      });
     });
 
     test('its binder file went first and an edit is kept: the edit stays with the old folder', () async {

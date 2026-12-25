@@ -1030,7 +1030,7 @@ void main() {
       await busyRetry(() async => folder.renameSync(awayFrom(folder.path)));
     });
     await until(tester, () => find.byKey(ValueKey('binder-kept-$path')).evaluate().isNotEmpty, what: 'the row under the binder');
-    expect(find.text('Changes to 1 page kept. They are saved when its folder is back under the name "Away".'), findsOneWidget);
+    expect(find.text('Changes to 1 page kept. They are saved when its folder is back where it was, as "Away".'), findsOneWidget);
     await finish(tester);
   });
 

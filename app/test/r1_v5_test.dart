@@ -839,6 +839,8 @@ void main() {
       expect(textOf(w.pageFile(id)), isNot(contains(x)));
       expect(w.recFiles(), hasLength(1));
       expect(nb.supersededCountForTest, 1);
+      expect(nb.recoveryStoreForTest!.indexEntries.map((e) => e.folder), [w.pages.path], reason: 'its entry is still there');
+      expect(nb.heldPagesFor(w.pages.path), 0, reason: 'its text is saved');
       expect(nb.recoveryStoreForTest!.landedEntries, isEmpty, reason: 'superseded is not landed: no unchecked delete');
       return (nb, id, x);
     }
