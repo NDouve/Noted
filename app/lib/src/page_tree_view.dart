@@ -272,8 +272,8 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       rows.add(_binderHeader(context, b, headerOf[b.path], look));
       if (b.other != null) rows.add(_otherBinderRow(context, b));
       if (b.available && !b.missing && b.other == null) rows.add(_inboxRow(context, b));
-      // A held folder's unsaved edits are kept in recovery: said under its reason.
-      final kept = b.hold == null ? 0 : _nb.heldPagesFor(b.path);
+      // The unsaved edits of a held folder, or of one that is gone, are kept in recovery: said under its reason.
+      final kept = b.hold == null && !b.missing ? 0 : _nb.heldPagesFor(b.path);
       if (kept > 0) rows.add(_keptRow(context, b, kept));
       copies.addAll([for (final r in _nb.binderCopyRows(b)) (b, r)]);
       // A binder whose folder is away keeps its pages listed, greyed.
@@ -802,14 +802,15 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     );
   }
 
-  // How many pages of a held binder folder have changes kept in recovery.
+  // How many pages of a binder folder that is held, or gone, have changes kept in recovery.
   Widget _keptRow(BuildContext context, BinderSection b, int pages) {
     final m = NotedMetrics.of(context);
     return Padding(
       key: ValueKey('binder-kept-${b.path}'),
       padding: EdgeInsets.only(left: 36, right: m.space3, top: b.other == null ? m.space2 : m.space1, bottom: m.space1),
       child: Text(
-        'Changes to $pages ${pages == 1 ? 'page' : 'pages'} kept',
+        'Changes to $pages ${pages == 1 ? 'page' : 'pages'} kept'
+        '${b.missing && !_nb.isPullOnlyLocation(b.path) ? '. They are saved when its folder is back where it was, as "${b.path.split(RegExp(r'[\\/]')).last}".' : ''}',
         style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
     );

@@ -2955,6 +2955,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // (by the key of the listed folder) and where an unavailable one went.
   Map<String, List<String>> _alsoIn = const {};
   Map<String, List<String>> _movedTo = const {};
+  // Folders seen in this session with the id of a listed binder whose own folder was there too, by
+  // key, with that id: copies, not that folder under another name (see [_carryKept]).
+  final Map<String, String> _knownCopies = {};
+  // Kept edits that [_carryKept] copied and whose old entries are still there, with the copy's file (see [_settleCarried]).
+  final List<({_Rekey key, String file, String to, String id})> _carriedKept = [];
   // Ids found in more than one folder in the last pass, with those folders.
   Map<String, ({String title, List<String> folders})> _duplicateIds = const {};
   // Binders recorded as removed by the first pass of an upgrade, shown this
@@ -3353,14 +3358,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// listed under "Can't open", not counted as an edit that will be saved).
   bool isKeptEdit(RecoveryEntry e) => !_consumedCopies.containsKey(e.gen) && !_isHeldAi(e);
 
-  /// How many pages have changes kept in recovery for the folder [path].
+  /// How many pages have changes kept in recovery for the folder [path] that are not saved yet.
   int heldPagesFor(String path) {
     final rec = _recovery;
     if (rec == null) return 0;
     final key = _key(path);
     return {
       for (final e in rec.indexEntries)
-        if (_key(e.folder) == key && isKeptEdit(e)) e.pageId,
+        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.gen) && !_superseded.containsKey(e.gen)) e.pageId,
     }.length;
   }
 
@@ -18494,6 +18499,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final id = e.pageId;
         if (_isBusy(id) || _deleteHolds(id) || _isEditableOpen(id)) continue; // a held page replays after the hold (B10)
         final loc = _locOfFolder(e.folder);
+        if (loc == null && _loc.containsKey(id)) {
+          _busy[id] = _busyReplaying;
+          try {
+            await _dropCarried(rec, e);
+          } finally {
+            _free(id, _busyReplaying);
+          }
+        }
         if (loc == null || _isLocked(loc) || (onlyLoc != null && loc != onlyLoc)) continue;
         if (_noteUnadoptable(e)) continue;
         if (_superseded.containsKey(e.gen)) {
@@ -18522,8 +18535,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (rec == null) return true;
     if (_lockProblem() != null) return false;
     var all = true;
+    // First what a stop left of carrying an entry: it goes while its copy is still there.
+    final carried = {for (final c in _carriedKept) c.key.old.gen}; // the copy is replayed
     for (final e in [...rec.entriesOfPage(id)]) {
-      if (rec.isLanded(e.gen)) continue;
+      if (_locOfFolder(e.folder) == null) await _dropCarried(rec, e);
+    }
+    for (final e in [...rec.entriesOfPage(id)]) {
+      if (rec.isLanded(e.gen) || carried.contains(e.gen)) continue;
       final loc = _locOfFolder(e.folder);
       if (loc == null || _isLocked(loc)) {
         all = false;
@@ -18549,6 +18567,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final path = _entryPath(e);
     try {
       if (await _recoverEntry(rec, e, loc)) {
+        await _settleCarried(rec);
         _replayProblems.remove(key);
         _replayHardFailure.remove(e.pageId);
         // The notice goes once the last kept entry of the page has replayed.
@@ -24900,6 +24919,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (at != null) {
         final others = paths.where((p) => _key(p) != _key(at)).toList();
         if (others.isEmpty) return;
+        if (File('$at$sep$binderFileName').existsSync()) _knownCopies.addAll({for (final p in others) _key(p): id});
         ((_binders[at]?.available ?? false) ? alsoIn : movedTo)[_key(at)] = others;
         return;
       }
@@ -25718,6 +25738,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await _landKeptAssets(rec);
       if (!_disposed) notifyListeners();
     }
+    if (rec != null && !_disposed) await _settleCarried(rec);
     if (!_disposed) await _strayCheck(); // O
     if (!_disposed) await _retryOwed(); // what an Undo could not put back (in this session)
     if (!_disposed) await _scanAside(); // kept attachments of listed pages
