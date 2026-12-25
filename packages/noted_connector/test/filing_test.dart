@@ -547,6 +547,7 @@ void main() {
     test('the upload address gets no token, and Graph the token on every request', () async {
       await start();
       await d.file('Ours', 'e');
+      expect(steps(), whole);
       for (final w in d.graph.writes()) {
         expect(w.authorization, w.step == WriteStep.upload ? isNull : 'Bearer ${d.graph.expectedToken}', reason: w.step!.name);
       }
