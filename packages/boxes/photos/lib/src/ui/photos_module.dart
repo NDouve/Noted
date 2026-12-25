@@ -73,10 +73,12 @@ final class PhotosModule extends BoxModule<PhotosData> {
     );
   }
 
-  /// What a picture of the box [boxId] shows of [data]: the comparison the user
-  /// has in that box, or else what the page shows.
+  /// What a picture of the box [boxId] shows of [data]: what its export loaded
+  /// the photos of, or else the comparison the user has in that box, or else what
+  /// the page shows.
   @visibleForTesting
   PhotosSubject subjectOf(String boxId, PhotosData data) {
+    if (exported.subjectOf(data) case final loaded?) return loaded;
     final session = _sessions[boxId];
     return (session == null ? null : PhotosSubject.comparisonOf(session, data)) ?? PhotosSubject.ofPage(data);
   }
@@ -123,8 +125,10 @@ final class PhotosModule extends BoxModule<PhotosData> {
         final state = await exported.hold(photo, context.attachments, longSide: longSide);
         state == PhotoPictureState.shown ? held.add(photo) : missing[photo.id] = state;
       }
+      exported.show(data, subject);
       png = await context.renderView();
     } finally {
+      exported.showNoMore(data, subject);
       drawn = exported.takeDrawn(data);
       for (final photo in held) {
         exported.release(photo, longSide: longSide);

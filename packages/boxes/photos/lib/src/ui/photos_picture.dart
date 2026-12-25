@@ -60,6 +60,7 @@ final class PhotosSubject {
 final class ExportedPhotos {
   final Map<(String, int), (ui.Image, int)> _held = {};
   final Map<PhotosData, PhotosSubject?> _drawn = Map.identity();
+  final Map<PhotosData, PhotosSubject> _loaded = Map.identity();
 
   /// How many pictures there are.
   @visibleForTesting
@@ -111,6 +112,18 @@ final class ExportedPhotos {
       image.dispose();
     }
   }
+
+  /// The photos of [subject] are loaded for an export of [data]. Its view shows
+  /// them until [showNoMore], also when the user goes to other photos meanwhile.
+  void show(PhotosData data, PhotosSubject subject) => _loaded[data] = subject;
+
+  /// Ends one [show]; that of a later export stays.
+  void showNoMore(PhotosData data, PhotosSubject subject) {
+    if (identical(_loaded[data], subject)) _loaded.remove(data);
+  }
+
+  /// What the photos of an export of [data] are loaded for; null for none.
+  PhotosSubject? subjectOf(PhotosData data) => _loaded[data];
 
   /// The view for an export of [data] is made, and shows [subject].
   void draws(PhotosData data, PhotosSubject subject) => _drawn[data] = subject;

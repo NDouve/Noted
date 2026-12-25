@@ -86,7 +86,7 @@ void main() {
   });
 
   /// The box `b` compares two photos.
-  void compare(PhotosModule module, {CompareMode mode = CompareMode.sideBySide, String after = 'b'}) =>
+  PhotosSession compare(PhotosModule module, {CompareMode mode = CompareMode.sideBySide, String after = 'b'}) =>
       module.sessionOf('b')
         ..mode = mode
         ..sides[_before] = 'a'
@@ -131,7 +131,10 @@ void main() {
         final data = _house(embedded: embedded), there = <List<String>>[];
         await export(data, () {
           draw(data);
-          there.add([for (final photo in data.photos) if (module.exported[photo] != null) photo.id]);
+          there.add([
+            for (final photo in data.photos)
+              if (module.exported[photo] != null) photo.id,
+          ]);
           return png;
         });
         expect(there, [
@@ -150,7 +153,10 @@ void main() {
       for (final boxId in ['never', 'unseen']) {
         final file = await export(data, () {
           draw(data, boxId: boxId);
-          there.addAll([for (final photo in data.photos) if (module.exported[photo] != null) photo.id]);
+          there.addAll([
+            for (final photo in data.photos)
+              if (module.exported[photo] != null) photo.id,
+          ]);
           return png;
         });
         expect((module.subjectOf(boxId, data).pair, file!.notice), (null, null));
@@ -158,6 +164,30 @@ void main() {
       expect((there.toList().join(), images.made), ('c', 2));
       // Also when the host says nothing of the box.
       expect(await notice(data), isNull);
+    });
+
+    test('are those the view shows, whatever the user goes to while they load', () async {
+      final leave = <String, void Function(PhotosSession session)>{
+        'another photo': (session) => session.sides[_after] = 'c',
+        'one photo': (session) => session.mode = CompareMode.single,
+      };
+      for (final MapEntry(key: name, value: go) in leave.entries) {
+        final session = compare(module), data = _house();
+        var views = 0;
+        await export(data, () {
+          draw(data);
+          if (++views == 1) go(session);
+          if (views == 2) {
+            final shown = module.subjectOf('b', data).photos;
+            expect([for (final photo in shown) photo.id], ['a', 'b'], reason: name);
+            expect(shown.map((photo) => module.exported[photo]), everyElement(isNotNull), reason: name);
+          }
+          return png;
+        });
+        expect(views, 2);
+        // The next export is of what the user has now.
+        expect(module.subjectOf('b', data).photos.map((photo) => photo.id), isNot(['a', 'b']), reason: name);
+      }
     });
 
     test('are freed when the view fails, or there is none', () async {
