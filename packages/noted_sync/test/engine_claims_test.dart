@@ -699,6 +699,18 @@ void _cases(RemoteKind kind) {
       expect(h.read('B1/b.canvas'), 'B edited here');
     });
 
+    renameTest('the new folder exchanged and the old one gone after the move is written: the kept copy is not put back into the other folder, and stays kept', () async {
+      await pulled();
+      at('movingWritten', () {
+        exchange('B2');
+        dir('B1').deleteSync(recursive: true);
+      });
+      await h.round();
+      expect(h.tree(), isEmpty);
+      expect(h.stateFiles('keep'), hasLength(1));
+      expect(journal()['moving'], isNotNull);
+    });
+
     renameTest('exchanged during a later download: the file there is not replaced, nor its leftovers swept', () async {
       seedBinder();
       await h.round();
