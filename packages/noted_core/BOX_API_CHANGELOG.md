@@ -8,6 +8,15 @@ version.
 
 Versions are listed newest first.
 
+## 0.35 — 2026-12-25
+- `BoxCodec.snapshotPicture(D data)` (lane model, default null): the picture snapshot 0035 allows, PNG bytes shown where the box can't run, with `snapshotText` as its description. `createBox` and `commitBox` ask for it on every content write and store it as `noted.picture`, base64, beside `noted.data` under the same `rev`; a write without one removes the key. More than 64 KiB (`boxPictureMaxBytes`), a side over 1,024 px (`boxPictureMaxSide`), bytes that aren't a PNG (`isBoxPicture`) or a throw count as null.
+- `BoxRecord.picture` (the stored base64 text, unchecked) and `rawPicture`, `decodeBoxPicture` and `encodeBoxPicture`; `BoxRecord.create` and `withContent` gain the optional `picture`, the value as stored.
+- `UnsupportedBoxView.picture` in noted_canvas (optional): shown in place of the text when it can be.
+- Saved format: `noted.picture` is an optional header key, so the page format stays 1 and older builds keep it (file-format 4.1 to 4.3).
+- Additive: a member with a default and optional parameters, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.31 module must be rebuilt for 0.35. Decided by the PM under delegated authority.
+
+0.32 to 0.34 are other lanes' and aren't on this branch.
+
 ## 0.31 — 2026-12-24
 - `OfferedFile` in noted_canvas (lane map, host changes): a file the user picked or dropped that hasn't been read: `name`, `length` in bytes and `read()`.
 - `CanvasController.addFileTaker(String boxId, FileTaker take)` and `removeFileTaker(String boxId, FileTaker take)`, with `FileTaker` (`Future<void> Function(List<OfferedFile> files)`): while box `boxId` is in Focus view on a page that can be changed, files dropped on the canvas go to `take`, the one registered last, and nothing is imported. Without one a drop imports files as before.

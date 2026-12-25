@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
@@ -310,6 +311,8 @@ class _BoxHostState extends State<BoxHost> {
           BoxRecord() => node.snapshotText,
           ForeignNode() => node.text ?? '',
         },
+        // Never for an encrypted box, whatever its header holds (invariant 3).
+        picture: node is BoxRecord && !isEncryptedBox(node) ? node.picture : null,
         label: node is BoxRecord
             ? (widget.disallowedTypes.contains(node.typeId)
                   ? 'Not allowed on this page'
@@ -972,20 +975,46 @@ class DashedOutlinePainter extends CustomPainter {
 }
 
 /// A box shown from its saved snapshot because this device can't run it.
-class UnsupportedBoxView extends StatelessWidget {
+class UnsupportedBoxView extends StatefulWidget {
   const UnsupportedBoxView({
     super.key,
     required this.text,
     required this.label,
+    this.picture,
   });
 
   final String text;
   final String label;
 
+  /// The box's picture snapshot as stored ([BoxRecord.picture]), shown instead
+  /// of [text], which then describes it. [text] shows when there is none or it
+  /// can't be shown.
+  final String? picture;
+
+  @override
+  State<UnsupportedBoxView> createState() => _UnsupportedBoxViewState();
+}
+
+class _UnsupportedBoxViewState extends State<UnsupportedBoxView> {
+  // Decoded once for each stored picture, not on every build.
+  late Uint8List? _png = decodeBoxPicture(widget.picture);
+
+  @override
+  void didUpdateWidget(UnsupportedBoxView old) {
+    super.didUpdateWidget(old);
+    if (widget.picture != old.picture) _png = decodeBoxPicture(widget.picture);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final metrics = NotedMetrics.of(context);
+    final png = _png;
+    final text = Text(
+      widget.text,
+      overflow: TextOverflow.fade,
+      style: theme.textTheme.bodyMedium,
+    );
     return DecoratedBox(
       // The frame (fill and border) comes from the host.
       decoration: BoxDecoration(
@@ -997,7 +1026,7 @@ class UnsupportedBoxView extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              label,
+              widget.label,
               style: theme.textTheme.labelSmall?.copyWith(
                 fontStyle: FontStyle.italic,
                 color: theme.colorScheme.onSurfaceVariant,
@@ -1005,11 +1034,18 @@ class UnsupportedBoxView extends StatelessWidget {
             ),
             SizedBox(height: metrics.space1),
             Expanded(
-              child: Text(
-                text,
-                overflow: TextOverflow.fade,
-                style: theme.textTheme.bodyMedium,
-              ),
+              child: png == null
+                  ? text
+                  : SizedBox.expand(
+                      child: Image.memory(
+                        png,
+                        fit: BoxFit.contain,
+                        filterQuality: FilterQuality.medium,
+                        gaplessPlayback: true,
+                        semanticLabel: widget.text,
+                        errorBuilder: (_, _, _) => text,
+                      ),
+                    ),
             ),
           ],
         ),
