@@ -45,6 +45,10 @@ import 'toolbar_placeholders.dart';
 /// Auto-pan during a tool session: the edge zone, in screen pixels.
 const double autoPanEdge = 40;
 
+/// The outer part of [autoPanEdge] in which a pen or a finger pans also toward
+/// a side where the page has nothing further.
+const double autoPanTouchBand = 16;
+
 /// Auto-pan speed (screen pixels per second) at the very edge, and the cap
 /// once the pointer is far past it.
 const double autoPanSpeedAtEdge = 600;
@@ -1352,7 +1356,7 @@ class PageCanvasState extends State<PageCanvas>
         g != null &&
         view != null &&
         !_filled &&
-        _autoPanVelocity(e.localPosition, g.viewport, view) != Offset.zero;
+        _autoPanVelocity(e, g.viewport, view) != Offset.zero;
     final ticker = _autoPan ??= createTicker(_autoPanTick);
     if (moving && !ticker.isActive) {
       _lastTick = Duration.zero;
@@ -1364,13 +1368,19 @@ class PageCanvasState extends State<PageCanvas>
 
   /// Screen pixels per second to pan, per axis, toward the edges [local]
   /// is near or past.
-  Offset _autoPanVelocity(Offset local, Size viewport, CanvasView view) {
-    // [before] and [after]: the page goes on past that end of the view. The
-    // last pixel counts as the edge: a pointer can't pass the screen's.
+  Offset _autoPanVelocity(PointerEvent e, Size viewport, CanvasView view) {
+    final local = e.localPosition;
+    // What counts as the edge itself. A mouse gets to the last pixel, but can't
+    // pass the screen's; a pen or a finger may never get that near the bezel.
+    final band = switch (e.kind) {
+      PointerDeviceKind.touch || PointerDeviceKind.stylus || PointerDeviceKind.invertedStylus => autoPanTouchBand,
+      _ => 1.0,
+    };
+    // [before] and [after]: the page goes on past that end of the view.
     double axis(double p, double extent, bool before, bool after) {
-      if (p < autoPanEdge) return before || p < 1 ? -_autoPanSpeed(autoPanEdge - p) : 0;
+      if (p < autoPanEdge) return before || p < band ? -_autoPanSpeed(autoPanEdge - p) : 0;
       if (p > extent - autoPanEdge) {
-        return after || p >= extent - 1 ? _autoPanSpeed(p - (extent - autoPanEdge)) : 0;
+        return after || p >= extent - band ? _autoPanSpeed(p - (extent - autoPanEdge)) : 0;
       }
       return 0;
     }
@@ -1421,7 +1431,7 @@ class PageCanvasState extends State<PageCanvas>
     }
     final dt = elapsed - _lastTick;
     _lastTick = elapsed;
-    final v = _autoPanVelocity(e.localPosition, g.viewport, view);
+    final v = _autoPanVelocity(e, g.viewport, view);
     if (v == Offset.zero) {
       _autoPan?.stop();
       return;
