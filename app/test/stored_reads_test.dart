@@ -104,7 +104,8 @@ const Map<String, _Allowed> _allowed = {
   // The in-app pull's private folder (nothing evicts there).
   'packages/noted_sync/lib/src/pull_engine.dart::PullEngine._quick::openRead': (count: 1, reason: _pullPrivate),
   'packages/noted_sync/lib/src/pull_engine.dart::PullEngine._confirmMoving::copy': (count: 1, reason: _pullPrivate),
-  'packages/noted_sync/lib/src/pull_engine.dart::PullEngine._repath::copy': (count: 2, reason: _pullPrivate),
+  // Two of the three copy a journal record in memory, not a file.
+  'packages/noted_sync/lib/src/pull_engine.dart::PullEngine._repath::copy': (count: 3, reason: _pullPrivate),
 
   // The MCP server (its own guarded funnel, behind isDataless).
   'packages/noted_mcp/lib/src/running_probe.dart::LockIdentity.readBytes::readAsBytes': (count: 1, reason: _mcp),
