@@ -49,6 +49,10 @@ final class OwnerSessions {
   bool isSignInForm(String visit, String value) => sameText(value, signInForm(visit));
 }
 
+/// That a change was saved: the part of the setup page it is said in, and the
+/// text.
+typedef Saved = ({String place, String text});
+
 /// One signed-in browser.
 final class OwnerSession {
   OwnerSession._(this._ends);
@@ -65,4 +69,16 @@ final class OwnerSession {
   }
 
   bool useForm(String value) => _forms.remove(value);
+
+  Saved? _saved;
+
+  /// Keeps what the next setup page says of the change that was just made.
+  void tell(Saved saved) => _saved = saved;
+
+  /// What [tell] kept, once.
+  Saved? takeSaved() {
+    final saved = _saved;
+    _saved = null;
+    return saved;
+  }
 }

@@ -68,7 +68,7 @@ Uri? httpsAddress(String text) {
 
 /// A client's or connection's name as it may be shown and written: one line,
 /// without control characters, characters that change the direction of text or can't be seen,
-/// at most 60 characters.
+/// at most 60 characters, the last of them an ellipsis when it was cut.
 String cleanName(String name) {
   final kept = StringBuffer();
   for (final r in name.runes) {
@@ -88,7 +88,7 @@ String cleanName(String name) {
     kept.write(hidden ? ' ' : String.fromCharCode(r));
   }
   final line = '$kept'.replaceAll(RegExp(r'\s+'), ' ').trim();
-  return line.runes.length <= 60 ? line : String.fromCharCodes(line.runes.take(60)).trim();
+  return line.runes.length <= 60 ? line : '${String.fromCharCodes(line.runes.take(59)).trim()}\u2026';
 }
 
 /// Dynamic client registration that stores nothing: the id given out is the

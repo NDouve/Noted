@@ -19,7 +19,7 @@ void main() {
     for (final (event, data) in <(String, Map<String, Object?>)>[
       ('init', {'owner': 'owner', 'salt': 'salt', 'registration': 'registration'}),
       ('storage', {'kind': 'local'}),
-      ('default', {'binder': 'b1', 'permission': 'readAndFile', 'folder': 'b1/One'}),
+      ('default', {'binder': 'b1', 'permission': 'readAndFile', 'folder': 'b1/One', 'name': 'One'}),
       ('callback', {'uri': 'https://app.example.com/back'}),
       ('connect', asked('c1', 'claude.ai')),
       ('exchange', {'connection': 'c1', 'refresh': 'r1', 'access': 'a1', 'expires': 100}),
@@ -27,7 +27,7 @@ void main() {
       ('refresh', {'connection': 'c1', 'refresh': 'r3', 'access': 'a3', 'now': 60, 'expires': 160}),
       ('label', {'connection': 'c1', 'label': 'Work'}),
       ('connect', asked('c2', null)),
-      ('grant', {'connection': 'c2', 'binder': 'b2', 'permission': 'read', 'folder': 'b2/Two'}),
+      ('grant', {'connection': 'c2', 'binder': 'b2', 'permission': 'read', 'folder': 'b2/Two', 'name': 'Two'}),
       ('bind', {'binder': 'b2', 'salt': 'bs', 'hash': 'bh', 'fallback': 'readOnly'}),
     ]) {
       state = ConnectorState.after(state, ++seq, event, data);
@@ -42,6 +42,7 @@ void main() {
       'storage': 'local',
       'revision': 12,
       'folders': {'b1': 'b1/One', 'b2': 'b2/Two'},
+      'names': {'b1': 'One', 'b2': 'Two'},
       'defaults': {'b1': 'readAndFile'},
       'bindings': {
         'b2': {'salt': 'bs', 'hash': 'bh', 'fallback': 'readOnly'},
@@ -61,5 +62,8 @@ void main() {
       ],
     });
     expect(ConnectorState.after(null, 13, 'snapshot', kept).toJson(), kept);
+    // A store from before names were kept.
+    final older = {...kept}..remove('names');
+    expect(ConnectorState.after(null, 13, 'snapshot', older).toJson(), older);
   });
 }

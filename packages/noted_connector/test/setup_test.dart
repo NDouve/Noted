@@ -24,7 +24,7 @@ void main() {
 
   Future<void> done(String action, [Map<String, String> fields = const {}]) async {
     final a = await owner.act(action, fields);
-    expect((a.status, a.header('location')), (303, '/setup'), reason: action);
+    expect((a.status, a.header('location')), (303, '/setup#saved'), reason: action);
   }
 
   Future<Client> connected() async {
@@ -296,12 +296,114 @@ void main() {
       bench.binderFolder('Taxes').deleteSync(recursive: true);
       final body = (await owner.page()).body;
       expect(body, contains('Two folders hold this binder, so it can&#39;t be given: Trips copy, Trips old.'));
-      expect(body, contains('A binder that can&#39;t be read now (Taxes)'));
+      expect(body, contains('<h3>Taxes (can&#39;t be read now)</h3>'));
       expect(body, isNot(anyOf(contains('value="default"'), contains('value="bind"'))));
       expect((await owner.act('default', {'binder': 'b1', 'permission': 'readAndFile'})).status, 400);
       await done('remove', {'binder': 'b2'});
       await done('remove', {'binder': 'b1'});
       expect(bench.store.state.defaults, isEmpty);
+    });
+
+    test('a binder that can\'t be read keeps its last name, or has the start of its id when there is none', () async {
+      await done('default', {'binder': 'b1', 'permission': 'read'});
+      bench.store.change('default', {'binder': '0123456789abcdef', 'folder': '0123456789abcdef/Old', 'permission': 'read'});
+      bench.binderFolder('Trips').deleteSync(recursive: true);
+      final c = await connected();
+      await bench.restart();
+      await owner.signIn();
+      final body = (await owner.page()).body;
+      for (final name in ['Trips', 'Binder 01234567']) {
+        expect('<h3>$name (can&#39;t be read now)</h3>'.allMatches(body), hasLength(1));
+        expect('>$name (can&#39;t be read now)</label>'.allMatches(body), hasLength(1), reason: 'at the connection ${c.connectionId}');
+      }
+    });
+
+    test('offers nothing for a binder that isn\'t allowed yet; choosing nothing takes it from new connections only', () async {
+      String chosen(String body, String binder) =>
+          RegExp('name="action" value="default"><input type="hidden" name="binder" value="$binder">.*?<option value="([a-zA-Z]+)" selected>')
+              .firstMatch(body)![1]!;
+      final before = (await owner.page()).body;
+      expect((chosen(before, 'b1'), chosen(before, 'b2')), ('none', 'none'));
+      await done('default', {'binder': 'b1', 'permission': 'read'});
+      final body = (await owner.page()).body;
+      expect((chosen(body, 'b1'), chosen(body, 'b2')), ('read', 'none'));
+      final c = await connected();
+      await done('default', {'binder': 'b1', 'permission': 'none'});
+      expect(chosen((await owner.page()).body, 'b1'), 'none');
+      expect(await trips(c), 'ok', reason: 'a connection keeps what it has');
+      expect(await trips(await connected()), 'no_such_page');
+      expect((await owner.act('default', {'binder': 'b1', 'permission': 'none'})).status, 400);
+      await bench.restart();
+      expect(bench.store.state.defaults, isEmpty);
+    });
+
+    test('says once that a change was saved, where it was made', () async {
+      String? said(String body) => RegExp('(<h[23]>[^<]*</h[23]>)<p class="saved" id="saved" role="status">([^<]*)</p>').firstMatch(body)?[0];
+      Future<void> says(String action, Map<String, String> fields, String heading, String text) async {
+        await done(action, fields);
+        final body = (await owner.page()).body;
+        expect(said(body), '$heading<p class="saved" id="saved" role="status">Saved. $text</p>', reason: action);
+        expect((await owner.page()).body, isNot(contains('id="saved"')), reason: 'once');
+      }
+
+      await says('default', {'binder': 'b1', 'permission': 'read'}, '<h3>Trips</h3>', 'New connections may read.');
+      await says(
+        'bind',
+        {'binder': 'b2', 'phrase': 'p', 'fallback': 'nothing'},
+        '<h3>Taxes</h3>',
+        'The project phrase is set. Put it in the project&#39;s instructions in the AI app too.',
+      );
+      await says('unbind', {'binder': 'b2'}, '<h3>Taxes</h3>', 'The binder has no project phrase any more.');
+      final id = (await connected()).connectionId;
+      await says('label', {'connection': id, 'label': 'Phone'}, '<h3>Phone</h3>', 'It has its new name.');
+      await says('grant', {'connection': id, 'binder': 'b2', 'permission': 'read'}, '<h3>Phone</h3>', 'In Taxes it may read.');
+      await says('grant', {'connection': id, 'binder': 'b2', 'permission': 'none'}, '<h3>Phone</h3>', 'It doesn&#39;t have the binder any more.');
+      await says('remove', {'binder': 'b1'}, '<h3>Trips</h3>', 'No connection has the binder any more.');
+      await says('revoke', {'connection': id}, '<h2>Connections</h2>', 'Phone was revoked.');
+      const uri = 'https://app.example.com/callback', shown = 'https:&#47;&#47;app.example.com&#47;callback';
+      await says('callback', {'uri': uri}, '<h2>Other apps</h2>', 'Apps may use $shown.');
+      await says('callback_removed', {'uri': uri}, '<h2>Other apps</h2>', 'Apps may not use $shown any more.');
+      // Nothing is said to have been saved when it wasn't.
+      expect((await owner.act('unbind', {'binder': 'b1'})).body, isNot(contains('id="saved"')));
+    });
+
+    test('takes access away only in a second step that says what stops', () async {
+      await done('default', {'binder': 'b1', 'permission': 'read'});
+      await done('bind', {'binder': 'b1', 'phrase': 'p', 'fallback': 'readOnly'});
+      await done('callback', {'uri': 'https://app.example.com/callback'});
+      await connected();
+      final body = (await owner.page()).body;
+      final steps = [for (final m in RegExp('<details>.*?</details>').allMatches(body)) m[0]!];
+      final outside = body.replaceAll(RegExp('<details>.*?</details>'), '');
+      final taking = {
+        'unbind': 'gets the full access',
+        'remove': 'Every connection stops',
+        'revoke': 'stops working at once',
+        'grant': 'stops reading and filing in Trips at once',
+        'callback_removed': 'No app can connect with this address',
+      };
+      for (final MapEntry(key: action, value: says) in taking.entries) {
+        final step = steps.singleWhere((s) => s.contains('name="action" value="$action"'));
+        expect(step, allOf(startsWith('<details><summary'), contains(says), contains('<button class="danger"')), reason: action);
+        if (action != 'grant') expect(outside, isNot(contains('name="action" value="$action"')), reason: action);
+      }
+      expect(steps, hasLength(taking.length));
+      expect(outside, isNot(contains('value="none">nothing</option></select></div><button aria-label="Change')));
+      expect(body, isNot(contains('<details open')));
+    });
+
+    test('says in plain words what its terms are, and lets a long value wrap', () async {
+      final signIn = (await Browser(bench).get('/setup')).body;
+      expect(signIn, contains('The owner key was shown once, where this server was set up'));
+      final c = await connected();
+      final body = (await owner.page()).body;
+      expect(body, contains('A project phrase is a text you make up'));
+      expect(body, contains('the address the app goes back to after you press Allow'));
+      expect(body, contains('2026-12-24 10:00 UTC (world time, not your local time)'), reason: c.connectionId);
+      expect(body, contains('.row>div{flex:1 1 12rem;min-width:0;overflow-wrap:anywhere}'));
+      expect(body, matches(RegExp(r'main\{[^}]*overflow-wrap:anywhere')), reason: 'names, notices and lists too');
+      expect(body, contains('a{color:var(--accent)}'));
+      expect(body, matches(RegExp(r'select\{[^}]*border-radius:8px')));
     });
 
     test('shows names as text, and no key, phrase, hash or token', () async {

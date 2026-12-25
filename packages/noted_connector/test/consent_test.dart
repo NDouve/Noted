@@ -51,7 +51,7 @@ void main() {
             })).json['client_id']!
             as String;
     final page = await browser.get(Client(bench, id: id, redirect: 'http://localhost:5000/callback').target());
-    expect(page.body, contains('Nobody. The app gave this name itself.'));
+    expect(page.body, contains('Name not verified: the app gave it itself.'));
     expect(page.body, contains('another program here could take the answer'));
   });
 
@@ -64,6 +64,24 @@ void main() {
     expect(page.body, contains('<li>Taxes: read, only in chats with your project phrase</li>'));
     expect((await browser.post('/authorize', press(page, 'allow'))).status, 303);
     expect(bench.store.state.connections.values.single.grants.keys, ['b1', 'b2']);
+  });
+
+  test('a name that is cut says so, and stays within its length', () {
+    expect(cleanName('a' * 60), 'a' * 60);
+    expect(cleanName('a' * 61), '${'a' * 59}\u2026');
+    expect(cleanName('${'a' * 58} ${'b' * 9}'), '${'a' * 58}\u2026');
+    expect(cleanName(cleanName('a' * 99)), cleanName('a' * 99));
+  });
+
+  test('explains a project phrase where one counts, and names a binder that can\'t be read', () async {
+    bench.store.change('default', {'binder': 'b1', 'folder': 'b1/Trips', 'name': 'Trips', 'permission': 'read'});
+    Future<Answer> asked() async => browser.post('/authorize', signIn(await browser.get(Client(bench).target())));
+    expect((await asked()).body, isNot(contains('project phrase')));
+    bench.store.change('bind', {'binder': 'b1', 'salt': 's', 'hash': 'h', 'fallback': 'nothing'});
+    bench.binderFolder('Trips').deleteSync(recursive: true);
+    final body = (await browser.get(Client(bench).target())).body;
+    expect(body, contains('A project phrase is a text you make up'));
+    expect(body, contains('<li>Trips (can&#39;t be read now): read'));
   });
 
   group('a binder with two folders:', () {

@@ -90,7 +90,7 @@ final class Authority {
     if (q['resource'] != resource) return no('The request is for another server address. In the app, use exactly $resource');
     if (state == null || state.isEmpty || state.length > 4096) return no('The request has no usable state.');
     if (q['code_challenge_method'] != 'S256' || challenge == null || !RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(challenge)) {
-      return no('The request has no PKCE S256 challenge.');
+      return no('The request leaves out a security step this server needs. Update the app and connect again.');
     }
     final asked = {...(q['scope'] ?? 'noted').split(' ')}..remove('');
     if (!scopes.containsAll(asked)) return no('The request asks for a scope that isn\'t offered.');

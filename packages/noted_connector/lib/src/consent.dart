@@ -131,7 +131,8 @@ final class ConsentPages {
       '${problem == null ? '' : notice(problem)}${_who(p)}'
           '<h2>What it gets</h2>'
           '${list.isEmpty ? '<p>No binder yet. Choose binders in <a href="/setup">setup</a>.</p>' : '<ul>$list</ul>'}'
-          '${canAllow ? '' : notice('Nothing can be allowed while two folders hold one binder. Take the copy away, or remove the binder in setup.')}'
+          '${state.defaults.keys.any(state.bindings.containsKey) ? '<p class="muted">$phraseText</p>' : ''}'
+          '${canAllow ? '' : notice('Nothing can be allowed while two folders hold one binder. Move one of them out of the storage folder, or remove the binder in setup.')}'
           '<p class="muted">You can change this or revoke the connection in <a href="/setup">setup</a> at any time.</p>'
           '<form method="post" action="/authorize" class="row">'
           '${hiddenFields({'transaction': p.id, 'csrf': session.newForm(), 'revision': '${state.revision}'})}'
@@ -160,7 +161,7 @@ final class ConsentPages {
         Fallback.readOnly when permission == Permission.read => '',
         Fallback.readOnly => ', without your project phrase only read',
       };
-      return '<li>${shownName(place.at?.name ?? '', fallback: 'A binder that can\'t be read now')}: ${permissionText(permission)}$without'
+      return '<li>${escaped(binderName(state, id, place.at?.name))}: ${permissionText(permission)}$without'
           '${waits ? '. Filing to its inbox is allowed too, but this version can&#39;t do that yet.' : ''}</li>';
     }
 
@@ -175,13 +176,33 @@ final class ConsentPages {
     final host = Uri.parse(p.redirectUri).host;
     return '<section class="card"><dl>'
         '<dt>App</dt><dd>${shownName(p.client.name)}</dd>'
-        '<dt>Confirmed by</dt><dd>${p.client.host == null ? 'Nobody. The app gave this name itself.' : escaped(p.client.host!)}</dd>'
+        '${confirmedBy(p.client.host)}'
         '<dt>Answer goes to</dt><dd>${escaped(host)}'
         '${p.kind == RedirectKind.thisComputer ? ' (a program on this computer; another program here could take the answer)' : ''}</dd>'
-        '<dt>Asked</dt><dd>${p.arrived.toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC</dd></dl></section>'
+        '<dt>Asked</dt><dd>${shownTime(p.arrived)}</dd></dl></section>'
         '<p class="notice">Allow this only if you started connecting in $app yourself, just now. '
         'If someone sent you this link, choose Deny or close the page.</p>';
   }
+}
+
+/// Who says that an app has the name it gives: [host], or nobody. As HTML.
+String confirmedBy(String? host) => host == null
+    ? '<dt>Confirmed</dt><dd>Name not verified: the app gave it itself.</dd>'
+    : '<dt>Confirmed by</dt><dd>${escaped(host)}</dd>';
+
+/// What a project phrase is.
+const String phraseText =
+    'A project phrase is a text you make up and also put in the instructions of a project in the AI app. '
+    'Then only the chats of that project get the binder\'s full access.';
+
+/// The name of the binder [id]: [found] where it is read now, else the last one
+/// the store has, or the start of its id.
+String binderName(ConnectorState state, String id, String? found) {
+  if (found != null) {
+    final name = cleanName(found);
+    return name.isEmpty ? 'Without a name' : name;
+  }
+  return '${state.names[id] ?? 'Binder ${cleanName(id.length > 8 ? id.substring(0, 8) : id)}'} (can\'t be read now)';
 }
 
 /// That [place]'s binder can't be given, and which folders hold it. As HTML.

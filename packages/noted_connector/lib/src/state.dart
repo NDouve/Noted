@@ -167,6 +167,7 @@ final class ConnectorState {
     this.storage,
     this.revision = 0,
     this.folders = const {},
+    this.names = const {},
     this.defaults = const {},
     this.bindings = const {},
     this.callbacks = const [],
@@ -189,6 +190,10 @@ final class ConnectorState {
 
   /// Each binder's folder in the storage, by binder id.
   final Map<String, String> folders;
+
+  /// Each binder's name when the owner last set something for it, by binder id:
+  /// what a page calls one that can't be read.
+  final Map<String, String> names;
 
   /// What a new connection may do, by binder id.
   final Map<String, Permission> defaults;
@@ -220,6 +225,10 @@ final class ConnectorState {
     ConnectionRecord connection() => s.connections[d['connection']! as String] ?? (throw const FormatException('No such connection.'));
     ConnectorState put(ConnectionRecord c, {bool settings = false}) =>
         s._with(connections: {...s.connections, c.id: c}, revision: settings ? seq : null);
+    Map<String, String>? named(String binder) => switch (d['name'] as String?) {
+      final name? when name.isNotEmpty => {...s.names, binder: name},
+      _ => null,
+    };
 
     switch (event) {
       case 'owner':
@@ -227,9 +236,13 @@ final class ConnectorState {
       case 'storage':
         return s._with(storage: d['kind']! as String, revision: seq, touched: (seq, null));
       case 'default':
-        final binder = d['binder']! as String, folder = d['folder']! as String;
+        final binder = d['binder']! as String;
+        // Nothing for new connections; the others keep what they have.
+        if (d['permission'] == null) return s._with(defaults: {...s.defaults}..remove(binder), revision: seq);
+        final folder = d['folder']! as String;
         return s._with(
           folders: {...s.folders, binder: folder},
+          names: named(binder),
           defaults: {...s.defaults, binder: _permission(d['permission'])},
           revision: seq,
           touched: s.folders[binder] == folder ? null : (seq, binder),
@@ -258,7 +271,7 @@ final class ConnectorState {
       case 'bind':
         final binder = d['binder']! as String;
         final binding = _binding(d);
-        return s._with(bindings: {...s.bindings, binder: binding}, revision: seq, touched: (seq, binder));
+        return s._with(bindings: {...s.bindings, binder: binding}, names: named(binder), revision: seq, touched: (seq, binder));
       case 'unbind':
         final binder = d['binder']! as String;
         return s._with(bindings: {...s.bindings}..remove(binder), revision: seq, touched: (seq, binder));
@@ -280,6 +293,7 @@ final class ConnectorState {
         if (permission != null && folder == null) throw const FormatException('No folder.');
         return s._with(
           folders: folder == null ? null : {...s.folders, binder: folder},
+          names: named(binder),
           connections: {...s.connections, c.id: next},
           revision: seq,
           touched: folder == null || s.folders[binder] == folder ? null : (seq, binder),
@@ -335,6 +349,7 @@ final class ConnectorState {
     String? storage,
     int? revision,
     Map<String, String>? folders,
+    Map<String, String>? names,
     Map<String, Permission>? defaults,
     Map<String, Binding>? bindings,
     List<String>? callbacks,
@@ -349,6 +364,7 @@ final class ConnectorState {
       storage: storage ?? this.storage,
       revision: revision ?? this.revision,
       folders: folders ?? this.folders,
+      names: names ?? this.names,
       defaults: defaults ?? this.defaults,
       bindings: bindings ?? this.bindings,
       callbacks: callbacks ?? this.callbacks,
@@ -365,6 +381,7 @@ final class ConnectorState {
     'storage': storage,
     'revision': revision,
     'folders': folders,
+    if (names.isNotEmpty) 'names': names,
     'defaults': {for (final d in defaults.entries) d.key: d.value.name},
     'bindings': {for (final b in bindings.entries) b.key: bindingJson(b.value)},
     'callbacks': callbacks,
@@ -378,6 +395,7 @@ final class ConnectorState {
     storage: d['storage'] as String?,
     revision: d['revision']! as int,
     folders: {for (final e in (d['folders']! as Map<String, Object?>).entries) e.key: e.value! as String},
+    names: {for (final e in (d['names'] as Map<String, Object?>? ?? const {}).entries) e.key: e.value! as String},
     defaults: _permissions(d['defaults']),
     bindings: {for (final e in (d['bindings']! as Map<String, Object?>).entries) e.key: _binding(e.value! as Map<String, Object?>)},
     callbacks: [for (final c in d['callbacks']! as List<Object?>) c! as String],

@@ -184,10 +184,10 @@ void main() {
         ({'resource': 'https://other.example.com/mcp'}, 'another server address'),
         ({'resource': null}, 'another server address'),
         ({'state': null}, 'state'),
-        ({'code_challenge': null}, 'PKCE'),
-        ({'code_challenge': 'short'}, 'PKCE'),
-        ({'code_challenge_method': 'plain'}, 'PKCE'),
-        ({'code_challenge_method': null}, 'PKCE'),
+        ({'code_challenge': null}, 'security step'),
+        ({'code_challenge': 'short'}, 'security step'),
+        ({'code_challenge_method': 'plain'}, 'security step'),
+        ({'code_challenge_method': null}, 'security step'),
         ({'scope': 'noted admin'}, 'scope'),
       ]) {
         final a = await bench.send('GET', client.target(changes));

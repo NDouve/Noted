@@ -45,7 +45,13 @@ String hiddenFields(Map<String, String> fields) =>
 /// The owner key's field.
 const String ownerKeyField =
     '<label for="owner_key">Owner key</label>'
-    '<input id="owner_key" name="owner_key" type="password" autocomplete="current-password" required autofocus>';
+    '<input id="owner_key" name="owner_key" type="password" autocomplete="current-password" required autofocus>'
+    '<p class="muted">The owner key was shown once, where this server was set up with "noted_connector init". '
+    'If it is lost, "noted_connector replace-owner" gives a new one.</p>';
+
+/// A time as pages show it. As HTML.
+String shownTime(DateTime time) =>
+    '${time.toUtc().toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC (world time, not your local time)';
 
 /// A message above a page's content.
 String notice(String text) => '<p class="notice" role="alert">${escaped(text)}</p>';
@@ -54,30 +60,36 @@ final String _styleHash = base64.encode(sha256.convert(utf8.encode(_style)).byte
 
 // The colours are the design system's (docs/design/tokens.json).
 const String _style = '''
-:root{color-scheme:light dark;--bg:#f4f5f7;--surface:#fff;--border:#dcdfe4;--outline:#717b89;--text:#1b1f24;--muted:#5b6470;--accent:#1f5fd6;--on-accent:#fff;--warn:#b45309}
-@media (prefers-color-scheme:dark){:root{--bg:#16181c;--surface:#24282e;--border:#353a42;--outline:#85909e;--text:#e6e8eb;--muted:#a0a8b3;--accent:#7aa7ff;--on-accent:#0f1a2e;--warn:#f0a44b}}
+:root{color-scheme:light dark;--bg:#f4f5f7;--surface:#fff;--border:#dcdfe4;--outline:#717b89;--text:#1b1f24;--muted:#5b6470;--accent:#1f5fd6;--on-accent:#fff;--warn:#b45309;--error:#c62828}
+@media (prefers-color-scheme:dark){:root{--bg:#16181c;--surface:#24282e;--border:#353a42;--outline:#85909e;--text:#e6e8eb;--muted:#a0a8b3;--accent:#7aa7ff;--on-accent:#0f1a2e;--warn:#f0a44b;--error:#ff8a80}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
-main{max-width:44rem;margin:0 auto;padding:1.5rem 1rem 3rem}
+main{max-width:44rem;margin:0 auto;padding:1.5rem 1rem 3rem;overflow-wrap:anywhere}
+a{color:var(--accent)}
 h1{font-size:1.5rem;margin:0 0 1rem}
 h2{font-size:1.15rem;margin:2rem 0 .5rem}
 h3{font-size:1rem;margin:0}
-section.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:1rem;margin:.75rem 0;overflow-wrap:anywhere}
+section.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:1rem;margin:.75rem 0}
 p{margin:.5rem 0}
 .muted{color:var(--muted);font-size:.9rem}
 .notice{border-left:4px solid var(--warn);padding:.5rem .75rem;background:var(--surface)}
-dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1rem;margin:.75rem 0}
+.saved{border-left:4px solid var(--accent);padding:.5rem .75rem;background:var(--bg);scroll-margin-top:4rem}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.25rem 1rem;margin:.75rem 0}
 dt{color:var(--muted)}
-dd{margin:0;overflow-wrap:anywhere}
+dd{margin:0}
 label{display:block;margin:.5rem 0 .25rem}
-input:not([type=hidden]),select{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--outline);border-radius:6px;padding:.5rem;min-height:2.75rem;max-width:100%}
+input:not([type=hidden]),select{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--outline);border-radius:8px;padding:.5rem;min-height:2.75rem;max-width:100%}
 input:not([type=hidden]){width:100%}
 button{font:inherit;min-height:2.75rem;padding:.5rem 1rem;border-radius:6px;border:1px solid var(--outline);background:var(--surface);color:var(--text);cursor:pointer}
 button.main{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+button.danger{background:var(--error);border-color:var(--error);color:var(--on-accent)}
+details{margin:.5rem 0}
+summary{cursor:pointer;padding:.6rem 0;color:var(--error)}
+details form{margin:0 0 .75rem}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 form{margin:.75rem 0}
 .row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end}
-.row>div{flex:1 1 12rem}
+.row>div{flex:1 1 12rem;min-width:0;overflow-wrap:anywhere}
 .row label{margin-top:0}
-@media (max-width:30rem){dl{grid-template-columns:1fr;gap:0}dd{margin-bottom:.5rem}}
+@media (max-width:30rem){dl{grid-template-columns:minmax(0,1fr);gap:0}dd{margin-bottom:.5rem}}
 ''';
