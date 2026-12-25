@@ -214,10 +214,15 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     _ctl.addListener(_onController);
     _focus.addListener(_onFocus);
     // The code editor's own autofocus does nothing while something else in the
-    // scope has the focus, and after an insert the canvas has it.
+    // scope has the focus, and after an insert the canvas has it. A text file's
+    // editor is built after its file is read: by then the user may be typing
+    // elsewhere, so it asks only with nothing, a scope or the canvas (all above
+    // it) holding the focus.
     if (widget.box.autofocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _focus.requestFocus();
+        if (!mounted) return;
+        final now = FocusManager.instance.primaryFocus;
+        if (now == null || _focus.ancestors.contains(now)) _focus.requestFocus();
       });
     }
   }
