@@ -14,6 +14,13 @@ import '../model/visual_data.dart';
 /// Tells which Visuals of a page the user changed the content of: their own
 /// data, their Sheet, or a Slicer that filters them. Another edit, or a change
 /// that came from another device, gives no snapshot a reason to be written.
+///
+/// It watches every Visual of the page, also one that isn't built yet. For that
+/// each Sheet that a Visual reads is decoded, once for each change of it; no
+/// formula is calculated and no other Sheet is touched.
+///
+/// It starts with the first chart or Slicer that is built. The page doesn't tell
+/// which box an earlier edit changed, so none of those counts.
 final class SnapshotInputs {
   SnapshotInputs(this._boxes) : _revision = _boxes.localRevision {
     see();
@@ -24,17 +31,6 @@ final class SnapshotInputs {
   int _ownCommits = 0;
   Map<String, _Inputs> _last = const {};
   final Set<String> _edited = {};
-
-  /// The Sheet boxes that were read. No other is decoded for this.
-  final Set<String> _sheets = {};
-
-  /// The Sheet box [id] is about to be read.
-  void watchSheet(String id) {
-    if (_sheets.contains(id)) return;
-    see();
-    _sheets.add(id);
-    see();
-  }
 
   /// Does [commit], which writes a snapshot and is no edit of the user. Two
   /// devices that see different results, such as another `TODAY()`, would
@@ -71,7 +67,7 @@ final class SnapshotInputs {
 
   /// The data of the Sheet, or why there is none.
   Object? _sheetOf(VisualData data) => switch (data.source) {
-    SheetRef(:final box) when _sheets.contains(box) => _boxes[box]?.data ?? _boxes[box]?.state ?? PageBoxState.gone,
+    SheetRef(:final box) => _boxes[box]?.data ?? _boxes[box]?.state ?? PageBoxState.gone,
     _ => null,
   };
 

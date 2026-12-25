@@ -146,6 +146,31 @@ void main() {
 
   group('a Slicer', () {
     reportTest(
+      'whose column got a double works again when its column is picked again',
+      [
+        sheet(_rows),
+        slicer('f', regionSlicer({'mode': 'all'})),
+      ],
+      (rig) async {
+        final reader = rig.readSlicer('f');
+        await rig.wait();
+        rig.editSheet([
+          ['Region', 'Amount', 'Region'],
+          ['North', 1, 'x'],
+        ]);
+        await rig.wait();
+        expect((reader.settled! as SlicerBlocked).why, isA<FieldMissing>());
+        rig.edit<SlicerData>(
+          'f',
+          (data) => SlicerCommands.pickField(data, const TableColumn('Region', 0, 2), FieldType.text),
+        );
+        reader.show(rig.slicerData('f'), attachments: rig.files);
+        await rig.wait();
+        expect((reader.settled! as SlicerReady).choices, [(value: 'North', rows: 1)]);
+      },
+    );
+
+    reportTest(
       'offers every value of the whole source in order, no value last',
       [
         sheet([..._rows, _rows[1]]),

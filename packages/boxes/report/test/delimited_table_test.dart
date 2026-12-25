@@ -75,10 +75,10 @@ void main() {
 
     test('a header can repeat, be blank or be missing', () async {
       expect((await csv('x,x,,\n1,2,3,4')).columns, const [
-        TableColumn('x'),
-        TableColumn('x', 1),
-        TableColumn(''),
-        TableColumn('', 1),
+        TableColumn('x', 0, 2),
+        TableColumn('x', 1, 2),
+        TableColumn('', 0, 2),
+        TableColumn('', 1, 2),
       ]);
       final table = await csv('x,y\n1,2', hasHeader: false);
       expect(namesOf(table), ['A', 'B']);

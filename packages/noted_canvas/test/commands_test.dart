@@ -329,6 +329,8 @@ void main() {
         'noted.flow.makeTracker',
         'noted.sheet.insert',
         'noted.plan.insert',
+        'noted.visual.insert',
+        'noted.visual.setup',
         'noted.ai.insertDecisionLog',
         'noted.steward.insert',
         'noted.encrypted.insert',

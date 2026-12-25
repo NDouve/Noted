@@ -267,6 +267,43 @@ void main() {
       expect(rig.snapshot('v'), endsWith('\nSouth\t2'));
     });
 
+    reportTest(
+      'its Sheet, also when the chart is built later than another one',
+      [...page, visual('w', sumJson(source: other), text: shownRows), sheet(regions, id: 'unused')],
+      (rig) async {
+        expect(rig.sheets.decodes, 2, reason: 'each Sheet of a chart once');
+        rig.watch('v');
+        await rig.wait();
+        rig
+          ..editSheet(north, id: 'other')
+          ..editSheet(north, id: 'unused');
+        await rig.wait();
+        expect((rig.report.loads, rig.commits.length), (1, 0));
+        rig.watch('w');
+        await rig.wait();
+        expect(rig.commits, ['w']);
+        expect(rig.snapshot('w'), endsWith('\nNorth\t7'));
+
+        final decodes = rig.sheets.decodes;
+        rig.replace(sheet(regions, id: 'other', rev: 'r2'));
+        await rig.wait();
+        expect(rig.sheets.decodes - decodes, 1);
+      },
+    );
+
+    reportTest(
+      'and a page without a chart costs nothing',
+      [
+        sheet(regions),
+        slicer('f', regionSlicer({'mode': 'all'})),
+      ],
+      (rig) async {
+        rig.replace(sheet(north, rev: 'r2'));
+        await rig.wait();
+        expect((rig.sheets.decodes, rig.report.loads), (0, 0));
+      },
+    );
+
     reportTest('its Sheet, before the chart is there and while it is not on the screen', page, (rig) async {
       bool settle(VisualReader reader) => SnapshotKeeper(rig.report, 'v').settleVisual(
         rig.visualData('v'),
