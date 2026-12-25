@@ -368,7 +368,7 @@ void main() {
     });
   });
 
-  test('a server that is stopped while Microsoft answers ends, and one that got the answer keeps it', () async {
+  test('a server that is stopped while Microsoft answers ends, and starts again by what it kept', () async {
     await start();
     final (came, go) = hold('/items/${d.folder}/children');
     d.graph.fail('/items/${d.folder}/children', status: 403);
