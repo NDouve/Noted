@@ -8,6 +8,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import '../model/report_source.dart';
 import '../model/visual_codec.dart';
 import '../model/visual_data.dart';
+import '../source/source_label.dart';
 
 /// A source that a Visual on the page reads, which a Slicer can filter.
 typedef SlicerOffer = ({ReportSource source, String name});
@@ -36,9 +37,9 @@ String _name(PageBoxes boxes, ReportSource source) {
       final found = boxes[box];
       if (found == null) return 'A Sheet that is gone';
       var name = found.title.isEmpty ? 'Sheet' : found.title;
-      if (found.data case final SheetData data when data.sheets.length > 1) {
+      if (found.data case final SheetData data) {
         final at = data.indexOf(sheet);
-        if (at >= 0) name = '$name · ${data.sheets[at].name}';
+        if (at >= 0) name = sheetPickerLabel(found, data.sheets[at]);
       }
       if (range == null) return name;
       String cell(int row, int column) => '${columnLetters(column)}${row + 1}';

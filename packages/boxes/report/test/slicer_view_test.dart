@@ -688,6 +688,32 @@ void main() {
       expectOnly(world, 'The source has no column “Region” any more.');
     });
 
+    testWidgets('a column whose name another one has now, until picked again', (t) async {
+      final world = await picked(t);
+      await world.replace(
+        sheet([
+          ['Region', 'Region'],
+          ['North', 'South'],
+        ]),
+      );
+      expectOnly(world, 'The source has or had several columns “Region”. Pick the column again.');
+      await world.menu('Change field');
+      await world.tap(world.within(find.widgetWithText(TextButton, 'Region')));
+      expect(world.slicerData().field!.of, 2);
+      expect(world.text('North'), findsOneWidget);
+    });
+
+    testWidgets('a file whose only chart is encrypted: the pick is cleared', (t) async {
+      final rows = _records(['East', 'West']);
+      final world = await open(t, [
+        _fileVisual(rows),
+        _slicer(_fileSlicer(rows, pick: values(['East']))),
+      ]);
+      await world.replace(boxOf('v', VisualCodec.id, 'secret', isEncrypted: true));
+      expectOnly(world, 'The source is encrypted.');
+      expect(world.storedPick(), {'mode': 'all'});
+    });
+
     testWidgets('too large', (t) async {
       final world = SlicerWorld(t, [_sheet, _slicer()]);
       PageReport.of(world.c.boxes).limits = const ReportLimits(rows: 2);

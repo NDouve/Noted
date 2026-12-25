@@ -315,7 +315,8 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     _holdFocus();
     final picked = _change((data) {
       final isSameSource = sameSource(data.source, fields.source), field = data.field;
-      if (isSameSource && field?.name == column.name && field?.nth == column.nth && field?.type == type) return data;
+      final isSameColumn = field?.name == column.name && field?.nth == column.nth && field?.of == column.of;
+      if (isSameSource && isSameColumn && field?.type == type) return data;
       final next = isSameSource ? data : SlicerCommands.pickSource(data, fields.source);
       return SlicerCommands.pickField(next, column, type);
     });
@@ -614,7 +615,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
       slivers.add(
         SliverToBoxAdapter(
           child: SlicerRange(
-            key: ValueKey((field.name, field.nth, field.type)),
+            key: ValueKey((field.name, field.nth, field.of, field.type)),
             type: field.type,
             min: pick is PickRange ? pick.min : null,
             max: pick is PickRange ? pick.max : null,
@@ -694,7 +695,8 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
 
   static bool _isOf(SlicerData answered, SlicerData data) {
     final a = answered.field, b = data.field;
-    return a?.name == b?.name && a?.nth == b?.nth && a?.type == b?.type && sameSource(answered.source, data.source);
+    final isSameColumn = a?.name == b?.name && a?.nth == b?.nth && a?.of == b?.of;
+    return isSameColumn && a?.type == b?.type && sameSource(answered.source, data.source);
   }
 
   static String _why(VisualState why) =>
