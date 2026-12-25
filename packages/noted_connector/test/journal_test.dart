@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/data_folder.dart';
 import 'package:noted_connector/src/journal.dart';
 import 'package:noted_connector/src/store.dart';
+import 'package:noted_connector/src/tokens.dart';
 
 import 'support/faulty_files.dart';
 
@@ -51,7 +52,7 @@ void main() {
     expect(events(), ['init', 'a', 'b', 'c']);
   });
 
-  test('a row is flushed before its head, and both before the change returns', () {
+  test('a row is written before its head, and both before the change returns', () {
     final journal = three();
     files.done.clear();
     journal.append('c', const {});
@@ -146,6 +147,18 @@ void main() {
       put(Journal.stateName, forged);
       expectRefusedUntouched();
     });
+    test('a last row that doesn\'t continue the chain, though its own hash fits', () {
+      three();
+      final f = DataFolder.open('${temp.path}/other', create: true);
+      Journal.create(StoreFiles(f), 'init', {'n': 9})
+        ..append('a', const {})
+        ..append('b', const {})
+        ..append('c', const {});
+      final foreign = f.file(Journal.stateName).readAsStringSync();
+      f.close();
+      put(Journal.stateName, text(Journal.stateName) + foreign.substring(foreign.lastIndexOf('{"v"')));
+      expectRefusedUntouched();
+    });
     test('a complete last row that isn\'t a row', () {
       three();
       put(Journal.stateName, '${text(Journal.stateName)}{"v":1}\n');
@@ -160,17 +173,35 @@ void main() {
       expectRefusedUntouched();
       put(Journal.headsName, '${heads}x\n');
       expectRefusedUntouched();
+      // Each of these is a confirmed row's own head.
+      final [one, two, last] = const LineSplitter().convert(heads);
+      for (final lines in [
+        [one, last],
+        [two, one, last],
+        [one, two, two, last],
+      ]) {
+        put(Journal.headsName, '${lines.join('\n')}\n');
+        expectRefusedUntouched();
+      }
       put(Journal.headsName, '');
       put(Journal.stateName, '');
       expectRefusedUntouched();
     });
-    test('a row of a later format', () {
-      final journal = three();
-      final line = text(Journal.stateName).split('\n').first;
-      expect(line, startsWith('{"v":1,'));
-      put(Journal.stateName, text(Journal.stateName).replaceFirst('{"v":1,', '{"v":2,'));
+    test('a snapshot with confirmed changes missing before it', () {
+      three().compact({'all': 1});
+      put(Journal.headsName, '${const LineSplitter().convert(text(Journal.previousHeads)).first}\n');
       expectRefusedUntouched();
-      expect(journal.isBroken, isFalse);
+    });
+    test('a row of a later format', () {
+      Journal.create(files, 'init', {'n': 0});
+      final line = text(Journal.stateName).trim();
+      final body = '${line.substring(0, line.indexOf(',"hash":'))}}';
+      expect(line, contains(hashOf(body)));
+      final later = body.replaceFirst('{"v":1,', '{"v":2,'), hash = hashOf(later);
+      expect(later, isNot(body));
+      put(Journal.stateName, '${later.substring(0, later.length - 1)},"hash":"$hash"}\n');
+      put(Journal.headsName, '{"seq":1,"hash":"$hash"}\n');
+      expectRefusedUntouched();
     });
     test('a change this version doesn\'t know', () {
       ConnectorStore.create(files);
@@ -179,6 +210,13 @@ void main() {
       expect(() => ConnectorStore.open(files), throwsA(isA<StoreUnavailable>()));
       expect(filesOf(folder.path), before);
     });
+  });
+
+  test('a new journal is never made over one that is there', () {
+    three();
+    final before = filesOf(folder.path);
+    expect(() => Journal.create(files, 'init', const {}), throwsA(isA<StoreUnavailable>()));
+    expect(filesOf(folder.path), before);
   });
 
   test('something else wrote the file: the change is refused and its bytes stay', () {

@@ -149,6 +149,16 @@ void main() {
     }
   });
 
+  test('signing in again ends the session the browser had', () async {
+    final page = await browser.get(Client(bench).target());
+    await browser.post('/authorize', signIn(page));
+    final before = browser.cookies['__Host-owner']!;
+    await browser.post('/authorize', signIn(page));
+    Future<Answer> shownTo(String cookie) => (Browser(bench)..cookies['__Host-owner'] = cookie).get(Client(bench).target());
+    expect((await shownTo(browser.cookies['__Host-owner']!)).body, isNot(contains('owner_key')));
+    expect((await shownTo(before)).body, contains('owner_key'));
+  });
+
   test('the page runs no script, can\'t be framed, and its form leads here and to the checked callback only', () async {
     final page = await browser.get(Client(bench, redirect: 'http://localhost:5000/callback').target());
     final policy = page.header('content-security-policy')!;

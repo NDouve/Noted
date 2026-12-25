@@ -121,6 +121,7 @@ void main() {
     expect(count('.renameSync('), 1);
     expect(count('.deleteSync('), 1);
     expect(count('.writeFromSync('), 1);
+    expect(src, matches(RegExp(r'f\.writeFromSync\(bytes\);\s+f\.flushSync\(\);')), reason: 'no write is answered before it is flushed');
     expect(count('FileMode.append'), 2);
     expect(RegExp(r'FileMode\.(?!append\b)').hasMatch(src), isFalse, reason: 'nothing is overwritten in place');
     expect(uses(RegExp(r'\bLink\s*\(|\bProcess\.\w+\(')), isEmpty);
