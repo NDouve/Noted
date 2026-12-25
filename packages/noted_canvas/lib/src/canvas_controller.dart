@@ -195,10 +195,10 @@ class CanvasController extends ChangeNotifier {
       _gestureId = null;
       _gestureStart = null;
       _closeGestureMark();
-      _closeToolMark(); // _toolSessions is left as it is
       _multi.clear();
     }
-    _notify();
+    _notify(); // the canvas ends a running tool here, which can still record its step
+    if (value) _closeToolMark(); // _toolSessions is left as it is
   }
 
   bool? _readOnlyNext;
@@ -1194,9 +1194,10 @@ class CanvasController extends ChangeNotifier {
   ///
   /// Inside a tool session the change's "before" was captured earlier, so it
   /// is recorded stale if an outside change altered what it expects since the
-  /// session began.
+  /// session began. A session that ends because the page turned read-only can
+  /// record what it had already changed.
   void recordChange(PageChange change) {
-    if (!_readOnly) _history.record(change, since: _toolMark);
+    if (!_readOnly || _toolMark != null) _history.record(change, since: _toolMark);
   }
 
   /// A tool is about to start (host only: the canvas calls it before
@@ -1268,6 +1269,35 @@ class CanvasController extends ChangeNotifier {
     if (_editingId == id) _editingId = null;
     _removedOutside.remove(id);
     _set(_page.removeNode(id));
+  }
+
+  /// Deletes the boxes [undoTo] names, each as [delete] with that `undoTo`, and
+  /// records it with [also], changes of the same tool session that are already
+  /// applied, as one undo step whose parts are independent (0204). A box that
+  /// [canDelete] refuses is left alone. Only a tool session calls it.
+  void deleteBoxes(Map<String, BoxRecord> undoTo, {List<PageChange> also = const []}) {
+    assert(undoTo.isEmpty || _toolMark != null, 'deleteBoxes is for a tool session');
+    // The topmost first, so each box's place is the one it had among them all,
+    // also when a part is refused later.
+    final gone = [
+      for (final n in _page.nodes.reversed)
+        if (undoTo.containsKey(n.id) && canDelete(n.id)) n.id,
+    ];
+    final changes = [
+      ...also,
+      for (final id in gone) PageChange.removed(undoTo[id]!, _page.indexOf(id)),
+    ];
+    if (changes.isEmpty) return;
+    recordChange(PageChange.group(changes, independent: true));
+    if (gone.isEmpty) return;
+    var page = _page;
+    for (final id in gone) {
+      if (_selectedId == id) _selectedId = null;
+      if (_editingId == id) _editingId = null;
+      _removedOutside.remove(id);
+      page = page.removeNode(id);
+    }
+    _set(page);
   }
 
   /// Undoes the last step. Open editors commit first ([commitOpenEditors]),

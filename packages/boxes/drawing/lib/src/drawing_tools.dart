@@ -255,8 +255,7 @@ class _PenSession extends ToolSession {
 }
 
 /// The stroke eraser: removes whole strokes it touches. One drag is one
-/// undo step. A drawing box left without strokes is deleted, as a step of its
-/// own.
+/// undo step, with the drawing boxes it left without strokes, which are deleted.
 class EraserTool extends CanvasTool {
   EraserTool(this.module);
 
@@ -339,26 +338,31 @@ class _EraserSession extends ToolSession {
   @override
   void end() {
     final c = context.controller;
-    // The boxes that stay: one step together, each part on its own (0204).
+    // One step together, each box's part on its own (0204).
     final kept = <PageChange>[];
+    final emptied = <String, BoxRecord>{};
     for (final MapEntry(key: id, value: strokes) in _erased.entries) {
       final box = c.page.node(id);
-      if (box is! BoxRecord) continue;
+      final part = PageChange.content(id, StrokeEdit(add: strokes, storedErased: _storedErased[id]));
+      // Deleted elsewhere during the drag: Undo says so.
+      if (box is! BoxRecord) {
+        kept.add(part);
+        continue;
+      }
       // Disallowed during the drag: the box is kept and not decoded; the step
       // for what was already erased is recorded, and blocked until the type
       // is allowed again.
       final off = c.disallowedTypes.contains(box.typeId);
       final r = off ? null : c.modules.codecs.resolve(box);
-      // A box with a recorded other version is never removed (0020, 0120).
-      if (r is LiveBox && !box.hasRecordedConflicts && r.codec.isEmpty(r.data)) {
-        // Emptied: delete it, and let one undo bring it back with its ink.
-        // Known limit: [CanvasController.delete] records a step of its own.
-        c.delete(id, undoTo: _before[id]);
+      // A box with a recorded other version is never removed (0020, 0120), nor
+      // is one sealed during the drag.
+      if (r is LiveBox && !box.isSealed && !box.hasRecordedConflicts && r.codec.isEmpty(r.data) && c.canDelete(id)) {
+        emptied[id] = _before[id]!;
       } else {
-        kept.add(PageChange.content(id, StrokeEdit(add: strokes, storedErased: _storedErased[id])));
+        kept.add(part);
       }
     }
-    if (kept.isNotEmpty) c.recordChange(PageChange.group(kept, independent: true));
+    if (kept.isNotEmpty || emptied.isNotEmpty) c.deleteBoxes(emptied, also: kept);
   }
 
   @override

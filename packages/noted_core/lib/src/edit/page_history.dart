@@ -133,6 +133,11 @@ sealed class PageChange {
   /// Whether [page] still holds what this change left, as far as the change
   /// asks for more than [expects] ([PageChange.replaced]).
   bool _holdsOn(NotedPage page) => true;
+
+  /// Whether its box was sealed since, so its content can't change. A step of
+  /// its own is dropped; a part of an independent group is refused, so the user
+  /// hears that the rest came back without it.
+  bool _isSealedOn(NotedPage page) => false;
 }
 
 final class _Order extends PageChange {
@@ -427,6 +432,12 @@ final class _ContentChanged extends PageChange {
     final n = page.node(id);
     return n is BoxRecord && off.contains(n.typeId);
   }
+
+  @override
+  bool _isSealedOn(NotedPage page) => switch (page.node(id)) {
+    BoxRecord(:final isSealed) => isSealed,
+    _ => false,
+  };
 
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
@@ -802,7 +813,7 @@ final class PageHistory {
       final top = from.last;
       if (top.blockedBy(page, blockedTypes)) return HistoryStep.none;
       for (final m in top.members) {
-        if (!m.change._holdsOn(page)) m.stale = true;
+        if (!m.change._holdsOn(page) || top.independent && m.change._isSealedOn(page)) m.stale = true;
       }
       if (top.anyStale) {
         // A dependent entry goes whole; an independent group keeps the rest.

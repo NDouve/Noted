@@ -231,12 +231,6 @@ const List<Site> deleteSites = [
     _call,
   ),
   (
-    'packages/boxes/drawing/lib/src/drawing_tools.dart',
-    'c.delete(id, undoTo: _before[id]);',
-    1,
-    _call,
-  ),
-  (
     'packages/boxes/note/lib/src/table_formulas.dart',
     'if (endOld > start) change.delete(endOld - start);',
     1,
