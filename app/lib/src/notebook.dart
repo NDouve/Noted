@@ -17182,8 +17182,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [inFlightForTest].
   final Map<String, int> _flights = {};
 
-  // Readings of a steward's files running now (not counted in
-  // [inFlightForTest]); a delete of a binder copy waits for them.
+  // Readings of a steward's files running now; a delete of a binder copy waits
+  // for them.
   int _stewardReads = 0;
 
   // The steward's reads of page files running now: a save waits for them (and
@@ -17257,6 +17257,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A page write's whole life (its wait for readings, the folder lock, the
       // replace), live or hung: settling must not pass it by.
       if (_pageTickets.isNotEmpty) '${_pageTickets.length} page write ticket(s) running',
+      // A whole reading, its folder listings included.
+      if (_stewardReads > 0) '$_stewardReads steward reading(s)',
       if (_stewardPageReaders > 0) '$_stewardPageReaders steward page reading(s)',
       if (_runningChecks() > 0) '${_runningChecks()} attachment file checks running',
     ];
