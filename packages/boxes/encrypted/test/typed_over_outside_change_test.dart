@@ -10,6 +10,7 @@ import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_encrypted/src/seal.dart';
@@ -133,4 +134,32 @@ void main() {
     expect(identical(c.page, before), isTrue);
     reread();
   });
+
+  for (final how in ['changed elsewhere', 'locked']) {
+    testWidgets('an equation cancelled after its page was $how is never in a notice, nor on the clipboard (invariant 3)', (t) async {
+      final copied = <Object?>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied.add(call.arguments);
+        return null;
+      });
+      await open(t);
+      await editor.apply(editor.transaction..insertNode([1], Node(type: 'math_equation', attributes: {'formula': 'a'})));
+      unawaited(editMathBlock(t.element(find.byType(AppFlowyEditor)), editor, editor.getNodeAtPath([1])!));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const ValueKey('math-source')), 'TYPEDSECRET');
+      c.commitOpenEditors();
+      await t.pumpAndSettle();
+      if (how == 'locked') {
+        c.readOnly = true;
+      } else {
+        c.applyExternal(c.page.replaceNode(record), save: false);
+      }
+      await t.pumpAndSettle();
+      if (find.text('Cancel').evaluate().isNotEmpty) await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      expect(find.textContaining('TYPEDSECRET'), findsNothing);
+      expect(copied, isEmpty);
+    });
+  }
 }
