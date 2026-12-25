@@ -16,6 +16,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/io_trace.dart' show IoTrace, TracingFile;
 import 'support/real_io.dart';
+import 'support/test_clock.dart';
 import 'support/trouble_world.dart';
 
 // New edits kept for recovery while the page folder's drive has stopped
@@ -24,13 +25,13 @@ import 'support/trouble_world.dart';
 // while something waits for the drive.
 void main() {
   late TroubleWorld w;
-  late _Clock clock;
+  late TestClock clock;
   late _HungFolder io;
 
   setUp(() async {
     w = TroubleWorld();
     await w.init();
-    clock = _Clock();
+    clock = TestClock();
     io = _HungFolder(w.pages.path, clock);
   });
 
@@ -603,13 +604,12 @@ void main() {
 
     Future<void> tenMinutes(Notebook nb) => clock.forward(
       const Duration(minutes: 10),
-      () {
-        // Idle for a while: a try has moments with nothing in flight.
+      () async {
+        // Idle for a while: a try has moments with nothing in flight, and it can
+        // schedule the next one before it is over.
         var idle = 0;
-        return realIoUntil(
-          () => nb.backoffScheduledForTest || (idle = nb.inFlightForTest == null ? idle + 1 : 0) > 50,
-          'the try to end',
-        );
+        await realIoUntil(() => (idle = nb.inFlightForTest == null ? idle + 1 : 0) > 5, 'the try to end');
+        await nb.recoveryStoreForTest!.transaction((tx) async {}).catchError((Object _) {}, test: (e) => e is RecoveryTimeout);
       },
     );
 
@@ -834,6 +834,114 @@ void main() {
     }
   });
 
+  // One step of a pass never returns: the rest goes on, and it is not started twice.
+  group('a replay that does not return', () {
+    late Completer<void> returns;
+    late int started;
+
+    // Two pages in the default folder and one in another, each with kept edits. A
+    // replay in the default folder stops until [returns].
+    Future<Notebook> begin({bool openPage = false}) async {
+      returns = Completer<void>();
+      started = 0;
+      final page = closed('disk'), second = closed('second');
+      final good = NotedPage.create(PageMeta.create(id: 'good', title: 'good', order: 5));
+      File('${w.other.path}/good.canvas').writeAsStringSync(writePage(good));
+      final nb = await start(backoff: const Duration(seconds: 2), most: const Duration(seconds: 30));
+      await nb.addStandaloneFolder(w.other.path);
+      await nb.open(await nb.createPage());
+      await nb.flush();
+      for (final (p, d) in [(page, w.pages), (second, w.pages), (good, w.other)]) {
+        await nb.recoveryStoreForTest!.write(folder: d.path, page: typed(p, 'words of ${p.id}'), baseText: writePage(p), time: DateTime.utc(2026));
+      }
+      nb.syncHook = (point, path) async {
+        if (point != 'recover-reread' || !path.startsWith(w.pages.path)) return;
+        started++;
+        await returns.future;
+      };
+      return nb;
+    }
+
+    String good() => File('${w.other.path}/good.canvas').readAsStringSync();
+    // What a timer started has run, up to where it waits: no transaction is cut short.
+    Future<void> Function() ioOf(Notebook nb) => () async {
+      for (var i = 0; i < 3; i++) {
+        await realIoPause(20);
+        await nb.recoveryStoreForTest!.transaction((tx) async {});
+      }
+    };
+
+    test('the entries of other folders land, and those of its folder go when it returns', () => clock.run(() async {
+      final nb = await begin();
+      var over = false;
+      unawaited(nb.recoverNowForTest().whenComplete(() => over = true));
+      await realIoUntil(() => started == 1, 'the replay to start');
+      await clock.forward(const Duration(seconds: 6), ioOf(nb));
+      await realIoUntil(() => over, 'the pass to go on');
+      expect(good(), contains('words of good'));
+      expect(kept(), hasLength(2));
+      expect(nb.isBusy('disk') || nb.isBusy('second'), isTrue);
+      // Later passes, and ten minutes: no second operation there.
+      final later = NotedPage.create(PageMeta.create(id: 'later', title: 'later', order: 6));
+      File('${w.other.path}/later.canvas').writeAsStringSync(writePage(later));
+      await nb.recoveryStoreForTest!.write(folder: w.other.path, page: typed(later, 'words of later'), baseText: writePage(later), time: DateTime.utc(2026));
+      await nb.recoverNowForTest();
+      expect(File('${w.other.path}/later.canvas').readAsStringSync(), contains('words of later'));
+      await clock.forward(const Duration(minutes: 10), ioOf(nb));
+      await nb.recoverNowForTest();
+      expect(started, 1);
+      expect(kept(), hasLength(2));
+      returns.complete();
+      await realIoUntil(() => kept().length == 1, 'the late one to land');
+      await realIoUntil(() => nb.backoffScheduledForTest, 'the other one of the folder to be tried again');
+      await clock.forward(const Duration(seconds: 31), ioOf(nb));
+      await realIoUntil(() => kept().isEmpty, 'the other to land');
+      for (final id in ['disk', 'second']) {
+        expect(File('${w.pages.path}/$id.canvas').readAsStringSync(), contains('words of $id'));
+      }
+      expect(nb.isBusy('disk') || nb.isBusy('second'), isFalse);
+    }));
+
+    test('exit returns', () => clock.run(() async {
+      final nb = await begin();
+      unawaited(nb.recoverNowForTest());
+      await realIoUntil(() => started == 1, 'the replay to start');
+      await clock.forward(const Duration(seconds: 6), ioOf(nb));
+      var gone = false;
+      unawaited(nb.prepareToExit().then((v) => gone = v));
+      for (var i = 0; i < 20 && !gone; i++) {
+        await clock.forward(const Duration(seconds: 1), ioOf(nb));
+      }
+      expect(gone, isTrue);
+      expect(kept(), hasLength(2), reason: 'the next start has them');
+      returns.complete();
+    }));
+
+    test('the save of the open page that does not return: the entries of other folders land', () => clock.run(() async {
+      final nb = await begin();
+      returns.complete();
+      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      nb.current!.insertBox(words('typed words'));
+      await nb.flush();
+      expect(nb.trouble.isTrouble, isTrue, reason: 'set-up');
+      expect(good(), isNot(contains('words of good')), reason: 'set-up');
+      final open = nb.currentId!;
+      final stall = store.stall = Completer<void>();
+      store
+        ..stallId = open
+        ..attempts = 0;
+      await clock.forward(const Duration(minutes: 2), ioOf(nb));
+      expect(good(), contains('words of good'));
+      store
+        ..stall = null
+        ..failWith = null;
+      stall.complete();
+      await clock.forward(const Duration(minutes: 1), ioOf(nb));
+      await realIoUntil(() => kept().isEmpty, 'all to land');
+      expect(File('${w.pages.path}/$open.canvas').readAsStringSync(), contains('typed words'));
+    }));
+  });
+
   // The two-key rule: a page that is listed nowhere is not made in one folder
   // while an entry for it waits in another.
   group('a page listed nowhere, kept for two folders', () {
@@ -892,81 +1000,6 @@ void main() {
   });
 }
 
-/// A clock that stands still, except while a [_HungFolder] is waited for: then
-/// the timers due in the next few seconds end, in order. Short timers are real.
-class _Clock {
-  Duration now = Duration.zero;
-
-  /// Set: it stands still then as well.
-  bool held = false;
-  Duration _until = Duration.zero;
-  bool _running = false;
-  final List<_ClockTimer> _timers = [];
-
-  T run<T>(T Function() body) => runZoned(
-    body,
-    zoneSpecification: ZoneSpecification(
-      createTimer: (self, parent, zone, d, f) {
-        if (d <= const Duration(milliseconds: 100)) return parent.createTimer(zone, d, f);
-        final t = _ClockTimer(this, now + d, f);
-        _timers.add(t);
-        return t;
-      },
-    ),
-  );
-
-  /// Lets [d] pass from now.
-  void pass(Duration d) {
-    if (held) return;
-    if (now + d > _until) _until = now + d;
-    if (_running) return;
-    _running = true;
-    _step();
-  }
-
-  /// Lets [d] pass, a timer at a time; [settled] waits for what one started.
-  Future<void> forward(Duration d, Future<void> Function() settled) async {
-    final end = now + d;
-    while (true) {
-      final due = _timers.where((t) => t.at <= end).toList()..sort((a, b) => a.at.compareTo(b.at));
-      if (due.isEmpty) break;
-      if (due.first.at > now) now = due.first.at;
-      _timers.remove(due.first);
-      due.first.end();
-      await settled();
-    }
-    if (now < end) now = end;
-  }
-
-  void _step() => Zone.root.createTimer(const Duration(milliseconds: 5), () {
-    final due = _timers.where((t) => t.at <= _until).toList()..sort((a, b) => a.at.compareTo(b.at));
-    if (due.isEmpty) {
-      _running = false;
-      return;
-    }
-    if (due.first.at > now) now = due.first.at;
-    _timers.remove(due.first);
-    due.first.end();
-    _step();
-  });
-}
-
-class _ClockTimer implements Timer {
-  _ClockTimer(this._clock, this.at, this.end);
-  final _Clock _clock;
-  final Duration at;
-  final void Function() end;
-
-  @override
-  void cancel() => _clock._timers.remove(this);
-
-  @override
-  bool get isActive => _clock._timers.contains(this);
-
-  @override
-  int get tick => 0;
-}
-
 /// A page folder whose files change as they are read.
 class _ChangingStore extends FailStore {
   _ChangingStore(super.directory);
@@ -985,7 +1018,7 @@ class _ChangingStore extends FailStore {
 base class _HungFolder extends IOOverrides {
   _HungFolder(this.folder, this.clock);
   final String folder;
-  final _Clock clock;
+  final TestClock clock;
   bool locked = false;
 
   bool get hung => _hung;
