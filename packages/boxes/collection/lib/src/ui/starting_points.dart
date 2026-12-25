@@ -18,6 +18,7 @@ class StartingPoints extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final metrics = NotedMetrics.of(context), type = NotedTypography.of(context);
+    final hover = OutlinedButtonTheme.of(context).style?.overlayColor;
     return SingleChildScrollView(
       padding: EdgeInsets.all(metrics.space4),
       child: Column(
@@ -39,6 +40,11 @@ class StartingPoints extends StatelessWidget {
                       padding: EdgeInsets.all(metrics.space3),
                       shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
                       side: BorderSide(color: NotedColors.of(context).outlineControl),
+                    ).copyWith(
+                      // The theme's hover colour is an overlay that covers the
+                      // outline; as the background it is under it.
+                      backgroundColor: WidgetStateProperty.resolveWith((states) => hover?.resolve(states)),
+                      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
                     ),
                     onPressed: point.onStart,
                     child: Row(
