@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -147,7 +148,7 @@ class CollectionHeaderState extends State<CollectionHeader> {
 
   final ScrollController _tabScroll = ScrollController();
   final Map<String, GlobalKey> _tabKeys = {};
-  Object? _tabShownFor;
+  List<Object?>? _tabShownFor;
 
   // The search has the line of a narrow header.
   bool _isOpen = false;
@@ -408,8 +409,12 @@ class CollectionHeaderState extends State<CollectionHeader> {
     final add = widget.onAdd;
     return LayoutBuilder(
       builder: (context, box) {
-        final shown = widget.views.where((view) => view.id == widget.shown).firstOrNull;
-        _showTab((widget.shown, shown?.name, widget.onMenu != null && !narrow, box.maxWidth));
+        _showTab([
+          widget.shown,
+          widget.onMenu != null && !narrow,
+          box.maxWidth,
+          for (final view in widget.views) ...[view.id, view.name],
+        ]);
         return SingleChildScrollView(
           controller: _tabScroll,
           scrollDirection: Axis.horizontal,
@@ -430,9 +435,10 @@ class CollectionHeaderState extends State<CollectionHeader> {
   }
 
   // Brings the shown view's tab and its menu into view when one of [now]
-  // changes; the user scrolls the tabs otherwise.
-  void _showTab(Object now) {
-    if (now == _tabShownFor) return;
+  // changes, or the tabs are back after a search; the user scrolls them
+  // otherwise.
+  void _showTab(List<Object?> now) {
+    if (_tabScroll.hasClients && listEquals(now, _tabShownFor)) return;
     _tabShownFor = now;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final tab = _tabKeys[widget.shown]?.currentContext?.findRenderObject();

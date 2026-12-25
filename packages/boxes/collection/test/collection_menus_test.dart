@@ -305,6 +305,37 @@ void main() {
       });
     }
 
+    for (final (text, byButton) in const [('', false), ('dri', false), ('dri', true)]) {
+      final how = '${text.isEmpty ? 'an empty' : 'a'} search left with ${byButton ? 'its button' : 'Escape'}';
+      testWidgets('of the shown form is in view again after $how in a narrow box', (t) async {
+        final form = changed(on(many).addView('Form 2', CollectionViewKind.form));
+        await open(t, width: 320, data: form.data);
+        await w.click('r1', 'text');
+        w.editor.showView(form.item!);
+        await w.settle();
+        await w.key(LogicalKeyboardKey.keyL, ctrl: true, shift: true);
+        await w.settle();
+        expect(_key('collection-view-${form.item!}'), findsNothing, reason: 'the search has the line');
+        if (text.isNotEmpty) await t.enterText(find.byKey(collectionSearchKey), text);
+        await t.pump(const Duration(milliseconds: 200));
+        byButton ? await press(_key('collection-clear-search')) : await w.key(LogicalKeyboardKey.escape);
+        await w.settle();
+        expect((w.editor.search, isWhole(t, form.item!)), ('', true));
+      });
+    }
+
+    testWidgets('of the shown view stays in view while it moves, and while others get longer names', (t) async {
+      await open(t, width: 640, data: many);
+      await w.click('r1', 'text');
+      for (var i = 1; i < many.views.length; i++) {
+        await w.run(CollectionTool.moveViewRight);
+        expect(isWhole(t, 'v'), isTrue, reason: 'move $i');
+      }
+      w.outsideEdit((c) => c.renameView(many.views[2].id, 'By status and by the place it is in'));
+      await w.settle();
+      expect(isWhole(t, 'v'), isTrue, reason: 'renamed');
+    });
+
     testWidgets('too long for the row is cut with an ellipsis', (t) async {
       final long = changed(on(small).addView('A view with a very long name indeed', CollectionViewKind.table));
       await open(t, width: 240, data: long.data);
