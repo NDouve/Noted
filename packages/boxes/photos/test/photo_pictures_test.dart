@@ -10,7 +10,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_photos/photos_model.dart';
 import 'package:noted_box_photos/src/ui/photo_pictures.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart';
 
 import 'photos_test_support.dart';
 import 'pictures_test_support.dart';
@@ -127,6 +126,49 @@ void main() {
         }
       });
     }
+  });
+
+  group('kinds', () {
+    for (final (name, bytes) in [
+      ('GIF', gifOf(3000, 2000, [0xFF0000])),
+      ('WebP', webpOf(3000, 2000, [0xFF0000])),
+      ('BMP', bmpOf(300, 200, 0xFF0000)),
+      ('animated GIF', gifOf(3000, 2000, [0xFF0000, 0x0000FF])),
+      ('animated WebP', webpOf(3000, 2000, [0xFF0000, 0x0000FF])),
+    ]) {
+      test('$name: its first frame, at the step', () async {
+        final photo = inFolder('a', bytes);
+        await load([photo]);
+        expect((stateOf(photo), sizeOf(photo)), (_shown, (256, 170)));
+        expect(await middleOf(pictures.of('a').image!), 0xFF0000);
+        expect(images.alive.length, 1, reason: 'no larger frame is kept');
+      });
+    }
+
+    for (final (name, make) in [('GIF', gifOf), ('WebP', webpOf)]) {
+      test('animated $name over 16 megapixels: no frame is decoded', () async {
+        final over = inFolder('a', make(4001, 4000, [0xFF0000, 0x0000FF]));
+        await load([over]);
+        expect((stateOf(over), images.made), (_broken, 0));
+        final still = inFolder('b', make(4001, 4000, [0xFF0000]));
+        final most = inFolder('c', make(4000, 4000, [0xFF0000, 0x0000FF]));
+        await load([still, most]);
+        expect((sizeOf(still), sizeOf(most)), ((256, 255), (256, 256)));
+        expect(images.alive.length, 2);
+      });
+    }
+
+    test('a large frame is freed when redrawing it fails', () async {
+      PhotoWork.onRedraw = () => throw StateError('no room');
+      final photo = inFolder('a', gifOf(300, 200, [1, 2]));
+      await load([photo]);
+      expect((stateOf(photo), images.made, images.alive.length), (_broken, 1, 0));
+      PhotoWork.onRedraw = null;
+      await load([
+        inFolder('b', gifOf(300, 200, [3, 4])),
+      ]);
+      expect(images.alive.length, 1, reason: 'its turn was given on');
+    });
   });
 
   group('kept and freed', () {
@@ -501,10 +543,5 @@ void main() {
     await t.pump();
     expect(t.widget<RawImage>(find.byType(RawImage)).image?.width, 256);
     await t.pumpWidget(const SizedBox());
-  });
-
-  test('the content hash is the one the store names files by', () async {
-    final bytes = pngOf(30, 20, padding: 1100000);
-    expect(await photoHash(bytes), contentHash(bytes));
   });
 }

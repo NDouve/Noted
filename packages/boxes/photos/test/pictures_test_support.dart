@@ -263,3 +263,162 @@ Future<void> until(bool Function() isDone, [String what = 'it']) async {
     await Future<void>.delayed(const Duration(milliseconds: 1));
   }
 }
+
+/// A GIF with a frame of one color for each of [frames], 0xRRGGBB.
+Uint8List gifOf(int width, int height, List<int> frames) => Uint8List.fromList([
+  ...ascii.encode('GIF89a'),
+  ..._little(width, 2),
+  ..._little(height, 2),
+  0,
+  0,
+  0,
+  for (final color in frames) ...[
+    0x21, 0xF9, 4, 4, 50, 0, 0, 0, //
+    0x2C, 0, 0, 0, 0, ..._little(width, 2), ..._little(height, 2), 0x81,
+    for (var i = 0; i < 4; i++) ..._little(color, 3).reversed,
+    ..._runLzw(width * height),
+  ],
+  0x3B,
+]);
+
+List<int> _little(int value, int bytes) => [for (var i = 0; i < bytes; i++) value >> (8 * i) & 0xFF];
+
+/// [count] pixels of color 0: each code stands for one pixel more than the one
+/// before it.
+List<int> _runLzw(int count) {
+  final data = _Bits();
+  var left = count;
+  while (left > 0) {
+    var width = 3, next = 6;
+    data.add(4, width);
+    // The code for `run` pixels is `run + 4`, but 0 for one.
+    for (var run = 1; left > 0 && next < 4096; run++) {
+      final pixels = run < left ? run : left;
+      data.add(pixels == 1 ? 0 : pixels + 4, width);
+      left -= pixels;
+      if (run > 1) next++;
+      if (next == 1 << width && width < 12) width++;
+    }
+    if (left == 0) data.add(5, width);
+  }
+  final bytes = data.take();
+  return [
+    2,
+    for (var at = 0; at < bytes.length; at += 255) ...[
+      bytes.length - at < 255 ? bytes.length - at : 255,
+      ...bytes.skip(at).take(255),
+    ],
+    0,
+  ];
+}
+
+/// Bits, the lowest first.
+final class _Bits {
+  final BytesBuilder _bytes = BytesBuilder();
+  int _held = 0;
+  int _count = 0;
+
+  void add(int value, int bits) {
+    _held |= value << _count;
+    _count += bits;
+    while (_count >= 8) {
+      _bytes.addByte(_held & 0xFF);
+      _held >>= 8;
+      _count -= 8;
+    }
+  }
+
+  Uint8List take() {
+    if (_count > 0) _bytes.addByte(_held);
+    return _bytes.takeBytes();
+  }
+}
+
+/// A WebP with a frame of one color for each of [frames], 0xRRGGBB; one frame is
+/// a still one. [orientation] is EXIF's.
+Uint8List webpOf(int width, int height, List<int> frames, {int? orientation}) {
+  List<int> chunk(String name, List<int> data) => [
+    ...ascii.encode(name),
+    ..._little(data.length, 4),
+    ...data,
+    if (data.length.isOdd) 0,
+  ];
+  // Lossless, and every code has one symbol, so a pixel takes no bits.
+  List<int> picture(int color) {
+    final bits = _Bits()
+      ..add(0x2F, 8)
+      ..add(width - 1, 14)
+      ..add(height - 1, 14)
+      // No alpha, version 0; no transform, no color cache, one set of codes.
+      ..add(0, 4)
+      ..add(0, 3);
+    for (final symbol in [color >> 8 & 0xFF, color >> 16, color & 0xFF, 0xFF, 0]) {
+      bits
+        ..add(5, 3)
+        ..add(symbol, 8);
+    }
+    return chunk('VP8L', bits.take());
+  }
+
+  final isExtended = frames.length > 1 || orientation != null;
+  final size = [..._little(width - 1, 3), ..._little(height - 1, 3)];
+  final body = [
+    ...ascii.encode('WEBP'),
+    if (isExtended) ...chunk('VP8X', [(frames.length > 1 ? 2 : 0) | (orientation == null ? 0 : 8), 0, 0, 0, ...size]),
+    if (frames.length > 1) ...[
+      ...chunk('ANIM', [0, 0, 0, 0, 0, 0]),
+      for (final color in frames) ...chunk('ANMF', [0, 0, 0, 0, 0, 0, ...size, 50, 0, 0, 2, ...picture(color)]),
+    ] else
+      ...picture(frames.single),
+    if (orientation != null)
+      ...chunk('EXIF', [
+        ...ascii.encode('MM'),
+        0,
+        42,
+        0,
+        0,
+        0,
+        8,
+        0,
+        1,
+        1,
+        0x12,
+        0,
+        3,
+        0,
+        0,
+        0,
+        1,
+        0,
+        orientation,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+      ]),
+  ];
+  return Uint8List.fromList([...ascii.encode('RIFF'), ..._little(body.length, 4), ...body]);
+}
+
+/// A BMP of one color, 0xRRGGBB.
+Uint8List bmpOf(int width, int height, int color) {
+  final row = (width * 3 + 3) ~/ 4 * 4, pixels = Uint8List(row * height);
+  for (var y = 0; y < height; y++) {
+    for (var x = 0; x < width; x++) {
+      pixels.setAll(y * row + x * 3, _little(color, 3));
+    }
+  }
+  return Uint8List.fromList([
+    ...ascii.encode('BM'), ..._little(54 + pixels.length, 4), 0, 0, 0, 0, 54, 0, 0, 0, //
+    40, 0, 0, 0, ..._little(width, 4), ..._little(height, 4), 1, 0, 24, 0, ...List.filled(24, 0),
+    ...pixels,
+  ]);
+}
+
+/// The color in the middle of [image], 0xRRGGBB.
+Future<int> middleOf(ui.Image image) async {
+  final data = (await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba))!;
+  return data.getUint32((image.height ~/ 2 * image.width + image.width ~/ 2) * 4) >> 8;
+}

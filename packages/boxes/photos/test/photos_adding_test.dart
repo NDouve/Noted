@@ -180,6 +180,30 @@ void main() {
       expect(w.notices, ['Not added: "i.png". Couldn\'t be saved. Not added: "1.png". Already in this box.']);
     });
 
+    test('a GIF, a WebP and a BMP, animated ones too', () async {
+      final w = _World(), images = DecodedImages();
+      await w.add([
+        IncomingFile('a.gif', gifOf(300, 200, [0xFF0000])),
+        IncomingFile('b.webp', webpOf(301, 200, [0xFF0000])),
+        IncomingFile('c.bmp', bmpOf(302, 200, 0xFF0000)),
+        IncomingFile('d.gif', gifOf(303, 200, [0xFF0000, 0x0000FF])),
+        IncomingFile('e.webp', webpOf(304, 200, [0xFF0000, 0x0000FF])),
+        IncomingFile('f.gif', gifOf(4001, 4000, [0xFF0000, 0x0000FF])),
+        IncomingFile('g.webp', webpOf(4001, 4000, [0xFF0000, 0x0000FF])),
+      ]);
+      expect(
+        [for (final photo in w.data.photos) (photo.width, photo.height)],
+        [for (var i = 0; i < 5; i++) (300 + i, 200)],
+      );
+      expect(w.notices, ['Not added: "f.gif" and "g.webp". Animated and too large.']);
+      expect((w.store.puts, images.alive.length), (5, 0));
+      for (final photo in w.data.photos) {
+        final (:image, state: _) = await loadPhotoPicture(photo, w.store, longSide: 1000);
+        expect((image!.width, image.height), (photo.width, photo.height));
+        image.dispose();
+      }
+    });
+
     test('what the host couldn\'t hand over is named too', () async {
       final w = _World();
       await w.adding.add(

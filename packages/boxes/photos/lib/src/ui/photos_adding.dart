@@ -20,6 +20,7 @@ const String _embedNotice =
     'not in the page file.';
 
 const String _heicReason = 'Save it as a JPEG first.';
+const String _animatedReason = 'Animated and too large.';
 const Set<String> _heicExtensions = {'heic', 'heif'};
 
 /// What a file is, by its first bytes.
@@ -315,8 +316,8 @@ final class PhotosAdding {
       final (:image, :width, :height) = (await decodePhoto(bytes, step: photoPictureSteps.first))!;
       image.dispose();
       return (width, height);
-    } on PhotoTooLarge {
-      throw _LeftOut(_reasonOf(PhotosRefusalReason.tooManyPixels));
+    } on PhotoTooLarge catch (e) {
+      throw _LeftOut(e.isAnimated ? _animatedReason : _reasonOf(PhotosRefusalReason.tooManyPixels));
     } on Object {
       throw _LeftOut(_reasonOf(PhotosRefusalReason.invalidPhoto));
     }

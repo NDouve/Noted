@@ -81,7 +81,13 @@ abstract final class PhotoWork {
   /// The base64 and hashing jobs that ran in an isolate.
   static int isolates = 0;
 
-  static void reset() => reads = decodes = mostDecoding = isolates = 0;
+  /// Called before a frame is redrawn: one that throws is a redraw that fails.
+  static void Function()? onRedraw;
+
+  static void reset() {
+    reads = decodes = mostDecoding = isolates = 0;
+    onRedraw = null;
+  }
 }
 
 /// Runs [work], which takes time for each of the [bytes] in [message], in an
@@ -103,9 +109,13 @@ Future<String> photoBase64(Uint8List bytes) => _apart(base64Encode, bytes, bytes
 Future<AttachmentRef?> photoRef(Photo photo) =>
     _apart(AttachmentRef.fromJson, photo.file, photo.isEmbedded ? embeddedBytesOf(photo.json) : 0);
 
-/// Thrown for a picture over [PhotosLimits.pixels], before a pixel is decoded.
+/// Thrown before a pixel is decoded, for a picture over [PhotosLimits.pixels], or
+/// an animated one over [photoPicturePixels]: the engine decodes the frames of
+/// that one at their own size.
 final class PhotoTooLarge implements Exception {
-  const PhotoTooLarge();
+  const PhotoTooLarge({this.isAnimated = false});
+
+  final bool isAnimated;
 }
 
 const int _mostDecoding = 2;
@@ -161,7 +171,10 @@ Future<({ui.Image image, int width, int height})?> _decode(Uint8List bytes, int 
       },
     );
     try {
-      return (image: (await codec.getNextFrame()).image, width: width, height: height);
+      if (codec.frameCount > 1 && width > photoPicturePixels ~/ height) throw const PhotoTooLarge(isAnimated: true);
+      final frame = (await codec.getNextFrame()).image, size = photoPictureSize(width, height, step);
+      final isLarger = frame.width > size.width || frame.height > size.height;
+      return (image: isLarger ? await _redrawn(frame, size) : frame, width: width, height: height);
     } finally {
       codec.dispose();
     }
@@ -171,6 +184,26 @@ Future<({ui.Image image, int width, int height})?> _decode(Uint8List bytes, int 
     } else {
       _waiting.removeFirst().complete();
     }
+  }
+}
+
+/// [image] at [size], in its place: [image] is freed.
+Future<ui.Image> _redrawn(ui.Image image, ({int width, int height}) size) async {
+  final recorder = ui.PictureRecorder();
+  ui.Picture? picture;
+  try {
+    PhotoWork.onRedraw?.call();
+    ui.Canvas(recorder).drawImageRect(
+      image,
+      ui.Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+      ui.Rect.fromLTWH(0, 0, size.width.toDouble(), size.height.toDouble()),
+      ui.Paint()..filterQuality = ui.FilterQuality.medium,
+    );
+    picture = recorder.endRecording();
+    return await picture.toImage(size.width, size.height);
+  } finally {
+    picture?.dispose();
+    image.dispose();
   }
 }
 
