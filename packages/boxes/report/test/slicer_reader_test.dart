@@ -97,6 +97,8 @@ void main() {
         sheet(_rows),
         visual('v', sumJson()),
         boxOf('a', 'noted.slicer', 'secret', isEncrypted: true),
+        // Not a Slicer, so not named.
+        boxOf('x', 'noted.sheet', 'secret', isEncrypted: true),
         boxOf('b', 'noted.slicer', 3),
         slicer('c', regionSlicer({'mode': 'like'}, title: 'New')),
         slicer('d', regionSlicer({'mode': 'range', 'min': 'x'}, title: 'Odd')),

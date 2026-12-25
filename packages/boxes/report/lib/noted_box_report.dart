@@ -11,6 +11,7 @@ export 'report_model.dart';
 export 'src/source/page_report.dart' show PageReport;
 export 'src/source/slicer_reader.dart';
 export 'src/source/snapshot_keeper.dart' show SnapshotKeeper;
-export 'src/source/source_reader.dart' show SourceFields, SourceReader;
+export 'src/source/source_label.dart';
+export 'src/source/source_reader.dart'show SourceFields, SourceReader;
 export 'src/source/visual_reader.dart';
 export 'src/source/visual_state.dart' hide formulaPending, stateOfRefusal;

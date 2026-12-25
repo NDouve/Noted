@@ -131,8 +131,7 @@ void main() {
       await rig.wait(1000);
       expect(rig.commits.toSet(), {'v', 'w'});
       expect(rig.commits, hasLength(2));
-      // The title of a Sheet box is its text.
-      expect(rig.snapshot('v'), 'Column chart\nSource: Box · Region Amount North 7\n\nRegion\tSum of Amount\nNorth\t7');
+      expect(rig.snapshot('v'), 'Column chart\nSource: Main\n\nRegion\tSum of Amount\nNorth\t7');
       expect(rig.controller.canUndo, isTrue);
       rig.controller.undo();
       expect(rig.controller.canUndo, isFalse);
@@ -181,7 +180,7 @@ void main() {
       await rig.wait();
       rig.edit<VisualData>('v', (data) => VisualCommands.setTitle(data, 'New'));
       await rig.wait();
-      expect(rig.snapshot('v'), 'New\nColumn chart\nSource: Box · cells\n\nRegion\tSum of Amount\nNorth\t4\nSouth\t2');
+      expect(rig.snapshot('v'), 'New\nColumn chart\nSource: Main\n\nRegion\tSum of Amount\nNorth\t4\nSouth\t2');
     },
   );
 
