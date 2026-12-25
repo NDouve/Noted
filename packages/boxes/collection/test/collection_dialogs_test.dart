@@ -413,6 +413,71 @@ void main() {
       expect((w.cell('r1', 'choice'), w.cell('r3', 'choice')), ('', ''));
     });
 
+    final ways = <String, Future<void> Function(WidgetTester t)>{
+      'Escape': (t) async => t.sendKeyEvent(LogicalKeyboardKey.escape),
+      'a tap outside': (t) => t.tapAt(const Offset(4, 4)),
+      'the system\'s way back': (t) => t.binding.handlePopRoute(),
+    };
+    for (final MapEntry(key: way, value: leave) in ways.entries) {
+      testWidgets('left by $way are written, and a refused text needs a second one', (t) async {
+        final w = await open(t, CollectionTool.fieldSettings, field: 'number');
+        Future<void> out() async {
+          await leave(t);
+          await t.pumpAndSettle();
+        }
+
+        await t.fill('field-name', 'Weight');
+        await t.fill('field-unit', 'kg');
+        await out();
+        expect((find.byType(Dialog).evaluate().length, w.saved.field('number')!.heading), (0, 'Weight (kg)'));
+        w.c.undo();
+        await w.settle();
+        expect((w.saved, w.c.canUndo), (_all, false));
+
+        await w.run(CollectionTool.fieldSettings);
+        await out();
+        expect((find.byType(Dialog).evaluate().length, w.c.canUndo), (0, false), reason: 'nothing was typed');
+
+        await w.run(CollectionTool.fieldSettings);
+        await t.fill('field-name', 'The text');
+        await out();
+        expect((find.byType(Dialog).evaluate().length, t.problem), (1, 'Another field has that name.'));
+        await t.fill('field-name', 'The date');
+        await out();
+        expect(find.byType(Dialog), findsOneWidget, reason: 'it is another text');
+        await out();
+        expect((find.byType(Dialog).evaluate().length, w.saved), (0, _all));
+
+        await w.clickAt(w.heading('choice'));
+        await w.run(CollectionTool.fieldSettings);
+        await t.fill('new-choice', 'saw');
+        await out();
+        expect(t.widget<TextField>(_key('new-choice')).decoration!.errorText, isNotNull);
+        await t.fill('new-choice', 'Plane');
+        await out();
+        expect(find.byType(Dialog), findsNothing);
+        expect(w.saved.field('choice')!.choices.last.name, 'Plane');
+      });
+    }
+
+    testWidgets('of a box that can\'t be written any more keep the text once, and close at once without one', (t) async {
+      for (final typed in [true, false]) {
+        final w = await open(t, CollectionTool.fieldSettings);
+        if (typed) await t.fill('field-name', 'Mine');
+        w.c.readOnly = true;
+        await t.pump();
+        await w.key(LogicalKeyboardKey.escape);
+        await t.pumpAndSettle();
+        if (typed) {
+          expect((find.byType(Dialog).evaluate().length, t.problem), (1, collectionLeftNotice));
+          await w.key(LogicalKeyboardKey.escape);
+          await t.pumpAndSettle();
+        }
+        expect((find.byType(Dialog).evaluate().length, w.saved), (0, _all));
+        await t.pumpWidget(const SizedBox());
+      }
+    });
+
     testWidgets('take a choice that is still typed, and no unit for another type', (t) async {
       var w = await open(t, CollectionTool.fieldSettings, field: 'choice');
       await t.fill('new-choice', 'saw');
@@ -602,6 +667,77 @@ void main() {
       await t.hit('apply');
       expect(w.saved.view('v')!.sort, const [CollectionSort('number')]);
       expect(t.problem, 'The sort was changed elsewhere. Apply again to replace it.');
+    });
+
+    testWidgets('a rule on a field or a choice that was deleted isn\'t saved, and the dialog says which', (t) async {
+      final w = await open(t, CollectionTool.filter, field: 'choice');
+      await t.hit('rule-choice-0-saw');
+      await t.hit('rule-choice-0-drill');
+      w.outsideEdit((c) => c.deleteChoice('choice', 'drill'));
+      await t.pumpAndSettle();
+      await t.hit('apply');
+      expect((filterOf(w), t.problem), (
+        null,
+        'The choice "Drill" was deleted, and is out of the rule now. Apply again to save it.',
+      ));
+      w.outsideEdit((c) => c.deleteField('choice'));
+      await t.pumpAndSettle();
+      for (var i = 0; i < 2; i++) {
+        await t.hit('apply');
+        expect((filterOf(w), t.problem), (
+          null,
+          'The field "The choice" was deleted. Pick another one for its rule, or remove the rule.',
+        ));
+      }
+      await t.pick('rule-field-0', 'The text');
+      await t.fill('rule-value-0', 'l');
+      await t.hit('apply');
+      expect(filterOf(w)!.rules, const [CollectionRule('text', 'contains', value: 'l')]);
+    });
+
+    testWidgets('a stored rule whose field is deleted meanwhile doesn\'t come back', (t) async {
+      final w = await open(
+        t,
+        CollectionTool.filter,
+        data: changed(
+          on(_all).setFilter('v', const CollectionFilter(rules: [CollectionRule('number', 'gt', value: 100)])),
+        ).data,
+      );
+      w.outsideEdit((c) => c.deleteField('number'));
+      await t.pumpAndSettle();
+      for (var i = 0; i < 2; i++) {
+        await t.hit('apply');
+        expect(filterOf(w)?.rules ?? const <CollectionRule>[], isEmpty);
+        expect(t.problem, startsWith('The field "The number" was deleted.'));
+      }
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+    });
+
+    testWidgets('a sort by a field that was deleted isn\'t saved, and the dialog says which', (t) async {
+      final w = await open(t, CollectionTool.sort, field: 'number');
+      w.outsideEdit((c) => c.deleteField('number'));
+      await t.pumpAndSettle();
+      for (var i = 0; i < 2; i++) {
+        await t.hit('apply');
+        expect(w.saved.view('v')!.sort, isEmpty);
+        expect(t.problem, 'The field "The number" was deleted. Pick another one, or remove it.');
+      }
+      await t.pick('sort-field-0', 'The text');
+      await t.hit('apply');
+      expect(w.saved.view('v')!.sort, const [CollectionSort('text')]);
+    });
+
+    testWidgets('a type change that was made elsewhere meanwhile says so, with the field\'s name', (t) async {
+      final w = await open(t, CollectionTool.fieldSettings);
+      await t.pick('field-type', 'Number');
+      w.outsideEdit((c) => c.changeType(c.typeChange('text', CollectionFieldType.number)!));
+      await t.pump();
+      final before = w.saved;
+      await t.hit('change-type');
+      expect((w.saved, t.problem), (before, '"The text" has the type Number already.'));
+      expect(find.text('Change "The text" to Number?'), findsOneWidget);
     });
 
     testWidgets('a rule whose field got another type shows it', (t) async {

@@ -15,8 +15,8 @@ import 'dialog_parts.dart';
 const String _fieldGone = 'This field was deleted, so nothing was changed.';
 
 /// Edits the field [field]: its name, type, unit and choices. The name and the
-/// unit are written together when it is done, the others at once. Nothing opens
-/// for a box that is gone from the screen.
+/// unit are written together when the dialog is left, in any way, the others at
+/// once. Nothing opens for a box that is gone from the screen.
 Future<void> showFieldSettings(BuildContext context, CollectionEditor editor, String field) async {
   if (editor.hasLeft) return;
   await showDialog<void>(
@@ -64,6 +64,10 @@ class _FieldSettingsState extends State<_FieldSettings> {
   String? _problem;
   String? _choiceProblem;
 
+  // Leaving was refused once, with the reason, so the next time it leaves the
+  // typed text.
+  bool _isLeft = false;
+
   @override
   void dispose() {
     _name.dispose();
@@ -74,16 +78,35 @@ class _FieldSettingsState extends State<_FieldSettings> {
   }
 
   void _done() {
+    if (_save()) Navigator.pop(context);
+  }
+
+  // Escape, a tap outside, or the system's way back.
+  void _leave() {
+    if (_isLeft || _save()) return Navigator.pop(context);
+    _isLeft = true;
+  }
+
+  void _typed() {
+    _isLeft = false;
+    if (_problem != null) setState(() => _problem = null);
+  }
+
+  // Writes what was typed. False when it was refused, and the dialog says why.
+  bool _save() {
     final field = _field;
-    if (field == null) return Navigator.pop(context);
+    // The dialog says that it is gone.
+    if (field == null) return true;
     // A typed choice that wasn't added yet is meant too.
-    if ((field.type?.hasChoices ?? false) && !_addChoice()) return;
+    if ((field.type?.hasChoices ?? false) && !_addChoice()) return false;
     // What wasn't touched here may have changed elsewhere since, and stays.
     final name = _name.text == _startName ? field.name : _name.text;
     final hasUnit = field.type == CollectionFieldType.number && _unit.text != _startUnit;
+    if (_name.text == _startName && !hasUnit) return true;
     final unit = hasUnit ? _unit.text : field.unit;
     final problem = _editor.writeFromDialog((commands) => commands.editField(field.id, name: name, unit: unit));
-    problem == null ? Navigator.pop(context) : setState(() => _problem = problem);
+    if (problem != null) setState(() => _problem = problem);
+    return problem == null;
   }
 
   // The choices are written at once, a step each.
@@ -130,7 +153,7 @@ class _FieldSettingsState extends State<_FieldSettings> {
     builder: (context) {
       final field = _field, metrics = NotedMetrics.of(context), type = NotedTypography.of(context);
       final gap = SizedBox(height: metrics.space3);
-      return CollectionDialog(
+      final dialog = CollectionDialog(
         title: 'Field settings',
         problem: _problem ?? (field == null ? _fieldGone : null),
         slivers: [
@@ -146,6 +169,7 @@ class _FieldSettingsState extends State<_FieldSettings> {
                     controller: _name,
                     autofocus: true,
                     decoration: const InputDecoration(labelText: 'Name'),
+                    onChanged: (_) => _typed(),
                     onSubmitted: (_) => _done(),
                   ),
                   gap,
@@ -169,6 +193,7 @@ class _FieldSettingsState extends State<_FieldSettings> {
                       key: const ValueKey('collection-field-unit'),
                       controller: _unit,
                       decoration: const InputDecoration(labelText: 'Unit', hintText: 'For example kg'),
+                      onChanged: (_) => _typed(),
                       onSubmitted: (_) => _done(),
                     ),
                   ],
@@ -229,6 +254,7 @@ class _FieldSettingsState extends State<_FieldSettings> {
                       ),
                     ),
                     onChanged: (_) {
+                      _typed();
                       if (_choiceProblem != null) setState(() => _choiceProblem = null);
                     },
                     // It stays for the next one.
@@ -242,6 +268,13 @@ class _FieldSettingsState extends State<_FieldSettings> {
         actions: [
           FilledButton(key: const ValueKey('collection-done'), onPressed: _done, child: const Text('Done')),
         ],
+      );
+      return PopScope<Object?>(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _leave();
+        },
+        child: dialog,
       );
     },
   );
@@ -282,6 +315,16 @@ class _TypeChangeDialogState extends State<_TypeChangeDialog> {
   late CollectionTypeChange? _plan = _work();
   String? _problem;
 
+  late String _name = widget.editor.data.field(widget.field)?.name ?? '';
+
+  // Why there is nothing to change any more.
+  String get _noPlan {
+    final field = widget.editor.data.field(widget.field);
+    if (field == null) return _fieldGone;
+    if (field.type == widget.to) return '"${field.name}" has the type ${widget.to.label} already.';
+    return collectionRefusalMessage(CollectionRefusalReason.unknownType, widget.editor.module.limits);
+  }
+
   CollectionTypeChange? _work() => widget.editor.commands.typeChange(widget.field, widget.to);
 
   // The plan is for the data it was worked out from. When that isn't what the
@@ -291,7 +334,8 @@ class _TypeChangeDialogState extends State<_TypeChangeDialog> {
     if (problem == null) return Navigator.pop(context);
     setState(() {
       _plan = _work();
-      _problem = _plan == null ? _fieldGone : problem;
+      _name = widget.editor.data.field(widget.field)?.name ?? _name;
+      _problem = _plan == null && !widget.editor.hasLeft ? _noPlan : problem;
     });
   }
 
@@ -346,8 +390,8 @@ class _TypeChangeDialogState extends State<_TypeChangeDialog> {
       ],
     ];
     return CollectionDialog(
-      title: 'Change "${plan?.field.name ?? ''}" to ${widget.to.label}?',
-      problem: _problem ?? (plan == null ? _fieldGone : null),
+      title: 'Change "$_name" to ${widget.to.label}?',
+      problem: _problem ?? (plan == null ? _noPlan : null),
       slivers: [
         SliverList.list(
           children: [

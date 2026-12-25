@@ -19,6 +19,28 @@ import 'field_dialogs.dart';
 
 const String _viewGone = 'This view was deleted, so nothing was changed.';
 
+String _fieldDeleted(String? name) => name == null ? 'A field was deleted.' : 'The field "$name" was deleted.';
+
+/// The names of fields and choices by their id, those that are deleted while a
+/// dialog is open too, so that it can say which one went.
+final class _Names {
+  final Map<String, String> _byId = {};
+  CollectionData? _seen;
+
+  String? operator [](Object? id) => _byId[id];
+
+  void see(CollectionData data) {
+    if (identical(data, _seen)) return;
+    _seen = data;
+    for (final field in data.fields) {
+      _byId[field.id] = field.name;
+      for (final choice in field.choices) {
+        _byId[choice.id] = choice.name;
+      }
+    }
+  }
+}
+
 String _changedElsewhere(String what) => 'The $what was changed elsewhere. Apply again to replace it.';
 
 /// Edits the filter of the view [view].
@@ -105,6 +127,7 @@ class _FilterDialogState extends State<_FilterDialog> {
     for (final rule in _start?.rules ?? const <CollectionRule>[]) _RuleDraft(rule, isNew: false),
   ];
   String? _problem;
+  final _Names _names = _Names();
 
   // Every key pressed would read all records.
   Timer? _wait;
@@ -137,13 +160,41 @@ class _FilterDialogState extends State<_FilterDialog> {
 
   CollectionFilter get _filter => CollectionFilter(
     match: _match,
-    // One that was added and never got a value says nothing.
     rules: [
       for (final draft in _rules)
-        if (!draft.isNew || ruleProblem(_data, draft.rule) != CollectionRuleProblem.noValue) draft.rule,
+        if (!_saysNothing(draft)) draft.rule,
     ],
     extra: _start?.extra ?? const {},
   );
+
+  // It was added and never got a value.
+  bool _saysNothing(_RuleDraft draft) =>
+      draft.isNew &&
+      (ruleProblem(_data, draft.rule) == CollectionRuleProblem.noValue ||
+          (draft.rule.value == null && !(CollectionOperator.of(draft.rule.op)?.isPlain ?? false)));
+
+  // Why a rule can't be saved because its field or a choice of it was deleted,
+  // or null. One that is stored in [now] as it is stays.
+  String? _goneProblem(CollectionFilter? now) {
+    for (final draft in _rules) {
+      final rule = draft.rule, field = _data.field(rule.field);
+      if (_saysNothing(draft) || (now?.rules.contains(rule) ?? false)) continue;
+      if (field == null) return '${_fieldDeleted(_names[rule.field])} Pick another one for its rule, or remove the rule.';
+      final ids = rule.value;
+      if (!(field.type?.hasChoices ?? false) || ids is! List<Object?>) continue;
+      final left = [
+        for (final id in ids)
+          if (id is! String || field.choice(id) != null) id,
+      ];
+      if (left.length == ids.length) continue;
+      final name = _names[ids.firstWhere((id) => !left.contains(id))];
+      // It can't be unticked, because it isn't in the list.
+      draft.rule = rule.withValue(left.isEmpty ? null : left);
+      return '${name == null ? 'A choice of "${field.name}"' : 'The choice "$name"'} was deleted, '
+          'and is out of the rule now. Apply again to save it.';
+    }
+    return null;
+  }
 
   void _count() {
     _wait?.cancel();
@@ -231,11 +282,17 @@ class _FilterDialogState extends State<_FilterDialog> {
   }
 
   void _apply() {
+    final now = _data.view(widget.view);
+    if (now == null) return setState(() => _problem = _viewGone);
+    if (_goneProblem(now.filter) case final problem?) {
+      return setState(() {
+        _problem = problem;
+        _count();
+      });
+    }
     if (_rules.any((draft) => draft.problem != null)) {
       return setState(() => _problem = 'Correct the marked rule first.');
     }
-    final now = _data.view(widget.view);
-    if (now == null) return setState(() => _problem = _viewGone);
     if (now.filter != _start) {
       return setState(() {
         _start = now.filter;
@@ -254,6 +311,7 @@ class _FilterDialogState extends State<_FilterDialog> {
   Widget build(BuildContext context) => BoxListener(
     listenable: _editor,
     builder: (context) {
+      _names.see(_data);
       if (!identical(_counted, _data) && !(_wait?.isActive ?? false)) _count();
       final metrics = NotedMetrics.of(context), total = _data.records.length;
       final isFull = _rules.length >= _limits.rules;
@@ -509,6 +567,7 @@ class _SortDialogState extends State<_SortDialog> {
   late List<CollectionSort> _start = _data.view(widget.view)?.sort ?? const [];
   late final List<CollectionSort> _sorts = [..._start];
   String? _problem;
+  final _Names _names = _Names();
 
   @override
   void initState() {
@@ -534,6 +593,11 @@ class _SortDialogState extends State<_SortDialog> {
   void _apply() {
     final now = _data.view(widget.view);
     if (now == null) return setState(() => _problem = _viewGone);
+    // One that is stored as it is stays.
+    final gone = _sorts.where((sort) => _data.field(sort.field) == null && !now.sort.contains(sort)).firstOrNull;
+    if (gone != null) {
+      return setState(() => _problem = '${_fieldDeleted(_names[gone.field])} Pick another one, or remove it.');
+    }
     if (now != now.copyWith(sort: _start)) {
       return setState(() {
         _start = now.sort;
@@ -551,6 +615,7 @@ class _SortDialogState extends State<_SortDialog> {
   Widget build(BuildContext context) => BoxListener(
     listenable: _editor,
     builder: (context) {
+      _names.see(_data);
       final isFull = _sorts.length >= _limits.sorts;
       return CollectionDialog(
         title: 'Sort "${_data.view(widget.view)?.name ?? ''}"',
