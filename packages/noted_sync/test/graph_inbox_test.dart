@@ -26,6 +26,8 @@ void main() {
   late String folder;
   var refreshes = 0;
 
+  final refused = <String>[];
+
   GraphInbox over(http.Client client) {
     addTearDown(client.close);
     return GraphInbox(
@@ -44,10 +46,13 @@ void main() {
       ),
       FakeGraph.driveId,
       client: client,
+      onFolderRefused: () => refused.add('folder'),
+      onSignInRefused: () => refused.add('sign-in'),
     );
   }
 
   setUp(() async {
+    refused.clear();
     fake = await FakeGraph.start();
     folder = fake.addFolder('Noted/Trips');
     refreshes = 0;
@@ -59,6 +64,55 @@ void main() {
       await inbox.read(folder) as RemoteInboxFile;
   String now() => utf8.decode(fake.lookup(at)!.bytes);
   const landed = (end: RemoteWriteEnd.landed, wasSent: true);
+
+  group('says at once what is refused for good', () {
+    const binder = 'Noted/Trips/noted-binder.json';
+    Future<void> end(Future<Object?> call) async {
+      try {
+        await call;
+      } on Exception {
+        // What a filing makes of it is tested there.
+      }
+    }
+
+    // Each request, what its 403 says, and what its 401 says.
+    final requests = <(String, String Function(), Future<Object?> Function(), List<String>, List<String>)>[
+      ('the listing', () => '/items/$folder/children', () => inbox.read(folder), ['folder'], ['sign-in']),
+      ('the download', () => '/content', () => inbox.read(folder), [], ['sign-in']),
+      ('the item', () => '/items/${fake.idOf(at)}', () => inbox.read(folder), [], ['sign-in']),
+      ('the address of the download', () => '/storage/', () => inbox.read(folder), [], []),
+      ('the binder file', () => ':/noted-binder.json', () => inbox.hasBinderFile(folder, text('one')), [], ['sign-in']),
+      ('its download', () => '/content', () => inbox.hasBinderFile(folder, text('one')), [], ['sign-in']),
+      ('the session', () => '/createUploadSession', () async => inbox.replace(folder, await found(), text('two'), go), [], ['sign-in']),
+      ('the bytes', () => '/upload/', () async => inbox.replace(folder, await found(), text('two'), go), [], []),
+      ('the commit', () => ':/Inbox.md', () async => inbox.replace(folder, await found(), text('two'), go), [], []),
+    ];
+    for (final (what, part, call, of403, of401) in requests) {
+      test(what, () async {
+        fake
+          ..addFile(at, text('one'))
+          ..addFile(binder, text('one'));
+        for (final (status, says) in [(403, of403), (401, of401), (404, []), (429, []), (500, [])]) {
+          refused.clear();
+          fake.fail(part(), status: status, times: 1000);
+          await end(call());
+          expect(refused, says, reason: '$status');
+          fake.failNoMore();
+        }
+        refused.clear();
+        fake.fail(part(), lose: true, times: 1000);
+        await end(call());
+        expect(refused, isEmpty, reason: 'no answer');
+      });
+    }
+
+    test('before the call ends', () async {
+      fake.fail('/children', status: 403);
+      final order = <String>[];
+      await inbox.read(folder).then((_) {}, onError: (_) => order.addAll([...refused, 'ended']));
+      expect(order, ['folder', 'ended']);
+    });
+  });
 
   group('hasBinderFile', () {
     const binder = 'Noted/Trips/noted-binder.json';

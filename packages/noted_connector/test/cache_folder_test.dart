@@ -129,4 +129,43 @@ void main() {
     expect(Directory('$root/$key/1/work').existsSync(), isTrue);
     expect(Directory('$root/$key/2').existsSync(), isFalse);
   });
+
+  group('a refusal', () {
+    test('is on the disk before anything else runs, with or without a copy, and outlasts a restart', () {
+      cache.make(key, 1);
+      final copies = Copies(cache, () => false);
+      for (final k in [key, other]) {
+        expect(copies.refuse(k), isTrue);
+        expect(Directory('$root/$k/refused').existsSync(), isTrue);
+        expect(Copies(cache, () => false).isRefused(k), isTrue);
+      }
+      expect(copies.refusals, 2);
+      copies.refuse(key);
+      expect(copies.refusals, 2, reason: 'it was refused already');
+    });
+
+    test('ends by a listing that came after it only', () {
+      final copies = Copies(cache, () => false);
+      final before = copies.observe();
+      copies
+        ..refuse(key)
+        ..listed(key, before);
+      expect(copies.isRefused(key), isTrue);
+      final after = copies.observe();
+      copies.refuse(key);
+      copies.listed(key, after);
+      expect(copies.isRefused(key), isTrue, reason: 'refused again since');
+      copies.listed(key, copies.observe());
+      expect([copies.isRefused(key), Copies(cache, () => false).isRefused(key)], [false, false]);
+    });
+
+    test('is written through no link', () {
+      link(root, elsewhere);
+      final before = tree();
+      final copies = Copies(cache, () => false);
+      expect(copies.refuse(key), isFalse);
+      expect(copies.isRefused(key), isTrue);
+      expect(tree(), before);
+    });
+  });
 }

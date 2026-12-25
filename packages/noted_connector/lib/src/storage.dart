@@ -131,6 +131,10 @@ abstract interface class ConnectorStorage implements FolderSource {
   /// Whether [inbox] can write.
   bool get canFile;
 
+  /// How often the storage began to refuse a folder. An answer made before that isn't
+  /// given out, and a filing under way is withdrawn.
+  int get refusals;
+
   /// The binders that are there now.
   Future<FoundBinders> discover();
 

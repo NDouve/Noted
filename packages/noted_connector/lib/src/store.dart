@@ -74,7 +74,9 @@ final class ConnectorStore {
 /// The store as the remote tools see it: the grants of one connection, and
 /// nothing of keys, tokens or other connections.
 final class ConnectionGrants implements GrantStore {
-  ConnectionGrants(this._store, this._storage);
+  ConnectionGrants(this._store, this._storage, {this._refusals = _none});
+
+  static int _none() => 0;
 
   final ConnectorStore _store;
 
@@ -82,21 +84,27 @@ final class ConnectionGrants implements GrantStore {
   // allowed in this one.
   final String _storage;
 
+  // [ConnectorStorage.refusals]: a refusal ends what is under way, as a change of the
+  // grants does.
+  final int Function() _refusals;
+
   @override
   Future<GrantSnapshot?> read(String connectionId) async {
     final s = _store.state;
     final c = s.connections[connectionId];
     if (c == null) return null;
-    if ((s.storage ?? _storage) != _storage) return GrantSnapshot(Connection(c.id, c.label), '${c.revision}', s.salt, const []);
-    return GrantSnapshot(Connection(c.id, c.label), '${c.revision}', s.salt, [
+    if ((s.storage ?? _storage) != _storage) return GrantSnapshot(Connection(c.id, c.label), _revision(c.revision), s.salt, const []);
+    return GrantSnapshot(Connection(c.id, c.label), _revision(c.revision), s.salt, [
       for (final g in c.grants.entries) Grant(g.key, g.value.folderId, g.value.permission, s.bindings[g.key]),
     ]);
   }
 
+  String _revision(int ofGrants) => '$ofGrants.${_refusals()}';
+
   /// The revision of the connection's grants now, or null when it is gone: for
   /// the check that shares one uninterrupted step with what depends on it.
   String? revisionOf(String connectionId) => switch (_store.state.connections[connectionId]) {
-    final c? => '${c.revision}',
+    final c? => _revision(c.revision),
     null => null,
   };
 }

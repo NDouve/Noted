@@ -185,7 +185,9 @@ final class McpEndpoint {
       } else if (!_authority.stands(caller)) {
         reply = _unauthorized;
       } else {
-        reply = _grants.revisionOf(caller.connectionId) == revision ? answer : changed;
+        // That the storage gives nothing holds nothing of it, and a refusal the call
+        // itself met has changed the revision.
+        reply = status == 'storage_unavailable' || _grants.revisionOf(caller.connectionId) == revision ? answer : changed;
       }
       socket.add(httpBytes(reply));
     } on Object {

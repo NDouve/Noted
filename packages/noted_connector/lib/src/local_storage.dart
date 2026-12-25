@@ -43,6 +43,9 @@ final class LocalStorage implements ConnectorStorage {
   bool get canFile => false;
 
   @override
+  int get refusals => 0;
+
+  @override
   InboxStore inbox(bool Function(InboxRequest request) stillGranted) => const _NoFiling();
 
   @override

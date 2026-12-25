@@ -304,7 +304,7 @@ final class CacheFolder {
   // An empty folder in a copy's, as long as that isn't whole and another one is used.
   static const String _beside = 'beside';
 
-  // One in a copy's, while Microsoft refuses to list what it copies.
+  // One beside a key's copies, while Microsoft refuses to list what they copy.
   static const String _refused = 'refused';
 
   String get _root => _files.folder.file(DataFolder.cacheName).path;
@@ -333,7 +333,11 @@ final class CacheFolder {
   void make(String key, int number, {bool isBeside = false}) {
     _files._write();
     final at = _at(key, number);
-    for (final path in [_root, '$_root/$key', at, if (isBeside) '$at/$_beside', '$at/work', '$at/state']) {
+    _makeFolders([_root, '$_root/$key', at, if (isBeside) '$at/$_beside', '$at/work', '$at/state']);
+  }
+
+  static void _makeFolders(List<String> paths) {
+    for (final path in paths) {
       if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) Directory(path).createSync();
       if (!_isFolder(path)) throw FileSystemException('Not a folder', path);
     }
@@ -351,19 +355,20 @@ final class CacheFolder {
   }
 
   /// Whether [setRefused] said so last.
-  bool isRefused(String key, int number) =>
-      FileSystemEntity.typeSync('${_at(key, number)}/$_refused', followLinks: false) != FileSystemEntityType.notFound;
+  bool isRefused(String key) =>
+      FileSystemEntity.typeSync('$_root/$key/$_refused', followLinks: false) != FileSystemEntityType.notFound;
 
-  /// Keeps with a copy, over a restart, whether Microsoft refuses to list its folder.
-  void setRefused(String key, int number, bool isRefused) {
-    if (this.isRefused(key, number) == isRefused) return;
+  /// Keeps beside the copies of [key], over a restart, whether Microsoft refuses to list
+  /// their folder. A copy needn't be there.
+  void setRefused(String key, bool isRefused) {
+    if (this.isRefused(key) == isRefused) return;
     _files._write();
-    if (!isThere(key, number)) throw FileSystemException('Not a folder', _at(key, number));
-    final mark = Directory('${_at(key, number)}/$_refused');
+    final mark = '$_root/$key/$_refused';
     if (isRefused) {
-      mark.createSync();
+      _makeFolders([_root, '$_root/$key', mark]);
     } else {
-      mark.deleteSync();
+      if (![_root, '$_root/$key'].every(_isFolder)) throw FileSystemException('Not a folder', '$_root/$key');
+      Directory(mark).deleteSync();
     }
   }
 
@@ -372,7 +377,7 @@ final class CacheFolder {
   bool dropEmpty(String key, int number) {
     _files._write();
     final at = _at(key, number), above = [_root, '$_root/$key'];
-    for (final path in ['$at/work', '$at/state', '$at/$_beside', '$at/$_refused', at, '$_root/$key']) {
+    for (final path in ['$at/work', '$at/state', '$at/$_beside', at, '$_root/$key']) {
       final isReached = above.every(_isFolder) && (path.length <= at.length || _isFolder(at));
       if (isReached && _isFolder(path) && Directory(path).listSync(followLinks: false).isEmpty) Directory(path).deleteSync();
     }

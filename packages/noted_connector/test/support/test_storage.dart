@@ -43,6 +43,9 @@ final class TestStorage implements ConnectorStorage {
     return _canFile;
   }
 
+  @override
+  int refusals = 0;
+
   /// Whether the folders hold still for [discover].
   bool settled = true;
 
