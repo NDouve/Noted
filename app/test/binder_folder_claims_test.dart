@@ -636,7 +636,9 @@ void main() {
       final t = await templateWithAsset(nb);
       final foreign = Binder.create(title: 'Foreign', color: binderPalette[0]);
       late String made;
+      var pagesWritten = false;
       nb.binderHook = (point, path) async {
+        if (point == 'pages-written') pagesWritten = true;
         if (point != 'claimed') return;
         made = path;
         File('$path/$binderFileName').writeAsStringSync(foreign.write());
@@ -644,6 +646,7 @@ void main() {
       await expectLater(nb.createBinderFromTemplateInDefault(t), throwsA(isA<NotebookException>()));
       expect(File('$made/$binderFileName').readAsStringSync(), foreign.write(), reason: 'the other binder file is left');
       expect([for (final e in Directory(made).listSync()) last(e.path)], [binderFileName], reason: 'no page, no files');
+      expect(pagesWritten, isFalse, reason: 'refused before a page went in, not taken back after');
       expect(nb.binders, isEmpty);
     });
 

@@ -437,8 +437,9 @@ void main() {
         retryBusyAfter: const Duration(milliseconds: 300),
       );
       folders.add(f);
-      // watchFiles is false, as main.dart builds it on iOS: no folder timer runs.
-      final nb = Notebook(PageStore(pages), buildModules(), bindersFile: binders, icloud: f, watchFiles: false);
+      // No folder watching, as main.dart builds it on iOS, and no folder check: the
+      // root's own timer is what retries it.
+      final nb = Notebook(PageStore(pages), buildModules(), bindersFile: binders, icloud: f, watchFiles: false, folderCheckInterval: Duration.zero);
       notebooks.add(nb);
       await nb.loadChecked();
       expect(f.checkOf(drive.path), CloudRootCheck.busy);
