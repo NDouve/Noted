@@ -534,11 +534,17 @@ final class ActivePhotos extends ChangeNotifier {
 
   /// Goes to the photo with [id]; in a comparison it comes in the place of the
   /// one that is worked on, or that one is the other one now. What is half made is
-  /// dropped, and a text is written.
-  /// Goes to the photo with [id]. When the user [picks] it, it is one that is
+  /// dropped, and a text is written. When the user [picks] it, it is one that is
   /// compared from now on.
   void choosePhoto(String id, {bool picks = false}) {
-    if (id == photo?.id) return;
+    if (id == photo?.id) {
+      // One that was only gone to stays from now on; what is half made goes on.
+      if (picks && sight.session.visit != null) {
+        sight.choose(id, _data);
+        _tell();
+      }
+      return;
+    }
     if (!commitOrRecall()) return;
     input.reset();
     _dropQuestion();
@@ -682,12 +688,9 @@ final class ActivePhotos extends ChangeNotifier {
 
   /// Why the places that were taken can't be lined up; null when they can, and
   /// while there are too few.
-  String? get lineUpRefusal => switch (_lineUpNow) {
-    (:final text, isRefused: true) => text,
-    _ => null,
-  };
+  PhotosRefused? get lineUpRefusal => _lineUpNow?.refusal;
 
-  ({String text, bool isRefused})? get _lineUpNow {
+  ({String text, PhotosRefused? refusal})? get _lineUpNow {
     final points = input.lineUp;
     if (points == null || points.pairs < 2 || sight.pair == null) return null;
     // It is asked for at every move of the pointer.
@@ -698,12 +701,12 @@ final class ActivePhotos extends ChangeNotifier {
     return fit;
   }
 
-  ((PhotosLineUp, int, PhotosData), ({String text, bool isRefused}))? _lineUpFit;
+  ((PhotosLineUp, int, PhotosData), ({String text, PhotosRefused? refusal}))? _lineUpFit;
 
-  ({String text, bool isRefused}) get _fitOfLineUp => switch (_lineUp(PhotosCommands(_data))) {
-    PhotosRefused(:final message) => (text: message, isRefused: true),
-    PhotosChanged(:final data) => (text: _alignTextOf(data), isRefused: false),
-    PhotosUnchanged() => (text: _alignTextOf(_data), isRefused: false),
+  ({String text, PhotosRefused? refusal}) get _fitOfLineUp => switch (_lineUp(PhotosCommands(_data))) {
+    final PhotosRefused refusal => (text: refusal.message, refusal: refusal),
+    PhotosChanged(:final data) => (text: _alignTextOf(data), refusal: null),
+    PhotosUnchanged() => (text: _alignTextOf(_data), refusal: null),
   };
 
   // Of the photo that isn't the frame, or was moved now.

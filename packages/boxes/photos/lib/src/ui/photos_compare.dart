@@ -362,8 +362,15 @@ class PhotosLineUpBar extends StatelessWidget {
             final lineUp = box.input.lineUp;
             if (lineUp == null) return const SizedBox.shrink();
             final refusal = box.lineUpRefusal, step = lineUp.textFor(isTouch: box.isTouch);
-            // What is wrong is said first, and then what to do about it.
-            final fit = refusal == null ? box.lineUpText : 'Drag a point to move it.';
+            // What is wrong is said first, and then what to do about it, where the
+            // points can mend it.
+            final fit = switch (refusal?.reason) {
+              null => box.lineUpText,
+              PhotosRefusalReason.pointsTooClose ||
+              PhotosRefusalReason.scaleOutOfRange ||
+              PhotosRefusalReason.outsideFrame => 'Drag a point to move it.',
+              _ => null,
+            };
             final words = Semantics(
               liveRegion: true,
               child: Column(
@@ -371,7 +378,7 @@ class PhotosLineUpBar extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    refusal ?? step,
+                    refusal?.message ?? step,
                     style: type.bodyStrong.copyWith(color: refusal == null ? colors.onSurface : colors.error),
                   ),
                   if (fit != null) Text(fit, style: type.small.copyWith(color: colors.onSurfaceVariant)),

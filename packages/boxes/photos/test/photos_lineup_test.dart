@@ -213,10 +213,10 @@ void main() {
   });
 
   group('Finish is refused in words, and the points stay:', () {
-    Future<void> refused(PhotosWorld w, String words) async {
+    Future<void> refused(PhotosWorld w, String words, {bool isOfPoints = true}) async {
       final points = w.input.lineUp!, start = w.saved;
       expect(_bar(w.t), contains(words), reason: 'it is what is said first');
-      expect(find.text('Drag a point to move it.'), findsOneWidget);
+      expect(find.text('Drag a point to move it.'), isOfPoints ? findsOneWidget : findsNothing);
       expect(_canFinish(w.t), isFalse);
       // By keys it is said again.
       await w.key(LogicalKeyboardKey.enter);
@@ -258,7 +258,7 @@ void main() {
       await w.settle();
       await _pair(w, 100, 100);
       await _pair(w, 300, 200);
-      await refused(w, 'Line one of these up with');
+      await refused(w, 'Line one of these up with', isOfPoints: false);
     });
   });
 

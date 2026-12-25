@@ -184,6 +184,23 @@ void main() {
       expect(w.state.session.sides, isEmpty);
     });
 
+    testWidgets('give way to a photo that was gone to, once its tile is pressed', (t) async {
+      final w = await _open(t);
+      await w.key(LogicalKeyboardKey.pageUp);
+      expect((_shown(w), w.state.session.sides.length), (('one', 'two'), 0));
+      await w.click(t.getCenter(find.byKey(photosTileKey('two'))));
+      expect((_shown(w), w.active.photo!.id), (('one', 'two'), 'two'));
+      // Going on shows others in its place, and it is one of the two again after.
+      await w.key(LogicalKeyboardKey.pageDown);
+      expect(_shown(w), ('one', 'three'));
+      await w.key(LogicalKeyboardKey.keyB);
+      expect(_shown(w), ('one', 'three'));
+      await w.key(LogicalKeyboardKey.keyB);
+      await w.key(LogicalKeyboardKey.pageUp);
+      expect((_shown(w), w.state.session.visit), (('one', 'two'), null));
+      expect(w.state.session.sides[_after], 'two');
+    });
+
     testWidgets('follow the dates, but for the photo that is worked on and one that was picked', (t) async {
       final w = await _open(t);
       await date(w, 'three', '2026-05-15');

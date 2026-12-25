@@ -104,6 +104,9 @@ void main() {
     ExportContext(size: size, attachments: files ? store : null, viewRenderer: () async => await render()),
   );
 
+  /// What the host's view of the box [boxId] does.
+  void draw(PhotosData data, {String boxId = 'b'}) => module.exported.draws(data, module.subjectOf(boxId, data));
+
   Future<String?> notice(PhotosData data, {bool files = true, Size size = newPhotosBoxSize}) async =>
       (await export(data, () => png, files: files, size: size))!.notice;
 
@@ -125,23 +128,58 @@ void main() {
     test('of a comparison are there too, whether the files are in the folder or the page', () async {
       compare(module);
       for (final embedded in [false, true]) {
-        final data = _house(embedded: embedded);
+        final data = _house(embedded: embedded), there = <List<String>>[];
         await export(data, () {
-          for (final photo in data.photos) {
-            expect(module.exported[photo], isNotNull, reason: photo.id);
-          }
+          draw(data);
+          there.add([for (final photo in data.photos) if (module.exported[photo] != null) photo.id]);
           return png;
         });
+        expect(there, [
+          isEmpty,
+          ['a', 'b'],
+        ], reason: 'the first tells which box it is');
         expect((module.exported.length, images.alive.length), (0, 0));
       }
+    });
+
+    test('are only of the photo on the page when another box compares the same photos', () async {
+      compare(module);
+      module.sessionOf('never');
+      final data = _house(), there = <String>{};
+      store.folder.remove(fileNameOf(_files['a']!));
+      for (final boxId in ['never', 'unseen']) {
+        final file = await export(data, () {
+          draw(data, boxId: boxId);
+          there.addAll([for (final photo in data.photos) if (module.exported[photo] != null) photo.id]);
+          return png;
+        });
+        expect((module.subjectOf(boxId, data).pair, file!.notice), (null, null));
+      }
+      expect((there.toList().join(), images.made), ('c', 2));
+      // Also when the host says nothing of the box.
+      expect(await notice(data), isNull);
     });
 
     test('are freed when the view fails, or there is none', () async {
       compare(module);
       final data = _house();
-      await expectLater(export(data, () => throw StateError('x')), throwsStateError);
-      expect((module.exported.length, images.alive.length), (0, 0));
-      expect(await export(data, () => null), isNull);
+      for (final last in [1, 2]) {
+        var views = 0;
+        await expectLater(
+          export(data, () {
+            draw(data);
+            return ++views < last ? png : throw StateError('x');
+          }),
+          throwsStateError,
+        );
+        expect((views, module.exported.length, images.alive.length), (last, 0, 0));
+        views = 0;
+        final none = await export(data, () {
+          draw(data);
+          return ++views < last ? png : null;
+        });
+        expect((none, views), (null, last));
+      }
       expect((module.exported.length, images.alive.length), (0, 0));
       expect(images.made, greaterThan(0));
     });

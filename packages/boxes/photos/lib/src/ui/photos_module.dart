@@ -63,9 +63,7 @@ final class PhotosModule extends BoxModule<PhotosData> {
   @override
   Widget buildView(BuildContext context, BoxContext<PhotosData> box) {
     if (!box.offscreen) return PhotosBoxView(module: this, box: box);
-    final session = _sessions[box.boxId];
-    final subject =
-        (session == null ? null : PhotosSubject.comparisonOf(session, box.data)) ?? PhotosSubject.ofPage(box.data);
+    final subject = subjectOf(box.boxId, box.data);
     exported.draws(box.data, subject);
     return PhotosPicture(
       data: box.data,
@@ -73,6 +71,14 @@ final class PhotosModule extends BoxModule<PhotosData> {
       size: box.bounds.size,
       pictureOf: (photo) => exported[photo],
     );
+  }
+
+  /// What a picture of the box [boxId] shows of [data]: the comparison the user
+  /// has in that box, or else what the page shows.
+  @visibleForTesting
+  PhotosSubject subjectOf(String boxId, PhotosData data) {
+    final session = _sessions[boxId];
+    return (session == null ? null : PhotosSubject.comparisonOf(session, data)) ?? PhotosSubject.ofPage(data);
   }
 
   /// The pictures of the exports under way.
@@ -96,20 +102,24 @@ final class PhotosModule extends BoxModule<PhotosData> {
   };
 
   Future<ExportedFile?> _exportPicture(PhotosData data, ExportContext context) async {
-    // Only the view is told which box it is, so what each session has of these
-    // photos is there for it.
-    final compared = [for (final session in _sessions.values) ?PhotosSubject.comparisonOf(session, data)];
-    final page = PhotosSubject.ofPage(data);
-    final photos = {
-      for (final subject in [...compared, page])
-        for (final photo in subject.photos) photo.id: photo,
-    };
+    var subject = PhotosSubject.ofPage(data);
+    // Only the view is told which box it is. While a box compares photos, a
+    // first picture tells whether it is this one.
+    if (_sessions.values.any((session) => session.mode != CompareMode.single)) {
+      final PhotosSubject? drawn;
+      try {
+        if (await context.renderView() == null) return null;
+      } finally {
+        drawn = exported.takeDrawn(data);
+      }
+      subject = drawn ?? subject;
+    }
     final longSide = (context.size.longestSide * context.pixelRatio).ceil();
     final held = <Photo>[], missing = <String, PhotoPictureState>{};
     PhotosSubject? drawn;
     final Uint8List? png;
     try {
-      for (final photo in photos.values) {
+      for (final photo in subject.photos) {
         final state = await exported.hold(photo, context.attachments, longSide: longSide);
         state == PhotoPictureState.shown ? held.add(photo) : missing[photo.id] = state;
       }
@@ -121,8 +131,7 @@ final class PhotosModule extends BoxModule<PhotosData> {
       }
     }
     if (png == null) return null;
-    final subject = drawn ?? compared.firstOrNull ?? page;
-    return ExportedFile('', png, notice: photosPictureNotice(data, subject, context.size, missing));
+    return ExportedFile('', png, notice: photosPictureNotice(data, drawn ?? subject, context.size, missing));
   }
 
   @override
