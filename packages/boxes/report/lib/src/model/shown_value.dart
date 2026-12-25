@@ -12,6 +12,9 @@ import 'visual_query.dart';
 /// What stands for no value.
 const String noValueText = '—';
 
+/// The name of the group of the rows without a value.
+const String blankText = '(blank)';
+
 /// What stands for an empty text, which is a value.
 const String emptyText = '(empty text)';
 
@@ -28,6 +31,7 @@ String shownValue(Object? value) => switch (value) {
 /// `Q1 2024` for the [bucket] that begins on a date, another date ISO, also that
 /// of a week. A number has no commas, since it can be a year or a code.
 String groupText(Object? value, [DateBucket? bucket]) => switch (value) {
+  null => blankText,
   final DataDate date => switch (bucket) {
     DateBucket.month => '${monthNames[date.parts.month - 1]} ${date.parts.year}',
     DateBucket.quarter => 'Q${(date.parts.month + 2) ~/ 3} ${date.parts.year}',
@@ -36,6 +40,9 @@ String groupText(Object? value, [DateBucket? bucket]) => switch (value) {
   num() => shownValue(value).replaceAll(',', ''),
   _ => shownValue(value),
 };
+
+/// A year as it is written, without commas; null has a dash.
+String yearText(Object? value) => value == null ? noValueText : groupText(value);
 
 /// What the groups themselves are called, the same wherever they are named: the
 /// field, with the [bucket] when its name doesn't say it. `Date (month)`.

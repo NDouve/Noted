@@ -117,6 +117,7 @@ final class AxisPlot extends PlotLayout {
       range,
       intervals: rough.floor().clamp(1, _isBar ? 6 : 8),
       fromZero: data.kind != ChartKind.line && !_isScatter,
+      isWhole: data.isValueWhole,
     );
 
     // What is beside the plot.
@@ -128,7 +129,7 @@ final class AxisPlot extends PlotLayout {
       if (widest > 0 && size.width - widest - 8 >= leastWidth) left = widest + 8;
     } else {
       for (final tick in data.range == null ? const <double>[] : scale.ticks) {
-        tickLabels[tick] = _texts.of(tickText(tick, scale.step, scale.largest), look);
+        tickLabels[tick] = _texts.of(tickText(tick, scale.step, scale.largest, isName: data.isYears), look);
       }
       final widest = tickLabels.values.fold(0.0, (most, label) => math.max(most, label.width));
       if (widest > 0 && size.width - widest - 12 >= leastWidth) {
@@ -187,8 +188,11 @@ final class AxisPlot extends PlotLayout {
     }
   }
 
-  ValueScale _alongOf(double width) =>
-      ValueScale.nice(data.xRange ?? (min: 0, max: 1), intervals: (width / (72 * look.scale)).floor().clamp(1, 8));
+  ValueScale _alongOf(double width) => ValueScale.nice(
+    data.xRange ?? (min: 0, max: 1),
+    intervals: (width / (72 * look.scale)).floor().clamp(1, 8),
+    isWhole: data.isXWhole,
+  );
 
   static double _bottomOf(PlacedLabel label) => label.isTurned
       ? (label.painter.width + label.painter.height) * math.sin(PlacedLabel.angle)
@@ -215,8 +219,7 @@ final class AxisPlot extends PlotLayout {
       for (final tick in scale.ticks)
         (
           left + scale.at(tick) * (right - left),
-          // Under a scatter chart it can be a year.
-          _texts.of(tickText(tick, scale.step, scale.largest, isName: _isScatter && scale.largest < 10000), look),
+          _texts.of(tickText(tick, scale.step, scale.largest, isName: _isScatter ? data.isXYears : data.isYears), look),
         ),
     ],
     kept: shown,
@@ -264,7 +267,7 @@ final class AxisPlot extends PlotLayout {
 
     var placed = <PlacedLabel>[];
     if (low < high && field.type.isNumeric) {
-      final scale = ValueScale.nice((min: low, max: high), intervals: most, tight: true);
+      final scale = ValueScale.nice((min: low, max: high), intervals: most, tight: true, isWhole: data.isPlaceWhole);
       placed = _level([
         for (final tick in scale.ticks)
           (x(tick), _texts.of(tickText(tick, scale.step, scale.largest, isName: true), look)),

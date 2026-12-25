@@ -68,6 +68,19 @@ void main() {
     expect(ChartTableData(rows.query, rows.result).textAt(0, 2), '1,500');
   });
 
+  test('a group without a value has a name, and a missing number a dash', () async {
+    final groups = await ask(ChartKind.table, [
+      [null, null, null],
+    ], series: true);
+    final table = ChartTableData(groups.query, groups.result);
+    expect([for (var i = 0; i < 3; i++) table.textAt(0, i)], ['(blank)', '(blank)', '—']);
+    expect([for (var i = 0; i < 3; i++) table.spokenAt(0, i)], ['(blank)', '(blank)', 'No value']);
+    final rows = await ask(ChartKind.table, [
+      [null, 'x', 1],
+    ], columns: everything);
+    expect(ChartTableData(rows.query, rows.result).textAt(0, 0), '—');
+  });
+
   testWidgets('groups over the limit are cut, and rows aren\'t', (t) async {
     final groups = await made(
       t,

@@ -69,10 +69,21 @@ KeptResult resultToKeep(VisualData data, QueryResult result, String sourceName) 
   }
 
   final bucket = bucketOf(data);
+  final chart = data.chart;
+  bool isYears(String key) => switch (key) {
+    'x' || 'lower' || 'upper' => result.isYears(chart.x),
+    'y' => result.isYears(chart.y),
+    'count' => false,
+    _ => switch (chart.measures.where((measure) => measure.id == key).firstOrNull) {
+      null => result.isYears(key),
+      final measure => result.isYears(measure.field, measure.aggregation),
+    },
+  };
+  final years = {...result.keys.where(isYears)};
   String cell(int column, Object? value) => switch (result.keys[column]) {
     'dimension' => groupText(value, bucket),
     'series' => groupText(value),
-    _ => shownValue(value),
+    final key => years.contains(key) ? yearText(value) : shownValue(value),
   };
   final unusable = [
     for (final (:field, :count) in result.invalidValues) unusableText(oneLine(field.name, snapshotCellLength), count),

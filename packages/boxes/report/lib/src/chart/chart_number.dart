@@ -31,7 +31,13 @@ class ChartNumber extends StatelessWidget {
     final value = result.rows.firstOrNull?.last as double?;
     final name = shortened(words.nameOf(measure, field));
     final unit = value == null ? null : words.unitOf(measure, field);
-    final text = value == null ? noValue : words.format(value, measure.aggregation.needsNumbers ? field : null);
+    final text = value == null
+        ? noValue
+        : words.textOf(
+            value,
+            measure.aggregation.needsNumbers ? field : null,
+            isYear: result.isYears(measure.field, measure.aggregation),
+          );
     return Semantics(
       container: true,
       label: '$name: ${withUnit(text, unit)}',

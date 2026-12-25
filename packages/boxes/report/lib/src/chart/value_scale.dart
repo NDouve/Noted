@@ -16,7 +16,15 @@ final class ValueScale {
   /// It ends on ticks unless it is [tight]: then it ends where the data does.
   /// One value gets room at both sides, and an axis that only has zero, and
   /// stands on it, goes to 1.
-  factory ValueScale.nice(AxisRange range, {required int intervals, bool fromZero = false, bool tight = false}) {
+  ///
+  /// An axis that [isWhole] has ticks at whole numbers only.
+  factory ValueScale.nice(
+    AxisRange range, {
+    required int intervals,
+    bool fromZero = false,
+    bool tight = false,
+    bool isWhole = false,
+  }) {
     var low = range.min, high = range.max;
     if (low == high) {
       if (fromZero && low == 0) {
@@ -34,10 +42,12 @@ final class ValueScale {
     high *= factor;
     // Few steps could go past the last double there is.
     final least = largest > 1e290 ? 4 : 1;
-    final rough = math.max((high - low) / math.max(least, intervals), largest * factor * _finest);
+    final finest = math.max(largest * _finest, isWhole ? 1.0 : 0.0) * factor;
+    final rough = math.max((high - low) / math.max(least, intervals), finest);
     // A whole 10 would be raised in 64 bits, and overflow.
     final power = math.pow(10.0, (math.log(rough) / math.ln10 + 1e-9).floor()).toDouble();
-    final step = power * [1, 2, 2.5, 5, 10].firstWhere((nice) => rough <= power * nice * (1 + 1e-9), orElse: () => 10);
+    final nice = [1, 2, if (!isWhole || power > factor) 2.5, 5, 10];
+    final step = power * nice.firstWhere((nice) => rough <= power * nice * (1 + 1e-9), orElse: () => 10);
     final first = tight ? (low / step - 1e-9).ceilToDouble() : (low / step + 1e-9).floorToDouble();
     final last = tight ? (high / step + 1e-9).floorToDouble() : (high / step - 1e-9).ceilToDouble();
     return ValueScale._(

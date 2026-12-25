@@ -18,6 +18,7 @@ final class QueryResult {
     this.topCut,
     this.invalidValues = const [],
     this.ignoredFilters = const [],
+    this.years = const {},
   }) : refusal = null;
 
   /// A result that holds nothing of the source.
@@ -30,7 +31,8 @@ final class QueryResult {
       totals = const {},
       topCut = null,
       invalidValues = const [],
-      ignoredFilters = const [];
+      ignoredFilters = const [],
+      years = const {};
 
   final ReportRefusal? refusal;
 
@@ -60,6 +62,14 @@ final class QueryResult {
 
   /// The filters that don't apply to this source.
   final List<Filter> ignoredFilters;
+
+  /// The ids of the number fields that read as years, in all rows of the table.
+  final Set<String> years;
+
+  /// Whether the values of [field] are years, or those that [by] makes of it: the
+  /// lowest of some years is one, their average is a number.
+  bool isYears(String? field, [Aggregation? by]) =>
+      years.contains(field) && (by == null || by == Aggregation.min || by == Aggregation.max);
 }
 
 /// The groups that a top N kept of all it had, and the value of the last one.

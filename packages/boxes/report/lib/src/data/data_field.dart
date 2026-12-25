@@ -116,6 +116,42 @@ Future<List<FieldType>?> inferTypes(
   return [for (final guess in guesses) guess.type];
 }
 
+/// Whether the numbers of a field read as years, for as long as they come in:
+/// there is one, and each is whole and from 1800 to 2199.
+final class YearCheck {
+  bool _hasValue = false;
+
+  /// Whether a value came by that isn't a year.
+  bool get isRefuted => _isRefuted;
+  bool _isRefuted = false;
+
+  bool get isYears => _hasValue && !_isRefuted;
+
+  /// Takes a converted value. One that isn't a number says nothing.
+  void add(Object? value) {
+    if (value is! double) return;
+    _hasValue = true;
+    if (value < 1800 || value > 2199 || value != value.truncateToDouble()) _isRefuted = true;
+  }
+}
+
+/// Which columns of [table], of these [types], read as years. Null when the run
+/// was cancelled.
+Future<Set<int>?> yearColumns(SourceTable table, List<FieldType> types, {RunToken? token}) async {
+  final run = token ?? RunToken(), found = <int>{};
+  for (final (column, type) in types.indexed) {
+    if (!type.isNumeric) continue;
+    final check = YearCheck();
+    for (var row = 0; row < table.rowCount && !check.isRefuted; row++) {
+      if (row > 0 && row % ReportLimits.rowsPerSlice == 0 && !await run.pause()) return null;
+      run.work++;
+      check.add(convertValue(type, table.valueAt(row, column)));
+    }
+    if (check.isYears) found.add(column);
+  }
+  return found;
+}
+
 const DataFault _misfit = DataFault('type');
 
 /// The types that every value so far fits.

@@ -85,7 +85,7 @@ void main() {
           ['', 'x', 2],
         ]),
       );
-      expect([data.categoryText(0), data.categoryText(1)], ['(empty text)', '(no value)']);
+      expect([data.categoryText(0), data.categoryText(1)], ['(empty text)', '(blank)']);
     });
 
     test('columns, slices and points over the limit are cut and counted, and lines aren\'t', () async {

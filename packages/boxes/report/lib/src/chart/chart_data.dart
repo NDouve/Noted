@@ -12,7 +12,7 @@ import '../data/data_value.dart';
 import '../data/query.dart';
 import '../data/query_result.dart';
 import '../data/report_limits.dart';
-import '../model/shown_value.dart' show groupText, groupTitle;
+import '../model/shown_value.dart' show groupText, groupTitle, yearText;
 import 'chart_format.dart';
 import 'chart_look.dart';
 import 'date_ticks.dart';
@@ -63,11 +63,15 @@ final class ChartWords {
       units[measure.id] ?? (measure.aggregation.needsNumbers ? field?.unit : null);
 
   /// The name of a group. A missing value and empty text are two groups.
-  String groupOf(Object? value, [DateBucket? bucket]) => value == null ? '(no value)' : groupText(value, bucket);
+  String groupOf(Object? value, [DateBucket? bucket]) => groupText(value, bucket);
+
+  /// A value without its unit.
+  String textOf(Object? value, DataField? field, {bool isYear = false}) =>
+      isYear ? yearText(value) : format(value, field);
 
   /// A number with its unit.
-  String valueOf(double? value, DataField? field, String? unit) =>
-      value == null ? noValue : withUnit(format(value, field), unit);
+  String valueOf(double? value, DataField? field, String? unit, {bool isYear = false}) =>
+      value == null ? noValue : withUnit(textOf(value, field, isYear: isYear), unit);
 
   @override
   bool operator ==(Object other) =>
@@ -79,7 +83,7 @@ final class ChartWords {
 
 /// One entry of the legend: the values of a measure, in a series.
 final class ChartSeries {
-  const ChartSeries({required this.name, required this.style, this.field, this.unit});
+  const ChartSeries({required this.name, required this.style, this.field, this.unit, this.isYears = false});
 
   final String name;
   final SeriesStyle style;
@@ -87,6 +91,7 @@ final class ChartSeries {
   /// The field of the values, or null when they count something.
   final DataField? field;
   final String? unit;
+  final bool isYears;
 }
 
 /// One value of a chart: a bar, a point or a slice.
@@ -137,6 +142,7 @@ final class ChartData {
     required this.range,
     required this.valueTitle,
     this.xRange,
+    this.isXYears = false,
     this.xTitle = '',
     this.cutLine,
     this.top,
@@ -191,6 +197,7 @@ final class ChartData {
             style: SeriesStyle(series.length),
             field: measure.aggregation.needsNumbers ? field : null,
             unit: words.unitOf(measure, field),
+            isYears: result.isYears(measure.field, measure.aggregation),
           ),
         );
       }
@@ -269,6 +276,7 @@ final class ChartData {
             style: SeriesStyle(i),
             field: y,
             unit: y?.unit,
+            isYears: result.isYears(query.y),
           ),
       ],
       categories: const [],
@@ -283,6 +291,7 @@ final class ChartData {
       ],
       range: result.axes.y,
       xRange: result.axes.x,
+      isXYears: result.isYears(query.x),
       valueTitle: _titled(y?.name ?? '', y?.unit),
       xTitle: _titled(x?.name ?? '', x?.unit),
       cutLine: ReportLimits.cutLine(count, rows.length),
@@ -307,6 +316,19 @@ final class ChartData {
   /// also of what isn't drawn. Null without a value.
   final AxisRange? range;
   final AxisRange? xRange;
+
+  /// Whether the first numbers of a scatter chart are years, and whether all
+  /// values are.
+  final bool isXYears;
+  late final bool isYears = series.isNotEmpty && series.every((one) => one.isYears);
+
+  /// Whether an axis is over the whole numbers of a field, which has nothing
+  /// between them: the dimension on a scale, or the numbers of a scatter chart.
+  late final bool isPlaceWhole = categories.every((value) => value is! double || _isWhole(value));
+  late final bool isXWhole = points.every((point) => _isWhole(point.x));
+  late final bool isValueWhole = isYears || (kind == ChartKind.scatter && points.every((it) => _isWhole(it.value)));
+
+  static bool _isWhole(double? value) => value == null || value == value.truncateToDouble();
 
   /// What the values are, with the unit: `Sum of Sales (€)`.
   final String valueTitle;
@@ -412,15 +434,11 @@ final class ChartData {
 
   ChartDetails detailsOf(int index) {
     final point = points[index], one = series[point.series];
-    final value = words.valueOf(point.value, one.field, one.unit);
+    final value = words.valueOf(point.value, one.field, one.unit, isYear: one.isYears);
     if (kind == ChartKind.scatter) {
       final x = fieldOf(query, query.x);
       return ChartDetails(series.length > 1 ? one.name : '', [
-        (
-          name: x?.name ?? '',
-          // As on the axis, where it can be a year.
-          value: point.x!.abs() < 10000 ? withUnit(groupText(point.x), x?.unit) : words.valueOf(point.x, x, x?.unit),
-        ),
+        (name: x?.name ?? '', value: words.valueOf(point.x, x, x?.unit, isYear: isXYears)),
         (name: one.field?.name ?? '', value: value),
       ], one.style);
     }
@@ -446,10 +464,11 @@ final class ChartData {
       [
         categoryText(category),
         for (var i = first; i < end; i++)
-          points[i].isPlace
-              ? notShown
-              : '${series[points[i].series].name}: '
-                    '${words.valueOf(points[i].value, series[points[i].series].field, series[points[i].series].unit)}',
+          if (points[i] case ChartPoint(:final value, :final isPlace, series: final at))
+            isPlace
+                ? notShown
+                : '${series[at].name}: '
+                      '${words.valueOf(value, series[at].field, series[at].unit, isYear: series[at].isYears)}',
         for (final name in _skipping(category)) '$name: $noRows',
       ].join(', '),
     );
@@ -477,13 +496,11 @@ final class ChartData {
       }
     }
     String named(List<Object?> row, int at) {
-      if (kind == ChartKind.scatter) return words.valueOf(row[1] as double?, series.first.field, series.first.unit);
+      // The measures come in the same order in each series.
+      final one = series[kind == ChartKind.scatter ? 0 : at - firstMeasure];
+      final value = words.valueOf(row[at] as double?, one.field, one.unit, isYear: one.isYears);
+      if (kind == ChartKind.scatter) return value;
       final measure = query.measures[at - firstMeasure], field = fieldOf(query, measure.field);
-      final value = words.valueOf(
-        row[at] as double?,
-        measure.aggregation.needsNumbers ? field : null,
-        words.unitOf(measure, field),
-      );
       return [
         words.groupOf(row.first, query.bucket),
         if (firstMeasure > 1) words.groupOf(row[1]),

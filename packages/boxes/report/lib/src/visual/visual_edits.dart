@@ -120,7 +120,7 @@ final class VisualEdits extends ChangeNotifier {
       _offered = VisualCommands.pickSource(data, columns.source, columns.columns, [
         for (final (i, column) in columns.columns.indexed)
           types[(column.name, column.nth, column.of)] ?? columns.types[i],
-      ]);
+      ], years: columns.years);
     }
     return _offered!;
   }
@@ -250,7 +250,7 @@ final class VisualEdits extends ChangeNotifier {
       ),
       (_, final read) => read,
     };
-    return change((now) => VisualCommands.pickSource(now, source, fields!.columns, fields.types));
+    return change((now) => VisualCommands.pickSource(now, source, fields!.columns, fields.types, years: fields.years));
   }
 
   /// Makes [range] the part of the sheet that is read, without reading it: the
