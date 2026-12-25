@@ -22,6 +22,7 @@ class UnfinishedSave {
     required this.time,
     required this.canAct,
     this.pageGone = false,
+    this.pageDamaged = false,
   });
 
   /// The temporary file.
@@ -41,6 +42,9 @@ class UnfinishedSave {
   /// Whether the page itself is not there any more.
   final bool pageGone;
 
+  /// Whether the page's file is there and can't be read as a page.
+  final bool pageDamaged;
+
   String get _when {
     final l = time.toLocal();
     String two(int n) => n.toString().padLeft(2, '0');
@@ -54,11 +58,15 @@ class UnfinishedSave {
     'Noted stopped while it was saving "$title" on $_when.',
     pageGone
         ? 'The page is not here any more.'
+        : pageDamaged
+        ? "The page file can't be read."
         : 'The page file holds something else.',
     if (!canAct)
       'Nothing can be changed here now, so it stays as it is.'
     else if (pageGone)
       'Keep both makes the page again. Delete removes this save.'
+    else if (pageDamaged)
+      'Keep both makes a page of this save, beside the damaged file. Delete removes it.'
     else
       'Keep both adds what was in this save to the page. Delete removes it.',
   ].join(' ');
@@ -77,7 +85,7 @@ typedef _Unfinished = ({
 });
 
 // What the last read of a page file or a page temp found. Kept while the file's
-// stamp is the same; where files have no stamps it is read once per start, and
+// stamp is the same; where files have no stamps a temp is read once per start, and
 // again before anything is done with it.
 typedef _SeenPage = ({
   FileStamp? stamp,
@@ -112,7 +120,8 @@ extension NotebookUnfinishedSaves on Notebook {
           title: Notebook._titleOrUntitled(_metas[u.pageId]?.title ?? u.title),
           time: DateTime.fromMicrosecondsSinceEpoch(u.micros),
           canAct: _mayActOnUnfinished(u),
-          pageGone: _pageGoneFor(u),
+          pageGone: !_loc.containsKey(u.pageId) && !_isUnreadablePage(u),
+          pageDamaged: !_loc.containsKey(u.pageId) && _isUnreadablePage(u),
         ),
   ];
 
@@ -134,13 +143,12 @@ extension NotebookUnfinishedSaves on Notebook {
     return recoveryLock?.check() ?? true;
   }
 
-  // Not listed, and not among the files that can't be opened either.
-  bool _pageGoneFor(_Unfinished u) {
-    if (_loc.containsKey(u.pageId)) return false;
+  // Whether the page's own file is among those that can't be opened.
+  bool _isUnreadablePage(_Unfinished u) {
     final file = Notebook._key(
       '${File(u.path).parent.path}${Platform.pathSeparator}${u.pageId}.canvas',
     );
-    return ![
+    return [
       ...unreadable,
       ...?_binders[u.loc]?.unreadable,
     ].any((x) => Notebook._key(x.path) == file);
@@ -208,11 +216,17 @@ extension NotebookUnfinishedSaves on Notebook {
   static String _textHash(String text) => contentHash(utf8.encode(text));
 
   // The page file or page temp at [path], read only if it changed since the last
-  // look, or when [fresh].
+  // look, or when [fresh]. Without a stamp a page file is always read: a save may
+  // have changed it, which never happens to a temp.
   Future<_SeenPage> _seePage(String path, {bool fresh = false}) async {
     final stamp = fileStamp(path);
     final known = _seenPages[path];
-    if (!fresh && known != null && known.stamp == stamp) return known;
+    if (!fresh &&
+        known != null &&
+        known.stamp == stamp &&
+        (stamp != null || _pageTempName.hasMatch(_nameOfFile(path)))) {
+      return known;
+    }
     _SeenPage seen(_Seen state, [ContentIdentity? identity, NotedPage? page]) =>
         (
           stamp: stamp,
@@ -230,8 +244,8 @@ extension NotebookUnfinishedSaves on Notebook {
           NotedPage? page;
           try {
             page = readPage(r.pageText);
-          } on FormatException {
-            page = null;
+          } on Object {
+            page = null; // cut short, damaged, of a newer version
           }
           return _seenPages[path] = seen(
             page == null ? _Seen.notPage : _Seen.page,
@@ -343,7 +357,13 @@ extension NotebookUnfinishedSaves on Notebook {
       final u = seen.state == _Seen.notNow
           ? _unfinishedSaves.where((u) => u.path == path).firstOrNull
           : _unfinishedOf(path, loc, seen);
-      if (u != null && !await _isHeldElsewhere(u)) listed.add(u);
+      if (u == null) continue;
+      try {
+        if (await _isHeldElsewhere(u)) continue;
+      } on Object catch (e) {
+        debugPrint('Comparing an unfinished save failed: $e');
+      }
+      listed.add(u);
     }
     if (_disposed) return;
     final now = [
@@ -537,6 +557,9 @@ extension NotebookUnfinishedSaves on Notebook {
   /// The text is always in the file or in recovery: the entry is written and read
   /// back, the file is deleted while the entry holds its text, and only then is
   /// the entry merged into the page.
+  ///
+  /// Nothing can be merged into a page file that is damaged: the save then becomes
+  /// a page file beside it, which the page is shown from; the damaged file stays.
   Future<void> keepUnfinishedSave(String path) async {
     final u = await _unfinishedNow(path);
     if (_keepingUnfinished) return; // a second click
@@ -562,6 +585,29 @@ extension NotebookUnfinishedSaves on Notebook {
       );
     }
     final page = readPage(read.pageText);
+    final st = _storeOf(_loc[id] ?? u.loc);
+    final there = await _seePage(st.pathFor(id), fresh: true);
+    if (there.state == _Seen.notNow) {
+      throw const NotebookException(
+        "The page's file can't be read right now. Try again in a moment.",
+      );
+    }
+    if (there.state == _Seen.notPage ||
+        (there.state == _Seen.page && there.pageId != id)) {
+      // A page of a newer version is not damaged: nothing older goes beside it.
+      try {
+        if (await _read(st.pathFor(id)) case StoredBytes(:final pageText)) {
+          readPage(pageText);
+        }
+      } on UnsupportedPageFormatException {
+        throw const NotebookException(
+          "This page is from a newer version of Noted, so the unfinished save was left as it is.",
+        );
+      } on Object {
+        // Damaged.
+      }
+      return _keepBesideDamaged(u, page, st);
+    }
     final wasOpen = _isEditableOpen(id);
     if (wasOpen) {
       // The open page's edits must be saved or kept before the editor goes (0137).
@@ -627,6 +673,38 @@ extension NotebookUnfinishedSaves on Notebook {
           // A newer open owns the screen.
         }
       }
+    }
+  }
+
+  // The text is in the temp until the new file holds it.
+  Future<void> _keepBesideDamaged(
+    _Unfinished u,
+    NotedPage page,
+    PageStore st,
+  ) async {
+    if (_current?.page.id == u.pageId) {
+      throw const NotebookException(
+        "This page is open and its file can't be read. Open another page, then try again.",
+      );
+    }
+    final copy = await _publishConflictCopy(st, page);
+    if (copy == null) {
+      throw const NotebookException(
+        "The unfinished save couldn't be written beside the damaged file, so it was left as it is.",
+      );
+    }
+    _pageCopies.add(copy);
+    final text = writePage(page);
+    if (!await _deleteTemp(u, stillRedundant: _pageHolds(copy, text))) {
+      debugPrint('An unfinished save stays beside the page made of it.');
+    }
+    await adoptUnlistedPageFile(copy, u.pageId);
+    // A check of the new file may have listed it first: the page is still read
+    // from it, not from the damaged one.
+    if (_pathId[Notebook._key(copy)] == u.pageId &&
+        Notebook._key(st.pathFor(u.pageId)) != Notebook._key(copy)) {
+      st.adopt(u.pageId, copy);
+      _adoptedFiles[u.pageId] = copy;
     }
   }
 

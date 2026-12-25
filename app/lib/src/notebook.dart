@@ -4060,6 +4060,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return true;
   }
 
+  // What the notice and a refused change say while the list [f] is damaged. The
+  // file is renamed, not deleted: its extra page folders are listed nowhere else.
+  static String _damagedListText(File f) =>
+      "Noted's binder list (binders.json in ${f.parent.path}) is damaged, so binders and extra page folders "
+      "are hidden and can't be added or removed. Your binder and page folders are not changed. Put back a readable "
+      'copy of the file, or rename it to start a new list and open your binders and page folders again.';
+
   // The notice for the "Can't open" list while the list is held.
   List<UnreadablePage> get _heldNotes {
     final held = _readHold;
@@ -4080,10 +4087,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else if (isMobilePlatform) {
       text = "Noted can't read its binder list. Binders and extra page folders stay hidden until it can be read.";
     } else {
-      text =
-          "Noted's binder list (binders.json in ${f.parent.path}) is damaged, so binders and extra page folders "
-          "are hidden and can't be added or removed. Put back a readable copy, or delete the file to start a new "
-          'list; your binder and page folders are not changed.';
+      text = _damagedListText(f);
     }
     return [UnreadablePage(f.path, text)];
   }
@@ -9789,9 +9793,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw NotebookException(
         isMobilePlatform
             ? "Noted can't read its binder list, so binders and extra page folders can't be added or removed."
-            : "Noted's binder list (binders.json in ${f.parent.path}) is damaged, so binders and extra page folders "
-                  "can't be added or removed. Your binder and page folders are not changed. Put back a readable copy "
-                  'of the file, or rename it to start a new list and open your binders and page folders again.',
+            : _damagedListText(f),
       );
     }
     throw const NotebookException("Noted can't read its binder list right now. Try again in a moment.");

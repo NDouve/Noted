@@ -1240,16 +1240,12 @@ void main() {
         "Noted can't read its binder list. Binders and extra page folders stay hidden until it can be read.";
     const emptyList = '{"format":1,"binders":[],"binderIds":{}}';
 
+    // The notice, and what refuses a change.
     String damagedNote([File? f]) =>
         "Noted's binder list (binders.json in ${(f ?? settingsFile()).parent.path}) is damaged, so binders and "
-        "extra page folders are hidden and can't be added or removed. Put back a readable copy, or delete the "
-        'file to start a new list; your binder and page folders are not changed.';
-
-    // What refuses a change while the list is damaged.
-    String damagedMsg() =>
-        "Noted's binder list (binders.json in ${settingsFile().parent.path}) is damaged, so binders and "
-        "extra page folders can't be added or removed. Your binder and page folders are not changed. Put back a "
-        'readable copy of the file, or rename it to start a new list and open your binders and page folders again.';
+        "extra page folders are hidden and can't be added or removed. Your binder and page folders are not changed. "
+        'Put back a readable copy of the file, or rename it to start a new list and open your binders and page '
+        'folders again.';
 
     List<String> heldNotes(Notebook nb) => [
       for (final n in nb.discoveryNotes)
@@ -1395,8 +1391,8 @@ void main() {
         expect(nb.settingsHoldForTest, 'damaged');
         expect(nb.binders, isEmpty);
         expect(heldNotes(nb), [damagedNote()]);
-        await refused(() => nb.createBinder(), damagedMsg());
-        await refused(() => nb.addBinder(at('other/B2')), damagedMsg());
+        await refused(() => nb.createBinder(), damagedNote());
+        await refused(() => nb.addBinder(at('other/B2')), damagedNote());
         await Future<void>.delayed(const Duration(milliseconds: 150)); // folder ticks
         await nb.discoverBinders();
         expect(nb.binders, isEmpty);
@@ -1744,7 +1740,7 @@ void main() {
       settingsFile().writeAsStringSync('{oops');
       expect(await nb.retrySettings(), isFalse);
       expect(heldNotes(nb), [damagedNote()]);
-      await refused(() => nb.addBinder(at('other/B2')), damagedMsg());
+      await refused(() => nb.addBinder(at('other/B2')), damagedNote());
       settingsFile().writeAsStringSync('{"format":1,"binders":[]}');
       expect(await nb.retrySettings(), isTrue);
       expect(heldNotes(nb), isEmpty);

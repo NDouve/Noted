@@ -161,6 +161,91 @@ void main() {
       expect(page().existsSync(), isFalse);
     });
 
+    test('a whole save beside ones that are cut short', () async {
+      page().writeAsStringSync(_old);
+      // One that sorts before it and one after.
+      temp(at: _begun - 1).writeAsStringSync(_more.substring(0, 90));
+      temp().writeAsStringSync(_more);
+      temp(at: _begun + 1).writeAsStringSync('');
+      final nb = await start();
+      expect(nb.unfinishedSaves.single.path, temp().path);
+    });
+
+    test('a whole save whose page is damaged; Keep both makes a page of it beside the damaged file', () async {
+      page('aaaaaaaaaaaaaaaa')
+          .writeAsStringSync(_page([], id: 'aaaaaaaaaaaaaaaa', title: 'Other'));
+      final damaged = _old.substring(0, 60);
+      page().writeAsStringSync(damaged);
+      temp().writeAsStringSync(_more);
+      var nb = await start();
+      expect(
+        nb.unfinishedSaves.single.tooltip,
+        allOf(
+          contains("The page file can't be read."),
+          contains(
+            'Keep both makes a page of this save, beside the damaged file.',
+          ),
+        ),
+      );
+      await nb.keepUnfinishedSave(temp().path);
+      expect(temp().existsSync(), isFalse);
+      expect(page().readAsStringSync(), damaged);
+      expect(w.recFiles(), isEmpty);
+      // The page opens with the text, now and after a restart.
+      for (final again in [false, true]) {
+        if (again) nb = await restart(nb);
+        await nb.unfinishedIdleForTest;
+        await nb.open(_id);
+        expect(nb.currentId, _id);
+        expect(nb.current!.page.node('00000000000000b1'), isNotNull);
+        expect(nb.unfinishedSaves, isEmpty);
+        expect(nb.unreadable.map((u) => u.path), contains(page().path));
+      }
+    });
+
+    test('a save whose page is from a newer version, and Keep both puts nothing beside it', () async {
+      final newer = _old.replaceFirst(
+        RegExp(r'"format"\s*:\s*\d+'),
+        '"format": 9999',
+      );
+      expect(newer, isNot(_old));
+      page().writeAsStringSync(newer);
+      temp().writeAsStringSync(_more);
+      final nb = await start();
+      await expectLater(
+        nb.keepUnfinishedSave(temp().path),
+        throwsA(
+          isA<NotebookException>().having(
+            (e) => e.message,
+            'message',
+            contains('newer version'),
+          ),
+        ),
+      );
+      expect(page().readAsStringSync(), newer);
+      expect(temp().readAsStringSync(), _more);
+      expect(
+        w.pages.listSync().where(
+          (f) => f.path.contains(_id) && f.path.endsWith('.canvas'),
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('until its page holds it, also where files have no stamps', () async {
+      noFileStampsForTest = true;
+      addTearDown(() => noFileStampsForTest = false);
+      page().writeAsStringSync(_old);
+      temp().writeAsStringSync(_more);
+      final nb = await start();
+      expect(nb.unfinishedSaves, hasLength(1));
+      page().writeAsStringSync(_more);
+      await nb.recoverNowForTest();
+      await nb.unfinishedIdleForTest;
+      expect(nb.unfinishedSaves, isEmpty);
+      expect(temp().existsSync(), isFalse);
+    });
+
     test('a save whose own delete was cut short', () async {
       page().writeAsStringSync(_old);
       File('${temp().path}.4242-aaaaaaaa-bbbbbbbb.cas-verified')
@@ -491,7 +576,12 @@ void main() {
           reads.clear();
           await nb.recoverNowForTest();
           await nb.unfinishedIdleForTest;
-          expect(reads, isEmpty, reason: 'the second pass');
+          expect(
+            reads.where((p) => stamps || p.endsWith('.tmp')),
+            isEmpty,
+            reason: 'the second pass',
+          );
+          reads.clear();
           final one = temp(id: idOf(7));
           one.writeAsStringSync(
             _page([
@@ -503,7 +593,10 @@ void main() {
           expect(reads, isEmpty, reason: 'a pass of another folder');
           await nb.recoverNowForTest();
           await nb.unfinishedIdleForTest;
-          expect(reads, stamps ? [one.path] : isEmpty);
+          expect(
+            reads.where((p) => p.endsWith('.tmp')),
+            stamps ? [one.path] : isEmpty,
+          );
           // An action always reads: what was listed is not there any more.
           reads.clear();
           if (!stamps) {
