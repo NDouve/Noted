@@ -4,6 +4,7 @@
 
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
+import '../model/box_picture.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
 import 'box_codec.dart';
@@ -111,15 +112,17 @@ BoxRecord createBox(
     bounds: bounds,
     data: RawJson.encode(codec.encode(data)),
     snapshotText: codec.snapshotText(data),
+    picture: _pictureOf(codec, data),
     rev: newId(),
     device: device,
     at: at,
   );
 }
 
-/// Returns [box] with [data] committed through [codec]: encoded, with a fresh
-/// snapshot and a new revision. [device] and [at] stamp the write. Throws a
-/// [SealedBoxError] on a sealed record ([BoxRecord.withContent]).
+/// Returns [box] with [data] committed through [codec]: encoded, with fresh
+/// text and picture snapshots and a new revision. [device] and [at] stamp the
+/// write. Throws a [SealedBoxError] on a sealed record
+/// ([BoxRecord.withContent]).
 BoxRecord commitBox(
   BoxRecord box,
   BoxCodec<Object?> codec,
@@ -134,6 +137,17 @@ BoxRecord commitBox(
     data: RawJson.encode(codec.encode(data)),
     dataVersion: codec.dataVersion,
     snapshotText: codec.snapshotText(data),
+    picture: _pictureOf(codec, data),
     newRev: newId(),
   );
+}
+
+// The picture snapshot of [data] as stored, or null: the codec has none, or it
+// throws or gives something that can't be one. It never stops a write.
+RawJson? _pictureOf(BoxCodec<Object?> codec, Object? data) {
+  try {
+    return encodeBoxPicture(codec.snapshotPicture(data));
+  } on Object {
+    return null;
+  }
 }

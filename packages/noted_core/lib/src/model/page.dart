@@ -5,6 +5,7 @@
 import '../json/raw_json.dart';
 import 'bounds.dart';
 import 'box_layout.dart';
+import 'box_picture.dart';
 import 'box_seal.dart';
 
 /// The page file format version this build reads and writes.
@@ -59,7 +60,8 @@ final class BoxRecord extends CanvasNode {
     this._source,
   });
 
-  /// Creates a new box record.
+  /// Creates a new box record. [picture] is its picture snapshot as stored
+  /// ([rawPicture]), or null for none.
   factory BoxRecord.create({
     required String id,
     required String typeId,
@@ -70,6 +72,7 @@ final class BoxRecord extends CanvasNode {
     required String rev,
     String? device,
     int? at,
+    RawJson? picture,
   }) {
     final b = bounds.rounded();
     final noted = RawObject([
@@ -77,6 +80,7 @@ final class BoxRecord extends CanvasNode {
       ('v', RawJson.encode(dataVersion)),
       ('rev', RawJson.encode(rev)),
       ('data', data),
+      if (picture != null) ('picture', picture),
       if (device != null) ('device', RawJson.encode(device)),
       if (at != null) ('at', RawJson.encode(at)),
     ]);
@@ -168,6 +172,14 @@ final class BoxRecord extends CanvasNode {
 
   /// The module's data, exactly as stored. Null if the field is absent.
   RawJson? get data => noted['data'];
+
+  /// The box's `noted.picture` exactly as stored, or null if absent.
+  RawJson? get rawPicture => noted['picture'];
+
+  /// The picture snapshot (0035): a PNG as base64, shown where the box can't
+  /// run, or null if absent, not a string or too long to be one. Not checked
+  /// further: `decodeBoxPicture` of [rawPicture] gives the bytes.
+  String? get picture => boxPictureText(rawPicture);
 
   /// The computer that last wrote this box's content (`noted.device`), or
   /// null if unknown.
@@ -454,7 +466,8 @@ final class BoxRecord extends CanvasNode {
   /// becomes the base revision and [newRev] the current one.
   ///
   /// [device] and [at] stamp who wrote the content and when; a stamp left
-  /// null is removed, so the header never describes older content.
+  /// null is removed, so the header never describes older content. So is the
+  /// picture snapshot when [picture] (as stored, [rawPicture]) is null.
   ///
   /// Throws a [SealedBoxError] on a sealed record ([isSealed]).
   BoxRecord withContent({
@@ -464,12 +477,14 @@ final class BoxRecord extends CanvasNode {
     required String newRev,
     String? device,
     int? at,
+    RawJson? picture,
   }) {
     if (isSealed) throw SealedBoxError(id);
     var n = noted
         .set('v', RawJson.encode(dataVersion))
         .set('rev', RawJson.encode(newRev))
         .set('data', data);
+    n = picture == null ? n.remove('picture') : n.set('picture', picture);
     n = device == null ? n.remove('device') : n.set('device', RawJson.encode(device));
     n = at == null ? n.remove('at') : n.set('at', RawJson.encode(at));
     n = rev == null ? n.remove('baseRev') : n.set('baseRev', RawJson.encode(rev));
@@ -731,7 +746,7 @@ const _nodeNames = {
 const _notedNames = {
   'type': 1, 'v': 1 << 1, 'rev': 1 << 2, 'baseRev': 1 << 3, 'data': 1 << 4, 'device': 1 << 5, 'at': 1 << 6, //
   'fixedHeight': 1 << 7, 'conflicts': 1 << 8, 'landed': 1 << 9, 'layout': 1 << 10, 'label': 1 << 11, //
-  'seal': 1 << 12, 'encrypted': 1 << 13, 'cipher': 1 << 14,
+  'seal': 1 << 12, 'encrypted': 1 << 13, 'cipher': 1 << 14, 'picture': 1 << 15,
 };
 const _entryNames = {'node': 1, 'deleted': 1 << 1, 'at': 1 << 2, 'device': 1 << 3};
 
