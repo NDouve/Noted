@@ -26,6 +26,7 @@ import 'attachment_store.dart';
 import 'command_host.dart';
 import 'command_toolbar.dart';
 import 'export_target.dart';
+import 'file_taker.dart';
 import 'find_bar.dart';
 import 'commands.dart';
 import 'geometry.dart';
@@ -337,17 +338,122 @@ class PageCanvasState extends State<PageCanvas>
   Future<void> insertFiles(List<IncomingFile> files, {Offset? at}) async {
     final target = _pasteTarget(at);
     if (target == null || files.isEmpty) return;
-    await _insertFilesInto(target, files);
+    await _insertFilesInto(target, _handOver(target, files));
   }
 
   /// What a paste or drop keeps from the moment it starts to the last box it
   /// makes: the controller object, its page, the store, and the point. A page
   /// opened meanwhile must not get the boxes (they would show files of the
-  /// other page's folder).
-  _PasteTarget? _pasteTarget(Offset? at) {
+  /// other page's folder). With [drop] the files are dropped at [at], so on the
+  /// page the box there may take them.
+  _PasteTarget? _pasteTarget(Offset? at, {bool drop = false}) {
     final store = widget.attachments;
     if (store == null || _readOnly) return null;
-    return _PasteTarget(_c, _c.page.id, store, at ?? viewCentre ?? Offset.zero, _off);
+    return _PasteTarget(
+      _c,
+      _c.page.id,
+      store,
+      at ?? viewCentre ?? Offset.zero,
+      _off,
+      _takerAt(drop ? at : null),
+    );
+  }
+
+  /// The box whose file taker is asked: the one in Focus view, else the topmost
+  /// box under the page point [dropped] (never one below it), or null.
+  _BoxTaker? _takerAt(Offset? dropped) {
+    final id = _c.focusViewId ?? (dropped == null ? null : nodesAtPoint(_c.page, dropped).firstOrNull);
+    final taker = id == null ? null : _c.fileTakerOf(id);
+    return taker == null || !_canTakeFiles(id!) ? null : (boxId: id, taker: taker);
+  }
+
+  /// Whether box [id] can be changed here: not sealed, its module on, its type
+  /// allowed and its data version one the codec reads.
+  bool _canTakeFiles(String id) {
+    final box = _c.page.node(id);
+    return box is BoxRecord && !box.isSealed && !_off.contains(box.typeId) && _c.canFocusView(id);
+  }
+
+  /// Whether [t] still holds, and the box that takes its files, if any, still
+  /// has the same taker and can still be changed.
+  bool _takerHolds(_PasteTarget t) {
+    if (!_pasteHolds(t)) return false;
+    final to = t.taker;
+    return to == null || (identical(_c.fileTakerOf(to.boxId), to.taker) && _canTakeFiles(to.boxId));
+  }
+
+  /// Gives [target]'s file taker the [files] it takes, as one batch, and
+  /// returns the others. They are in memory, so there is nothing to wait for.
+  List<IncomingFile> _handOver(_PasteTarget target, List<IncomingFile> files) {
+    final taker = target.taker?.taker;
+    if (taker == null) return files;
+    final limit = taker.maxFileBytes;
+    final taken = <IncomingFile>[];
+    final tooLarge = <({String name, int bytes})>[];
+    final rest = <IncomingFile>[];
+    for (final f in files) {
+      if (!taker.takesFile(f.name)) {
+        rest.add(f);
+      } else if (f.bytes.length > limit) {
+        tooLarge.add((name: f.name, bytes: f.bytes.length));
+      } else {
+        taken.add(f);
+      }
+    }
+    if (rest.length < files.length) taker.takeFiles(FileBatch(taken, tooLarge: tooLarge));
+    return rest;
+  }
+
+  /// Host only. Offers [files] to the file taker of the box [target] was
+  /// captured for, before an import, and returns those to import as usual: the
+  /// ones it declined, or all of them if there is no taker. Each name is asked
+  /// for first; a file it takes is read only if its size is within the taker's
+  /// limit.
+  ///
+  /// The target, the box and the taker are checked after every wait. If they no
+  /// longer hold, nothing is handed over, the user is told once and nothing is
+  /// left to import.
+  Future<List<T>> offerFiles<T extends OfferedFile>(ImportTarget target, List<T> files) async {
+    final paste = target.wrapped as _PasteTarget;
+    final taker = paste.taker?.taker;
+    if (taker == null || files.isEmpty) return files;
+    List<T> stop() {
+      paste.store.notify(importStoppedNotice);
+      return const [];
+    }
+
+    // The command's open dialog was a wait too.
+    if (!_takerHolds(paste)) return stop();
+    final limit = taker.maxFileBytes;
+    final accepted = <T>[];
+    final rest = <T>[];
+    for (final f in files) {
+      (taker.takesFile(f.name) ? accepted : rest).add(f);
+    }
+    if (accepted.isEmpty) return rest;
+    final taken = <IncomingFile>[];
+    final tooLarge = <({String name, int bytes})>[];
+    final unreadable = <String>[];
+    for (final f in accepted) {
+      try {
+        var size = await f.length();
+        if (!_takerHolds(paste)) return stop();
+        if (size <= limit) {
+          final bytes = await f.read();
+          if (!_takerHolds(paste)) return stop();
+          // The file may have grown since its size was asked.
+          size = bytes.length;
+          if (size <= limit) taken.add(IncomingFile(f.name, bytes));
+        }
+        if (size > limit) tooLarge.add((name: f.name, bytes: size));
+      } on FileSystemException catch (e) {
+        debugPrint('Reading ${f.name} failed: $e');
+        if (!_takerHolds(paste)) return stop();
+        unreadable.add(f.name);
+      }
+    }
+    taker.takeFiles(FileBatch(taken, tooLarge: tooLarge, unreadable: unreadable));
+    return rest;
   }
 
   bool _pasteHolds(_PasteTarget t) =>
@@ -427,9 +533,10 @@ class PageCanvasState extends State<PageCanvas>
   /// read: the controller, page, store, the page point [at] (the middle of
   /// the view if null) and the disallowed types. Null on a page that can't
   /// be changed or has no store. [ImportTarget.holds] says whether it still
-  /// does.
+  /// does. A non-null [at] is where files were dropped: on the page the box
+  /// there may take them ([offerFiles]).
   ImportTarget? captureImportTarget(Offset? at) {
-    final t = _pasteTarget(at);
+    final t = _pasteTarget(at, drop: true);
     if (t == null) return null;
     return ImportTarget.internal(
       wrapped: t,
@@ -438,6 +545,7 @@ class PageCanvasState extends State<PageCanvas>
       point: t.point,
       disallowed: Set.unmodifiable(t.off),
       check: () => _pasteHolds(t),
+      hasTaker: t.taker != null,
     );
   }
 
@@ -551,15 +659,13 @@ class PageCanvasState extends State<PageCanvas>
   /// Gap between the note boxes of one import, in page units.
   static const double _importGap = 24;
 
-  /// Boxes for [files] to the right of box [boxId], top-aligned with it.
+  /// Boxes for [files] to the right of box [boxId], top-aligned with it. The
+  /// box asked for new boxes, so no file taker is asked.
   void _insertFilesBeside(String boxId, List<IncomingFile> files) {
     final b = _c.page.node(boxId)?.bounds;
-    unawaited(
-      insertFiles(
-        files,
-        at: b == null ? null : Offset(b.x + b.width + _fileGap * 1.5, b.y),
-      ),
-    );
+    final target = _pasteTarget(b == null ? null : Offset(b.x + b.width + _fileGap * 1.5, b.y));
+    if (target == null || files.isEmpty) return;
+    unawaited(_insertFilesInto(target, files));
   }
 
   @override
@@ -578,11 +684,11 @@ class PageCanvasState extends State<PageCanvas>
     if (target == null) return false;
     final files = await FileClipboard.read();
     if (files.isEmpty) return false;
-    if (!_pasteHolds(target)) {
+    if (!_takerHolds(target)) {
       target.store.notify('The paste stopped; nothing was added to another page.');
       return false;
     }
-    await _insertFilesInto(target, files);
+    await _insertFilesInto(target, _handOver(target, files));
     return true;
   }
 
@@ -2323,9 +2429,13 @@ class PageCanvasState extends State<PageCanvas>
     return (Offset.zero & box.size).contains(box.globalToLocal(global));
   }
 
-  /// Creates boxes for files dropped at the screen point [global].
-  Future<void> dropFiles(List<IncomingFile> files, Offset global) =>
-      insertFiles(files, at: pageAtGlobal(global));
+  /// Creates boxes for files dropped at the screen point [global], or gives
+  /// them to the file taker of the box there.
+  Future<void> dropFiles(List<IncomingFile> files, Offset global) async {
+    final target = _pasteTarget(pageAtGlobal(global), drop: true);
+    if (target == null || files.isEmpty) return;
+    await _insertFilesInto(target, _handOver(target, files));
+  }
 
   Widget _canvasLayout(ColorScheme scheme) {
     return LayoutBuilder(
@@ -2810,7 +2920,7 @@ class _PickClaim extends OneSequenceGestureRecognizer {
 /// What a paste or drop keeps from its start: the controller object, its
 /// page, the store and the point (the context menus' paste target).
 class _PasteTarget {
-  _PasteTarget(this.controller, this.pageId, this.store, this.point, this.off);
+  _PasteTarget(this.controller, this.pageId, this.store, this.point, this.off, this.taker);
 
   final CanvasController controller;
   final String pageId;
@@ -2819,7 +2929,12 @@ class _PasteTarget {
 
   /// The box types the page disallowed when the paste started.
   final Set<String> off;
+
+  /// The box whose file taker is asked first, or null.
+  final _BoxTaker? taker;
 }
+
+typedef _BoxTaker = ({String boxId, FileTaker taker});
 
 /// What the open context menu was made for: the canvas objects, the page, the
 /// point, and for a box its id, kind, type and whether the page disallows it.

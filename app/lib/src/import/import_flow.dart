@@ -227,6 +227,26 @@ Future<void> runImportCommand(BuildContext context, PageCanvasState canvas) asyn
     target.store.notify(importStoppedNotice);
     return;
   }
+  await offerAndImport(context, canvas, target, sources);
+}
+
+/// Offers [sources] to the file taker of the box [target] is for, if it has
+/// one, and imports the files it leaves. Without a taker it is [runImport].
+Future<void> offerAndImport(
+  BuildContext context,
+  PageCanvasState canvas,
+  ImportTarget target,
+  List<ImportSource> sources,
+) async {
+  if (target.hasTaker) {
+    importsRunning.value++;
+    try {
+      sources = await canvas.offerFiles(target, sources);
+    } finally {
+      importsRunning.value--;
+    }
+    if (sources.isEmpty || !context.mounted) return;
+  }
   await runImport(context, canvas, target, sources);
 }
 

@@ -8,6 +8,12 @@ version.
 
 Versions are listed newest first.
 
+## 0.33 — 2026-12-25
+- File takers in noted_canvas (lane photos): `CanvasController.addFileTaker(String boxId, FileTaker taker)` and `removeFileTaker(String boxId, FileTaker taker)`, with the types `FileTaker` (`takesFile(String name)`, `maxFileBytes`, `takeFiles(FileBatch batch)`) and `FileBatch` (`files`, `tooLarge`, `unreadable`). A box's widget registers one to get files dropped, pasted, picked or imported onto its box, in place of new boxes. `removeFileTaker` removes only that very taker.
+- It is asked in Focus view for the box shown, and on the page for a drop only, on the topmost box under the point; only while the page can be changed and the box isn't sealed, its module is on, its type is allowed and its data version is supported. It is asked by name before a file is read; a file over `maxFileBytes` is never read and is named with its size. The files it takes come in one call; those it declines go on as before.
+- Behaviour note: `CommandHost.insertFiles` asks the taker of the box in Focus view. `BoxContext.insertFilesBeside` asks none.
+- Additive: new members of the host's controller class, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.29 module must be rebuilt for 0.33. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
 ## 0.29 — 2026-12-24
 - `NotedLinkResult.cancelled` in noted_canvas (lane plan, task 3c): the user was asked about unsaved changes on leaving and stayed on the page. Nothing is shown for it. A `switch` over the enum needs the new case.
 - Additive: a new enum value, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.28 module must be rebuilt for 0.29. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
