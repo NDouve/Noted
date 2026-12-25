@@ -103,6 +103,69 @@ int _solid(String s) {
 
 bool _isSpace(int c) => c == 0x20 || (c >= 0x09 && c <= 0x0D);
 
+// ---- Tab-separated text ---------------------------------------------------
+
+/// The rows of [text] if it is a grid of cells as a spreadsheet copies them:
+/// at least two rows of the same number of cells, at least two, with a tab
+/// between them. A cell with a line break or a quote is in quotes. Null for
+/// any other text, also for lines that only begin with a tab (code).
+List<List<String>>? tabSeparatedGrid(String text) {
+  if (!text.contains('\t')) return null;
+  final rows = <List<String>>[[]];
+  var noClosing = false;
+  var i = 0;
+  while (true) {
+    String cell;
+    int? quoted;
+    if (!noClosing && i < text.length && text[i] == '"') {
+      quoted = _closingQuote(text, i + 1);
+      noClosing = quoted == null;
+    }
+    if (quoted != null) {
+      cell = text.substring(i + 1, quoted).replaceAll('""', '"').replaceAll(_lineBreak, '\n');
+      i = quoted + 1;
+    } else {
+      final start = i;
+      while (i < text.length && text[i] != '\t' && text[i] != '\n' && text[i] != '\r') {
+        i++;
+      }
+      cell = text.substring(start, i);
+    }
+    rows.last.add(cell);
+    if (i >= text.length) break;
+    if (text[i] == '\t') {
+      i++;
+      continue;
+    }
+    i += text.startsWith('\r\n', i) ? 2 : 1;
+    if (i >= text.length) break; // the last line's end
+    if (rows.last.length != rows.first.length || rows.first.length < 2) return null;
+    rows.add([]);
+  }
+  final columns = rows.first.length;
+  if (rows.length < 2 || columns < 2 || rows.last.length != columns) return null;
+  if (columns > _maxColumns || rows.length * columns > noteTableMaxCells) return null;
+  if (rows.every((r) => r.first.trim().isEmpty)) return null;
+  return rows;
+}
+
+/// The quote that ends the cell whose text starts at [i]: not doubled, and
+/// followed by a tab, a line end or the end.
+int? _closingQuote(String text, int i) {
+  while (i < text.length) {
+    if (text[i] == '"') {
+      if (i + 1 < text.length && text[i + 1] == '"') {
+        i += 2;
+        continue;
+      }
+      final next = i + 1 < text.length ? text[i + 1] : '\n';
+      if (next == '\t' || next == '\n' || next == '\r') return i;
+    }
+    i++;
+  }
+  return null;
+}
+
 // ---- Scanner --------------------------------------------------------------
 
 // A comment, a quote or a script without its end takes the rest, so no search

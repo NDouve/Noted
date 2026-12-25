@@ -16,8 +16,8 @@ import 'note_commands.dart';
 import 'note_link.dart';
 
 /// Ctrl+V. In this order: an image becomes an image box beside the note, the
-/// blocks of a copy made in Noted, the clipboard's HTML,
-/// plain text.
+/// blocks of a copy made in Noted, the clipboard's HTML, a grid of
+/// tab-separated cells, plain text.
 final CommandShortcutEvent notePasteCommand = pasteCommand.copyWith(
   handler: (editor) {
     if (editor.selection == null) return KeyEventResult.ignored;
@@ -120,7 +120,11 @@ List<Object?>? _blocksOf(String? html, String? text) {
       if (blocks.any(_formatted) && noteBlocksTextLength(blocks) >= plainCopyTextLength(text)) return blocks;
     }
   }
-  return null;
+  if (!hasText) return null;
+  final grid = tabSeparatedGrid(text);
+  // A table's cell is cut at a length; such a text is pasted as it is.
+  if (grid == null || grid.any((row) => row.any((cell) => cell.length * 3 > noteCellMaxBytes))) return null;
+  return [noteTable(grid)];
 }
 
 bool _formatted(Map<String, Object?> block) {
@@ -134,13 +138,15 @@ bool _formatted(Map<String, Object?> block) {
 ///
 /// A single line of text goes into the line the caret is in. Otherwise that
 /// line is split: a paragraph at either end of [blocks] joins its half, any
-/// other block stays one. In a table cell text becomes lines of the cell,
-/// and any other block goes below the table.
+/// other block stays one. In a table cell text becomes lines of the cell, a
+/// table fills the cells from this one on if it fits, and else goes below the
+/// table.
 Future<void> insertBlocks(EditorState editor, List<Object?> blocks) async {
   final nodes = [
     for (final b in jsonDecode(jsonEncode(blocks)) as List) Node.fromJson(Map<String, Object>.from(b as Map)),
   ];
   if (nodes.isEmpty) return;
+  if (nodes.length == 1 && nodes.first.type == TableBlockKeys.type && await _fillCells(editor, nodes.first)) return;
 
   final selection = await editor.deleteSelectionIfNeeded();
   if (selection == null) return;
@@ -294,4 +300,42 @@ Delta? _lines(List<Node> nodes) {
 
   nodes.forEach(add);
   return out;
+}
+
+/// Pastes the cells of [source] over those of the table the caret is in, from
+/// its cell on. False (and nothing is done) if it is in none, or [source]
+/// reaches past its edge.
+Future<bool> _fillCells(EditorState editor, Node source) async {
+  final caret = editor.selection?.normalized;
+  final line = caret == null ? null : editor.getNodeAtPath(caret.start.path);
+  final cell = line?.parent;
+  final table = cell?.parent;
+  if (cell?.type != NoteFormat.tableCellType || table?.type != TableBlockKeys.type) return false;
+
+  Map<(int, int), Node> cellsOf(Node table) => {
+    for (final c in table.children)
+      if ((c.attributes[NoteFormat.rowPosition], c.attributes[NoteFormat.colPosition]) case (final int r, final int c_))
+        (r, c_): c,
+  };
+
+  final from = cell!.attributes;
+  final row = from[NoteFormat.rowPosition], col = from[NoteFormat.colPosition];
+  if (row is! int || col is! int) return false;
+  final targets = cellsOf(table!);
+  final sources = cellsOf(source);
+  if (sources.keys.any((at) => !targets.containsKey((at.$1 + row, at.$2 + col)))) return false;
+
+  final tx = editor.transaction;
+  var end = 0;
+  sources.forEach((at, from) {
+    final to = targets[(at.$1 + row, at.$2 + col)]!;
+    final nodes = from.children.isEmpty ? [paragraphNode()] : [for (final n in from.children) n.deepCopy()];
+    if (identical(to, cell)) end = nodes.last.delta?.length ?? 0;
+    tx.insertNodes([...to.path, to.children.length], nodes);
+    tx.deleteNodes(to.children.toList());
+  });
+  final path = [...cell.path, (sources[(0, 0)]?.children.length ?? 1).clamp(1, 1 << 20) - 1];
+  tx.afterSelection = _at(path, end);
+  await editor.apply(tx);
+  return true;
 }

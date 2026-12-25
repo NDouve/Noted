@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Copy and paste of formatted text: inside Noted, and from other programs.
+// Copy and paste of formatted text: inside Noted, from other programs, and of
+// tab-separated cells.
 
 import 'dart:convert';
 
@@ -395,6 +396,60 @@ void main() {
       expect(shape(p.blocks), ['paragraph: x{bold}', 'paragraph: plan', 'paragraph: y']);
       expect(p.stored, isNot(contains('evil')));
       expect(find.byType(Image), findsNothing);
+    }, variant: onWindows);
+  });
+
+  group('tab-separated cells', () {
+    const cells = 'Item\tPrice\r\nTiles\t120\r\n';
+
+    testWidgets('become a table, one Undo takes it back, Ctrl+Shift+V keeps the lines', (t) async {
+      useClipboard(t, cells);
+      final p = NotePage(t);
+      await p.pumpLines(['']);
+      await p.edit();
+      await LateEngine(t).type('a');
+      await paste(p);
+      expect(shape(p.blocks), ['paragraph: a', 'table [Item, Tiles, Price, 120]', 'paragraph: ']);
+      await undo(p);
+      expect(shape(p.blocks), ['paragraph: a'], reason: 'one step, and not the letter typed just before');
+      await p.key(LogicalKeyboardKey.keyV, ctrl: true, shift: true);
+      expect(p.blocks.first.delta!.toPlainText(), 'aItem\tPrice');
+    }, variant: onWindows);
+
+    testWidgets('fill the cells of a table from the caret on, if they fit', (t) async {
+      useClipboard(t, cells);
+      final p = NotePage(t);
+      await p.pump([
+        tableBlock([
+          ['a', 'b', 'c'],
+          ['d', 'e', 'f'],
+          ['g', 'h', 'i'],
+        ]),
+        block('paragraph', text: 'end'),
+      ]);
+      await p.edit([0, 4, 0], 1);
+      final before = shape(p.blocks);
+      await paste(p);
+      expect(shape(p.blocks), ['table [a, d, g, b, Item, Tiles, c, Price, 120]', 'paragraph: end']);
+      expect(p.editor.selection, Selection.collapsed(at([0, 4, 0], 4)));
+      expect(t.takeException(), isNull);
+      await undo(p);
+      expect(shape(p.blocks), before);
+
+      // Past the edge: below the table, and nothing is lost or overwritten.
+      await p.caret([0, 8, 0], 1);
+      await paste(p);
+      expect(shape(p.blocks), [...before.take(1), 'table [Item, Tiles, Price, 120]', 'paragraph: end']);
+    }, variant: onWindows);
+
+    testWidgets('a cell that starts with = stays text', (t) async {
+      useClipboard(t, '=1+1\tb\nc\td');
+      final p = NotePage(t);
+      await p.pumpLines(['']);
+      await p.edit();
+      await paste(p);
+      expect(p.stored, isNot(contains('formulaValue')));
+      expect(p.text, contains('=1+1'));
     }, variant: onWindows);
   });
 }

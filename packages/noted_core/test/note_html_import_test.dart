@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// HTML from the clipboard of other programs as note blocks, and
-// HTML made to do harm.
+// HTML from the clipboard of other programs as note blocks, tab-separated text,
+// and HTML made to do harm.
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
@@ -200,6 +200,7 @@ Some **bold** and _italic_ words, [a link](https://example.com/x).
       'many paragraphs': (n) => '<p>x' * n,
       'white space': (n) => '<p>${' \n' * n}x',
       'pre lines': (n) => '<pre>${'x\n' * n}',
+      'tabs in quotes': (n) => 'x\t"' * n,
     };
     for (final MapEntry(key: name, value: make) in shapes.entries) {
       test('$name: bounded, and in step with the size', () {
@@ -209,6 +210,7 @@ Some **bold** and _italic_ words, [a link](https://example.com/x).
           for (var i = 0; i < 3; i++) {
             final watch = Stopwatch()..start();
             htmlToNoteBlocks(html);
+            tabSeparatedGrid(html);
             best = watch.elapsedMicroseconds < best ? watch.elapsedMicroseconds : best;
           }
           return best;
@@ -243,5 +245,38 @@ Some **bold** and _italic_ words, [a link](https://example.com/x).
       plainCopyTextLength('• One\n\t1.\tTwo\no\tThree\n[x] Four\n---\nfive'),
       noteBlocksTextLength(htmlToNoteBlocks('<p>OneTwoThreeFourfive')!),
     );
+  });
+
+  group('tab-separated text', () {
+    test('is a grid as Excel and Sheets copy it', () {
+      expect(tabSeparatedGrid('a\tb\r\n1\t2\r\n'), [
+        ['a', 'b'],
+        ['1', '2'],
+      ]);
+      expect(tabSeparatedGrid('a\tb\n\t2'), [
+        ['a', 'b'],
+        ['', '2'],
+      ]);
+      expect(tabSeparatedGrid('a\t"two\nlines ""q"""\nc\t5" wide'), [
+        ['a', 'two\nlines "q"'],
+        ['c', '5" wide'],
+      ]);
+    });
+
+    test('is no grid with one row, one column, rows of different lengths, or as code', () {
+      for (final text in [
+        '',
+        'a',
+        'a\tb',
+        'a\tb\n',
+        'a\nb',
+        'a\tb\nc',
+        'a\tb\nc\td\te',
+        '\tx = 1\n\ty = 2',
+        'a\tb\n\nc\td',
+      ]) {
+        expect(tabSeparatedGrid(text), isNull, reason: text);
+      }
+    });
   });
 }
