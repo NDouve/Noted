@@ -27,6 +27,10 @@ abstract final class ModelNote {
   static const String singular = 'singular';
   static const String materials = 'materials';
 
+  /// A slicer's settings in a 3MF that can't be read or don't fit its meshes:
+  /// supports and modifiers they name may be shown.
+  static const String settings = 'settings';
+
   /// Bytes after the last triangle of a binary STL.
   static const String trailing = 'trailing';
 }

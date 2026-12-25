@@ -42,7 +42,7 @@ ModelPicture picture([int mark = 0]) => ModelPicture.tryOf(png(mark: mark))!;
 
 /// A view with its middle at [x].
 ModelView view([double x = 1]) =>
-    ModelView.tryOf(turn: (x: 0, y: 0, z: 0.6, w: 0.8), center: point(x, 2.5, -3), span: 712.5)!;
+    ModelView.tryOf(turn: const ModelTurn.stored(0, 0, 0.6, 0.8), center: point(x, 2.5, -3), span: 712.5)!;
 
 /// A stored file in the page's folder.
 Map<String, Object?> fileRef([String hash = 'aa']) => {
