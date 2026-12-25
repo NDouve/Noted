@@ -219,6 +219,9 @@ final class InboxTidyPlan {
 /// stays, and one that isn't in [main] is not added when it is [withheld] (due,
 /// or handled as long ago with a box that can't be judged now).
 ///
+/// [adopted]: `Inbox.md` may lack its header, and so may a copy, which the caller
+/// knows to be an older text of it.
+///
 /// The bytes main keeps are its own, in their order. Null when a file can't be
 /// read as an inbox, or the result would pass [inboxFileMaxBytes] or wouldn't read
 /// as exactly the entries kept and added.
@@ -231,7 +234,7 @@ InboxTidyPlan? planInboxTidy({
 }) {
   final file = InboxFile.parse(main, adopted: adopted);
   if (file.problem != null || (file.hasHeader && file.version != inboxFormatVersion)) return null;
-  final parsed = [for (final c in copies) InboxFile.parse(c)];
+  final parsed = [for (final c in copies) InboxFile.parse(c, adopted: adopted)];
   if (parsed.any((c) => c.problem != null)) return null;
   final want = <String, int>{...file.counts};
   for (final c in parsed) {

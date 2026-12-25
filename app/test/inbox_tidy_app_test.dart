@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -300,10 +301,16 @@ void main() {
         main().writeAsStringSync(inboxText([a, b]));
         at(explicit).writeAsStringSync(inboxText([c]));
         atStep(step, () => main().writeAsStringSync(inboxText([a])));
+        // Before the move aside it is the other writer that drops b, and only the
+        // kept text has it.
+        final aside = steps.indexOf(step) > steps.indexOf('tidy-before-aside');
+        for (var i = 0; i < 4; i++) {
+          await settle(rounds: 1);
+          final held = {for (final n in names()) ...counts(at(n)).keys};
+          if (aside) expect(held, contains(hashOf(b)), reason: 'in a file after every pass');
+        }
         await settle(rounds: 45);
-        // Before the move aside it is the other writer that drops b.
-        final kept = steps.indexOf(step) > steps.indexOf('tidy-before-aside');
-        expect(counts(main()), {hashOf(a): 1, if (kept) hashOf(b): 1, hashOf(c): 1});
+        expect(counts(main()), {hashOf(a): 1, hashOf(b): 1, hashOf(c): 1});
       });
 
       test('T4 $step: a write in place into the set-aside file is kept', () async {
@@ -346,6 +353,9 @@ void main() {
       at(explicit).writeAsStringSync(inboxText([c]));
       await settle();
       expect(counts(main()), {hashOf(a): 1, hashOf(c): 1});
+      main().writeAsStringSync(inboxText([a, e]));
+      await settle(rounds: 3);
+      expect(counts(main()), {hashOf(a): 1, hashOf(e): 1, hashOf(c): 1}, reason: 'from the kept text');
       main().writeAsStringSync(inboxText([a, e]));
       await settle(rounds: 3);
       expect(counts(main()), {hashOf(a): 1, hashOf(e): 1}, reason: 'not again within the hour');
@@ -704,6 +714,7 @@ void main() {
       atStep('tidy-published', () => outsideAppend(e));
       await settle();
       expect(counts(main()), {hashOf(c): 1, hashOf(e): 1});
+      expect(names(), {inboxFileName}, reason: 'the old text is accounted for, so it goes');
     });
 
     test('T5 repeated entries, one handled twice and one handled later than its heading stay', () async {
@@ -788,6 +799,240 @@ void main() {
       await t.pumpWidget(const SizedBox());
     });
   });
+  group('the text kept after a publish', () {
+    const explicit = 'Inbox-conflict-00000001.md';
+    final e = entry('2025-01-05T00:00:00Z', 'e'), f = entry('2025-01-06T00:00:00Z', 'f');
+    void savedOver(String text) => main().writeAsStringSync(inboxText([text]));
+
+    // [c] is merged into an Inbox.md that alone holds [a].
+    Future<void> published() async {
+      main().writeAsStringSync(inboxText([a]));
+      at(explicit).writeAsStringSync(inboxText([c]));
+      await nb.inboxTickForTest();
+      clock = clock.add(inboxTidyQuiet);
+      await nb.inboxTickForTest();
+      expect(counts(main()), {hashOf(a): 1, hashOf(c): 1});
+      expect(names(), {inboxFileName, explicit});
+    }
+
+    Future<void> quietLook() async {
+      await nb.inboxTickForTest();
+      clock = clock.add(inboxTidyQuiet);
+      await nb.inboxTickForTest();
+    }
+
+    test('a tool that saw no file saves over the publish: what only Inbox.md had comes back', () async {
+      await published();
+      savedOver(e);
+      await quietLook();
+      expect(counts(main()), {hashOf(e): 1, hashOf(a): 1, hashOf(c): 1});
+      expect(names(), {inboxFileName, explicit}, reason: 'no new file');
+    });
+
+    test('a save in the last second of the ten minutes counts, one after them does not', () async {
+      await published();
+      clock = clock.add(inboxTidyKeep - const Duration(seconds: 1));
+      savedOver(e);
+      await quietLook();
+      expect(counts(main()), {hashOf(e): 1, hashOf(a): 1, hashOf(c): 1});
+      clock = clock.add(inboxTidyKeep + inboxTidyRemerge);
+      await nb.inboxTickForTest();
+      savedOver(f);
+      await settle(rounds: 3);
+      expect(counts(main()).containsKey(hashOf(a)), isFalse, reason: 'the known limit');
+    });
+
+    test('once an hour: another writer that drops the entries again is not answered in turns', () async {
+      await published();
+      savedOver(e);
+      await quietLook();
+      final back = main().readAsBytesSync();
+      for (var i = 0; i < 4; i++) {
+        savedOver(e);
+        final theirs = main().readAsBytesSync();
+        await quietLook();
+        expect(main().readAsBytesSync(), theirs);
+      }
+      expect(back, isNot(main().readAsBytesSync()));
+    });
+
+    test('an entry handled in the meantime is not open again, and one handled long ago is not put back', () async {
+      await published();
+      await nb.inboxDismiss(binderPath, hashOf(c));
+      savedOver(e);
+      await quietLook();
+      expect(counts(main()), {hashOf(e): 1, hashOf(a): 1, hashOf(c): 1});
+      expect((await nb.refreshInbox(binderPath)).items.map((i) => i.hash).toSet(), {hashOf(a), hashOf(e)});
+    });
+
+    test('an entry whose old record arrives in the meantime is not put back', () async {
+      await published();
+      final b = Binder.parse(at(binderFileName).readAsStringSync());
+      final old = clock.subtract(const Duration(days: 40)).toUtc().toIso8601String();
+      final state = jsonEncode({
+        'format': 1,
+        'entries': {
+          hashOf(a): {'dismissedN': 1, 'dismissedAt': old},
+        },
+      });
+      at(binderFileName).writeAsStringSync(Binder.tryRead(b.fields.set(inboxStateKey, RawJson.trusted(state)))!.write());
+      savedOver(e);
+      await quietLook();
+      expect(counts(main()), {hashOf(e): 1, hashOf(c): 1});
+    });
+
+    test('an adopted Inbox.md with no header is covered too', () async {
+      main().writeAsStringSync(a);
+      await nb.inboxAdopt(binderPath);
+      at(explicit).writeAsStringSync(inboxText([c]));
+      await quietLook();
+      InboxFile now() => InboxFile.parse(main().readAsBytesSync(), adopted: true);
+      expect(now().counts, {hashOf(a): 1, hashOf(c): 1});
+      main().writeAsStringSync(e);
+      await quietLook();
+      expect(now().counts, {hashOf(e): 1, hashOf(a): 1, hashOf(c): 1});
+    });
+
+    test('nothing is written while Inbox.md holds everything', () async {
+      await published();
+      final stamp = fileStamp(main().path).toString(), modified = main().lastModifiedSync();
+      await settle(rounds: 12);
+      expect(fileStamp(main().path).toString(), stamp);
+      expect(main().lastModifiedSync(), modified);
+    });
+  });
+
+  group('folders and files tidy waits for', () {
+    const explicit = 'Inbox-conflict-00000001.md';
+
+    test('a copy beside an Inbox.md of a newer Noted is not called too large', () async {
+      main().writeAsStringSync('<!-- noted-inbox 2: x -->\n\n$a');
+      at(explicit).writeAsStringSync(inboxText([b]));
+      expect((await nb.refreshInbox(binderPath)).copyLines, ["$explicit has 1 entry that isn't in Inbox.md yet."]);
+    });
+
+    // How many failed passes [n] logs over more than an hour.
+    Future<int> failures(Notebook n) async {
+      final said = <String?>[];
+      final print = debugPrint;
+      debugPrint = (m, {wrapWidth}) => said.add(m);
+      try {
+        await settle(n: n, rounds: 12, step: const Duration(minutes: 6));
+      } finally {
+        debugPrint = print;
+      }
+      return said.where((m) => m!.contains('not tidied')).length;
+    }
+
+    test('a held folder with a copy is skipped once it is seen held, and looked at when it is ours again', () async {
+      main().writeAsStringSync(inboxText([a]));
+      at(explicit).writeAsStringSync(inboxText([b]));
+      final own = at(binderFileName).readAsBytesSync();
+      final other = Directory('${root.path}/Other')..createSync();
+      final otherPath = (await nb.addBinder(other.path)).path;
+      at(binderFileName).writeAsBytesSync(File('$otherPath$sep$binderFileName').readAsBytesSync());
+      expect(await failures(nb), lessThanOrEqualTo(1), reason: 'only the pass that finds it out');
+      expect(await failures(nb), 0);
+      at(binderFileName).writeAsBytesSync(own);
+      await nb.refreshInbox(binderPath);
+      await nb.filesChanged([at(binderFileName).path]);
+      await settle(rounds: 3);
+      expect(counts(main()), {hashOf(a): 1, hashOf(b): 1});
+    });
+
+    test('a pull-only folder with a copy is skipped: no failure, no retries', () async {
+      main().writeAsStringSync(inboxText([a]));
+      at(explicit).writeAsStringSync(inboxText([b]));
+      final phone = await make('P', readOnlyRoots: [binderPath]);
+      await phone.load();
+      await phone.addBinder(binderPath);
+      expect(await failures(phone), 0);
+      phone.dispose();
+    });
+
+    test('T11 no file stamps: size and modified time stand in, and the copy is merged and removed', () async {
+      noFileStampsForTest = true;
+      addTearDown(() => noFileStampsForTest = false);
+      main().writeAsStringSync(inboxText([a]));
+      at(explicit).writeAsStringSync(inboxText([b]));
+      await nb.inboxTickForTest();
+      clock = clock.add(inboxTidyQuiet - const Duration(seconds: 1));
+      outsideAppend(c);
+      await nb.inboxTickForTest();
+      clock = clock.add(const Duration(seconds: 1));
+      await nb.inboxTickForTest();
+      expect(counts(main()), {hashOf(a): 1, hashOf(c): 1}, reason: 'the append started the two minutes again');
+      await settle(rounds: 3);
+      expect(counts(main()), {hashOf(a): 1, hashOf(b): 1, hashOf(c): 1});
+      clock = clock.add(const Duration(days: 2));
+      await settle(rounds: 12);
+      expect(names(), {inboxFileName});
+    });
+
+    for (final locked in [inboxFileName, explicit]) {
+      test('T11 $locked locked by another program: nothing is written, and it is merged once it can be read', () async {
+        main().writeAsStringSync(inboxText([a]));
+        at(explicit).writeAsStringSync(inboxText([b]));
+        final before = main().readAsBytesSync();
+        var refused = 0;
+        await IOOverrides.runZoned(
+          () => settle(rounds: 4),
+          createFile: (path) {
+            final file = Zone.root.run(() => File(path));
+            return path.endsWith('$sep$locked') ? _Locked(file, () => refused++) : file;
+          },
+        );
+        expect(refused, greaterThan(0));
+        expect(main().readAsBytesSync(), before);
+        expect(names(), {inboxFileName, explicit});
+        await settle();
+        expect(counts(main()), {hashOf(a): 1, hashOf(b): 1});
+      });
+    }
+  });
+}
+
+// A file that is there and can't be read now.
+class _Locked implements File {
+  _Locked(this.file, this.refused);
+  final File file;
+  final void Function() refused;
+
+  Never _no() {
+    refused();
+    throw FileSystemException('locked', file.path, const OSError('used by another process', 32));
+  }
+
+  @override
+  String get path => file.path;
+  @override
+  Uri get uri => file.uri;
+  @override
+  File get absolute => this;
+  @override
+  String resolveSymbolicLinksSync() => file.resolveSymbolicLinksSync();
+  @override
+  bool existsSync() => file.existsSync();
+  @override
+  Future<bool> exists() => file.exists();
+  @override
+  int lengthSync() => file.lengthSync();
+  @override
+  Future<int> length() => file.length();
+  @override
+  FileStat statSync() => file.statSync();
+  @override
+  Future<FileStat> stat() => file.stat();
+  @override
+  Uint8List readAsBytesSync() => _no();
+  @override
+  Future<Uint8List> readAsBytes() async => _no();
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async => _no();
+  @override
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) => _no();
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
 String sha256Of(File f) => ContentIdentity.ofBytes(f.readAsBytesSync()).sha256;

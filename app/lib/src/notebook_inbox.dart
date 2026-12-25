@@ -44,6 +44,10 @@ const Duration inboxTidyReread = Duration(minutes: 10);
 const int inboxTidyRemovals = 20;
 const int inboxTidyPages = 8;
 
+/// How long after a publish its text is kept in memory, for a tool that read
+/// the folder while `Inbox.md` was set aside and saves over it.
+const Duration inboxTidyKeep = Duration(minutes: 10);
+
 /// When tidy looks again with nothing to wait for.
 const Duration inboxTidyIdle = Duration(hours: 1);
 
@@ -256,6 +260,11 @@ final class _InboxTidy {
 
   // When a copy's bytes were last merged, by their hash.
   final Map<String, DateTime> merged = {};
+
+  // What `Inbox.md` held after the last publish (or before one that didn't land),
+  // and when it was last put back from here.
+  ({String id, Uint8List bytes, DateTime at})? kept;
+  DateTime? putBack;
 }
 
 // [busy] is unjudged because the read was inconclusive (a lock, a busy or
@@ -1390,6 +1399,8 @@ extension NotebookInbox on Notebook {
                 : null;
           }
           if (mainBytes != null &&
+              !main!.newerVersion &&
+              mainBytes.length + read.bytes!.length > inboxFileMaxBytes &&
               planInboxTidy(
                     main: mainBytes,
                     copies: [read.bytes!],
@@ -2112,9 +2123,10 @@ extension NotebookInbox on Notebook {
     }
   }
 
-  // Whether the folder gives tidy nothing to do: no copy, nothing set aside, and
-  // no entry handled long enough ago.
+  // Whether the folder gives tidy nothing to do: no copy, nothing set aside, no
+  // text kept from a publish, and no entry handled long enough ago.
   bool _inboxTidyIdleNow(String binderPath) {
+    if (_inboxTidies[binderPath]?.kept != null) return false;
     final files = _inboxFolderFiles(binderPath);
     if (_inboxAsides(files).isNotEmpty) return false;
     if (_inboxCopyNames(files).any((n) => inboxCopyKindOf(n) != InboxCopyKind.other)) return false;
@@ -2231,11 +2243,34 @@ extension NotebookInbox on Notebook {
     }
     if (left > Duration.zero) return wait;
 
-    // 3. The one new text.
+    // 3. The one new text. What the last publish left is one more copy while
+    // `Inbox.md` has been as it is since those minutes: a save by a tool that saw
+    // no file is made good. Once an hour, so that two devices don't take turns.
+    final kept = mem.kept, putBack = mem.putBack;
+    var keptOver = false;
+    final sources = [...copies];
+    if (kept != null) {
+      final age = now().difference(kept.at);
+      final changed = mem.since[inboxFileName]!.at.difference(kept.at);
+      keptOver = age.isNegative || age >= inboxTidyKeep;
+      if (!keptOver) waitFor(inboxTidyKeep - age);
+      if (!age.isNegative &&
+          kept.id == id &&
+          changed <= inboxTidyKeep &&
+          !states.mixed &&
+          (putBack == null || now().difference(putBack).abs() >= inboxTidyRemerge)) {
+        sources.add((
+          name: '',
+          bytes: kept.bytes,
+          file: InboxFile.parse(kept.bytes, adopted: state.adopted),
+          hash: contentHash(kept.bytes),
+        ));
+      }
+    }
     // The target pages first, one at a time, so that no turn of the event loop
     // reads many of them.
     final pages = <String, _TargetPage>{};
-    for (final f in [main.file, for (final c in copies) c.file]) {
+    for (final f in [main.file, for (final c in sources) c.file]) {
       final aged = inboxDue(
         destroyed: f,
         state: state,
@@ -2258,10 +2293,10 @@ extension NotebookInbox on Notebook {
       duePages.addAll(with_);
     }
     final withheld = {
-      for (final c in copies) ..._inboxWithheld(binderPath, c.file, state, pages, limit: pages.length),
+      for (final c in sources) ..._inboxWithheld(binderPath, c.file, state, pages, limit: pages.length),
     };
     final adding = <_InboxCopy>[];
-    for (final c in copies) {
+    for (final c in sources) {
       if (inboxMissingCount(main: main.file, copy: c.file, withheld: withheld) == 0) continue;
       final last = mem.merged[c.hash];
       final again = last == null ? Duration.zero : inboxTidyRemerge - now().difference(last);
@@ -2292,13 +2327,17 @@ extension NotebookInbox on Notebook {
       }
     }
     if (plan != null && plan.changes) {
+      mem.kept ??= (id: id, bytes: main.bytes, at: now());
       if (await _inboxTidyPublish(binderPath, id, check, requireAllowed, allowed, main, plan)) {
+        mem.kept = (id: id, bytes: plan.bytes, at: now());
         for (final c in used) {
           mem.merged[c.hash] = now();
+          if (c.name.isEmpty) mem.putBack = now();
         }
       }
       return inboxTidyQuiet;
     }
+    if (keptOver) mem.kept = null;
 
     // 4. The copies nothing is needed of any more, only of names no user gives a
     // file. A later look than the one that merged them: `Inbox.md` has held their
@@ -2471,4 +2510,5 @@ extension NotebookInbox on Notebook {
 // A target page as its file is now; known with no page: there is no such page.
 typedef _TargetPage = ({bool known, NotedPage? page});
 typedef _InboxMain = ({Uint8List bytes, InboxFile file});
+// A copy, or with no name the text kept from the last publish.
 typedef _InboxCopy = ({String name, Uint8List bytes, InboxFile file, String hash});
