@@ -250,7 +250,12 @@ extension SelectionTransform on EditorState {
 
     // After the selection is deleted, we want to move the selection to the
     // beginning of the deleted selection.
-    transaction.afterSelection = selection.collapse(atStart: true);
+    // Noted patch: a block without text went, and its offset with it. What is
+    // there now begins at 0.
+    transaction.afterSelection =
+        nodes.first.delta == null && !inCell(nodes.first)
+            ? Selection.collapsed(Position(path: selection.start.path))
+            : selection.collapse(atStart: true);
     AppFlowyEditorLog.editor
         .debug(transaction.operations.map((e) => e.toString()).toString());
 

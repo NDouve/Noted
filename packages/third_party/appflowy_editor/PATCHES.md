@@ -364,3 +364,14 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: the tab at the start of the paste was taken for the marker of the line
   and went; the letter typed next replaced the selected one again.
 - Test: `packages/boxes/note/test/note_late_keys_test.dart`.
+
+## 28. A selection from a block without text into a line
+
+- Files: `lib/src/editor/command/selection_commands.dart` (`deleteSelection`) and
+  `lib/src/editor/editor_component/service/keyboard_service_widget.dart`
+  (`_getCurrentTextEditingValue`).
+- What: once it is deleted the caret is at the start of what is left, and the
+  platform is told that the selection starts at the start of the text.
+- Why: the offset in the divider, equation, image or table was used in the text:
+  "X" typed over the divider and "hello " of "hello world" gave "wXorld".
+- Test: `packages/boxes/note/test/note_block_selected_test.dart`.
