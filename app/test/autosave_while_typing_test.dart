@@ -211,8 +211,18 @@ void main() {
     expect(noteSelection(t), isNotNull);
     final file = File('${w.dir.path}/pages/${w.first}.canvas');
 
-    // What the editor gives the input method starts with one more character.
-    var text = ' start';
+    // What the editor gives the input method starts with one more character,
+    // which comes back as it was sent.
+    var text = t.testTextInput.editingState!['text'] as String;
+    expect(text.substring(1), 'start');
+    // The caret goes to the end first (the note was opened by a click in the word):
+    // an input method composes where its caret is.
+    t.testTextInput.updateEditingValue(
+      TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length)),
+    );
+    await t.pump(const Duration(milliseconds: 300));
+    text = t.testTextInput.editingState!['text'] as String;
+    expect(noteSelection(t), contains('offset = 5'));
     void compose() {
       text = '${text}k';
       t.testTextInput.updateEditingValue(
