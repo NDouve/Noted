@@ -91,7 +91,7 @@ void main() {
     await end(t);
   });
 
-  testWidgets('an empty title is put back to the old one when the window closes, as on focus loss', (t) async {
+  testWidgets('an empty title leaves the page\'s title when the window closes, and is put back on focus loss', (t) async {
     await start(t);
     final id = nb.currentId!;
     await run(t, () => nb.rename(id, 'Old'));
@@ -99,8 +99,76 @@ void main() {
     await typeIn(t, titleKey, '  ');
     expect(await run(t, () => saveBeforeExit(nb)), isTrue);
     expect(await titleOnDisk(t, id), 'Old');
+    FocusManager.instance.primaryFocus!.unfocus();
+    await t.pump();
     expect(shown(t, titleKey), 'Old');
     await end(t);
+  });
+
+  testWidgets('hiding the app leaves a title that is empty for the moment as it is', (t) async {
+    await start(t);
+    final id = nb.currentId!;
+    await run(t, () => nb.rename(id, 'Old'));
+    await typeIn(t, titleKey, '');
+    await run(t, nb.coverHidden);
+    await t.pump();
+    expect(shown(t, titleKey), '');
+    expect(await titleOnDisk(t, id), 'Old');
+    await typeIn(t, titleKey, 'New');
+    await run(t, nb.coverHidden);
+    expect(await titleOnDisk(t, id), 'New');
+    await end(t);
+  });
+
+  // A page renamed on another device while its title field has the focus.
+  group('renamed outside while the title has the focus,', () {
+    late String id;
+
+    Future<void> renamedOutside(WidgetTester t, {String? typed}) async {
+      await start(t);
+      id = nb.currentId!;
+      await run(t, () => nb.rename(id, 'Old'));
+      await run(t, nb.flush);
+      await t.pump();
+      await t.tap(find.byKey(titleKey));
+      await t.pump();
+      if (typed != null) await typeIn(t, titleKey, typed);
+      final f = File(store.pathFor(id));
+      await t.runAsync(() async => f.writeAsStringSync((await f.readAsString()).replaceFirst('Old', 'Theirs')));
+      await run(t, () => nb.checkFile(f.path));
+      expect(nb.current!.page.meta.title, 'Theirs');
+      expect(shown(t, titleKey), typed ?? 'Old');
+    }
+
+    final ways = <String, Future<void> Function(WidgetTester)>{
+      'the window closes': (t) => run(t, () => saveBeforeExit(nb)),
+      'the app hides': (t) => run(t, nb.coverHidden),
+      'another page is opened': (t) => run(t, nb.createPage),
+      'the field loses the focus': (t) async {
+        FocusManager.instance.primaryFocus!.unfocus();
+        await t.pump();
+        expect(shown(t, titleKey), isNot('Old'));
+      },
+    };
+    for (final MapEntry(key: way, value: leave) in ways.entries) {
+      testWidgets('an untouched title does not undo it when $way', (t) async {
+        await renamedOutside(t);
+        await leave(t);
+        await t.pump();
+        await run(t, nb.flush);
+        expect(await titleOnDisk(t, id), 'Theirs');
+        await end(t);
+      });
+
+      testWidgets('a title typed wins when $way', (t) async {
+        await renamedOutside(t, typed: 'Mine');
+        await leave(t);
+        await t.pump();
+        await run(t, nb.flush);
+        expect(await titleOnDisk(t, id), 'Mine');
+        await end(t);
+      });
+    }
   });
 
   testWidgets('a page title being typed is saved when the app hides', (t) async {
