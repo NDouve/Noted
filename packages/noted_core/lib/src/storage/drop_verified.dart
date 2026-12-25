@@ -32,6 +32,16 @@ const List<Duration> _deleteDelays = [
   Duration(milliseconds: 400),
 ];
 
+/// The waits before each further try of [dropVerified]'s publication read while
+/// it fails (a sync client or scanner holds the new file): 750 ms in all, over
+/// the whole call.
+const List<Duration> _publicationDelays = [
+  Duration(milliseconds: 50),
+  Duration(milliseconds: 100),
+  Duration(milliseconds: 200),
+  Duration(milliseconds: 400),
+];
+
 /// A test seam: true (or false) decides whether a failed delete in
 /// [dropVerified] counts as a Windows sharing violation on any platform. Null
 /// in production (the platform decides).
@@ -72,8 +82,8 @@ class DropResult {
   final Object? error;
 
   /// What `publicationHolds` answered, asked once on whichever way out was
-  /// taken (again with each further try of the delete); false for a throw. Null
-  /// when no publication check was asked for.
+  /// taken (again with each further try of the delete); false for a throw, or a
+  /// read that kept failing. Null when no publication check was asked for.
   final bool? publicationHeld;
 
   /// [DropKind.keep] only: the kept file passed the final content check (and
@@ -107,9 +117,11 @@ class DropResult {
 /// path first, before the drop's own final read and [stillRedundant], with
 /// nothing awaited from there to the unlink. False, or a throw, keeps the file:
 /// while the publication can't be confirmed the aside may be the only durable
-/// copy of the version it holds. It must not await. A yes counts only once the
-/// same try is through its last check: a throw from [matchesSync] or
-/// [stillRedundant] after it makes it false.
+/// copy of the version it holds. A [FileSystemException] other than "not found"
+/// says nothing about the content: after a short wait the whole check is made
+/// again, a few times over the call, and only then it is false. It must not
+/// await. A yes counts only once the same try is through its last check: a throw
+/// from [matchesSync] or [stillRedundant] after it makes it false.
 ///
 /// [publicationPath] and [stampOf] (R-1, R-2 of the discovery review), when
 /// given with [publicationHolds], bracket each publication read with the
@@ -153,6 +165,7 @@ Future<DropResult> dropVerified(
       publicationStamp != null &&
       asideStamp != null &&
       (publicationStamp == noStampsHere) != (asideStamp == noStampsHere);
+  // Throws a [FileSystemException] for a read worth trying again.
   bool? held() {
     if (publicationHolds == null) return null;
     try {
@@ -165,8 +178,30 @@ Future<DropResult> dropVerified(
       if (contradicts(before, stamp(aside.path)) || contradicts(before, stamp(dropPath))) return false;
       published = before;
       return true;
+    } on FileSystemException catch (e) {
+      if (isNotFoundError(e)) return false;
+      rethrow;
     } on Object {
       return false;
+    }
+  }
+
+  // Waits before the next try of the publication's read; false when none is left.
+  var heldTries = 0;
+  Future<bool> waitForPublication() async {
+    if (heldTries >= _publicationDelays.length) return false;
+    await Future<void>.delayed(_publicationDelays[heldTries++]);
+    return true;
+  }
+
+  // [held] where the file is kept or gone whatever it answers.
+  Future<bool?> heldAfterWaits() async {
+    while (true) {
+      try {
+        return held();
+      } on FileSystemException {
+        if (!await waitForPublication()) return false;
+      }
     }
   }
 
@@ -189,10 +224,10 @@ Future<DropResult> dropVerified(
       }
     }
   } on FileSystemException catch (e) {
-    if (isNotFoundError(e)) return DropResult(DropKind.vanished, publicationHeld: held());
-    return DropResult(DropKind.failed, file: aside, error: e, publicationHeld: held());
+    if (isNotFoundError(e)) return DropResult(DropKind.vanished, publicationHeld: await heldAfterWaits());
+    return DropResult(DropKind.failed, file: aside, error: e, publicationHeld: await heldAfterWaits());
   } catch (e) {
-    return DropResult(DropKind.failed, file: aside, error: e, publicationHeld: held());
+    return DropResult(DropKind.failed, file: aside, error: e, publicationHeld: await heldAfterWaits());
   }
   // V5's look at the old name: a by-name write after V1 landed there. Taken on
   // every way out after V1, so a late file is never left unreported.
@@ -224,10 +259,10 @@ Future<DropResult> dropVerified(
       // publication's read, then the drop's, then [stillRedundant]. A throw from
       // the drop's read (a lock held for a moment) redoes the whole check, up to
       // the retry count, before the file is kept.
-      for (var attempt = 1;; attempt++) {
+      for (var failedReads = 0;;) {
         final first = await _retryIo(drop.stat);
         if (first.type == FileSystemEntityType.notFound) {
-          return DropResult(DropKind.vanished, late: lateOf(), publicationHeld: held());
+          return DropResult(DropKind.vanished, late: lateOf(), publicationHeld: await heldAfterWaits());
         }
         if (first.type != FileSystemEntityType.file) {
           keep = true;
@@ -246,7 +281,13 @@ Future<DropResult> dropVerified(
         // R-2, VR-2): a throw before that (the final read, on the last try too,
         // or [stillRedundant]), and a retry that ends before its own check,
         // leave the publication unconfirmed.
-        var confirmed = held();
+        bool? confirmed;
+        try {
+          confirmed = held();
+        } on FileSystemException {
+          if (await waitForPublication()) continue;
+          confirmed = false;
+        }
         asked = true;
         publication = publicationHolds == null ? null : false;
         // 2. The drop: its stamp, its final read, then the redundancy check.
@@ -255,11 +296,11 @@ Future<DropResult> dropVerified(
         try {
           keep = !matchesSync(drop);
         } on FileSystemException {
-          if (attempt >= 4) {
+          if (++failedReads >= 4) {
             keep = true;
             break;
           }
-          await Future<void>.delayed(Duration(milliseconds: 25 * attempt));
+          await Future<void>.delayed(Duration(milliseconds: 25 * failedReads));
           continue;
         }
         if (!keep && stillRedundant != null && !stillRedundant()) keep = true;
@@ -286,7 +327,7 @@ Future<DropResult> dropVerified(
     }
     // Asked on every way out whatever the aside's own verdict, so the caller
     // learns about the target too.
-    if (!asked) publication = held();
+    if (!asked) publication = await heldAfterWaits();
     if (publication == false) keep = true;
     if (!keep && stillAllowed != null && !stillAllowed()) keep = true;
     if (!keep) {

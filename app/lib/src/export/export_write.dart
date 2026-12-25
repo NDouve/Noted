@@ -219,7 +219,7 @@ class ExportWriter {
       published = await publish(tmp, target);
       if (published) return _exported(name);
       // The replace reads only the temp and the target.
-      return await _replaceTaken(tmp, target, name, Uint8List(0), onPublished: () => published = true);
+      return await _replaceTaken(tmp, target, name, Uint8List(0), identity, onPublished: () => published = true);
     } finally {
       _temps.remove(tmp.path);
       if (!published) {
@@ -265,7 +265,7 @@ class ExportWriter {
       await tmp.writeAsBytes(bytes, flush: true);
       published = await publish(tmp, target);
       if (published) return _exported(name);
-      return await _replaceTaken(tmp, target, name, bytes, onPublished: () => published = true);
+      return await _replaceTaken(tmp, target, name, bytes, ContentIdentity.ofBytes(bytes), onPublished: () => published = true);
     } finally {
       // Whenever the temp wasn't published it is removed, against the bytes
       // written, so a file that took its name meanwhile survives.
@@ -284,7 +284,8 @@ class ExportWriter {
     File tmp,
     String target,
     String name,
-    Uint8List bytes, {
+    Uint8List bytes,
+    ContentIdentity exported, {
     required void Function() onPublished,
   }) async {
     // The identity first, then the prompt (Noted's own, not the save dialog's).
@@ -325,10 +326,40 @@ class ExportWriter {
       // The export may have landed: the file couldn't be confirmed to hold it.
       case ReplaceOutcome.publishedUnconfirmed:
         onPublished();
+        final left = await _lookAgain(target, exported, identity, [?r.keptPath, ...r.alsoKept]);
+        if (left != null) {
+          return ExportWriteResult(
+            ExportWriteKind.exported,
+            'Exported $name.${left.isEmpty ? '' : ' Your previous $name is kept as ${left.first}.'}'
+            '${[for (final p in left.skip(1)) ' Also kept as $p.'].join()}',
+          );
+        }
         return ExportWriteResult(
           ExportWriteKind.failed,
-          '$name may have been exported, but another app changed it meanwhile. Check it before exporting again.${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also',
+          '$name may have been exported, but another app changed it or has it open. Check it before exporting again.${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also',
         );
+    }
+  }
+
+  // After a replace that couldn't be confirmed: null unless [target] holds
+  // [exported] now, the same file before and after the read. Then the kept copies
+  // of the file it replaced ([previous]) go; returns those that stay.
+  static Future<List<String>?> _lookAgain(String target, ContentIdentity exported, ContentIdentity previous, List<String> kept) async {
+    try {
+      final stamp = fileStamp(target);
+      if (stamp == null || await ContentIdentity.ofFile(target) != exported || fileStamp(target) != stamp) return null;
+      final left = <String>[];
+      for (final path in kept) {
+        try {
+          final r = await deleteFileIfMatches(path, identity: previous, readInTurns: true, stillRedundant: () => fileStamp(target) == stamp);
+          left.addAll([if (r.outcome == DeleteOutcome.changed) path, ?r.keptPath, ...r.alsoKept]);
+        } on Object {
+          left.add(path);
+        }
+      }
+      return left;
+    } on Object {
+      return null;
     }
   }
 
