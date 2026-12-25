@@ -20,6 +20,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/trouble_world.dart' show until;
 
 void main() {
   late Directory root;
@@ -87,7 +88,7 @@ void main() {
     await service.setClosedWrites('aibox', true);
     child = await Process.start(
       'dart',
-      ['run', 'test/support/closed_write_child.dart', data.path, 'aibox', code, 'append', 'from the AI', 'pause-replace'],
+      ['run', 'test/support/closed_write_child.dart', data.path, 'aibox', code, 'append', 'from the AI', 'pause-replace', 'pause-published'],
       workingDirectory: '../packages/noted_mcp',
       runInShell: Platform.isWindows,
     );
@@ -115,54 +116,83 @@ void main() {
     fail('the child ended without "$prefix"');
   }
 
-  Future<void> finish() async {
-    // It stops once per try, before the replace.
+  // Lets the write go on until it has ended: its answer. It stops once per try
+  // before the replace, and once after the publish.
+  Future<({bool error, String text})> finish() async {
     while (true) {
       final said = await line('');
-      if (said == 'at-replace') child.stdin.writeln('go');
+      if (said == 'at-replace' || said == 'at-published') child.stdin.writeln('go');
       if (!said.startsWith('result:')) continue;
       final result = jsonDecode(said.substring('result:'.length)) as Map;
-      expect(result['error'], isFalse, reason: '${result['text']}');
-      return;
+      return (error: result['error']! as bool, text: result['text']! as String);
     }
   }
 
-  Future<void> bothSurvive() async {
+  String onDisk() => File(store.pathFor(pageId)).readAsStringSync();
+
+  // Both edits are in the page, once each, with no version conflict; and no
+  // conflict copy is left once Noted has looked at the folder. [asideMayStay]:
+  // the server couldn't check its publish, so what it moved aside may wait for
+  // Noted's sweep, with the page's bytes from before the write.
+  Future<void> bothSurvive({String? asideMayStay}) async {
     await nb.checkFile(store.pathFor(pageId));
+    await nb.flush();
+    List<String> kept() => [
+      for (final f in store.directory.listSync())
+        if (f.path.contains('-conflict-') || f.path.contains('NOTED-MCP'))
+          if (asideMayStay == null || !f.path.endsWith(verifiedSuffix)) f.path,
+    ];
+    await until(() => kept().isEmpty);
+    for (final f in store.directory.listSync().whereType<File>()) {
+      if (f.path.endsWith(verifiedSuffix)) expect(f.readAsStringSync(), asideMayStay, reason: f.path);
+    }
     await nb.flush();
     final saved = await PageStore(store.directory).load(pageId);
     for (final (page, where) in [(saved, 'the file'), (nb.current!.page, 'the screen')]) {
       expect((page.node(note)! as BoxRecord).snapshotText, 'typed', reason: where);
-      expect((page.node('aibox')! as BoxRecord).data!.text, contains('from the AI'), reason: where);
+      expect('from the AI'.allMatches((page.node('aibox')! as BoxRecord).data!.text), hasLength(1), reason: where);
       expect([for (final n in page.nodes.whereType<BoxRecord>()) if (n.isConflicted) n.id], isEmpty, reason: where);
     }
-    final kept = [for (final f in store.directory.listSync()) if (f.path.contains('-conflict-') || f.path.contains('NOTED-MCP')) f.path];
-    expect(kept, isEmpty);
   }
 
-  test('typing not saved when the write lands', () async {
-    await line('at-replace');
-    nb.current!.commit(note, typed('typed'));
-    child.stdin.writeln('go');
-    await finish();
-    expect(File(store.pathFor(pageId)).readAsStringSync(), contains('from the AI'));
-    await bothSurvive();
-  }, timeout: const Timeout(Duration(minutes: 4)));
+  const limit = Timeout(Duration(minutes: 4));
 
-  test('typing saved between the write\'s read and its replace', () async {
+  test("typing saved before the write's publish", () async {
     await line('at-replace');
     nb.current!.commit(note, typed('typed'));
     await nb.flush();
+    expect(onDisk(), allOf(contains('typed'), isNot(contains('from the AI'))));
     child.stdin.writeln('go');
-    await finish();
+    final r = await finish();
+    expect(r.error, isFalse, reason: r.text);
     await bothSurvive();
-  }, timeout: const Timeout(Duration(minutes: 4)));
+  }, timeout: limit);
 
-  test('typing saved while the write lands', () async {
+  test("typing saved between the write's publish and its check", () async {
+    await line('at-replace');
+    nb.current!.commit(note, typed('typed'));
+    final before = onDisk();
+    expect(before, isNot(contains('from the AI')));
+    child.stdin.writeln('go');
+    await line('at-published');
+    expect(onDisk(), allOf(contains('from the AI'), isNot(contains('typed'))));
+    await nb.flush();
+    expect(onDisk(), allOf(contains('from the AI'), contains('typed')), reason: 'the save took the write in');
+    child.stdin.writeln('go');
+    // The page no longer holds the bytes it published.
+    expect(await finish(), (error: true, text: aiPublicationUnsureText));
+    await bothSurvive(asideMayStay: before);
+  }, timeout: limit);
+
+  test("typing saved after the write's check", () async {
     await line('at-replace');
     nb.current!.commit(note, typed('typed'));
     child.stdin.writeln('go');
-    await Future.wait([nb.flush(), finish()]);
+    final r = await finish();
+    expect(r.error, isFalse, reason: r.text);
+    expect(onDisk(), allOf(contains('from the AI'), isNot(contains('typed'))));
+    await nb.flush();
+    expect(onDisk(), allOf(contains('from the AI'), contains('typed')));
     await bothSurvive();
-  }, timeout: const Timeout(Duration(minutes: 4)));
+  }, timeout: limit);
 }

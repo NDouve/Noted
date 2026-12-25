@@ -1083,6 +1083,33 @@ void main() {
     expect([for (final e in rows) e.state], [AiEntryState.started], reason: 'never counted as landed');
   });
 
+  test('an append whose page Noted has moved for a moment is tried again and lands once', () async {
+    writeStore(data, [writer()], allowClosed());
+    final path = aiOpenPath();
+    final save = _MovedForAMoment(path);
+    final r = await IOOverrides.runWithIOOverrides(
+      () => ClosedAccess(data, app: 'Test App').write(
+        token: token(idWriter),
+        boxId: 'aiA',
+        mode: AiLinkMode.append,
+        content: 'wombat entry',
+        entryId: 'e1',
+      ),
+      save,
+    );
+    expect((save.moved, save.back), (true, true));
+    expect(r.response, isA<AiLinkWritten>());
+    final box = readPage(File(path).readAsStringSync()).node('aiA')! as BoxRecord;
+    expect('wombat entry'.allMatches(box.snapshotText), hasLength(1));
+    expect(
+      [
+        for (final e in parseAiEntryRows(File('${data.path}/$aiMcpLogFileName').readAsStringSync()))
+          if (e.entry == 'e1') e.state,
+      ],
+      [AiEntryState.started, AiEntryState.voided, AiEntryState.started, AiEntryState.landed],
+    );
+  });
+
   // Verification 2, R-2 (VR-2): the drop's final reads all fail; the page is put
   // back to its version before the append during the fourth.
   test('VR-2: all four final reads of the aside fail, the page replaced during the fourth: busy, never landed, and the retry applies', () async {
@@ -1253,6 +1280,30 @@ void main() {
       expect(await w.replacePage(f.path, expected: utf8.encode('old'), text: utf8.encode('new')), PageReplace.changed);
       expect(f.readAsStringSync(), 'edited');
       expect(names(), ['p.canvas']);
+    });
+
+    test('a page that Noted has moved for a moment is changed, not refused: nothing was written', () async {
+      final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+      Future<PageReplace> replace() => w.replacePage(f.path, expected: utf8.encode('old'), text: utf8.encode('new'));
+      // Moved after the first look, right before the move aside.
+      w.beforeAside = () async => f.renameSync('${folder.path}/p.moved');
+      expect(await replace(), PageReplace.changed);
+      expect(names(), ['p.moved'], reason: 'nothing of the write is left');
+      // Moved when the server moves it, and back right after.
+      w.beforeAside = null;
+      File('${folder.path}/p.moved').renameSync(f.path);
+      final r = await w.replacePage(
+        f.path,
+        expected: utf8.encode('old'),
+        text: utf8.encode('new'),
+        mayCommit: () => throw PathNotFoundException(f.path, const OSError('', 2)),
+      );
+      expect(r, PageReplace.changed);
+      expect(names(), ['p.canvas']);
+      expect(f.readAsStringSync(), 'old');
+      // Tried again, the write lands.
+      expect(await replace(), PageReplace.done);
+      expect(f.readAsStringSync(), 'new');
     });
 
     group('a page held by another process (a sharing violation)', () {
@@ -1977,4 +2028,33 @@ void main() {
       expect(RegExp(r'Platform\.is(MacOS|IOS)|icloud', caseSensitive: false).hasMatch(code), isFalse);
     });
   });
+}
+
+// A save of the page at [path] by Noted, at the worst moment: the page is moved
+// when the server makes its temporary file (after its first look), and is back
+// once the server has found nothing at the path.
+final class _MovedForAMoment extends IOOverrides {
+  _MovedForAMoment(this.path);
+
+  final String path;
+  bool moved = false, back = false;
+
+  @override
+  File createFile(String path) {
+    if (!moved && path.contains('.noted_mcp-')) {
+      moved = true;
+      super.createFile(this.path).renameSync('${this.path}.moved');
+    }
+    return super.createFile(path);
+  }
+
+  @override
+  FileSystemEntityType fseGetTypeSync(String path, bool followLinks) {
+    final type = super.fseGetTypeSync(path, followLinks);
+    if (moved && !back && path == this.path && type == FileSystemEntityType.notFound) {
+      back = true;
+      super.createFile('$path.moved').renameSync(path);
+    }
+    return type;
+  }
 }

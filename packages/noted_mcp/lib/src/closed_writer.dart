@@ -22,8 +22,9 @@ enum PageReplace {
   /// The new text is in place.
   done,
 
-  /// The file's bytes were not the ones the caller read, so nothing was
-  /// written. The caller may read again and retry.
+  /// The file's bytes were not the ones the caller read, or the page went
+  /// away before it was moved aside (Noted's own save does that for a moment),
+  /// so nothing was written. The caller may read again and retry.
   changed,
 
   /// The path is not a page file in a folder the writer was given, or the
@@ -183,8 +184,8 @@ final class ClosedWriter {
 
   /// Replaces the page file [path] with [text] if its bytes are still
   /// [expected] (what the caller read). Returns [PageReplace.done],
-  /// [PageReplace.changed] if the file differs from [expected] (nothing
-  /// written), [PageReplace.busy] or [PageReplace.refused].
+  /// [PageReplace.changed] if the file differs from [expected] or went away
+  /// after the first look (nothing written), [PageReplace.busy] or [PageReplace.refused].
   ///
   /// Move-aside publication (run 2026-11-03-01): the full text is written
   /// first to a temporary file beside the page (not a `.canvas` name). The page
@@ -274,8 +275,10 @@ final class ClosedWriter {
           await file.rename(aside.path);
           break;
         } on FileSystemException catch (e) {
-          // The page went away during a wait: it is not what the caller read.
-          if (attempt > 1 && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
+          // The page went away since the last look (Noted's own save moves it
+          // aside for a moment, and may have it back by now): it is not what
+          // the caller read.
+          if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound || e is PathNotFoundException) {
             return PageReplace.changed;
           }
           if (!isSharingViolation(e, windows: sharingAsWindows) || attempt > sharingRetryDelays.length) rethrow;
