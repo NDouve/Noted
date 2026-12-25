@@ -203,6 +203,10 @@ void main() {
     final fits = changed(sized(most - size), (edit) => edit.addPhotos([newPhoto('a')]).outcome);
     expect(fits.data.encodedBytes, most);
     refused(sized(most - size + 1), PhotosRefusalReason.tooLarge, (edit) => edit.addPhotos([newPhoto('a')]).outcome);
+    // In a batch the ones that fit go in.
+    final some = edit(sized(most - size)).addPhotos([newPhoto('a'), newPhoto('b')]);
+    expect((some.outcome as PhotosChanged).created, ['new1']);
+    expect(some.leftOut.single.reason, PhotosRefusalReason.tooLarge);
     // The first photo brings its list.
     PhotosData empty(int bytes) => boxOf(
       more: {

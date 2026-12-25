@@ -157,6 +157,15 @@ void main() {
     });
   });
 
+  test('a part that ends before it starts, and a WebP date after the file\'s own end', () {
+    expect(readPhotoDate(jpeg(goodTiff(), before: const [0xff, 0xe2, 0, 0])), isNull);
+    expect(readPhotoDate(jpeg(goodTiff(), before: const [0xff, 0xe2, 0, 1])), isNull);
+    final file = webp(goodTiff());
+    expect(readPhotoDate(file), isNotNull);
+    file.setAll(4, number(file.length - 8 - 2, 4, little: true));
+    expect(readPhotoDate(file), isNull);
+  });
+
   test('other files and none at all', () {
     expect(readPhotoDate(Uint8List(0)), isNull);
     expect(readPhotoDate(latin1.encode('GIF89a')), isNull);
@@ -209,6 +218,20 @@ void main() {
       'a pointer to its own list': tiff(main: [text(0x0132, saved), long(0x8769, mainAt)]),
     };
     cases.forEach((name, exif) => expect(dateIn(exif), isNull, reason: name));
+  });
+
+  test('a list can\'t start in the header, even one that could be read', () {
+    Uint8List block(int start) => Uint8List.fromList([
+      ...latin1.encode('MM'), ...number(42, 2), ...number(start, 4), if (start == 8) ...number(6, 2), //
+      ...number(0x0132, 2),
+      ...number(2, 2),
+      ...number(20, 4),
+      ...number(82, 4),
+      ...List.filled(start == 8 ? 60 : 62, 0),
+      ...latin1.encode(saved), 0, 0,
+    ]);
+    expect(dateIn(block(8)), '2026-07-03T12:32:02');
+    expect(dateIn(block(6)), isNull);
   });
 
   test('a list has up to 256 entries', () {

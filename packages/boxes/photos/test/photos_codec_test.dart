@@ -373,6 +373,7 @@ void main() {
         'a': [0, 0],
         'b': [9, 0],
         'meters': 0,
+        'by': 'eye',
       },
       'a length over 100 km': {
         'a': [0, 0],

@@ -141,7 +141,7 @@ _Block? _exifOfJpeg(_Block file) {
       continue;
     }
     final size = file.number(at + 2, 2);
-    if (size == null || size < 2) return null;
+    if (size == null) return null;
     final segment = file.part(at + 4, size - 2);
     if (segment == null) return null;
     if (marker == 0xe1 && segment.startsWith(_exifMark)) return segment.part(6, segment.length - 6);
