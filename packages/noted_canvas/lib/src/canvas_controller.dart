@@ -10,6 +10,7 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:noted_core/noted_core.dart';
 
 import 'editor_focus_hold.dart';
+import 'editor_history.dart';
 import 'module_registry.dart';
 import 'page_ai_merge.dart' show MergeSource;
 
@@ -96,6 +97,10 @@ class CanvasController extends ChangeNotifier {
   /// its selection: save the selection when this becomes true, and restore it
   /// when the editor regains focus while it is still true.
   ValueListenable<bool> get editorFocusHeld => editorFocusHold.held;
+
+  /// The undo history of the editor the user is in, which Undo and Redo use
+  /// before the page's (Box API 0.35, additive).
+  final EditorHistorySlot editorHistory = EditorHistorySlot();
 
   Set<String> _disallowed = const {};
 
@@ -1531,6 +1536,7 @@ class CanvasController extends ChangeNotifier {
     _toolMark = null;
     _history.dropMarks();
     editorFocusHold.dispose();
+    editorHistory.dispose();
 
     super.dispose();
   }

@@ -409,6 +409,111 @@ void main() {
     });
   });
 
+  group('N-16: the toolbar while a note is edited', () {
+    Command command(WidgetTester t, String id) => canvas(t).commands[id]!;
+    Future<void> press(WidgetTester t, String tooltip) async {
+      await t.tap(find.byTooltip(tooltip));
+      await frames(t);
+    }
+
+    Future<void> undoButton(WidgetTester t) => press(t, 'Undo (Ctrl+Z)');
+    Future<void> redoButton(WidgetTester t) => press(t, 'Redo (Ctrl+Y)');
+
+    noteTest('Undo in a new note takes back typing step by step, then the note', (t) async {
+      await pump(t, {});
+      await t.tapAt(const Offset(400, 400));
+      await frames(t);
+      await type(t, 'one');
+      await type(t, ' two');
+      final id = c.page.nodes.single.id;
+      await undoButton(t);
+      expect(text(id), 'one');
+      expect(c.editingId, id, reason: 'the note is still being edited');
+      await redoButton(t);
+      expect(text(id), 'one two');
+      await undoButton(t);
+      await undoButton(t);
+      expect((c.page.nodes.length, text(id)), (1, ''));
+      await undoButton(t);
+      expect(c.page.nodes, isEmpty);
+    });
+
+    noteTest('the buttons follow the editor and do what the keys do', (t) async {
+      await pump(t, {'n': 'keep'});
+      bool canUndo() => command(t, CanvasCommands.undo).enabled;
+      bool canRedo() => command(t, CanvasCommands.redo).enabled;
+      await edit(t);
+      expect((canUndo(), canRedo()), (false, false));
+      await type(t, ' a');
+      await type(t, ' b');
+      expect((canUndo(), canRedo()), (true, false));
+      await undoButton(t);
+      expect(text(), 'keep a');
+      await undoKey(t);
+      expect(text(), 'keep');
+      expect(canRedo(), isTrue, reason: 'the editor can redo');
+      await redoButton(t);
+      expect(text(), 'keep a');
+      await redoKey(t);
+      expect(text(), 'keep a b');
+      expect(canRedo(), isFalse);
+      await undoKey(t);
+      expect(canRedo(), isTrue);
+      await type(t, '!');
+      expect(canRedo(), isFalse, reason: 'typing drops what could be redone');
+    });
+
+    noteTest('after the note is left the buttons act on the page', (t) async {
+      await pump(t, {'n': 'keep'});
+      await edit(t);
+      await type(t, ' a');
+      await type(t, ' b');
+      await leave(t);
+      expect(c.editorHistory.canUndo, isFalse);
+      await undoButton(t);
+      expect(text(), 'keep');
+      await redoButton(t);
+      expect(text(), 'keep a b');
+    });
+
+    noteTest('from one note into another: each button press goes to the one edited', (t) async {
+      await pump(t, {'a': 'A', 'b': 'B'});
+      await edit(t, 'a');
+      await type(t, '1');
+      await edit(t, 'b');
+      await type(t, '2');
+      await type(t, '3');
+      await undoButton(t);
+      expect((text('a'), text('b')), ('A1', 'B2'));
+      await undoButton(t);
+      expect((text('a'), text('b')), ('A1', 'B'));
+      await undoButton(t);
+      expect((text('a'), text('b')), ('A', 'B'));
+    });
+
+    noteTest('removed while it is edited, the note leaves no history behind', (t) async {
+      await pump(t, {'n': 'keep'});
+      await edit(t);
+      await type(t, ' a');
+      expect(c.editorHistory.canUndo, isTrue);
+      c.applyExternal(c.page.removeNode('n'));
+      await frames(t);
+      expect(t.takeException(), isNull);
+      expect(c.editorHistory.canUndo, isFalse);
+    });
+
+    noteTest('a read-only page offers no undo of the editor', (t) async {
+      await pump(t, {'n': 'keep'});
+      await edit(t);
+      await type(t, ' a');
+      c.readOnly = true;
+      await frames(t);
+      expect(command(t, CanvasCommands.undo).enabled, isFalse);
+      expect(c.editorHistory.canUndo, isFalse);
+      expect(text(), 'keep a');
+    });
+  });
+
   group('N-7: the page around a session', () {
     noteTest('an outside change during a session: both stay, and undo takes neither back', (t) async {
       await pump(t, {'n': 'keep'});

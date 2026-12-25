@@ -185,7 +185,7 @@ Map<String, BlockComponentBuilder> _lightBuildersFor(ColorScheme scheme, {requir
 }
 
 class _NoteEditorState extends State<_NoteEditor>
-    implements NoteCommandTarget {
+    implements NoteCommandTarget, EditorHistory {
   /// The editor's state, made when the note is first edited and then kept
   /// (also while the light view is shown). Null until then. Its undo history
   /// lasts as long as the editing session ([_endSession]).
@@ -327,8 +327,10 @@ class _NoteEditorState extends State<_NoteEditor>
     if (!identical(canvas, _canvas)) {
       _dropSession();
       _canvas?.removeListener(_canvasChanged);
+      _canvas?.editorHistory.detach(this);
       _canvas = canvas;
       canvas?.addListener(_canvasChanged);
+      _offerHistory();
       _own = _pageData();
     }
     final now = canvas?.editorFocusHeld;
@@ -404,10 +406,29 @@ class _NoteEditorState extends State<_NoteEditor>
     if (!_focus.hasFocus) _scheduleDemote();
   }
 
-  static void _clearHistory(EditorState editor) {
+  void _clearHistory(EditorState editor) {
     editor.undoManager.undoStack.clear();
     editor.undoManager.redoStack.clear();
+    _canvas?.editorHistory.changed();
   }
+
+  // The canvas's Undo and Redo use the editor's own steps first, as Ctrl+Z and
+  // Ctrl+Y do here: from the focus until the note is left ([_demote]) or locked.
+  void _offerHistory() {
+    if (widget.editable && _focus.hasFocus) _canvas?.editorHistory.attach(this);
+  }
+
+  @override
+  bool get canUndo => _editor?.undoManager.undoStack.isNonEmpty ?? false;
+
+  @override
+  bool get canRedo => _editor?.undoManager.redoStack.isNonEmpty ?? false;
+
+  @override
+  void undo() => _editor?.undoManager.undo();
+
+  @override
+  void redo() => _editor?.undoManager.redo();
 
   // Forgets the session with no undo step.
   void _dropSession() {
@@ -488,6 +509,7 @@ class _NoteEditorState extends State<_NoteEditor>
       focused: widget.editable && _focus.hasFocus,
     );
     if (_focus.hasFocus) _restoreSelection();
+    _offerHistory();
     if (!_focus.hasFocus) {
       _scheduleDemote();
     } else if (!_editing) {
@@ -627,6 +649,7 @@ class _NoteEditorState extends State<_NoteEditor>
   // step, so it goes now, without waiting for the frame that removes the
   // editor. Every edit was sealed when it was made, so nothing is lost.
   void _lockFired() {
+    _canvas?.editorHistory.detach(this);
     final editor = _editor;
     if (editor == null || editor.isDisposed) return;
     // A Cut still waiting for its copy deletes nothing (R1): nothing may be
@@ -729,6 +752,7 @@ class _NoteEditorState extends State<_NoteEditor>
     if (_focus.hasFocus || keepEditorFocusNotifier.shouldKeepFocus || _holding) return;
     final route = _route;
     if (route != null && !route.isCurrent) return;
+    _canvas?.editorHistory.detach(this);
     _endSession();
     if (!_editing || !noteLightViewEnabled) return;
     if (!noteLightable(editor.document.root)) return;
@@ -763,6 +787,8 @@ class _NoteEditorState extends State<_NoteEditor>
     _scheduleMeasure();
     NoteCommandFocus.edited(this);
     if (_forced && _editing && !_focus.hasFocus) _scheduleDemote();
+    // Once the editor has recorded this change.
+    scheduleMicrotask(() => _canvas?.editorHistory.changed());
     if (!widget.editable || _syncing) return;
     // appflowy keeps what could be redone when typing follows an undo of
     // everything; redone after that it lands in the wrong text.
@@ -840,6 +866,7 @@ class _NoteEditorState extends State<_NoteEditor>
         _forced = true;
       }
       if (_editing) _ensureEditor();
+      _canvas?.editorHistory.changed();
       if (_editing && selection != null) _reselect(selection);
     }
   }
@@ -858,6 +885,7 @@ class _NoteEditorState extends State<_NoteEditor>
     // that takes the note away has ended it ([CanvasController.commitOpenEditors]).
     _dropSession();
     _canvas?.removeListener(_canvasChanged);
+    _canvas?.editorHistory.detach(this);
     _disposeEditor();
 
     _focus.dispose();

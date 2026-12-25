@@ -357,6 +357,35 @@ void main() {
       expect(pageJson(c), isNot(contains(marker)));
     });
 
+    testWidgets('the toolbar has the editor history while the box is edited only', (t) async {
+      final (data, _) = await sealedData(inner: noteInner('secret'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: 'correct horse battery');
+      await type(t, await edit(t), marker);
+      expect(c.editorHistory.canUndo, isTrue);
+      key.currentState!.focusCanvas();
+      await frames(t);
+      expect(c.editorHistory.canUndo, isFalse, reason: 'the box was left');
+      await type(t, await edit(t), marker);
+      expect(c.editorHistory.canUndo, isTrue);
+      c.readOnly = true;
+      await frames(t);
+      expect(c.editorHistory.canUndo, isFalse, reason: 'the page is read-only');
+    });
+
+    testWidgets('a lock takes the editor history from the toolbar at once', (t) async {
+      final c = await pump(t, pageOf([]));
+      await create(t, c);
+      await type(t, await edit(t), marker);
+      expect(c.editorHistory.canUndo, isTrue);
+      var told = 0;
+      c.editorHistory.addListener(() => told++);
+      access.lockAllNow();
+      expect((c.editorHistory.canUndo, c.editorHistory.canRedo, told), (false, false, 1), reason: 'before any frame');
+      await t.pumpAndSettle();
+      expect(c.editorHistory.canUndo, isFalse);
+    });
+
     testWidgets('leaving the page reports the held KEK, so the auto-lock can still lock all (R-3)', (t) async {
       final c = await pump(t, pageOf([]));
       await create(t, c);
