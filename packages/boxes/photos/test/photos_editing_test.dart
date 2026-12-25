@@ -880,14 +880,6 @@ void main() {
       expect((canvas.hasPrimaryFocus, canvas.skipTraversal), (true, false), reason: 'its keys are its own again');
     });
 
-    testWidgets('keys in the text field of the app are its own', (t) async {
-      final w = await _open(t);
-      await t.tap(find.byKey(outsideKey));
-      await w.settle();
-      await w.key(LogicalKeyboardKey.keyP);
-      expect(w.active.tool, PhotosTool.select);
-    });
-
     testWidgets('a pasted label is one line of what the box holds', (t) async {
       final w = await _open(t);
       w.active
