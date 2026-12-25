@@ -160,10 +160,11 @@ void main() {
     return w;
   }
 
-  /// The box alone, cut out of the window.
-  Future<void> matches(WidgetTester t, String name) async {
+  /// The box alone, cut out of the window, or [area] of it: in all of the box a thin
+  /// edge is less than what may differ.
+  Future<void> matches(WidgetTester t, String name, {Rect? area}) async {
     final box = find.byType(PhotosBoxView), whole = t.binding.renderViews.first.debugLayer! as OffsetLayer;
-    final image = whole.toImageSync(t.getRect(box));
+    final image = whole.toImageSync(area ?? t.getRect(box));
     addTearDown(image.dispose);
     await expectLater(image, matchesGoldenFile('goldens/photos_$name.png'));
   }
@@ -187,6 +188,7 @@ void main() {
 
     testWidgets('Focus view with a selected line, and the followed marks, $look', (t) async {
       final w = await open(t, brightness);
+      await matches(t, 'marks_$look', area: Rect.fromPoints(w.place(190, 60), w.place(460, 290)));
       w.active.select(['l1']);
       await t.pumpAndSettle();
       await matches(t, 'wide_mark_$look');

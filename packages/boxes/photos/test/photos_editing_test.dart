@@ -350,6 +350,18 @@ void main() {
       });
     }
 
+    testWidgets('undo with nothing to undo drops a number too', (t) async {
+      final w = await _open(t);
+      for (final what in [_Open.length, _Open.date]) {
+        await _begin(w, what);
+        w.active.undo();
+        expect(w.active.text, isNull);
+        await w.settle();
+      }
+      expect((w.active.text, w.input.scaleLine), (null, null));
+      expect(w.saved, _house());
+    });
+
     testWidgets('a mouse that is cancelled drops its drag', (t) async {
       final w = await _open(t), mouse = await _begin(w, _Open.drag);
       await mouse!.cancel();
@@ -411,8 +423,9 @@ void main() {
         _near(mark.points.last, 160, 270);
         // A second click on the first is none.
         await w.click(w.place(60, 260));
-        await w.click(w.place(60, 260));
+        await w.click(w.place(60, 260) + const Offset(3, 0));
         expect(_added(w), hasLength(2));
+        expect(w.input.isDrawing, isTrue);
       });
     }
 
@@ -434,8 +447,8 @@ void main() {
     testWidgets('an outline by hand is thinned, and closes when it comes back', (t) async {
       final w = await _open(t);
       await w.tool(PhotosTool.outline);
-      await w.drag([for (var x = 50; x <= 180; x++) w.place(x, 150)]);
-      expect(_added(w).single.points, hasLength(2), reason: 'it is straight');
+      await w.drag([for (var x = 50; x <= 180; x++) w.place(x, 150) + Offset(0, x.isEven ? 0.3 : 0)]);
+      expect(_added(w).single.points, hasLength(2), reason: 'a hand that shakes less than a pixel draws no corner');
       expect(_added(w).single.isClosed, isFalse);
       await w.drag([
         for (var x = 50; x <= 100; x += 2) w.place(x, 220),
@@ -567,7 +580,12 @@ void main() {
       _near(_mark(w, 'line')!.points.first, 240, 230);
       w.active.undo();
       expect((_pinAt(w), w.c.canUndo), (at(100, 100), false));
-      await w.drag([w.place(100, 100), w.place(200, 100), w.place(399, 100)]);
+      final press = await t.startGesture(w.place(100, 100), kind: _mouse);
+      await press.moveTo(w.place(200, 100));
+      await press.moveTo(w.place(399, 100));
+      expect(w.input.previews.last.points.last.x, 400);
+      await press.up();
+      await w.settle();
       // The line's end is at the edge.
       expect(_mark(w, 'line')!.points.last.x, 400);
       _near(_pinAt(w), 200, 100);
@@ -845,6 +863,21 @@ void main() {
       FocusManager.instance.primaryFocus!.unfocus();
       await w.settle();
       await both('nothing');
+    });
+
+    testWidgets('the photo uses Delete with nothing selected, and takes the focus of the canvas', (t) async {
+      final w = await _open(t);
+      expect(await t.sendKeyEvent(LogicalKeyboardKey.delete), isTrue);
+      expect(await t.sendKeyEvent(LogicalKeyboardKey.backspace), isTrue);
+      final canvas = w.state.surfaceFocus.ancestors.firstWhere(
+        (node) => node.canRequestFocus && node is! FocusScopeNode,
+      );
+      canvas.requestFocus();
+      await w.settle();
+      expect((w.hasFocus, canvas.skipTraversal), (true, true));
+      w.c.leaveFocusView();
+      await w.settle();
+      expect((canvas.hasPrimaryFocus, canvas.skipTraversal), (true, false), reason: 'its keys are its own again');
     });
 
     testWidgets('keys in the text field of the app are its own', (t) async {

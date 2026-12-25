@@ -345,7 +345,17 @@ void main() {
     });
 
     testWidgets('keep their size on the screen while the photo is zoomed', (t) async {
-      final w = PhotosWorld(t, _three());
+      final pin = mark('pin', 'pin', [
+        [100, 100],
+      ], {'label': 'Damp'});
+      final w = PhotosWorld(
+        t,
+        boxOf(
+          photos: [
+            photo('p', marks: [pin]),
+          ],
+        ),
+      );
       await w.pump();
       await w.enter();
       final before = w.pane.laid.single, scale = w.pane.scale;
