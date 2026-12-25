@@ -14,7 +14,8 @@ import 'raw_json.dart';
 /// An object keeps the members whose value is unchanged and is encoded member
 /// by member where it isn't. In a list, an item equal to a stored one is that
 /// one, in the stored order for equal items; another object with a stored
-/// item's `id` is a changed form of it; everything else is encoded.
+/// item's `id` is a changed form of it, and so is the one item without an `id`
+/// that differs when all others are the same; everything else is encoded.
 ///
 /// Stored items can decode alike and still differ as written, in a number that
 /// can't be decoded exactly. When some of them went, the items before and after
@@ -112,6 +113,10 @@ String _encodeList(List<Object?> value, String stored, List<Object?> decoded) {
       out.add(texts[at[n]].text);
       continue;
     }
+    if (at == null && k == alike.onlyChanged && _idOf(item) == null && _idOf(decoded[k]) == null) {
+      out.add(_encode(item, texts[k].text, decoded[k]));
+      continue;
+    }
     final ids = byId[_idOf(item)];
     // An id written twice names no one item: no inexact number is taken by it.
     final unknown = ids == null || ids.length > 1 && ids.any((i) => !_decodesExactly(texts[i].text));
@@ -148,6 +153,10 @@ final class _AlikeItems {
   // How many items at the start, and at the end, are the same in both lists.
   late final int _start = _same((i) => i, (i) => i);
   late final int _end = _same((i) => value.length - 1 - i, (i) => decoded.length - 1 - i);
+
+  /// The place of the only item that differs between two lists of one length.
+  late final int? onlyChanged =
+      value.length == decoded.length && _start + _end + 1 == value.length ? _start : null;
 
   int _same(int Function(int) v, int Function(int) d) {
     var n = 0;

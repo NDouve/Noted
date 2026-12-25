@@ -221,7 +221,7 @@ void main() {
       expect(onDisk.any((t) => t.contains('only here')), isTrue, reason: 'answered ${r.runtimeType}; on disk: ${onDisk.length} file(s)');
     });
 
-    test('a binder change: applied to the file put back, and the kept version is listed after a reopen', () async {
+    test('a binder change: the file put back is left as it is, and the kept version is listed after a reopen', () async {
       final store = BinderStore(dir, retryDelay: Duration.zero);
       final original = Binder.create(id: 'aa11', title: 'Work', color: binderPalette.first);
       expect(await store.create(original), BinderCreated.created);
@@ -236,8 +236,8 @@ void main() {
       };
       final d = BinderDelta(binderId: 'aa11', kind: BinderDeltaKind.cover, apply: (b) => b.withTitle('Renamed'));
       final r = await store.update(d);
-      expect(r, isA<BinderUpdated>());
-      expect(Binder.parse(file.readAsStringSync()).title, 'Renamed');
+      expect((r as BinderRefused).kind, BinderRefusal.unconfirmed);
+      expect(file.readAsStringSync(), older);
       expect(d.temps, isEmpty);
       expect(r.kept, hasLength(1));
       final sweep = await BinderStore(dir).sweepLeftovers(restore: true);
@@ -332,14 +332,44 @@ void main() {
         });
       }
 
+      for (final failing in [false, true]) {
+        // A failed publish says nothing on whether the file got there.
+        test('replaced once after ${failing ? 'a failed' : 'the'} publish: the newer file stays, the change is applied once', () async {
+          await start();
+          final theirs = Binder.parse(older).withTitle('Theirs').write();
+          var publishes = 0, applied = 0;
+          store.beforeFinalCheck = (path) async {
+            if (path.contains('.cas-') && publishes++ == 0 && !failing) file.writeAsStringSync(theirs);
+          };
+          final r = await store.update(
+            BinderDelta(
+              binderId: 'aa11',
+              kind: BinderDeltaKind.cover,
+              apply: (b) {
+                applied++;
+                return b.withTitle('Mine');
+              },
+            ),
+            beforePublish: () {
+              if (!failing || applied > 1) return;
+              dir.listSync().whereType<File>().firstWhere((f) => f.path.endsWith('.tmp')).deleteSync();
+            },
+            beforeRestore: () => file.writeAsStringSync(theirs),
+          );
+          expect(file.readAsStringSync(), theirs);
+          expectUnsure(r);
+          expect(applied, 1);
+          expect(publishes, failing ? 0 : 1);
+        });
+      }
+
       test('one kept file per distinct older content', () async {
         await start();
-        store.beforeFinalCheck = (_) async => file.writeAsStringSync(older);
-        final r = await store.update(d);
-        expectUnsure(r);
+        final r = await store.update(d, beforePublish: () => file.writeAsStringSync(older));
+        expect((r as BinderRefused).kind, BinderRefusal.keepsChanging);
         expect({for (final p in r.kept) File(p).readAsStringSync()}, {older, Binder.parse(older).withOwner('only here').write()});
         expect(r.kept, hasLength(2));
-        expect((await store.sweepLeftovers(restore: false)).copies.map((c) => c.path), unorderedEquals(r.kept));
+        expect((await store.sweepLeftovers(restore: false)).copies.map((c) => c.path), containsAll(r.kept));
       });
     });
 

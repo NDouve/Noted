@@ -659,7 +659,7 @@ const List<Site> uncoordinatedCallers = [
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    '}) => dropVerified(',
+    'return dropVerified(',
     1,
     '_dropAside: $_inCoordinated',
   ),

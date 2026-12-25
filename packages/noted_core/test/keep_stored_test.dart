@@ -86,6 +86,20 @@ void main() {
     expect(encodeKeepingStored([double.nan, 1], RawJson.parse('[1]')).text, '[null,1]', reason: 'no JSON number is not a number');
   });
 
+  test('the one changed item without an id keeps what did not change in it', () {
+    Object? set(Object? v) {
+      (((v as List)[1] as Map)['items'] as List)[0] = 2;
+      return v;
+    }
+
+    expect(keep('[ 1.0,{"items":[1, 1],"n":$n1 ,"t":"\\u0041"},3]', set), '[1.0,{"items":[2,1],"n":$n1,"t":"\\u0041"},3]');
+    // Another item changed too, or came or went: not known to be the same item.
+    expect(keep('[1,{"items":[1],"n":$n1}]', (v) => (set(v)! as List)..[0] = 5), '[5,${jsonEncode({'items': [2], 'n': jsonDecode(n1)})}]');
+    expect(keep('[1,{"items":[1],"n":$n1}]', (v) => (set(v)! as List)..add(5)), '[1,${jsonEncode({'items': [2], 'n': jsonDecode(n1)})},5]');
+    // An item with an id and one without are not the same item.
+    expect(keep('[{"id":"a","n":$n1}]', (_) => [{'n': jsonDecode(n1), 'x': 1}]), '[${jsonEncode({'n': jsonDecode(n1), 'x': 1})}]');
+  });
+
   test('random changes: never fails, decodes to the value, and what is appended to moves nothing', () {
     final r = Random(7);
     const atoms = [

@@ -351,12 +351,12 @@ class BinderStore {
   ///   and adds it to [BinderDelta.temps].
   /// - U5 replaces the file with [replaceIfUnchanged]. A changed file is read
   ///   again; a replacement that appeared while the file was set aside is left
-  ///   as it is and the set-aside copy kept (listed in `kept`). So is a file
-  ///   that can't be confirmed to hold the change once it was published: the
-  ///   change is applied to what is there now, and nothing is written again if
-  ///   the file has it. From then on no refusal says that nothing was written:
-  ///   the file is read once more, and unless it holds the change as published
-  ///   the answer is [BinderRefusal.unconfirmed].
+  ///   as it is and the set-aside copy kept (listed in `kept`).
+  ///
+  /// A change that was published is never applied again: if the file can't be
+  /// confirmed to hold it, what is there may be newer. The file is read once
+  /// more, and unless it holds the change as published the answer is
+  /// [BinderRefusal.unconfirmed].
   ///
   /// Of the files kept with equal contents one stays ([dropEqualKept]).
   ///
@@ -386,22 +386,16 @@ class BinderStore {
     final id = d.binderId;
     if (id == null) throw ArgumentError('the delta has no binder id');
     final run = _UpdateRun();
-    BinderUpdate r;
-    try {
-      r = await _update(
-        d,
-        id,
-        run,
-        stillAllowed: stillAllowed,
-        beforeMoveAside: beforeMoveAside,
-        afterRead: afterRead,
-        beforePublish: beforePublish,
-        beforeRestore: beforeRestore,
-      );
-    } on Exception {
-      if (run.published == null) rethrow;
-      r = BinderRefused(BinderRefusal.unconfirmed, binderUnconfirmedText, kept: run.kept);
-    }
+    var r = await _update(
+      d,
+      id,
+      run,
+      stillAllowed: stillAllowed,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: beforePublish,
+      beforeRestore: beforeRestore,
+    );
     if (run.published != null && r is BinderRefused) r = await _lookAgain(run);
     await dropEqualKept(run.kept, expect: d.expect);
     return r;
@@ -497,15 +491,13 @@ class BinderStore {
           kept: kept,
         );
       }
-      // Published by an earlier try, and it is there: not applied twice.
-      if (text == run.published) return BinderUpdated(parsed, text, wrote: true, kept: kept);
       // U3. Reapply.
       final next = _reapply(d, parsed);
       final written = next.write();
       // A change that hands back the object it was given is no change, whatever the
       // file's own spelling (an indented file is not rewritten compactly for it).
       if (identical(next, parsed) || written == text) {
-        return BinderUpdated(next, text, wrote: run.published != null, kept: kept);
+        return BinderUpdated(next, text, wrote: false, kept: kept);
       }
       // U4. Temporary file.
       if (!_isWritable(f.path)) {
@@ -536,6 +528,7 @@ class BinderStore {
       }
       // U5. Replace.
       final ReplaceResult r;
+      var tried = false; // whether the publish was
       try {
         r = await replaceIfUnchanged(
           tmp,
@@ -554,7 +547,10 @@ class BinderStore {
                 }
               : beforeMoveAside,
           afterRead: afterRead,
-          beforePublish: beforePublish,
+          beforePublish: () {
+            beforePublish?.call();
+            tried = true;
+          },
           beforeRestore: beforeRestore,
           beforeFinalCheck: beforeFinalCheck,
           afterFinalRead: afterFinalRead,
@@ -569,6 +565,12 @@ class BinderStore {
         // by another program", and not tried again here (C2).
         return BinderRefused(BinderRefusal.inUse, 'The folder is busy; try again', kept: kept);
       } on FileSystemException catch (e) {
+        // A failed publish may have put the file there, and another one is there
+        // now: in doubt, as below.
+        if (tried && e is! PublishNotInstalled && !_notFound(f.path) && !_holds(f.path, bytes)) {
+          run.published = written;
+          return last;
+        }
         if (!_isWritable(f.path)) {
           return BinderRefused(BinderRefusal.readOnly, 'The binder file is read-only', kept: kept);
         }
@@ -601,13 +603,16 @@ class BinderStore {
             'The binder file keeps changing',
             kept: kept,
           );
-        case ReplaceOutcome.changedKept || ReplaceOutcome.supersededKept || ReplaceOutcome.publishedUnconfirmed:
-          if (r.outcome == ReplaceOutcome.publishedUnconfirmed) {
-            // The temporary file became the binder file, whatever is there now.
-            run.published = written;
-            final path = tmp.path;
-            d.temps.removeWhere((t) => t.path == path);
-          }
+        case ReplaceOutcome.publishedUnconfirmed:
+          // The temporary file became the binder file, whatever is there now:
+          // no further try. [update] answers from what the file holds.
+          run.published = written;
+          final path = tmp.path;
+          d.temps.removeWhere((t) => t.path == path);
+          if (r.keptPath != null) kept.add(r.keptPath!);
+          kept.addAll(r.alsoKept);
+          return last;
+        case ReplaceOutcome.changedKept || ReplaceOutcome.supersededKept:
           if (r.keptPath != null) kept.add(r.keptPath!);
           kept.addAll(r.alsoKept);
           last = BinderRefused(
