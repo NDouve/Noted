@@ -114,7 +114,7 @@ void main() {
     await w.click(w.placeOn(_before, 200, 200));
     expect((points.before.length, points.after.length), (1, 0));
     _near(points.before.single, 200, 200);
-    await w.click(w.placeOn(_after, -60, 100));
+    await w.click(w.placeOn(_after, 200, -40));
     expect(points.after, isEmpty);
     // It can begin on After too.
     await w.click(w.placeOn(_after, 160, 180));
@@ -154,7 +154,7 @@ void main() {
     await w.wheel(w.placeOn(_before, 200, 150), -300);
     final was = w.placeOn(_before, 200, 150), other = w.placeOn(_after, 200, 150);
     await w.drag([was, was + const Offset(30, 0), was + const Offset(60, 0)], kind: _touch);
-    expect(w.placeOn(_before, 200, 150).dx, greaterThan(was.dx + 20));
+    expect(w.placeOn(_before, 200, 150).dx, closeTo(was.dx + 60, 0.5));
     expect(w.placeOn(_after, 200, 150).dx - other.dx, closeTo(w.placeOn(_before, 200, 150).dx - was.dx, 0.01));
     expect((points.before.length, points.after.length), (1, 1));
   });

@@ -17,6 +17,7 @@ import 'package:noted_canvas/noted_canvas.dart' show Command;
 
 import 'photos_test_support.dart';
 import 'photos_ui_support.dart';
+import 'pictures_test_support.dart' show DecodedImages;
 
 const _mouse = PointerDeviceKind.mouse;
 const _touch = PointerDeviceKind.touch;
@@ -90,9 +91,9 @@ void main() {
     });
 
     testWidgets('one photo opens alone, and has nothing to compare', (t) async {
-      final w = PhotosWorld(t, _house(count: 1));
-      await w.pump();
-      await w.enter();
+      // The mode is of a comparison whose other photo is gone.
+      final w = await _open(t, data: _house(count: 1));
+      expect((w.active.mode, w.active.photo!.id, w.state.otherPane), (CompareMode.single, 'one', null));
       for (final mode in CompareMode.values.skip(1)) {
         w.active.setMode(mode);
       }
@@ -274,9 +275,10 @@ void main() {
     });
 
     testWidgets('the name of a photo works on that one', (t) async {
-      final w = await _open(t);
+      // A press on the photos picks none there.
+      final w = await _open(t, mode: CompareMode.overlay);
       await w.click(t.getCenter(find.byKey(photosSideKey(_before))));
-      expect(w.active.photo!.id, 'one');
+      expect((w.active.photo!.id, w.active.mode), ('one', CompareMode.overlay));
       expect(w.saved, _house());
     });
   });
@@ -388,15 +390,31 @@ void main() {
     });
 
     testWidgets('a move of the divider or the strength draws, decodes and lays out nothing', (t) async {
+      final images = DecodedImages();
       for (final mode in [CompareMode.slider, CompareMode.overlay]) {
-        final w = await _open(t, mode: mode);
+        final store = MemoryStore();
+        final data = _house(
+          more: {
+            for (final (index, id) in ['one', 'three'].indexed)
+              id: {'file': store.keep(pngOf(400, 300, (_, _) => Color(0xFF000000 + index)))},
+          },
+        );
+        final w = PhotosWorld(t, data, store: store);
+        await w.pump();
+        w.state.session.mode = mode;
+        await w.enter();
+        await w.load();
+        final made = images.made;
+        expect(made, greaterThan(0));
         final paints = PhotoPanePainter.paints, marks = LaidMark.made;
         final value = mode == CompareMode.slider ? w.state.session.divider : w.state.session.strength;
         for (var i = 0; i < 20; i++) {
           value.value = i / 20;
           await t.pump();
         }
+        await w.load();
         expect((PhotoPanePainter.paints - paints, LaidMark.made - marks), (0, 0), reason: mode.name);
+        expect(images.made, made);
         await t.pumpWidget(const SizedBox());
       }
     });
