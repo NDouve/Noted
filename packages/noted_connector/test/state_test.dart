@@ -127,6 +127,36 @@ void main() {
       expect((other.folders.length, other.defaults.length, other.connections['c1']!.grants.length), (0, 0, 0));
     });
 
+    (String, Map<String, Object?>) filing(String entry, String progress, {String connection = 'c1', String? text}) => (
+      'filing',
+      {
+        'connection': connection, 'entry': entry, 'binder': 'b1', 'folder': 'i1', 'content': 'hash', 'version': 'v1', //
+        'progress': progress, 'text': ?text,
+      },
+    );
+    const text = 'QnV5IG1pbGsK'; // Buy milk
+
+    test('the receipts are kept in a snapshot, with a text only while the entry may still land', () {
+      final s = after([...chosen, filing('e1', 'pending', text: text), filing('e2', 'pending', text: text), filing('e2', 'landed')]);
+      final json = jsonDecode(jsonEncode(s.toJson())) as Map<String, Object?>;
+      expect(json['filings'], [filing('e1', 'pending', text: text).$2, filing('e2', 'landed').$2]);
+      final again = ConnectorState.after(null, 9, 'snapshot', json);
+      expect(again.toJson(), json);
+      expect(utf8.decode(again.filings['c1']!['e1']!.entry), 'Buy milk\n');
+      expect(after(chosen).toJson().containsKey('filings'), isFalse);
+    });
+
+    test('a revoked connection takes its receipts with it, texts included', () {
+      final s = after([...chosen, filing('e1', 'pending', text: text), ('revoke', {'connection': 'c1'})]);
+      expect(jsonEncode(s.toJson()), allOf(isNot(contains(text)), isNot(contains('filings'))));
+    });
+
+    test('a receipt for no connection, without its text or with another progress is no state', () {
+      for (final bad in [filing('e1', 'landed', connection: 'c2'), filing('e1', 'pending'), filing('e1', 'done')]) {
+        expect(() => after([...chosen, bad]), throwsA(anything), reason: '$bad');
+      }
+    });
+
     test('a folder without an account is no state', () {
       for (final event in [('folder', {'item': 'i', 'name': 'n'}), ('folder_removed', {'item': 'i'}), ('signed_out', <String, Object?>{})]) {
         expect(() => after([init, event]), throwsFormatException, reason: event.$1);

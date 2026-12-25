@@ -204,9 +204,9 @@ final class SetupPages {
     }
   }
 
-  // What [allowed] comes to in this version, as the end of a sentence.
+  // What [allowed] comes to on this server, as the end of a sentence.
   String _canDo(Permission allowed) => allowed == Permission.readAndFile && !_storage.canFile
-      ? '${permissionText(Permission.read)}. Filing to its inbox is allowed too, but this version can\'t do that yet.'
+      ? '${permissionText(Permission.read)}. Filing to its inbox is allowed too, but this server can\'t do that now.'
       : '${permissionText(allowed)}.';
 
   Reply _again(WebRequest request, String problem) {
@@ -436,7 +436,7 @@ final class _Page {
     ];
     return '<h2>Binders</h2>${_savedAt('binders')}'
         '<p class="muted">What a new connection may do in each binder. The connections you have keep what they were given; their own lists are below.</p>'
-        '${storage.canFile ? '' : '<p class="muted">This version can\'t file to an inbox yet: an AI that tries is told that nothing was filed.</p>'}'
+        '${storage.whyNoFiling == null ? '' : '<p class="muted">${escaped(storage.whyNoFiling!)}</p>'}'
         '${unsettled == null ? '' : '<p class="notice">${escaped(unsettled!)}</p>'}'
         '${cards.isNotEmpty ? cards.join() : unsettled == null ? '<p>No binder was found.</p>' : ''}';
   }

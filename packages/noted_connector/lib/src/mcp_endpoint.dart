@@ -180,7 +180,7 @@ final class McpEndpoint {
       // One uninterrupted step: what the owner has taken back meanwhile isn't
       // given out.
       final Reply reply;
-      if (_outcomes.contains(status)) {
+      if (_outcomes.contains(status) && (status != 'not_filed' || _authority.stands(caller))) {
         reply = answer;
       } else if (!_authority.stands(caller)) {
         reply = _unauthorized;

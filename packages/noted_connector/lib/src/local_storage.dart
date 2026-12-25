@@ -33,6 +33,9 @@ final class LocalStorage implements ConnectorStorage {
   String get kind => 'local';
 
   @override
+  String get whyNoFiling => 'This version can\'t file to an inbox in a folder of this computer yet: an AI that tries is told that nothing was filed.';
+
+  @override
   bool get canFile => false;
 
   @override

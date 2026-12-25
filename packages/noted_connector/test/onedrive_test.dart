@@ -10,7 +10,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/data_folder.dart';
 import 'package:noted_connector/src/microsoft.dart';
 import 'package:noted_connector/src/onedrive.dart';
-import 'package:noted_connector/src/store.dart';
 import 'package:noted_core/noted_core.dart' show noFileStampsForTest;
 import 'package:noted_core/noted_core_read.dart';
 
@@ -45,7 +44,7 @@ void main() {
       ..addFolder('Photos');
     bench = await Bench.start(
       onDrive: (files, store) =>
-          driveOn(microsoft, files: files, choices: StoredOneDrive(store), clock: clock, wait: wait, setupWait: wait),
+          driveOn(microsoft, files: files, store: store, clock: clock, wait: wait, setupWait: wait),
     );
     owner = Owner(bench);
     await owner.signIn();
@@ -182,7 +181,7 @@ void main() {
 
     test('without an app id the page says what is missing', () async {
       await bench.stop();
-      bench.onDrive = (files, store) => driveOn(microsoft, files: files, choices: StoredOneDrive(store), clientId: null, clock: clock);
+      bench.onDrive = (files, store) => driveOn(microsoft, files: files, store: store, clientId: null, clock: clock);
       await bench.restart();
       owner = Owner(bench);
       await owner.signIn();

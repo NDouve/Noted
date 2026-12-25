@@ -406,7 +406,7 @@ void main() {
 
     test('says that filing waits when it was allowed where this version can\'t', () async {
       bench.storage.canFile = false;
-      const says = 'may read. Filing to its inbox is allowed too, but this version can&#39;t do that yet.';
+      const says = 'may read. Filing to its inbox is allowed too, but this server can&#39;t do that now.';
       await done('default', {'binder': 'b1', 'permission': 'readAndFile'});
       expect((await owner.page()).body, contains('New connections $says'));
       final id = (await connected()).connectionId;
@@ -497,11 +497,11 @@ void main() {
       expect(a.header('cache-control'), contains('no-store'));
     });
 
-    test('says that filing isn\'t there yet when the storage can\'t', () async {
-      const says = 'This version can&#39;t file to an inbox yet';
+    test('says that filing isn\'t there when the storage can\'t', () async {
+      const says = 'This version can&#39;t file yet.';
       expect((await owner.page()).body, isNot(contains(says)));
       bench.storage.canFile = false;
-      expect((await owner.page()).body, contains(says.replaceAll('&#39;', "'")));
+      expect((await owner.page()).body, contains(says));
     });
   });
 }

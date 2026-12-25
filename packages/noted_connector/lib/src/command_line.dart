@@ -20,9 +20,11 @@ noted_connector --data-dir DIR --binder-root DIR --public-origin ORIGIN [--liste
     Serves the binders in the folder to the AIs the owner allows. ORIGIN is the
     https:// address a proxy or tunnel gives it. It listens on 127.0.0.1:8787
     unless told otherwise.
-noted_connector --data-dir DIR --storage onedrive --public-origin ORIGIN [--listen ADDRESS] [--port PORT]
+noted_connector --data-dir DIR --storage onedrive --public-origin ORIGIN [--onedrive-filing] [--listen ADDRESS] [--port PORT]
     The same with binders on OneDrive. NOTED_MS_CLIENT_ID is the id of your app
-    registration at Microsoft.
+    registration at Microsoft. With --onedrive-filing an AI you allow it to can add
+    entries to a binder's Inbox.md on a personal OneDrive; without it nothing on
+    OneDrive is changed.
 noted_connector init --data-dir DIR
     Makes the data folder and prints the owner key, once.
 noted_connector replace-owner --data-dir DIR
@@ -46,7 +48,10 @@ Future<int> runConnector(
   try {
     final first = arguments.firstOrNull;
     final command = first == null || first.startsWith('--') ? null : first;
-    final options = _options(arguments.skip(command == null ? 0 : 1).toList());
+    final rest = arguments.skip(command == null ? 0 : 1).toList();
+    // The one option without a value.
+    final isFilingOn = command == null && rest.remove(_filingFlag);
+    final options = _options(rest);
     switch (command) {
       case final String owner when owner == 'init' || owner == 'replace-owner':
         final path = options.remove('data-dir');
@@ -61,7 +66,7 @@ Future<int> runConnector(
         if (path == null || options.isNotEmpty) throw const _Usage();
         return DataFolder.isLockRefused(path) ? 0 : 1;
       case null:
-        return await _serve(options, err, stop, environment ?? Platform.environment, isLockHeld);
+        return await _serve(options, isFilingOn, err, stop, environment ?? Platform.environment, isLockHeld);
       default:
         throw const _Usage();
     }
@@ -79,6 +84,8 @@ Future<int> runConnector(
   }
   return 1;
 }
+
+const String _filingFlag = '--onedrive-filing';
 
 // Asked by a server of the program it is itself, never by a person.
 const String _lockCommand = 'is-lock-refused';
@@ -116,6 +123,7 @@ Future<bool> _isAnswering(int port) async {
 
 Future<int> _serve(
   Map<String, String> options,
+  bool isFilingOn,
   StringSink err,
   Future<void>? stop,
   Map<String, String> environment,
@@ -127,7 +135,7 @@ Future<int> _serve(
   final address = InternetAddress.tryParse(options.remove('listen') ?? '127.0.0.1');
   final port = int.tryParse(options.remove('port') ?? '8787') ?? -1;
   final isOneStorage = root == null ? kind == 'onedrive' : root.isNotEmpty && kind == null;
-  if (data.isEmpty || !isOneStorage || origin == null || address == null || port < 0 || port > 65535 || options.isNotEmpty) {
+  if (data.isEmpty || !isOneStorage || isFilingOn && root != null || origin == null || address == null || port < 0 || port > 65535 || options.isNotEmpty) {
     throw const _Usage();
   }
   if (root != null && !Directory(root).existsSync()) {
@@ -149,7 +157,13 @@ Future<int> _serve(
       storage = LocalStorage(binders);
     } else {
       final id = (environment['NOTED_MS_CLIENT_ID'] ?? '').trim();
-      final drive = OneDriveStorage(files: files, choices: StoredOneDrive(store), clientId: id.isEmpty ? null : id);
+      final drive = OneDriveStorage(
+        files: files,
+        choices: StoredOneDrive(store),
+        receipts: StoredReceipts(store),
+        isFilingOn: isFilingOn,
+        clientId: id.isEmpty ? null : id,
+      );
       storage = drive;
       await drive.start();
     }
@@ -164,7 +178,7 @@ Future<int> _serve(
     );
     err
       ..writeln('Data folder: ${folder.path}')
-      ..writeln(binders == null ? 'Binders: on OneDrive' : 'Binder folder: $binders')
+      ..writeln(binders == null ? 'Binders: on OneDrive, filing to inboxes ${isFilingOn ? 'on' : 'off'}' : 'Binder folder: $binders')
       ..writeln('Listening on ${address.address} port ${connector.port}. Set up at $origin/setup');
     await (stop ?? signals!.first);
     return 0;

@@ -6,6 +6,7 @@ import 'package:noted_core/noted_core_read.dart' show newProjectSalt;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'data_folder.dart';
+import 'filing.dart' show InboxReceipts;
 import 'journal.dart';
 import 'state.dart';
 import 'storage.dart';
@@ -105,4 +106,28 @@ final class StoredOneDrive implements OneDriveChoices {
   @override
   void signedIn(OneDriveAccount account) =>
       _store.change('account', {'account': account.account, 'drive': account.drive, 'personal': account.isPersonal});
+}
+
+/// The store as a filing sees it: the receipts, and nothing else.
+final class StoredReceipts implements InboxReceipts {
+  const StoredReceipts(this._store);
+
+  final ConnectorStore _store;
+
+  @override
+  InboxReceipt? of(String connectionId, String entryId) => _store.state.filings[connectionId]?[entryId];
+
+  @override
+  Iterable<InboxReceipt> others(String connectionId, String entryId) => [
+    for (final c in _store.state.filings.entries)
+      for (final r in c.value.entries)
+        if (c.key != connectionId || r.key != entryId) r.value,
+  ];
+
+  @override
+  void keep(String connectionId, String entryId, InboxReceipt receipt) {
+    // Revoked: a receipt is for this connection's next call, which there won't be.
+    if (receipt.progress != InboxProgress.pending && !_store.state.connections.containsKey(connectionId)) return;
+    _store.change('filing', ConnectorState.receiptJson(connectionId, entryId, receipt));
+  }
 }

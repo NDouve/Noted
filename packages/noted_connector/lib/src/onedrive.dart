@@ -11,6 +11,7 @@ import 'package:noted_sync/noted_sync.dart';
 
 import 'binder_folders.dart';
 import 'data_folder.dart';
+import 'filing.dart';
 import 'microsoft.dart';
 import 'mirror.dart';
 import 'outgoing.dart';
@@ -27,15 +28,19 @@ typedef CloudFolder = ({
   List<({String item, String name, bool isBinder})> folders,
 });
 
-/// Binder folders on the owner's OneDrive, which it only reads.
+/// Binder folders on the owner's OneDrive, where it writes nothing but inboxes, and
+/// those only when the owner switched it on.
 ///
 /// Each folder the owner chose has a copy in the data folder, brought up to date
 /// before an answer. An answer comes from the copies of all of them as they were at
-/// one moment, or there is none.
+/// one moment, or there is none. A filing goes by the inbox on OneDrive, never by
+/// its copy.
 final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
   OneDriveStorage({
     required this._files,
     required this._choices,
+    required this._receipts,
+    this.isFilingOn = false,
     String? clientId,
     MicrosoftAddresses? addresses,
     LookUp? lookUp,
@@ -43,12 +48,25 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
     Clock? clock,
     this.wait = const Duration(seconds: 180),
     this.setupWait = const Duration(seconds: 10),
+    Duration? filingTimeout,
   }) : _clock = StoppableClock(clock) {
     _http = MicrosoftHttp(addresses ?? MicrosoftAddresses(), lookUp: lookUp, dial: dial);
     signIn = MicrosoftSignIn(clientId: clientId, http: _http, files: _files, choices: _choices, clock: _clock, onSignedIn: follow);
     _graph = GraphClient(token: signIn.token, origin: _http.addresses.graph, client: _http, clock: _clock);
+    // Without a second try of its own: whoever files decides what comes next.
+    _filing = GraphClient(
+      token: signIn.token,
+      origin: _http.addresses.graph,
+      client: _http,
+      clock: _clock,
+      maxThrottleRetries: 0,
+      timeout: filingTimeout ?? const Duration(seconds: 60),
+    );
     _copies = Copies(CacheFolder(_files), () => _files.isStopping);
   }
+
+  /// Whether the owner started the server with filing.
+  final bool isFilingOn;
 
   /// How long an answer waits for OneDrive, and how long a page does.
   final Duration wait;
@@ -62,10 +80,13 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
 
   final StoreFiles _files;
   final OneDriveChoices _choices;
+  final InboxReceipts _receipts;
   final StoppableClock _clock;
   late final MicrosoftHttp _http;
   late final MicrosoftSignIn signIn;
   late final GraphClient _graph;
+  late final GraphClient _filing;
+  RemoteFiling? _inboxes;
   late final Copies _copies;
 
   final Map<String, FolderMirror> _mirrors = {};
@@ -80,11 +101,41 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
   @override
   String get kind => 'onedrive';
 
-  @override
-  bool get canFile => false;
+  bool get _isWorkAccount => _choices.now?.account.isPersonal == false;
 
   @override
-  InboxStore inbox(bool Function(InboxRequest request) stillGranted) => const NoInboxStore();
+  String? get whyNoFiling => switch (isFilingOn) {
+    _ when _isWorkAccount => 'Filing to an inbox isn\'t possible with a work or school account: an AI that tries is told that nothing was filed.',
+    false => 'Filing to inboxes is switched off, so an AI that tries is told that nothing was filed. Starting the server with --onedrive-filing switches it on.',
+    true => null,
+  };
+
+  @override
+  bool get canFile => whyNoFiling == null;
+
+  // As [whyNoFiling], for the AI.
+  String? _whyNot() => switch (isFilingOn) {
+    _ when _isWorkAccount => 'This server can\'t file with a work or school account. Its owner knows from the setup page.',
+    false => 'Filing is switched off on this server.',
+    true => null,
+  };
+
+  @override
+  InboxStore inbox(bool Function(InboxRequest request) stillGranted) => _inboxes = RemoteFiling(
+    inbox: () => GraphInbox(_filing, _choices.now!.account.drive, client: _http),
+    receipts: _receipts,
+    folderOf: _folderOf,
+    stillGranted: stillGranted,
+    whyNot: _whyNot,
+    now: _clock.now,
+  );
+
+  // The folder a grant is for, while the account is signed in and it is chosen.
+  String? _folderOf(InboxRequest r) {
+    final now = _choices.now;
+    if (_closed || now == null || !signIn.isSignedIn) return null;
+    return now.folders.keys.where((item) => keyOf(now.account, item) == folderNameOf(r.folderId)).firstOrNull;
+  }
 
   /// What a connection is told while there is no sign-in Microsoft takes.
   static const String signedOut = 'This server isn\'t signed in to OneDrive now. Its owner has to sign in on the setup page.';
@@ -316,6 +367,7 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
     _http.close();
     await Future.wait([signIn.close(), ...stopped]);
     await _following;
+    await _inboxes?.idle;
     await _refreshing;
     await _copies.idle;
   }

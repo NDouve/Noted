@@ -35,6 +35,9 @@ final class TestStorage implements ConnectorStorage {
   set canFile(bool value) => _canFile = value;
 
   @override
+  String? get whyNoFiling => _canFile ? null : 'This version can\'t file yet.';
+
+  @override
   bool get canFile {
     beforeTools?.call();
     return _canFile;

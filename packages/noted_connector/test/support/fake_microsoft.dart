@@ -8,8 +8,8 @@ import 'dart:io';
 
 import 'package:noted_connector/src/microsoft.dart';
 import 'package:noted_connector/src/onedrive.dart';
-import 'package:noted_connector/src/storage.dart';
 import 'package:noted_connector/src/data_folder.dart';
+import 'package:noted_connector/src/store.dart';
 import 'package:noted_sync/noted_sync.dart';
 
 import '../../../noted_sync/test/fake_graph.dart';
@@ -142,14 +142,19 @@ final class TestClock implements Clock {
 OneDriveStorage driveOn(
   FakeMicrosoft microsoft, {
   required StoreFiles files,
-  required OneDriveChoices choices,
+  required ConnectorStore store,
+  bool isFilingOn = false,
   String? clientId = 'app-id',
   Clock? clock,
   Duration wait = const Duration(seconds: 60),
   Duration setupWait = const Duration(seconds: 60),
+  Duration? filingTimeout,
 }) => OneDriveStorage(
   files: files,
-  choices: choices,
+  choices: StoredOneDrive(store),
+  receipts: StoredReceipts(store),
+  isFilingOn: isFilingOn,
+  filingTimeout: filingTimeout,
   clientId: clientId,
   addresses: MicrosoftAddresses(graph: microsoft.graph.origin, authority: microsoft.graph.origin.resolve('/common')),
   dial: (address, port, host) => Socket.connect(address, port),

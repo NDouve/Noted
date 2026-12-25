@@ -8,7 +8,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
 // Invariant 4 for the remote connector: no key access, no decryption code, and
-// it writes only its own data folder. The sign-in to Microsoft is no key: its token
+// it writes only its own data folder and, on OneDrive, inboxes. The sign-in to Microsoft is no key: its token
 // opens a file store, never an encrypted box. These tests walk everything the
 // executable can import, and pin which library may open a socket or write.
 void main() {
@@ -102,11 +102,17 @@ void main() {
     expect(uses(names), isEmpty);
   });
 
-  test('noted_sync and noted_auth are used in the OneDrive libraries only, and only what reads', () {
-    expect(uses(RegExp(r'package:noted_sync/')).keys.toSet(), {'microsoft.dart', 'mirror.dart', 'onedrive.dart'});
+  test('noted_sync and noted_auth are used in the OneDrive libraries only, and only what reads and the inbox', () {
+    // filing.dart: the inbox's interface and why it couldn't be read.
+    expect(uses(RegExp(r'package:noted_sync/')).keys.toSet(), {'filing.dart', 'microsoft.dart', 'mirror.dart', 'onedrive.dart'});
     expect(uses(RegExp(r'package:noted_auth/')).keys.toSet(), {'microsoft.dart'});
-    // No upload, no conflict copy, no other cloud, no browser flow.
-    expect(uses(RegExp(r'\b(LoopbackFlow|WebDav\w*|\w*Push\w*|\w*Upload\w*)\b')), isEmpty);
+    // The one writer, made in one place and used in one other: it takes no name.
+    expect(uses(RegExp(r'\bGraphInbox\s*\(')), {'onedrive.dart': 1});
+    expect(uses(RegExp(r'\binbox\.(create|replace)\(')), {'filing.dart': 2});
+    // No upload of the app's sync, no conflict copy, no other cloud, no browser flow.
+    expect(uses(RegExp(r'\b(LoopbackFlow|WebDav\w*|\w*Push\w*|(?!createUploadSession\b)\w*Upload\w*)\b')), isEmpty);
+    // The path of an inbox's request, in the rule for what may leave.
+    expect(uses(RegExp(r'\bcreateUploadSession\b')), {'microsoft.dart': 1});
     expect(uses(RegExp(r'\b(PullEngine|retireCopy)\s*\(')), {'mirror.dart': 2}, reason: 'in the folders of CacheFolder');
   });
 
@@ -132,8 +138,11 @@ void main() {
       r'\.(create|createTemp|rename|delete|copy|setLastModified|truncate|setPosition|lock)(Sync)?\s*\(|\.write(From|String|Byte|AsBytes|AsString)(Sync)?\s*\(|\bopenWrite\b|FileMode\.\w+|\.open(Sync)?\s*\(',
     );
     // `.open(` and `.create(` of the connector's own types, and of its sessions, and
-    // a sign-in taken out of the token store, which publishes its file anew.
-    final own = RegExp(r'\b(DataFolder|Journal|ConnectorStore|_sessions|sessions|files)\.(open|create)\(|\b_store\.delete\(AuthSession\.refreshKey\(');
+    // a sign-in taken out of the token store, which publishes its file anew. And the
+    // new inbox, which is on OneDrive.
+    final own = RegExp(
+      r'\b(DataFolder|Journal|ConnectorStore|_sessions|sessions|files)\.(open|create)\(|\b_store\.delete\(AuthSession\.refreshKey\(|\binbox\.create\(folder, ',
+    );
     expect({
       for (final e in sources.entries)
         if (e.key != 'data_folder.dart' && writes.hasMatch(e.value.replaceAll(own, 'own('))) e.key,
@@ -160,7 +169,7 @@ void main() {
 
   test('the folders, the queue, the log and the cut never reach the tokens, the store or the sign-in', () {
     const signIn = {'state', 'store', 'journal', 'authority', 'owner_sessions', 'consent', 'setup', 'tokens', 'clients', 'client_metadata'};
-    for (final name in ['storage', 'binder_folders', 'local_storage', 'outgoing', 'microsoft', 'mirror', 'onedrive', 'derivations', 'access_log', 'cut']) {
+    for (final name in ['storage', 'binder_folders', 'local_storage', 'outgoing', 'microsoft', 'mirror', 'filing', 'onedrive', 'derivations', 'access_log', 'cut']) {
       final reached = reachable(Uri.parse('$mine$name.dart'), own: true);
       expect(
         {

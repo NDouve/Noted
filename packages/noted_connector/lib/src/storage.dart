@@ -117,6 +117,9 @@ abstract interface class ConnectorStorage implements FolderSource {
   /// The name of the kind, as setup keeps it.
   String get kind;
 
+  /// Why [inbox] writes nothing, for the owner, or null when it can write.
+  String? get whyNoFiling;
+
   /// Whether [inbox] can write.
   bool get canFile;
 

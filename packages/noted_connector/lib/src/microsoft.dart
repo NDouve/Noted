@@ -9,7 +9,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:noted_auth/noted_auth.dart';
-import 'package:noted_core/noted_core.dart' show contentHash;
+import 'package:noted_core/noted_core.dart' show contentHash, inboxFileName;
 import 'package:noted_sync/noted_sync.dart';
 
 import 'data_folder.dart';
@@ -29,12 +29,16 @@ final class MicrosoftAddresses {
 /// The only way to Microsoft. What it sends where is decided here, whatever a
 /// caller or an answer asks for:
 ///
-/// - Graph is only read, with `GET`.
+/// - Graph is read with `GET`. It is written with the two requests of an inbox only:
+///   a `POST` that opens an upload under the name `Inbox.md`, and a `PUT` that
+///   commits it there.
 /// - The sign-in gets `POST`, at the two addresses of a device code and of tokens.
-/// - Any other address is a file's that Graph gave: it is read with `GET` over
-///   `https`, without a token, and only when every address of its host is public.
+/// - Any other address is a file's that Graph gave: it is read with `GET`, or gets
+///   an inbox's bytes with one `PUT`, over `https`, without a token, and only when
+///   every address of its host is public.
 ///
-/// So nothing on OneDrive can be changed, and no token leaves for another host.
+/// So nothing on OneDrive but an `Inbox.md` can be changed, no token leaves for
+/// another host, and no request is repeated.
 final class MicrosoftHttp extends http.BaseClient {
   MicrosoftHttp(this.addresses, {LookUp? lookUp, Dial? dial}) {
     final find = lookUp ?? InternetAddress.lookup, reach = dial ?? dialTls;
@@ -66,15 +70,53 @@ final class MicrosoftHttp extends http.BaseClient {
     final bool allowed;
     if (to == config.deviceCodeEndpoint || to == config.tokenEndpoint) {
       allowed = request.method == 'POST' && !hasToken;
-    } else if (_isAt(to, addresses.graph)) {
-      allowed = request.method == 'GET';
     } else {
-      allowed = request.method == 'GET' && !hasToken && to.isScheme('https') && to.userInfo.isEmpty;
+      final sendsBytes = request.method == 'PUT' && !hasToken && _isWhole(request);
+      if (_isAt(to, addresses.graph)) {
+        // An upload address that is on Graph's host is beside its API.
+        allowed = request.method == 'GET' || _isInboxWrite(request) || sendsBytes && !to.path.startsWith('/v1.0/');
+      } else {
+        allowed =
+            (request.method == 'GET' || sendsBytes && !_isAt(to, addresses.authority)) && !hasToken && to.isScheme('https') && to.userInfo.isEmpty;
+      }
     }
     if (!allowed) throw http.ClientException('This request is not one the server makes.');
     request.followRedirects = false;
     return _sender.send(request);
   }
+
+  static final RegExp _session = RegExp(r'^/v1\.0/drives/[^/:]+/items/[^/:]+(:/Inbox\.md:)?/createUploadSession$');
+  static final RegExp _commit = RegExp(r'^/v1\.0/drives/[^/:]+/items/[^/:]+:/Inbox\.md$');
+
+  // One of the two writes to Graph, for the name of an inbox and nothing else (a
+  // body that names another file would write that), and only over the version that
+  // was read or where there is none.
+  static bool _isInboxWrite(http.BaseRequest r) {
+    if (r is! http.Request || r.url.hasQuery) return false;
+    final Object? body;
+    try {
+      body = jsonDecode(r.body);
+    } on FormatException {
+      return false;
+    }
+    final isOver = (r.headers['If-Match'] ?? '*') != '*';
+    bool names(Object? o) =>
+        o is Map<String, Object?> &&
+        o['name'] == inboxFileName &&
+        !o.containsKey('parentReference') &&
+        (isOver || o['@microsoft.graph.conflictBehavior'] == 'fail');
+    return switch (r.method) {
+      'POST' when _session.hasMatch(r.url.path) => body is Map<String, Object?> && body['deferCommit'] == true && names(body['item']),
+      'PUT' when _commit.hasMatch(r.url.path) => names(body),
+      _ => false,
+    };
+  }
+
+  // The bytes of an upload, all in one request.
+  static bool _isWhole(http.BaseRequest r) => switch (r.contentLength) {
+    final length? => length > 0 && r.headers['Content-Range'] == 'bytes 0-${length - 1}/$length',
+    null => false,
+  };
 
   static bool _isAt(Uri u, Uri origin) => u.scheme == origin.scheme && u.host == origin.host && u.port == origin.port && u.userInfo.isEmpty;
 

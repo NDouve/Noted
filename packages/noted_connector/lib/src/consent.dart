@@ -165,7 +165,7 @@ final class ConsentPages {
         Fallback.readOnly => ', without your project phrase only read',
       };
       return '<li>${escaped(binderName(state, id, place.at?.name))}: ${permissionText(permission)}$without'
-          '${waits ? '. Filing to its inbox is allowed too, but this version can&#39;t do that yet.' : ''}</li>';
+          '${waits ? '. Filing to its inbox is allowed too, but this server can&#39;t do that now.' : ''}</li>';
     }
 
     return (list: [for (final d in state.defaults.entries) binder(d.key, d.value)].join(), canAllow: canAllow);

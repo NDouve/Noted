@@ -123,8 +123,8 @@ void main() {
         expect(instructions, can ? promise[1] : isNot(promise[1]));
         expect(tools, can ? promise[2] : isNot(promise[2]));
         if (can) continue;
-        const says = 'This server can\'t file to an inbox yet';
-        expect(consent.body, contains('Filing to its inbox is allowed too, but this version can&#39;t do that yet.'));
+        const says = 'This server can\'t file to an inbox now';
+        expect(consent.body, contains('Filing to its inbox is allowed too, but this server can&#39;t do that now.'));
         expect(instructions, contains(says));
         expect(tools, contains(says));
         expect((await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'})).$1, 'not_filed');

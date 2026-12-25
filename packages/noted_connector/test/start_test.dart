@@ -271,7 +271,7 @@ void main() {
         while (!'$err'.contains('Listening')) {
           await Future<void>.delayed(const Duration(milliseconds: 5));
         }
-        expect('$err', contains('Binders: on OneDrive'));
+        expect('$err', contains('Binders: on OneDrive, filing to inboxes off\n'));
         final port = RegExp(r'port (\d+)').firstMatch('$err')![1]!;
         expect((await run(['health', '--port', port])).$1, 0);
         stop.complete();
@@ -280,6 +280,31 @@ void main() {
         DataFolder.open(data).close();
       }
       expect((await run(['health', '--port', 'x'])).$1, 64);
+    });
+
+    test('files on OneDrive only when --onedrive-filing asks for it', () async {
+      await run(['init', '--data-dir', data]);
+      final err = StringBuffer(), stop = Completer<void>();
+      final ended = runConnector(
+        ['--onedrive-filing', ...start({'binder-root': null, 'storage': 'onedrive'})],
+        out: StringBuffer(), err: err, stop: stop.future, environment: const {}, isLockHeld: isHeld, //
+      );
+      while (!'$err'.contains('Listening')) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect('$err', contains('Binders: on OneDrive, filing to inboxes on\n'));
+      stop.complete();
+      expect(await ended, 0);
+      for (final wrong in [
+        [...start(), '--onedrive-filing'],
+        [...start({'binder-root': null, 'storage': 'onedrive'}), '--onedrive-filing', 'yes'],
+        [...start({'binder-root': null, 'storage': 'onedrive'}), '--onedrive-filing', '--onedrive-filing'],
+        ['health', '--onedrive-filing'],
+        ['init', '--data-dir', '$data-2', '--onedrive-filing'],
+      ]) {
+        expect(await run(wrong), (64, '', usage), reason: '$wrong');
+      }
+      DataFolder.open(data).close();
     });
 
     test('does not start on a disk whose lock keeps nobody out, and asks once, while it holds it', () async {
