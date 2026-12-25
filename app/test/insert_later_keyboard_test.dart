@@ -132,6 +132,47 @@ void main() {
     await s.w.close(t);
   });
 
+  testWidgets('the title typed in before a new text file has its editor keeps the keyboard', (t) async {
+    final s = await _open(t);
+    final before = s.ids;
+    await s.start(t, 'noted.textfile.new');
+    await t.tap(_title);
+    await t.pump();
+    await typeText(t, 'Gro');
+    final typed = _fieldText(t, _title);
+    for (var i = 0; i < 40 && s.ids.length == before.length; i++) {
+      await pumpFrames(t, 2);
+    }
+    await pumpFrames(t);
+    expect(s.ids.length, before.length + 1);
+    await typeText(t, 'w');
+    expect(_fieldText(t, _title).length, typed.length + 1);
+    expect(s.c.page.meta.title, 'Alpha', reason: 'a half typed title was committed');
+    await s.w.close(t);
+  });
+
+  testWidgets('the title typed in while a new text file is read keeps the keyboard', (t) async {
+    final s = await _open(t);
+    final before = s.ids;
+    await s.start(t, 'noted.textfile.new');
+    // Up to the insert and no further: its editor is built after the file.
+    for (var i = 0; i < 400 && s.ids.length == before.length; i++) {
+      // no-fixed-wait: one turn of a poll on the insert, which must not be pumped past.
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      if (s.ids.length == before.length) await t.pump();
+    }
+    expect(s.ids.length, before.length + 1);
+    await t.tap(_title);
+    await t.pump();
+    await typeText(t, 'Gro');
+    final typed = _fieldText(t, _title);
+    await pumpFrames(t, 20);
+    await typeText(t, 'w');
+    expect(_fieldText(t, _title).length, typed.length + 1);
+    expect(s.c.page.meta.title, 'Alpha', reason: 'a half typed title was committed');
+    await s.w.close(t);
+  });
+
   testWidgets('with a pen active an insert still gives the new editor the keyboard', (t) async {
     final s = await _open(t);
     await s.start(t, 'noted.drawing.pen');

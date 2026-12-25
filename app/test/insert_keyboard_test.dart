@@ -5,13 +5,15 @@
 // A box the user inserts takes the keyboard from the box edited before: its
 // editor gets it if it opens one, else the canvas with the box selected.
 
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/shell_world.dart';
+import 'support/typing.dart';
 
 Future<void> _frames(WidgetTester t, [int n = 8]) async {
   for (var i = 0; i < n; i++) {
@@ -103,8 +105,8 @@ void main() {
       final id = await _insert(t, w, command);
       expect(id, isNotNull);
       _left(c, id!);
-      await t.sendKeyEvent(LogicalKeyboardKey.keyK, character: 'K');
-      await _frames(t, 2);
+      // Typed wherever something takes text: the old note would.
+      if (t.testTextInput.hasAnyClients) await typeText(t, 'KEYS');
       expect(_saved(c, 'n'), 'NOTE');
       await w.close(t);
     });

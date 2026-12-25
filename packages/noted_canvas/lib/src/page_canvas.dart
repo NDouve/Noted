@@ -1575,7 +1575,25 @@ class PageCanvasState extends State<PageCanvas>
 
   _Keyboard _keyboardNow() {
     _trackKeyboard();
-    return _Keyboard(_place, _savedText(_place), _fieldText);
+    final keyboard = _Keyboard(_place, _savedText(_place), _fieldText);
+    scheduleMicrotask(() => keyboard.waited = true);
+    return keyboard;
+  }
+
+  // Whether the user has moved or typed since [start], or may have: what is
+  // typed in an encrypted box shows nowhere outside it, so after a wait it
+  // always counts as typed in.
+  bool _wentOn(_Keyboard? start) {
+    final field = _fieldText;
+    // The page title, the find bar and other fields outside the boxes.
+    if (_place is FocusNode && field != null) return true;
+    if (start == null) return false;
+    final place = _place;
+    final box = place is String ? _c.page.node(place) : null;
+    return place != start.place ||
+        field != start.field ||
+        _savedText(place) != start.saved ||
+        (start.waited && box is BoxRecord && isEncryptedBox(box));
   }
 
   // A command's insert may end long after it started (a dialog, a file to
@@ -1594,17 +1612,16 @@ class PageCanvasState extends State<PageCanvas>
     // Under a menu or dialog the focus is not the page's to move.
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
     _trackKeyboard();
-    final field = _fieldText;
-    // The page title, the find bar and other fields outside the boxes keep it.
-    if (_place is FocusNode && field != null) return;
-    if (start != null) {
-      if (_place != start.place || field != start.field || _savedText(_place) != start.saved) return;
-      // The next box of the same insert finds it where this one leaves it.
-      start
-        ..place = _focus
-        ..saved = null
-        ..field = null;
+    if (_wentOn(start)) {
+      // Nor may the new box's editor ask for it when it is built.
+      if (_c.selectedId case final id?) _c.takeAutofocus(id);
+      return;
     }
+    // The next box of the same insert finds it where this one leaves it.
+    start
+      ?..place = _focus
+      ..saved = null
+      ..field = null;
     _place = _focus;
     _placeNode = _focus;
     // To the scope, not to the canvas: an editor's autofocus is ignored while
@@ -3594,6 +3611,9 @@ class _Keyboard {
   Object? place;
   String? saved;
   String? field;
+
+  /// Whether the insert has been waiting since: set by the next microtask.
+  bool waited = false;
 }
 
 // A command as its module gave it, run through the canvas. Everything a
