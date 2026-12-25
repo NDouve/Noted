@@ -54,6 +54,10 @@ const Map<String, (int, String)> _userPaths = {
   '_retireOwn|readText': (1, 'recovery store of this app'),
   '_recoverEntry|readText': (1, 'recovery store of this app'),
   '_settleLanded|readText': (1, 'sync settle of this app\'s own save'),
+  '_giveBack|readText': (
+    1,
+    'background repair from the recovery store of this app, started outside any job',
+  ),
   '_readAtHeld|readText': (
     2,
     'inside the save chain (the chain is idle for nothing else)',

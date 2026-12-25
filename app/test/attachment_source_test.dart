@@ -20,6 +20,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/counting_io.dart';
 import 'support/io_trace.dart' show IoTrace, TracingFile;
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied;
 
 // The bytes of an embedded image or file after "Move attachments to folder":
@@ -587,8 +588,9 @@ void main() {
     test('a quit during the first save, and leaving the page', () async {
       final (nb, a, ids, notices) = await lost();
       store.stall = Completer<void>();
+      final before = store.attempts;
       final saving = nb.flush();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await realIoUntil(() => store.attempts > before, 'the save to start');
       final quit = nb.prepareToExit();
       store.stall!.complete();
       store.stall = null;
@@ -688,10 +690,8 @@ void main() {
       final nb = make();
       await nb.load();
       await nb.open(a);
-      for (var i = 0; i < 100 && refs(nb)[id]?.bytes == null; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        await nb.recoverNowForTest();
-      }
+      await nb.recoverNowForTest();
+      await realIoUntil(() => refs(nb)[id]?.bytes != null, 'the page to embed it again');
       expect(refs(nb)[id]?.bytes, bytes, reason: 'the page embeds it again');
       await nb.flush();
       expect(holders(bytes), contains(pageFile(a).path));
