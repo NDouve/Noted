@@ -581,11 +581,12 @@ class RecoveryStore {
   /// user asked for. Null: nothing is asked.
   EntryGuard? mayGo;
 
-  Future<bool Function()> _askMayGo(HeldPage going, String path, [HeldPage? by]) async {
+  // [also]: an entry on disk that the index may not have yet.
+  Future<bool Function()> _askMayGo(HeldPage going, String path, [HeldPage? by, HeldPage? also]) async {
     final guard = mayGo;
     if (guard == null) return () => true;
     try {
-      final still = await guard(going, by, () => _othersOf(going, path));
+      final still = await guard(going, by, () => [..._othersOf(going, path), ?also]);
       return () {
         try {
           return still();
@@ -1610,6 +1611,16 @@ class RecoveryStore {
     );
   }
 
+  // The base of the entry file at [path], if it has one that can be read.
+  String? _baseOf(String? path) {
+    if (path == null) return null;
+    try {
+      return _parse(File(path).readAsStringSync()).base;
+    } on Object {
+      return null;
+    }
+  }
+
   // Whether the entry file that held a pair's page text still does: read again
   // synchronously, right before the unlink, so a holder replaced or removed
   // after rule H looked keeps the pair. It must parse as an entry of the same
@@ -1766,13 +1777,26 @@ class RecoveryStore {
           }
         }
         await hook?.call('envelope-published');
+        // What the pair holds and the entry that stands for it may not: its base.
+        final heldBase = already || timeSuperseded ? _baseOf(holder) : m.base;
+        final mayGo = await _askMayGo(
+          (folder: m.folder, pageId: m.id, page: text, base: m.base),
+          pageFile.path,
+          null,
+          (folder: m.folder, pageId: m.id, page: text, base: heldBase),
+        );
+        if (tx?.abandoned ?? false) throw const RecoveryTimeout();
+        if (!mayGo()) {
+          debugPrint('The old recovery entry $stem holds a file its page does not, so it is kept');
+          continue;
+        }
         try {
           await _removeLegacy(
             base,
             metaBytes,
             pageBytes,
             pageFirst: !converted,
-            stillRedundant: () => _holderStillHolds(holder, key, m.id, text, timeSuperseded && !already ? null : m.base),
+            stillRedundant: () => _holderStillHolds(holder, key, m.id, text, timeSuperseded && !already ? null : m.base) && mayGo(),
           );
         } finally {
           envs = null; // a delete may have changed the folder

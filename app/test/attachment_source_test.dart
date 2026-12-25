@@ -921,6 +921,28 @@ void main() {
       await comesBack(x.page, x.box);
     });
 
+    test('an entry of the old layout that a later one stands for, whose base alone holds the bytes', () async {
+      final x = await forms();
+      await keep(x.f.withMeta(x.f.meta.withTitle('Later')), x.f, at: 5);
+      var h = 0xcbf29ce484222325;
+      for (final u in utf8.encode('${pages.path.toLowerCase()}|${x.page}')) {
+        h = ((h ^ u) * 0x100000001b3) & 0x7fffffffffffffff;
+      }
+      final stem = '${rec.path}/${x.page}-${h.toRadixString(16)}';
+      File('$stem.canvas').writeAsStringSync(writePage(x.f));
+      File('$stem.json').writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'folder': pages.path,
+          'pageId': x.page,
+          'time': DateTime.utc(2026).toIso8601String(),
+          'base': writePage(x.e),
+        }),
+      );
+      await comesBack(x.page, x.box);
+      expect(rec.listSync().where((f) => f.path.endsWith('.json')), isEmpty, reason: 'it went once the page had the file');
+    });
+
     test('an old temporary beside a folder-only entry', () async {
       final x = await forms();
       final old = await keep(x.e, null);

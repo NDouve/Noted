@@ -107,6 +107,36 @@ void main() {
       expect(again.problems, isEmpty);
     });
 
+    test('an old entry whose base only it holds goes only with the guard\'s yes, asked again at the unlink', () async {
+      final base = writePage(_page('p1', 'base'));
+      const folder = '/Notes';
+      await store().write(folder: folder, page: _page('p1', 'newer'), baseText: null, time: later);
+      legacy(folder, _page('p1', 'old'), base: base);
+      final asked = <(HeldPage, List<String?>)>[];
+      var yes = 0;
+      final s = store()
+        ..mayGo = (going, by, others) async {
+          asked.add((going, [for (final o in others()) o.base]));
+          return () => yes-- > 0;
+        };
+      Future<void> kept() async {
+        final l = await s.list();
+        expect(l.problems, isEmpty);
+        expect((files('.canvas').length, files('.json').length), (1, 1));
+      }
+
+      await kept();
+      expect((asked.first.$1.pageId, asked.first.$1.page, asked.first.$1.base), ('p1', writePage(_page('p1', 'old')), base));
+      expect(asked.first.$2, isNot(contains(base)), reason: 'no entry holds the base');
+      yes = 1; // yes when asked, no at the unlink
+      final l = await s.list();
+      expect((files('.canvas').length, files('.json').length), (1, 1), reason: '${l.problems}');
+      yes = 1000;
+      await s.list();
+      expect([...files('.canvas'), ...files('.json')], isEmpty);
+      expect(files('.entry'), hasLength(2));
+    });
+
     test('an old entry newer than the existing one of its page is kept beside it', () async {
       const rel = 'relative_notes_folder';
       final abs = File(rel).absolute.path;
