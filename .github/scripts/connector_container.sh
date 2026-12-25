@@ -41,12 +41,25 @@ echo "NOTED_IMAGE_MIB=$((bytes / 1048576))"
 [ "$bytes" -le $((MAX_IMAGE_MIB * 1048576)) ] || fail "The image is over $MAX_IMAGE_MIB MiB."
 [ "$(docker image inspect -f '{{.Config.User}}' "$IMAGE")" = 10001:10001 ] || fail "The image doesn't run as 10001."
 
+echo "== the image's certificates"
+# Dart on Linux takes its roots from the first bundle it finds, this one, and then reads
+# nothing beside it. What checks the real Microsoft must be there; the test's CA is added
+# to it below.
+BUNDLE=/etc/ssl/certs/ca-certificates.crt
+docker create --name "$NAME" "$IMAGE" > /dev/null
+docker cp "$NAME:$BUNDLE" "$WORK/image.crt" || fail "The image has no $BUNDLE."
+docker rm -v "$NAME" > /dev/null
+roots=$(grep -c 'BEGIN CERTIFICATE' "$WORK/image.crt" || true)
+echo "Roots in the image: $roots"
+[ "$roots" -ge 50 ] || fail "$BUNDLE of the image holds $roots certificates."
+case $(stat -c %a "$WORK/image.crt") in *[4-7]) ;; *) fail "User 10001 can't read $BUNDLE." ;; esac
+
 echo "== certificates"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout "$WORK/ca.key" -out "$WORK/ca.crt" -subj "/CN=Noted test" 2> /dev/null
 openssl req -newkey rsa:2048 -nodes -keyout "$WORK/tls.key" -out "$WORK/tls.csr" -subj "/CN=graph.microsoft.com" 2> /dev/null
 printf 'subjectAltName=DNS:graph.microsoft.com,DNS:login.microsoftonline.com\n' > "$WORK/names"
 openssl x509 -req -in "$WORK/tls.csr" -CA "$WORK/ca.crt" -CAkey "$WORK/ca.key" -CAcreateserial -days 2 -extfile "$WORK/names" -out "$WORK/tls.crt" 2> /dev/null
-hash=$(openssl x509 -hash -noout -in "$WORK/ca.crt")
+{ cat "$WORK/image.crt"; echo; cat "$WORK/ca.crt"; } > "$WORK/bundle.crt"
 chmod 755 "$WORK"
 chmod 644 "$WORK"/*
 
@@ -69,7 +82,7 @@ if tail -n +2 "$WORK/rights" | grep -v '^10001 600$'; then fail "A file of the d
 echo "== start"
 docker run -d --name "$NAME" "${LIMITS[@]}" --memory 512m --stop-timeout 30 \
   --add-host graph.microsoft.com:127.0.0.1 --add-host login.microsoftonline.com:127.0.0.1 \
-  -v "$WORK/ca.crt:/etc/ssl/certs/$hash.0:ro" -e NOTED_MS_CLIENT_ID=test-app \
+  -v "$WORK/bundle.crt:$BUNDLE:ro" -e NOTED_MS_CLIENT_ID=test-app \
   "$IMAGE" "${SERVE[@]}" > /dev/null
 
 healthy() {
