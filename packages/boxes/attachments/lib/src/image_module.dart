@@ -32,8 +32,22 @@ const Set<String> imageExtensions = {
   'bmp',
 };
 
-/// Shown when a picked, pasted or dropped picture named [name] can't be decoded.
-String unreadablePictureNotice(String name) => '"$name" could not be read as a picture.';
+/// Why the picked, pasted, dropped or imported file named [name] makes no image
+/// box when its [bytes] can't be decoded: it is damaged if it starts as a
+/// picture does, and else no picture Noted can read.
+String unreadablePictureNotice(String name, Uint8List bytes) => _startsAsPicture(bytes)
+    ? '"$name" could not be added: the picture is damaged.'
+    : '"$name" could not be added: it is not a picture Noted can read.';
+
+// The first bytes of the types in [imageExtensions].
+bool _startsAsPicture(Uint8List bytes) {
+  final start = latin1.decode(Uint8List.sublistView(bytes, 0, math.min(bytes.length, 12)));
+  return start.startsWith('\x89PNG') ||
+      start.startsWith('\xFF\xD8\xFF') ||
+      start.startsWith('GIF8') ||
+      start.startsWith(RegExp('RIFF.{4}WEBP', dotAll: true)) ||
+      start.startsWith('BM');
+}
 
 /// The longest side, in pixels, of an image's display copy.
 const int displayCopyMaxSide = 1600;
@@ -68,7 +82,7 @@ final class ImageModule extends BoxModule<ImageData?> {
   ) async {
     final size = await imageSize(file.bytes);
     if (size == null) {
-      store.notify(unreadablePictureNotice(file.name));
+      store.notify(unreadablePictureNotice(file.name, file.bytes));
       return null;
     }
     final ref = await storeIncomingOrNotify(file, store);

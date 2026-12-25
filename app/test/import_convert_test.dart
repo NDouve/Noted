@@ -97,7 +97,7 @@ void main() {
       const md = 'Claim[^1].\n\n![plan](img/plan.png)\n\n[^1]: The note.\n';
       final r = conv(ImportFormat.markdown, 'n.md', utf8.encode(md));
       expect(blocksOf(r).map(textOf), ['Claim[1].', 'plan (img/plan.png)', '[1] The note.']);
-      expect(r.notices, ['"n.md": left out images (their text and address stay).']);
+      expect(r.notices, ['Noted left out images (their text and address stay) from "n.md".']);
       // An image was the only thing in it: refused before.
       expect(conv(ImportFormat.markdown, 'n.md', utf8.encode('![plan](p.png)')).error, isNull);
     });
@@ -539,7 +539,24 @@ void main() {
       final b = blocksOf(r);
       expect(b.take(3).map(textOf), ['[image: Site & plan]', '[image]', 'old [image: Logo]']);
       expect(rowsOf(b[3]).single, ['[image: In a cell]']);
-      expect(r.notices, ['"d.docx": left out images (their descriptions stay).']);
+      expect(r.notices, [
+        'Noted left out 4 pictures from "d.docx".',
+        'The descriptions of 3 pictures were kept.',
+      ]);
+    });
+
+    test('the notice of pictures counts them, and names a description only if there was one', () {
+      const plain = '<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Picture 1"/></wp:inline></w:drawing></w:r></w:p>';
+      final said = plain.replaceFirst('name=', 'descr="Plan" name=');
+      List<String> of(String body) =>
+          conv(ImportFormat.word, 'd.docx', buildDocx('${wp('text')}$body')).notices;
+      const one = 'Noted left out one picture from "d.docx".';
+      const two = 'Noted left out 2 pictures from "d.docx".';
+      expect(of(plain), [one]);
+      expect(of(said), [one, 'The description of the picture was kept.']);
+      expect(of('$plain$plain'), [two]);
+      expect(of('$plain$said'), [two, 'The description of one picture was kept.']);
+      expect(of('$said$said'), [two, 'The descriptions of the pictures were kept.']);
     });
 
     test('text boxes, footnotes and endnotes keep their text', () {
@@ -575,8 +592,8 @@ void main() {
       );
       expect(textOf(blocksOf(r).single), 'sitex+1[1]');
       expect(r.notices, [
-        '"d.docx": left out embedded objects; the layout of equations; characters of a symbol font; link addresses; '
-            'comments; headers and footers; parts that can’t be read.',
+        'Noted left out embedded objects, the layout of equations, characters of a symbol font, link addresses, '
+            'comments, headers and footers and parts that can’t be read from "d.docx".',
       ]);
     });
 
@@ -749,7 +766,7 @@ void main() {
     test('cut rows and columns name the file, and a csv has no sheet label', () {
       final text = [for (var r = 0; r < 600; r++) [for (var c = 0; c < 60; c++) 'x'].join(',')].join('\n');
       final n = conv(ImportFormat.csv, 'a.csv', utf8.encode(text)).notices.single;
-      expect(n, '"a.csv": left out rows past 500; columns past 50.');
+      expect(n, 'Noted left out rows past 500 and columns past 50 from "a.csv".');
       final cells = [for (var k = 0; k < 60; k++) '<w:tc>${wp('c')}</w:tc>'].join();
       expect(conv(ImportFormat.word, 'd.docx', buildDocx('<w:tbl><w:tr>$cells</w:tr></w:tbl>')).notices.single, startsWith('"d.docx": '));
     });

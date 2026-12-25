@@ -86,6 +86,38 @@ void main() {
     expect(outside, isEmpty);
   });
 
+  testWidgets('menus and shortcuts stay inside a narrow window at twice the text size', (t) async {
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    final w = await ShellWorld.open(t, size: const Size(390, 900));
+    await t.tap(find.byKey(const ValueKey('menu-top-File')));
+    await t.pumpAndSettle();
+    List<String> outside(Finder texts) => [
+      for (final e in texts.evaluate())
+        if (e.renderObject case final RenderParagraph p)
+          if (p.localToGlobal(Offset.zero) & p.size case final r)
+            if (r.left < 0 || r.right > 390) '${p.text.toPlainText()} $r',
+    ];
+    final menu = outside(find.descendant(of: find.byType(MenuItemButton), matching: find.byType(RichText)));
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('menu-top-Help')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('menu-app.help.shortcuts')));
+    await t.pumpAndSettle();
+    final list = find.byKey(const ValueKey('shortcuts-list'));
+    final broken = [
+      for (final e in find.descendant(of: list, matching: find.byType(RichText)).evaluate())
+        if (e.renderObject case final RenderParagraph p)
+          if (p.size.width + 0.5 < p.getMinIntrinsicWidth(double.infinity)) p.text.toPlainText(),
+    ];
+    final keys = outside(find.descendant(of: list, matching: find.byType(RichText)));
+    await w.close(t);
+    expect(menu, isEmpty);
+    expect(keys, isEmpty);
+    expect(broken, isEmpty, reason: 'words broken in two');
+  });
+
   testWidgets('at the usual text size the bar and the buttons keep their height', (t) async {
     final w = await open(t, 1);
     double height(String key) => t.getSize(find.byKey(ValueKey(key))).height;

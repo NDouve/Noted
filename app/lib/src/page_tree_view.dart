@@ -959,44 +959,57 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   // A page save that was never finished: what it holds is added to the page by
   // the user, or deleted after asking.
   Widget _unfinishedRow(BuildContext context, UnfinishedSave u) {
-    return Tooltip(
-      message: u.tooltip,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SidebarRow(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Above the text, or over it where there is no room: the buttons are under it.
+        Tooltip(
+          message: u.tooltip,
+          positionDelegate: (at) => positionDependentBox(
+            size: Size(at.overlaySize.width, at.target.dy + at.targetSize.height / 2),
+            childSize: at.tooltipSize,
+            target: at.target,
+            verticalOffset: at.targetSize.height / 2,
+            preferBelow: false,
+          ),
+          child: SidebarRow(
             key: ValueKey('unfinished-save-${u.path}'),
+            title: 'Unfinished save of',
             titleLines: 2,
-            title: u.label,
-            disabled: true,
+            subtitle: '"${u.title}"',
+            status: u.when,
+            muted: u.canAct,
+            disabled: !u.canAct,
             leading: Icon(
               Icons.block_rounded,
               size: NotedMetrics.of(context).icon,
-              color: NotedColors.of(context).textDisabled,
+              color: u.canAct
+                  ? Theme.of(context).colorScheme.onSurfaceVariant
+                  : NotedColors.of(context).textDisabled,
             ),
           ),
-          if (u.canAct)
-            Align(
-              alignment: Alignment.centerRight,
-              child: Wrap(
-                children: [
-                  TextButton(
-                    key: ValueKey('unfinished-save-keep-${u.path}'),
-                    onPressed: () => _guard(() => _nb.keepUnfinishedSave(u.path)),
-                    child: const Text('Keep both'),
-                  ),
-                  TextButton(
-                    key: ValueKey('unfinished-save-delete-${u.path}'),
-                    onPressed: () => _guard(() async {
-                      await _nb.deleteUnfinishedSave(u.path);
-                    }),
-                    child: const Text('Delete'),
-                  ),
-                ],
-              ),
+        ),
+        if (u.canAct)
+          Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              children: [
+                TextButton(
+                  key: ValueKey('unfinished-save-keep-${u.path}'),
+                  onPressed: () => _guard(() => _nb.keepUnfinishedSave(u.path)),
+                  child: const Text('Keep both'),
+                ),
+                TextButton(
+                  key: ValueKey('unfinished-save-delete-${u.path}'),
+                  onPressed: () => _guard(() async {
+                    await _nb.deleteUnfinishedSave(u.path);
+                  }),
+                  child: const Text('Delete'),
+                ),
+              ],
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 

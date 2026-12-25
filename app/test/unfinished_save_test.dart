@@ -8,7 +8,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
@@ -311,6 +314,139 @@ void main() {
     );
   });
 
+  test(
+    'one whose file is gone leaves the list, and Keep both and Delete say so',
+    () async {
+      page().writeAsStringSync(_old);
+      temp().writeAsStringSync(_more);
+      final nb = await start();
+      final gone = throwsA(
+        isA<NotebookException>().having(
+          (e) => e.message,
+          'message',
+          'The file of this unfinished save is no longer there.',
+        ),
+      );
+      for (final act in [nb.keepUnfinishedSave, nb.deleteUnfinishedSave]) {
+        temp().writeAsStringSync(_more);
+        await nb.checkFile(page().path);
+        await nb.loadChecked();
+        await nb.unfinishedIdleForTest;
+        expect(nb.unfinishedSaves, hasLength(1));
+        temp().deleteSync();
+        await expectLater(act(temp().path), gone);
+        expect(nb.unfinishedSaves, isEmpty);
+      }
+    },
+  );
+
+  test(
+    'one whose file is gone leaves the list with the next folder check',
+    () async {
+      page().writeAsStringSync(_old);
+      temp().writeAsStringSync(_more);
+      final nb = await start();
+      expect(nb.unfinishedSaves, hasLength(1));
+      temp().deleteSync();
+      await nb.checkFolders();
+      await nb.unfinishedIdleForTest;
+      expect(nb.unfinishedSaves, isEmpty);
+    },
+  );
+
+  group(
+    'with nothing the page does not hold it is not listed, and it stays:',
+    () {
+      final moved = _more
+          .replaceFirst(RegExp(r'"order"\s*:\s*0'), '"order": 7')
+          .replaceFirst(
+            RegExp(r'"parentId"\s*:\s*null'),
+            '"parentId": "aaaaaaaaaaaaaaaa"',
+          )
+          .replaceFirst(RegExp(r'"x"\s*:\s*40'), '"x": 90');
+
+      test('only the places differ', () async {
+        expect(readPage(moved).meta.order, 7);
+        expect(readPage(moved).meta.parentId, isNotNull);
+        page().writeAsStringSync(_more);
+        temp().writeAsStringSync(moved);
+        final nb = await start();
+        expect(nb.unfinishedSaves, isEmpty);
+        expect(temp().readAsStringSync(), moved);
+        expect(page().readAsStringSync(), _more);
+      });
+
+      test('the page went on, and holds all of it', () async {
+        page().writeAsStringSync(_more);
+        temp().writeAsStringSync(_old);
+        final nb = await start();
+        expect(nb.unfinishedSaves, isEmpty);
+        expect(temp().readAsStringSync(), _old);
+      });
+
+      test('a title, a line or a word the page has not is listed', () async {
+        page().writeAsStringSync(_more);
+        temp().writeAsStringSync(moved.replaceFirst('"Plan"', '"Plan B"'));
+        temp(at: _begun + 1)
+            .writeAsStringSync(moved.replaceFirst('"first"', '"first word"'));
+        temp(at: _begun + 2).writeAsStringSync(
+          moved.replaceFirst(
+            RegExp(r'"edges"\s*:\s*\[\s*\]'),
+            '"edges": [{"id":"e1","fromNode":"00000000000000a1","toNode":"00000000000000b1","label":"why"}]',
+          ),
+        );
+        final nb = await start();
+        expect(nb.unfinishedSaves, hasLength(3));
+      });
+    },
+  );
+
+  group('one dated ahead of the clock', () {
+    int inAnHour() =>
+        DateTime.now().add(const Duration(hours: 1)).microsecondsSinceEpoch;
+
+    test('is listed once its file has stayed as it is', () async {
+      page().writeAsStringSync(_old);
+      final file = temp(at: inAnHour())..writeAsStringSync(_more);
+      final nb = w.make()..unfinishedAheadWait = Duration.zero;
+      await nb.load();
+      await nb.checkFolders();
+      await nb.unfinishedIdleForTest;
+      expect(nb.unfinishedSaves.map((u) => u.path), [file.path]);
+      await nb.keepUnfinishedSave(file.path);
+      expect(boxes('00000000000000b1'), 1);
+      expect(file.existsSync(), isFalse);
+    });
+
+    test('is left alone until then, and a save dated now always', () async {
+      page().writeAsStringSync(_old);
+      final now = DateTime.now().microsecondsSinceEpoch;
+      final files = [temp(at: inAnHour()), temp(at: inAnHour()), temp(at: now)];
+      files[0].writeAsStringSync(_more);
+      files[1].writeAsStringSync(
+        _old,
+      ); // held by the page, and still not removed
+      files[2].writeAsStringSync(_more);
+      final nb = await start();
+      await nb.checkFolders();
+      await nb.unfinishedIdleForTest;
+      expect(nb.unfinishedSaves, isEmpty);
+      expect(files.map((f) => f.existsSync()), everyElement(isTrue));
+
+      // Written on since: another computer is saving.
+      files[0].writeAsStringSync(_since);
+      files[1].deleteSync();
+      nb.unfinishedAheadWait = Duration.zero;
+      await nb.checkFolders();
+      await nb.unfinishedIdleForTest;
+      expect(nb.unfinishedSaves, isEmpty);
+      await nb.checkFolders();
+      await nb.unfinishedIdleForTest;
+      expect(nb.unfinishedSaves.map((u) => u.path), [files[0].path]);
+      expect(files[2].existsSync(), isTrue);
+    });
+  });
+
   group('Keep both', () {
     test(
       'adds the box only the save has, and both versions of one that differs',
@@ -544,7 +680,7 @@ void main() {
         expect((boxes('00000000000000b1'), boxes('00000000000000c1')), (1, 1));
         expect(w.recFiles(), isEmpty);
         expect(temp().readAsStringSync(), _more);
-        expect(nb.unfinishedSaves, hasLength(1));
+        expect(nb.unfinishedSaves, isEmpty); // the page holds its text
       },
     );
 
@@ -680,7 +816,9 @@ void main() {
       return answer;
     };
     expect(await nb.deleteUnfinishedSave(temp().path), isFalse);
-    expect(asked, [(UserQuestion.deleteUnfinishedSave, 'Plan')]);
+    final when = nb.unfinishedSaves.single.when;
+    expect(when, matches(RegExp(r'^2023-11-1[45] \d\d:\d\d$')));
+    expect(asked, [(UserQuestion.deleteUnfinishedSave, '"Plan" on $when')]);
     expect(temp().existsSync(), isTrue);
     answer = true;
     expect(await nb.deleteUnfinishedSave(temp().path), isTrue);
@@ -784,7 +922,7 @@ void main() {
     );
     final nb = await start();
     final u = nb.unfinishedSaves.single;
-    for (final said in [u.label, u.tooltip]) {
+    for (final said in [u.title, u.when, u.tooltip]) {
       expect(
         said,
         isNot(
@@ -840,10 +978,12 @@ void main() {
       }
 
       await settle();
-      expect(
-        find.textContaining('Unfinished save of "Plan", 2023-11-1'),
-        findsNWidgets(2),
-      );
+      expect(find.text('Unfinished save of'), findsNWidgets(2));
+      expect(find.text('"Plan"'), findsNWidgets(2));
+      expect(find.textContaining('2023-11-1'), findsNWidgets(2));
+      final when = nb.unfinishedSaves
+          .firstWhere((u) => u.path == file.path)
+          .when;
       expect(find.textContaining('only in the save'), findsNothing);
       expect(
         find.byKey(ValueKey('unfinished-save-keep-${file.path}')),
@@ -855,6 +995,7 @@ void main() {
         find.byKey(const ValueKey('trouble-question-deleteUnfinishedSave')),
         findsOneWidget,
       );
+      expect(find.textContaining('"Plan" on $when'), findsOneWidget);
       await t.tap(find.byKey(const ValueKey('trouble-question-cancel')));
       await settle();
       expect(file.existsSync(), isTrue);
@@ -887,4 +1028,129 @@ void main() {
       });
     },
   );
+
+  // The app's own font: the test font's letters are twice as wide.
+  Future<void> loadInter() async {
+    final inter = FontLoader('Inter');
+    for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+      inter.addFont(rootBundle.load('assets/fonts/Inter/Inter-$weight.ttf'));
+    }
+    await inter.load();
+  }
+
+  for (final (width, scale) in [
+    (1280.0, 1.0),
+    (1280.0, 2.0),
+    (390.0, 1.0),
+    (390.0, 2.0),
+  ]) {
+    testWidgets(
+      'two saves of a page with a long title are told apart by their times, $width wide, text $scale',
+      (t) async {
+        await loadInter();
+        t.view.physicalSize = Size(width, 900);
+        t.view.devicePixelRatio = 1;
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.view.reset);
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        const title = 'A long title that never fits on one line of the sidebar';
+        late Directory root;
+        late Notebook nb;
+        await t.runAsync(() async {
+          root = await Directory.systemTemp.createTemp('noted_unfinished');
+          final pages = await Directory('${root.path}/pages').create();
+          final file = '${pages.path}/$_id.canvas';
+          final first = _note(
+            '00000000000000a1',
+            'first',
+          ).replaceFirst('"height":60', '"height":300');
+          File(file).writeAsStringSync(_page([first], title: title));
+          for (final minutes in [0, 1]) {
+            File('$file.${_begun + minutes * 60000000}-0.tmp')
+                .writeAsStringSync(
+                  _page([
+                    first,
+                    _note('00000000000000b1', 'later $minutes'),
+                  ], title: title),
+                );
+          }
+          nb = Notebook(
+            PageStore(pages),
+            buildModules(),
+            saveDelay: Duration.zero,
+            bindersFile: File('${root.path}/binders.json'),
+            recoveryDirectory: Directory('${root.path}/recovery'),
+            folderCheckInterval: Duration.zero,
+          );
+          await nb.load();
+          await nb.unfinishedIdleForTest;
+        });
+        await t.pumpWidget(NotedApp(notebook: nb));
+        await t.pumpAndSettle();
+        if (width < 700) {
+          await t.tap(find.byKey(const ValueKey('sidebar-menu')));
+          await t.pumpAndSettle();
+        }
+        final muted = Theme.of(t.element(find.byType(Scaffold).first))
+            .colorScheme
+            .onSurfaceVariant;
+        final wrong = <String>[], times = <String>{};
+        for (final u in nb.unfinishedSaves) {
+          final row = find.byKey(ValueKey('unfinished-save-${u.path}'));
+          final time = RegExp(r'\d{4}-\d\d-\d\d \d\d:\d\d$');
+          var whole = false;
+          for (final p in t.renderObjectList<RenderParagraph>(
+            find.descendant(of: row, matching: find.byType(RichText)),
+          )) {
+            final text = p.text.toPlainText();
+            final color = p.text.style?.color;
+            if (text.contains('save') || text.contains('title')) {
+              if (color != muted) wrong.add('$text is $color');
+            }
+            final at = time.firstMatch(text);
+            if (at == null) continue;
+            times.add(at[0]!);
+            whole =
+                !p.didExceedMaxLines &&
+                p
+                    .getBoxesForSelection(
+                      TextSelection(baseOffset: at.start, extentOffset: at.end),
+                    )
+                    .isNotEmpty;
+          }
+          if (!whole) wrong.add('${u.path}: the time is cut');
+        }
+        final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        await mouse.moveTo(const Offset(1, 1));
+        await t.pumpAndSettle(); // rows are lower with a mouse
+        for (final u in nb.unfinishedSaves) {
+          await mouse.moveTo(
+            t.getCenter(find.byKey(ValueKey('unfinished-save-${u.path}'))),
+          );
+          for (var i = 0; i < 4; i++) {
+            await t.pump(const Duration(milliseconds: 500));
+          }
+          final tip = t.getRect(find.text(u.tooltip));
+          for (final act in ['keep', 'delete']) {
+            final button = t.getRect(
+              find.byKey(ValueKey('unfinished-save-$act-${u.path}')),
+            );
+            if (tip.overlaps(button)) {
+              wrong.add('the explanation $tip covers $act $button');
+            }
+          }
+        }
+        await mouse.removePointer();
+        await t.pumpWidget(const SizedBox());
+        await settleSaves(t, nb);
+        await t.runAsync(() async {
+          nb.dispose();
+          await deleteTestFolder(root);
+        });
+        expect(wrong, isEmpty);
+        expect(times, hasLength(2));
+      },
+    );
+  }
 }

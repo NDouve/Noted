@@ -403,7 +403,8 @@ enum UserQuestion {
   discardHeldAiWrite,
 
   /// Deleting a page save that was never finished, from its row under "Can't
-  /// open". True: delete.
+  /// open". The question is given the title in quotes with the date and time,
+  /// for two saves of one page can be listed. True: delete.
   deleteUnfinishedSave,
 }
 

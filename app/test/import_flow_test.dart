@@ -144,6 +144,22 @@ void main() {
     await w.close(t);
   });
 
+  testWidgets('a picture that is not added is named with the reason', (t) async {
+    final w = await open(t);
+    final cut = await t.runAsync(() => write(w, 'cut.png', _png.sublist(0, 30)));
+    final words = await t.runAsync(() => write(w, 'words.png', utf8.encode('not a picture')));
+    final d = drop(t, w, [cut!, words!]);
+    await until(t, d.done);
+    final made = boxes(w).length;
+    await w.close(t);
+    expect(made, 0);
+    expect(
+      notices.last,
+      '"cut.png" could not be added: the picture is damaged. '
+      '"words.png" could not be added: it is not a picture Noted can read.',
+    );
+  });
+
   testWidgets('a read-only page takes nothing and asks nothing', (t) async {
     final w = await open(t);
     w.nb.current!.readOnly = true;

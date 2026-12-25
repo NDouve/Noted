@@ -726,8 +726,8 @@ void main() {
     await t.pump();
     expect(boxes().map((b) => b.typeId), [ImageCodec.id]);
     expect(store.notices, [
-      '"cut.png" could not be read as a picture.',
-      '"words.jpg" could not be read as a picture.',
+      '"cut.png" could not be added: the picture is damaged.',
+      '"words.jpg" could not be added: it is not a picture Noted can read.',
     ]);
   });
 

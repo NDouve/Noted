@@ -357,7 +357,7 @@ class PageCanvasState extends State<PageCanvas>
     // Modules round the corner to whole units.
     if ((at.rect.center - given).distance > 1) return at;
     final free = freePlaceFor(_c.page, at, view: _seenSize);
-    if (free != at) _panTo(box.id);
+    if (free != at || _startsOutside(free)) _panTo(box.id);
     return free;
   }
 
@@ -401,6 +401,13 @@ class PageCanvasState extends State<PageCanvas>
     final view = Offset.zero & g.viewport;
     final fits = screen.width <= view.width && screen.height <= view.height;
     if (fits || !screen.overlaps(view)) _panTo(id);
+  }
+
+  // Whether the start of a box at [b] is left of or above the view: one larger
+  // than the view, centred in it.
+  bool _startsOutside(Bounds b) {
+    final at = _view?.toScreen(b.rect.topLeft);
+    return at != null && (at.dx < 0 || at.dy < 0);
   }
 
   // How much of the page the view shows, in page units.
@@ -468,7 +475,7 @@ class PageCanvasState extends State<PageCanvas>
       size.height,
     );
     final free = freePlaceFor(t.controller.page, at, view: _seenSize);
-    if (first && free != at) _panTo(box.id);
+    if (first && (free != at || _startsOutside(free))) _panTo(box.id);
     return box.withBounds(free);
   }
 

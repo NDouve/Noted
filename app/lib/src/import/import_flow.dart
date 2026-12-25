@@ -7,8 +7,10 @@ import 'dart:io' show FileSystemException, Platform;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:noted_box_attachments/noted_box_attachments.dart' show imageExtensions, imageSize, unreadablePictureNotice;
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show AttachmentStorage, FlowFileRefused, decodeFlowFile, embedLimitBytes;
+import 'package:noted_core/noted_core.dart'
+    show AttachmentStorage, FlowFileRefused, decodeFlowFile, embedLimitBytes, normalizedExtension;
 
 import '../device_storage.dart' show isMobilePlatform;
 import 'convert.dart';
@@ -250,6 +252,12 @@ Future<bool> _importFile(
   }
   final r = await canvas.insertImportInto(target, [IncomingFile(s.name, bytes)], module: module, stopNotice: stopText());
   if (r.stopped) return true;
+  // The box's own notice of a picture is replaced by the ones of the import.
+  final picture = imageExtensions.contains(normalizedExtension(s.name)) && module == null;
+  if (r.failed.isNotEmpty && picture && await imageSize(bytes) == null) {
+    notices.add(unreadablePictureNotice(s.name, bytes));
+    return false;
+  }
   _noteFailures(r, s.name, notices);
   return false;
 }

@@ -53,7 +53,7 @@ ConvertedNotes convertToNotesNow(ImportFormat format, String name, Uint8List byt
           for (final b in blocks)
             ...splitNoteTable(b, maxCells: limits.noteCells, maxBytes: limits.noteBytes),
         ], [
-          if (left.isNotEmpty) '"$name": left out ${left.join('; ')}.',
+          if (left.isNotEmpty) leftOutNotice(name, left),
           if (malformed) notUtf8Notice(name),
         ]);
       case ImportFormat.word:
@@ -163,7 +163,7 @@ ConvertedSheets convertToSheetsNow(ImportFormat format, String name, Uint8List b
     return ConvertedSheets(
       sheets: sheets,
       notices: [
-        if (parts.isNotEmpty) '"$name": left out ${parts.join('; ')}.',
+        if (parts.isNotEmpty) leftOutNotice(name, parts),
         if (long) '"$name": long cells were shortened.',
         ?plainFormatsNotice(name, all),
         ?split,

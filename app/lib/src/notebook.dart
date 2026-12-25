@@ -18386,9 +18386,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Set<String> _pageTemps = {};
   final Set<String> _pageTempAsides = {};
   final Set<String> _pageCopies = {};
+  final Map<String, _AheadTemp> _aheadTemps = {};
+
+  /// How long a page temp dated ahead of the clock stays as it is before it is
+  /// taken for an unfinished save, and not for one another computer is making.
+  @visibleForTesting
+  Duration unfinishedAheadWait = const Duration(minutes: 1);
   final Map<String, _SeenPage> _seenPages = {};
   List<_Unfinished> _unfinishedSaves = const [];
   final Map<String, Future<void>> _unfinishedRuns = {}, _unfinishedWaiting = {};
+  final Set<Future<void>> _unfinishedLooks = {};
   bool _keepingUnfinished = false;
 
   Future<void> _recoverPendingInner({String? onlyLoc}) async {
@@ -20855,6 +20862,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _dropStalePins(st);
     // Originals to look at once the folder's lock is released (E2).
     final lookAt = <String>[];
+    void Function()? look;
     return _underFolderLock(st, gate: false, () async {
       var verdict = BinderVerdict.none;
       Binder? other;
@@ -20960,17 +20968,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           }
         }
       }
-      // Last: nothing above may be parted from the scan it goes by.
-      if (_mayTouch(st.directory.path)) {
-        await _findUnfinished(st, sweep: maySweep && _sweepOff == 0 && (opening || !_heldAt(s?.path ?? '')), expect: expect);
-        entries.removeWhere(_tempWasPutBack);
-      }
+      look = () => _lookAfterScan(st, maySweep: () => maySweep && _sweepOff == 0 && !_heldAt(s?.path ?? ''), expect: expect);
       return (entries: entries, verdict: verdict, other: other);
     }).then((r) {
       if (!_disposed) {
         for (final o in lookAt) {
           _spawnOutside(() => unawaited(checkFile(o)));
         }
+        if (look case final look?) _spawnOutside(look);
       }
       return r;
     });
@@ -25601,6 +25606,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!_disposed) await _strayCheck(); // O
     if (!_disposed) await _retryOwed(); // what an Undo could not put back (in this session)
     if (!_disposed) await _scanAside(); // kept attachments of listed pages
+    if (!_disposed) await _checkUnfinished();
   }
 
   // Whether the checked binder [b], disabled for want of its file, is to be read
