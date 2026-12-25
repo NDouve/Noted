@@ -62,6 +62,8 @@ String markOf(OneDriveAccount a) => contentHash(utf8.encode(jsonEncode([a.accoun
 /// nothing in its folder is written, the lock included.
 OneDriveAccount? readAccount(String dir) {
   final copy = Directory.systemTemp.createTempSync('noted');
+  // The check below wants it for its owner only, and it isn't made so everywhere.
+  if (!Platform.isWindows) Process.runSync('chmod', ['700', copy.path]);
   try {
     // The heads first: a change that comes in between is then a row without its head,
     // which the store takes. Both names are what is copied, never the sign-in's file.

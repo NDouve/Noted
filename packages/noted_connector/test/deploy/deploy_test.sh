@@ -829,6 +829,8 @@ removes() {
   ends 0
   says 'Already removed.'
   # Back again, on the same data.
+  # Two backups in one second would have one name.
+  /bin/sleep 1.1
   IN="$TOKEN
 " && noted install
   ends 0
