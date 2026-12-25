@@ -156,12 +156,15 @@ extension NotebookUnfinishedSaves on Notebook {
 
   // Lists the page temps of [st]'s folder, in the scan's turn at it, and the names
   // of the page's copies. [sweep]: a temp whose own delete was cut short is put
-  // back first, under the coordination the scan decided with.
+  // back first, under the coordination the scan decided with. After the scan's own
+  // work, never before it, and not at all once the notebook is disposed: a scan
+  // held up here would go on to make the folder or sweep it when it has ended.
   Future<void> _findUnfinished(
     PageStore st, {
     required bool sweep,
     required CoordinationCheck expect,
   }) async {
+    if (_disposed) return;
     final dir = st.directory;
     final before = _unfinishedBefore;
     bool ours(String name) {
@@ -179,9 +182,11 @@ extension NotebookUnfinishedSaves on Notebook {
           expect: expect,
           stillAllowed: () => !_disposed,
         );
+        if (_disposed) return;
       }
       if (await dir.exists()) {
         await for (final f in dir.list(followLinks: false)) {
+          if (_disposed) return;
           if (f is! File) continue;
           final name = _nameOfFile(f.path);
           if (ours(name)) {
@@ -210,6 +215,17 @@ extension NotebookUnfinishedSaves on Notebook {
       if (now.isNotEmpty) all.addAll(now);
     }
   }
+
+  // Whether [e], listed by a scan as left over, is a page temp's set-aside file
+  // that was put back since.
+  bool _tempWasPutBack(PageEntry e) =>
+      e is UnreadablePage &&
+      _setAsideName.hasMatch(_nameOfFile(e.path)) &&
+      _pageTempName.hasMatch(
+        _nameOfFile(e.path).replaceFirst(_setAsideName, ''),
+      ) &&
+      FileSystemEntity.typeSync(e.path, followLinks: false) ==
+          FileSystemEntityType.notFound;
 
   static String _nameOfFile(String path) => path.split(RegExp(r'[\\/]')).last;
 

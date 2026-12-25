@@ -612,6 +612,27 @@ void main() {
       );
     }
 
+    test('a scan held in a sweep does not make the folder again once the notebook is disposed', () async {
+      page().writeAsStringSync(_old);
+      final nb = await start();
+      final reached = Completer<void>(), release = Completer<void>();
+      debugSweepExists = () async {
+        if (reached.isCompleted) return;
+        reached.complete();
+        await release.future;
+      };
+      addTearDown(() => debugSweepExists = null);
+      final scan = nb
+          .scanLocationForTest('')
+          .then<void>((_) {}, onError: (Object _) {});
+      await reached.future;
+      w.crash(nb);
+      w.pages.deleteSync(recursive: true);
+      release.complete();
+      await scan;
+      expect(w.pages.existsSync(), isFalse);
+    });
+
     test('a folder that answers slowly holds up neither the first page nor another folder', () async {
       page().writeAsStringSync(_since);
       final first = await start();
