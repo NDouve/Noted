@@ -15,6 +15,9 @@ import 'scroll_cue.dart';
 const int _shownCharacters = 200;
 const int _shownLines = 3;
 
+// The share of the height above the keyboard that a notice's text may take.
+const double _mostOfRoom = 0.4;
+
 /// Says [message] about [text] the user typed, whose only copy may be here. The
 /// notice stays until the user closes it or presses Copy, which puts all of [text]
 /// on the clipboard. Under a [NotedMessenger] it makes way for every other bar and
@@ -24,17 +27,27 @@ void showTypedTextNotice(ScaffoldMessengerState? messenger, {required String mes
   if (messenger == null || !messenger.mounted) return;
   final shown = text.characters.length > _shownCharacters ? '${text.characters.take(_shownCharacters)}…' : text;
   final bar = SnackBar(
-    key: const ValueKey('typed-text-notice'),
+    // Its own: the next notice would take over the state of a pressed Copy.
+    key: UniqueKey(),
     persist: true,
     showCloseIcon: true,
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(message),
-        if (text.isNotEmpty)
-          Text(shown, key: const ValueKey('typed-text-shown'), maxLines: _shownLines, overflow: TextOverflow.ellipsis),
-      ],
+    content: Builder(
+      key: const ValueKey('typed-text-notice'),
+      builder: (context) => ConstrainedBox(
+        // Large text over an open keyboard scrolls: Copy and Close stay in sight.
+        constraints: BoxConstraints(maxHeight: (MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom) * _mostOfRoom),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(message),
+              if (text.isNotEmpty)
+                Text(shown, key: const ValueKey('typed-text-shown'), maxLines: _shownLines, overflow: TextOverflow.ellipsis),
+            ],
+          ),
+        ),
+      ),
     ),
     action: text.isEmpty
         ? null

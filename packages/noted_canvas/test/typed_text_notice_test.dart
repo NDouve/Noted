@@ -6,6 +6,7 @@
 // done with it, and copies all of the text.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -13,7 +14,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 void main() {
   final notice = find.byKey(const ValueKey('typed-text-notice'));
 
-  Future<ScaffoldMessengerState> show(WidgetTester t, String text, {double scale = 1}) async {
+  Future<ScaffoldMessengerState> show(WidgetTester t, String text, {double scale = 1, String message = 'Not saved.'}) async {
     t.view.physicalSize = const Size(390, 844);
     t.view.devicePixelRatio = 1;
     t.platformDispatcher.textScaleFactorTestValue = scale;
@@ -21,7 +22,7 @@ void main() {
     addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
     await t.pumpWidget(MaterialApp(theme: notedThemeData(Brightness.light), builder: (_, child) => NotedMessenger(child: child!), home: const Scaffold()));
     final messenger = t.state<ScaffoldMessengerState>(find.byType(NotedMessenger));
-    showTypedTextNotice(messenger, message: 'Not saved.', text: text);
+    showTypedTextNotice(messenger, message: message, text: text);
     await t.pumpAndSettle();
     return messenger;
   }
@@ -80,6 +81,38 @@ void main() {
       await t.pumpAndSettle();
     }
     expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('Copy works on each of two notices, one after the other', (t) async {
+    final copied = clipboard(t);
+    final messenger = await show(t, 'one');
+    showTypedTextNotice(messenger, message: 'Not saved.', text: 'two');
+    Color? accent() => t.renderObject<RenderParagraph>(find.text('Copy')).text.style?.color;
+    final first = accent();
+    for (final text in ['one', 'two']) {
+      expect(find.text(text), findsOneWidget);
+      expect(accent(), first);
+      await t.tap(find.text('Copy'));
+      await t.pumpAndSettle();
+    }
+    expect(copied, ['one', 'two']);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('large text over an open keyboard: the notice stays on screen, with Copy and Close in sight', (t) async {
+    final copied = clipboard(t);
+    final long = 'x = 1 + 2 ' * 100;
+    t.view.viewInsets = const FakeViewPadding(bottom: 336);
+    await show(t, long, scale: 2, message: 'This note was changed elsewhere, so cancelling left it as it is now. You typed:');
+    expect(t.takeException(), isNull);
+    // Material's own box: a tall bar reached above the top.
+    expect(t.getRect(find.byType(SnackBar)).top, greaterThan(100));
+    expect(t.getRect(find.byType(SnackBar)).bottom, lessThanOrEqualTo(844 - 336));
+    expect(find.textContaining('This note was').hitTestable(at: const Alignment(-0.95, -0.95)), findsOneWidget);
+    expect(find.byIcon(Icons.close).hitTestable(), findsOneWidget);
+    await t.tap(find.text('Copy').hitTestable());
+    await t.pumpAndSettle();
+    expect(copied, [long]);
   });
 
   testWidgets('a clear drops the bars that wait, never a notice', (t) async {
