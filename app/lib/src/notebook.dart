@@ -9782,6 +9782,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw const NotebookException('Noted is still loading its binder list. Try again in a moment.');
     }
     unawaited(retrySettings());
+    // A damaged list stays so until the file is put right: trying again is no help
+    // (one that is being looked for, or was read since, is).
+    final f = bindersFile;
+    if (held == _SettingsHold.damaged && _absentSince == null && !_adoptBlocked && f != null) {
+      throw NotebookException(
+        isMobilePlatform
+            ? "Noted can't read its binder list, so binders and extra page folders can't be added or removed."
+            : "Noted's binder list (binders.json in ${f.parent.path}) is damaged, so binders and extra page folders "
+                  "can't be added or removed. Your binder and page folders are not changed. Put back a readable copy "
+                  'of the file, or delete it to start a new list and open your binders again.',
+      );
+    }
     throw const NotebookException("Noted can't read its binder list right now. Try again in a moment.");
   }
 
