@@ -2918,6 +2918,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   int _renameSeq = 0;
   // The rename of a binder's folder that runs now (one at a time, see [_renameBinderFolder]).
   _FolderRename? _renaming;
+  // A folder found again that is being listed where it is now.
+  Completer<void>? _relisting;
   // Binders whose folder may be named after their title now, by id, and those being tried.
   final Set<String> _renameWanted = {};
   final Set<String> _renameRuns = {};
@@ -4756,10 +4758,38 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   AiAccess? ownAiAccess(String id) =>
       ((id == currentId ? _current?.page.meta : null) ?? _metas[id])?.aiAccess;
 
+  // A setting the user chose is saved, or the user is told (BF2-1): while a
+  // binder's folder is moved or listed again its setter waits, then looks the
+  // page or binder up again.
+
+  // Where page [id] is, for a setting. A page that isn't listed any more throws.
+  String _locToSet(String id) {
+    if (!_disposed) {
+      if (_loc[id] case final loc?) return loc;
+      if (_current?.page.id == id) return _standalone;
+    }
+    throw const NotebookException('That page is not available, so the change was not saved.');
+  }
+
+  // The binder a setting was chosen for in the folder [path], wherever it is now;
+  // [id] is its id before any wait. Null in a pull-only root, where settings are
+  // read only and the view says so. One that can't be written throws.
+  BinderSection? _binderToSet(String path, String? id) {
+    final at = id == null || _binderIds[_key(path)] == id ? _whereNow(path, id) : _binderWithId(id)?.path;
+    if (at != null && _pullOnly(at)) return null;
+    final s = _disposed || at == null ? null : _binders[at];
+    if (s == null || s.binder == null || !s.available) {
+      throw const NotebookException('That binder is not available, so the change was not saved.');
+    }
+    if (_isLocked(s.path)) throw NotebookException(_lockedMessage(s.path));
+    return s;
+  }
+
   /// Sets page [id]'s own AI choice (null: follow the parent). Only the
   /// header changes.
   Future<void> setAiAccess(String id, AiAccess? value) async {
-    final loc = _loc[id] ?? _standalone;
+    if (folderMoveEnd != null) await _folderMoved();
+    final loc = _locToSet(id);
     _assertWritable(loc);
     final c = _current;
     if (c != null && c.page.id == id) {
@@ -4998,9 +5028,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Sets binder [path]'s AI choice (null: the app default, Guarded), which
   /// its pages follow and may only tighten.
   Future<void> setBinderAiAccess(String path, AiAccess? value) async {
-    final s = _binders[path];
-    final b = s?.binder;
-    if (s == null || b == null || !s.available || _isLocked(path)) return;
+    final binderId = _binderIds[_key(path)];
+    if (folderMoveEnd != null) await _folderMoved();
+    final s = _binderToSet(path, binderId);
+    if (s == null) return;
+    final b = s.binder!;
     final next = b.withAiAccess(value);
     if (identical(next, b)) return;
     await _queueSetting(
@@ -5048,7 +5080,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Sets page [id]'s own choice for [typeId] (null: inherit). Only the
   /// header changes; boxes of the type stay as they are.
   Future<void> setBoxType(String id, String typeId, bool? allowed) async {
-    final loc = _loc[id] ?? _standalone;
+    if (folderMoveEnd != null) await _folderMoved();
+    final loc = _locToSet(id);
     _assertWritable(loc);
     final c = _current;
     if (c != null && c.page.id == id) {
@@ -5075,9 +5108,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Sets binder [path]'s choice for [typeId] (null: no choice, so allowed),
   /// which its pages follow and may only tighten.
   Future<void> setBinderBoxType(String path, String typeId, bool? allowed) async {
-    final s = _binders[path];
-    final b = s?.binder;
-    if (s == null || b == null || !s.available || _isLocked(path)) return;
+    final binderId = _binderIds[_key(path)];
+    if (folderMoveEnd != null) await _folderMoved();
+    final s = _binderToSet(path, binderId);
+    if (s == null) return;
+    final b = s.binder!;
     final next = b.withBoxType(typeId, allowed);
     if (identical(next, b)) return;
     await _queueSetting(
@@ -5130,7 +5165,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// changes; existing boxes keep their files where they are (see
   /// [convertAttachments]).
   Future<void> setAttachmentStorage(String id, AttachmentStorage? value) async {
-    final loc = _loc[id] ?? _standalone;
+    if (folderMoveEnd != null) await _folderMoved();
+    final loc = _locToSet(id);
     _assertWritable(loc);
     final c = _current;
     if (c != null && c.page.id == id) {
@@ -5154,9 +5190,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Sets binder [path]'s "Store images and files" choice, which its pages
   /// follow unless they have their own.
   Future<void> setBinderAttachmentStorage(String path, AttachmentStorage value) async {
-    final s = _binders[path];
-    final b = s?.binder;
-    if (s == null || b == null || !s.available || _isLocked(path)) return;
+    final binderId = _binderIds[_key(path)];
+    if (folderMoveEnd != null) await _folderMoved();
+    final s = _binderToSet(path, binderId);
+    if (s == null) return;
+    final b = s.binder!;
     if (b.attachmentStorage == value) return;
     await _queueSetting(s, 'images and files', (x) => x.withAttachmentStorage(value));
   }
@@ -6011,7 +6049,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   Future<void> rename(String id, String title) async {
-    _assertWritable(_loc[id] ?? _standalone);
+    if (folderMoveEnd != null) await _folderMoved();
+    _assertWritable(_locToSet(id));
     final c = _current;
     if (c != null && c.page.id == id) {
       c.updateMeta(c.page.meta.withTitle(title));
@@ -6033,7 +6072,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// controller (one undo step, autosaved); another page is loaded, changed
   /// in its header only, and saved.
   Future<void> setBackground(String id, PageBackground background) async {
-    _assertWritable(_loc[id] ?? _standalone);
+    if (folderMoveEnd != null) await _folderMoved();
+    _assertWritable(_locToSet(id));
     final c = _current;
     if (c != null && c.page.id == id) {
       c.setBackground(background);
@@ -6060,7 +6100,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// autosaved, and reflowed); another page is loaded, changed in its header
   /// only, and saved: it reflows when it is opened.
   Future<void> setManagedLayout(String id, bool managed) async {
-    _assertWritable(_loc[id] ?? _standalone);
+    if (folderMoveEnd != null) await _folderMoved();
+    _assertWritable(_locToSet(id));
     final c = _current;
     if (c != null && c.page.id == id) {
       c.setManaged(managed);

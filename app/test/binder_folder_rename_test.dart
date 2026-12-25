@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show TargetPlatform, ValueNotifier, debugDefaultTargetPlatformOverride;
+import 'package:flutter/material.dart' show MaterialApp, Scaffold, Size, SizedBox, ValueKey;
 import 'package:flutter/services.dart' show Uint8List;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
@@ -20,6 +21,7 @@ import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/notebook_link_host.dart';
 import 'package:noted/src/save_trouble.dart';
+import 'package:noted/src/settings_panel.dart';
 import 'package:noted_canvas/noted_canvas.dart' show NotedLinkResult;
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
@@ -1163,6 +1165,152 @@ void main() {
     });
   });
 
+  group('a setting chosen while the folder moves', () {
+    // Holds the app's own rename, or the finding of a folder renamed elsewhere,
+    // once the list has moved and before the binder is read again.
+    Future<({Completer<void> go, Future<void>? look})> unlisted(Notebook nb, String path, String how) async {
+      final go = Completer<void>(), held = Completer<void>();
+      nb.binderHook = (point, _) async {
+        if (held.isCompleted || point != (how == 'own' ? 'rename-moved' : 'parsed')) return;
+        held.complete();
+        await go.future;
+      };
+      Future<void>? look;
+      if (how == 'own') {
+        await nb.updateBinder(path, title: 'Work');
+      } else {
+        Directory(path).renameSync(at('Elsewhere'));
+        look = nb.checkFolders();
+      }
+      await held.future;
+      return (go: go, look: look);
+    }
+
+    Future<({Notebook nb, String path, String page, String type})> closed() async {
+      final nb = await started();
+      final b = await nb.createBinder();
+      final page = await nb.createPage(binderPath: b.path);
+      await nb.setAiAccess(page, AiAccess.open);
+      await nb.open(standalone(nb));
+      await nb.flush();
+      return (nb: nb, path: b.path, page: page, type: nb.switchableBoxTypes.first);
+    }
+
+    // Each setter and whether the value it set is in the files afterwards.
+    final settings = <String, ({Future<void> Function(Notebook, String page, String binder, String type) set, bool Function(NotedPage, Binder, String type) saved})>{
+      'page AI access': (set: (nb, p, b, t) => nb.setAiAccess(p, AiAccess.guarded), saved: (p, b, t) => p.meta.aiAccess == AiAccess.guarded),
+      'page box type': (set: (nb, p, b, t) => nb.setBoxType(p, t, false), saved: (p, b, t) => p.meta.boxTypeChoice(t) == false),
+      'page attachment storage': (
+        set: (nb, p, b, t) => nb.setAttachmentStorage(p, AttachmentStorage.embedded),
+        saved: (p, b, t) => p.meta.attachmentStorage == AttachmentStorage.embedded,
+      ),
+      'page background': (
+        set: (nb, p, b, t) => nb.setBackground(p, PageBackground.graph),
+        saved: (p, b, t) => p.meta.background == PageBackground.graph,
+      ),
+      'page layout': (set: (nb, p, b, t) => nb.setManagedLayout(p, true), saved: (p, b, t) => p.meta.isManaged),
+      'page title': (set: (nb, p, b, t) => nb.rename(p, 'Kept'), saved: (p, b, t) => p.meta.title == 'Kept'),
+      'binder AI access': (set: (nb, p, b, t) => nb.setBinderAiAccess(b, AiAccess.guarded), saved: (p, b, t) => b.aiAccess == AiAccess.guarded),
+      'binder box type': (set: (nb, p, b, t) => nb.setBinderBoxType(b, t, false), saved: (p, b, t) => b.boxTypeChoice(t) == false),
+      'binder attachment storage': (
+        set: (nb, p, b, t) => nb.setBinderAttachmentStorage(b, AttachmentStorage.embedded),
+        saved: (p, b, t) => b.attachmentStorage == AttachmentStorage.embedded,
+      ),
+    };
+
+    Future<void> check(Notebook nb, String page, String type, String what) async {
+      await settled(nb);
+      final now = nb.binders.single;
+      final saved = readPage(File('${now.path}$sep$page.canvas').readAsStringSync());
+      final binder = Binder.parse(File('${now.path}$sep$binderFileName').readAsStringSync());
+      expect(settings[what]!.saved(saved, binder, type), isTrue, reason: '$what vanished');
+    }
+
+    for (final how in ['own', 'found']) {
+      for (final what in settings.keys) {
+        test('$what is saved where the binder is then ($how)', () async {
+          final w = await closed();
+          final h = await unlisted(w.nb, w.path, how);
+          // What an open dialog passes: the page id, the binder's folder as listed now.
+          final done = settings[what]!.set(w.nb, w.page, w.nb.binders.single.path, w.type);
+          done.ignore();
+          await pumpEventQueue();
+          h.go.complete();
+          await h.look;
+          await done;
+          await check(w.nb, w.page, w.type, what);
+        });
+      }
+    }
+
+    for (final what in ['page AI access', 'binder AI access']) {
+      test('$what is refused with a message when the binder is gone after the move', () async {
+        final w = await closed();
+        final h = await unlisted(w.nb, w.path, 'own');
+        final done = settings[what]!.set(w.nb, w.page, w.nb.binders.single.path, w.type);
+        done.ignore();
+        File('${at('Work')}$sep$binderFileName').deleteSync();
+        h.go.complete();
+        await expectLater(done, throwsA(isA<NotebookException>()));
+      });
+    }
+
+    for (final what in ['binder AI access', 'binder box type', 'binder attachment storage']) {
+      test('$what chosen right after the folder moved, before the list did, is saved', () async {
+        final w = await closed();
+        final coordinator = _AfterMove(w.path);
+        registerCoordinator(root.resolveSymbolicLinksSync(), coordinator);
+        addTearDown(() => unregisterCoordinator(root.resolveSymbolicLinksSync()));
+        await w.nb.updateBinder(w.path, title: 'Work');
+        await coordinator.moved.future;
+        final done = settings[what]!.set(w.nb, w.page, w.path, w.type);
+        done.ignore();
+        coordinator.go.complete();
+        await done;
+        await check(w.nb, w.page, w.type, what);
+      });
+    }
+
+    testWidgets('the Guarded chip tapped while the folder moves is saved', (t) async {
+      late ({Notebook nb, String path, String page, String type}) w;
+      late Completer<void> go;
+      t.view.physicalSize = const Size(1600, 2400);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.runAsync(() async {
+        w = await closed();
+      });
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: SettingsPanel.page(notebook: w.nb, pageId: w.page))));
+      await t.runAsync(() async {
+        go = (await unlisted(w.nb, w.path, 'own')).go;
+      });
+      await t.tap(find.byKey(const ValueKey('settings-ai-guarded')));
+      await t.runAsync(() async {
+        go.complete();
+        await realIoUntil(() => !w.nb.renamingForTest, 'the rename to end');
+        await w.nb.flush();
+      });
+      bool guarded() => readPage(File('${at('Work')}$sep${w.page}.canvas').readAsStringSync()).meta.aiAccess == AiAccess.guarded;
+      await settleNotebooks(tester: t, notebooks: [w.nb]);
+      expect(t.takeException(), isNull);
+      expect(guarded(), isTrue, reason: 'the choice vanished');
+      await t.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null; // checked before tearDown
+    });
+
+    test('a link followed while a folder renamed elsewhere is listed again opens the page', () async {
+      final w = await closed();
+      final h = await unlisted(w.nb, w.path, 'found');
+      final host = NotebookLinkHost(w.nb, reveals: ValueNotifier(null));
+      final followed = host.open(NotedLink(NotedLinkKind.page, w.page));
+      await pumpEventQueue();
+      h.go.complete();
+      await h.look;
+      expect(await followed, NotedLinkResult.opened);
+      expect(w.nb.currentId, w.page);
+    });
+  });
+
   test('a folder another device renames is found on the watcher event, with no check', () async {
     // Away since before the start, so no watcher of its own folder can end and ask for a check.
     final before = await started();
@@ -1314,5 +1462,24 @@ class _Refuser implements StorageCoordinator {
   Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) {
     if (refuse(write)) throw StorageBusy(StorageBusyReason.coordination, const []);
     return body();
+  }
+}
+
+// Holds the first move of a folder after the system has made it, before the
+// caller hears of it.
+class _AfterMove implements StorageCoordinator {
+  _AfterMove(this.from);
+
+  final String from;
+  final Completer<void> moved = Completer<void>(), go = Completer<void>();
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    final r = await body();
+    if (!moved.isCompleted && write.intents.any((i) => i.kind == CoordinationKind.move && i.path == from)) {
+      moved.complete();
+      await go.future;
+    }
+    return r;
   }
 }
