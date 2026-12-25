@@ -59,8 +59,8 @@ void main() {
       expect(parseDecimalText(text), isNull, reason: text);
     }
     // However long, it isn't turned into a number to find out.
-    expect(_bytes('1' * 401), isNull);
-    expect(parseDecimalText('1' * 401), isNull);
+    expect((_bytes('0' * 400), _bytes('0' * 401)), (0, null));
+    expect((parseDecimalText('0' * 400), parseDecimalText('0' * 401)), (0, null));
   });
 
   test('whole numbers are digits only, up to a highest', () {

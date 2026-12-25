@@ -69,6 +69,9 @@ void main() {
         ]);
       }
     }
+    joiner.endPart('0', '');
+    // All but the corner that no triangle has.
+    expect(joiner.finish(ModelFormat.stl, null, {}).vertexCount, (side + 1) * (side + 1) - 1);
     // Three corners each; a table at most half full needs about 1.5 looks.
     expect(joiner.probes, lessThan(2 * 3 * side * side));
   });

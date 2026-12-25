@@ -23,17 +23,17 @@ const int _record = 50;
 ModelMesh readStl(Uint8List bytes, ModelLimits limits, {ModelReadMeter? meter}) {
   checkFileLength(bytes.length, limits.stlBytes);
   if (bytes.isEmpty) throw const ImportException('is empty');
-  final count = bytes.length < _head ? null : ByteData.sublistView(bytes).getUint32(80, Endian.little);
-  // The length decides: a binary file can begin with "solid" as well.
-  if (count != null && _head + _record * count == bytes.length) return _readBinary(bytes, count, limits, meter);
   if (_isText(bytes)) return _TextStl(bytes, limits, meter).read();
-  if (count == null) throw const ImportException('isn’t an STL file');
+  if (bytes.length < _head) throw const ImportException('isn’t an STL file');
+  final count = ByteData.sublistView(bytes).getUint32(80, Endian.little);
   if (_head + _record * count > bytes.length) throw const ImportException('is cut off');
   return _readBinary(bytes, count, limits, meter);
 }
 
-/// Whether the file is text: it begins with "solid", and has none of the zeros
-/// that a binary header or count has.
+/// Whether the file is text: it begins with "solid", as a binary one can too,
+/// but has no zero in its first 84 bytes. A binary file always has one there: a
+/// count without any is of 16,843,009 triangles or more, and such a file is
+/// longer than any cap.
 bool _isText(Uint8List bytes) {
   final tokens = _Tokens(bytes, null);
   if (!tokens.next() || !tokens.isWord('solid')) return false;
