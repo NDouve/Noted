@@ -1068,20 +1068,19 @@ void _cases(RemoteKind kind) {
       });
     }
 
-    renameTest('into a folder already here with its binder file, the old page a link to the one there: no record is taken over for it', () async {
+    renameTest('into a folder already here with its binder file, the old page a hard link to the one there: no record is taken over for it', () async {
       seedBinder();
       await h.round();
       h.remote.rename('Noted/B1', 'B2');
       h.write('B2/noted-binder.json', '{}');
       h.write('B2/b.canvas', 'B');
       h.file('B1/b.canvas').deleteSync();
-      try {
-        Link(h.path('B1/b.canvas')).createSync(h.path('B2/b.canvas'));
-      } on FileSystemException {
-        markTestSkipped('links can not be made here');
+      if (Platform.isWindows || Process.runSync('ln', [h.path('B2/b.canvas'), h.path('B1/b.canvas')]).exitCode != 0) {
+        markTestSkipped('hard links can not be made here');
         return;
       }
       await h.round();
+      expect(owned('b2'), contains('b2/b.canvas'));
       for (final e in (journal()['files'] as Map).entries) {
         expect('${(e.value as Map)['path']}'.toLowerCase(), e.key);
       }
