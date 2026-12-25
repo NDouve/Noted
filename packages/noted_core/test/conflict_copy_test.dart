@@ -375,6 +375,34 @@ void main() {
       // The original kept, but the copy's version not recorded.
       expect(verifyMerge(original, original, copy), isNotNull);
     });
+
+    // Another writer replaced the file before it was read back.
+    group('a box that is the same on both sides, or only on the original', () {
+      final typed = base.replaceNode(edit(a, 'typed'));
+      final x = typed.node('a')! as BoxRecord;
+      for (final (name, copy) in [('the same on both sides', typed), ('only on the original', pageOf([b]))]) {
+        test('$name: rejects a file with another version of it', () {
+          expect(verifyMerge(base, typed, copy), contains('box a'), reason: 'the version before');
+          final other = base.replaceNode(edit(a, 'theirs'));
+          expect(verifyMerge(other, typed, copy), contains('box a'));
+          expect(verifyMerge(other, typed, copy, forRecovery: true), contains('box a'));
+        });
+
+        test('$name: accepts a file that holds it, records it or was edited from it', () {
+          final other = edit(a, 'theirs');
+          final recorded = other.withConflict(BoxConflict.other(node: x.toRaw(), at: 1));
+          for (final d in [
+            x,
+            x.withBounds(const Bounds(5, 5, 90, 50)),
+            recorded,
+            edit(x, 'typed on'),
+            edit(edit(x, 'away'), 'typed'), // the same content under a later rev
+          ]) {
+            expect(verifyMerge(base.replaceNode(d), typed, copy), isNull);
+          }
+        });
+      }
+    });
   });
 
   group('recovery mode (forRecovery)', () {

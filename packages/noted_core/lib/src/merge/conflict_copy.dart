@@ -501,8 +501,10 @@ bool sameBoxContent(BoxRecord x, BoxRecord y) =>
 /// [original] lost nothing: every node of both sides is there, each matched to
 /// its own node on disk, and for each box both sides have, the saved content is
 /// one side's version and the other is either its ancestor (by revision) or
-/// recorded in the box's `conflicts`. The box that holds a version also holds
-/// its recorded `conflicts`, as written ([holdsConflictRecords]).
+/// recorded in the box's `conflicts`. A box that is the same on both sides, or
+/// that only the original has, is there in that version, recorded, or edited
+/// from it. The box that holds a version also holds its recorded `conflicts`, as
+/// written ([holdsConflictRecords]).
 ///
 /// A node Noted doesn't own is matched by its raw text, since its id may be
 /// synthetic (from its position): the original's must be there byte for byte,
@@ -599,16 +601,22 @@ String? verifyConflictCopyMerge(
   }
   for (final o in original.nodes) {
     final c = copyById[o.id];
-    if (c == null || o.toRaw() == c.toRaw()) continue;
+    if (c == null || o.toRaw() == c.toRaw()) {
+      // One version to keep. The file can hold another one: another writer may
+      // have replaced it before this read (the page on screen can equal the
+      // copy then). The same content is enough: a layout change mints a rev too.
+      final d = onDisk.node(o.id);
+      if (o is BoxRecord && d is BoxRecord && !sameBoxContent(d, o) && !_holdsVersion(d, o, forRecovery)) {
+        return 'the version of box ${o.id} was lost';
+      }
+      continue;
+    }
     if (o is! BoxRecord || c is! BoxRecord) continue; // checked by id only
     final d = onDisk.node(o.id);
     if (d is! BoxRecord) return 'box ${o.id} is no longer a box';
     // A box on disk without a rev can only be matched by its content.
     bool isVersion(BoxRecord x) => sameBoxVersion(d, x);
-    bool covered(BoxRecord x) =>
-        isVersion(x) ||
-        d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
-        directlyDescends(d, x);
+    bool covered(BoxRecord x) => _holdsVersion(d, x, forRecovery);
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
@@ -620,6 +628,13 @@ String? verifyConflictCopyMerge(
   }
   return null;
 }
+
+/// Whether the box [d] on disk holds [x]'s version: it is that version, records
+/// it, or was edited from it.
+bool _holdsVersion(BoxRecord d, BoxRecord x, bool forRecovery) =>
+    sameBoxVersion(d, x) ||
+    d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
+    directlyDescends(d, x);
 
 /// Checks, on the page file read again some time after a conflict [copy] was
 /// merged into it, that the file still holds what the copy held: the copy half
