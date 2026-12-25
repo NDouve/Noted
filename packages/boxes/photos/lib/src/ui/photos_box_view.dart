@@ -525,7 +525,10 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   Widget _main(BuildContext context, Size size) {
     final look = PhotosLook.of(context, onCanvas: _inFocusView), line = _lineHeight(context);
     // A box too small for all of it shows the photo.
-    final hasLine = size.height >= (_active == null ? 3 : 2) * line && size.width >= 120;
+    final hasLine =
+        (_active != null || _isBusy || _photo != null) &&
+        size.height >= (_active == null ? 3 : 2) * line &&
+        size.width >= 120;
     final strip = PhotosStripSize.of(context), below = hasLine ? line : 0.0;
     final hasStrip =
         _data.shown.photos.isNotEmpty && size.height >= below + strip.height + _leastWithStrip && size.width >= 120;
@@ -678,7 +681,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
           child: ExcludeSemantics(
             child: ListenableBuilder(
               listenable: _pictures,
-              builder: (context, _) => _Said(look, pane == null ? _whyEmpty : _pictures.of(pane.photo.id).state.text),
+              builder: (context, _) => _Said(look, pane == null ? _whyEmpty : _pictures.of(pane.photo.id).state.text, isInMiddle: pane == null),
             ),
           ),
         ),
@@ -828,19 +831,22 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   }
 }
 
-/// Words in the middle of a view that has no picture.
+/// Words on a view that has no picture.
 class _Said extends StatelessWidget {
-  const _Said(this.look, this.text);
+  const _Said(this.look, this.text, {required this.isInMiddle});
 
   final PhotosLook look;
   final String? text;
+  final bool isInMiddle;
 
   @override
   Widget build(BuildContext context) => text == null
       ? const SizedBox.shrink()
-      : Center(
+      : Align(
+          // Over what is marked as little as can be.
+          alignment: isInMiddle ? Alignment.center : Alignment.topCenter,
           child: Padding(
-            padding: const EdgeInsets.all(8),
+            padding: const EdgeInsets.all(20),
             child: Text(
               text!,
               textAlign: TextAlign.center,

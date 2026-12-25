@@ -217,15 +217,17 @@ final class PhotosMachine extends ChangeNotifier {
       if (_placed.isNotEmpty) return [scale(_placed.first, cursor ?? _placed.first, '')];
       return [if (photo.scale case final set?) scale(set.a, set.b, box.data.unit.length(set.meters))];
     }
-    if (_placed.isNotEmpty)
+    if (_placed.isNotEmpty) {
       return [
         drawn(tool.kind!, [..._placed, cursor ?? _placed.last]),
       ];
+    }
     // Under a finger that isn't up.
-    if (tool == PhotosTool.pin && cursor != null && _press != null)
+    if (tool == PhotosTool.pin && cursor != null && _press != null) {
       return [
         drawn(MarkKind.pin, [cursor]),
       ];
+    }
     return const [];
   }
 

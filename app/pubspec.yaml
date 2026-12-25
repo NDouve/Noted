@@ -22,6 +22,8 @@ dependencies:
     path: ../packages/boxes/flow
   noted_box_sheet:
     path: ../packages/boxes/sheet
+  noted_box_photos:
+    path: ../packages/boxes/photos
   noted_box_plan:
     path: ../packages/boxes/plan
   noted_box_template:

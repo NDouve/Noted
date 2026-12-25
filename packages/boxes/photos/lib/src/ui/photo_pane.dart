@@ -107,7 +107,8 @@ final class LaidMark {
           ? (texts ?? pane.texts).of(pane.look, '${shape.number}', shape.color.edge)
           : null,
       tag = shape.tag.isEmpty ? null : (texts ?? pane.texts).of(pane.look, shape.tag, shape.color.edge),
-      _corner = Offset(pane.look.scaler.scale(6), pane.look.scaler.scale(2));
+      _corner = Offset(pane.look.scaler.scale(6), pane.look.scaler.scale(2)),
+      _view = Offset.zero & pane.viewport.size;
 
   final MarkShape shape;
 
@@ -123,6 +124,8 @@ final class LaidMark {
 
   // From the corner of the plate to its words.
   final Offset _corner;
+
+  final Rect _view;
 
   // A stored place can be anywhere.
   static Offset _bounded(Offset at) => Offset(at.dx.clamp(-1e7, 1e7), at.dy.clamp(-1e7, 1e7));
@@ -145,7 +148,17 @@ final class LaidMark {
       MarkKind.line => _beside((first + points.last) / 2, _normalOf(points.last - first), size),
       MarkKind.outline => _beside(points.reduce((a, b) => b.dy < a.dy ? b : a), const Offset(0, -1), size),
     };
-    return Rect.fromCenter(center: middle, width: size.width, height: size.height);
+    final area = Rect.fromCenter(center: middle, width: size.width, height: size.height);
+    // Beside a mark at the edge of the view it stays in it. A text is where it is.
+    if (shape.kind == MarkKind.text || !_view.overlaps(area) || !_view.contains(first)) return area;
+    double shift(double low, double high, double room) => high - low > room
+        ? 0
+        : low < 0
+        ? -low
+        : math.min(0, room - high);
+    return area.shift(
+      Offset(shift(area.left, area.right, _view.width), shift(area.top, area.bottom, _view.height)),
+    );
   }
 
   /// Where the middle of a tag of [size] is, that is [direction] from [at].

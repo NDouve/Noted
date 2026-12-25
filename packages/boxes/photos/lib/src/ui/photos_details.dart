@@ -166,8 +166,9 @@ class PhotosDetailsPanel extends StatelessWidget {
           'Photo ${box.photos.indexWhere((other) => other.id == photo.id) + 1} of ${box.photos.length}',
         ),
         if (photo.date == null) const PhotosDetailText('When was this taken?'),
-        _date(context, photo),
+        _field('date', 'Date', DateText(photo.id), item: photo.id, hint: 'YYYY-MM-DD'),
         if (photo.isDateFromPhoto) const PhotosDetailText('From the photo'),
+        PhotosDetailButton(key: photosCalendarKey, text: 'Pick a date', onPressed: () => _pickDate(context, photo)),
         if (undated != null)
           PhotosDetailButton(text: 'Next photo without a date', onPressed: () => box.choosePhoto(undated.id)),
         _field('caption', 'Caption', CaptionText(photo.id), item: photo.id),
@@ -204,30 +205,6 @@ class PhotosDetailsPanel extends StatelessWidget {
     _ => 'Photo ${(item.place.photo ?? 0) + 1}',
   };
 
-  Widget _date(BuildContext context, Photo photo) {
-    final metrics = NotedMetrics.of(context);
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: _field('date', 'Date', DateText(photo.id), item: photo.id, hint: '2026-05-01'),
-        ),
-        Padding(
-          padding: EdgeInsets.only(top: metrics.space1 / 2),
-          child: IconButton(
-            key: photosCalendarKey,
-            tooltip: 'Pick a date',
-            iconSize: metrics.icon,
-            constraints: BoxConstraints.tightFor(width: metrics.controlSize, height: metrics.controlSize),
-            padding: EdgeInsets.zero,
-            icon: const Icon(Icons.calendar_today_outlined),
-            onPressed: () => _pickDate(context, photo),
-          ),
-        ),
-      ],
-    );
-  }
-
   Future<void> _pickDate(BuildContext context, Photo photo) async {
     // The day alone: a time that was typed for another day says nothing.
     final now = DateTime.now(), old = DateTime.tryParse(photo.date?.day ?? '');
@@ -248,7 +225,7 @@ class PhotosDetailsPanel extends StatelessWidget {
           'Real length',
           ScaleText(photo.id),
           item: line == null ? photo.id : '${photo.id} line',
-          hint: '12 ${box.data.unit.id}',
+          hint: 'Such as 12 ${box.data.unit.id}',
         ),
         const PhotosDetailText(scaleSentence),
       ] else
@@ -331,7 +308,7 @@ class PhotosDetailsPanel extends StatelessWidget {
             onChosen: box.follow,
           ),
         if (track == null) ...[
-          _field('follow', 'Follow as new', NewTrackText(mark.id), item: mark.id, hint: 'Crack by the door'),
+          _field('follow', 'Follow as new', NewTrackText(mark.id), item: mark.id, hint: 'New name'),
           const PhotosDetailText('A followed mark has the same name on every photo, so its lengths are compared.'),
         ],
       ],
