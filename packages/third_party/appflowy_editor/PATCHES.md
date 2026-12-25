@@ -134,3 +134,19 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   put the image bytes (as a `MemoryImage` key) in the shared `ImageCache` and
   fetch a URL on their own. An encrypted box must show an existing image
   without either (invariant 3, decisions 0009 and 0267).
+
+## 10. Keys on their way when the editor changes the line are kept
+
+- Files: `lib/src/editor/editor_component/service/ime/non_delta_input_service.dart`,
+  `lib/src/editor/editor_component/service/ime/engine_edit.dart` (new).
+- What: the input service remembers what the engine sent last and the lines it
+  was given since (at most 16, for half a second, while attached). Each value
+  from the engine is taken as an edit of the one it is the fewest keystrokes
+  from. If that is not the line as it is now, the same edit is done to the
+  line at its caret (`rebaseEngineEdit`) and the result is sent back. On a phone
+  the values of 10 ms are still put together, but a finished keystroke is kept
+  apart from the next, and an edit by the editor no longer drops them.
+- Why: a list shortcut, Enter, a paste or an undo replaces the engine's text.
+  Keys it had already taken arrive as edits of the old text. Upstream compared
+  them with the new text, and the next value then deleted them again: "- order"
+  typed fast was saved as "rder".

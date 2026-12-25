@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:appflowy_editor/src/editor/editor_component/service/ime/engine_edit.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_diff.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_input_service.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, visibleForTesting;
 import 'package:flutter/services.dart';
 
 // string from flutter callback
@@ -43,7 +47,49 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
   // Noted patch: what the connection is given in place of this service.
   _ReleasableTextInputClient? _connectionClient;
 
-  final String debounceKey = 'updateEditingValue';
+  // Noted patch: which value the engine edited. An edit the app makes to the
+  // line (a list shortcut, Enter, a paste) is sent to the engine, but keys it
+  // had already taken still arrive as edits of the line as it was before, and
+  // nothing in a message says which line it is an edit of. So the values the
+  // engine may be holding are kept until it answers with an edit of one of
+  // them, and an edit of an older one is done to the line as it is now
+  // ([rebaseEngineEdit]).
+
+  /// What the engine sent last, or was given first. Null while closed.
+  TextEditingValue? _received;
+
+  /// What it was given after that, oldest first, and when.
+  final List<({TextEditingValue value, Duration at})> _sent = [];
+
+  /// What the engine holds once it has read everything sent to it.
+  TextEditingValue? _expected;
+
+  /// Edits not applied yet (mobile only: they are put together for a moment).
+  final List<_EngineUpdate> _updates = [];
+  Timer? _updatesTimer;
+
+  static const int _maxSent = 16;
+
+  /// By then the engine has read what it was sent.
+  static const Duration _sentLimit = Duration(milliseconds: 500);
+
+  static final Stopwatch _clock = Stopwatch()..start();
+
+  @visibleForTesting
+  static Duration Function() debugNow = () => _clock.elapsed;
+
+  /// Stands in for the platform the test runs on.
+  @visibleForTesting
+  static TargetPlatform? debugPlatform;
+
+  bool get _isWindows => debugPlatform == null
+      ? PlatformExtension.isWindows
+      : debugPlatform == TargetPlatform.windows;
+
+  bool get _isMobile => debugPlatform == null
+      ? PlatformExtension.isMobile
+      : debugPlatform == TargetPlatform.android ||
+          debugPlatform == TargetPlatform.iOS;
 
   // when using gesture to move cursor on mobile, the floating cursor will be visible
   bool _isFloatingCursorVisible = false;
@@ -81,16 +127,23 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     // text (jamo get scrambled / duplicated). The text input connection is
     // already attached at this point, so we simply skip re-attaching while a
     // composition is in progress and let the IME drive the state.
-    final composing = composingTextRange;
-    if (PlatformExtension.isWindows &&
-        composing != null &&
-        composing.isValid &&
-        !composing.isCollapsed) {
+    if (_isComposingOnWindows) {
+      // Noted patch: the line it is now, sent when the composition ends.
+      if (attached &&
+          formattedValue.isValid() &&
+          currentTextEditingValue?.text != formattedValue.text) {
+        currentTextEditingValue = formattedValue;
+      }
+
       return;
     }
 
-    if (!formattedValue.isValid() ||
-        currentTextEditingValue == formattedValue) {
+    if (!formattedValue.isValid()) {
+      return;
+    }
+    if (_expected == formattedValue) {
+      currentTextEditingValue = formattedValue;
+
       return;
     }
 
@@ -105,15 +158,13 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
         _connectionClient!,
         configuration,
       );
+      _received = null;
+      _sent.clear();
     }
 
-    Debounce.cancel(debounceKey);
-
-    _textInputConnection!
-      ..setEditingState(formattedValue)
-      ..show();
-
     currentTextEditingValue = formattedValue;
+    _send(formattedValue);
+    _textInputConnection!.show();
 
     AppFlowyEditorLog.input.debug(
       'attach text editing value: $textEditingValue',
@@ -131,10 +182,6 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     // platform's "와ㅕㄴㅇ").
     value = _normalizeComposingSelection(value);
 
-    if (currentTextEditingValue == value) {
-      return;
-    }
-
     if (PlatformExtension.isIOS && _isFloatingCursorVisible) {
       // on iOS, when using gesture to move cursor, this function will be called
       // which may cause the unneeded delta being applied
@@ -146,30 +193,128 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       return;
     }
 
-    final deltas = getTextEditingDeltas(currentTextEditingValue, value);
+    final base = _engineBaseOf(value);
+    _received = value;
+    if (base == value) {
+      return;
+    }
+
+    if (!_isMobile) {
+      unawaited(_applyUpdate(_EngineUpdate(base, value)));
+
+      return;
+    }
+
     // On mobile, the IME will send a lot of updateEditingValue events, so we
     // need to debounce it to combine them together.
-    Debounce.debounce(
-      debounceKey,
-      PlatformExtension.isMobile
-          ? const Duration(milliseconds: 10)
-          : Duration.zero,
-      () async {
-        final oldValue = _currentTextEditingValue?.copyWith();
-        currentTextEditingValue = value;
-        final willApply = await apply(deltas);
-        if (!willApply) {
-          currentTextEditingValue = oldValue;
-          _textInputConnection?.setEditingState(oldValue!);
-        }
-      },
-    );
+    // Noted patch: a finished keystroke is not combined with the next one, as
+    // it may be a shortcut (Enter, the space of "- ").
+    final last = _updates.lastOrNull;
+    if (last != null && last.value == base && !last.isKeystroke) {
+      last.value = value;
+    } else {
+      _updates.add(_EngineUpdate(base, value));
+    }
+    _updatesTimer?.cancel();
+    _updatesTimer = Timer(const Duration(milliseconds: 10), () async {
+      while (_updates.isNotEmpty) {
+        await _applyUpdate(_updates.removeAt(0));
+      }
+    });
+  }
+
+  /// The value the engine made [value] of: the one it is the fewest
+  /// keystrokes from, the oldest if several are (it may still read the later
+  /// ones). Those before it are done with.
+  TextEditingValue? _engineBaseOf(TextEditingValue value) {
+    final received = _received;
+    if (received == null || _sent.isEmpty) {
+      return received;
+    }
+    final now = debugNow();
+    final read = _sent.lastIndexWhere((s) => now - s.at > _sentLimit);
+    var best = read;
+    var cost = 0;
+    if (read < 0) {
+      cost = engineEditCost(received, value);
+    }
+    for (var i = max(read, 0); i < _sent.length; i++) {
+      final c = engineEditCost(_sent[i].value, value);
+      if (i == read || c < cost) {
+        best = i;
+        cost = c;
+      }
+    }
+    if (best < 0) {
+      return received;
+    }
+    final base = _sent[best].value;
+    _sent.removeRange(0, best + 1);
+
+    return base;
+  }
+
+  Future<void> _applyUpdate(_EngineUpdate update) async {
+    final line = currentTextEditingValue;
+    final base = update.base;
+    var value = update.value;
+    if (line != null &&
+        base != null &&
+        (line.text != base.text || line.selection != base.selection)) {
+      value = rebaseEngineEdit(
+        base: base,
+        value: value,
+        onto: line,
+        compositionLasts: !_isMobile,
+      );
+    }
+    if (attached) {
+      _expected = _sent.isEmpty ? update.value : _sent.last.value;
+      currentTextEditingValue = value;
+    }
+    if (value != line) {
+      final willApply = await apply(getTextEditingDeltas(line ?? base, value));
+      if (!willApply && line != null && attached) {
+        currentTextEditingValue = line;
+      }
+    }
+    // The line is not what the engine will hold: tell it.
+    final now = currentTextEditingValue;
+    if (now != null && now != _expected && attached && !_isComposingOnWindows) {
+      _send(now);
+    }
+  }
+
+  bool get _isComposingOnWindows {
+    final composing = composingTextRange;
+
+    return _isWindows &&
+        composing != null &&
+        composing.isValid &&
+        !composing.isCollapsed;
+  }
+
+  void _send(TextEditingValue value) {
+    _textInputConnection!.setEditingState(value);
+    _expected = value;
+    if (_received == null) {
+      _received = value;
+
+      return;
+    }
+    _sent.add((value: value, at: debugNow()));
+    if (_sent.length > _maxSent) {
+      _received = _sent.removeAt(0).value;
+    }
   }
 
   @override
   void close() {
     keepEditorFocusNotifier.reset();
     currentTextEditingValue = null;
+    _received = null;
+    _expected = null;
+    _sent.clear();
     composingTextRange = null;
     _textInputConnection?.close();
     _textInputConnection = null;
@@ -298,7 +443,7 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
   // during composition; move it to the end so the rest of the pipeline (which
   // assumes caret-at-end) inserts the composing text in the correct position.
   TextEditingValue _normalizeComposingSelection(TextEditingValue value) {
-    if (!PlatformExtension.isWindows) {
+    if (!_isWindows) {
       return value;
     }
     final composing = value.composing;
@@ -334,6 +479,27 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
         (composingTextRange?.isCollapsed ?? false)) {
       composingTextRange = TextRange.empty;
     }
+  }
+}
+
+/// Noted patch: the engine made [value] of [base].
+class _EngineUpdate {
+  _EngineUpdate(this.base, this.value);
+
+  final TextEditingValue? base;
+  TextEditingValue value;
+
+  /// One character typed, with no composition going on.
+  bool get isKeystroke {
+    final base = this.base;
+    if (base == null ||
+        !base.composing.isCollapsed ||
+        !value.composing.isCollapsed) {
+      return false;
+    }
+    final edit = engineEditBetween(base, value);
+
+    return edit.start == edit.end && edit.inserted.length == 1;
   }
 }
 
