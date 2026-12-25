@@ -77,13 +77,18 @@ class FakeItem {
 }
 
 class _Fault {
-  _Fault(this.match, this.status, this.retryAfter, this.lose, this.times);
+  _Fault(this.match, this.status, this.retryAfter, this.lose, this.times, this.body);
   final bool Function(String path) match;
   final int status;
   final String? retryAfter;
   final bool lose;
   int times;
+  final FaultBody body;
 }
+
+/// What comes of an answer's body after its status and headers: all of it (it is
+/// empty), or a part before the connection ends or falls silent.
+enum FaultBody { whole, breaksOff, neverEnds }
 
 /// An in-process stand-in for the parts of Microsoft Graph the pull uses:
 /// items, children, delta pages and tokens, downloads by redirect, and the
@@ -124,6 +129,9 @@ class FakeGraph implements RemoteFake {
   @override
   Future<void> close() async {
     await _server.close(force: true);
+    for (final s in _silent) {
+      s.destroy();
+    }
     if (foreignWrites.isNotEmpty) {
       throw StateError('written on OneDrive beside Inbox.md: $foreignWrites');
     }
@@ -238,6 +246,7 @@ class FakeGraph implements RemoteFake {
   int _epoch = 0;
   bool _expireUpload = false;
   final List<_Fault> _faults = [];
+  final List<Socket> _silent = [];
 
   /// Called with each request path before it is answered (for tests that
   /// change the server or take a snapshot at a moment).
@@ -387,11 +396,17 @@ class FakeGraph implements RemoteFake {
     String? retryAfter,
     bool lose = false,
     int times = 1,
+    FaultBody body = FaultBody.whole,
   }) {
     _faults.add(
-      _Fault((p) => p.contains(part), status, retryAfter, lose, times),
+      _Fault((p) => p.contains(part), status, retryAfter, lose, times, body),
     );
   }
+
+  /// [fail] for the next commit of an inbox.
+  void failCommit(int status, FaultBody body) => _faults.add(
+    _Fault((p) => p.endsWith(':/Inbox.md'), status, null, false, 1, body),
+  );
 
   /// Ends what [fail] and [failDownloads] asked for.
   void failNoMore() => _faults.clear();
@@ -476,6 +491,18 @@ class FakeGraph implements RemoteFake {
           if (f.lose) {
             final s = await req.response.detachSocket(writeHeaders: false);
             s.destroy();
+            return;
+          }
+          if (f.body != FaultBody.whole) {
+            await req.drain<void>();
+            final s = await req.response.detachSocket(writeHeaders: false);
+            s.write(
+              'HTTP/1.1 ${f.status} Fault\r\n'
+              '${f.retryAfter == null ? '' : 'Retry-After: ${f.retryAfter}\r\n'}'
+              'Content-Type: application/json\r\nContent-Length: 500\r\n\r\n{"error": {',
+            );
+            await s.flush();
+            f.body == FaultBody.breaksOff ? await s.close() : _silent.add(s);
             return;
           }
           req.response.statusCode = f.status;

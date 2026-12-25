@@ -425,6 +425,60 @@ void main() {
     },
   );
 
+  for (final body in [FaultBody.breaksOff, FaultBody.neverEnds]) {
+    test('the status of a write counts when its answer\'s body ${body.name}', () async {
+      fake.addFile(at, text('one'));
+      final f = await found();
+      Future<RemoteWrite> write(String part, int status) {
+        fake.fail(part, status: status, body: body);
+        return inbox.replace(folder, f, text('two'), go);
+      }
+
+      for (final part in ['/createUploadSession', '/upload/']) {
+        for (final (status, end) in [
+          (403, RemoteWriteEnd.refused),
+          (507, RemoteWriteEnd.full),
+          (412, RemoteWriteEnd.changed),
+        ]) {
+          expect(await write(part, status), (end: end, wasSent: false), reason: '$part $status');
+        }
+        for (final (status, error) in [
+          (429, isA<RemoteThrottled>()),
+          (503, isA<RemoteThrottled>()),
+          (500, isA<GraphException>()),
+        ]) {
+          await expectLater(write(part, status), throwsA(error), reason: '$part $status');
+        }
+      }
+      fake.fail('/upload/', status: 401, body: body);
+      await expectLater(inbox.replace(folder, f, text('two'), go), throwsA(isA<GraphUnauthorized>()));
+      expect(refreshes, 0);
+      fake.fail('/createUploadSession', status: 401, body: body, times: 2);
+      await expectLater(inbox.replace(folder, f, text('two'), go), throwsA(isA<GraphUnauthorized>()));
+      expect(refreshes, 1);
+
+      expect(fake.writes(WriteStep.commit), isEmpty);
+      for (final (status, end) in [
+        (401, RemoteWriteEnd.refused),
+        (403, RemoteWriteEnd.refused),
+        (412, RemoteWriteEnd.changed),
+        (507, RemoteWriteEnd.full),
+        // Nobody knows what became of these.
+        (408, RemoteWriteEnd.unanswered),
+        (429, RemoteWriteEnd.unanswered),
+        (500, RemoteWriteEnd.unanswered),
+        (503, RemoteWriteEnd.unanswered),
+      ]) {
+        final before = fake.writes(WriteStep.commit).length;
+        // By its name alone: a session's address goes on after it.
+        fake.failCommit(status, body);
+        expect(await inbox.replace(folder, f, text('two'), go), (end: end, wasSent: true), reason: 'commit $status');
+        expect(fake.writes(WriteStep.commit), hasLength(before + 1));
+      }
+      expect(now(), 'one');
+    });
+  }
+
   test(
     'an old token is renewed once for the session, never for the commit',
     () async {

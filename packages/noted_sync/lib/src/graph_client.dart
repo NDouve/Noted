@@ -351,7 +351,7 @@ class GraphClient {
             }
           }
           if (r.statusCode != 200) {
-            throw _error(r.statusCode, await _bytes(r), r.headers);
+            throw _error(r.statusCode, await _errorBody(r), r.headers);
           }
           await onBody(r);
           return null;
@@ -372,11 +372,10 @@ class GraphClient {
   Future<Map<String, dynamic>> _getJson(Uri uri) => _call<Map<String, dynamic>>(
     uri,
     onResponse: (r) async {
-      final body = await _bytes(r);
       if (r.statusCode != 200) {
-        throw _error(r.statusCode, body, r.headers);
+        throw _error(r.statusCode, await _errorBody(r), r.headers);
       }
-      final j = jsonDecode(utf8.decode(body));
+      final j = jsonDecode(utf8.decode(await _bytes(r)));
       if (j is! Map<String, dynamic>) {
         throw GraphException('Unexpected reply');
       }
@@ -390,6 +389,18 @@ class GraphClient {
       b.addAll(c);
     }
     return b;
+  }
+
+  /// The body of an answer whose status says that it failed: empty when it
+  /// breaks off, since the status was said. Not so for a 410: only its body says
+  /// whether what is missing on OneDrive is to be kept, so it is asked again.
+  Future<List<int>> _errorBody(http.StreamedResponse r) async {
+    try {
+      return await _bytes(r);
+    } on Exception {
+      if (r.statusCode == 410) rethrow;
+      return const [];
+    }
   }
 
   Future<void> _drain(http.StreamedResponse r) async {

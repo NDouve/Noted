@@ -292,6 +292,11 @@ void main() {
     final sites = <(String, void Function(FakeGraph g))>[
       ('401 after a good renewal', (g) => g.fail('/v1.0/', status: 401, times: 1000)),
       ('403 on the folder\'s listing', (g) => g.fail('/items/${g.idOf('Noted/Trips')}/delta', status: 403, times: 1000)),
+      ('401 whose body breaks off', (g) => g.fail('/v1.0/', status: 401, times: 1000, body: FaultBody.breaksOff)),
+      (
+        '403 whose body breaks off',
+        (g) => g.fail('/items/${g.idOf('Noted/Trips')}/delta', status: 403, times: 1000, body: FaultBody.breaksOff),
+      ),
       (
         '403 on the list of a new folder in it',
         (g) {
