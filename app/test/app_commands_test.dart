@@ -13,7 +13,7 @@ import 'package:noted/src/app_commands.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
-import 'package:noted_canvas/noted_canvas.dart' show CommandToolbar;
+import 'package:noted_canvas/noted_canvas.dart' show PageCanvas, CommandToolbar;
 import 'package:noted_core/noted_core.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
