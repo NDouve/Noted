@@ -66,6 +66,8 @@ void main() {
     return t;
   }
 
+  Map<String, Object?> list(String text, [List<Object?>? children]) =>
+      block('bulleted_list', text: text, children: children);
   final cases = <String, (List<Object?>, Position, Position, List<String> deleted, Position caret)>{
     'from a divider into a table cell': (
       [
@@ -104,6 +106,76 @@ void main() {
       at([0, 0], 1),
       ['item[]', 'image'],
       at([0, 0]),
+    ),
+    'over a part of two lines of a list': (
+      [
+        list('a1a'),
+        list('b1b', [list('c')]),
+      ],
+      at([0], 1),
+      at([1], 2),
+      ['ab[c]'],
+      at([0], 1),
+    ),
+    'into a nested line: the ones after it stay': (
+      [
+        list('a1a', [list('old')]),
+        list('b', [
+          list('c1c', [list('d')]),
+          list('e', [list('f'), divider]),
+        ]),
+        list('g'),
+      ],
+      at([0], 1),
+      at([1, 0], 2),
+      ['ac[d|e[f|divider]]', 'g'],
+      at([0], 1),
+    ),
+    'into a line two levels down': (
+      [
+        list('a1a'),
+        list('b', [
+          list('c', [list('d1d'), list('e')]),
+          list('f'),
+        ]),
+      ],
+      at([0], 1),
+      at([1, 0, 0], 2),
+      ['ad[e|f]'],
+      at([0], 1),
+    ),
+    'from a line into its own nested one': (
+      [
+        list('a1a', [
+          list('b', [list('c1c'), list('d')]),
+          list('e'),
+        ]),
+      ],
+      at([0], 1),
+      at([0, 0, 0], 2),
+      ['ac[d|e]'],
+      at([0], 1),
+    ),
+    'from a heading into a nested line': (
+      [
+        block('heading', text: 'a1a', data: {'level': 1}),
+        list('b', [list('c1c'), list('d')]),
+        list('e'),
+      ],
+      at([0], 1),
+      at([1, 0], 2),
+      ['ac', 'd', 'e'],
+      at([0], 1),
+    ),
+    'from a line to a nested divider': (
+      [
+        list('a1a'),
+        list('b', [divider, list('c')]),
+      ],
+      at([0], 1),
+      at([1, 0], 1),
+      ['a[c]'],
+      at([0], 1),
     ),
     'from a table cell to a divider': (
       [table(), divider],
@@ -244,10 +316,12 @@ void main() {
             if (n.path > s.end.path &&
                 n.delta != null &&
                 n.findParent((e) => e.type == 'table' && e.path.equals(s.end.path)) == null)
-              n.delta!.toPlainText(),
+              (n.delta!.toPlainText(), shape(n)),
         ];
-        final first = e.getNodeAtPath(s.start.path)!;
-        final merges = first.delta != null && first.parent?.type != 'table/cell';
+        final others = {
+          for (final type in ['divider', 'image', 'math_equation'])
+            type: all.where((n) => n.type == type && (n.path < s.start.path || n.path > s.end.path)).length,
+        };
         final gone = [
           for (final n in all)
             if (n.path > s.start.path && n.path < s.end.path && n.delta != null) n.delta!.toPlainText(),
@@ -287,10 +361,19 @@ void main() {
         }
         expect(now, contains(before), reason: '$reason -> $now');
         expect(now, contains(after), reason: '$reason -> $now');
-        // Not yet: a line merged into the first one can take the nested lines
-        // after it along (seed 1040).
-        for (final text in merges ? const <String>[] : later) {
-          expect(now, contains(text), reason: '$reason -> $now');
+        // In their order, with their own nesting.
+        var from = -1;
+        for (final (text, whole) in later) {
+          expect(now, contains(whole), reason: '$reason -> $now');
+          expect(now.indexOf(text), greaterThan(from), reason: '$reason -> $now');
+          from = now.indexOf(text);
+        }
+        for (final MapEntry(key: type, value: count) in others.entries) {
+          expect(
+            type.allMatches(now).length,
+            way == 'delete' ? count : greaterThanOrEqualTo(count),
+            reason: '$reason -> $now',
+          );
         }
         for (final text in gone) {
           expect(now, isNot(contains(text)), reason: '$reason -> $now');

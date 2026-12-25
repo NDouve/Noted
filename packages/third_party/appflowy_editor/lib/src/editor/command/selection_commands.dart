@@ -204,23 +204,6 @@ extension SelectionTransform on EditorState {
             leftOffset: selection.startIndex,
             rightOffset: selection.endIndex,
           );
-
-          // combine the children of the last node into the first node.
-          final last = nodes.last;
-
-          if (last.children.isNotEmpty) {
-            if (indentableBlockTypes.contains(node.type)) {
-              transaction.insertNodes(
-                node.path + [0],
-                last.children,
-              );
-            } else {
-              transaction.insertNodes(
-                node.path.next,
-                last.children,
-              );
-            }
-          }
         }
 
         // Otherwise, we can just delete the selected text.
@@ -231,6 +214,26 @@ extension SelectionTransform on EditorState {
             node,
             selection.startIndex,
             node.delta!.length - selection.startIndex,
+          );
+        }
+
+        // Noted patch: the nested lines after the selection go under the first
+        // node: the last node's own, and those after it and after the nodes
+        // it is in, which go. (Nothing of a table does, see above.)
+        final last = nodes.last;
+        if (![node.parent?.type, last.parent?.type]
+            .any(ignoreNodeTypes.contains)) {
+          final kept = [if (last.delta != null) ...last.children];
+          var line = last;
+          while (line.parent != node && !line.parent!.isParentOf(node)) {
+            kept.addAll(line.parent!.children.skip(line.path.last + 1));
+            line = line.parent!;
+          }
+          transaction.insertNodes(
+            indentableBlockTypes.contains(node.type) || node.isParentOf(last)
+                ? node.path + [0]
+                : node.path.next,
+            kept,
           );
         }
       }

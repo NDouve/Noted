@@ -384,3 +384,16 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   next was lost or went below an image.
 - Tests: `note_block_selected_test.dart` and `note_delete_selection_test.dart`
   in `packages/boxes/note/test/`.
+
+## 29. Nested lines after the selection stay
+
+- File: `lib/src/editor/command/selection_commands.dart` (`deleteSelection`).
+- What: when the last line of a selection is merged into the first, or the
+  selection ends at a nested block without text, the nested lines after the
+  selection go under the line that is left, in their order and with their own
+  nesting: those of the last line, as before, and now also those after it and
+  after the lines it is in. They are copies. Under a block that takes no nested
+  lines (a heading) they come after it, unless it holds the last line itself.
+- Why: list `a`, and `b` with `c` and `d` nested; from the middle of `a` to the
+  middle of `c`, Delete took `d` too, which nobody selected.
+- Tests: `note_delete_selection_test.dart` in `packages/boxes/note/test/`.
