@@ -9,13 +9,16 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble_bar.dart';
+import 'package:noted_box_collection/noted_box_collection.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
 import 'package:noted_canvas/noted_canvas.dart' show CanvasController;
@@ -112,11 +115,11 @@ void main() {
     });
 
     test('folder goes away: it is in the page, and lands when the folder is back', () async {
-      folder.renameSync('${folder.path}-away');
+      folder.renameSync(awayFrom(folder.path));
       await nb.checkFolders();
       expect((nb.current!.readOnly, typedIn(nb.current!.page)), (true, true));
       expect(folder.existsSync(), isFalse);
-      Directory('${folder.path}-away').renameSync(folder.path);
+      Directory(awayFrom(folder.path)).renameSync(folder.path);
       await nb.checkFolders();
       await nb.flush();
       expect(nb.current!.readOnly, isFalse);
@@ -138,7 +141,7 @@ void main() {
     // Each way the open page locks, by the check that finds it.
     Future<void> lock(String how) async {
       if (how == 'gone') {
-        folder.renameSync('${folder.path}-away');
+        folder.renameSync(awayFrom(folder.path));
         await nb.checkFolders();
       } else {
         pageFile().writeAsStringSync('garbage');
@@ -196,7 +199,7 @@ void main() {
         final c = nb.current!;
         if (!c.hasOpenEditorCommits) draft('typed');
         final was = (c.page, c.canUndo);
-        elsewhere.renameSync('${elsewhere.path}-away');
+        elsewhere.renameSync(awayFrom(elsewhere.path));
         await nb.checkFolders();
         final gone = kind == 'binder'
             ? nb.binders.singleWhere((b) => b.path != folder.path).status == BinderStatus.unavailable
@@ -293,25 +296,33 @@ void main() {
     });
   });
 
-  for (final how in ['gone', 'unreadable']) {
-    testWidgets('a flow cell typed in when its page is $how is in recovery', (t) async {
+  // A cell typed in, in each box that has cells, when the page locks. A folder
+  // renamed beside its old place is found again (0280): the page goes with it.
+  for (final (kind, how) in [
+    for (final kind in ['flow', 'sheet', 'collection'])
+      for (final how in ['gone', 'unreadable', 'renamed']) (kind, how),
+  ]) {
+    final name = switch (how) {
+      'renamed' => 'a $kind cell typed in when its folder is renamed beside it is saved there',
+      _ => 'a $kind cell typed in when its page is $how is in recovery',
+    };
+    testWidgets(name, (t) async {
       t.view.physicalSize = const Size(1600, 900);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
-      const codec = FlowCodec();
       final sep = Platform.pathSeparator;
       late Directory root, folder;
       late Notebook nb;
       late AppSettings settings;
       late String page, box;
-      String titleIn(NotedPage p) =>
-          codec.decode((p.node(box)! as BoxRecord).data!.decode(), 1).itemsById['a']!.title;
-      List<String> kept() => [
+      var row = '';
+      bool typedIn(NotedPage p) => (p.node(box)! as BoxRecord).snapshotText.contains('Typed draft');
+      List<bool> kept() => [
         for (final e in nb.recoveryStoreForTest!.indexEntries)
-          if (e.pageId == page) titleIn(e.page),
+          if (e.pageId == page) typedIn(e.page),
       ];
       await t.runAsync(() async {
-        root = await Directory.systemTemp.createTemp('noted_draft_flow');
+        root = await Directory.systemTemp.createTemp('noted_draft_cell');
         folder = await Directory('${root.path}${sep}Work').create();
         settings = AppSettings(File('${root.path}${sep}settings.json'));
         nb = Notebook(
@@ -326,41 +337,89 @@ void main() {
         await nb.load();
         await nb.addBinder(folder.path);
         page = await nb.createPage(binderPath: nb.binders.single.path);
-        final flow = createBox(codec, const Bounds(20, 20, 1000, 400));
-        box = flow.id;
-        final c = nb.current!..insertBox(flow);
-        final data = codec.decode((c.page.node(box)! as BoxRecord).data!.decode(), 1);
-        final r = applyFlowOps(data, [
-          FlowWireOp.addItem({'id': 'a', 'title': 'Design', 'start': '2026-12-01', 'end': '2026-12-05'}),
-        ]);
-        c.editBox(box, (r as FlowOpsApplied).data, undo: FlowEdit(r.inverse));
+        const bounds = Bounds(20, 20, 1000, 400);
+        final BoxRecord made;
+        switch (kind) {
+          case 'flow':
+            const codec = FlowCodec();
+            made = createBox(codec, bounds);
+          case 'sheet':
+            made = createBox(const SheetCodec(), bounds);
+          default:
+            const codec = CollectionCodec();
+            final added = CollectionCommands(emptyStart()).addRecord() as CollectionChanged;
+            row = added.data.records.single.id;
+            made = commitBox(createBox(codec, bounds), codec, added.data);
+        }
+        box = made.id;
+        final c = nb.current!..insertBox(made);
+        if (kind == 'flow') {
+          const codec = FlowCodec();
+          final data = codec.decode((c.page.node(box)! as BoxRecord).data!.decode(), 1);
+          final r = applyFlowOps(data, [
+            FlowWireOp.addItem({'id': 'a', 'title': 'Design', 'start': '2026-12-01', 'end': '2026-12-05'}),
+          ]);
+          c.editBox(box, (r as FlowOpsApplied).data, undo: FlowEdit(r.inverse));
+        }
         await nb.flush();
       });
       await t.pumpWidget(MaterialApp(home: Home(notebook: nb, settings: settings)));
-      final cell = find.byKey(const ValueKey('flow-cell-a-title'));
+      final cell = switch (kind) {
+        'flow' => find.byKey(const ValueKey('flow-cell-a-title')),
+        'sheet' => find.byKey(const ValueKey('sheet-grid')),
+        _ => find.byKey(ValueKey('collection-cell-$row-a00001')),
+      };
       for (var i = 0; i < 100 && cell.evaluate().isEmpty; i++) {
         await t.pump(const Duration(milliseconds: 50));
         await t.runAsync(() => realIoPause(10));
       }
-      final at = t.getCenter(cell);
-      await t.tapAt(at);
+      // In the sheet, a cell near the top left corner, past the headings.
+      final at = kind == 'sheet' ? t.getTopLeft(cell) + const Offset(90, 40) : t.getCenter(cell);
+      await t.tapAt(at, kind: PointerDeviceKind.mouse);
       await t.pump(const Duration(milliseconds: 50));
-      await t.tapAt(at);
+      // A flow cell opens on a second tap; the others on the first key typed.
+      if (kind == 'flow') await t.tapAt(at, kind: PointerDeviceKind.mouse);
       await t.pump(const Duration(milliseconds: 400));
-      await t.enterText(find.byKey(flowCellEditorKey), 'Typed draft');
+      if (kind != 'flow') {
+        await t.sendKeyEvent(LogicalKeyboardKey.keyA, character: 'a');
+        await t.pump();
+      }
+      final editor = switch (kind) {
+        'flow' => flowCellEditorKey,
+        'sheet' => const ValueKey('sheet-cell-editor'),
+        _ => const ValueKey('collection-cell-editor'),
+      };
+      await t.enterText(find.byKey(editor), 'Typed draft');
+      await t.pump();
       expect(nb.current!.hasOpenEditorCommits, isTrue);
       await t.runAsync(() async {
+        if (how == 'renamed') {
+          final to = '${folder.path}-renamed';
+          File onDisk() => File('$to$sep$page.canvas');
+          folder.renameSync(to);
+          await nb.checkFolders();
+          // Before anything else: this is what a crash now would leave.
+          expect(typedIn(readPage(onDisk().readAsStringSync())), isTrue);
+          expect(kept(), isEmpty);
+          expect((nb.binders.single.path, nb.binders.single.available), (to, true));
+          expect((nb.current!.page.id, nb.current!.readOnly, typedIn(nb.current!.page)), (page, false, true));
+          await nb.createPage(binderPath: to);
+          await nb.flush();
+          expect(typedIn(readPage(onDisk().readAsStringSync())), isTrue);
+          expect(folder.existsSync(), isFalse);
+          return;
+        }
         if (how == 'gone') {
-          folder.renameSync('${folder.path}-away');
+          folder.renameSync(awayFrom(folder.path));
           await nb.checkFolders();
         } else {
           final file = File('${folder.path}$sep$page.canvas')..writeAsStringSync('garbage');
           await nb.checkFile(file.path);
         }
-        expect((nb.current!.readOnly, titleIn(nb.current!.page)), (true, 'Typed draft'));
-        expect(kept(), ['Typed draft'], reason: 'before the page is left');
+        expect((nb.current!.readOnly, typedIn(nb.current!.page)), (true, true));
+        expect(kept(), [true], reason: 'before the page is left');
         await nb.createPage();
-        expect(kept(), ['Typed draft']);
+        expect(kept(), [true]);
       });
       await t.pumpWidget(const SizedBox());
       await settleNotebooks(tester: t, notebooks: [nb]);
