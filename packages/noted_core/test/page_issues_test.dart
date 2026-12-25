@@ -635,6 +635,127 @@ void main() {
       expect((r.nodes[2] as BoxRecord).bounds, const Bounds(0, 74, 80, 40));
     });
 
+    group('placeBoth steps clear', () {
+      BoxConflict version(String data, int at) => BoxConflict.other(
+        node: BoxRecord.create(
+          id: 'a',
+          typeId: 'test.plain',
+          dataVersion: 1,
+          bounds: const Bounds(0, 0, 100, 50),
+          data: RawJson.encode(data),
+          snapshotText: 'snap:$data',
+          rev: 'r-$data',
+        ).toRaw(),
+        at: at,
+      );
+      Bounds placed(NotedPage before, NotedPage after) =>
+          (after.nodes.singleWhere((n) => before.node(n.id) == null) as BoxRecord).bounds;
+
+      test('of the versions placed before it, beside and below', () {
+        for (final (maxRight, x, y) in [(placeBothMaxRight, 124.0, 0.0), (150.0, 0.0, 74.0)]) {
+          var p = pageOf([
+            a.withConflicts([version('one', 1), version('two', 2), version('three', 3)]),
+          ]);
+          for (var i = 0; i < 3; i++) {
+            final before = p;
+            p = placeBoth(p, 'a', maxRight: maxRight);
+            expect(placed(before, p), Bounds(x, y + i * 74, 100, 50));
+          }
+        }
+      });
+
+      test('of any box in the way, the same whatever their order', () {
+        final boxes = [
+          box('p', 'x', at: const Bounds(200, 30, 100, 50)),
+          box('q', 'x', at: const Bounds(130, 90, 10, 300)),
+          box('r', 'x', at: const Bounds(125, 420, 0, 0)),
+          box('s', 'x', at: const Bounds(225, 0, 100, 2000)), // beside the place
+          a.withConflict(version('one', 1)),
+        ];
+        for (final nodes in [boxes, boxes.reversed.toList()]) {
+          final p = pageOf(nodes);
+          expect(placed(p, placeBoth(p, 'a')), const Bounds(124, 445, 100, 50));
+        }
+      });
+
+      test('not of a drawing over the whole page, but of a box on it', () {
+        final drawing = box('d', 'ink', at: const Bounds(-20, -20, 3000, 9000));
+        final p = pageOf([a.withConflicts([version('one', 1), version('two', 2)]), drawing]);
+        final once = placeBoth(p, 'a');
+        expect(placed(p, once), const Bounds(124, 0, 100, 50));
+        expect(placed(once, placeBoth(once, 'a')), const Bounds(124, 74, 100, 50));
+      });
+
+      test('not of a group around the boxes (guard)', () {
+        final p = pageOf([
+          readNode(
+            const RawJson.trusted('{"id":"g","type":"group","x":-50,"y":-50,"width":900,"height":900}'),
+            fallbackId: 'g',
+          ),
+          a.withConflict(version('one', 1)),
+        ]);
+        expect(placed(p, placeBoth(p, 'a')), const Bounds(124, 0, 100, 50));
+      });
+
+      // Two devices place both versions of one conflict at once, each with
+      // another box in the way that the other hasn't seen.
+      test('two devices end with the same page, nothing lost and nothing to save', () {
+        NotedPage read(NotedPage p) => readPage(writePage(p));
+        final base = read(
+          pageOf([
+            a.withConflicts([version('first', 1), version('second', 2)]),
+          ]),
+        );
+        NotedPage settle(NotedPage p) => read(placeBoth(placeBoth(p, 'a'), 'a'));
+        for (final (here, there) in <(List<BoxRecord>, List<BoxRecord>)>[
+          ([], []),
+          ([box('h', 'here', at: const Bounds(130, 10, 50, 100))], []),
+          (
+            [box('h', 'here', at: const Bounds(130, 10, 50, 100))],
+            [box('t', 'there', at: const Bounds(150, 60, 50, 200))],
+          ),
+          (
+            [box('h', 'ink', at: const Bounds(-20, -20, 3000, 9000))],
+            [box('t', 'there', at: const Bounds(150, 60, 50, 200))],
+          ),
+        ]) {
+          NotedPage add(NotedPage p, List<BoxRecord> boxes) => boxes.fold(p, (p, b) => p.insertNode(b));
+          final pages = [settle(add(base, here)), settle(add(base, there))];
+          expect(placed(base, placeBoth(base, 'a')), placed(base, placeBoth(read(base), 'a')));
+          final bases = [base, pages[1]];
+          var file = pages[1];
+          var saves = 0;
+          for (var turn = 0; turn < 10; turn++) {
+            final d = turn % 2;
+            pages[d] = mergePage(bases[d], pages[d], file, registry(), theirsTime: 9).page;
+            bases[d] = file;
+            if (writePage(pages[d]) == writePage(file)) continue;
+            saves++;
+            file = bases[d] = pages[d] = read(pages[d]);
+          }
+          expect(saves, lessThanOrEqualTo(2));
+          expect(writePage(pages[0]), writePage(pages[1]));
+          expect(boxOf(file, 'a').isConflicted, isFalse);
+          List<Bounds> at(String text) => [
+            for (final n in file.nodes.cast<BoxRecord>())
+              if (n.snapshotText == text) n.bounds,
+          ];
+          expect(at(a.snapshotText), [a.bounds]);
+          expect(at('snap:first'), isNotEmpty);
+          expect(at('snap:second'), isNotEmpty);
+          for (final f in at('snap:first')) {
+            expect(at('snap:second').any((s) => boundsOverlap(f, s)), isFalse, reason: 'one version covers another');
+          }
+          for (final b in [...here, ...there]) {
+            expect(boxOf(file, b.id).bounds, b.bounds);
+          }
+          for (final b in [...at('snap:first'), ...at('snap:second')]) {
+            expect(b.y, lessThan(1000), reason: 'far out of sight');
+          }
+        }
+      });
+    });
+
     test(
       'placeBoth clears the other version\'s own conflicts and landed marker',
       () {
