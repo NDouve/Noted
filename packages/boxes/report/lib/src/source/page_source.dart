@@ -46,7 +46,8 @@ final class PageSource {
   SourceProblem? get problem => _problem;
   SourceProblem? _problem;
 
-  /// What the user calls the source. Known with [table].
+  /// The name of the sheet or the file, never the title of a box: that holds
+  /// text of its cells. Known with [table].
   String get name => _name;
   String _name = '';
 
@@ -227,12 +228,12 @@ final class PageSource {
     report.limits.checkTable(table.rowCount, table.columnCount);
     final status = await table.calculate(clock: report.clock, isCancelled: () => run.isCancelled);
     if (run.isCancelled) return null;
-    _name = report.boxes?[ref.box]?.title ?? '';
-    if (data.sheets.length > 1) _name = '$_name · ${data.sheets[data.indexOf(ref.sheet)].name}';
+    final sheet = data.sheets[data.indexOf(ref.sheet)];
+    _name = sheet.name;
     _note = status == CalculationStatus.done
         ? null
         : 'The Sheet has too many calculations, so its formulas have no values.';
-    return SheetSourceTable(table, data.sheets[data.indexOf(ref.sheet)], range);
+    return SheetSourceTable(table, sheet, range);
   }
 
   Future<SourceTable?> _readFile(FileRef ref, RunToken run) async {
@@ -264,8 +265,14 @@ final class PageSource {
         : await JsonTable.parse(bytes, token: run, limits: report.limits);
   }
 
+  /// Whether nobody uses the source any more: it will never have a [table].
+  bool get isDisposed => _isDisposed;
+  bool _isDisposed = false;
+
   void dispose() {
+    _isDisposed = true;
     _run?.cancel();
     _next?.complete();
+    _next = null;
   }
 }

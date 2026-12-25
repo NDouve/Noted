@@ -16,7 +16,7 @@ import 'visual_snapshot.dart';
 /// source  {kind: "sheet", box, sheet, range?: {top, left, bottom, right}, header}
 ///       | {kind: "file", format: "csv" | "json", delimiter?: "," | ";" | "\t", header,
 ///          file: {name, size, hash, file | data}}
-/// fields  [{id, name, nth?, unit?,
+/// fields  [{id, name, nth?, of?, unit?,
 ///           type: "text" | "number" | "integer" | "boolean" | "date" | "datetime"}]
 /// chart   {kind: "bar" | "column" | "line" | "area" | "scatter" | "pie" | "donut" | "kpi"
 ///              | "table" | "matrix" | "histogram" | "combo",
@@ -33,8 +33,10 @@ import 'visual_snapshot.dart';
 /// - `file` is the attachment form of 0098. Without `delimiter` it is found
 ///   when the file is read.
 /// - A chart names fields and measures by `id`, which is made once and never
-///   used again. A field finds its column by `name` and `nth`, its place among
-///   equal names. A measure without `field` counts rows.
+///   used again. A field finds its column by `name` and `nth`, its place from 0
+///   among the `of` columns that had the name when it was picked (1 when it
+///   isn't there). With another number of them now it finds none. A measure
+///   without `field` counts rows.
 /// - `sort.by` is a measure, a field in a table of `columns`, or absent for the
 ///   dimension. `x` is also what a histogram counts; without `bins` its bins
 ///   follow the values.

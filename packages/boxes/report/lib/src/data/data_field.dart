@@ -27,20 +27,23 @@ enum FieldType {
 
 /// A column of a table, and the type its values are read as.
 final class DataField {
-  const DataField({required this.id, required this.name, required this.type, this.nth = 0, this.unit});
+  const DataField({required this.id, required this.name, required this.type, this.nth = 0, this.of = 1, this.unit});
 
   final String id;
 
-  /// [TableColumn.name] and [TableColumn.nth].
+  /// [TableColumn.name], [TableColumn.nth] and [TableColumn.of] when the field
+  /// was picked.
   final String name;
   final int nth;
+  final int of;
   final FieldType type;
   final String? unit;
 
   /// The index of the field's column in [table], or null when the table
-  /// doesn't have it.
+  /// doesn't have it, or has another number of columns with its name: one that
+  /// came or went may have moved its place to another column.
   int? columnIn(SourceTable table) {
-    final index = table.columns.indexOf(TableColumn(name, nth));
+    final index = table.columns.indexWhere((column) => column.name == name && column.nth == nth && column.of == of);
     return index < 0 ? null : index;
   }
 }

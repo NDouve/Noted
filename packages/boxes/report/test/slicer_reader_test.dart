@@ -87,7 +87,10 @@ void main() {
         await rig.wait();
         expect(sum(reader), 15.0);
         expect(filters(reader).skipped, [(id: 'f', name: 'Where')]);
-        expect(filterNotice(reader.state! as VisualReady), 'Not filtered by “Where”: the source has no such column.');
+        expect(
+          filterNotice(reader.state! as VisualReady),
+          'Not filtered by “Where”: its column can\'t be found in the source.',
+        );
       },
     );
 
@@ -97,6 +100,8 @@ void main() {
         sheet(_rows),
         visual('v', sumJson()),
         boxOf('a', 'noted.slicer', 'secret', isEncrypted: true),
+        // Not a Slicer, so not named.
+        boxOf('x', 'noted.sheet', 'secret', isEncrypted: true),
         boxOf('b', 'noted.slicer', 3),
         slicer('c', regionSlicer({'mode': 'like'}, title: 'New')),
         slicer('d', regionSlicer({'mode': 'range', 'min': 'x'}, title: 'Odd')),
@@ -207,6 +212,24 @@ void main() {
     blocked<SourceGone>('of a file that no Visual has', [
       slicer('f', regionSlicer({'mode': 'all'}, source: {'kind': 'file', 'hash': 'h'})),
     ]);
+
+    reportTest(
+      'whose column got a double is told so, and filters nothing',
+      [
+        sheet([
+          ['Region', 'Region', 'Amount'],
+          ['a', 'North', 1],
+        ]),
+        visual('v', sumJson(chart: {'dimension': null, 'kind': 'kpi'})),
+        slicer('f', regionSlicer(values(['North']))),
+      ],
+      (rig) async {
+        final reader = rig.readSlicer('f'), chart = rig.read('v');
+        await rig.wait();
+        expect((reader.settled! as SlicerBlocked).why.text, contains('several columns “Region”'));
+        expect(filters(chart).skipped, hasLength(1));
+      },
+    );
 
     final file = fileJson('Region,Amount\nNorth,1\nSouth,2\n', isEmbedded: true);
     reportTest(

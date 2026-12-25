@@ -173,6 +173,7 @@ final class _Reader {
           id: _newId(field, ids),
           name: textAt(field, 'name') ?? badData('A field needs its name.'),
           nth: countAt(field, 'nth') ?? 0,
+          of: countAt(field, 'of', least: 1) ?? 1,
           type: _named(FieldType.values, textAt(field, 'type') ?? badData('A field needs its type.')) ?? FieldType.text,
           unit: textAt(field, 'unit'),
         ),

@@ -26,7 +26,7 @@ abstract interface class PointsMayGroup {
 
 /// What a column is found by.
 final class TableColumn {
-  const TableColumn(this.name, [this.nth = 0]);
+  const TableColumn(this.name, [this.nth = 0, this.of = 1]);
 
   /// The header, the JSON key or, in a table without a header row, the
   /// column's letter. Empty for a column whose header is blank.
@@ -34,6 +34,10 @@ final class TableColumn {
 
   /// The column's place among the columns of the same name, from 0.
   final int nth;
+
+  /// How many columns have the name. It tells whether [nth] still means the same
+  /// column; two places are equal without it.
+  final int of;
 
   @override
   bool operator ==(Object other) => other is TableColumn && other.name == name && other.nth == nth;
@@ -47,8 +51,11 @@ final class TableColumn {
 
 /// The columns named [names], equal names numbered from left to right.
 List<TableColumn> columnsNamed(Iterable<String> names) {
-  final seen = <String, int>{};
-  return [for (final name in names) TableColumn(name, seen[name] = (seen[name] ?? -1) + 1)];
+  final all = names.toList(), count = <String, int>{}, seen = <String, int>{};
+  for (final name in all) {
+    count[name] = (count[name] ?? 0) + 1;
+  }
+  return [for (final name in all) TableColumn(name, seen[name] = (seen[name] ?? -1) + 1, count[name]!)];
 }
 
 /// The letter of the column at [index]: A, B … Z, AA.
