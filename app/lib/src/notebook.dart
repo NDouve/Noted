@@ -4076,7 +4076,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     notifyListeners();
     unawaited(discoverBinders());
     // A binder whose folder was renamed while Noted was closed is looked for by its id.
-    unawaited(_findMissing());
+    _spawnOutside(() => unawaited(_findMissing()));
     // And one whose title changed while its folder couldn't be renamed.
     _binderIds.values.toList().forEach(_wantRename);
     // 6. The page the user was on, or a fallback if it is gone. The hold is

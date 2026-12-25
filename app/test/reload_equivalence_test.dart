@@ -1817,7 +1817,7 @@ class _Run {
         // The folder goes away, the reorder is kept in recovery and replayed.
         expect(c.restack(x, move), isTrue);
         final dir = dirs[m.loc]!;
-        final awayDir = '${dir.path}-away';
+        final awayDir = awayFrom(dir.path);
         await _busyRetry(() async => dir.renameSync(awayDir));
         await nb.flush();
         expect((await nb.pendingRecovery()).entries.map((e) => e.pageId), [
@@ -2875,7 +2875,7 @@ class _Run {
     m.boxes[z.id] = _val(z);
     final base = _disk(id);
     final dir = dirs[m.loc]!;
-    final awayDir = '${dir.path}-away';
+    final awayDir = awayFrom(dir.path);
     final text = File(_pathOf(id)).readAsStringSync();
     await _busyRetry(() async => dir.renameSync(awayDir));
     await nb.checkFolders();
@@ -2964,7 +2964,7 @@ class _Run {
         movedOk = false;
         nb.syncHook = (p, _) async {
           if (p != 'move-rekeyed') return;
-          await _busyRetry(() async => fromDir.renameSync('${fromDir.path}-away'));
+          await _busyRetry(() async => fromDir.renameSync(awayFrom(fromDir.path)));
         };
       case 'move:withEntryRekeyFails':
         movedOk = false;
@@ -2992,7 +2992,7 @@ class _Run {
     nb.recoveryStoreForTest?.hook = null;
     if (variant == 'move:withEntryFolderGone') {
       // The folder comes back.
-      await _busyRetry(() async => Directory('${fromDir.path}-away').renameSync(fromDir.path));
+      await _busyRetry(() async => Directory(awayFrom(fromDir.path)).renameSync(fromDir.path));
       await nb.checkFolders();
     }
     final shareTree = (from == 'pages' || from == 'x') && (to == 'pages' || to == 'x');
@@ -4443,7 +4443,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     final c = nb.current!;
     _addBox(m, c);
     final dir = dirs[loc]!;
-    final awayDir = '${dir.path}-away';
+    final awayDir = awayFrom(dir.path);
     await _busyRetry(() async => dir.renameSync(awayDir));
     await nb.flush();
     expect((await nb.pendingRecovery()).entries.map((e) => e.pageId), [
@@ -4506,7 +4506,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     await nb.open(id);
     _addBox(m, nb.current!);
     final dir = dirs['x']!;
-    final awayDir = '${dir.path}-away';
+    final awayDir = awayFrom(dir.path);
     await _busyRetry(() async => dir.renameSync(awayDir));
     if (asOldBuild) debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     try {
@@ -4730,7 +4730,36 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         final target = await _someFound();
         final id = _foundListed[target]!;
         final from = Directory(_devReal[target]!);
-        final to = Directory('${from.path}-moved');
+        final other = Directory('${from.path}-moved');
+        await _busyRetry(() async => from.rename(other.path));
+        _devFolders
+          ..remove(target)
+          ..[_norm(other.path)] = id;
+        _devReal
+          ..remove(target)
+          ..[_norm(other.path)] = other.path;
+        await nb.checkFolders();
+        // Renamed beside its old place, it is found again by its id: the live notebook
+        // is what a fresh load of these files is.
+        _foundListed
+          ..remove(target)
+          ..[_norm(other.path)] = id;
+        expect(nb.binders.singleWhere((b) => _norm(b.path) == _norm(other.path)).available, isTrue, reason: 'seed $seed: followed');
+        await verify('binder renamed beside its old place', fresh: true);
+        await _busyRetry(() async => other.rename(from.path));
+        _devFolders
+          ..remove(_norm(other.path))
+          ..[target] = id;
+        _devReal
+          ..remove(_norm(other.path))
+          ..[target] = from.path;
+        _foundListed
+          ..remove(_norm(other.path))
+          ..[target] = id;
+        await nb.checkFolders();
+        // In another folder it stays listed where it was.
+        final to = Directory('${_norm(from.parent.path) == _norm(root.path) ? _appBinders : root.path}$sep${from.uri.pathSegments.lastWhere((s) => s.isNotEmpty)}-moved');
+        to.parent.createSync(recursive: true);
         await _busyRetry(() async => from.rename(to.path));
         _devFolders
           ..remove(target)
@@ -5279,7 +5308,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         if (e is Directory) e.path.split(RegExp(r'[\\/]')).last,
     };
     final known = {
-      'pages', 'Elsewhere', 'Alpha', 'Beta', 'rec', 'app', //
+      'pages', 'Elsewhere', 'Alpha', 'Beta', 'rec', 'app', '.away', // (the last: see awayFrom)
       for (final d in dirs.values) d.path.split(RegExp(r'[\\/]')).last, // (a binder folder a scenario renamed)
       for (final f in _devFolders.keys)
         if (_norm(File(f).parent.path) == _norm(root.path)) f.split('/').last,
@@ -7381,7 +7410,7 @@ extension _XSteps on _Run {
     if (d == null) return null;
     final (p, m, deleted, _) = d;
     final dir = dirs[m.loc]!;
-    final away = Directory('${dir.path}-away');
+    final away = Directory(awayFrom(dir.path));
     nb.syncHook = (point, _) async {
       if (point == 'expiry-final-check') _busySync(() => dir.renameSync(away.path));
     };
@@ -7434,7 +7463,7 @@ extension _PreviewReturnSteps on _Run {
     final merges = nb.noBaseMergesForTest;
     final rebuilds = nb.previewRebuildsForTest;
     // The folder goes away; R lands there; the folder comes back.
-    final away = '${dir.path}-away';
+    final away = awayFrom(dir.path);
     await _busyRetry(() async => dir.renameSync(away));
     await nb.checkFolders();
     await _busyRetry(() => PageStore(Directory(away)).save(p0.insertNode(r)));
@@ -9514,6 +9543,42 @@ void main() {
       }
       expect(ran, isNotNull, reason: 'the step ran');
     });
+
+    // Binder folders named after their binders (0280).
+    for (final (how, open) in [('renamed by Noted', false), ('renamed elsewhere', false), ('renamed elsewhere', true)]) {
+      test('a binder $how${open ? ' with a page open' : ''}: live, it is what a fresh load of the same files is, and again when named back', () async {
+        final id = run.model.entries.firstWhere((e) => e.value.loc == 'a').key;
+        final m = run.model[id]!;
+        await run.nb.open(id);
+        run._addBox(m, run.nb.current!);
+        await run.nb.flush();
+        if (!open) await run.nb.open(run.model.entries.firstWhere((e) => e.value.loc == 'pages').key);
+        final first = run.dirs['a']!.path;
+        final before = Binder.parse(run._aFile.readAsStringSync()).title;
+        for (final title in ['Renamed', before]) {
+          final from = run.dirs['a']!.path;
+          final to = title == before ? first : '${run.root.path}${run.sep}$title';
+          if (how == 'renamed by Noted') {
+            expect(await run.nb.updateBinder(run._sectionA.path, title: title), isTrue);
+            run._aTitle = title;
+            await run.nb.renameBinderFolderToTitle(run._sectionA.path);
+          } else {
+            await _busyRetry(() async => Directory(from).renameSync(to));
+            await run.nb.checkFolders();
+          }
+          run.dirs['a'] = Directory(to);
+          run.pathA = to;
+          expect(run.nb.binderOfPage(id), run._sectionA.path);
+          if (open) expect(run.nb.currentId, id);
+          await run.verify('after $title', fresh: true);
+        }
+        // What is changed next is saved where the binder is.
+        await run.nb.open(id);
+        run._addBox(m, run.nb.current!);
+        await run.nb.flush();
+        await run.verify('after an edit', fresh: true);
+      });
+    }
 
     // Run 2026-11-06-03: a binders.json that can't be read at launch is held;
     // changes are refused, nothing is written, and after the retry a removal is

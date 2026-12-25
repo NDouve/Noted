@@ -25,7 +25,7 @@ void main() {
     root = await Directory.systemTemp.createTemp('noted_binder_gone');
     pages = await Directory('${root.path}/pages').create();
     folder = await Directory('${root.path}/Work').create();
-    away = Directory('${root.path}/Work-away');
+    away = Directory(awayFrom('${root.path}/Work'));
     opened = [];
   });
 

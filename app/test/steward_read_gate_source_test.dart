@@ -46,7 +46,7 @@ const Map<String, (int, String)> _userPaths = {
   '_copyAcross|readText': (3, 'copying a binder or page for the user'),
   '_queued|_binderStore.read': (1, 'binders.json read in a user command'),
   '_savePageAsTemplateNow|_loadPage': (1, 'user saves a template'),
-  'saveBinderAsTemplate|_loadPage': (1, 'user saves a template'),
+  '_saveBinderAsTemplate|_loadPage': (1, 'user saves a template'),
   '_publishBinderFile|sweepLeftovers': (1, 'user creates a binder'),
   '_openBinder|sweepLeftovers': (2, 'user opens a binder'),
   '_listCopiesLockedInner|sweepLeftovers': (1, 'user lists binder copies'),

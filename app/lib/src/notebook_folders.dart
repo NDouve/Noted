@@ -1068,7 +1068,7 @@ extension NotebookFolders on Notebook {
     try {
       final r = await _renameBinderFolder(id, byUser: false);
       again = r.again;
-      if (r.reason != null) debugPrint("A binder's folder keeps its name: ${r.reason}");
+      if (r.reason case final why?) debugPrint("A binder's folder keeps its name: $why");
     } on Object catch (e) {
       debugPrint("Renaming a binder's folder failed: $e");
     } finally {

@@ -990,7 +990,7 @@ void main() {
       await nb.flush();
       try {
         // A file in it can be open for a moment.
-        await busyRetry(() async => folder.renameSync('${dir.path}/Away-gone'));
+        await busyRetry(() async => folder.renameSync(awayFrom(folder.path)));
       } on FileSystemException catch (e) {
         fail('the folder could not be renamed: $e');
       }

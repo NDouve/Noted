@@ -228,8 +228,7 @@ void main() {
       await nb.open(standalone(nb));
       await nb.flush();
       await hold(nb, b.path, page);
-      unawaited(nb.updateBinder(b.path, title: 'Work'));
-      await realIoPause(80);
+      await nb.updateBinder(b.path, title: 'Work');
       await nb.checkFolders();
       await realIoUntil(() => !nb.renamingForTest, 'the renames to end');
       expect(folders(), ['New binder']);
@@ -523,7 +522,7 @@ void main() {
         final one = h.nb.createPage(binderPath: h.path);
         final two = h.nb.createPage(binderPath: h.path);
         final sub = h.nb.createPage(parentId: h.page);
-        await realIoPause(30);
+        await pumpEventQueue();
         h.go.complete();
         expect(await one, await two);
         expect(File('${at('Work')}$sep${await one}.canvas').existsSync(), isTrue);
@@ -547,7 +546,7 @@ void main() {
       test('Remove binder waits, and the binder is gone, its folder whole ($step)', () async {
         final h = await held(step);
         final gone = h.nb.removeBinder(h.path);
-        await realIoPause(30);
+        await pumpEventQueue();
         h.go.complete();
         await gone;
         await settled(h.nb);
@@ -564,7 +563,7 @@ void main() {
       final h = await held('rename-moved');
       final id = h.nb.binderIdForTest(at('Work'));
       final during = h.nb.updateBinder(h.path, description: 'during', shownId: id);
-      await realIoPause(30);
+      await pumpEventQueue();
       h.go.complete();
       await during;
       await settled(h.nb);
@@ -597,7 +596,7 @@ void main() {
       await nb.updateBinder(b.path, title: 'Work');
       await inside.future;
       nb.binderHook = null;
-      await realIoPause(30);
+      await pumpEventQueue();
       final late = nb.lockRunForTest(b.path, () async => File('${b.path}$sep$page.canvas').createSync(recursive: true));
       final refused = expectLater(late, throwsA(isA<Object>()));
       free.complete();
