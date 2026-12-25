@@ -68,7 +68,56 @@ void main() {
       expect(p.stored, isNot(contains('"delete"')));
       expectOnlyInserts(p);
     }, variant: onWindows);
+
+    testWidgets('inserting a$what with a divider selected puts it below the divider', (t) async {
+      final p = NotePage(t);
+      await p.pump([block('paragraph', text: 'one'), block('divider'), block('paragraph', text: 'end')]);
+      await p.edit();
+      p.editor.selection = Selection.single(path: [1], startOffset: 0, endOffset: 1);
+      await p.frames();
+      await insert(p, command);
+      expect([for (final n in p.blocks.take(3)) n.type], ['paragraph', 'divider', type]);
+      expect(p.blocks.last.delta!.toPlainText(), 'end');
+    }, variant: onWindows);
+
+    testWidgets('inserting a$what with text selected puts it after that text', (t) async {
+      final p = NotePage(t);
+      await p.pumpLines(['one two three', 'middle', 'end']);
+      await p.edit();
+      p.editor.selection = Selection.single(path: [0], startOffset: 4, endOffset: 7);
+      await p.frames();
+      await insert(p, command);
+      expect(p.blocks[0].delta!.toPlainText(), 'one two three');
+      expect(p.blocks[1].type, type);
+
+      // Over several lines, also when they were selected upwards.
+      final last = p.blocks.length - 1;
+      p.editor.selection = Selection(start: Position(path: [last], offset: 2), end: Position(path: [last - 1], offset: 1));
+      await p.frames();
+      await insert(p, command);
+      expect(p.blocks[last].delta!.toPlainText(), 'end');
+      expect(p.blocks[last + 1].type, type);
+      expect(p.text, allOf(contains('one two three'), contains('middle')));
+    }, variant: onWindows);
   }
+
+  testWidgets('inserting a table from a cell puts it below the table', (t) async {
+    final p = NotePage(t);
+    await p.pump([
+      tableBlock([
+        ['Tap', 'Sink'],
+      ]),
+      block('paragraph', text: 'end'),
+    ]);
+    await p.edit([0, 0, 0]);
+    p.editor.selection = Selection.single(path: [0, 0, 0], startOffset: 0, endOffset: 3);
+    await p.frames();
+    await insert(p, NoteCommands.insertTable);
+    expect([for (final n in p.blocks) n.type], ['table', 'table', 'paragraph']);
+    expect(p.editor.getNodeAtPath([0, 0])!.children, hasLength(1));
+    expect(p.editor.selection, Selection.collapsed(Position(path: [1, 0, 0])));
+    expect(p.text, contains('Tap | Sink'));
+  }, variant: onWindows);
 
   testWidgets(r'$$ and a space on a line puts the equation in that line', (t) async {
     final p = NotePage(t);

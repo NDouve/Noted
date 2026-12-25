@@ -397,11 +397,36 @@ final class _NoMenu implements SelectionMenuService {
   (double?, double?, double?, double?) getPosition() => (null, null, null, null);
 }
 
-/// Runs the slash menu's Table item at [editor]'s caret. No `/` was typed for
-/// it, so none is deleted.
-void insertTableAtCaret(EditorState editor, BuildContext context) =>
-    tableMenuItem.insertAtCaret(editor, const _NoMenu(), context);
+/// Puts the caret where a block is inserted: with text selected, at the end of
+/// the selection (the text stays), and below a table when a table can't go
+/// where the caret is ([belowTable]: a cell shows no table).
+Future<void> _caretForInsert(EditorState editor, {bool belowTable = false}) async {
+  final selection = editor.selection?.normalized;
+  if (selection == null) return;
+  if (!selection.isCollapsed) editor.selection = Selection.collapsed(selection.end);
+  // On a block without text: a line below it.
+  if (await editor.insertLineAfterSelectedBlock()) return;
+  if (!belowTable) return;
+  final table = editor.getNodeAtPath(selection.end.path)?.findParent((n) => n.type == TableBlockKeys.type);
+  if (table == null) return;
+  final path = table.path.next;
+  await editor.apply(
+    editor.transaction
+      ..insertNode(path, paragraphNode())
+      ..afterSelection = Selection.collapsed(Position(path: path)),
+  );
+}
 
-/// Runs the slash menu's Equation item at [editor]'s caret.
-void insertEquationAtCaret(EditorState editor, BuildContext context) =>
-    mathMenuItem.insertAtCaret(editor, const _NoMenu(), context);
+/// Runs the slash menu's Table item at [editor]'s caret, or after the selected
+/// text. No `/` was typed for it, so none is deleted.
+Future<void> insertTableAtCaret(EditorState editor, BuildContext context) async {
+  await _caretForInsert(editor, belowTable: true);
+  if (context.mounted) await tableMenuItem.insertAtCaret(editor, const _NoMenu(), context);
+}
+
+/// Runs the slash menu's Equation item at [editor]'s caret, or after the
+/// selected text.
+Future<void> insertEquationAtCaret(EditorState editor, BuildContext context) async {
+  await _caretForInsert(editor);
+  if (context.mounted) await mathMenuItem.insertAtCaret(editor, const _NoMenu(), context);
+}
