@@ -77,7 +77,7 @@ CsvFlow csvToFlowFile(String name, Uint8List bytes, ImportLimits platform) {
     if (data == null) return CsvFlow(error: r.error ?? 'can’t be read');
     final dot = name.lastIndexOf('.');
     final stem = dot > 0 ? name.substring(0, dot) : name;
-    final notices = [?r.notice(name), ?delimiterNotice(name, delimiter), if (malformed) notUtf8Notice(name)];
+    final notices = [?r.notice(name), ?delimiterNotice(name, bytes), if (malformed) notUtf8Notice(name)];
     return CsvFlow(
       file: IncomingFile('$stem$flowFileSuffix', encodeFlowFile(data)),
       notice: notices.isEmpty ? null : notices.join(' '),

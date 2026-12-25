@@ -454,7 +454,7 @@ Future<bool> _importSheet(
   if (r.added > 0 && made.report.isNotEmpty) reports.add((fileName: name, lines: made.report));
   // Not asked which delimiter it is.
   if (r.added > 0 && format == ImportFormat.csv && delimiter == null) {
-    if (delimiterNotice(name, csvDelimiters(name, bytes).first) case final split?) notices.add(split);
+    if (delimiterNotice(name, bytes) case final split?) notices.add(split);
   }
   if (r.stopped) return true;
   _noteFailures(r, name, notices);

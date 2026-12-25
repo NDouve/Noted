@@ -137,7 +137,7 @@ void main() {
       expect(csvFitsFlow('p.csv', bytes, ImportLimits.desktop), isTrue);
       final made = csvToFlowFile('p.csv', bytes, ImportLimits.desktop);
       expect(_imported(made).items.single.title, 'Ship');
-      expect(made.notice ?? '', isNot(contains('split at')));
+      expect(made.notice, contains('"p.csv": columns split at commas.'));
     });
 
     test('rows past 2,000 are cut and named in the notice', () {

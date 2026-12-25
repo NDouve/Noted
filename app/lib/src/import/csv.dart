@@ -20,7 +20,7 @@ BlocksResult csvToBlocks(Uint8List bytes, ImportLimits limits, String fileName, 
   final made = sheetsToBlocks([csvSheet(text, limits, delimiter.character)], limits, fileName);
   return BlocksResult(made.blocks, [
     ...made.notices,
-    ?delimiterNotice(fileName, delimiter),
+    ?delimiterNotice(fileName, bytes),
     if (malformed) notUtf8Notice(fileName),
   ]);
 }

@@ -126,7 +126,7 @@ ConvertedSheets convertToSheetsNow(ImportFormat format, String name, Uint8List b
         final decoded = decodeImportText(bytes);
         malformed = decoded.malformed;
         final delimiter = csvDelimiters(name, bytes).first;
-        split = delimiterNotice(name, delimiter);
+        split = delimiterNotice(name, bytes);
         all = [csvSheet(decoded.text, limits, delimiter.character)];
       default:
         throw const ImportException('can’t be imported as an image');

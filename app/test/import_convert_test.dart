@@ -260,10 +260,16 @@ void main() {
       expect(r.notices, ['"a.csv": columns split at semicolons.']);
     });
 
+    const commas = ['"a.csv": columns split at commas.'];
     const semicolons = ['"a.csv": columns split at semicolons.'], tabs = ['"a.csv": columns split at tabs.'];
-    // Split at its own delimiter unless another is clear, which is then named.
+    // Split at the likeliest delimiter, which is named if another is likely too.
     for (final (text, rows, notices) in [
-      ('Name,Tags (a; b)\nx,1; 2\ny,3; 4\n', [['Name', 'Tags (a; b)'], ['x', '1; 2'], ['y', '3; 4']], const <String>[]),
+      ('Name,Tags (a; b)\nx,1; 2\ny,3; 4\n', [['Name', 'Tags (a; b)'], ['x', '1; 2'], ['y', '3; 4']], commas),
+      ('Prijslijst\nName;Prijs\nKaas;1,50\n', [['Prijslijst', ''], ['Name', 'Prijs'], ['Kaas', '1,50']], semicolons),
+      ('Product;Prijs (EUR, incl. btw)\nKaas;1,50\n', [['Product', 'Prijs (EUR, incl. btw)'], ['Kaas', '1,50']], semicolons),
+      ('Kaas;1,50\nBrood;2,25\n', [['Kaas', '1,50'], ['Brood', '2,25']], semicolons),
+      ('Jaar;1,5;2,5\n2024;3,5;4,5\n', [['Jaar', '1,5', '2,5'], ['2024', '3,5', '4,5']], semicolons),
+      ('a,b,c\n1,2,3\n2024,5,7\n', [['a', 'b', 'c'], ['1', '2', '3'], ['2024', '5', '7']], const <String>[]),
       ('Comment\nyes; but later\nfine\n', [['Comment'], ['yes; but later'], ['fine']], const <String>[]),
       ('Name;Prijs\nKaas;1,50\nBrood;2,25\n', [['Name', 'Prijs'], ['Kaas', '1,50'], ['Brood', '2,25']], semicolons),
       ('a\tb\n1,5\t2\n', [['a', 'b'], ['1,5', '2']], tabs),
