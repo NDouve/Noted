@@ -10,6 +10,7 @@ import '../format/conflict_names.dart';
 import '../format/page_format.dart' show pageReadProblem, writePage;
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
+import '../model/box_types.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
 import '../model/page.dart';
@@ -68,7 +69,9 @@ final Random _nameRandom = Random.secure();
 /// - the original's `baseRev` is the copy's `rev`: the original is newer and
 ///   kept.
 /// - only the saved text differs, with what is written with it
-///   ([differOnlyInSavedText]): one is kept, the same on every device
+///   ([differOnlyInSavedText]) of a type whose text is derived
+///   ([BoxCodec.savedTextIsDerived], see [_onlyDerivedText]): one is kept, the
+///   same on every device
 ///   ([laterSavedText]).
 /// - otherwise both changed: without a base the box codec can't merge, so the
 ///   original is kept and the copy's version is recorded in the box's
@@ -83,8 +86,8 @@ final Random _nameRandom = Random.secure();
 /// ([stricterAiAccess]; [topOfChain]: the page is in no binder and has no
 /// parent). A node that isn't a JSON object can't take an id, so when
 /// it differs from the other side's at the same place both are kept as they
-/// are. [codecs] is unused for now and kept so the signature can
-/// grow a codec-level merge.
+/// are. [codecs] says which types' saved text is derived; no box data is decoded
+/// here. The checks of a merged page take the same ones.
 ///
 /// [forRecovery] is the replay of a kept version (0120: the recovery merge never
 /// marks): no new landed marker is set, while one already on either side is
@@ -111,7 +114,8 @@ PageMerge mergeConflictCopy(
       continue;
     }
     if (o is BoxRecord && c is BoxRecord) {
-      final (node, isConflict) = _mergeBox(o, c, copyTime, forRecovery);
+      bool derived(BoxRecord a, BoxRecord b) => _onlyDerivedText(a, b, codecs, original, copy);
+      final (node, isConflict) = _mergeBox(o, c, copyTime, forRecovery, derived);
       out.add(node);
       if (isConflict) conflicted.add(o.id);
     } else if (o is BoxRecord) {
@@ -169,12 +173,43 @@ PageMerge mergeConflictCopy(
   return PageMerge(merged, conflicted);
 }
 
+// Whether [a] and [b], a box of the pages [x] and [y], differ only in a saved
+// text nobody edited: [codecs] has their type switched on, says its text is
+// derived and reads both data versions, both pages allow the type, neither box
+// is encrypted, and see [differOnlyInSavedText]. Never decodes. False without
+// [codecs].
+bool _onlyDerivedText(
+  BoxRecord a,
+  BoxRecord b,
+  CodecRegistry? codecs,
+  NotedPage x,
+  NotedPage y, {
+  bool asVersion = false,
+}) {
+  final codec = codecs?.codecFor(a.typeId);
+  return codec != null &&
+      codec.savedTextIsDerived &&
+      a.dataVersion <= codec.dataVersion &&
+      b.dataVersion <= codec.dataVersion &&
+      x.meta.boxTypeChoice(a.typeId) != false &&
+      y.meta.boxTypeChoice(a.typeId) != false &&
+      !isEncryptedBox(a) &&
+      !isEncryptedBox(b) &&
+      differOnlyInSavedText(a, b, asVersion: asVersion);
+}
+
 /// The form in which [c] is recorded in a box's `conflicts`: for a recovery
 /// merge without its own `conflicts`, which are combined separately.
 RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
     forRecovery && c is BoxRecord && c.conflicts.isNotEmpty ? c.withConflicts(const []).toRaw() : c.toRaw();
 
-(BoxRecord, bool) _mergeBox(BoxRecord o, BoxRecord c, int copyTime, bool forRecovery) {
+(BoxRecord, bool) _mergeBox(
+  BoxRecord o,
+  BoxRecord c,
+  int copyTime,
+  bool forRecovery,
+  bool Function(BoxRecord a, BoxRecord b) onlyDerivedText,
+) {
   var r = o;
   var isConflict = false;
   final bothRev = o.rev != null && c.rev != null;
@@ -194,7 +229,7 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
     // the original is newer
   } else if (!bothRev && sameBoxContent(o, c)) {
     // No revisions to go by, but the content is the same.
-  } else if (differOnlyInSavedText(o, c)) {
+  } else if (onlyDerivedText(o, c)) {
     r = laterSavedText(o, c); // nobody edited it: no conflict
   } else {
     // Also two versions that name each other as base: neither is newer.
@@ -530,7 +565,8 @@ bool sameBoxContent(BoxRecord x, BoxRecord y) =>
 /// [original] lost nothing: every node of both sides is there, each matched to
 /// its own node on disk, and for each box both sides have, the saved content is
 /// one side's version and the other is either its ancestor (by revision),
-/// different only in the saved text ([differOnlyInSavedText]) or recorded in
+/// different only in a derived saved text (with [codecs], see
+/// [_onlyDerivedText]) or recorded in
 /// the box's `conflicts`. The box that holds a version also holds
 /// its recorded `conflicts`, as written ([holdsConflictRecords]).
 ///
@@ -554,6 +590,7 @@ String? verifyConflictCopyMerge(
   NotedPage copy, {
   required bool topOfChain,
   bool forRecovery = false,
+  CodecRegistry? codecs,
 }) {
   final rank = aiAccessRank(onDisk.meta, topOfChain: topOfChain);
   if (rank < aiAccessRank(original.meta, topOfChain: topOfChain) ||
@@ -644,7 +681,7 @@ String? verifyConflictCopyMerge(
         isVersion(x) ||
         d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
         directlyDescends(d, x) ||
-        differOnlyInSavedText(d, x, asVersion: true);
+        _onlyDerivedText(d, x, codecs, original, copy, asVersion: true);
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
@@ -686,6 +723,7 @@ String? consumedCopyHeld(
   bool headerTouched = false,
   Map<String, BoxRecord> ownEnds = const {},
   required bool topOfChain,
+  CodecRegistry? codecs,
 }) {
   if (!headerTouched &&
       aiAccessRank(onDisk.meta, topOfChain: topOfChain) < aiAccessRank(copy.meta, topOfChain: topOfChain)) {
@@ -707,7 +745,8 @@ String? consumedCopyHeld(
     final end = d.id == c.id ? ownEnds[c.id] : null;
     final derived = directlyDescends(d, c) || (end != null && d.rev == end.rev && sameBoxContent(d, end));
     final recorded = d.conflicts.any((k) => k.node == _recordedForm(c, false) || k.node == _recordedForm(c, true));
-    if (!same && !derived && !recorded && !differOnlyInSavedText(d, c, asVersion: true)) return 'box ${c.id} holds an older version';
+    final textOnly = !same && !derived && !recorded && _onlyDerivedText(d, c, codecs, onDisk, copy, asVersion: true);
+    if (!same && !derived && !recorded && !textOnly) return 'box ${c.id} holds an older version';
     if (!holdsConflictRecords(d, c)) return 'a recorded version of box ${c.id} is missing';
     if (c.landed != null && d.landed == null) return 'the landed marker of box ${c.id} is missing';
     return null;

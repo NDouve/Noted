@@ -76,6 +76,10 @@ final class VisualCodec extends BoxCodec<VisualData> {
   @override
   String snapshotText(VisualData data) => visualSnapshot(data, keptResult(data));
 
+  /// Its rows are its source's, written by whichever device shows the chart.
+  @override
+  bool get savedTextIsDerived => true;
+
   /// The folder file of a Visual this version can't use too: what the page
   /// needs is copied and moved with it.
   @override

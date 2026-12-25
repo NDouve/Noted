@@ -8,6 +8,10 @@ version.
 
 Versions are listed newest first.
 
+## 0.33 — 2026-12-25
+- `BoxCodec.savedTextIsDerived` (lane reports): a type whose saved text Noted rebuilds says true, and a conflict-copy merge of two boxes that differ only in that text (and `rev`, `baseRev`, `device`, `at`) keeps one and records no conflict. It applies only while the codec is registered and on, reads both data versions, both pages allow the type and neither box is sealed or encrypted. `verifyConflictCopyMerge` and `consumedCopyHeld` take an optional `codecs`; without it they are as before. Only `noted.visual` answers true.
+- Additive: a getter with a default. Under 0.x `canHost` matches the exact version, so every 0.32 module must be rebuilt for 0.33. Decided by the PM under delegated authority.
+
 ## 0.32 — 2026-12-25
 - `PageBoxes` in noted_canvas (lane reports, task 1b): a module reads the other boxes of its page through `CanvasController.boxes`, and in an export through the optional `ExportContext.page`. `boxes[id]` (null when the page has no such box) and `ofType(typeId)` give a `PageBox` with `id`, `typeId`, `title` (the text of the list of boxes under a point; a box that isn't `live` its type only), `state` and `data`. It can't write a box.
 - `PageBoxState`: `live`, `gone`, `encrypted`, `notAllowed` (the page or its binder disallows the type; it wins over `off`), `off` (switched off on this device) and `unreadable` (unknown type, newer version, bad data). Only a `live` box is decoded, once per change however many read it, and a commit hands over the module's own object. A reader never changes that object.

@@ -72,4 +72,21 @@ void main() {
     expect(merged.conflictedIds, isEmpty);
     expect(_text(merged.page), contains('North'));
   });
+
+  test('only a chart\'s text is derived: the Sheet and the filter keep the conflict', () {
+    for (final box in [sheet(regions), slicer('f', regionSlicer({'mode': 'all'}))]) {
+      BoxRecord wrote(String text, String rev) =>
+          box.withContent(data: box.data!, dataVersion: box.dataVersion, snapshotText: text, newRev: rev);
+      NotedPage page(BoxRecord b) =>
+          NotedPage.fromParts(RawObject.parse('{}'), PageMeta.create(id: 'p', title: 'T', order: 0), [b]);
+      final merged = mergeConflictCopy(
+        page(wrote('on A', 'rA')),
+        page(wrote('on B', 'rB')),
+        _codecs(),
+        copyTime: 9,
+        topOfChain: true,
+      );
+      expect(merged.conflictedIds, {box.id}, reason: box.typeId);
+    }
+  });
 }

@@ -113,9 +113,9 @@ void reorderLike(List<CanvasNode> out, Set<String> common, List<String> order) {
 }
 
 /// Whether [a] and [b] differ at most in the saved text and what is written
-/// with it (`rev`, `baseRev`, `device`, `at`). The text is derived from `data`
-/// and from what the page shows, so two devices write it though nobody edited
-/// the box. Compares raw JSON and decodes nothing. Never for a sealed box, a
+/// with it (`rev`, `baseRev`, `device`, `at`). Whether that text is derived, so
+/// that nobody edited the box, is the type's to say and the caller's to ask.
+/// Compares raw JSON and decodes nothing. Never for a sealed box, a
 /// box without a `rev`, or an equal `rev` with other content (0199).
 ///
 /// [asVersion] also leaves out what isn't part of a version: the place, the
