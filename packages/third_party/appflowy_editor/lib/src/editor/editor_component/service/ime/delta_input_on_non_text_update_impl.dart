@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
 import 'package:flutter/material.dart';
@@ -85,14 +87,18 @@ Future<bool> handleAndroidNonTextUpdate(
   final nonTextUpdateStart = nonTextUpdate.selection.start;
   final selectionStart = selection.start.offset;
   if (nonTextUpdateStart != selectionStart) {
-    await editorState.updateSelectionWithReason(
-      Selection.collapsed(
-        Position(
-          path: selection.start.path,
-          offset: nonTextUpdateStart,
+    // Noted patch: not awaited, that is for the next frame. The caret moves at
+    // once, and what was typed after it doesn't wait.
+    unawaited(
+      editorState.updateSelectionWithReason(
+        Selection.collapsed(
+          Position(
+            path: selection.start.path,
+            offset: nonTextUpdateStart,
+          ),
         ),
+        reason: SelectionUpdateReason.uiEvent,
       ),
-      reason: SelectionUpdateReason.uiEvent,
     );
 
     return true;
