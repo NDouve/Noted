@@ -991,6 +991,9 @@ extension NotebookFolders on Notebook {
       if (_recovery case final rec? when carried.isNotEmpty) {
         final files = {for (final e in rec.indexEntries) e.gen: e.file.path};
         _carriedKept.addAll([for (final k in carried) (key: k, file: files[k.freshGen]!, to: to, id: id)]);
+        for (final c in _carriedKept) {
+          rec.goesFirst[c.file] = c.key.old;
+        }
         await _settleCarried(rec);
       }
       await _binderBack(to);
@@ -1098,6 +1101,7 @@ extension NotebookFolders on Notebook {
       final landed = !copy || rec.isLanded(c.key.freshGen);
       if (!landed && !_listSaved(c.to, c.id)) continue;
       if (_disposed || !_carriedKept.remove(c)) continue;
+      rec.goesFirst.remove(c.file);
       landed ? await _deleteEntry(rec, c.key.old) : await _settleRekeys([c.key], {c.key.id});
     }
   }

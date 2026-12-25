@@ -2660,6 +2660,10 @@ class RecoveryStore {
     }
   }
 
+  /// Entries that go before what is in another one's file, by that file's path: it is their copy, and
+  /// a stop between the two must never leave the old one alone, to be replayed again.
+  final Map<String, RecoveryEntry> goesFirst = {};
+
   Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx, bool guarded = false]) async {
     // An outcome is kept only for a generation that a caller guarded (and will
     // take); an unguarded delete leaves none behind.
@@ -2706,6 +2710,10 @@ class RecoveryStore {
         return held;
       }
 
+      if (goesFirst[f.path] case final old? when guardsHold()) {
+        await _deleteNow(old, tx);
+        goesFirst.remove(f.path);
+      }
       // An entry is never unlinked while a legacy `.canvas` still holds its
       // exact text: the next migration would publish that page again and replay
       // it. It is marked done instead and goes once no `.canvas` holds it.

@@ -753,7 +753,25 @@ void main() {
         expect(entries(), isEmpty);
       });
 
-      test('and the copy is discarded: its old entry goes at the next look', () async {
+      for (final how in ['discarded', 'replaced by a newer edit that is discarded']) {
+        test('and the copy is $how: a start before the next look does not bring it back', () async {
+          refused.add('${t.page}.canvas');
+          await t.nb.checkFolders();
+          final rec = t.nb.recoveryStoreForTest!;
+          RecoveryEntry copy() => rec.indexEntries.singleWhere((e) => last(e.folder) == 'New');
+          if (how != 'discarded') {
+            final file = copy().file.path;
+            await rec.write(folder: at('New'), page: copy().page.withMeta(copy().page.meta.withTitle('Newer')), baseText: copy().baseText, time: DateTime.now());
+            expect(copy().file.path, file);
+          }
+          await rec.transaction((tx) => tx.delete(copy()));
+          await startAgain();
+          expect(titleNow(t.page), isNot(anyOf('Kept', 'Newer')));
+          expect(entries(), isEmpty);
+        });
+      }
+
+      test('and the copy is discarded: its old entry goes with it', () async {
         refused.add('${t.page}.canvas');
         await t.nb.checkFolders();
         final rec = t.nb.recoveryStoreForTest!;
@@ -781,7 +799,7 @@ void main() {
         refused.add('${t.page}.canvas');
         await t.nb.checkFolders();
         refused.remove('binders.json.tmp');
-        await t.nb.addBinder((Directory(at('Fourth'))..createSync()).path);
+        await t.nb.removeBinder(at('Third')); // saves the list and replays nothing
         await t.nb.checkFolders();
         expect(keptFor(), ['New']);
         refused.clear();
