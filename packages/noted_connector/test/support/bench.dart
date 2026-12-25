@@ -96,6 +96,9 @@ final class Bench {
   final MemoryInboxStore inbox = MemoryInboxStore();
   late TestStorage storage;
 
+  /// Runs the server over the folders alone, as the executable does.
+  bool shipped = false;
+
   /// Works out project keys: quickly, where production takes a second.
   Future<Uint8List> Function(String phrase, String salt) derive = quickKey;
 
@@ -105,6 +108,8 @@ final class Bench {
   String get root => '${temp.path}/binders';
 
   Directory binderFolder(String name) => Directory('$root/$name');
+
+  List<File> binderFiles() => Directory(root).listSync(recursive: true).whereType<File>().toList();
 
   /// Writes a binder folder, with an inbox to file to.
   void putBinder(String id, String title, {String? folder, AiAccess access = AiAccess.open, List<NotedPage> pages = const []}) {
@@ -132,7 +137,7 @@ final class Bench {
     server = await Connector.start(
       files: files,
       store: store,
-      storage: storage,
+      storage: shipped ? LocalStorage(root) : storage,
       origin: origin,
       problem: problems.add,
       metadata: metadata,

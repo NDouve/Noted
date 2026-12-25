@@ -288,3 +288,43 @@ A user saves a code in Noted under a name (an alias); the AI passes the name as 
 - **The server only reads.** It resolves `code_alias` in one place, before the tool runs, retrying sharing violations for up to 1 s. Given both `code` and `code_alias`, the call is `bad_request`. A wrong-typed `code`, `code_alias` or `alias` is refused with a fixed text. An alias that resolves to nothing is replaced by a fresh well-formed code nobody holds, so the answer looks like a revoked code, and a name is never echoed or logged. When the call used an alias, an `expired` answer reads as `bad_code`. `bad_code` says: "The code or alias is not valid: it may be mistyped, revoked or expired. Ask the user to check it in Noted. Don't ask for a code in the chat."
 - **Saving and removing** are in Noted: "Save for a local AI as..." beside each new code, and Remove beside each saved name in the connections lists. Revoking or retiring a code removes its aliases.
 - **`request_writer_code`** names an `alias` for each box (required). The code never crosses the link: Noted saves it under the alias and the answer holds `alias`, to be passed as `code_alias`. The app lists `alias1` in its handshake `features`. A new server with an older app refuses the request and sends nothing ("Update Noted"); an older server with this app sends no alias and is refused ("Update the AI server"). If the alias can't be saved, Noted revokes the new code with a page write of its own and says so; if that fails too, the answer says a code nobody holds is left, to revoke in Noted.
+
+## The remote connector (`noted_connector`)
+
+`packages/noted_connector` is a second executable, for an AI that isn't on this computer, such as Claude on the web. It serves `list_pages`, `read_page`, `read_box`, `search` and `file_to_inbox` over HTTP (Streamable HTTP, 2025-11-25) behind OAuth, from binder folders in one folder of its computer. It takes no codes and has no steward tools. `noted_mcp` is unchanged by it and never reaches it.
+
+**What an AI sees.** Pages that are Open or Privileged in effect, in the binders its connection was given; no code is asked for. Guarded pages and locked binders are never served.
+
+**Filing isn't there yet:** `file_to_inbox` answers `not_filed`, and no binder file is written.
+
+### Starting it
+
+```powershell
+dart compile exe packages\noted_connector\bin\noted_connector.dart -o noted_connector.exe
+noted_connector init --data-dir DIR
+noted_connector --data-dir DIR --binder-root DIR --public-origin https://noted.example.com [--listen 127.0.0.1] [--port 8787]
+```
+
+- `init` makes the data folder and prints the owner key once. The connector keeps only its hash. `replace-owner` prints a new one and ends the owner's sessions; connections stay. Both need the server stopped.
+- It speaks plain HTTP and listens on this computer only unless told otherwise. A tunnel or a proxy with a certificate gives it its public address and must pass the `Host` header on: another `Host` gets 421.
+- The data folder holds the connections, the hashes and the access log. It must be outside the binder folder. On macOS and Linux the connector makes it for its owner only (0700, files 0600) and refuses to start when others can open it. On Windows the rights of the folder above apply, so keep it in your user profile. The start says which folder it uses.
+- One server at a time uses a data folder. Keep it on a local disk.
+
+### Setting it up
+
+At `/setup`, signed in with the owner key (30 minutes): choose the storage, what each binder gives new connections (read, or read and file), and optionally a project phrase per binder, with what a chat without it gets. Each connection can be given more or less, renamed or revoked. A change holds from the connection's next call; an answer or a filing that was under way when access was taken back is not given or written. Setup says when all pages of a binder are Guarded.
+
+In Claude, add a custom connector with the address `https://noted.example.com/mcp`. The consent page shows who asks, who confirmed the name, where the answer goes, when it was asked and what the AI gets. Allow only what you started yourself, just now: someone could send you a link that began in their own Claude account. That such an answer isn't accepted there is up to Claude, which checks the `state` it gave out.
+
+Claude's own callback and callbacks on this computer (Claude Code) are allowed; another app's callback address is added in setup.
+
+### How it protects itself
+
+- **Tokens.** An access token lasts an hour, a code five minutes and one use. PKCE (S256) and the `resource` are required. A refresh gives a new pair; repeating the last refresh gives the same pair, and using an older one ends the connection's tokens. Only hashes are stored.
+- **The journal.** Every change is a row in a hash chain, flushed before it counts. A start repairs only what was never confirmed (one torn last line) and keeps the damaged file; anything else that doesn't fit stops the start and changes nothing.
+- **The one address it contacts** is a client's metadata address: HTTPS, public addresses only, checked and then connected to without asking the name again, no redirects, 64 KiB, 5 seconds.
+- **The access log** (`access-log.jsonl`) has the time, connection, tool, binder and outcome of each call, never a page's text, a phrase or a token. A call that can't be logged gives nothing.
+- **Project phrases** are worked out two at a time, connections taking turns; nothing is refused for coming often.
+- **A long answer** is cut to what Claude takes and names the boxes that are cut or missing, to be read with `read_box`. The rest of a single box that is too long can't be read here.
+
+Tests, in `packages/noted_connector/test`: `client_test.dart` runs a client from its first 401 to a filing and through a restart, `security_test.dart` the races and the search for secrets in every output, and `invariant_test.dart` pins which library may open a socket or write a file.
