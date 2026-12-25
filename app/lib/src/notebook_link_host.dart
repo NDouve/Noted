@@ -55,7 +55,7 @@ class NotebookLinkHost implements NotedLinkHost {
     final from = notebook.currentId;
     if (notebook.folderMoveEnd case final end?) {
       await end;
-      if (notebook.currentId != from) return NotedLinkResult.opened; // another page was opened meanwhile
+      if (notebook.currentId != null && notebook.currentId != from) return NotedLinkResult.opened; // another page was opened meanwhile
     }
     switch (link.kind) {
       case NotedLinkKind.page:

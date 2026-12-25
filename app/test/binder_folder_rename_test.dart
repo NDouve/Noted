@@ -1271,6 +1271,91 @@ void main() {
       });
     }
 
+    String titleOn(String file) => readPage(File(file).readAsStringSync()).meta.title;
+
+    test('a title on a page outside the moving binder is applied at once, and is on disk when exit is allowed', () async {
+      final w = await closed();
+      final other = standalone(w.nb);
+      final h = await unlisted(w.nb, w.path, 'own');
+      final done = w.nb.rename(other, 'Typed title')..ignore();
+      expect(w.nb.current!.page.meta.title, 'Typed title', reason: 'before anything is awaited');
+      await pumpEventQueue();
+      expect(await w.nb.prepareToExit(limit: const Duration(seconds: 2)), isTrue);
+      final onDisk = titleOn('${root.path}${sep}pages$sep$other.canvas');
+      h.go.complete();
+      await done;
+      expect(onDisk, 'Typed title');
+    });
+
+    test('exit and flush wait for a setting that waits for its own binder to move', () async {
+      final w = await closed();
+      final h = await unlisted(w.nb, w.path, 'own');
+      final done = w.nb.setAiAccess(w.page, AiAccess.guarded)..ignore();
+      expect(w.nb.inFlightForTest, contains('waiting for a folder move'));
+      var flushed = false, exited = false;
+      final flush = w.nb.flush().whenComplete(() => flushed = true);
+      final exit = w.nb.prepareToExit(limit: const Duration(seconds: 20)).whenComplete(() => exited = true);
+      await pumpEventQueue(times: 200); // neither is done while the folder has not moved
+      expect((flushed, exited), (false, false));
+      h.go.complete();
+      expect(await exit, isTrue);
+      expect(readPage(File('${at('Work')}$sep${w.page}.canvas').readAsStringSync()).meta.aiAccess, AiAccess.guarded);
+      await done;
+      await flush;
+    });
+
+    test('a move that outlasts exit\'s limit: the user is asked about the setting, and Cancel keeps it', () async {
+      final w = await closed();
+      final asked = <(UserQuestion, String)>[];
+      w.nb.questioner = (q, title) async {
+        asked.add((q, title));
+        return false;
+      };
+      final h = await unlisted(w.nb, w.path, 'own');
+      final done = w.nb.rename(w.page, 'Late title')..ignore();
+      expect(await w.nb.prepareToExit(limit: const Duration(milliseconds: 200)), isFalse);
+      expect(asked.map((a) => a.$1), [UserQuestion.leaveAndLose]);
+      h.go.complete();
+      await done;
+      await settled(w.nb);
+      expect(titleOn('${at('Work')}$sep${w.page}.canvas'), 'Late title');
+    });
+
+    for (final how in ['own', 'found']) {
+      test('two quick writes to a closed page while its folder moves: the last is saved ($how)', () async {
+        final w = await closed();
+        final h = await unlisted(w.nb, w.path, how);
+        // Two is asked for as the move ends, before One, which waited, is written.
+        late Future<void> two;
+        final asked = w.nb.folderMoveEnd!.then((_) {
+          two = w.nb.rename(w.page, 'Two');
+        });
+        final one = w.nb.rename(w.page, 'One')..ignore();
+        h.go.complete();
+        await h.look;
+        await asked;
+        await one;
+        await two;
+        await settled(w.nb);
+        expect(titleOn('${w.nb.binders.single.path}$sep${w.page}.canvas'), 'Two');
+      });
+    }
+
+    for (final newer in [false, true]) {
+      test('a page clicked while its folder is listed again is opened${newer ? ', unless another is asked for meanwhile' : ''}', () async {
+        final w = await closed();
+        final other = standalone(w.nb);
+        final h = await unlisted(w.nb, w.path, 'found');
+        final click = w.nb.open(w.page)..ignore();
+        if (newer) await w.nb.open(other);
+        await pumpEventQueue();
+        h.go.complete();
+        await h.look;
+        await click;
+        expect(w.nb.currentId, newer ? other : w.page);
+      });
+    }
+
     testWidgets('the Guarded chip tapped while the folder moves is saved', (t) async {
       late ({Notebook nb, String path, String page, String type}) w;
       late Completer<void> go;
@@ -1288,8 +1373,7 @@ void main() {
       await t.runAsync(() async {
         go.complete();
         await realIoUntil(() => !w.nb.renamingForTest, 'the rename to end');
-        await w.nb.flush();
-      });
+      }); // the setting goes on in the fake zone, which settling pumps
       bool guarded() => readPage(File('${at('Work')}$sep${w.page}.canvas').readAsStringSync()).meta.aiAccess == AiAccess.guarded;
       await settleNotebooks(tester: t, notebooks: [w.nb]);
       expect(t.takeException(), isNull);
