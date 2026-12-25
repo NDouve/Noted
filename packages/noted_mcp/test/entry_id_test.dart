@@ -13,6 +13,9 @@ import 'ai_test.dart' show FakeNoted;
 import 'closed_test.dart' show codeOf, idWriter, readLog, token, writeStore;
 import 'fixture.dart';
 
+/// Whether this runs as root (a container), whom read-only files don't stop.
+final bool _root = !Platform.isWindows && '${Process.runSync('id', ['-u']).stdout}'.trim() == '0';
+
 // A retried append with an `entry_id` lands once (run 2026-12-13-02, task 1):
 // the closed server, and what it sends to the app. Two server processes are in
 // stdio_test.dart.
@@ -174,7 +177,7 @@ void main() {
       await writable(true);
     }
     expect((await append()).text, startsWith('Written to box aiA.'));
-  });
+  }, skip: _root ? 'root writes read-only files' : false);
 
   test('a log that is there but cannot be read is never taken as empty: busy', () async {
     Directory(appLog().path).createSync();

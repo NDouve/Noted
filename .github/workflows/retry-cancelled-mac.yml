@@ -1,7 +1,8 @@
 # Re-runs a run whose only problem is that GitHub had no Mac runner free (the
-# macOS/iOS jobs show as cancelled): a "Mac builds" run, or a CI run of a
-# branch that still has those jobs in ci.yml. Never re-runs a run with a real
-# failure, a cancelled non-Mac job, or one a newer push has replaced. At most
+# macOS/iOS jobs show as cancelled, with GitHub's annotation that no runner took
+# them): a "Mac builds" run, or a CI run of a branch that still has those jobs in
+# ci.yml. Never re-runs a run with a real failure, a cancelled non-Mac job, a Mac
+# job someone cancelled, or one a newer push has replaced. At most
 # three automatic retries per run (run_attempt 1..3 may retry; 4 may not).
 #
 # workflow_run only fires for workflow files on the default branch.
@@ -14,6 +15,8 @@ on:
 
 permissions:
   actions: write
+  checks: read # the annotations of the cancelled jobs
+  contents: read
 
 concurrency:
   group: retry-mac-${{ github.event.workflow_run.id }}
@@ -28,6 +31,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # The default branch, never the branch of the run.
+      - uses: actions/checkout@v7
+
       - name: Decide and re-run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -40,87 +46,4 @@ jobs:
           EVENT: ${{ github.event.workflow_run.event }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-        run: |
-          set -euo pipefail
-          echo "$WORKFLOW_NAME run $RUN_ID, attempt $RUN_ATTEMPT, event $EVENT, conclusion $CONCLUSION"
-
-          if [ "$RUN_ATTEMPT" -ge 4 ]; then
-            echo "Decision: no retry. Attempt $RUN_ATTEMPT; three automatic retries are used up."
-            exit 0
-          fi
-
-          # Jobs of the latest attempt: "name<TAB>conclusion<TAB>runner<TAB>steps"
-          # per job. "-" stands for no runner, so read never sees an empty
-          # field (tab is whitespace to read and would collapse it).
-          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest" \
-            --jq '.jobs[] | [.name, (.conclusion // "none"), ((.runner_name // "") | if . == "" then "-" else . end), (.steps | length)] | @tsv')
-          echo "Jobs:"
-          echo "$jobs"
-
-          mac_cancelled=0
-          while IFS=$'\t' read -r name conclusion runner steps; do
-            [ -z "$name" ] && continue
-            case "$conclusion" in
-              success|skipped|neutral) continue ;;
-            esac
-            case "$name" in
-              macOS*|iOS*)
-                if [ "$conclusion" = "cancelled" ]; then
-                  # A timeout or a hand cancel also ends cancelled. Only a
-                  # job that never got a runner is a runner shortage.
-                  if [ "$runner" = "-" ] || [ "${steps:-0}" -eq 0 ]; then
-                    mac_cancelled=$((mac_cancelled + 1))
-                  else
-                    echo "Decision: no retry. Mac job '$name' started then cancelled (runner '$runner', $steps steps): not a runner shortage."
-                    exit 0
-                  fi
-                else
-                  echo "Decision: no retry. Mac job '$name' ended '$conclusion', not cancelled."
-                  exit 0
-                fi
-                ;;
-              *)
-                echo "Decision: no retry. Non-Mac job '$name' ended '$conclusion'."
-                exit 0
-                ;;
-            esac
-          done <<< "$jobs"
-
-          if [ "$mac_cancelled" -eq 0 ]; then
-            echo "Decision: no retry. No cancelled Mac job found."
-            exit 0
-          fi
-
-          # Superseded: the workflow's concurrency group cancels an older run
-          # when a newer one starts on the same branch or pull request, whatever
-          # the event (push and workflow_dispatch share the group). If a newer
-          # run of the same workflow exists on this branch, this one was
-          # replaced, not starved of runners. On main every commit has its own
-          # group and nothing is cancelled by a newer run, so the check is
-          # skipped there.
-          newer=0
-          if [ "$HEAD_BRANCH" != "main" ]; then
-            newer=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
-              -f branch="$HEAD_BRANCH" -F per_page=30 \
-              --jq "[.workflow_runs[] | select(.id > $RUN_ID)] | length")
-          fi
-          if [ "$newer" -gt 0 ]; then
-            echo "Decision: no retry. $newer newer $WORKFLOW_NAME run(s) exist on this branch; this run was superseded."
-            exit 0
-          fi
-
-          # Same on main: an older commit's run still matters there, so only
-          # other branches are checked for a moved head.
-          branch_sha=$HEAD_SHA
-          if [ "$HEAD_BRANCH" != "main" ]; then
-            branch_sha=$(gh api "repos/$REPO/branches/$HEAD_BRANCH" --jq .commit.sha || echo "")
-          fi
-          if [ "$branch_sha" != "$HEAD_SHA" ]; then
-            echo "Decision: no retry. Run is for $HEAD_SHA but the branch head is '$branch_sha'."
-            exit 0
-          fi
-
-          # Note: a re-run made with GITHUB_TOKEN may not trigger workflow_run
-          # again, so in practice the cap may be one automatic retry.
-          echo "Decision: re-run. $mac_cancelled Mac job(s) cancelled, nothing else unsuccessful, not superseded."
-          gh run rerun "$RUN_ID" --failed --repo "$REPO"
+        run: bash .github/scripts/retry_cancelled_mac.sh
