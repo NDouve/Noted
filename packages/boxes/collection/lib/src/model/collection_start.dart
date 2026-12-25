@@ -126,10 +126,11 @@ final _Start _maintenance = (
   views: [
     _view('Log', CollectionViewKind.table, sort: ('Done on', descending: true)),
     _view(
-      'Due in 30 days',
+      // What is overdue comes first.
+      'By due date',
       CollectionViewKind.table,
       sort: ('Next due', descending: false),
-      rule: ('Next due', CollectionOperator.nextDays, 30),
+      rule: ('Next due', CollectionOperator.notEmpty, null),
     ),
     _view('By kind', CollectionViewKind.cards, group: 'Kind'),
   ],

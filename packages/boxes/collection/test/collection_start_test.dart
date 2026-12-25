@@ -56,6 +56,25 @@ void main() {
     });
   }
 
+  test('the maintenance log shows what is overdue before what is due, and leaves out what has no date', () {
+    final start = CollectionStart.maintenance.make();
+    final due = start.fields.firstWhere((field) => field.name == 'Next due').id;
+    final data = decoded({
+      ...jsonOf(start),
+      'records': [
+        for (final (id, date) in [
+          ('later', '2028-01-01'),
+          ('overdue', '2026-11-02'),
+          ('soon', '2026-12-30'),
+          ('none', null),
+        ])
+          {'id': id, 'made': '2026-12-01T00:00:00Z', 'values': {due: ?date}},
+      ],
+    });
+    final view = data.views.firstWhere((view) => view.name == 'By due date');
+    expect(shownRecords(data, view, today: DateTime(2026, 12, 24)), ['overdue', 'soon', 'later']);
+  });
+
   test('what a quantity counts is a choice, metric and imperial alike', () {
     final units = CollectionStart.inventory.make().fields.firstWhere((field) => field.name == 'Counted in').choices;
     expect(units.map((choice) => choice.name), containsAll(['kg', 'lb', 'L', 'gal', 'm', 'ft']));
