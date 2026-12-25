@@ -376,7 +376,7 @@ void main() {
       ]);
     });
 
-    test('Contextual: tools and history left, view right, six sections', () {
+    test('Contextual: tools and history left, view right, seven sections', () {
       const l = contextualToolbarLayout;
       expect(l.leading, [
         ['canvas.select', 'noted.drawing.pen', 'noted.drawing.eraser'],
@@ -391,7 +391,8 @@ void main() {
       expect(l.sections[2].whileEnabled, isTrue);
       expect(l.sections[3].whileEnabled, isTrue);
       expect(l.sections[4].whileEnabled, isTrue);
-      expect(l.sections[5].unconditional, isTrue);
+      expect(l.sections[5].whileEnabled, isTrue);
+      expect(l.sections[6].unconditional, isTrue);
       expect(l.sections[0].groups.expand((g) => g), [
         for (var i = 0; i < 5; i++) 'noted.drawing.color.$i',
         'noted.drawing.width.2',
@@ -399,15 +400,15 @@ void main() {
         'noted.drawing.width.8',
       ]);
       expect(l.sections[1].groups.expand((g) => g), contains('noted.note.bold'));
-      expect(l.sections[5].groups.expand((g) => g), contains('noted.ai.insert'));
+      expect(l.sections[6].groups.expand((g) => g), contains('noted.ai.insert'));
       // The layering group follows the Insert tools; it never replaces them.
-      expect(l.sections[5].groups.last, [
+      expect(l.sections[6].groups.last, [
         'canvas.bringToFront',
         'canvas.bringForward',
         'canvas.sendBackward',
         'canvas.sendToBack',
       ]);
-      expect(l.sections[5].groups.first, contains('noted.note.insertTable'));
+      expect(l.sections[6].groups.first, contains('noted.note.insertTable'));
       expect(tabbedToolbarLayout.tabs[1].groups.expand((g) => g), isNot(contains('canvas.bringToFront')));
     });
 
