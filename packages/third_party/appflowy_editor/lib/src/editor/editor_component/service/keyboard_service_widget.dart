@@ -324,6 +324,9 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   // This function is used to get the current text editing value of the editor
   // based on the given selection.
   TextEditingValue? _getCurrentTextEditingValue(Selection selection) {
+    // Noted patch: of a selection made backwards the lines came in reverse.
+    selection = selection.normalized;
+
     // Get all the editable nodes in the selection.
     final editableNodes = editorState
         .getNodesInSelection(selection)
@@ -352,11 +355,16 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       // Remove the last '\n'.
       text = text.substring(0, text.length - 1);
 
+      // Noted patch: the end is one in the last line.
+      final lastLine = text.length - editableNodes.last.delta!.length;
+
       return TextEditingValue(
         text: text,
         selection: TextSelection(
-          baseOffset: selection.startIndex,
-          extentOffset: selection.endIndex,
+          baseOffset: min(selection.startIndex, text.length),
+          extentOffset: selection.isSingle
+              ? selection.endIndex
+              : min(lastLine + selection.endIndex, text.length),
         ),
         composing: composingTextRange,
       );

@@ -17,13 +17,51 @@ import 'note_editor_support.dart';
 
 const _seeds = int.fromEnvironment('SEEDS', defaultValue: 5);
 const _first = int.fromEnvironment('FIRST', defaultValue: 3);
+
+// Seeds that found a fault once: 127 a phone's second composition, 3459 a caret
+// update that never ended.
+const _found = [127, 3459];
 const _steps = 40;
+const _selecting = bool.fromEnvironment('SELECTING', defaultValue: true);
 
 /// The note as it has to be: its lines and the caret.
 class _Lines {
   List<({bool list, String text})> lines = [(list: false, text: '')];
   int at = 0;
   int caret = 0;
+
+  /// Where the selection began, if there is one; it goes to the caret.
+  (int, int)? anchor;
+
+  bool get selected => anchor != null && anchor != (at, caret);
+
+  // The two ends of the selection, in order.
+  ((int, int), (int, int)) get _ends {
+    final (a, b) = (anchor!, (at, caret));
+    return a.$1 < b.$1 || a.$1 == b.$1 && a.$2 < b.$2 ? (a, b) : (b, a);
+  }
+
+  /// Deletes the selected text. False if there is none.
+  bool cut() {
+    final was = selected;
+    if (was) {
+      final ((from, start), (to, end)) = _ends;
+      final text = lines[from].text.substring(0, start) + lines[to].text.substring(end);
+      lines[from] = (list: lines[from].list, text: text);
+      lines.removeRange(from + 1, to + 1);
+      at = from;
+      caret = start;
+    }
+    anchor = null;
+    return was;
+  }
+
+  void extend(void Function() move) {
+    final from = anchor ?? (at, caret);
+    anchor = null;
+    move();
+    anchor = from;
+  }
 
   ({bool list, String text}) get line => lines[at];
 
@@ -32,9 +70,13 @@ class _Lines {
     caret = to;
   }
 
-  void type(String s) => _set(line.text.replaceRange(caret, caret, s), caret + s.length);
+  void type(String s) {
+    cut();
+    _set(line.text.replaceRange(caret, caret, s), caret + s.length);
+  }
 
   void enter() {
+    anchor = null;
     final (:list, :text) = line;
     if (list && text.isEmpty) {
       lines[at] = (list: false, text: '');
@@ -46,6 +88,7 @@ class _Lines {
   }
 
   void backspace() {
+    if (cut()) return;
     if (caret > 0) return _set(line.text.replaceRange(caret - 1, caret, ''), caret - 1);
     if (line.list) {
       lines[at] = (list: false, text: line.text);
@@ -56,11 +99,24 @@ class _Lines {
   }
 
   void delete() {
+    if (cut()) return;
     if (caret < line.text.length) return _set(line.text.replaceRange(caret, caret + 1, ''), caret);
     if (at + 1 < lines.length) _set(line.text + lines.removeAt(at + 1).text, caret);
   }
 
+  bool _collapse((int, int) Function(((int, int), (int, int)) ends) to) {
+    final was = selected;
+    if (was) {
+      final end = to(_ends);
+      at = end.$1;
+      caret = end.$2;
+    }
+    anchor = null;
+    return was;
+  }
+
   void left() {
+    if (_collapse((ends) => ends.$1)) return;
     if (caret > 0) {
       caret--;
     } else if (at > 0) {
@@ -69,6 +125,7 @@ class _Lines {
   }
 
   void right() {
+    if (_collapse((ends) => ends.$2)) return;
     if (caret < line.text.length) {
       caret++;
     } else if (at + 1 < lines.length) {
@@ -111,7 +168,7 @@ void main() {
         final e = await p.edit();
         final engine = LateEngine(t, phone: phone);
 
-        for (var seed = _first; seed < _first + _seeds; seed++) {
+        for (final seed in {for (var i = 0; i < _seeds; i++) _first + i, ..._found}) {
           final r = Random(seed);
           final want = _Lines();
           await e.apply(
@@ -122,7 +179,7 @@ void main() {
           e.selection = Selection.collapsed(Position(path: [0]));
           await t.pump(const Duration(milliseconds: 20));
           await engine.settle();
-          engine.lag = late ? 1 + r.nextInt(6) : 0;
+          engine.lag = late ? 1 + r.nextInt(8) : 0;
           final log = <String>[];
 
           // A phone's keys wait 10 ms for each other.
@@ -131,24 +188,32 @@ void main() {
             engine.read();
           }
 
-          Future<void> press(LogicalKeyboardKey k) async {
+          Future<void> press(LogicalKeyboardKey k, {LogicalKeyboardKey? held}) async {
+            if (held != null) await t.sendKeyDownEvent(held);
             await t.sendKeyEvent(k);
+            if (held != null) await t.sendKeyUpEvent(held);
             await t.pump();
-            engine.read();
+            engine.pass();
           }
 
+          var all = false;
           for (var step = 0; step < _steps; step++) {
-            final op = r.nextInt(100);
+            final wasAll = all;
+            all = false;
+            final op = r.nextInt(_selecting ? 112 : 100);
             if (op < 50) {
               final s = 'aabt'[r.nextInt(4)];
               log.add(s);
               want.type(s);
               await engine.type(s);
             } else if (op < 58) {
+              if (want.selected) continue; // see note_late_keys_test
               log.add('Enter');
               want.enter();
               await engine.type('\n');
             } else if (op < 66) {
+              // With everything selected it also clears the list style.
+              if (wasAll && want.lines.first.list) continue;
               log.add('Backspace');
               if (!phone) await press(LogicalKeyboardKey.backspace);
               if (!phone || await engine.backspace()) want.backspace();
@@ -165,6 +230,7 @@ void main() {
               want.right();
               await press(LogicalKeyboardKey.arrowRight);
             } else if (op < 90) {
+              want.anchor = null;
               want.at = r.nextInt(want.lines.length);
               want.caret = r.nextInt(want.line.text.length + 1);
               log.add('click ${want.at}:${want.caret}');
@@ -172,10 +238,44 @@ void main() {
               await t.idle();
               engine.read();
             } else if (op < 94) {
-              if (want.caret > 0 || want.line.list) continue;
+              if (want.caret > 0 || want.line.list || want.selected) continue;
               log.add('list');
+              want.anchor = null;
               want.lines[want.at] = (list: true, text: want.line.text);
               await engine.type('- ');
+            } else if (op >= 109) {
+              if (want.lines.every((l) => l.text.isEmpty)) continue;
+              log.add('Ctrl+A');
+              all = true;
+              want.anchor = (0, 0);
+              want.at = want.lines.length - 1;
+              want.caret = want.line.text.length;
+              await press(LogicalKeyboardKey.keyA, held: LogicalKeyboardKey.controlLeft);
+            } else if (op >= 106) {
+              // What a double click selects.
+              if (want.line.text.isEmpty) continue;
+              final start = r.nextInt(want.line.text.length);
+              want.anchor = (want.at, start);
+              want.caret = start + 1 + r.nextInt(want.line.text.length - start);
+              log.add('select ${want.at}:$start-${want.caret}');
+              e
+                  .updateSelectionWithReason(
+                    Selection.single(path: [want.at], startOffset: start, endOffset: want.caret),
+                    reason: SelectionUpdateReason.uiEvent,
+                  )
+                  .ignore();
+              await t.idle();
+              engine.read();
+            } else if (op >= 100) {
+              final left = r.nextInt(3) > 0;
+              for (var i = 1 + r.nextInt(3); i > 0; i--) {
+                log.add('Shift+${left ? 'Left' : 'Right'}');
+                want.extend(left ? want.left : want.right);
+                await press(
+                  left ? LogicalKeyboardKey.arrowLeft : LogicalKeyboardKey.arrowRight,
+                  held: LogicalKeyboardKey.shiftLeft,
+                );
+              }
             } else {
               final steps = phone || r.nextBool() ? ['h', 'he', 'hel'] : ['´', 'é'];
               log.add('compose ${steps.last}');
@@ -189,6 +289,7 @@ void main() {
             await keys();
             if (!late) {
               expect(_shown(e), '$want', reason: 'seed $seed: $log');
+              if (want.selected) continue;
               expect(engine.value.text.substring(1), want.line.text, reason: 'the engine, seed $seed: $log');
               expect(engine.value.selection.extentOffset, want.caret + 1, reason: 'the engine, seed $seed: $log');
             }

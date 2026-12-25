@@ -53,12 +53,15 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
   // had already taken still arrive as edits of the line as it was before. The
   // editor's lines have a space before them for the engine; it is another kind
   // of space ([_marks]) for each line the engine may hold, and comes back in
-  // what the engine makes of that line. So it is known which one that was, and
-  // an edit of an older one is done to the line as it is now
-  // ([rebaseEngineEdit]).
+  // what the engine makes of that line ([_engineUpdate] takes it out). So it is
+  // known which one that was, and an edit of an older one is done to the line
+  // as it is now ([rebaseEngineEdit]).
 
   /// What the engine sent last, or was given first. Null while closed.
   _EngineLine? _received;
+
+  /// The selection in it is the engine's own, not one the editor sent.
+  bool _selectedByEngine = false;
 
   /// What it was given after that and has not answered, oldest first.
   final List<_EngineLine> _sent = [];
@@ -71,19 +74,33 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
   final List<_EngineUpdate> _updates = [];
   Timer? _updatesTimer;
 
+  /// How many are being applied: a caret that moves now is moved by them. Never
+  /// a reason to keep the next ones waiting.
+  int _applying = 0;
+
   static const int _maxSent = 16;
 
   /// The ordinary space first; a tab is next, as a phone's keyboard passes over
-  /// both when it looks if a sentence starts.
+  /// both when it looks if a sentence starts. Those that somebody types are last.
   static final List<String> _marks = [
     ' ',
     '\t',
     for (final code in [
-      0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, //
-      0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x202F, 0x205F, 0x3000,
+      0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2008, 0x2009, 0x200A, //
+      0x2007, 0x205F, 0x2000, 0x2001, 0x1680, 0x202F, 0xA0, 0x3000,
     ])
       String.fromCharCode(code),
   ];
+
+  /// Whether anything of a line is still kept (tests).
+  @visibleForTesting
+  bool get debugHoldsText =>
+      _currentTextEditingValue != null ||
+      _received != null ||
+      _expected != null ||
+      _sent.isNotEmpty ||
+      _updates.isNotEmpty ||
+      (_updatesTimer?.isActive ?? false);
 
   /// Stands in for the platform the test runs on.
   @visibleForTesting
@@ -200,8 +217,9 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       return;
     }
 
-    final base = _engineBaseOf(value);
-    value = _received!.value;
+    final update = _engineUpdate(value);
+    final base = update.base;
+    value = update.value;
     final composing = _updates.lastOrNull?.value.composing ?? composingTextRange;
     if (base == value &&
         (_isRange(value.composing) || !_isRange(composing))) {
@@ -209,7 +227,7 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     }
 
     if (!_isMobile) {
-      unawaited(_applyUpdate(_EngineUpdate(base, value)));
+      unawaited(_applyUpdate(update));
 
       return;
     }
@@ -217,70 +235,214 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     // On mobile, the IME will send a lot of updateEditingValue events, so we
     // need to debounce it to combine them together.
     // Noted patch: a finished keystroke is not combined with the next one, as
-    // it may be a shortcut (Enter, the space of "- ").
+    // it may be a shortcut (Enter, the space of "- "). Nor is Enter combined
+    // with the end of a composition before it.
     final last = _updates.lastOrNull;
-    if (last != null && last.value == base && !last.isKeystroke) {
-      last.value = value;
+    final enter = update.enterAfterText;
+    if (last != null &&
+        last.value == base &&
+        !last.standsAlone &&
+        !update.isEnter) {
+      last.value = enter?.base ?? value;
     } else {
-      _updates.add(_EngineUpdate(base, value));
+      _updates.add(
+        enter == null
+            ? update
+            : _EngineUpdate(
+                base,
+                enter.base!,
+                selectedByEngine: update.selectedByEngine,
+              ),
+      );
+    }
+    if (enter != null) {
+      _updates.add(enter);
     }
     _updatesTimer?.cancel();
     _updatesTimer = Timer(const Duration(milliseconds: 10), () async {
-      while (_updates.isNotEmpty) {
-        await _applyUpdate(_updates.removeAt(0));
+      _applying++;
+      try {
+        while (_updates.isNotEmpty) {
+          await _applyUpdate(_updates.removeAt(0));
+        }
+      } finally {
+        _applying--;
       }
     });
   }
 
-  /// The line the engine made [value] of. Those before it are done with, and
-  /// [value] is what was received last.
-  TextEditingValue? _engineBaseOf(TextEditingValue value) {
-    final received = _received;
+  /// The line the engine made [value] of, and [value] as the editor has its
+  /// lines: with an ordinary space before it. The lines before that one are done
+  /// with, and [value] is what was received last.
+  ///
+  /// The mark is only looked for where the engine can have it, so the same
+  /// character in the text stays: it is the first one, or, if the engine's caret
+  /// was before it, after what was typed there.
+  _EngineUpdate _engineUpdate(TextEditingValue value) {
     final text = value.text;
-    final mark = text.isEmpty ? null : text[0];
+    final received = _received;
+    final lines = [received, ..._sent].nonNulls.toList();
 
     // A Backspace at the start of the line took the mark. The line may have been
     // sent more than once, and which of them this was is not known.
     if (value.selection.extentOffset == 0) {
-      final base = [received, ..._sent].nonNulls.lastWhereOrNull(
-            (line) =>
-                line.mark != null &&
-                line.value.selection.extentOffset == 1 &&
-                line.value.text.substring(1) == text,
-          );
+      final base = lines.lastWhereOrNull(
+        (line) =>
+            line.mark != null &&
+            line.value.selection.extentOffset == 1 &&
+            line.value.text.substring(1) == text,
+      );
       if (base != null) {
-        _received = (value: value, mark: null);
+        _received = (value: _marked(value), raw: value, mark: null, at: 0);
 
-        return base.value;
+        return _EngineUpdate(base.value, value);
       }
     }
 
-    var line = received;
-    if (received == null || received.mark != mark) {
-      final i = _sent.indexWhere((s) => s.mark == mark);
-      if (i >= 0) {
-        line = _sent[i];
-        _sent.removeRange(0, i + 1);
-      } else if (received?.mark != null && _sent.isNotEmpty) {
-        // The engine changed the mark itself.
-        line = _sent.last;
-        _sent.clear();
+    final line = _lineOf(value, lines);
+    if (line == null) {
+      _received = (value: value, raw: value, mark: null, at: 0);
+
+      return _EngineUpdate(null, value);
+    }
+    final sent = _sent.indexOf(line);
+    if (sent >= 0) {
+      _sent.removeRange(0, sent + 1);
+    }
+
+    final mark = line.mark;
+    final edit = engineEditBetween(line.raw, value);
+    int? at;
+    if (mark != null) {
+      if (edit.end <= line.at) {
+        at = line.at + edit.inserted.length - (edit.end - edit.start);
+      } else if (edit.start > line.at) {
+        at = line.at;
+      }
+      if (at == null || at >= text.length || text[at] != mark) {
+        at = text.startsWith(mark) ? 0 : null;
       }
     }
-    if (line?.mark != null && _marks.contains(mark)) {
-      value = value.copyWith(text: text.replaceRange(0, 1, ' '));
-      _received = (value: value, mark: mark);
+    final TextEditingValue now;
+    if (at == 0) {
+      now = value.copyWith(text: text.replaceRange(0, 1, _whitespace));
+    } else if (at != null) {
+      now = _marked(value, without: at);
     } else {
-      _received = (value: value, mark: null);
+      // The mark went with what was replaced. If one is in the new text after
+      // all, it goes: no mark may get into the document.
+      final other = lines
+          .map((l) => l.mark)
+          .nonNulls
+          .where((m) => m != _whitespace)
+          .map((m) => edit.inserted.indexOf(m))
+          .firstWhereOrNull((i) => i >= 0);
+      now = _marked(value, without: other == null ? null : edit.start + other);
+    }
+    // A caret before the mark is at the start of the line.
+    final selection = now.selection;
+    _received = (
+      value: now.copyWith(
+        selection: selection.copyWith(
+          baseOffset: max(1, selection.baseOffset),
+          extentOffset: max(1, selection.extentOffset),
+        ),
+      ),
+      raw: value,
+      mark: at == null ? null : mark,
+      at: at ?? 0,
+    );
+    final selected = _selectedByEngine;
+    _selectedByEngine =
+        text == line.raw.text && value.selection != line.raw.selection;
+
+    return _EngineUpdate(
+      line.value,
+      now,
+      selectedByEngine: selected && line.raw == received?.raw,
+    );
+  }
+
+  /// Which of [lines] (the one received last, and those sent since) the engine
+  /// made [value] of: the one with the mark it starts with. If the mark may be
+  /// elsewhere, the one it takes the least to make [value] of.
+  _EngineLine? _lineOf(TextEditingValue value, List<_EngineLine> lines) {
+    final received = _received;
+    if (received == null) {
+      return null;
+    }
+    final text = value.text;
+    final marked = lines.firstWhereOrNull(
+      (line) =>
+          line.mark != null && line.at == 0 && text.startsWith(line.mark!),
+    );
+    final certain = marked != null &&
+        received.mark != null &&
+        received.at == 0 &&
+        received.raw.selection.extentOffset > 0 &&
+        !lines.any(
+          (l) => l.mark != _whitespace && text.indexOf(l.mark ?? '', 1) > 0,
+        );
+    if (certain || lines.length == 1) {
+      return marked ?? received;
     }
 
-    return line?.value;
+    int cost(_EngineLine line) {
+      final edit = engineEditBetween(line.raw, value);
+      final selection = line.raw.selection;
+      final typedOver = !selection.isCollapsed &&
+          edit.start == selection.start &&
+          edit.end == selection.end;
+
+      return edit.inserted.length + (typedOver ? 0 : edit.end - edit.start);
+    }
+
+    var best = marked ?? received;
+    var least = cost(best);
+    for (final line in lines) {
+      final c = cost(line);
+      if (c < least) {
+        (best, least) = (line, c);
+      }
+    }
+
+    return best;
+  }
+
+  /// [value] with an ordinary space before it, and without the character
+  /// [without].
+  static TextEditingValue _marked(TextEditingValue value, {int? without}) {
+    int move(int offset) => offset < 0
+        ? offset
+        : without != null && offset > without
+            ? offset
+            : offset + 1;
+    final text = value.text;
+    final selection = value.selection;
+    final composing = value.composing;
+
+    return TextEditingValue(
+      text: _whitespace +
+          (without == null ? text : text.replaceRange(without, without + 1, '')),
+      selection: TextSelection(
+        baseOffset: move(selection.baseOffset),
+        extentOffset: move(selection.extentOffset),
+      ),
+      composing: composing.isValid
+          ? TextRange(start: move(composing.start), end: move(composing.end))
+          : composing,
+    );
   }
 
   /// What [update] makes of the line as it is now.
   TextEditingValue _rebased(_EngineUpdate update, TextEditingValue? line) {
     final base = update.base;
     if (line == null || base == null || line == base) {
+      return update.value;
+    }
+    if (update.selectedByEngine &&
+        !base.selection.isCollapsed &&
+        line.text == base.text) {
       return update.value;
     }
 
@@ -294,6 +456,9 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   @override
   ({String line, int start, int end, String inserted})? takePendingEdit() {
+    if (_applying > 0) {
+      return null;
+    }
     final line = currentTextEditingValue;
     _updatesTimer?.cancel();
     if (line == null || _updates.isEmpty) {
@@ -321,7 +486,9 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     final value = _rebased(update, line);
     if (attached) {
       final received = _received;
-      _expected = received?.mark == null
+      _expected = received?.mark == null ||
+              received!.at != 0 ||
+              received.raw.selection.extentOffset == 0
           ? null
           : _sent.isEmpty
               ? received?.value
@@ -329,7 +496,9 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       currentTextEditingValue = value;
     }
     if (value != line) {
-      final willApply = await apply(getTextEditingDeltas(line ?? base, value));
+      final willApply = await apply(
+        _overSelection(line, value) ?? getTextEditingDeltas(line ?? base, value),
+      );
       // Nor does a Backspace at the start of the page do anything: the space
       // it took has to come back.
       final nothingDone = !willApply ||
@@ -345,6 +514,34 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     }
   }
 
+  /// Text typed over the selection of [line], as a replacement of all of it: the
+  /// difference of the texts alone leaves out what the two have in common, and
+  /// may only be a deletion.
+  static List<TextEditingDelta>? _overSelection(
+    TextEditingValue? line,
+    TextEditingValue value,
+  ) {
+    if (line == null || line.selection.isCollapsed || line.text == value.text) {
+      return null;
+    }
+    final edit = engineEditBetween(line, value);
+    if (edit.inserted.isEmpty ||
+        edit.start != line.selection.start ||
+        edit.end != line.selection.end) {
+      return null;
+    }
+
+    return [
+      TextEditingDeltaReplacement(
+        oldText: line.text,
+        replacementText: edit.inserted,
+        replacedRange: TextRange(start: edit.start, end: edit.end),
+        selection: value.selection,
+        composing: value.composing,
+      ),
+    ];
+  }
+
   bool get _isComposingOnWindows =>
       _isWindows && _isRange(composingTextRange);
 
@@ -354,11 +551,10 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
   void _send(TextEditingValue value) {
     final used = {_received?.mark, for (final s in _sent) s.mark};
     final mark = _marks.firstWhere((m) => !used.contains(m));
-    _textInputConnection!.setEditingState(
-      value.copyWith(text: value.text.replaceRange(0, 1, mark)),
-    );
+    final raw = value.copyWith(text: value.text.replaceRange(0, 1, mark));
+    _textInputConnection!.setEditingState(raw);
     _expected = value;
-    final line = (value: value, mark: mark);
+    final line = (value: value, raw: raw, mark: mark, at: 0);
     if (_received == null) {
       _received = line;
 
@@ -380,6 +576,7 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     _updatesTimer?.cancel();
     _updatesTimer = null;
     _updates.clear();
+    _selectedByEngine = false;
     composingTextRange = null;
     _textInputConnection?.close();
     _textInputConnection = null;
@@ -526,7 +723,9 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
   }
 
   void _updateComposing(TextEditingDelta delta) {
-    if (delta is TextEditingDeltaNonTextUpdate) {
+    // Noted patch: a phone's keyboard may start a new composition right after
+    // the last one; its range is not part of that.
+    if (delta is TextEditingDeltaNonTextUpdate || _isMobile) {
       composingTextRange = delta.composing;
     } else {
       composingTextRange = composingTextRange != null &&
@@ -547,20 +746,34 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
   }
 }
 
-/// Noted patch: a line as the engine holds it, but with an ordinary space
-/// before it, and the mark that space is there. Null if the engine removed it.
-typedef _EngineLine = ({TextEditingValue value, String? mark});
+/// Noted patch: a line as the engine holds it ([raw]) and with an ordinary space
+/// before it ([value]), the mark that space is there, and where it is. The mark
+/// is null if the engine removed it.
+typedef _EngineLine = ({
+  TextEditingValue value,
+  TextEditingValue raw,
+  String? mark,
+  int at,
+});
 
 /// Noted patch: the engine made [value] of [base].
 class _EngineUpdate {
-  _EngineUpdate(this.base, this.value);
+  _EngineUpdate(this.base, this.value, {this.selectedByEngine = false});
 
   final TextEditingValue? base;
   TextEditingValue value;
 
-  /// One character typed, with no composition going on.
-  bool get isKeystroke {
+  /// The selection of [base] was made by the engine (Select all on a phone's
+  /// keyboard).
+  final bool selectedByEngine;
+
+  /// Not to be put together with what comes after it: one character typed, with
+  /// no composition going on, or anything done to a selection.
+  bool get standsAlone {
     final base = this.base;
+    if (base != null && !base.selection.isCollapsed) {
+      return true;
+    }
     if (base == null ||
         !base.composing.isCollapsed ||
         !value.composing.isCollapsed) {
@@ -569,6 +782,38 @@ class _EngineUpdate {
     final edit = engineEditBetween(base, value);
 
     return edit.start == edit.end && edit.inserted.length == 1;
+  }
+
+  bool get isEnter {
+    final base = this.base;
+
+    return base != null && engineEditBetween(base, value).inserted == '\n';
+  }
+
+  /// The Enter of an edit that ends a composition with it.
+  _EngineUpdate? get enterAfterText {
+    final base = this.base;
+    final caret = value.selection.extentOffset;
+    if (base == null ||
+        base.composing.isCollapsed ||
+        !value.selection.isCollapsed) {
+      return null;
+    }
+    final edit = engineEditBetween(base, value);
+    final inserted = edit.inserted;
+    if (inserted.length < 2 ||
+        inserted.indexOf('\n') != inserted.length - 1 ||
+        edit.start + inserted.length != caret) {
+      return null;
+    }
+
+    return _EngineUpdate(
+      TextEditingValue(
+        text: value.text.replaceRange(caret - 1, caret, ''),
+        selection: TextSelection.collapsed(offset: caret - 1),
+      ),
+      value,
+    );
   }
 }
 

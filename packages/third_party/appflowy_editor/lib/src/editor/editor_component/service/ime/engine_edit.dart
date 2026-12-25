@@ -89,7 +89,8 @@ EngineEdit? _composedOver(TextEditingValue base, TextEditingValue value) {
 ///
 /// Typed text goes in at the caret (over the selection, if there is one). A
 /// Backspace deletes the character before the caret, or the leading space at
-/// the start of the line, as it does there. Longer deletions are only
+/// the start of the line, as it does there; so does one of a selection that
+/// [onto] no longer has, as it was replaced before. Longer deletions are only
 /// done where [onto] holds the same text. A moved caret is not taken over.
 ///
 /// With [compositionLasts] a composition survives new text from the editor, as
@@ -102,7 +103,11 @@ TextEditingValue rebaseEngineEdit({
   required bool compositionLasts,
 }) {
   final composes = _isRange(value.composing);
-  if (base.text == value.text) {
+  // The selected text typed again looks like a caret moved to its end.
+  final typedAgain = _isRange(base.selection) &&
+      value.selection.isCollapsed &&
+      value.selection.extentOffset == base.selection.end;
+  if (base.text == value.text && !typedAgain) {
     return composes ? onto : onto.copyWith(composing: TextRange.empty);
   }
 
@@ -136,13 +141,21 @@ TextEditingValue rebaseEngineEdit({
     start = (edit.start + shift).clamp(0, length);
     end = (edit.end + shift).clamp(0, length);
     final removed = base.text.substring(edit.start, edit.end);
-    if (removed.isEmpty) {
+    // The engine still has a selection that the editor no longer has: it was
+    // replaced, or left. Only what was typed counts, or one Backspace.
+    final selected = _isRange(base.selection) &&
+        edit.start == base.selection.start &&
+        edit.end == base.selection.end;
+    if (selected && edit.inserted.isNotEmpty) {
+      start = end = caret;
+    } else if (removed.isEmpty) {
       start = end = math.max(start, math.min(1, length));
-    } else if (onto.text.substring(start, end) != removed) {
+    } else if (selected || onto.text.substring(start, end) != removed) {
       end = caret;
-      final backspace = edit.inserted.isEmpty &&
-          removed.characters.length == 1 &&
-          edit.end == base.selection.extentOffset;
+      final backspace = selected ||
+          edit.inserted.isEmpty &&
+              removed.characters.length == 1 &&
+              edit.end == base.selection.extentOffset;
       start = backspace
           ? CharacterBoundary(onto.text).getLeadingTextBoundaryAt(caret - 1) ??
               caret

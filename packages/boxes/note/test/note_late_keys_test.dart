@@ -303,6 +303,207 @@ void main() {
     });
   }
 
+  // The caret can get before the space the editor puts there (Home, a phone's
+  // cursor keys). What is typed before the engine reads the answer is before it.
+  for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android]) {
+    testWidgets('text typed before the space before the line leaves it out of the note (${platform.name})', (t) async {
+      NonDeltaTextInputService.debugPlatform = platform;
+      Future<void> send(String text, int caret) async {
+        t.testTextInput.updateEditingValue(
+          TextEditingValue(text: text, selection: TextSelection.collapsed(offset: caret)),
+        );
+        await t.idle();
+        if (platform == TargetPlatform.android) await t.pump(const Duration(milliseconds: 11));
+      }
+
+      final marks = <String>{};
+      // Each key of its own makes the editor send the line with another mark.
+      for (var sends = 0; sends < 12; sends++) {
+        for (final line in ['abc', 'a b\t\u00A0\u2002c', '', ' x']) {
+          final p = NotePage(t);
+          await p.pumpLines([line, 'other']);
+          await p.edit([1], 0);
+          for (var i = 0; i < sends; i++) {
+            await p.caret([1], i.isEven ? 1 : 2);
+          }
+          await p.caret([0], 0);
+          final sent = t.testTextInput.editingState!['text'] as String;
+          expect(sent.substring(1), line);
+          final mark = sent[0];
+          marks.add(mark);
+          await send(sent, 0);
+          await send('x$sent', 1);
+          await send('x $sent', 2);
+          await send('x y$sent', 3);
+          await p.frames();
+          expect(p.blocks.first.delta!.toPlainText(), 'x y$line', reason: 'mark ${mark.codeUnits}');
+          expect(p.text, 'x y$line\nother');
+          // The answer was read: an ordinary key.
+          final now = t.testTextInput.editingState!;
+          final at = now['selectionBase'] as int;
+          expect(at, 4);
+          await send((now['text'] as String).replaceRange(at, at, 'z'), at + 1);
+          await p.frames();
+          expect(p.text, 'x yz$line\nother');
+          await t.pumpWidget(const Tooltip(message: ''));
+          await p.frames(1);
+        }
+      }
+      expect(marks.length, greaterThan(1), reason: 'not only the ordinary space');
+    });
+  }
+
+  testWidgets('a space, a tab or a wide space that is typed stays', (t) async {
+    for (final space in [' ', '\t', '\u00A0', '\u2002', '\u3000']) {
+      final p = NotePage(t);
+      await p.pumpLines(['']);
+      await p.edit();
+      final engine = LateEngine(t, lag: 2);
+      await engine.type('a${space}b${space}');
+      await p.caret([0], 0);
+      await engine.settle();
+      await engine.type(space);
+      await engine.settle();
+      expect(p.blocks.first.delta!.toPlainText(), '${space}a${space}b$space', reason: '${space.codeUnits}');
+      await t.pumpWidget(const Tooltip(message: ''));
+      await p.frames(1);
+    }
+  }, variant: onWindows);
+
+  testWidgets('everything the engine holds is selected and typed over: the space before it too', (t) async {
+    final p = NotePage(t);
+    await p.pumpLines(['abc']);
+    await p.edit([0], 2);
+    final sent = t.testTextInput.editingState!['text'] as String;
+    t.testTextInput.updateEditingValue(
+      TextEditingValue(text: sent, selection: TextSelection(baseOffset: 0, extentOffset: sent.length)),
+    );
+    await t.idle();
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(text: 'z', selection: TextSelection.collapsed(offset: 1)),
+    );
+    await t.idle();
+    await p.frames();
+    expect(p.text, 'z');
+    expect(p.editor.selection, Selection.collapsed(Position(path: [0], offset: 1)));
+  }, variant: onWindows);
+
+  for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android]) {
+    testWidgets('letters typed over a selection are kept, however late the engine reads (${platform.name})', (t) async {
+      NonDeltaTextInputService.debugPlatform = platform;
+      final phone = platform == TargetPlatform.android;
+      for (final lag in [0, 1, 2, 3, 5, 8]) {
+        final p = NotePage(t);
+        await p.pumpLines(['abb']);
+        await p.edit([0], 3);
+        final engine = LateEngine(t, lag: lag, phone: phone);
+        Future<void> selectLeft(int n) async {
+          for (var i = 0; i < n; i++) {
+            await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+            await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+            await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+            await t.idle();
+            engine.pass();
+          }
+        }
+
+        await selectLeft(2);
+        for (final k in ['b', 'c', 'd']) {
+          await engine.type(k);
+          await t.pump(const Duration(milliseconds: 11));
+        }
+        expect(p.text, 'abcd', reason: '$lag keys late');
+        await t.pumpWidget(const Tooltip(message: ''));
+        await p.frames(1);
+      }
+    });
+  }
+
+  testWidgets('Backspace after letters typed over a selection takes the last one (android)', (t) async {
+    NonDeltaTextInputService.debugPlatform = TargetPlatform.android;
+    for (final lag in [0, 1, 2, 3, 5, 8]) {
+      for (final typed in ['b', 'x', 'xy']) {
+        final p = NotePage(t);
+        await p.pumpLines(['abb']);
+        await p.edit([0], 3);
+        final engine = LateEngine(t, lag: lag, phone: true);
+        for (var i = 0; i < 2; i++) {
+          await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+          await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+          await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+          await t.idle();
+          engine.pass();
+        }
+        await engine.type(typed);
+        await t.pump(const Duration(milliseconds: 11));
+        final deleted = await engine.backspace();
+        await t.pump(const Duration(milliseconds: 11));
+        final want = 'a$typed';
+        expect(p.text, deleted ? want.substring(0, want.length - 1) : want, reason: '"$typed", $lag keys late');
+        await t.pumpWidget(const Tooltip(message: ''));
+        await p.frames(1);
+      }
+    }
+  });
+
+  testWidgets('a selection that is not from a tap is done at once', (t) async {
+    final p = NotePage(t);
+    await p.pumpLines(['abc']);
+    await p.edit([0], 3);
+    var done = false;
+    p.editor
+        .updateSelectionWithReason(Selection.collapsed(Position(path: [0], offset: 1)))
+        .then((_) => done = true)
+        .ignore();
+    await t.idle();
+    expect(done, isTrue, reason: 'what waits for it goes on');
+  });
+
+  testWidgets('a selection made backwards over two lines is typed over at its start', (t) async {
+    final p = NotePage(t);
+    await p.pumpLines(['het', 'one']);
+    await p.edit([1], 1);
+    p.editor.selection = Selection(start: Position(path: [1], offset: 1), end: Position(path: [0], offset: 2));
+    await p.frames();
+    final engine = LateEngine(t);
+    expect(engine.value.text.substring(1), 'het\none');
+    await engine.type('t');
+    await engine.type('u');
+    expect(lines(p), ['paragraph: hetune']);
+  }, variant: onWindows);
+
+  testWidgets('Enter right after a composition is a new line (android)', (t) async {
+    NonDeltaTextInputService.debugPlatform = TargetPlatform.android;
+    for (final once in [true, false]) {
+      final p = NotePage(t);
+      await p.pumpLines(['']);
+      await p.edit();
+      final engine = LateEngine(t, phone: true);
+      await engine.type('- ');
+      await p.frames();
+      engine.read();
+      await engine.compose('he');
+      if (once) {
+        // Committed and Enter in one event.
+        engine.value = const TextEditingValue(text: ' hel\n', selection: TextSelection.collapsed(offset: 5));
+        engine.value = engine.value.copyWith(
+          text: engine.value.text.replaceRange(0, 1, t.testTextInput.editingState!['text'].toString()[0]),
+        );
+        t.testTextInput.updateEditingValue(engine.value);
+        await t.idle();
+      } else {
+        await engine.compose('hel', commit: true);
+        await engine.type('\n');
+      }
+      await engine.settle();
+      await engine.type('b');
+      await p.frames();
+      expect(lines(p), ['bulleted_list: hel', 'bulleted_list: b'], reason: 'in one event: $once');
+      await t.pumpWidget(const Tooltip(message: ''));
+      await p.frames(1);
+    }
+  });
+
   testWidgets('a dead key and a replaced word are what the engine says (no edit of the app)', (t) async {
     final p = NotePage(t);
     await p.pumpLines(['']);

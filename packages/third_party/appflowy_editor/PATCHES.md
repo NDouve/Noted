@@ -151,12 +151,21 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   next, and an edit by the editor no longer drops them; when the caret goes
   elsewhere or the input closes first, they are put where the caret was, as
   plain text. In a run of equal characters the diff follows the caret.
+  The space is taken out wherever it is in what the engine sends (the engine's
+  caret can get before it), and only that one: a space that was typed stays. A
+  selection the engine still has but the editor no longer does counts as
+  replaced: what is typed goes in at the caret, a Backspace takes one character.
+  A selection over more lines, or made backwards, is sent as it is in the text.
+  A phone's Enter is kept apart from the end of a composition, and one that
+  waits as the caret goes elsewhere makes a new line (not in a table cell). A
+  phone's new composition starts with its own range.
 - Why: a list shortcut, Enter, a paste or an undo replaces the engine's text.
   Keys it had already taken arrive as edits of the old text. Upstream compared
   them with the new text, and the next value then deleted them again: "- order"
   typed fast was saved as "rder". Guessing the edited line from the texts alone
   lost letters in ordinary typing: "letter" with the second "t" deleted and
-  typed again looked like a moved caret in the old line.
+  typed again looked like a moved caret in the old line. Text typed before the
+  space saved it in the note, and a letter equal to the selected one was lost.
 - Tests: `packages/boxes/note/test/note_late_keys_test.dart` and
   `note_typing_fuzz_test.dart` (random typing against a model of the engine).
 
@@ -255,3 +264,15 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   its text.
 - Why: it lost as many letters as are selected of the last line, or the deletion
   threw and nothing was deleted or pasted.
+
+## 20. A caret set without a tap doesn't wait forever
+
+- Files: `lib/src/editor_state.dart` (`updateSelectionWithReason`),
+  `lib/src/editor/editor_component/service/ime/delta_input_on_non_text_update_impl.dart`.
+- What: the future of `updateSelectionWithReason` completes at once for each
+  reason but `uiEvent`, which still waits for the next frame. A caret an Android
+  keyboard moves isn't waited for.
+- Why: for those reasons it never completed, so nothing ran after a caret the
+  engine moved on Linux and macOS, and the line wasn't sent back to the engine.
+- Tests: `packages/boxes/note/test/note_late_keys_test.dart` and
+  `note_typing_fuzz_test.dart` (seed 3459).

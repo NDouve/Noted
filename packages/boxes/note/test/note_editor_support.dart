@@ -243,6 +243,14 @@ class LateEngine {
     if (lag == 0) _readDue(all: true);
   }
 
+  /// A key the editor handles itself, for an engine that is behind: it also is
+  /// one key nearer to reading.
+  void pass() {
+    _take();
+    _keys++;
+    _readDue(all: lag == 0);
+  }
+
   /// Replaces the composition (or starts one at the caret) with [text]; it is
   /// over when [commit].
   Future<void> compose(String text, {bool commit = false}) async {
@@ -253,7 +261,10 @@ class LateEngine {
     _composed = commit ? '' : word;
     if (commit) _done = '';
     final c = value.composing;
-    final range = c.isValid && !c.isCollapsed ? c : value.selection;
+    final composing = c.isValid && !c.isCollapsed;
+    // All of it was put in already: there is nothing left to do.
+    if (text.isEmpty && !composing) return _sendValue();
+    final range = composing ? c : value.selection;
     final end = range.start + text.length;
     value = TextEditingValue(
       text: value.text.replaceRange(range.start, range.end, text),
