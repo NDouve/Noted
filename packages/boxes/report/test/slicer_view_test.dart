@@ -110,6 +110,17 @@ void main() {
       expect(world.module.hostExportFormats(world.c.boxes[box.id]!.data), isEmpty);
     });
 
+    testWidgets('inserts and clears nothing on a read-only page', (t) async {
+      final world = await open(t, [
+        _sheet,
+        _slicer(_on('Region', pick: values(['North']))),
+      ], isReadOnly: true);
+      await world.pick('South');
+      final commands = world.canvas.currentState!.commands;
+      expect(commands[SlicerCommandIds.insert]?.enabled ?? false, isFalse);
+      expect(commands[SlicerCommandIds.clear]?.enabled ?? false, isFalse);
+    });
+
     test('fits a template box to its field', () {
       final module = SlicerModule(), size = const Size(500, 500);
       SlicerData data(Map<String, Object?> json) => const SlicerCodec().decode(json, 1);
@@ -173,6 +184,41 @@ void main() {
       expect((world.slicerData().source! as SheetRef).box, 'other');
       expect(world.slicerData().field!.type, FieldType.boolean);
       expect(world.text('true'), findsOneWidget);
+    });
+
+    testWidgets('goes back from the fields of a source to the sources', (t) async {
+      final world = await open(t, [
+        _sheet,
+        sheet(_rows, id: 'other'),
+        _visual,
+        placed(visual('x', sumJson(source: {...mainSheet, 'box': 'other'})), 340, 340, 200, 100),
+        _slicer(_empty),
+      ]);
+      await world.tap(world.within(find.byType(TextButton)).first);
+      await world.pick('Cancel');
+      expect(world.text('Filter the charts that read'), findsOneWidget);
+      // The same by keyboard, with Escape.
+      final label = find.descendant(of: world.within(find.byType(TextButton)).first, matching: find.byType(Text));
+      Focus.of(t.element(label.first)).requestFocus();
+      await world.settle();
+      await world.press(LogicalKeyboardKey.enter);
+      expect(world.text('Filter by'), findsOneWidget);
+      await world.press(LogicalKeyboardKey.escape);
+      expect(world.text('Filter the charts that read'), findsOneWidget);
+    });
+
+    testWidgets('offers an encrypted source by nothing of it', (t) async {
+      final world = await open(t, [
+        boxOf('s', SheetCodec.id, 'secret', isEncrypted: true),
+        sheet(_rows, id: 'other'),
+        _visual,
+        placed(visual('x', sumJson(source: {...mainSheet, 'box': 'other'})), 340, 340, 200, 100),
+        _slicer(_empty),
+      ]);
+      expect(world.within(find.byType(TextButton)), findsNWidgets(2));
+      await world.tap(world.within(find.byType(TextButton)).first);
+      expect(world.text('The source is encrypted.'), findsOneWidget);
+      expect(world.shownText(), isNot(contains('secret')));
     });
 
     testWidgets('keeps the box while a source and a field are picked by keyboard', (t) async {
@@ -732,6 +778,17 @@ void main() {
   });
 
   group('keyboard, touch and size', () {
+    testWidgets('Tab goes from the header to the search and the list', (t) async {
+      final many = _records([for (var i = 0; i < 9; i++) 'v$i']);
+      final world = await open(t, [_fileVisual(many), _slicer(_fileSlicer(many))]);
+      await t.tap(world.key('slicer-search'));
+      await t.pump();
+      await world.press(LogicalKeyboardKey.tab);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'Slicer values');
+      await world.press(LogicalKeyboardKey.space);
+      expect(world.storedPick(), values(['v0']));
+    });
+
     testWidgets('arrows, Home, End and Space work the list; Tab leaves it', (t) async {
       final world = await open(t, [_sheet, _visual, _slicer()]);
       await world.pick('North');

@@ -63,10 +63,12 @@ class _SlicerListState extends State<SlicerList> {
   void _reveal() {
     final sliver = _sliver, scroll = widget.scroll;
     if (sliver == null || !sliver.attached || !scroll.hasClients) return;
-    final height = slicerRowHeight(context);
-    final top = sliver.constraints.precedingScrollExtent + _cursor * height;
+    final height = slicerRowHeight(context), mark = _markHeight(context);
+    double extent(SlicerRow row) => height + (row.isMissing ? mark : 0);
+    final top = widget.rows.take(_cursor).fold(sliver.constraints.precedingScrollExtent, (at, row) => at + extent(row));
     final position = scroll.position;
-    final to = position.pixels.clamp(top + height - position.viewportDimension, top).toDouble();
+    final bottom = top + extent(widget.rows[_cursor]);
+    final to = position.pixels.clamp(math.min(top, bottom - position.viewportDimension), top).toDouble();
     if (to != position.pixels) scroll.jumpTo(to.clamp(0, position.maxScrollExtent).toDouble());
   }
 
@@ -98,16 +100,22 @@ class _SlicerListState extends State<SlicerList> {
       onFocusChange: (_) => setState(() {}),
       // A sliver can't hold a semantics node of its own.
       includeSemantics: false,
-      child: Builder(
-        builder: (context) => SliverFixedExtentList(
-          itemExtent: height,
-          delegate: SliverChildBuilderDelegate((context, index) {
-            _sliver = context.findAncestorRenderObjectOfType<RenderSliver>();
-            return _row(context, index);
-          }, childCount: widget.rows.length),
-        ),
+      child: SliverVariedExtentList.builder(
+        itemExtentBuilder: (index, _) =>
+            index < widget.rows.length ? height + (widget.rows[index].isMissing ? _markHeight(context) : 0) : null,
+        itemCount: widget.rows.length,
+        itemBuilder: (context, index) {
+          _sliver = context.findAncestorRenderObjectOfType<RenderSliver>();
+          return _row(context, index);
+        },
       ),
     );
+  }
+
+  // What the line under a value that isn't in the data adds to its row.
+  static double _markHeight(BuildContext context) {
+    final small = NotedTypography.of(context).small;
+    return (MediaQuery.textScalerOf(context).scale(small.fontSize!) * (small.height ?? 1.4)).ceilToDouble();
   }
 
   Widget _row(BuildContext context, int index) {
@@ -157,22 +165,27 @@ class _SlicerListState extends State<SlicerList> {
                 ),
                 SizedBox(width: metrics.space2),
                 Expanded(
-                  child: Text(
-                    row.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: type.body.copyWith(color: text),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        row.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: type.body.copyWith(color: text),
+                      ),
+                      // Under the value, so that neither cuts the other short.
+                      if (row.isMissing)
+                        Text(
+                          'not in the data',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: type.small.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                    ],
                   ),
                 ),
-                if (row.isMissing)
-                  Flexible(
-                    child: Text(
-                      'not in the data',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: type.small.copyWith(color: scheme.onSurfaceVariant),
-                    ),
-                  ),
               ],
             ),
           ),

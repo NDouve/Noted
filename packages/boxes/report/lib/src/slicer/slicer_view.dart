@@ -325,10 +325,9 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   }
 
   void _toggle(Object? value) => _change((data) {
-    final field = data.field!;
     final picked = _picked(data);
     if (!picked.remove(value)) picked.add(value);
-    return pickFits(field.type, PickValues(picked)) ? SlicerCommands.pickValues(data, picked) : data;
+    return SlicerCommands.pickValues(data, picked);
   });
 
   // The picked values as values of the field's type.
@@ -386,7 +385,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     if (_isRenaming) {
       _holdFocus();
       _update(_endRename);
-    } else if (_step != null) {
+    } else if (_step != null || _chosen != null) {
       _go(null);
     } else if (_search.text.isNotEmpty) {
       _update(_search.clear);
@@ -551,7 +550,10 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     if (canvas == null) return say(_summary(data));
     final offers = _canEdit ? slicerOffers(canvas.boxes) : const <SlicerOffer>[];
     final choosing = _choosing(data, offers);
-    final cancel = _step == null ? null : SliverToBoxAdapter(child: _choice(context, 'Cancel', () => _go(null)));
+    // Also back from the fields of a picked source to the sources.
+    final cancel = _step == null && _chosen == null
+        ? null
+        : SliverToBoxAdapter(child: _choice(context, 'Cancel', () => _go(null)));
     switch (choosing.step) {
       case _Step.source:
         if (offers.isEmpty) {

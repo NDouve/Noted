@@ -111,25 +111,28 @@ final class SlicerWorld {
     t.view.physicalSize = window;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    await t.pumpWidget(
-      MaterialApp(
-        debugShowCheckedModeBanner: false,
-        theme: notedThemeData(brightness, touch: touch),
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
-          child: child!,
-        ),
-        home: Scaffold(
-          body: ListenableBuilder(
-            listenable: c,
-            builder: (_, _) =>
-                PageCanvas(key: canvas, controller: c, disallowedTypes: c.disallowedTypes, attachments: files),
-          ),
-        ),
-      ),
-    );
+    await t.pumpWidget(RepaintBoundary(key: pictureKey, child: _app(brightness, touch, textScale)));
     await settle();
   }
+
+  /// The whole window, for pictures.
+  static const Key pictureKey = ValueKey('picture');
+
+  Widget _app(Brightness brightness, bool touch, double textScale) => MaterialApp(
+    debugShowCheckedModeBanner: false,
+    theme: notedThemeData(brightness, touch: touch),
+    builder: (context, child) => MediaQuery(
+      data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+      child: child!,
+    ),
+    home: Scaffold(
+      body: ListenableBuilder(
+        listenable: c,
+        builder: (_, _) =>
+            PageCanvas(key: canvas, controller: c, disallowedTypes: c.disallowedTypes, attachments: files),
+      ),
+    ),
+  );
 
   /// Lets the sources be read, the results calculated and the frames drawn.
   Future<void> settle() async {
