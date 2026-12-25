@@ -38,7 +38,8 @@ void main() {
     expect((w.cell(w.order.last, 'text'), w.cell(w.order.last, 'number')), ('Recovered text', '999'));
     expect(w.editor.activeRecord, w.order.last);
     expect((w.draft, w.notice), (null, collectionRecoveredNotice));
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(w.editor.isRecordOpen, isFalse);
+    expect(find.byType(Dialog), findsNothing);
     expect(find.byType(NotedMenuItem<String>), findsNothing);
     expect(find.byKey(const ValueKey('context-menu')), findsNothing);
     w.c.undo();
