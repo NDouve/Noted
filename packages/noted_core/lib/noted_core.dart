@@ -60,6 +60,7 @@ export 'src/model/bounds.dart';
 export 'src/model/box_layout.dart';
 export 'src/model/managed_layout.dart';
 export 'src/model/box_seal.dart';
+export 'src/model/box_picture.dart';
 export 'src/model/box_types.dart';
 export 'src/model/config_source.dart';
 export 'src/model/ids.dart';

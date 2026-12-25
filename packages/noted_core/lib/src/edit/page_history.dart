@@ -520,12 +520,12 @@ final class CodecBoxSettingsGraft implements BoxSettingsGraft {
   }
 
   // The record without what an edit restamps (revision, stamps), without its
-  // data, which is compared apart, and without its snapshot text, which the
-  // codec derives from the data and may show settings in (the steward box
-  // lists its unrevoked codes).
+  // data, which is compared apart, and without its snapshots (text and
+  // picture), which the codec derives from the data and may show settings in
+  // (the steward box lists its unrevoked codes).
   static String _rest(BoxRecord x) =>
       '${x.fields.remove('noted').remove('text').toRaw().text}\u0000'
-      '${x.noted.remove('rev').remove('baseRev').remove('device').remove('at').remove('data').toRaw().text}';
+      '${x.noted.remove('rev').remove('baseRev').remove('device').remove('at').remove('data').remove('picture').toRaw().text}';
 
   @override
   bool onlySettingsDiffer(BoxRecord before, BoxRecord after) {

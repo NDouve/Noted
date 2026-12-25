@@ -124,7 +124,7 @@ void main() {
         '{"nodes":[{"id":"b1","type":"text","x":1,"y":2,"width":3,"height":4,"text":"t","color":"1",'
         '"noted":{"type":"vendor.future","v":7,"rev":"r1","baseRev":"r0","data":{"a":1,"a":2},"device":"PC",'
         '"at":5,"fixedHeight":true,"conflicts":[],"landed":{"at":1},"layout":{},"label":"DIGEST","seal":{},'
-        '"encrypted":false,"cipher":"","later":1$noted}$node}],'
+        '"encrypted":false,"cipher":"","picture":"","later":1$noted}$node}],'
         '"noted":{"format":1,"pageId":"p1","parentId":null,"title":"T","order":0,"extra":1$header},"other":1$top}';
 
     test('a second "nodes", literal or escaped, is refused: it may hold the only copy of a box', () {
@@ -176,7 +176,7 @@ void main() {
       }
       for (final k in [
         'type', 'v', 'rev', 'baseRev', 'data', 'device', 'at', 'fixedHeight', 'conflicts', 'landed', //
-        'layout', 'label', 'seal', 'encrypted', 'cipher',
+        'layout', 'label', 'seal', 'encrypted', 'cipher', 'picture',
       ]) {
         expect(() => readPage(pageWith(noted: ',"$k":1')), refused, reason: k);
       }
