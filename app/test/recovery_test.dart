@@ -1263,8 +1263,10 @@ void main() {
       return (again, x, base);
     }
 
+    // Data a note can be read from: a version with data nothing here can read is
+    // kept while that is nowhere else, as it may hold a file.
     BoxRecord edited(BoxRecord b, String tag) => b.withContent(
-      data: RawJson.encode({'tag': tag}),
+      data: RawJson.encode({'document': {'type': 'page', 'children': <Object?>[]}, 'tag': tag}),
       dataVersion: b.dataVersion,
       snapshotText: tag,
       newRev: 'r-$tag',
@@ -3134,10 +3136,10 @@ void main() {
 
     BoxRecord box(String rev, int n) => BoxRecord.create(
       id: 'abox',
-      typeId: 'test.other',
+      typeId: 'noted.note',
       dataVersion: 1,
       bounds: const Bounds(10, 10, 100, 40),
-      data: RawJson.encode({'n': n}),
+      data: RawJson.encode({'document': {'type': 'page', 'children': <Object?>[]}, 'n': n}),
       snapshotText: 's$n',
       rev: rev,
     );
