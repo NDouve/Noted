@@ -580,6 +580,39 @@ void main() {
       expect((await w.call('read_box', {'box_id': 'c1'}, key: _phrase)).$2, contains(text));
     });
 
+    test('code that holds noted: stays as written, and only a hidden address in it is cut', () async {
+      final text =
+          'let isNoted:boolean = true; denoted:yes "noted:page/$_page"; "noted:page/$_hiddenPage"; "NOTED:BOX/${_hiddenBox.toUpperCase()}";';
+      const shown = 'let isNoted:boolean = true; denoted:yes "noted:page/$_page"; ""; "";';
+      final (w, _, _) = world(
+        [
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              box('c1', 'noted.code', {'language': 'plain', 'text': text}, _at),
+              box('t1', 'noted.textfile', {
+                'file': {'name': 'a.txt', 'size': text.length, 'hash': 'h', 'data': ''},
+                'preview': text,
+              }, _row(1)),
+            ],
+          ),
+        ],
+        [_note(_hiddenPage, 'Vault page', _hiddenBox, _hiddenWord)],
+      );
+      for (final id in ['c1', 't1']) {
+        expect((await w.call('read_box', {'box_id': id})).$2, endsWith('\n```\n$shown\n```'), reason: id);
+      }
+      for (final q in ['isNoted:boolean', 'denoted:yes', _page]) {
+        final (_, hits) = await w.call('search', {'query': q});
+        expect(((hits! as List).single as Map)['matches'], hasLength(2), reason: q);
+        expect(jsonEncode(hits).toLowerCase(), allOf(isNot(contains(_hiddenPage)), isNot(contains(_hiddenBox))));
+      }
+      for (final id in [_hiddenPage, _hiddenBox]) {
+        expect((await w.call('search', {'query': id})).$2, isEmpty);
+      }
+    });
+
     test('a bare address with its scheme in any case is gone from a flow box\'s exit line and proposals too', () async {
       const hidden = 'NOTED:page/$_hiddenPage', mine = 'Noted:page/$_page', exit = 'Done $hidden or $mine';
       final p = TrackerProposal.filed(

@@ -86,19 +86,19 @@ Map<String, Object?>? _exactKeys(Object? json, Set<String> allowed, Set<String> 
 /// The text is cut at [codeBlockReadMaxBytes]; a cut adds a line with the size
 /// of the whole. For text within the limit and a language the pattern accepts,
 /// the output is the code module's snapshot. [filter] is the caller's link
-/// filter, applied to what is shown before the fence is chosen; sizes and cuts
-/// are those of the saved text.
+/// filter, applied to the text before it is cut, so no part of a hidden address
+/// is left at the cut; sizes are those of the saved text.
 String? codeBlockAiText(Object? json, {String Function(String text)? filter}) {
   final m = _exactKeys(json, const {'language', 'text'}, const {'language', 'text'});
   if (m == null) return null;
   final language = m['language'], text = m['text'];
   if (language is! String || text is! String) return null;
-  final cut = cutUtf8(text, codeBlockReadMaxBytes);
-  final shown = filter == null ? cut : filter(cut);
+  final whole = filter == null ? text : filter(text);
+  final shown = cutUtf8(whole, codeBlockReadMaxBytes);
   final fence = codeFenceFor(shown);
   final tag = language == 'plain' || !_languagePattern.hasMatch(language) ? '' : language;
   final body = '$fence$tag\n$shown\n$fence';
-  if (cut.length == text.length) return body;
+  if (shown.length == whole.length) return body;
   return '$body\n… (${formatByteSize(_utf8Length(text))} in all)';
 }
 
@@ -122,11 +122,11 @@ String? textFileAiText(Object? json, {bool escapeName = true, String Function(St
   if (!ref.containsKey('file') && !ref.containsKey('data')) return null;
 
   final String body = draft is String ? draft : preview;
-  final cut = cutUtf8(body, textFileReadMaxBytes);
-  final readerCut = cut.length < body.length;
-  final omission = draft is String ? _Omission.none : _previewOmission(size, cut);
+  final whole = filter == null ? body : filter(body);
+  final shown = cutUtf8(whole, textFileReadMaxBytes);
+  final readerCut = shown.length < whole.length;
+  final omission = draft is String ? _Omission.none : _previewOmission(size, body);
   final total = draft is String ? _utf8Length(draft) : size;
-  final shown = filter == null ? cut : filter(cut);
   final fence = codeFenceFor(shown);
   return [
     '[text file: ${_displayName(filter == null ? name : filter(name), escape: escapeName)}]',

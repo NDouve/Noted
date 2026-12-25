@@ -19,7 +19,7 @@ A page follows its parent page, then its binder, then the app default (Guarded).
 Whatever the access:
 - On a readable page **every box is readable**, AI boxes included; what an AI wrote in them is marked `<ai-written>`.
 - **Encrypted boxes** and **boxes this server doesn't know** are always a placeholder (`[encrypted box]`, `[unsupported box]`), never their data or their stored snapshot. A code block or text file box whose saved data isn't exactly the version 1 layout is `[unsupported box]` under its type line; a text file box never shows its file's hash, folder file name, embedded data or the draft's device. A Plan box shows its stored snapshot only (its data is never decoded); without one it is `[unsupported box]` under its type line.
-- A **link to a page the AI can't see** keeps only its text in a note. In a code block, a text file box and a Plan box it is left out the same way, from the text and from search: a markdown link keeps its label, a bare `noted:` address is cut up to the next space or closing bracket.
+- A **link to a page the AI can't see** keeps only its text in a note. In a code block, a text file box and a Plan box it is left out the same way, from the text and from search: a markdown link keeps its label, and a bare `noted:page/<id>` or `noted:box/<id>` address is cut. Any other text with `noted:` in it stays as written.
 - **Locked binders** (a binder file marked as locked or encrypted) are hidden from page AI. An AI box in one stays reachable by its box code.
 - Box types disallowed on a page are still read; they can't be written.
 - Box ids are only unique per page, so `read_box` takes an optional `page_id`; without it the first matching page (by id) answers.

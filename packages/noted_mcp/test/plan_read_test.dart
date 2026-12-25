@@ -180,23 +180,69 @@ void main() {
       put(_open, [
         _plan('plan1', snapshot: other),
         box('code1', 'noted.code', {'language': 'plain', 'text': other}, const Bounds(0, 100, 100, 40)),
-        box('code2', 'noted.code', {'language': 'plain', 'text': 'a noted:```````` b'}, const Bounds(0, 200, 100, 40)),
+        box('code2', 'noted.code', {'language': 'plain', 'text': 'a [b](noted:page/$hidden````)'}, const Bounds(0, 200, 100, 40)),
       ]);
       final t = await tools();
       expect(t.readBox('plan1').text, endsWith('\n\n```\n$other\n```'));
       expect(t.readBox('code1').text, endsWith('\n\n```\n$other\n```'));
-      expect(t.readBox('code2').text, endsWith('\n\n```\na  b\n```'));
+      expect(t.readBox('code2').text, endsWith('\n\n```\na b\n```'));
+    });
+
+    // Text, and what is shown of it.
+    const seen = 'noted:page/${Ids.public}', gone = 'noted:page/$hidden';
+    final cases = {
+      'let isNoted:boolean = true;': 'let isNoted:boolean = true;',
+      'denoted:yes [x](noted:whatever)': 'denoted:yes [x](noted:whatever)',
+      'go("$seen");': 'go("$seen");',
+      'go("$gone");': 'go("");',
+      'xNOTED:PAGE/${hidden.toUpperCase()}z ${seen.toUpperCase()}z': 'xz ${seen.toUpperCase()}z',
+      'a $gone${gone}b': 'a b',
+      'a $gone${seen}b': 'a ${seen}b',
+      // A cut that joins an address, by the bare step and by the markdown step.
+      'a noted:${gone}page/${hidden}b': 'a b',
+      'a [noted:page/]($gone)${hidden}b': 'a b',
+      '[x]($gone?q) [y](https://e.com/$gone)': 'x [y](https://e.com/)',
+      '[x](${seen.toUpperCase()})': '[x](${seen.toUpperCase()})',
+    };
+    test('only an address the AI can\'t follow is cut; code that holds noted: stays as written', () async {
+      for (final MapEntry(key: text, value: shown) in cases.entries) {
+        put(_open, [
+          _plan('plan1', snapshot: 'okapi $text'),
+          box('code1', 'noted.code', {'language': 'plain', 'text': 'okapi $text'}, const Bounds(0, 100, 100, 40)),
+          box('tf1', 'noted.textfile', file('a.txt', 'okapi $text'), const Bounds(0, 200, 100, 40)),
+        ]);
+        final t = await tools();
+        for (final id in ['plan1', 'code1', 'tf1']) {
+          expect(t.readBox(id).text, endsWith('\n```\nokapi $shown\n```'), reason: '$id: $text');
+        }
+        final matches = t.searchEntries('okapi')!.singleWhere((r) => r['id'] == _open)['matches']! as List;
+        expect(matches, hasLength(3), reason: text);
+        expect(matches.join().toLowerCase(), isNot(contains(hidden)), reason: text);
+        expect(t.searchEntries(hidden), isEmpty, reason: text);
+      }
+    });
+
+    test('a text file name goes through the same filter, in the text and in search', () async {
+      put(_open, [box('tf1', 'noted.textfile', file('isNoted:okapi $gone;.txt', 'x'), const Bounds(0, 200, 100, 40))]);
+      final t = await tools();
+      expect(t.readBox('tf1').text, contains('[text file: isNoted:okapi ;.txt]'));
+      expect('${t.searchEntries('isNoted:okapi')}', allOf(contains('isNoted:okapi ;.txt'), isNot(contains(hidden))));
+    });
+
+    test('a hidden address at the 16 KiB cut leaves no part of its id', () async {
+      put(_open, [_plan('plan1', snapshot: '${'x' * 16360}${gone}y')]);
+      expect((await tools()).readBox('plan1').text, allOf(endsWith('xy\n```'), isNot(contains('noted:'))));
     });
 
     test('a long line of brackets does not hold the server up', () async {
-      for (final part in ['[', '[](', '[a](b']) {
+      for (final part in ['[', '[](', '[a](b', '/', 'noted:page/0']) {
         final long = 'noted:x ${part * (250000 ~/ part.length)}';
         put(_open, [
           box('code1', 'noted.code', {'language': 'plain', 'text': long}, const Bounds(0, 100, 100, 40)),
         ]);
         final t = await tools();
         final watch = Stopwatch()..start();
-        expect(t.readBox('code1').text, endsWith('\n${long.substring(7)}\n```'));
+        expect(t.readBox('code1').text, endsWith('\n$long\n```'));
         // Milliseconds; a search that is quadratic in the line takes most of a minute.
         expect(watch.elapsed, lessThan(const Duration(seconds: 10)), reason: part);
       }

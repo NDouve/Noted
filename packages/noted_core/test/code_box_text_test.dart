@@ -229,10 +229,22 @@ void main() {
 
     test('the fence is computed after it, and the sizes are those of the saved text', () {
       expect(codeBlockAiText({'language': 'dart', 'text': 'aX```Xb'}, filter: (s) => s.replaceAll('X```X', '')), '```dart\nab\n```');
-      expect(codeBlockAiText({'language': 'plain', 'text': 'X' * 300000}, filter: cutX), '```\n\n```\n… (293 KB in all)');
+      final cut = codeBlockAiText({'language': 'plain', 'text': 'XX${'a' * 299998}'}, filter: cutX)!;
+      expect(cut, '```\n${'a' * codeBlockReadMaxBytes}\n```\n… (293 KB in all)');
       // A preview the filter shortens is still the whole file: no cut is claimed.
       final whole = 'a${'X' * 100}b';
       expect(textFileAiText(tf(file: ref(size: whole.length), preview: whole), filter: cutX), '[text file: a.txt]\n```\nab\n```');
+    });
+
+    test('it runs before the cut, so no part of what it takes out is left there', () {
+      String filter(String s) => s.replaceAll('SECRET', '');
+      final long = '${'a' * (textFileReadMaxBytes - 3)}SECRETb';
+      expect(textFileAiText(tf(preview: 'x', more: {'draft': long}), filter: filter), isNot(contains('SEC')));
+      expect(planAiText(long, filter: filter), isNot(contains('SEC')));
+      expect(
+        codeBlockAiText({'language': 'plain', 'text': '${'a' * (codeBlockReadMaxBytes - 3)}SECRETb'}, filter: filter),
+        isNot(contains('SEC')),
+      );
     });
 
     test('a file name goes through it', () {

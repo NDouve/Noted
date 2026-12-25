@@ -26,8 +26,8 @@ void main() {
     }
   });
 
-  test('control and bidirectional characters become a dot; every line break is LF', () {
-    expect(planAiText('a\u0000b\tc\u001bd\u0085e\u202ef\u2066g\u200bh\u2028i\ufeffj'), '```\na·b·c·d·e·f·g·h·i·j\n```');
+  test('control and bidirectional characters become a dot, tabs and line separators a space; every line break is LF', () {
+    expect(planAiText('a\u0000b\tc\u001bd\u0085e\u202ef\u2066g\u200bh\u2028i\ufeffj'), '```\na·b c·d·e·f·g·h i·j\n```');
     expect(planAiText('a\r\nb\rc\nd'), '```\na\nb\nc\nd\n```');
   });
 

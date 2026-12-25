@@ -408,7 +408,7 @@ final class NotedTools {
   /// decoded only for a type [boxType] named, and a plan's never; a code block or
   /// text file whose data isn't exactly the v1 layout is a placeholder too, and so
   /// is a plan without a snapshot. Code, text files and plans go through the link
-  /// filter ([_withoutHiddenLinks]).
+  /// filter ([_withoutHiddenAddresses]).
   String boxText(CanvasNode n, [Set<String> off = const {}, LibraryPage? page]) {
     switch (boxType(n, off)) {
       case 'encrypted':
@@ -418,7 +418,7 @@ final class NotedTools {
       case 'drawing':
         return '[drawing]';
       case 'plan':
-        return planAiText((n as BoxRecord).snapshotText, filter: _withoutHiddenLinks) ?? '[unsupported box]';
+        return planAiText((n as BoxRecord).snapshotText, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
     }
     final box = n as BoxRecord;
     final data = _decodeSafe(box);
@@ -437,9 +437,9 @@ final class NotedTools {
       case 'noted.flow':
         return _flowText(data, ai: true, page: page, boxId: box.id);
       case 'noted.code':
-        return codeBlockAiText(data, filter: _withoutHiddenLinks) ?? '[unsupported box]';
+        return codeBlockAiText(data, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
       case 'noted.textfile':
-        return textFileAiText(data, filter: _withoutHiddenLinks) ?? '[unsupported box]';
+        return textFileAiText(data, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
     }
     return '[unsupported box]';
   }
@@ -485,13 +485,45 @@ final class NotedTools {
     };
   }
 
-  // [s] with every link in it through [_linkTarget]: a markdown link
-  // (`[label](address)`) that is refused keeps its label, a bare address that is
-  // refused is cut. Text without a `noted:` address comes out as it is. The
-  // markdown links are found by hand: one regular expression for them takes
-  // minutes on a line of 256 KiB of `[`, which a code block may hold.
-  String _withoutHiddenLinks(String s) {
+  // The link filter of a flow box: a markdown link that [_linkTarget] refuses
+  // keeps its label, and any other refused `noted:` text is cut up to the next
+  // space or closing bracket.
+  String _withoutHiddenLinks(String s) => !_notedScheme.hasMatch(s)
+      ? s
+      : _keepLabels(s, (href) => _linkTarget(href) == null).replaceAllMapped(_bareLink, (m) => _linkTarget(m[0]!) ?? '');
+
+  // The link filter of the read-only types, whose text may be code: only a page
+  // or box address ([_address]) this caller can't follow is cut, and a markdown
+  // link to one keeps its label. Everything else stays as written. Linear in
+  // the length of [s].
+  String _withoutHiddenAddresses(String s) {
     if (!_notedScheme.hasMatch(s)) return s;
+    final asked = <String, bool>{};
+    bool hidden(String href) => asked[href.toLowerCase()] ??= _linkTarget(href.toLowerCase()) == null;
+    final text = _keepLabels(s, (href) => _address.hasMatch(href) && hidden(href));
+    // Built one unit at a time and checked at its end, so an address that a cut
+    // joins together is found too.
+    final out = <int>[];
+    for (final unit in text.codeUnits) {
+      out.add(unit);
+      if (out.length <= _idLength || out[out.length - _idLength - 1] != 0x2f) continue;
+      final from = out.length - _addressMaxLength;
+      final address = _addressAtEnd.firstMatch(String.fromCharCodes(out.sublist(from < 0 ? 0 : from)))?[0];
+      if (address != null && hidden(address)) out.length -= address.length;
+    }
+    return String.fromCharCodes(out);
+  }
+
+  static const int _idLength = 16;
+  static const int _addressMaxLength = 'noted:page/'.length + _idLength;
+  static final RegExp _address = RegExp('noted:(?:page|box)/[0-9a-f]{$_idLength}', caseSensitive: false);
+  static final RegExp _addressAtEnd = RegExp('${_address.pattern}\$', caseSensitive: false);
+
+  // [s] with each markdown link (`[label](address)`) whose address is [refused]
+  // replaced by its label. The links are found by hand: one regular expression
+  // for them takes most of a minute on a line of 256 KiB of `[`, which a code
+  // block may hold.
+  static String _keepLabels(String s, bool Function(String href) refused) {
     final out = StringBuffer();
     var copied = 0;
     var unclosed = 0; // an address that starts before this isn't closed by `)`
@@ -507,7 +539,7 @@ final class NotedTools {
           unclosed = close < 0 ? s.length : close;
         } else if (close > start) {
           next = close + 1;
-          if (_linkTarget(s.substring(start, close)) == null) {
+          if (refused(s.substring(start, close))) {
             out
               ..write(s.substring(copied, open))
               ..write(s.substring(open + 1, end));
@@ -518,7 +550,7 @@ final class NotedTools {
       open = s.indexOf('[', next);
     }
     out.write(s.substring(copied));
-    return out.toString().replaceAllMapped(_bareLink, (m) => _linkTarget(m[0]!) ?? '');
+    return out.toString();
   }
 
   static final RegExp _notedScheme = RegExp('noted:', caseSensitive: false);
@@ -532,7 +564,7 @@ final class NotedTools {
     final type = boxType(n);
     if (type == 'flow') return _flowText(_decodeSafe(n as BoxRecord), ai: false);
     if (n is BoxRecord && n.typeId == 'noted.textfile' && type == boxReadOnlyNames[n.typeId]) {
-      return textFileAiText(_decodeSafe(n), escapeName: false, filter: _withoutHiddenLinks) ?? '[unsupported box]';
+      return textFileAiText(_decodeSafe(n), escapeName: false, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
     }
     return boxText(n);
   }
