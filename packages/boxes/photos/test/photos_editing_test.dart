@@ -466,6 +466,9 @@ void main() {
       expect(w.line, contains('Enter or a double click'));
       await corners(_mouse);
       expect(find.byKey(photosFinishKey), findsNothing);
+      // Wherever the pointer is by then.
+      await t.sendEventToBinding(PointerHoverEvent(position: w.place(190, 60), kind: _mouse));
+      await w.settle();
       await w.key(LogicalKeyboardKey.enter);
       expect((_added(w).single.points.length, _added(w).single.isClosed), (3, false));
       expect(w.input.isDrawing, isFalse);
