@@ -965,10 +965,18 @@ final class ActiveMap extends ChangeNotifier {
     final pin = selectedPin;
     if (_isOpeningLink || pin == null) return;
     _isOpeningLink = true;
+    NotedLinkResult? result;
     try {
       final link = parseNotedLink(pin.href ?? '');
-      // Without a messenger: its notices tell the reasons apart.
-      if (link != null && link.kind == NotedLinkKind.page && await openNotedLink(link.href)) {
+      final host = notedLinkHost;
+      if (link != null && link.kind == NotedLinkKind.page && host != null) {
+        // Not by openNotedLink: it doesn't tell that the user chose to stay,
+        // and its notices tell the reasons apart.
+        try {
+          result = await host.open(link);
+        } on Object catch (e) {
+          debugPrint('Noted: opening a pin failed: ${e.runtimeType}');
+        }
         // The page is under this view.
         if (_isInFocus && link.id == _canvas.page.id) _canvas.leaveFocusView(boxId);
       }
@@ -978,7 +986,7 @@ final class ActiveMap extends ChangeNotifier {
     } finally {
       _isOpeningLink = false;
     }
-    if (_isInFocus) refuse(linkNotice);
+    if (_isInFocus && result != NotedLinkResult.cancelled) refuse(linkNotice);
   }
 
   void _deselect() {
