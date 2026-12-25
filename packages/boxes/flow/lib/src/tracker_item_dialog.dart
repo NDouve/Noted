@@ -318,15 +318,16 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     final text = [
       for (final f in elsewhere)
         if (_isText(f) && f.mine != null) '${f.mine}',
-      if (refused != null)
-        for (final f in back)
-          if (_isText(f) && _saved[f.label] != null) '${_saved[f.label]}',
     ].join('\n');
     showTypedTextNotice(
       ScaffoldMessenger.maybeOf(context),
       message: [
+        // Nothing typed is lost then: it is in the item.
+        if (refused != null)
+          _isLocked
+              ? "This page is locked, so closing couldn't take back what you entered: ${_labels(back)}."
+              : "Closing couldn't take back what you entered: ${_labels(back)}. $refused",
         if (elsewhere.isNotEmpty) '${_labels(elsewhere)} changed elsewhere, so closing left ${elsewhere.length == 1 ? 'it as it is' : 'them as they are'} now.',
-        if (refused != null) '$refused What you entered is still in the item: ${_labels(back)}.',
         if (text.isNotEmpty) 'You typed:',
       ].join(' '),
       text: text,
@@ -381,16 +382,19 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     if (i == null) {
       return AlertDialog(
         key: const ValueKey('flow-item-dialog'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Semantics(container: true, liveRegion: true, child: Text(_goneText, key: const ValueKey('flow-item-gone'))),
-            if (_typed.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Flexible(child: SingleChildScrollView(child: SelectableText(_typed, key: const ValueKey('flow-item-typed')))),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Semantics(container: true, liveRegion: true, child: Text(_goneText, key: const ValueKey('flow-item-gone'))),
+              if (_typed.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Flexible(child: SingleChildScrollView(child: SelectableText(_typed, key: const ValueKey('flow-item-typed')))),
+              ],
             ],
-          ],
+          ),
         ),
         actions: [
           if (_typed.isNotEmpty) TextButton(key: const ValueKey('flow-item-copy'), onPressed: _copyTyped, child: Text(_isCopied ? 'Copied' : 'Copy')),

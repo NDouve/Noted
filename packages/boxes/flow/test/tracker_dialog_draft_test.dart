@@ -212,7 +212,10 @@ void main() {
     await t.tap(k('flow-item-close'));
     await t.pumpAndSettle();
     expect(goal(p.saved), 'Typed goal');
-    await expectNotice(t, 'This page is locked. What you entered is still in the item: Goal. You typed:', 'Typed goal');
+    await t.pump(const Duration(minutes: 5));
+    expect(find.text("This page is locked, so closing couldn't take back what you entered: Goal."), findsOneWidget);
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.textContaining('Typed goal')), findsNothing, reason: 'it is in the item');
+    expect(find.text('Copy'), findsNothing);
   });
 
   testWidgets('Save after a draft was stored keeps it', (t) async {
@@ -291,6 +294,9 @@ void main() {
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
     expect(k('flow-item-gone').hitTestable(), findsOneWidget);
+    t.view.physicalSize = const Size(1500, 950);
+    await t.pumpAndSettle();
+    expect(t.getSize(find.descendant(of: k('flow-item-dialog'), matching: find.byType(Material)).first).width, 420 + 48);
     expect(k('flow-item-copy').hitTestable(), findsOneWidget);
   });
 }
