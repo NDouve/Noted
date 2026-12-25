@@ -169,12 +169,14 @@ extension SelectionTransform on EditorState {
         if (i != 0) {
           // Never delete a table cell node child
           if (ignoreNodeTypes.contains(node.parent?.type)) {
-            if (!nodes.any((n) => n.id == node.parent?.parent?.id)) {
-              transaction.deleteText(
-                node,
-                0,
-                selection.end.offset,
-              );
+            // Noted patch: only the last node ends at the selection's end; the
+            // others are selected whole.
+            final length = node.id == nodes.last.id
+                ? selection.end.offset
+                : node.delta?.length ?? 0;
+            if (node.delta != null &&
+                !nodes.any((n) => n.id == node.parent?.parent?.id)) {
+              transaction.deleteText(node, 0, length);
             }
           }
           // If first node was inside table cell then it wasn't mergable to last

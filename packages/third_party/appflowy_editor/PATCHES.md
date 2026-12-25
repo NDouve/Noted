@@ -247,3 +247,11 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - What: the extension with `pastePlainText` has a name, `EditorPasteText`.
 - Why: the note has its own paste (blocks copied in Noted, HTML, cells) and
   falls back to this one for plain text, with one Undo for either.
+
+## 19. Deleting a selection over the end of a table clears its cells
+
+- File: `selection_commands.dart`.
+- What: a cell between the first and the last line of the selection loses all of
+  its text.
+- Why: it lost as many letters as are selected of the last line, or the deletion
+  threw and nothing was deleted or pasted.
