@@ -15,6 +15,8 @@ Versions are listed newest first.
 - 0.31 to 0.34 are reserved for other lanes.
 - Additive: the members have defaults, so no other module has to change. Under 0.x `canHost` matches the exact version, so every 0.30 module must be rebuilt for 0.35. Decided by the PM under delegated authority.
 
+Host-only (not the Box API), lane data-safety, class 2: `convertPageAttachments` in noted_canvas takes an optional `sourceSaved(String id)`: whether a box's embedded copy is in the saved page. Asked beside `failedDestinations` when moving to the folder; a no leaves the box embedded, counted in `failed`. No version bump.
+
 Host-only (not the Box API), lane data-safety, class 2: `CanvasController.putRepairedBoxes(Iterable<BoxRecord> boxes)` in noted_canvas (additive): shows boxes as a save wrote them after it embedded their files again. No undo step, no step goes stale, and `onChanged` is not called; listeners are told. False on a read-only page. No version bump.
 
 ## 0.30 — 2026-12-24

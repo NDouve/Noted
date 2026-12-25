@@ -45,6 +45,20 @@ void main() {
   Future<AttachmentConversion> convert() =>
       convertPageAttachments(c, store, AttachmentStorage.folder, failedDestinations: store.failedDestinations);
 
+  test('a box whose embedded copy is not in the saved page stays embedded and counts as failed', () async {
+    final second = AttachmentRef(name: 'b.png', size: other.length, hash: contentHash(other), bytes: other);
+    c = CanvasController(pageOf([imageRecord(embedded), imageRecord(second, id: 'b')]), attachmentModules());
+    final r = await convertPageAttachments(
+      c,
+      store,
+      AttachmentStorage.folder,
+      failedDestinations: store.failedDestinations,
+      sourceSaved: (id) => id == 'b',
+    );
+    expect((r.changed, r.failed), (1, 1));
+    expect(image().ref.isEmbedded, isTrue);
+  });
+
   group('a failed conversion counts only for the box it started from (2026-12-21 R-4)', () {
     test('a box sync moved to the folder meanwhile is not failed', () async {
       store.during = (_, _) {

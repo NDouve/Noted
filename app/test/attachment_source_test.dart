@@ -96,6 +96,15 @@ void main() {
     expect((r.changed, r.failed), (changed, 0), reason: 'set-up: the conversion was committed');
   }
 
+  // [page] with its one attachment only referred to, in a folder file that isn't
+  // there.
+  NotedPage refersOnly(NotedPage page) {
+    const codec = FileCodec();
+    final box = page.nodes.whereType<BoxRecord>().single;
+    final ref = codec.decode(box.data!.decode(), 1)!.ref;
+    return page.replaceNode(commitBox(box, codec, FileData(ref: ref.inFolder('${ref.hash}.txt'))));
+  }
+
   // The files that hold [b], raw or as base64 (a page, a conflict or recovered
   // copy, a recovery entry); the display cache doesn't count.
   List<String> holders(Uint8List b) {
@@ -158,6 +167,15 @@ void main() {
       asset(a, bytes).deleteSync();
       await nb.flush();
       await nb.setBoxType(a, 'noted.file', null);
+      await survivesRestart(nb, a, {id: bytes});
+    });
+
+    test('inserted and converted before the first save (verification 2026-12-20 R-3)', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      expect(holders(bytes), isEmpty, reason: 'set-up: not saved yet');
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      if (r.changed == 1) asset(a, bytes).deleteSync();
       await survivesRestart(nb, a, {id: bytes});
     });
 
@@ -310,9 +328,7 @@ void main() {
       await nb.flush();
       final embedded = nb.current!.page;
       expect(holders(bytes).single, contains('/rec/'), reason: 'set-up: recovery holds the only copy');
-      await toFolder(nb, a);
-      final moved = nb.current!.page;
-      asset(a, bytes).deleteSync();
+      final moved = refersOnly(embedded);
       final out = await nb.keepClosedForTest(moved, before, pages.path);
       expect(out.safe, isTrue, reason: 'set-up: kept (${out.why})');
       expect(before.nodes.length + 1, embedded.nodes.length, reason: 'set-up');
@@ -327,9 +343,7 @@ void main() {
       await nb.flush();
       final embedded = nb.current!.page;
       expect(holders(bytes).single, contains('/rec/'), reason: 'set-up: recovery holds the only copy');
-      await toFolder(nb, a);
-      final moved = nb.current!.page;
-      asset(a, bytes).deleteSync();
+      final moved = refersOnly(embedded);
       final out = await nb.keepClosedForTest(moved, embedded, pages.path);
       expect(out.safe, isTrue, reason: 'set-up: kept (${out.why})');
       expect(before.nodes.length + 1, embedded.nodes.length, reason: 'set-up');
@@ -366,6 +380,66 @@ void main() {
       await toFolder(nb, a);
       asset(a, bytes).deleteSync();
       await nb.open(b);
+      await survivesRestart(nb, a, {id: bytes});
+    });
+  });
+
+  group('a move starts from a saved page', () {
+    test('what waits is saved first, once; a saved page is not written again', () async {
+      final (nb, a) = await embeddedPage();
+      await attach(nb, bytes);
+      final before = store.attempts;
+      await toFolder(nb, a);
+      expect(store.attempts, before + 1, reason: 'the embedded page was saved');
+      expect(holders(bytes), containsAll([pageFile(a).path, asset(a, bytes).path]));
+      await nb.flush();
+      await attach(nb, second, name: 'b.txt');
+      await nb.flush();
+      final saved = store.attempts;
+      await toFolder(nb, a);
+      expect(store.attempts, saved, reason: 'the page was saved already');
+    });
+
+    test('a save that does not land: nothing moves, and each file counts as staying', () async {
+      final (nb, a) = await embeddedPage();
+      store.failWith = accessDenied();
+      final x = await attach(nb, bytes);
+      final y = await attach(nb, second, name: 'b.txt');
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      expect((r.changed, r.failed), (0, 2));
+      expect([refs(nb)[x]!.bytes, refs(nb)[y]!.bytes], [bytes, second]);
+      await survivesRestart(nb, a, {x: bytes, y: second});
+    });
+
+    test('a read-only page says why', () async {
+      final (nb, a) = await embeddedPage();
+      await attach(nb, bytes);
+      await nb.flush();
+      pageFile(a).writeAsStringSync('garbage');
+      await nb.checkFile(pageFile(a).path);
+      expect(nb.current!.readOnly, isTrue, reason: 'set-up');
+      await expectLater(
+        nb.convertAttachments(a, AttachmentStorage.folder),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', nb.readOnlyReason)),
+      );
+    });
+
+    test('the location goes between the save and the commit', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      final away = '${root.path}/away';
+      attachmentPublishHook = (tmp, target) async {
+        final ok = await publishExclusive(tmp, target);
+        pages.renameSync(away);
+        await nb.checkFolders();
+        return ok;
+      };
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      attachmentPublishHook = null;
+      expect(r.changed, 0);
+      expect(refs(nb)[id]!.bytes, bytes);
+      Directory(away).renameSync(pages.path);
+      await nb.checkFolders();
       await survivesRestart(nb, a, {id: bytes});
     });
   });

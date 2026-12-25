@@ -5079,7 +5079,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// "Embed attachments" / "Move attachments to folder" on page [id]
   /// (opened first if it isn't): every image and file box keeps its file
   /// the [to] way, as one undo step. Files over [embedLimitBytes] stay in
-  /// the folder and are listed in the result.
+  /// the folder and are listed in the result. A move to the folder saves the
+  /// page first and moves only what that saved; the rest stay embedded and
+  /// count as failed. Throws a [NotebookException] on a read-only page.
   Future<AttachmentConversion> convertAttachments(String id, AttachmentStorage to) async {
     _assertWritable(_loc[id] ?? _standalone);
     const none = AttachmentConversion(changed: 0, overLimit: []);
@@ -5091,7 +5093,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final store = _attachments;
     final session = _session;
     final loc = _loc[id] ?? _standalone;
-    if (c == null || store == null || session == null || c.readOnly) return none;
+    if (c == null || store == null || session == null) return none;
+    if (c.readOnly) throw NotebookException(_readOnlyReason ?? 'This page is read-only.');
     final folder = store.folder.path;
     // The page is still this conversion's: the same objects, editable, and not
     // being left, closed or disposed.
@@ -5106,6 +5109,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         (_loc[id] ?? _standalone) == loc &&
         !_isLocked(loc) &&
         !c.readOnly;
+    final toFolder = to == AttachmentStorage.folder;
+    if (toFolder) {
+      // The embedded copies go only from a saved page: what waits is saved first.
+      if (_pendingSave?.id == id || (_trouble.isTrouble && _trouble.pageId == id)) {
+        _saveTimer?.cancel();
+        _saveTimer = null;
+        _pendingSave = null;
+        await _enqueueSave(c.page, session.seq);
+      } else if (!_chain.isIdle) {
+        await _afterSaves(() async {}, what: 'saves before a move of attachments');
+      }
+      if (!still()) return none;
+    }
     final before = c.page;
     final r = await convertPageAttachments(
       c,
@@ -5114,6 +5130,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       skipTypes: disallowedBoxTypesFor(id),
       stillCurrent: still,
       failedDestinations: (expected) => _failedAttachmentDestinations(folder, expected),
+      // Exactly the record that the page file held when last read or written.
+      sourceSaved: (box) => _base?.node(box)?.toRaw() == c.page.node(box)?.toRaw(),
     );
     if (r.changed > 0) _rememberMoves(before, c.page);
     return r;
