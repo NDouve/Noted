@@ -92,24 +92,30 @@ class PhotosDetailsPanel extends StatelessWidget {
       padding: EdgeInsets.symmetric(horizontal: metrics.space1),
       child: Row(
         children: [
-          for (final tab in PhotosDetailsTab.values)
-            Expanded(
-              child: Semantics(
-                selected: tab == box.detailsTab,
-                child: TextButton(
-                  key: photosDetailsTabKey(tab),
-                  onPressed: () => box.showDetailsTab(tab),
-                  style: TextButton.styleFrom(
-                    minimumSize: Size(0, metrics.controlSize),
-                    padding: EdgeInsets.symmetric(horizontal: metrics.space1),
-                    foregroundColor: tab == box.detailsTab ? colors.primary : colors.onSurface,
-                    textStyle: tab == box.detailsTab ? type.bodyStrong : type.body,
-                    shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
+          // On a second line where large text needs it, so that no name is cut short.
+          Expanded(
+            child: Wrap(
+              alignment: WrapAlignment.spaceAround,
+              children: [
+                for (final tab in PhotosDetailsTab.values)
+                  Semantics(
+                    selected: tab == box.detailsTab,
+                    child: TextButton(
+                      key: photosDetailsTabKey(tab),
+                      onPressed: () => box.showDetailsTab(tab),
+                      style: TextButton.styleFrom(
+                        minimumSize: Size.square(metrics.controlSize),
+                        padding: EdgeInsets.symmetric(horizontal: metrics.space1),
+                        foregroundColor: tab == box.detailsTab ? colors.primary : colors.onSurface,
+                        textStyle: tab == box.detailsTab ? type.bodyStrong : type.body,
+                        shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
+                      ),
+                      child: Text(tab.label, maxLines: 1),
+                    ),
                   ),
-                  child: Text(tab.label, maxLines: 1, overflow: TextOverflow.ellipsis),
-                ),
-              ),
+              ],
             ),
+          ),
           IconButton(
             key: photosDetailsCloseKey,
             tooltip: 'Close details',
