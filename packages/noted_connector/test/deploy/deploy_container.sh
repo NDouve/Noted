@@ -430,6 +430,7 @@ real_remove() {
   if docker network inspect "noted-$(setting id)" > /dev/null 2>&1; then fail 'the network is left'; fi
   if docker volume inspect "noted-tunnel-$(setting id)" > /dev/null 2>&1; then fail 'the token is left'; fi
   [ "$(data_volumes)" = 3 ] || fail "$(data_volumes) volumes with data are left"
+  [ -z "$(docker image ls -q noted_connector)$(docker image ls -q noted_connector_tools)" ] || fail 'an image is left'
   [ -f "$BACKUP" ] || fail 'the backup is gone'
   noted 0 remove
   says 'Already removed.'
