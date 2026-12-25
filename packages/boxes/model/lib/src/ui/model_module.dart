@@ -17,6 +17,7 @@ import '../model/model_budget.dart';
 import '../render/create_model_renderer.dart';
 import 'model_box_view.dart';
 import 'model_export.dart';
+import 'model_import.dart';
 import 'model_control.dart';
 import 'model_tools.dart';
 import 'model_viewport.dart';
@@ -184,6 +185,30 @@ final class ModelModule extends BoxModule<ModelData> {
       listenable: panel,
       builder: (context, _) => ModelBoxView(module: this, box: box, editing: editing),
     );
+  }
+
+  // What an import read of a file, by the object it hands the page.
+  final Expando<ModelImport> _imports = Expando();
+
+  /// Why a file isn't to be read as a model here; null to try.
+  String? importRefusal(String name, int length) => modelImportRefusal(this, name, length);
+
+  /// Reads a file for [createFromFile], which takes only what this gives: the
+  /// page isn't changed until both have. [unit] is the user's answer for an
+  /// STL. Throws a [ModelImportRefused].
+  Future<IncomingFile> prepareImport(String name, Uint8List bytes, ModelFileUnit? unit) async {
+    final read = await readModelImport(this, name, bytes, unit);
+    final file = IncomingFile(name, bytes);
+    _imports[file] = read;
+    return file;
+  }
+
+  @override
+  Future<(ModelData, Size)?> createFromFile(IncomingFile file, AttachmentStore store) async {
+    final read = _imports[file];
+    if (read == null) return null;
+    final data = await keepModelImport(this, read, file, store);
+    return data == null ? null : (data, newModelBoxSize);
   }
 
   /// A file over the limit for a page stays in the folder.

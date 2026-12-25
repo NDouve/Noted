@@ -5,5 +5,7 @@
 /// The Model box module.
 library;
 
+export 'src/ui/model_import.dart' show ModelImportRefused;
 export 'src/ui/model_module.dart';
 export 'src/ui/model_tools.dart';
+export 'src/ui/model_unit_dialog.dart' show modelUnitName;
