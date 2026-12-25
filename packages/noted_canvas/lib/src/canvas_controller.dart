@@ -4,6 +4,7 @@
 
 import 'dart:async' show scheduleMicrotask;
 import 'dart:collection' show UnmodifiableListView;
+import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
@@ -459,6 +460,11 @@ class CanvasController extends ChangeNotifier {
   // never among them.
   final Map<String, NotedPage> _removedOutside = {};
 
+  static bool get _isAppHidden => switch (SchedulerBinding.instance.lifecycleState) {
+    AppLifecycleState.hidden || AppLifecycleState.paused || AppLifecycleState.detached => true,
+    AppLifecycleState.resumed || AppLifecycleState.inactive || null => false,
+  };
+
   void _noteRemoved(NotedPage before, NotedPage after) {
     if (!hasListeners) return; // no canvas shows the page
     final gone = [
@@ -466,7 +472,7 @@ class CanvasController extends ChangeNotifier {
         if (n is BoxRecord && after.node(n.id) == null) n.id,
     ];
     // Hidden: nobody types, and the open drafts were committed.
-    if (gone.isEmpty || !SchedulerBinding.instance.framesEnabled) return;
+    if (gone.isEmpty || _isAppHidden) return;
     for (final id in gone) {
       _removedOutside[id] = before;
     }
@@ -826,7 +832,7 @@ class CanvasController extends ChangeNotifier {
     _runCommits(List.of(_editorCommits.keys));
     // The app was hidden, which commits the drafts first: nothing typed before it
     // is left, and no frame would end the memory until it is shown again.
-    if (_removedOutside.isNotEmpty && !SchedulerBinding.instance.framesEnabled) _removedOutside.clear();
+    if (_removedOutside.isNotEmpty && _isAppHidden) _removedOutside.clear();
   }
 
   // The same for the editors of [boxes] only. One that didn't say which box it
