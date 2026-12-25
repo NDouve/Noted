@@ -54,9 +54,6 @@ const double mapPanelBreakpoint = 720;
 /// The widest a scale bar is.
 const double _scaleBarWidth = 100;
 
-/// A Map box: the page's view of the map, read-only, on the page; a map that
-/// pans, zooms, selects and measures in Focus view, which changes the data when
-/// it is [editing].
 /// Gives the open map the files dropped on it, unread: it asks how to import
 /// them itself.
 final class _MapTaker with FileTaker {
@@ -79,6 +76,9 @@ final class _MapTaker with FileTaker {
   void takeFiles(FileBatch batch) {}
 }
 
+/// A Map box: the page's view of the map, read-only, on the page; a map that
+/// pans, zooms, selects and measures in Focus view, which changes the data when
+/// it is [editing].
 class MapBoxView extends StatefulWidget {
   const MapBoxView({super.key, required this.module, required this.box, this.editing = false});
 
