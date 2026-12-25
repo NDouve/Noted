@@ -358,6 +358,29 @@ class PageCanvasState extends State<PageCanvas>
 
   bool _pageHadFocus = false;
 
+  // The box selected at the last change.
+  String? _lastSelected;
+
+  // A box selected while the keyboard is outside the page (a picture just added
+  // from the toolbar, with the page list focused) gets the keys: Delete, Escape
+  // and Ctrl+Z are meant for it. A box that opens takes them itself, and a field
+  // being typed in or a dialog keeps them.
+  void _followSelection() {
+    final id = _c.selectedId;
+    if (id == _lastSelected) return;
+    _lastSelected = id;
+    if (id == null || _onPage(FocusManager.instance.primaryFocus)) return;
+    final c = _c;
+    // Asked for before the new box is built, so an editor that asks too wins.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(c, _c) || c.selectedId != id) return;
+      if (_onPage(FocusManager.instance.primaryFocus) || _fieldOwnsKey()) return;
+      if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+      _focus.requestFocus();
+    });
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
   @override
   AttachmentStore? get attachments => widget.attachments;
 
@@ -1008,6 +1031,7 @@ class PageCanvasState extends State<PageCanvas>
     _c.placeInserted = _placeInserted;
     _tools.addListener(_toolChanged);
     FocusManager.instance.addListener(_focusMoved);
+    _lastSelected = _c.selectedId;
     _find = _makeFind();
     _buildCommands();
     _focusShown = _c.focusViewId;
@@ -1088,6 +1112,7 @@ class PageCanvasState extends State<PageCanvas>
       _centreGiven = null;
       _emptied = null;
       _hadContent = false;
+      _lastSelected = _c.selectedId;
       _toolLetters = false;
       _view = null;
       _pageView = null;
@@ -1577,6 +1602,7 @@ class PageCanvasState extends State<PageCanvas>
     _syncFocusView();
     _checkContextTarget();
     _keepFocusOfRemoved();
+    _followSelection();
     // Once the page has no issues left, a later one is shown again.
     if (_silence.isSilenced(_c.page.id) && _issues.isEmpty) _silence.clear(_c.page.id);
     _find.refresh();

@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'support/shell_world.dart';
 
@@ -197,5 +198,89 @@ void main() {
     expect(menu, isNull);
     expect(editing, 'a');
     expect(keyboard, 'noted.drawing.pen');
+  });
+
+  testWidgets('W-11: Delete reaches a box added from the toolbar after a click in the page list', (t) async {
+    final w = await ShellWorld.open(t);
+    await w.addNote(t, 'a', 'note text');
+    await t.tap(find.text('Alpha').first, kind: PointerDeviceKind.mouse);
+    await w.settle(t);
+    await t.tap(find.text('Insert').first, kind: PointerDeviceKind.mouse);
+    await w.settle(t);
+    // As an inserted picture is: selected, without a click on the page.
+    final c = w.canvas(t).controller..select('a');
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.delete);
+    await t.pump();
+    final deleted = c.page.node('a') == null;
+    await w.close(t);
+    expect(deleted, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  for (final from in ['the toolbar', 'the More menu', 'Edit > Insert']) {
+    testWidgets('W-11: a plan added from $from after a click in the page list answers to the keys', (t) async {
+      final w = await ShellWorld.open(t, size: Size(from == 'the More menu' ? 1000 : 1600, 800));
+      final c = w.nb.current!;
+      await t.tap(find.text('Alpha').first, kind: PointerDeviceKind.mouse);
+      await w.settle(t);
+      final before = FocusManager.instance.primaryFocus?.debugLabel;
+      switch (from) {
+        case 'Edit > Insert':
+          await t.tap(find.byKey(const ValueKey('menu-top-Edit')), kind: PointerDeviceKind.mouse);
+          await t.pumpAndSettle();
+          await t.tap(find.byKey(const ValueKey('menu-sub-Insert')), kind: PointerDeviceKind.mouse);
+          await t.pumpAndSettle();
+          await t.tap(find.byKey(const ValueKey('menu-noted.plan.insert')), kind: PointerDeviceKind.mouse);
+        case 'the More menu':
+          await t.tap(find.text('Insert').first, kind: PointerDeviceKind.mouse);
+          await t.pumpAndSettle();
+          await t.tap(find.byKey(const ValueKey('toolbar-more')), kind: PointerDeviceKind.mouse);
+          await t.pumpAndSettle();
+          await t.tap(find.byKey(const ValueKey('menu-noted.plan.insert')), kind: PointerDeviceKind.mouse);
+        default:
+          await w.canvas(t).commands.invoke('noted.plan.insert');
+      }
+      await w.settle(t);
+      final added = c.page.nodes.length;
+      await type(t, 'pe');
+      final tool = w.canvas(t).tools.active?.id;
+      await t.sendKeyEvent(LogicalKeyboardKey.delete);
+      await t.pump();
+      final left = c.page.nodes.length;
+      await w.close(t);
+      expect(before, isNot('PageCanvas'));
+      expect(added, 1);
+      expect(tool, isNull);
+      expect(left, 0);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+  }
+
+  testWidgets('W-11: a box selected elsewhere leaves the title, an open note and a dialog their focus', (t) async {
+    final w = await ShellWorld.open(t);
+    await w.addNote(t, 'a', 'one');
+    await w.addNote(t, 'b', 'two', at: const Bounds(100, 300, 300, 40));
+    final c = w.nb.current!;
+    await t.tap(title);
+    await t.pump();
+    c.select('a');
+    await w.settle(t);
+    final inTitle = t.widget<TextField>(title).focusNode!.hasFocus;
+    await w.editNote(t, 'a');
+    final editor = FocusManager.instance.primaryFocus;
+    c.insertBox(shellNote('c', 'three', at: const Bounds(100, 500, 300, 40)));
+    c.select('c');
+    await w.settle(t);
+    final kept = identical(FocusManager.instance.primaryFocus, editor);
+    w.canvas(t).focusCanvas();
+    await w.settle(t);
+    unawaited(showDialog<void>(context: t.element(title), builder: (_) => Dialog(child: TextButton(autofocus: true, onPressed: () {}, child: const Text('Stay')))));
+    await w.settle(t);
+    c.select('b');
+    await w.settle(t);
+    final inDialog = FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<Dialog>() != null;
+    Navigator.of(t.element(find.text('Stay'))).pop();
+    await w.settle(t);
+    await w.close(t);
+    expect((inTitle, kept, inDialog), (true, true, true));
   });
 }
