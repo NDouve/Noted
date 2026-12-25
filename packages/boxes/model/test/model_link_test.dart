@@ -8,7 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show NotedLink;
+import 'package:noted_core/noted_core.dart' show NotedLink, notedPageLink;
 
 import 'model_ui_support.dart';
 
@@ -16,11 +16,13 @@ const String _page = '0123456789abcdef';
 const String _web = 'https://example.org/rack';
 
 class _Host implements NotedLinkHost {
+  List<LinkablePage> all = const [];
+
   @override
   Future<NotedLinkResult> open(NotedLink link) async => NotedLinkResult.opened;
 
   @override
-  Future<List<LinkablePage>> pages() async => const [];
+  Future<List<LinkablePage>> pages() async => all;
 
   @override
   Future<List<LinkableBox>> boxesOn(String pageId) async => const [];
@@ -211,4 +213,45 @@ void main() {
     await _press(w, 'Open');
     expect(w.c.focusViewId, isNull);
   });
+
+  testWidgets('the address field takes the focus, and gives it back when left', (t) async {
+    final w = await _open(t);
+    for (final (opener, leave) in [('Add link', 'Cancel'), ('Change', 'Save link'), ('Change', 'Cancel')]) {
+      final before = FocusManager.instance.primaryFocus;
+      await _press(w, opener);
+      final field = t.widget<EditableText>(find.byType(EditableText).last);
+      expect(field.focusNode.hasPrimaryFocus, isTrue, reason: opener);
+      t.testTextInput.enterText(_web);
+      await w.settle();
+      expect(field.controller.text, _web);
+      await _press(w, leave);
+      expect(FocusManager.instance.primaryFocus, same(before), reason: '$opener, $leave');
+      if (find.text('Add link').evaluate().isNotEmpty) await _type(w, _web);
+      if (find.text('Save link').evaluate().isNotEmpty) await _press(w, 'Save link');
+    }
+  });
+
+  testWidgets('a link to a page shows its title, follows a rename, and is saved as before', (t) async {
+    final w = await _open(t, link: notedPageLink(_page));
+    final host = notedLinkHost! as _Host;
+    expect(find.text('Linked to a page'), findsOneWidget);
+    for (final title in ['Rack plan', 'Rack plan, second']) {
+      host.all = [LinkablePage(_page, ['Pages', title])];
+      w.control.say('built again');
+      await w.settle();
+      expect(find.text(title), findsOneWidget);
+      expect(find.text('Linked to a page'), findsNothing);
+    }
+    expect(w.saved.linkText, notedPageLink(_page));
+    expect(w.saved.link!.label, isNot(contains('Rack plan')));
+    host.all = const [];
+    w.control.closeNotice();
+    await w.settle();
+    expect(find.text('Linked to a page'), findsOneWidget);
+    notedLinkHost = null;
+    w.control.say('again');
+    await w.settle();
+    expect(find.text('Linked to a page'), findsOneWidget);
+  });
 }
+

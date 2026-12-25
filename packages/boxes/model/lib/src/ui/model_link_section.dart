@@ -27,8 +27,43 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
   late final TextEditingController _text = TextEditingController(text: widget.control.linkDraft);
   late bool _isChanging = widget.control.linkDraft != null;
   String? _error;
+  final FocusNode _field = FocusNode();
+
+  /// Where the focus was before the field opened.
+  FocusNode? _before;
+
+  /// The linked page's title, as the link host last gave it; on screen only.
+  String? _titleOf;
+  String? _title;
+  bool _isAsking = false;
 
   ModelControl get control => widget.control;
+
+  // Asked at every build, so that a rename shows at the next one.
+  Future<void> _askTitle(String pageId) async {
+    final host = notedLinkHost;
+    if (_isAsking) return;
+    _isAsking = true;
+    String? title;
+    try {
+      final pages = await host?.pages() ?? const <LinkablePage>[];
+      title = pages.where((page) => page.id == pageId).firstOrNull?.title;
+    } on Object catch (e) {
+      debugPrint('Noted: asking for a linked page failed: ${e.runtimeType}');
+    }
+    _isAsking = false;
+    if (!mounted || _titleOf == pageId && _title == title) return;
+    setState(() {
+      _titleOf = pageId;
+      _title = title;
+    });
+  }
+
+  String _pageWords(String pageId) {
+    _askTitle(pageId);
+    final title = _titleOf == pageId ? shownName(_title ?? '') : '';
+    return title.isEmpty ? ModelText.pageLink : title;
+  }
 
   void _typed(String text) {
     if (_error != null) setState(() => _error = null);
@@ -52,12 +87,24 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
       _error = null;
       _text.clear();
     });
+    final before = _before;
+    _before = null;
+    if (before != null && before.context != null) {
+      before.requestFocus();
+    } else {
+      _field.unfocus();
+    }
   }
 
-  void _change() => setState(() {
-    _isChanging = true;
-    _text.text = control.data.link?.pageId == null ? control.data.linkText : '';
-  });
+  void _change() {
+    _before = FocusManager.instance.primaryFocus;
+    setState(() {
+      _isChanging = true;
+      _text.text = control.data.link?.pageId == null ? control.data.linkText : '';
+    });
+    // The view holds the focus, so `autofocus` alone doesn't take it.
+    _field.requestFocus();
+  }
 
   Future<void> _pick() async {
     final pick = control.module.pickPage, host = notedLinkHost;
@@ -79,6 +126,7 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
   @override
   void dispose() {
     _text.dispose();
+    _field.dispose();
     super.dispose();
   }
 
@@ -104,7 +152,7 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
             link == null
                 ? shownName(stored)
                 : link.pageId != null
-                ? ModelText.pageLink
+                ? _pageWords(link.pageId!)
                 : link.label,
             style: text.body,
             maxLines: 3,
@@ -122,6 +170,7 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
             },
             child: TextField(
               controller: _text,
+              focusNode: _field,
               autofocus: true,
               keyboardType: TextInputType.url,
               autocorrect: false,
