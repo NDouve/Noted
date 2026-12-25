@@ -137,7 +137,41 @@ void main() {
       h.c.commitOpenEditors();
       expect((h.saved.text, _recorded(h.c, h.id)), ('starta\n\n', 'other'));
       h.c.undo();
-      expect((h.saved.text, _recorded(h.c, h.id)), ('starta', 'other'), reason: 'what was typed since is one step');
+      expect((h.saved.text, _recorded(h.c, h.id)), ('starta\n', 'other'), reason: 'what was typed since is one step');
+      h.c.undo();
+      expect((h.saved.text, (h.c.page.node(h.id)! as BoxRecord).isConflicted), ('other', false), reason: 'the merged key is one');
+    });
+
+    codeTest('a keystroke, a change back to the text before it, and another keystroke, all in one frame', (t) async {
+      final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+      await h.focusEditor(t);
+      final before = h.c.page;
+      for (final outside in [before, _withData(h.c, h.id, const CodeData(text: 'start'))]) {
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        final typed = h.saved.text;
+        h.c.applyExternal(outside);
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        expect((h.saved.text, _recorded(h.c, h.id)), ('$typed\n', 'start'));
+        await t.pump();
+      }
+    });
+
+    codeTest('a change, a keystroke and the end of the session in one frame: Undo takes back only the key', (t) async {
+      final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+      await h.focusEditor(t);
+      h.c.applyExternal(_withData(h.c, h.id, const CodeData(text: 'other')));
+      final theirs = h.c.page.node(h.id)! as BoxRecord;
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      h.c.commitOpenEditors();
+      expect((h.saved.text, _recorded(h.c, h.id), h.c.canUndo), ('start\n', 'other', true));
+      h.c.undo();
+      expect(h.c.page.node(h.id)!.toRaw().text, theirs.toRaw().text);
+      await t.pump();
+      expect(h.controllerIn(t).text, 'other');
+      h.c.redo();
+      expect((h.saved.text, _recorded(h.c, h.id), h.c.canUndo), ('start\n', 'other', true));
+      h.c.undo();
+      expect(h.c.canUndo, isFalse);
     });
 
     codeTest('two keystrokes and a second change, all in one frame', (t) async {

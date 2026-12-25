@@ -159,16 +159,16 @@ const Map<String, (int, String)> _callers = {
     'the box of an imported copy (createBox): never sealed',
   ),
   'packages/boxes/attachments/lib/src/image_module.dart|commit': (
-    2,
-    'BoxContext.commit: read-only binding; CanvasController.commit refuses',
+    3,
+    'BoxContext.commit: read-only binding, and over a box sealed since, the host records the edit in it (commitOver); CanvasController.commit refuses',
   ),
   'packages/boxes/attachments/lib/src/image_module.dart|commitBox': (
     1,
     'alt text merged into a changed box: returns before it when the shown or current record is sealed',
   ),
   'packages/boxes/code/lib/src/code_editor_box.dart|commit': (
-    4,
-    'BoxContext.commit: read-only binding, and over a box sealed since, the host records the edit in it (commitOver); CanvasController.commit refuses (null: the editor reports the refusal and keeps its text, _write)',
+    3,
+    'BoxContext.commit: read-only binding; CanvasController.commit refuses (null: the editor reports the refusal and keeps its text, _write)',
   ),
   'packages/boxes/code/lib/src/code_editor_box.dart|editBox': (
     3,

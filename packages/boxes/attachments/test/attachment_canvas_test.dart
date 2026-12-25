@@ -1474,6 +1474,26 @@ void main() {
       expect(field(t), shown(box).alt);
     });
 
+    testWidgets('typing on in the frame of a merged change records nothing of its own', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.replaceNode(image('B', rev: 'r-2')), save: false);
+      t.testTextInput.enterText('A2');
+      t.testTextInput.enterText('A23');
+      await t.pump();
+      final kept = [for (final k in now().conflicts) shown(readNode(k.node!, fallbackId: 'img') as BoxRecord).alt];
+      expect((shown(now()).alt, kept.join()), ('A23', 'B'));
+    });
+
+    testWidgets('typing, a change back to the text before it, and typing on, in one frame: both are kept', (t) async {
+      await focusAlt(t);
+      t.testTextInput.enterText('A2');
+      c.applyExternal(c.page.replaceNode(image('A', rev: 'r-2')), save: false);
+      t.testTextInput.enterText('A23');
+      await t.pump();
+      final kept = [for (final k in now().conflicts) shown(readNode(k.node!, fallbackId: 'img') as BoxRecord).alt];
+      expect((shown(now()).alt, kept.join()), ('A23', 'A'));
+    });
+
     testWidgets('the same edit on both sides before the rebuild merges cleanly', (t) async {
       await focusAlt(t);
       c.applyExternal(c.page.replaceNode(image('C', rev: 'r-2')), save: false);

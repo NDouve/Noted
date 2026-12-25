@@ -226,6 +226,32 @@ void main() {
       expect(t.takeException(), isNull);
     });
 
+    testWidgets('an edit, a change back to the content before it, then a commit of the module: both are kept', (t) async {
+      await open(t);
+      for (final byCommit in [false, true]) {
+        final mine = byCommit ? 'two' : 'one typed';
+        byCommit ? c.commit(_id, mine) : edit(text(live()), mine);
+        final theirs = _box('one', byCommit ? 'r3' : 'r2');
+        replace(theirs);
+        _commit('$mine more');
+        holdsBoth(c.page, '$mine more', theirs);
+        replace(_box('one', 'r9'));
+        await t.pumpAndSettle();
+      }
+    });
+
+    testWidgets('undo gives back the replacement as it came', (t) async {
+      await open(t);
+      final theirs = _box('theirs', 'r2');
+      replace(theirs);
+      edit('one', 'one typed');
+      await t.pumpAndSettle();
+      c.undo();
+      expect(live().toRaw(), theirs.toRaw());
+      c.redo();
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+
     testWidgets('two replacements of the same frame: the edit is told from the last', (t) async {
       await open(t);
       replace(_box('two', 'r2'));

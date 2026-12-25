@@ -573,7 +573,9 @@ class _ImageBoxState extends State<_ImageBox> {
     }
     if (BoxIdentity.of(base).matches(now)) {
       if (!_sessionHolds) _dropSession();
-      widget.box.commit(next);
+      // Not through the box context: the page holds just what this edit is made
+      // of, also after a merge above, which the box host hasn't built yet.
+      c.commit(widget.box.boxId, next);
       final after = _record(c);
       if (after == null || identical(after, now)) return _showBox(c);
       _shown = next;

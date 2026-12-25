@@ -88,7 +88,7 @@ CodeEditor buildCodeSurface(
 /// - Before every write the editor checks that the page's record is still the
 ///   one it wrote or loaded ([liveRecordMatches]): `applyExternal` replaces
 ///   the page before the widget is rebuilt. What the user just did (a
-///   keystroke, a language change) then goes through the box host's merge, so
+///   keystroke, a language change) is then merged by the canvas (editBox), so
 ///   both versions are kept (0051), and the editor goes on with the version the
 ///   box holds after it. Any other write is dropped: a record that differs is
 ///   loaded as an outside change, and one the module can't write (sealed,
@@ -194,6 +194,9 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   D? _sessionStart;
   Object? _sessionJson;
   bool _sessionOpen = false;
+
+  // Whether what was typed before [_sessionStart] is an undo step of this session.
+  bool _sessionHasStep = false;
 
   /// The data the box holds now, text included.
   D get data => _data;
@@ -331,14 +334,22 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     final before = _data;
     final beforeJson = _ownJson;
     final next = widget.withText(before, text);
-    if (!(_isStale ? _writeOver(next, () => widget.box.commit(next)) : _write(next))) return;
-    if (!_sessionOpen) {
-      _sessionOpen = true;
-      _sessionStart = before;
-      _sessionJson = beforeJson;
-      _canvas?.addEditorCommit(_endSession, boxId: widget.box.boxId);
+    if (_isStale) {
+      // The key is a step already: the session goes on from after it.
+      if (_writeOver(next)) _openSession(next, _ownJson, hasStep: true);
+      return;
     }
+    if (!_write(next)) return;
+    if (!_sessionOpen) _openSession(before, beforeJson);
     if (_notice != null) setState(() => _notice = null);
+  }
+
+  void _openSession(D start, Object? json, {bool hasStep = false}) {
+    _sessionOpen = true;
+    _sessionStart = start;
+    _sessionJson = json;
+    _sessionHasStep = hasStep;
+    _canvas?.addEditorCommit(_endSession, boxId: widget.box.boxId);
   }
 
   LiveCheck<D> _check(CanvasController canvas) =>
@@ -355,12 +366,13 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   }
 
   // Puts [next], the user's own change of the data this editor holds, in a box
-  // that was replaced since: [commit] merges it (0051). The open session ends
-  // with no undo step. False when the box doesn't hold [next] as its content
-  // after it: the editor then shows what it holds, or is read-only.
-  bool _writeOver(D next, VoidCallback commit) {
+  // that was replaced since: the canvas merges it (0051), as an undo step of its
+  // own that gives the replacement back. The open session ends with none. False
+  // when the box doesn't hold [next] after it: the editor then shows what it holds
+  // or is read-only.
+  bool _writeOver(D next) {
     _dropSession();
-    commit();
+    _canvas!.editBox(widget.box.boxId, next, undo: widget.undoFor(_data));
     _ownRaw = null;
     _ownJson = widget.codec.encode(next);
     if (!_liveMatches()) return false;
@@ -441,8 +453,12 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     if (!_sessionOpen) return;
     final start = _sessionStart as D;
     final startJson = _sessionJson;
+    final hasStep = _sessionHasStep;
     _dropSession();
-    if (jsonDeepEquals(startJson, _ownJson)) return;
+    if (jsonDeepEquals(startJson, _ownJson)) {
+      if (hasStep && _liveMatches()) widget.onSessionEnded?.call();
+      return;
+    }
     final canvas = _canvas;
     if (canvas == null) return;
     // A record that changed under the session: no write, no undo step.
@@ -467,11 +483,8 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   /// changed under the editor, it is merged with that. Nothing happens when it is
   /// refused.
   void editData(D Function(D current) change) {
-    final stale = _canvas;
-    if (stale != null && _isStale) {
-      final before = _data;
-      final next = change(before);
-      _writeOver(next, () => stale.editBox(widget.box.boxId, next, undo: widget.undoFor(before)));
+    if (_isStale) {
+      _writeOver(change(_data));
       if (mounted) setState(() {});
       return;
     }

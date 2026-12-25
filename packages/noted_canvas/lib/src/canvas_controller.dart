@@ -449,6 +449,7 @@ class CanvasController extends ChangeNotifier {
     final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
     _replacedOutside.remove(id);
+    moduleEditsOf(this)[id] = next;
     _page = _page.replaceNode(next);
     _tellChanged();
     return next;
@@ -588,7 +589,8 @@ class CanvasController extends ChangeNotifier {
     var mine = commitBox(base, codec, data, device: deviceName, at: _stampTime);
     if (bounds != null) mine = mine.withBounds(bounds);
     final page = _page;
-    commitOver(this, base, mine, codec, now: now);
+    final copy = commitOver(this, base, mine, codec, now: now);
+    moduleEditsOf(this)[id] = mine;
     // The caller's next edit may be made from this one. The same list, which the
     // end of the frame forgets.
     _replacedOutside[id]!
@@ -597,9 +599,9 @@ class CanvasController extends ChangeNotifier {
     final live = _page.node(id);
     if (live is! BoxRecord) return null;
     if (undo != null && !identical(_page, page) && !live.isSealed && live.typeId == mine.typeId) {
-      _history.record(PageChange.content(id, undo, boundsBefore: bounds == null ? null : base.bounds));
-      // Merged with the other change, the step expects what the box doesn't hold.
-      if (live.data != mine.data) _history.changedElsewhere(page.replaceNode(mine), _page);
+      // Undo takes back this edit only: the box is as the other change left it, or
+      // the copy placed beside it is gone.
+      _history.record(copy == null ? PageChange.replaced(page.node(id)!) : PageChange.added(copy.id));
       _notify();
     }
     return live;
@@ -986,6 +988,7 @@ class CanvasController extends ChangeNotifier {
         ),
       );
     }
+    moduleEditsOf(this)[id] = next;
     _set(_page.replaceNode(next));
     return next;
   }
