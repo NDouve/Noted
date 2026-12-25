@@ -782,6 +782,7 @@ class _NoteEditorState extends State<_NoteEditor>
     _canvas?.editorHistory.detach(this);
     final editor = _editor;
     if (editor == null || editor.isDisposed) return;
+    cancelLinkClick(editor);
     // A Cut still waiting for its copy deletes nothing (R1): nothing may be
     // applied to the document after the generation ended, so no history is made.
     editor.revokeCuts();
@@ -799,6 +800,7 @@ class _NoteEditorState extends State<_NoteEditor>
     editor.selectionNotifier.removeListener(_selectionChanged);
     editor.toggledStyleNotifier.removeListener(_selectionChanged);
     _sub.cancel();
+    cancelLinkClick(editor);
     _scroll.dispose();
     editor.dispose();
     _editor = null;

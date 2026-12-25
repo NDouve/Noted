@@ -353,3 +353,14 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: the text's word boundaries make a space a word of its own, so every second
   press took only the space.
 - Test: `packages/boxes/note/test/note_word_keys_test.dart`.
+
+## 27. Two leftovers of typing over a selection
+
+- Files, in `lib/src/editor/editor_component/service/ime/`:
+  `non_delta_input_service.dart` (`_overMark`) and
+  `delta_input_on_non_text_update_impl.dart`.
+- What: a paste over the keyboard's Select all that begins with all of the line
+  is a paste. On iOS a selected letter that is typed again ends the selection.
+- Why: the tab at the start of the paste was taken for the marker of the line
+  and went; the letter typed next replaced the selected one again.
+- Test: `packages/boxes/note/test/note_late_keys_test.dart`.

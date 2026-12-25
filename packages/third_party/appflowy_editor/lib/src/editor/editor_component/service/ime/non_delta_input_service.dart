@@ -420,10 +420,13 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       return false;
     }
     final edit = engineEditBetween(line.raw, value);
+    final selected = selection.textInside(line.raw.text);
 
+    // More than was selected is a paste, also if it begins with the same.
     return edit.start == selection.start &&
         edit.end == selection.end &&
-        !edit.inserted.startsWith(selection.textInside(line.raw.text));
+        (edit.inserted.length > selected.length ||
+            !edit.inserted.startsWith(selected));
   }
 
   /// [value] with an ordinary space before it, and without the character
