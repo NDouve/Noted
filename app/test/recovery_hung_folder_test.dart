@@ -613,13 +613,22 @@ void main() {
 
     Future<void> tenMinutes(Notebook nb) => clock.forward(
       const Duration(minutes: 10),
-      () {
-        // Idle for a while: a try has moments with nothing in flight.
+      () async {
+        // However slow the machine is: while something is kept, a try ends by
+        // scheduling the next. With nothing kept it need not: idle for a while then,
+        // as a try has moments with nothing in flight.
+        bool keeps() => w.rec.listSync().any((f) => f.path.endsWith('.entry'));
         var idle = 0;
-        return realIoUntil(
-          () => nb.backoffScheduledForTest || (idle = nb.inFlightForTest == null ? idle + 1 : 0) > 50,
+        await realIoUntil(
+          () => nb.backoffScheduledForTest || (idle = !keeps() && nb.inFlightForTest == null ? idle + 1 : 0) > 50,
           'the try to end',
+          limit: const Duration(minutes: 1),
         );
+        // It can schedule the next one before it is over.
+        Future<void> landed() => realIoUntil(() => nb.inFlightForTest == null, 'the rest of the try', limit: const Duration(minutes: 1));
+        await landed();
+        await nb.recoveryStoreForTest!.transaction((tx) async {}).catchError((Object _) {}, test: (e) => e is RecoveryTimeout);
+        await landed();
       },
     );
 
@@ -747,6 +756,9 @@ void main() {
       expect((lists, writes), (1, 0));
       returns.complete();
       nb.recoveryStoreForTest!.hook = null;
+      // Until that list has ended, every try fails at once: ten minutes of them could
+      // pass first on a slow machine.
+      await realIoUntil(() => !nb.recoveryStoreForTest!.hasAbandonedJob, 'the late list to end');
       await tenMinutes(nb);
       expect(kept(), isEmpty, reason: 'it returned: the edits land');
     }));
