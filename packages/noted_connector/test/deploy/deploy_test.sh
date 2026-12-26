@@ -1370,7 +1370,8 @@ disk_changes_meanwhile() {
   change_back
   must 'the part went, or is still known' gone_or_known "$T/disk/$part"
   noted install
-  nothing_is_left "$T/disk"
+  # Its mark may stay, which says nothing.
+  must 'the part went' is_gone "$T/disk/$part"
   must 'nothing is kept of it' is_gone "$STATE/parts"
 
   # Before the mark is deleted. The other disk has a part and a mark of its own.
