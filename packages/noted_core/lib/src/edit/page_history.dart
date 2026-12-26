@@ -8,6 +8,7 @@ import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/box_layout.dart';
 import '../model/ids.dart';
+import '../merge/conflict_copy.dart' show sameBoxVersion;
 import '../model/page.dart';
 import 'stacking.dart' show hasOwnId;
 
@@ -297,8 +298,18 @@ final class _Replaced extends PageChange {
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final current = page.node(before.id);
     if (current == null) return null;
-    return (page.replaceNode(before), PageChange.replaced(current));
+    return (page.replaceNode(_again(before, current)), PageChange.replaced(current));
   }
+}
+
+// [before] as a step puts it back over [current]: a new revision made from
+// [current]'s, so that another device doesn't take it for an older file. A sealed
+// box keeps its own, as does one without a revision, or one that is the version
+// there already.
+CanvasNode _again(CanvasNode before, CanvasNode current) {
+  if (before is! BoxRecord || current is! BoxRecord) return before;
+  if (before.isSealed || before.rev == null || current.rev == null || sameBoxVersion(before, current)) return before;
+  return before.withLayoutRestored(before.rawLayout, rev: newId(), baseRev: current.rev);
 }
 
 final class _Group extends PageChange {
@@ -822,8 +833,13 @@ final class PageHistory {
       if (n is! BoxRecord || n.isSealed) continue;
       final now = page.node(n.id);
       if (now is! BoxRecord || identical(now, n)) continue;
-      final grafted = g.graft(n, now);
-      if (grafted != null) out = out.replaceNode(grafted);
+      var grafted = g.graft(n, now);
+      if (grafted == null) continue;
+      // The step's own revision was never saved: the box was made from [page]'s.
+      if (n.rev != now.rev && n.baseRev == now.rev) {
+        grafted = grafted.withLayoutRestored(grafted.rawLayout, rev: grafted.rev, baseRev: now.rev);
+      }
+      out = out.replaceNode(grafted);
     }
     return out;
   }

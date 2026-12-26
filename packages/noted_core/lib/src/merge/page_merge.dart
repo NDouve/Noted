@@ -270,7 +270,12 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     // The same edit on both sides (the file has this device's own save): one
     // version, never recorded as a conflict with itself.
     r = m;
-  } else if (reciprocalBases(m, t) && !sameBoxContent(m, t)) {
+  } else if (sameBoxContent(m, t)) {
+    // The same under two revisions (a version chosen in a conflict has one of
+    // its own, 0120; an older build keeps the chosen version's). Theirs, so that
+    // nothing is left to save and two devices don't put back each other's.
+    r = t;
+  } else if (reciprocalBases(m, t)) {
     // Both changed and each names the other as its base: neither is newer, so
     // the codec, which sees only `data`, doesn't merge them.
     r = m;

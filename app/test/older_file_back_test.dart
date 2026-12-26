@@ -4,7 +4,7 @@
 
 // A sync client puts an older version of the open page's file back over what
 // this computer saved (a stale upload that won, a restore). The rule itself is
-// tested in noted_core's replaced_versions_test.dart.
+// tested in noted_core's page_line_test.dart and page_line_rule_test.dart.
 
 import 'dart:io';
 

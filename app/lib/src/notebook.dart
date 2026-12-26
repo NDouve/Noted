@@ -2798,9 +2798,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final CanvasToolSelection tools = CanvasToolSelection();
 
   final Map<String, PageMeta> _metas = {};
-  // What this session's saves of the open page replaced, by page id: an older
-  // file put back doesn't take the newer text away (S-2).
-  final Map<String, ReplacedVersions> _replacedHere = {};
+  // The order of the box versions of the pages saved in this session, by page id:
+  // an older file put back doesn't take the newer text away (0315).
+  final Map<String, PageLine> _lines = {};
   // Where each page's file lives: _standalone or a binder's path.
   final Map<String, String> _loc = {};
   final Map<String, BinderSection> _binders = {};
@@ -17851,8 +17851,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (session != null && savedSeq < session.floor) session.landedPastFloor = true;
       if (_current?.page.id == toSave.id && (session == null || identical(session, _session))) {
-        _replacedHere.removeWhere((id, _) => !_loc.containsKey(id));
-        (_replacedHere[toSave.id] ??= ReplacedVersions()).saved(_base, toSave);
+        _lines.removeWhere((id, _) => !_loc.containsKey(id));
+        (_lines[toSave.id] ??= PageLine()).saved(_base, toSave, at: now().millisecondsSinceEpoch);
         _base = toSave;
         _baseMarked = _isMarked(_known[_key(st.pathFor(toSave.id))]);
       }
@@ -19635,11 +19635,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final b = baseBoxes[n.id];
       if (b == null) continue;
       if (b.landed != null && n.landed == null) cleared.add(n.id);
-      // Only a plain "keep mine" settles a record: the box is still base's
-      // version, and no box of mine holds the recorded one (Place both, a
+      // Only a plain "keep mine" settles a record: the box still has base's
+      // content (the choice gave it a revision of its own, so 0199's comparison
+      // doesn't tell), and no box of mine holds the recorded one (Place both, a
       // merged result or Keep theirs carry it forward, so it stays required:
       // after a revert it may be recorded again, but it is never lost).
-      final kept = sameBoxVersion(n, b);
+      final kept = sameBoxContent(n, b);
       if (!kept) continue;
       settled[n.id] = [
         for (final k in b.conflicts)
@@ -19673,14 +19674,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // Whether [b] holds the version recorded in [k] (sameBoxVersion): the user kept it, in that box.
+  // Whether [b] holds the content of the version recorded in [k], whatever the
+  // revision (a chosen one has its own): the user kept it, in that box.
   static bool _recordIsVersion(BoxConflict k, BoxRecord b) {
     final node = k.node;
     if (node == null || !node.isObject) return false;
     try {
       final x = BoxRecord.tryRead(RawObject.parse(node.text), node);
       if (x == null) return false;
-      return sameBoxVersion(x, b);
+      return sameBoxContent(x, b);
     } on FormatException {
       return false;
     }
@@ -24979,6 +24981,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return true;
     }
     final NotedPage merged;
+    final line = c.readOnly || base == null ? null : _lines[theirs.id];
+    LineMerge? byLine;
     try {
       final loc = _loc[c.page.id] ?? _orphanLoc ?? _standalone;
       final top = _topOfChain(loc, theirs);
@@ -24992,15 +24996,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               topOfChain: top,
               forRecovery: true,
             ).page
-          : ((c.readOnly ? null : _replacedHere[theirs.id]?.merge) ?? mergePage)(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time).page;
+          : line == null
+          ? mergePage(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time).page
+          : (byLine = line.merge(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time)).page;
       final why = base == null
           ? verifyConflictCopyMerge(merged, theirs, c.page, topOfChain: top, forRecovery: true, codecs: copyCodecs)
+          : byLine != null
+          ? byLine.lost
           : mergeLosesRecord(base: base, mine: c.page, theirs: theirs, merged: merged);
       if (why != null) throw StateError(why);
     } on Object catch (e) {
       debugPrint('Merging the changed file of page ${c.page.id} failed: $e');
       return false;
     }
+    if (byLine != null) line!.took(byLine, at: now().millisecondsSinceEpoch);
     final save = pageFileText(merged, text) != text || _pendingSave?.id == merged.id;
     _dropStaleSuperseded(merged.id, text);
     _base = theirs;

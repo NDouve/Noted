@@ -2,7 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:math' as math;
+
+import 'package:crypto/crypto.dart' show sha256;
 
 import '../ai/box_settings.dart';
 import '../box_api/box_codec.dart';
@@ -262,6 +265,25 @@ BoxRecord? _otherAs(BoxConflict c, String boxId) {
   return other.id == boxId ? other : other.withId(boxId);
 }
 
+// [kept], what settling [c] on [box] leaves in it, under a new revision with
+// [box]'s as its base, so another device sees the choice as a change made to the
+// version it has and not as an older file. The revision follows from the version
+// kept ([from]) and the one [dropped]: the same choice made on two devices is one
+// version, whichever of the two each showed. The content is part of it, as the
+// settings merged into it depend on the modules a device has. A sealed box, one
+// without a revision and a settled deletion keep theirs.
+BoxRecord _settledRev(BoxRecord box, BoxConflict c, BoxRecord kept, {required BoxRecord from, required CanvasNode? dropped}) {
+  if (c.deleted || kept.isSealed || box.rev == null || kept.rev == null) return kept;
+  List<Object?> content(BoxRecord b) => [b.typeId, b.dataVersion, b.data?.text, b.snapshotText];
+  final versions = [
+    [from.rev, ...content(from)],
+    if (dropped is BoxRecord) [dropped.rev, ...content(dropped)] else dropped?.toRaw().text,
+    content(kept),
+  ];
+  final rev = sha256.convert(utf8.encode(jsonEncode(versions))).toString().substring(0, 16);
+  return kept.withLayoutRestored(kept.rawLayout, rev: rev, baseRev: box.rev);
+}
+
 /// What Keep the other version answers on a sealed box.
 const String keepOtherSealedText = 'Place both to keep the other version.';
 
@@ -294,7 +316,9 @@ NotedPage keepMine(
   if (box == null) return page;
   final c = _pick(box, conflict);
   if (c == null) return page;
-  final kept = _withSettled(box, _otherOf(c, boxId), codec, device: device, at: at);
+  var kept = _withSettled(box, _otherOf(c, boxId), codec, device: device, at: at);
+  final raw = c.node;
+  kept = _settledRev(box, c, kept, from: box, dropped: raw == null ? null : readNode(raw, fallbackId: boxId));
   return page.replaceNode(kept.withConflicts(_without(box, c)));
 }
 
@@ -321,7 +345,7 @@ NotedPage keepOther(
   if (c == null || raw == null) return page;
   final r0 = _otherAs(c, boxId);
   if (r0 == null || keepOtherRefusal(box, c) != null) return page;
-  var r = _withSettled(r0, box, codec, device: device, at: at);
+  var r = _settledRev(box, c, _withSettled(r0, box, codec, device: device, at: at), from: r0, dropped: box);
   // Only the content comes from the other node; where the box is and its
   // fixed height stay as this device has them.
   r = r.withBounds(box.bounds).withFixedHeight(box.fixedHeight);
@@ -415,7 +439,7 @@ NotedPage placeBoth(
   }
   // The kept box's settings become the merge of both versions' settings, as
   // in [keepMine], so a revocation on the copied side still holds.
-  final kept = _withSettled(box, other, codec, device: device, at: at);
+  final kept = _settledRev(box, c, _withSettled(box, other, codec, device: device, at: at), from: box, dropped: other);
   final i = page.indexOf(boxId);
   return page
       .replaceNode(kept.withConflicts(_without(box, c)))

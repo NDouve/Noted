@@ -99,9 +99,9 @@ const Map<String, (int, String)> _callers = {
     1,
     '_mergeBox: only when the result isn\'t sealed',
   ),
-  'packages/noted_core/lib/src/merge/replaced_versions.dart|withRawLabel': (
+  'packages/noted_core/lib/src/merge/page_line.dart|withRawLabel': (
     1,
-    'merge: only when none of base, mine and theirs is sealed (_older)',
+    '_placedAs: only a box of a line, and none of base, mine and theirs is sealed (_wayOf)',
   ),
   'packages/noted_core/lib/src/merge/conflict_copy.dart|withRawLabel': (
     2,
