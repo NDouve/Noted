@@ -12,6 +12,7 @@ import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/stop_store.dart';
 import 'support/test_clock.dart';
 import 'support/trouble_world.dart';
@@ -31,7 +32,7 @@ base class _HungFile extends IOOverrides {
 
   @override
   Future<FileSystemEntityType> fseGetType(String path, bool followLinks) async {
-    if (path == this.path) {
+    if (samePath(path, this.path)) {
       asked++;
       await _back.future;
     }
@@ -40,7 +41,7 @@ base class _HungFile extends IOOverrides {
 
   @override
   FileSystemEntityType fseGetTypeSync(String path, bool followLinks) {
-    if (path == this.path && !_back.isCompleted) froze.add('${StackTrace.current}');
+    if (samePath(path, this.path) && !_back.isCompleted) froze.add('${StackTrace.current}');
     return super.fseGetTypeSync(path, followLinks);
   }
 }
@@ -108,7 +109,7 @@ void main() {
     };
     store.stopAt(nb, at);
     debugAfterMoveAside = (_) => store.pause(Stop.publish);
-    nb.syncHook = (point, path) => point == 'check-start' && path == w.pageFile(id).path ? store.pause(Stop.read) : Future.value();
+    nb.syncHook = (point, path) => point == 'check-start' && samePath(path, w.pageFile(id).path) ? store.pause(Stop.read) : Future.value();
     return nb;
   }
 
@@ -1204,6 +1205,72 @@ void main() {
     await expectLandedOnce(nb, 1);
   }));
 
+  // What Discard says when a save that ran while it waited gave no answer: [then] is
+  // done to the file meanwhile.
+  for (final (what, then, says) in [
+    ('its text is in the file', null, 'finished before Discard'),
+    ('another version came over it', (String t) => t.replaceFirst('"title":"', '"title":"Other '), 'gave no answer'),
+  ]) {
+    test('Discard changes, and the save it waited for gives no answer; $what: said, and nothing is written', () => clock.run(() async {
+      final nb = await begin(null);
+      store.failWith = accessDenied();
+      nb.current!.insertBox(word(0));
+      await clock.forward(const Duration(seconds: 1), ioOf(nb));
+      expect(nb.trouble.kind, TroubleKind.failing, reason: 'set-up');
+      final said = <String>[];
+      nb.attachmentNotices.listen(said.add);
+      store
+        ..failWith = null
+        ..unconfirmed = true
+        ..at = Stop.check;
+      unawaited(nb.retrySave());
+      await realIoUntil(() => store.waiting > 0, 'the save to stop');
+      final discarding = nb.discardChanges();
+      if (then != null) w.pageFile(id).writeAsStringSync(then(pageNow()));
+      final file = pageNow();
+      expect(file, contains('word 0.'), reason: 'set-up');
+      goOn();
+      expect(await ended(nb, discarding), isNull);
+      expect(said, [contains(says)]);
+      expect(pageNow(), file);
+      expect(writePage(nb.current!.page), contains('word 0.'), reason: 'the user sees it, and can delete it');
+      expect(nb.trouble.isTrouble, isFalse);
+    }));
+  }
+
+  for (final slow in [true, false]) {
+    test('a page whose folder does not answer is opening${slow ? ', and Noted says so' : ''}: another opens at once, and the late answer is dropped', () => clock.run(() async {
+      final nb = await begin(null);
+      final other = await nb.createPage(), third = await nb.createPage();
+      await nb.open(third);
+      final back = Completer<void>();
+      final hung = w.pageFile(id).path;
+      nb.syncHook = (point, path) => point == 'open-read' && samePath(path, hung) ? back.future : Future.value();
+      final opening = nb.open(id);
+      await realIoUntil(() => nb.current == null, 'the third page to close');
+      if (slow) await timeUntil(() => nb.slowOpening != null);
+      expect(nb.slowOpening != null, slow, reason: 'set-up');
+      var open = false;
+      final next = nb.open(other).whenComplete(() => open = true);
+      final told = <String?>[];
+      nb.addListener(() => told.add(nb.slowOpening));
+      // At once when the first is known to hang, else after a second.
+      if (!slow) await timeUntil(() => open);
+      await realIoUntil(() => open, 'the other page to open');
+      expect(told.last, isNull, reason: 'the page that opens now is not the one that hangs');
+      await next;
+      expect((nb.currentId, nb.current!.readOnly), (other, false));
+      nb.current!.insertBox(word(1));
+      await clock.forward(const Duration(seconds: 1), ioOf(nb));
+      expect(w.pageFile(other).readAsStringSync(), contains('word 1.'), reason: 'it is saved, too');
+      back.complete();
+      await ended(nb, opening);
+      expect(nb.currentId, other);
+      await nb.open(id);
+      expect((nb.currentId, nb.current!.readOnly), (id, false));
+    }));
+  }
+
   for (final yes in [true, false]) {
     test('Discard changes after a save that gave no answer: Noted says that some may be in the file, and ${yes ? 'shows the file' : 'a no discards nothing'}', () => clock.run(() async {
       final nb = await begin(Stop.check);
@@ -1217,7 +1284,7 @@ void main() {
       await realIoUntil(() => store.waiting > 0, 'the save to stop');
       // The save's own look at the file, after no answer, fails.
       nb.syncHook = (point, path) async {
-        if (point == 'check-start' && path == w.pageFile(id).path) throw accessDenied();
+        if (point == 'check-start' && samePath(path, w.pageFile(id).path)) throw accessDenied();
       };
       store.unconfirmed = true;
       store.at = null;

@@ -28073,6 +28073,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!_disposed && !_backoff.scheduled) _backoff.schedule();
   }
 
+  // The jobs of the save chain that run or wait are left behind: every page with one
+  // is busy until it ends, and what comes next runs on a new chain.
+  void _leaveChain() => _chain.detach().forEach((p, n) {
+    _busy[p] = _busyDetached;
+    _detached[p] = (_detached[p] ?? 0) + n;
+  });
+
   static const String _busyDetached = 'a save is still running';
   static const String _busyReplaying = 'replaying';
   static const String _busyDeleting = 'deleting';
@@ -28144,10 +28151,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (res == null) {
       // Timed out: the save is left behind. Every page with a job still on the
       // old chain is busy until it ends; the next open waits on a new chain.
-      _chain.detach().forEach((p, n) {
-        _busy[p] = _busyDetached;
-        _detached[p] = (_detached[p] ?? 0) + n;
-      });
+      _leaveChain();
       // A pull-only page has no edits: there is nothing to keep (G1).
       if (_pullOnly(loc)) return true;
       keep = await _keepForRecovery(loc, st, page, session: session, seq: seq, snapshotBase: snapshotBase);
@@ -28270,9 +28274,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _openFresh(String id) async {
     var otherPage = false;
     final token = ++_openToken;
+    final before = _openingId, beforeIsSlow = _openingSlowly;
     _openingId = id;
     _openingLoc = _loc[id] ?? _standalone;
     _openingSlowly = false;
+    if (beforeIsSlow) notifyListeners();
     final late = _spawnOutside(() => Timer(_slowSave, () {
       if (token != _openToken || _disposed) return;
       _openingSlowly = true;
@@ -28280,8 +28286,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }));
     _slowSaveTimers.add(late);
     try {
+      // The open of another page, which this one replaces, still reads: its drive may
+      // hang, and this page doesn't wait for that. What it reads late is dropped.
+      if (before != null && before != id && _openReads.isNotEmpty) {
+        if (beforeIsSlow || !await _chain.idle.then((_) => true).timeout(_slowKeep, onTimeout: () => false)) {
+          _checkOpen(token);
+          if (_openReads.isNotEmpty) _leaveChain();
+          _openReads.clear();
+        }
+      }
+      _openReads.add(token);
       await _openFreshRead(id, token, () => otherPage = true);
     } finally {
+      _openReads.remove(token);
       late.cancel();
       _slowSaveTimers.remove(late);
       if (token == _openToken && _openingSlowly) {
@@ -28536,6 +28553,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   int _openToken = 0;
   String? _openingId;
   bool _openingSlowly = false;
+  // The opens whose read has not returned, by token, but for those left behind.
+  final Set<int> _openReads = {};
 
   /// The title of the page that is being opened, once that takes longer than a
   /// moment; null otherwise. No page is on screen meanwhile.
@@ -29123,6 +29142,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   static const String _stillSaving = 'Noted is still trying to save this page, so nothing was discarded. Try again later.';
 
+  static const String _savedBeforeDiscard = 'A save that was already running finished before Discard, so those changes were kept.';
+
   // Whether the last save of [s] is over and gave no answer: the page's file may
   // hold what it sent. (A landed one, or a look that found something else there,
   // has moved [_base].)
@@ -29199,7 +29220,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // gone, and nothing is reopened over the page now on screen.
     if (!identical(_current, c) || !identical(_session, s)) return;
     if (s.landedPastFloor) {
-      _notices.add('A save that was already running finished before Discard, so those changes were kept.');
+      _notices.add(_savedBeforeDiscard);
     }
     // A save that ran while Discard waited and never said that it landed: whether
     // the file holds it shows as the page is read again. Nothing is taken out.
@@ -29216,7 +29237,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (sent != null && sent.seq > s.landed && !_notices.isClosed) {
         final now = read ? _known[key] : null;
         if (now == sent.text) {
-          _notices.add('A save that was already running finished before Discard, so those changes were kept.');
+          _notices.add(_savedBeforeDiscard);
         } else if (now != sent.over) {
           _notices.add("The last save gave no answer, so some of the discarded changes may be in the page's file.");
         }
