@@ -21,6 +21,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/icloud_world.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/trouble_world.dart';
 
 /// Opens a draft in [c], as an editor does; it ends when it is committed.
@@ -78,7 +79,7 @@ void main() {
       expect(nb.current!.readOnly, isFalse);
       await nb.createPage();
       // In the file the page is shown from; the one that appeared is not touched.
-      expect(nb.pageFileForTest(id), at('other').path);
+      expect(nb.pageFileForTest(id), isPath(at('other').path));
       expect({for (final n in ['other', id]) n: boxCount(readPage(at(n).readAsStringSync()))}, {'other': 1, id: 0});
     });
 

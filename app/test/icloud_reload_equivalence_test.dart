@@ -65,6 +65,7 @@ import 'support/io_trace.dart' show IoTrace, TracingIoOverrides, listOrderForTes
 import 'support/pending_excuse.dart';
 import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
 import 'support/preservation.dart';
+import 'support/same_path.dart';
 
 const int _extraSeeds = int.fromEnvironment('ICLOUD_SEEDS', defaultValue: 0);
 const int _fixedSeeds = 40;
@@ -2529,7 +2530,7 @@ class _Sim {
       // stub's event nor a folder check (it does not rescan the pages) makes the
       // app list the page or a "Still downloading" row: that waits for the next
       // scan. Reported with the t3a review; the scenario is about the entry.
-      if (evictMode == 'stub' && p == consumedPath) continue;
+      if (evictMode == 'stub' && consumedPath != null && samePath(p, consumedPath!)) continue;
       if (listed.contains(id) || unreadable.contains(_norm(_base(p)))) continue;
       violations.add(
         '${_base(p)} is only a stub, and the app lists neither the page nor the file',

@@ -23,6 +23,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, d
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
+import 'support/same_path.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -1691,7 +1692,7 @@ void main() {
       };
       await nb.checkFile(path);
       expect(File(path).existsSync(), isTrue);
-      expect(nb.unreadable.map((u) => u.path), [path]);
+      expect(nb.unreadable.map((u) => u.path), [isPath(path)]);
       // Once it settles, the next pass merges and removes it.
       nb.syncHook = null;
       await nb.checkFile(path);
@@ -1990,7 +1991,7 @@ void main() {
       lock.broken = true;
       await nb.checkFile(copy);
       expect(File(copy).existsSync(), isTrue);
-      expect(nb.unreadable.map((u) => u.path), [copy]);
+      expect(nb.unreadable.map((u) => u.path), [isPath(copy)]);
       expect(ids(), {box.id, extra.id}, reason: 'the merge itself landed; nothing was lost');
       lock.broken = false;
       revertAt('copy-merged');
@@ -2552,7 +2553,7 @@ void main() {
       final files = [for (final f in rec.listSync().whereType<File>()) if (f.path.endsWith('.entry')) f];
       final dup = files.firstWhere((f) => f.path.contains('_dup'));
       for (final f in files) {
-        if (f.path != dup.path) f.deleteSync(); // slot 1's entry is retired
+        if (!samePath(f.path, dup.path)) f.deleteSync(); // slot 1's entry is retired
       }
       // The user deleted the copy's box; the mark write that records it crashed
       // after its tmp was flushed.
@@ -3489,7 +3490,6 @@ void main() {
         return () => debugUnmarkDataless(path);
       }
 
-      String slashes(String s) => s.replaceAll(r'\', '/');
 
       setUp(() {
         addTearDown(() {
@@ -3523,7 +3523,7 @@ void main() {
           expect(back, isNotNull);
           expect(await entries(), hasLength(1), reason: 'the entry holds the only kept boxes');
           expect(reads, isEmpty, reason: 'nothing was read');
-          expect(asked.map(slashes), contains(slashes(pathOf(id))));
+          expect(asked, contains(isPath(pathOf(id))));
           back!();
           await recheck();
           await recheck();
@@ -3643,7 +3643,7 @@ void main() {
           expect(back, isNotNull);
           final copyFile = File(stub ? '${dir.path}$sep.${copy.split(sep).last}.icloud' : copy);
           expect(copyFile.existsSync(), isTrue, reason: 'the copy is kept');
-          expect(asked.map(slashes), contains(slashes(copy)));
+          expect(asked, contains(isPath(copy)));
           expect(await entries(), isEmpty, reason: 'nothing was kept or retired for a copy that was not read');
           back!();
           await nb.checkFile(copy);
@@ -4309,7 +4309,7 @@ void main() {
       final error = await startDelete();
       expect(error, isNotNull);
       expect(File(pathOf(parent)).readAsStringSync(), text);
-      expect(entryFiles().map((f) => f.path), [a.file.path]);
+      expect(entryFiles().map((f) => f.path), [isPath(a.file.path)]);
       expect(a.file.readAsBytesSync(), aBytes);
     });
 

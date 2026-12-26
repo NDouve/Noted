@@ -17,6 +17,7 @@ import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind;
 import 'package:noted_core/noted_core.dart';
 
 import 'support/lost_publish.dart';
+import 'support/same_path.dart';
 import 'support/trouble_world.dart';
 import 'support/notebook_folder.dart';
 
@@ -939,7 +940,7 @@ void _recoveryTests() {
     // E1's old file is gone; only its re-key temp, named as the code names it
     // (after the old file), is left.
     await writeOld(oldFolder('pages'), _page('p1', 'e1'), t2);
-    final oldFile = entryFiles().firstWhere((f) => f.path != e2.file.path);
+    final oldFile = entryFiles().firstWhere((f) => !samePath(f.path, e2.file.path));
     final stage = Directory('${root.path}/stage')..createSync();
     final e1 = await RecoveryStore(stage).write(folder: newFolder('pages'), page: _page('p1', 'e1'), baseText: null, time: t2);
     final stem = oldFile.path.split(RegExp(r'[\\/]')).last.replaceFirst(RegExp(r'\.entry$'), '');
@@ -1021,7 +1022,7 @@ void _recoveryTests() {
         if (p != 'rekey-published') return;
         // Something else replaced the twin before it was read back.
         for (final f in entryFiles()) {
-          if (f.path != old.path) f.writeAsStringSync('garbage');
+          if (!samePath(f.path, old.path)) f.writeAsStringSync('garbage');
         }
       },
     );
@@ -1168,7 +1169,7 @@ void _recoveryTests() {
     await s.delete(l1.entries.single); // the page landed; the entry is marked done and kept
     final l2 = await s.list();
     expect(entryFiles().map((f) => f.path).toSet(), {...before.keys, twin}, reason: 'no new file: nothing re-keyed again; the twin stays');
-    expect(bytesOf(entryFiles().where((f) => f.path != twin)), before, reason: 'aliases are untouched');
+    expect(bytesOf(entryFiles().where((f) => !samePath(f.path, twin))), before, reason: 'aliases are untouched');
     expect(File(twin).readAsStringSync(), contains('"landed":{"done":true}'));
     expect(l2.entries, hasLength(1));
     for (final e in l2.entries) {
@@ -1295,7 +1296,7 @@ void _recoveryTests() {
     await s.delete(l1.entries.single);
     final l2 = await s.list();
     expect(entryFiles().map((f) => f.path).toSet(), {...held, twin}, reason: 'the held aliases and the twin kept for them, not re-keyed');
-    expect(bytesOf(entryFiles().where((f) => f.path != twin)), {for (final k in held) k: before[k]!});
+    expect(bytesOf(entryFiles().where((f) => !samePath(f.path, twin))), {for (final k in held) k: before[k]!});
     expect(l2.entries, hasLength(1));
     for (final e in l2.entries) {
       expect(s.isLanded(e.gen), isTrue);
@@ -1317,7 +1318,7 @@ void _recoveryTests() {
     final twin = l2.entries.single.file.path;
     await s2.delete(l2.entries.single);
     final l3 = await s2.list();
-    expect(bytesOf(entryFiles().where((f) => f.path != twin)), before, reason: 'the three aliases, untouched, and the twin kept for them');
+    expect(bytesOf(entryFiles().where((f) => !samePath(f.path, twin))), before, reason: 'the three aliases, untouched, and the twin kept for them');
     expect(entryFiles(), hasLength(4));
     expect(l3.entries, hasLength(1));
     for (final e in l3.entries) {
@@ -1401,7 +1402,7 @@ void _recoveryTests() {
     final l2 = await s2.list();
     expect(l2.entries, hasLength(1));
     expect(s2.isLanded(l2.entries.single.gen), isTrue, reason: 'it would replay the landed page again');
-    for (final f in entryFiles().where((f) => f.path != twin.file.path)) {
+    for (final f in entryFiles().where((f) => !samePath(f.path, twin.file.path))) {
       expect(f.readAsBytesSync(), before[f.path], reason: 'an alias is untouched');
     }
     // The failure ends: the restarted store re-keys nothing and retires everything.
@@ -1423,7 +1424,7 @@ void _recoveryTests() {
     final twinBytes = twin.file.readAsBytesSync();
     await expectLater(s.delete(twin), throwsA(isA<FileSystemException>()));
     expect(twin.file.readAsBytesSync(), twinBytes);
-    expect(bytesOf(entryFiles().where((f) => f.path != twin.file.path)), before);
+    expect(bytesOf(entryFiles().where((f) => !samePath(f.path, twin.file.path))), before);
     expect(s.indexEntries.map((e) => e.gen), contains(twin.gen), reason: 'still listed');
   });
 
@@ -1472,7 +1473,7 @@ void _recoveryTests() {
     s1.deleteForTest = (path, expected) async => throw held(path);
     final twin = (await s1.list()).entries.single;
     await s1.delete(twin); // done, kept for its alias
-    for (final f in entryFiles().where((f) => f.path != twin.file.path)) {
+    for (final f in entryFiles().where((f) => !samePath(f.path, twin.file.path))) {
       f.deleteSync(); // the alias is gone (the last step did not run)
     }
     return twin;
@@ -1579,7 +1580,7 @@ void _recoveryTests() {
     expect(s.takeRetire(twin.gen), RetireOutcome.kept);
     expect(tried, isFalse, reason: 'no alias is touched');
     expect(twin.file.readAsBytesSync(), twinBytes);
-    expect(bytesOf(entryFiles().where((f) => f.path != twin.file.path)), before);
+    expect(bytesOf(entryFiles().where((f) => !samePath(f.path, twin.file.path))), before);
   });
 
   test('a retire guard that says no at the last moment keeps the twin unmarked', () async {
@@ -1674,7 +1675,7 @@ void _recoveryTests() {
     await s.delete(entry);
     await s.list();
     final again = await s.list();
-    expect(bytesOf(entryFiles().where((f) => f.path != entry.file.path)), before, reason: 'the aliases are kept; so is the twin, done');
+    expect(bytesOf(entryFiles().where((f) => !samePath(f.path, entry.file.path))), before, reason: 'the aliases are kept; so is the twin, done');
     for (final e in again.entries) {
       expect(s.isLanded(e.gen), isTrue);
     }
