@@ -119,6 +119,9 @@ class TroubleWorld {
   FailStore storeFor(Directory d) =>
       stores.putIfAbsent(d.path, () => FailStore(d));
 
+  /// Hears each notebook before it loads.
+  void Function(Notebook nb)? onMake;
+
   Notebook make({
     RecoveryLock? lock,
     Duration saveDelay = const Duration(hours: 1),
@@ -149,6 +152,7 @@ class TroubleWorld {
       settingsRetryFirst: settingsRetryFirst ?? const Duration(hours: 1),
     );
     opened.add(nb);
+    onMake?.call(nb);
     return nb;
   }
 

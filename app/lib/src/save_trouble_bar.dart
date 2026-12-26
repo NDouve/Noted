@@ -13,8 +13,8 @@ import 'save_trouble.dart';
 
 /// The bar above the open page when its saves are in trouble (R-1 v5):
 ///
-/// - the page couldn't be saved but its edits are kept in recovery (a bar with
-///   Retry, Save a copy elsewhere… and Discard changes);
+/// - the page couldn't be saved but its edits are kept in recovery (a bar that
+///   says so, with Retry, Save a copy elsewhere… and Discard changes);
 /// - the save and recovery both failed (a warning that doesn't fade or close,
 ///   with the checked cause; clicking it shows the advice);
 /// - a read-only preview of kept changes that haven't landed yet.
@@ -29,6 +29,16 @@ class SaveTroubleBar extends StatefulWidget {
 
 class _SaveTroubleBarState extends State<SaveTroubleBar> {
   bool _expanded = false;
+  // The page that Retry is trying to save.
+  String? _trying;
+  final ScrollController _scroll = ScrollController(), _actionScroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    _actionScroll.dispose();
+    super.dispose();
+  }
 
   Notebook get _nb => widget.notebook;
 
@@ -55,7 +65,22 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
     }
   }
 
-  Widget _button(String key, String label, VoidCallback onPressed) =>
+  // Retry says that it is trying, for as long as the drive takes, and what came
+  // of it when the page is still not saved.
+  Future<void> _retry(String? pageId) async {
+    setState(() => _trying = pageId);
+    try {
+      await _run(() async {
+        await _nb.retrySave();
+        final t = _nb.trouble;
+        return t.isTrouble && t.pageId == pageId ? 'Still not saved. Noted keeps trying.' : null;
+      });
+    } finally {
+      if (mounted && _trying == pageId) setState(() => _trying = null);
+    }
+  }
+
+  Widget _button(String key, String label, VoidCallback? onPressed) =>
       TextButton(key: ValueKey(key), onPressed: onPressed, child: Text(label));
 
   @override
@@ -65,6 +90,7 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
     final m = NotedMetrics.of(context);
     final colors = NotedColors.of(context);
     final scheme = Theme.of(context).colorScheme;
+    final room = (MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom) * 2 / 5;
     // State 4 is the danger role (the error container); state 2 and the preview
     // are the warm bar.
     final loud = t.kind == TroubleKind.recoveryFailing;
@@ -74,23 +100,26 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
     // One stop after the reason, whatever the reason itself ends with.
     final why = t.reason.replaceAll(RegExp(r'[.\s]+$'), '');
     final text = switch (t.kind) {
-      TroubleKind.failing => "Couldn't save this page: $why.",
+      TroubleKind.failing => "Couldn't save this page: $why."
+            '${switch (t.kept) {
+              true => ' Your changes are kept on this device, and Noted keeps trying to save them.',
+              false => ' Your latest changes are in this window only: keep Noted open. Noted keeps trying to save them.',
+              null => '',
+            }}',
       TroubleKind.recoveryFailing =>
         "Noted can't save anything on this computer. Your changes to \"${t.title}\" exist only on screen.",
+      TroubleKind.preview when t.apart =>
+        "Changes kept in local recovery haven't been saved yet: $why.",
       TroubleKind.preview =>
         "Changes kept in local recovery haven't been saved to this page yet: $why.",
       TroubleKind.saved => '',
     };
+    final trying = t.pageId != null && _trying == t.pageId;
     final actions = <Widget>[
       _button(
         'save-trouble-retry',
-        'Retry',
-        () => unawaited(
-          _run(() async {
-            await _nb.retrySave();
-            return null;
-          }),
-        ),
+        trying ? 'Trying…' : 'Retry',
+        trying ? null : () => unawaited(_retry(t.pageId)),
       ),
       if (t.canSaveCopy)
         _button(
@@ -140,71 +169,94 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
         decoration: BoxDecoration(
           color: loud ? scheme.errorContainer : colors.conflictSoft,
         ),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: m.space6,
-            vertical: m.space2,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              InkWell(
-                key: const ValueKey('save-trouble-expand'),
-                onTap: loud
-                    ? () => setState(() => _expanded = !_expanded)
-                    : null,
-                child: Row(
-                  children: [
-                    Icon(
-                      loud ? Icons.error_outline_rounded : Icons.save_outlined,
-                      size: m.icon,
-                      color: loud ? scheme.onErrorContainer : scheme.onSurface,
-                    ),
-                    SizedBox(width: m.space2),
-                    Flexible(child: Text(text, style: loud ? bold : small)),
-                    if (loud) ...[
-                      SizedBox(width: m.space2),
-                      Icon(
-                        _expanded
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                        size: m.icon,
+        // At most two fifths of the window: large text on a phone leaves room for the page.
+        // The buttons stay in sight below the text, which scrolls.
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: room),
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: m.space2),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(
+                  child: _scrolled(_scroll, m, [
+                    InkWell(
+                      key: const ValueKey('save-trouble-expand'),
+                      onTap: loud
+                          ? () => setState(() => _expanded = !_expanded)
+                          : null,
+                      child: Row(
+                        children: [
+                          Icon(
+                            loud ? Icons.error_outline_rounded : Icons.save_outlined,
+                            size: m.icon,
+                            color: loud ? scheme.onErrorContainer : scheme.onSurface,
+                          ),
+                          SizedBox(width: m.space2),
+                          Flexible(child: Text(text, style: loud ? bold : small)),
+                          if (loud) ...[
+                            SizedBox(width: m.space2),
+                            Icon(
+                              _expanded
+                                  ? Icons.expand_less_rounded
+                                  : Icons.expand_more_rounded,
+                              size: m.icon,
+                            ),
+                          ],
+                        ],
                       ),
-                    ],
-                  ],
+                    ),
+                    if (loud && t.reason.isNotEmpty)
+                      Padding(
+                        padding: EdgeInsets.only(
+                          top: m.space1,
+                          left: m.icon + m.space2,
+                        ),
+                        child: Text(
+                          t.reason,
+                          key: const ValueKey('save-trouble-cause'),
+                          style: small,
+                        ),
+                      ),
+                    if (loud && _expanded && t.advice.isNotEmpty)
+                      Padding(
+                        padding: EdgeInsets.only(
+                          top: m.space1,
+                          left: m.icon + m.space2,
+                        ),
+                        child: Text(
+                          t.advice,
+                          key: const ValueKey('save-trouble-advice'),
+                          style: small,
+                        ),
+                      ),
+                  ]),
                 ),
-              ),
-              if (loud && t.reason.isNotEmpty)
-                Padding(
-                  padding: EdgeInsets.only(
-                    top: m.space1,
-                    left: m.icon + m.space2,
-                  ),
-                  child: Text(
-                    t.reason,
-                    key: const ValueKey('save-trouble-cause'),
-                    style: small,
-                  ),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: room * 2 / 3),
+                  child: _scrolled(_actionScroll, m, [Wrap(spacing: m.space2, children: actions)]),
                 ),
-              if (loud && _expanded && t.advice.isNotEmpty)
-                Padding(
-                  padding: EdgeInsets.only(
-                    top: m.space1,
-                    left: m.icon + m.space2,
-                  ),
-                  child: Text(
-                    t.advice,
-                    key: const ValueKey('save-trouble-advice'),
-                    style: small,
-                  ),
-                ),
-              Wrap(spacing: m.space2, children: actions),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+
+  // [children] below each other, with a bar beside them when they don't fit.
+  Widget _scrolled(ScrollController controller, NotedMetrics m, List<Widget> children) => Scrollbar(
+    controller: controller,
+    thumbVisibility: true,
+    child: SingleChildScrollView(
+      controller: controller,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: m.space6),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+      ),
+    ),
+  );
 }
 
 /// Asks [q] in a dialog on the window of [navigator]. Cancel is the default
@@ -236,6 +288,19 @@ Future<bool> showTroubleQuestion(
     UserQuestion.discardKept => (
       'Discard kept changes?',
       'The changes kept for "$title" can\'t be saved to the page. Discarding them can\'t be undone.',
+      'Discard kept changes',
+    ),
+    UserQuestion.discardUnsure => (
+      'Discard changes?',
+      'Noted couldn\'t check whether the last save of "$title" went through, so some of these changes may already be in '
+          'the page\'s file. Discarding deletes the changes kept on this device, which can\'t be undone, and shows the '
+          'page as its file is now. Changes that are already in the file stay there.',
+      'Discard changes',
+    ),
+    UserQuestion.discardWaiting => (
+      'Discard kept changes?',
+      'The changes are for the page $title and wait to be saved there. Only these changes are deleted, which '
+          'can\'t be undone. The copy of the page that Noted lists stays as it is.',
       'Discard kept changes',
     ),
     UserQuestion.discardCoverChanges => (
@@ -284,6 +349,7 @@ Future<bool> showTroubleQuestion(
     context: context,
     builder: (context) => AlertDialog(
       key: ValueKey('trouble-question-${q.name}'),
+      scrollable: true, // large text on a phone
       title: Text(heading),
       content: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 440), child: Text(body)),
       actions: [
@@ -305,15 +371,24 @@ Future<bool> showTroubleQuestion(
 }
 
 /// The notice shown for about 30 seconds after leaving a page whose edits went
-/// to recovery.
-SnackBar keptNoticeBar(KeptNotice n, VoidCallback show, {VoidCallback? onVisible}) => SnackBar(
+/// to recovery. With [largeText] Show goes below the text. Text that takes more than
+/// two fifths of the window scrolls.
+SnackBar keptNoticeBar(KeptNotice n, VoidCallback show, {VoidCallback? onVisible, bool largeText = false}) => SnackBar(
   onVisible: onVisible,
   key: const ValueKey('kept-notice'),
   duration: const Duration(seconds: 30),
   showCloseIcon: true,
-  content: Text(
-    "Couldn't save \"${n.title}\" (${n.reason}). "
-    '${n.promise ?? 'Your changes are kept in local recovery and will be saved when it works again.'}',
+  actionOverflowThreshold: largeText ? 0 : null,
+  content: Builder(
+    builder: (context) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 2 / 5),
+      child: SingleChildScrollView(
+        child: Text(
+          "Couldn't save \"${n.title}\" (${n.reason}). "
+          '${n.promise ?? 'Your changes are kept in local recovery and will be saved when it works again.'}',
+        ),
+      ),
+    ),
   ),
   action: SnackBarAction(label: 'Show', onPressed: show),
 );

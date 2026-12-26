@@ -508,6 +508,49 @@ void main() {
       }
     });
 
+    test('a write while the edits kept for another page with its id are on screen lands in the listed page only', () async {
+      final nb = make(recovery: Directory('${root.path}/app/recovery'), backoff: const Duration(hours: 1));
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      final file = File('${pages.path}/$a.canvas');
+      // Kept for a page with the same id, in a folder that is not there.
+      final base = readPage(file.readAsStringSync());
+      await nb.recoveryStoreForTest!.write(
+        folder: '${root.path}/away',
+        page: base
+            .replaceNode(box('ba', text: 'kept text'))
+            .insertNode(
+              BoxRecord.create(
+                id: 'note',
+                typeId: aiBoxTypeId,
+                dataVersion: 1,
+                bounds: const Bounds(40, 200, 200, 80),
+                data: RawJson.trusted('{"document":{"type":"page","children":[]}}'),
+                snapshotText: '',
+                rev: 'r-note',
+              ),
+            ),
+        baseText: writePage(base),
+        time: DateTime.utc(2026),
+      );
+      await nb.recoverNowForTest();
+      // Said also while the listed page is open.
+      await nb.openKept(nb.recoveryDamaged.single.path);
+      final shown = nb.currentId;
+      expect(dataOf(nb, 'ba')['text'], 'kept text');
+      // Whether a code is good is read from the listed page's box, never from this one.
+      expect(nb.aiOpenBoxSettings('note'), isNull);
+      final r = await nb.handleAiLink(req('ba', code, content: 'from the link'));
+      expect(r is AiLinkError ? '${r.code} ${r.message}' : null, isNull);
+      expect(file.readAsStringSync(), allOf(contains('from the link'), isNot(contains('kept text'))));
+      expect(nb.currentId, shown);
+      expect(dataOf(nb, 'ba')['text'], 'kept text');
+      expect(nb.recoveryDamaged, hasLength(1), reason: 'the edits stay kept');
+    });
+
     test('a box on a subpage is found', () async {
       final t = await withBox();
       await t.nb.createPage(parentId: t.a);

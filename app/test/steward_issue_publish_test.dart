@@ -1254,6 +1254,32 @@ void main() {
       await savedAndWorking(s.box, s.alias, s.first);
     });
 
+    test('VR-3: the settlement\'s read of the page never returns: what is typed on another page is saved, and the plan is settled by a read of its own once it does', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final file = File('$binderPath/$p2.canvas');
+      final read = HeldReads.install().hold(file.path);
+      s.show(s.original); // lacks the code, so it would be revoked
+      await realIoUntil(() {
+        if (!read.asked) nb.aiBoxIssuing(s.box);
+        return read.asked;
+      }, 'a settlement to read the page');
+      final open = File('$binderPath/$p1.canvas');
+      nb.current!.updateMeta(nb.current!.page.meta.withTitle('Typed meanwhile'));
+      await realIoUntil(() => open.existsSync() && open.readAsStringSync().contains('Typed meanwhile'), 'the save');
+      await nb.createPage(binderPath: binderPath).timeout(const Duration(seconds: 10));
+      // The tries go on without another read of that file.
+      final passes = nb.issuePassesForTest;
+      await realIoUntil(() => nb.issuePassesForTest > passes + 1, 'two more tries');
+      expect(nb.issuePendingForTest(s.box), isTrue);
+      expect(file.readAsStringSync() == s.original, isTrue, reason: 'nothing is decided');
+      file.writeAsStringSync(s.published);
+      read.end();
+      await realIoUntil(() => !nb.issuePendingForTest(s.box), 'the plan to be settled', limit: const Duration(seconds: 40));
+      await nb.flush();
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
     for (final (what, after) in <(String, String Function(String original, String box))>[
       ('lacks the code', (original, box) => original),
       ('has the box without any settings', (original, box) => editedData(original, box, (d) => d.remove('settings'))),

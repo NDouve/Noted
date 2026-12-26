@@ -545,7 +545,9 @@ class PageAttachments extends ChangeNotifier
         if (r.name == null) {
           await keepBeside(
             d,
-            'is damaged and could not be set aside (it is at "${r.leftAt}")',
+            r.leftAt == name
+                ? 'is damaged and could not be set aside (it is at "$name")'
+                : 'is damaged and may have been kept as "${r.leftAt}", but the file there now may be another one',
             tellIfNoCopy: true,
             once: true,
           );
@@ -720,7 +722,7 @@ class PageAttachments extends ChangeNotifier
               break;
             }
             if (r.leftAt != fileName) {
-              _setAside[fileName] = aside ??= (name: r.leftAt, recovery: d.path != folder.path);
+              _setAside[fileName] = aside ??= (name: r.name, recovery: d.path != folder.path);
               filesChanged();
             }
             if (r.name == null && r.leftAt == fileName) {
@@ -977,7 +979,8 @@ class PageAttachments extends ChangeNotifier
         await for (final e in d.list(followLinks: false)) {
           final n = e.path.split(_sep).last;
           if (e is! File || !n.startsWith('$fileName$damagedMarker')) continue;
-          if (n == same) return (name: n, recovery: recovery);
+          // Its name alone doesn't tell: another writer's file may have it.
+          if (n == same && !notDownloaded(e.path) && (await ContentIdentity.ofFile(e.path)).sha256 == hash) return (name: n, recovery: recovery);
           other ??= (name: null, recovery: recovery);
         }
       } on FileSystemException catch (e) {

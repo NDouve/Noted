@@ -784,7 +784,11 @@ class _Sim {
         final live = Directory('${w.root.path}/$name');
         if (live.existsSync()) {
           for (final e in live.listSync(followLinks: false)) {
-            await busyRetry(() => e.delete(recursive: true));
+            try {
+              await busyRetry(() => e.delete(recursive: true));
+            } on PathNotFoundException {
+              // The killed app's own last unlink, already under way, ended first.
+            }
           }
         }
         final saved = Directory('${s.dir.path}/$name');

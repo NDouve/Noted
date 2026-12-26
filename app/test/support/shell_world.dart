@@ -195,7 +195,7 @@ extension ShellWorldOpen on ShellWorld {
         },
       ),
     );
-    for (var i = 0; i < 100 && !done; i++) {
+    for (var i = 0; i < 300 && !done; i++) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     }

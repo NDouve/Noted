@@ -588,7 +588,8 @@ for (var i = 0; i < 200 && (await nb2.pendingRecovery()).entries.isNotEmpty; i++
       await w.channel.emit('changed', {'path': file.path});
       await waitFor(() => !nb.trouble.isTrouble, what: 'the save on the change event');
       expect(readPage(file.readAsStringSync()).nodes, isNotEmpty, reason: 'the kept edit landed');
-      expect((await nb.pendingRecovery()).entries, isEmpty);
+      // Its entry goes beside the save, which does not wait for recovery.
+      await waitFor(() => nb.recoveryStoreForTest!.indexEntries.isEmpty, what: 'its entry to go');
     });
   });
 }

@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/save_trouble.dart' show TroubleKind;
 import 'package:noted_core/noted_core.dart';
 
 import 'support/held_reads.dart';
@@ -432,6 +433,39 @@ void main() {
       expect((await r as AiLinkError).message, aiPublicationUnsureText);
       expect(nb.current!.page.id, p1);
       expect(nb.current!.page.meta.title, 'Newer');
+    });
+
+    test('the read of the open page\'s file never returns after an unconfirmed clear: the answer comes, the page says it is not saved until a later try takes in what the file holds, and typing is saved', () async {
+      final id = await makeBox(p1, ['one', 'two', 'three']);
+      await nb.flush();
+      final before = saved(p1);
+      final reads = HeldReads.install();
+      late HeldRead held;
+      nb.asideFinalReadHookForTest = (path) async {
+        if (!path.contains(p1)) return;
+        nb.asideFinalReadHookForTest = null;
+        fileOf(p1).writeAsStringSync(writePage(before.withMeta(before.meta.withTitle('Theirs'))));
+        held = reads.hold(fileOf(p1).path);
+      };
+      final r = await tool('rollover_box', args(p1, id, p2)).timeout(const Duration(seconds: 20));
+      expect(held.asked, isTrue, reason: 'set-up');
+      expect((r as AiLinkError).message, aiPublicationUnsureText);
+      expect(nb.trouble.kind, TroubleKind.failing);
+      Future<void> settled(String what) => realIoUntil(() => !nb.trouble.isTrouble && nb.inFlightForTest == 'a read for the save chain running', what);
+      await settled('a later try');
+      expect(nb.current!.page.meta.title, 'Theirs');
+      nb.current!.createBoxAt(const Bounds(900, 900, 0, 0));
+      final typed = nb.current!.page.nodes.last.id;
+      await nb.flush();
+      await settled('the save');
+      expect(saved(p1).node(typed), isNotNull);
+      expect(saved(p1).meta.title, 'Theirs');
+      fileOf(p1).writeAsStringSync(writePage(saved(p1).withMeta(before.meta.withTitle('Newer'))));
+      await nb.checkFile(fileOf(p1).path);
+      held.end();
+      await settleNotebooks(notebooks: [nb]);
+      expect(nb.current!.page.meta.title, 'Newer', reason: 'the late answer is not used');
+      expect(saved(p1).node(typed), isNotNull);
     });
 
     // Discovery 2, R-1: the page a steward job published is read back for the

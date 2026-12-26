@@ -102,7 +102,7 @@ class AttachmentCopy {
 
 /// A file found at a hash name that failed its hash, kept aside next to it.
 class DamagedKept {
-  DamagedKept({required this.folder, required this.name, required this.aside, required this.incomplete});
+  DamagedKept({required this.folder, required this.name, required this.aside, required this.incomplete, this.unsure = false});
 
   /// The folder both files are in.
   final String folder;
@@ -116,6 +116,10 @@ class DamagedKept {
   /// Shorter than the good file (an unfinished write) rather than a full-size
   /// file with other bytes.
   final bool incomplete;
+
+  /// The damaged file left [name], but what is at [aside] could not be shown to
+  /// be it (see [SetAside]): another writer's file may be there.
+  final bool unsure;
 
   /// Whether the good copy is in place at [path] at the end: set once it was
   /// verified there, and cleared when a rollback removed it ([removeCreated]).
@@ -260,7 +264,8 @@ bool _isDataless(Object e) => e is StorageBusy && e.reason == StorageBusyReason.
 
 /// What [setAsideDamaged] did: [name] is the new name when the damaged file
 /// was set aside; otherwise null, and [leftAt] says which file name it is
-/// under now (it may have moved part-way).
+/// under now (it may have moved part-way). When that is not its first name, the
+/// file there may be another writer's: never told as the damaged copy.
 typedef SetAside = ({String? name, String leftAt});
 
 /// Keeps the damaged [file] aside, in its own folder, as [damagedCopyName]: it
@@ -1019,7 +1024,7 @@ Future<void> _settleExisting(
   final kept = res.name ?? (res.leftAt != base ? res.leftAt : null);
   final entry = kept == null
       ? null
-      : DamagedKept(folder: t.parent.path, name: base, aside: kept, incomplete: incomplete);
+      : DamagedKept(folder: t.parent.path, name: base, aside: kept, incomplete: incomplete, unsure: res.name == null);
   if (entry != null) r.damagedKept.add(entry);
   final now = FileSystemEntity.typeSync(target, followLinks: false);
   if (now == FileSystemEntityType.notFound) {

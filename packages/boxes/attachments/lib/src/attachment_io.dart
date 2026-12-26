@@ -122,7 +122,10 @@ String _folderDamagedNotice(AttachmentRef ref, VerifiedAttachment? v) {
   if (v == null) return '$head It was left where it is.';
   final kept = v.keptAs;
   if (kept != null) return '$head The damaged copy was kept as "$kept" beside it.';
-  return '$head It could not be moved aside; it is at "${v.leftAt}".';
+  final at = v.leftAt;
+  // It left its name, and what is at the new one may be another writer's.
+  if (at != null && at != ref.file) return '$head It may have been kept as "$at", but the file there now may be another one. Check it.';
+  return '$head It could not be moved aside; it is at "$at".';
 }
 
 /// The bytes of [ref], or null if its folder file isn't there (yet), is

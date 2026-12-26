@@ -202,9 +202,15 @@ void main() {
         isNotNull,
         reason: 'the deletion is not in the file yet',
       );
-      final entry = (await nb.pendingRecovery()).entries
-          .where((e) => e.pageId == s.id)
-          .single;
+      // What the save that hung was writing, and what came after it over that.
+      final entries =
+          (await nb.pendingRecovery()).entries
+              .where((e) => e.pageId == s.id)
+              .toList()
+            ..sort((a, b) => a.time.compareTo(b.time));
+      expect(entries, hasLength(2));
+      expect(entries.last.baseText, entries.first.pageText);
+      final entry = entries.last;
       expect(entry.page.node(s.mine.id), isNotNull);
       expect(entry.page.node(s.last.id), isNotNull);
       expect(
@@ -213,12 +219,12 @@ void main() {
         reason: 'the entry carries the deletion',
       );
       expect(
-        entry.baseText,
+        entries.first.baseText,
         s.atSnapshot,
         reason: 'the base is the file text queued against, not the newer file',
       );
       schedule.add(
-        'entry base ${short(entry.baseText)} (snapshot ${short(s.atSnapshot)}, newer ${short(s.newer)})',
+        'entry base ${short(entries.first.baseText)} (snapshot ${short(s.atSnapshot)}, newer ${short(s.newer)})',
       );
       dumpSchedule('the state');
     });
