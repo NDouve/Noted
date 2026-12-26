@@ -18,12 +18,19 @@ const int _shownLines = 3;
 // The share of the height above the keyboard that a notice's text may take.
 const double _mostOfRoom = 0.4;
 
+/// How many times [showTypedTextNotice] was asked to say something. For the app,
+/// which has the open editors commit and must know that one of them lost its text;
+/// not for box modules (not part of the Box API).
+int get typedTextNoticeCount => _count;
+int _count = 0;
+
 /// Says [message] about [text] the user typed, whose only copy may be here. The
 /// notice stays until the user closes it or presses Copy, which puts all of [text]
 /// on the clipboard. Under a [NotedMessenger] it makes way for every other bar and
 /// comes back after it. Empty [text]: no Copy. Never for text of an encrypted box
 /// (invariant 3).
 void showTypedTextNotice(ScaffoldMessengerState? messenger, {required String message, String text = ''}) {
+  _count++;
   if (messenger == null || !messenger.mounted) return;
   final shown = text.characters.length > _shownCharacters ? '${text.characters.take(_shownCharacters)}…' : text;
   final bar = SnackBar(
