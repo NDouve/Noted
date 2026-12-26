@@ -158,6 +158,7 @@ void main() {
     nb.syncHook = (point, _) async => atFile |= point == 'delete-before-unlink';
     final work = nb.delete(page).whenComplete(() => ended = true);
     await until(() => atFile, what: 'the delete to get to the file');
+    // no-fixed-wait: a negative check, the delete is still not done while the save hangs
     await Future<void>.delayed(const Duration(milliseconds: 200));
     expect((ended, file().existsSync()), (false, true), reason: 'it waits for the save');
     meanwhile?.call();
