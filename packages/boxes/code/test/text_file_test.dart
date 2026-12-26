@@ -596,6 +596,17 @@ codeTest('a draft whose file is damaged waits and says why', (t) async {
       expect(store.opened.single.$3, bytesOf('start'));
     });
 
+    codeTest('with a text that is not saved yet: it is in the copy, and nothing is stored', (t) async {
+      final store = FakeStore();
+      final data = (await textData(store, 'start')).copyWith(draft: 'theirs', draftBy: 'device-b');
+      final h = await TextHarness.pump(t, store: store, data: data);
+      final stored = store.folder.length;
+      await openMenu(t);
+      await h.settle(t);
+      expect(store.opened.single.$3, bytesOf('theirs'));
+      expect((store.folder.length, h.saved.draft), (stored, 'theirs'));
+    });
+
     codeTest('asks first for a file the system would run', (t) async {
       // A name the platform running the test treats as runnable: `sh` is not
       // on Windows' list, `bat` is.
