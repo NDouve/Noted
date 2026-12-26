@@ -600,8 +600,12 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     if (!_canEdit) return;
     _endRename();
     if (_draft == null) {
-      _draft = SheetDraft.begin(_data, CellAddress(_sheet, _selection.row, _selection.column));
       _typing = text != null;
+      _draft = SheetDraft.begin(
+        _data,
+        CellAddress(_sheet, _selection.row, _selection.column),
+        typedOver: _typing,
+      );
       _selection = SheetSelection(_selection.row, _selection.column);
       if (!bar) {
         final all = text ?? _draft!.startText;
