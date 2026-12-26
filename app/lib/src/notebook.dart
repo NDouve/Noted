@@ -784,6 +784,17 @@ class DeletedPages {
   final Map<String, String> _paths = {};
   final Map<String, Set<String>> _published = {};
 
+  // Its folder went away, or left Noted, while it was pending: it was dropped (0216).
+  bool _placeGone = false;
+
+  // The id of the binder in each folder pages were deleted from, by folder: a page
+  // never goes back into another binder that took the folder since.
+  final Map<String, String> _binderAt = {};
+
+  // Pages written to recovery at an exit that couldn't put them beside their place, by
+  // id: the generation. It goes when the page is back or let go in this run after all.
+  final Map<String, String> _inRecovery = {};
+
   // Exit copies being written, by page id: a second exit attempt waits for the
   // write instead of starting another.
   final Map<String, Future<String?>> _copying = {};
@@ -6760,6 +6771,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             locations: {for (final i in only) ids[i]: locs[i]},
           );
           _handOver(held);
+          _noteBinders(held);
           _held.add(held);
           heldCause =
               '$head$heldText$directTakenText$copyText'
@@ -6863,6 +6875,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                 'not deleted.',
     );
     _handOver(deleted);
+    _noteBinders(deleted);
     _lastDeleted = deleted;
     final refusedBack = <String, Directory>{};
     for (final p in keptIds) {
@@ -6924,8 +6937,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _openAtMost(Future<void> opening, {Duration limit = _slowSave}) =>
       opening.timeout(limit, onTimeout: () => debugPrint('Opening a page takes long; not waited for.'));
 
-  // A failed delete says why no page could be opened, which its tries take a few
-  // seconds to find out when the folder is away.
+  // A failed delete, or a removal, says why no page could be opened, which its tries
+  // take a few seconds to find out when the folder is away.
   static const Duration _rollbackOpen = Duration(seconds: 10);
 
   // The first half of a move of kept edits (3.7): each non-landed entry of the
@@ -7137,13 +7150,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (gens.isNotEmpty) await _deleteGens(rec, gens, null, only: goes, byUser: (e) => agreed.contains(_agreedKey(e)));
     // One that is still there (it changed, or can't be read or removed now) is
     // kept, and the user is told. Without the lock the generations are deleted
-    // once it is back.
-    final left = <String, String>{ // by page: its title
-      if (_lockProblem() == null)
-        for (final e in rec.indexEntries)
-          if (pageIds.contains(e.pageId) && asked.contains(_agreedKey(e)) && !_consumedCopies.containsKey(e.gen) && !e.isDone)
-            e.pageId: e.page.meta.title,
-    };
+    // once it is back, if that is before a restart.
+    // Edits are replayed at the next start, which writes the page again.
+    final left = <String, String>{}, back = <String, String>{}; // by page: its title
+    for (final e in rec.indexEntries) {
+      if (!pageIds.contains(e.pageId) || !asked.contains(_agreedKey(e)) || _consumedCopies.containsKey(e.gen) || e.isDone) continue;
+      if (e.ai == null) {
+        back[e.pageId] = e.page.meta.title;
+      } else if (_lockProblem() == null) {
+        left[e.pageId] = e.page.meta.title;
+      }
+    }
     final damaged = [
       for (final p in pageIds)
         for (final d in rec.damagedAiOfPage(p))
@@ -7165,9 +7182,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (!gone) left[d.pageId] = d.title;
     }
-    if (left.isEmpty || _disposed) return;
+    left.removeWhere((id, _) => back.containsKey(id));
+    if (left.isEmpty && back.isEmpty || _disposed) return;
     for (final title in left.values) {
       _notices.add('What was kept for "${_titleOrUntitled(title)}" couldn\'t be deleted with the page, so it is still kept.');
+    }
+    for (final title in back.values) {
+      _notices.add(
+        'The changes kept for "${_titleOrUntitled(title)}" couldn\'t be deleted with the page, so they are still kept. '
+        'The page may come back with them when Noted starts again.',
+      );
     }
     unawaited(_recoverPending()); // the list follows the files as they are now
   }
@@ -7307,7 +7331,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await running; // its outcome is reported once, by the Undo that runs
       return;
     }
-    if (!_held.contains(deleted) && !identical(_lastDeleted, deleted)) return;
+    if (!_held.contains(deleted) && !identical(_lastDeleted, deleted)) {
+      // Let go, or back already. Its bar is still there only when a quit that was
+      // cancelled later kept the pages.
+      if (deleted._placeGone) {
+        throw const NotebookException(
+          'The folder of the deleted pages went away or was removed from Noted, so this delete can\'t be undone any more.',
+        );
+      }
+      if (deleted._copied.isEmpty) return;
+      throw const NotebookException('The deleted pages were already kept when Noted was about to close, and come back by themselves.');
+    }
     // Exit waits for an Undo in flight, so the page it holds is not lost.
     final done = Completer<void>();
     _undoing[deleted] = done.future;
@@ -7323,6 +7357,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } finally {
       _undoing.remove(deleted);
       if (_allRestored(deleted)) _settle(deleted);
+      _dropInRecovery(deleted, deleted._restored.contains);
       _drainLater([for (final p in deleted.pages) p.id]);
       _undoRuns.remove(done.future);
       done.complete();
@@ -7335,6 +7370,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _armConsumed(m);
       }
     }
+  }
+
+  // The pages [of] [d] that an exit wrote to recovery are back, or let go: their
+  // entries go, or a later replay would bring the old version back.
+  void _dropInRecovery(DeletedPages d, bool Function(String id) of) {
+    final gens = [for (final id in d._inRecovery.keys.toList()) if (of(id)) d._inRecovery.remove(id)!];
+    final rec = _recovery;
+    if (rec != null && gens.isNotEmpty) unawaited(_deleteGens(rec, gens, null));
   }
 
   // R: the exact path page [id] of [d] is restored at in [st]. B when B is in the
@@ -7352,12 +7395,32 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final own = d._locationOfPage(id);
     if (own == d._location) return own;
     try {
-      _assertWritable(own);
-      _storeOf(own);
+      _assertThere(own);
+      _assertSameBinder(d, own);
       return own;
     } on NotebookException {
       return d._location;
     }
+  }
+
+  // As [_assertWritable], and its folder is there now: one that went away since the
+  // last check must not be made anew by what is put back.
+  void _assertThere(String loc) {
+    _assertWritable(loc);
+    if (!_storeOf(loc).directory.existsSync()) {
+      throw NotebookException(_binders.containsKey(loc) ? 'That binder is not available.' : 'That folder is not available.');
+    }
+  }
+
+  void _noteBinders(DeletedPages d) {
+    for (final l in {d._location, ...d._locations.values}) {
+      if (_binderIds[_key(l)] case final id?) d._binderAt[l] = id;
+    }
+  }
+
+  void _assertSameBinder(DeletedPages d, String loc) {
+    final was = d._binderAt[loc];
+    if (was != null && _binderIds[_key(loc)] != was) throw const NotebookException('That folder now holds another binder.');
   }
 
   Future<void> _undoDeleteNow(DeletedPages deleted) async {
@@ -7367,8 +7430,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final where = {for (final p in deleted.pages) p.id: _undoLoc(deleted, p.id)};
     String whereOf(String id) => where[id] ?? _undoLoc(deleted, id);
     try {
-      _assertWritable(deleted._location);
-      _storeOf(deleted._location);
+      _assertThere(deleted._location);
+      _assertSameBinder(deleted, deleted._location);
     } on NotebookException catch (e) {
       throw _hold(deleted, e.message); // still only in memory: Undo can be tried again
     }
@@ -8103,8 +8166,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!rec.dir.existsSync()) {
         return rec.inPlace && !rec.dir.parent.existsSync() ? transient : const _PutBackResult(_PutBack.moved);
       }
-      _assertWritable(target);
-      _storeOf(target);
+      _assertThere(target);
       toDir = _assetsDir(target, p);
     } on NotebookException catch (e) {
       return _PutBackResult(_PutBack.transient, error: e);
@@ -8470,7 +8532,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void discardDeleted(DeletedPages deleted) {
     if (identical(_lastDeleted, deleted)) _lastDeleted = null;
     if (_undoing.containsKey(deleted)) return; // its Undo is copying from the set-aside
-    _held.remove(deleted);
+    // Once an exit has let go of the entry, recovery's copy is all there is: the bar
+    // that closes with the window doesn't take it along.
+    if (_held.remove(deleted)) _dropInRecovery(deleted, (_) => true);
     // What an Undo could not put back stays owed (retried in the session, named
     // at quit). `_assets` is trimmed only once the expiry has taken its list.
     final owes = deleted._assetsLeft.isNotEmpty;
@@ -10886,7 +10950,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final id in released) {
       await _promoteDuplicate(id);
     }
-    if (openHere) await _openFallback(_standalone);
+    if (openHere) await _openAfterRemoval('The folder was removed from Noted', path);
   }
 
   Future<StandaloneFolder> _openFolder(String path) async {
@@ -11935,7 +11999,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final id in released) {
       await _promoteDuplicate(id);
     }
-    if (openHere) await _openFallback(_standalone);
+    if (openHere) await _openAfterRemoval('The binder was removed from Noted', path);
+  }
+
+  // Opens another page after [done], which stands whatever this meets: a failure says so.
+  Future<void> _openAfterRemoval(String done, String path) async {
+    try {
+      await _openAtMost(_openFallback(_standalone), limit: _rollbackOpen);
+    } on Object catch (e) {
+      debugPrint('Opening a page after $path was removed failed: $e');
+      throw NotebookException(
+        '$done, but no other page could be opened. ${e is NotebookException ? e.message : '${describeError(_causeOf(e))}.'}',
+      );
+    }
   }
 
   /// Shows the cover of the available binder [path] instead of a page.
@@ -20456,6 +20532,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final last = _lastDeleted;
     if (last == null || last._location != path) return;
     _lastDeleted = null;
+    last._placeGone = true;
     _drainLater([for (final p in last.pages) p.id]);
   }
 
@@ -29380,8 +29457,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // At exit, pages a failed delete left only in memory ([_held]) are written
   // beside their place as exclusive copies, never over a file (the naming Undo
-  // uses). Where that fails, the user is asked before they are lost. False:
-  // the user chose to stay.
+  // uses), or else to recovery. Where both fail, the user is asked before they are
+  // lost. False: the user chose to stay.
   Future<bool> _saveHeldAtExit(Duration Function() left) async {
     // An Undo that is still running owns its pages; past the time limit they
     // count as not preserved.
@@ -29412,7 +29489,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (d._copied.contains(page.id) || d._restored.contains(page.id)) continue;
         String? copy;
         try {
-          _assertWritable(_undoLoc(d, page.id)); // a read-only place gets no file
+          _assertThere(_undoLoc(d, page.id)); // a read-only place gets no file
+          _assertSameBinder(d, _undoLoc(d, page.id));
           final st = _storeOf(_undoLoc(d, page.id));
           // A copy that lands after the time limit still counts as made.
           final write = d._copying[page.id] ??= () async {
@@ -29435,6 +29513,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           d._copied.add(page.id);
         }
       }
+      // Its place is away, or takes nothing: recovery keeps it, and writes it back once the
+      // place is there (after the next start, too).
+      for (final page in [...failed]) {
+        final more = left();
+        try {
+          final own = d._locationOfPage(page.id);
+          if (_binders.containsKey(own)) _assertSameBinder(d, own); // replay goes by the folder
+          final k = await _keepRollbackCopy(
+            _storeOrFolder(own),
+            page,
+            d._inRecovery[page.id],
+          ).timeout(more < _exitKeep ? _exitKeep : more);
+          if (k.gen != null) d._inRecovery[page.id] = k.gen!;
+          if (!k.durable) continue;
+          d._copied.add(page.id);
+          failed.remove(page);
+        } on Object catch (e) {
+          debugPrint('Keeping ${page.id} in recovery at exit failed: $e');
+        }
+      }
       if (failed.isNotEmpty) {
         final title = failed.map((p) => _titleOrUntitled(p.meta.title)).join(', ');
         if (!await _ask(UserQuestion.leaveAndLose, title)) return false;
@@ -29449,6 +29547,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     return true;
   }
+
+  // The least time recovery gets for a page at exit, after a place that didn't answer.
+  static const Duration _exitKeep = Duration(seconds: 2);
 
   // Set-aside folders of held entries at quit, by path: whether in place.
   final Map<String, bool> _exitOwed = {};
