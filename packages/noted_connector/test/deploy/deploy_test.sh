@@ -26,7 +26,8 @@ FAILED=0 COUNT=0
 mkdir "$ALL/bin"
 cp "$HERE/docker" "$ALL/bin/docker"
 # These two would only take time.
-printf '#!/bin/sh\n' > "$ALL/bin/sync"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ -z "${1:-}" ] || [ ! -f "$FAKE/dead-disk" ]\n' > "$ALL/bin/sync"
 printf '#!/bin/sh\n' > "$ALL/bin/sleep"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\n[ "$1" = "-${2:+s}" ] || :\ncase $1 in -s) cat "$FAKE/uname-s" ;; *) cat "$FAKE/uname-m" ;; esac\n' > "$ALL/bin/uname"
@@ -501,7 +502,7 @@ checks_each_part() {
 }
 nothing_is_installed() {
   fresh nothing
-  for command in check update backup replace-owner filing-on filing-off 'probe x' remove 'remove --volume noted-data-1'; do
+  for command in check update backup replace-owner filing-on filing-off 'probe x' 'forget-part x' remove 'remove --volume noted-data-1'; do
     # shellcheck disable=SC2086
     noted $command
     refuses 'Nothing is installed.'
@@ -1315,6 +1316,171 @@ another_disk_at_the_same_place() {
   noted check
   ends 0
 }
+# A backup to the folder $1 that is stopped with its part there. Then `install` was run.
+part_left_in() {
+  mkdir -p "$1"
+  if [ -z "${PART_AT:-}" ]; then
+    : > "$FAKE/calls"
+    noted backup --to "$1"
+    rm "$(a_backup "$1")"
+    PART_AT=$(grep -n 'work/manifest' "$FAKE/calls" | tail -n 1 | cut -d: -f1)
+  fi
+  echo "$PART_AT" > "$FAKE/kill"
+  noted backup --to "$1"
+  rm "$FAKE/kill"
+  part=noted-$(setting id).part
+  must 'a part is left' [ -s "$1/$part" ]
+  mv "$1" "$1-away"
+  noted install
+  ends 0
+  mv "$1-away" "$1"
+}
+# Runs the rest, and right before its first `rm` that is like $1 the disk at $T/disk goes
+# to $T/disk-a, and the one at $T/disk-b takes its place.
+disk_changes_at() {
+  echo "$1" > "$FAKE/change"
+  shift
+  mkdir -p "$T/bin2"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\nif [ -f "$FAKE/change" ]; then\n  read -r like < "$FAKE/change"\n  case "$*" in $like) /bin/rm "$FAKE/change"; mv "$FAKE/../disk" "$FAKE/../disk-a"; mv "$FAKE/../disk-b" "$FAKE/../disk" ;; esac\nfi\nexec /bin/rm "$@"\n' > "$T/bin2/rm"
+  chmod 755 "$T/bin2/rm"
+  REAL_PATH=$T/bin2:$REAL_PATH
+  noted "$@"
+  REAL_PATH=${REAL_PATH#*:}
+  must 'the disk was changed' is_gone "$FAKE/change"
+}
+change_back() {
+  mv "$T/disk" "$T/disk-b"
+  mv "$T/disk-a" "$T/disk"
+}
+gone_or_known() { [ ! -e "$1" ] || [ -s "$STATE/parts" ]; }
+nothing_is_left() {
+  must "nothing is left in ${1##*/}" is_equal "$(find "$1" -name 'noted-*' ! -name '*.tar' | wc -l | tr -d ' ')" 0
+}
+disk_changes_meanwhile() {
+  # Only there a directory that was entered stays the same one when it is moved.
+  [ -n "$ON_LINUX" ] || { echo '  only on Linux'; return; }
+  # Between the look at the mark and the delete.
+  installed change-delete
+  PART_AT=''
+  part_left_in "$T/disk"
+  mkdir "$T/disk-b"
+  disk_changes_at '*.part *.link' install
+  ends 0
+  change_back
+  must 'the part went, or is still known' gone_or_known "$T/disk/$part"
+  noted install
+  nothing_is_left "$T/disk"
+  must 'nothing is kept of it' is_gone "$STATE/parts"
+
+  # Before the mark is deleted. The other disk has a part and a mark of its own.
+  installed change-mark
+  PART_AT=''
+  part_left_in "$T/disk"
+  mv "$T/disk" "$T/disk-1"
+  part_left_in "$T/disk"
+  mv "$T/disk" "$T/disk-b"
+  mv "$T/disk-1" "$T/disk"
+  must 'both are known' is_equal "$(wc -l < "$STATE/parts" | tr -d ' ')" 4
+  disk_changes_at '*.disk' install
+  ends 0
+  nothing_is_left "$T/disk-a"
+  noted install
+  nothing_is_left "$T/disk"
+  must 'nothing is kept of them' is_gone "$STATE/parts"
+
+  # Before a mark is made. The other disk has a part and a mark of its own.
+  installed change-new-mark
+  PART_AT=''
+  part_left_in "$T/disk"
+  mv "$T/disk" "$T/disk-b"
+  mkdir "$T/disk"
+  disk_changes_at '*.disk' backup --to "$T/disk"
+  noted install
+  nothing_is_left "$T/disk"
+  change_back
+  noted install
+  nothing_is_left "$T/disk"
+  must 'nothing is kept of them' is_gone "$STATE/parts"
+
+  # Before the part is made, and before it is written. It is never on a disk without its mark.
+  for like in '*.part *.link' '*.part'; do
+    installed "change-write-$COUNT"
+    COUNT=$((COUNT + 1))
+    mkdir "$T/disk" "$T/disk-b"
+    echo "$PART_AT" > "$FAKE/kill"
+    disk_changes_at "$like" backup --to "$T/disk"
+    rm "$FAKE/kill"
+    nothing_is_left "$T/disk"
+    change_back
+    noted install
+    nothing_is_left "$T/disk"
+    must 'nothing is kept of it' is_gone "$STATE/parts"
+  done
+}
+disk_does_not_take_the_delete() {
+  installed dead-disk
+  PART_AT=''
+  part_left_in "$T/disk"
+  : > "$FAKE/dead-disk"
+  noted install
+  ends 0
+  says "A part of a backup is left in $T/disk, and the disk it is on isn't there or can't be written."
+  must 'the part is still known' [ -s "$STATE/parts" ]
+  rm "$FAKE/dead-disk"
+  # Nothing is there now, in the directory with the mark: that ends it.
+  noted install
+  ends 0
+  nothing_is_left "$T/disk"
+  must 'nothing is kept of it' is_gone "$STATE/parts"
+}
+one_disk_of_two_is_gone_for_good() {
+  installed two-disks
+  PART_AT=''
+  part_left_in "$T/disk-1"
+  mv "$T/disk-1" "$T/lost"
+  part_left_in "$T/disk-2"
+  mv "$T/disk-2" "$T/away"
+  cp "$STATE/parts" "$T/both"
+  must 'both are known' is_equal "$(wc -l < "$T/both" | tr -d ' ')" 4
+  mark=$(sed -n 1p "$T/both")
+  noted install
+  ends 0
+  never_says "rm '"
+  says "If that disk is gone for good: deploy/noted forget-part $mark"
+  says "If that disk is gone for good: deploy/noted forget-part $(sed -n 3p "$T/both")"
+  noted forget-part
+  ends 64
+  noted forget-part 0123456789abcdef
+  refuses 'No part of a backup is known by the mark 0123456789abcdef.'
+  must 'both are still known' cmp -s "$STATE/parts" "$T/both"
+  # Stopped at its one step.
+  mkdir "$T/bin2"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\ncase "$*" in *parts.new*) read -r pid < "$FAKE/pid"; kill -9 "$pid"; exit 1 ;; esac\nexec /bin/mv "$@"\n' > "$T/bin2/mv"
+  chmod 755 "$T/bin2/mv"
+  REAL_PATH=$T/bin2:$REAL_PATH
+  noted forget-part "$mark"
+  REAL_PATH=${REAL_PATH#*:}
+  must 'it was stopped' [ "$CODE" != 0 ]
+  must 'both are still known' cmp -s "$STATE/parts" "$T/both"
+  noted forget-part "$mark"
+  ends 0
+  says "Forgotten: the part of a backup in $T/disk-1. It wasn't deleted, and nothing will look for it again."
+  must 'the other is still known' is_equal "$(cat "$STATE/parts")" "$(sed -n 3,4p "$T/both")"
+  noted check
+  ends 1
+  says "A part of a backup is left in $T/disk-2."
+  never_says "$T/disk-1"
+  noted forget-part "$mark"
+  refuses "No part of a backup is known by the mark $mark."
+  mv "$T/away" "$T/disk-2"
+  noted install
+  ends 0
+  nothing_is_left "$T/disk-2"
+  must 'nothing is kept of it' is_gone "$STATE/parts"
+  must 'the lost one was not touched' [ -s "$T/lost/$part" ]
+}
 token_changed_before_a_stop() {
   installed token-stop
   IN="${TOKEN}2
@@ -1549,7 +1715,8 @@ backup_never_over_a_file restores restore_of_no_backup restore_without_a_volume 
 update_goes_back update_cannot_be_built update_with_a_full_disk image_is_gone removes removes_data_by_name
 check_after_a_stop filing_starts_the_server commands_without_a_volume docs_have_the_options states_are_as_the_script
 docker_does_not_say what_stays_is_said_or_not data_after_a_stopped_remove server_that_does_not_start_again
-a_look_that_says_nothing starts_only_what_it_stopped backup_part_on_another_disk another_disk_at_the_same_place token_changed_before_a_stop no_buildx backup_without_links
+a_look_that_says_nothing starts_only_what_it_stopped backup_part_on_another_disk another_disk_at_the_same_place
+disk_changes_meanwhile disk_does_not_take_the_delete one_disk_of_two_is_gone_for_good token_changed_before_a_stop no_buildx backup_without_links
 update_with_open_backups names_the_volume_before_it_fails sign_in_that_ended files_for_one_account
 failed_change failed_backup failed_update failed_restore failed_remove failed_remove_data
 stopped_install stopped_change

@@ -117,7 +117,16 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 | The server doesn't run again after it | Ends with 1 | The backup, whole; `install` goes on | `Backup verified. …` | server_that_does_not_start_again |
 | No volume | Refused | | `The volume with the connector's data is gone: …. Put a backup back: deploy/noted restore FILE` | commands_without_a_volume |
 | Stopped at any step | `install` starts the server and deletes the part | The backups before | `The last … was stopped. Putting the connector right.` | stopped_backup |
-| Stopped, and the disk of `--to` isn't there, or another one is mounted in its place | The next command that changes something says so, and deletes the part once the disk is back: the one that has the random mark written beside the part, in `noted-ID.disk` | The part, with the sign-in in it, and the mark | `A part of a backup is left in …, and the disk it is on isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install. If that folder is gone for good: rm '…'` | backup_part_on_another_disk, another_disk_at_the_same_place |
+| Stopped, and the disk of `--to` isn't there, or another one is mounted in its place | The next command that changes something says so, and deletes the part once the disk is back: the one that has the random mark written beside the part, in `noted-ID.disk` | The part, with the sign-in in it, and the mark | `A part of a backup is left in …, and the disk it is on isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install. If that disk is gone for good: deploy/noted forget-part …` | backup_part_on_another_disk, another_disk_at_the_same_place, one_disk_of_two_is_gone_for_good |
+| The disk changes, or goes, while the part or its mark is looked at, made, written or deleted | Each is done in the very directory that has the mark. The part is known until that directory has none and its disk has taken that | The part, when it wasn't deleted | The same, when the disk doesn't take the delete | disk_changes_meanwhile, disk_does_not_take_the_delete |
+
+## forget-part
+
+| State | Outcome | What is left | Message | Test |
+|---|---|---|---|---|
+| The part has this mark, and its disk isn't there | Forgets that one record; the others stay | The part, with the sign-in in it, on its disk: nothing looks for it again | `Forgotten: the part of a backup in …. It wasn't deleted, and nothing will look for it again. Whoever has that disk may have your OneDrive sign-in. If it turns up, delete ….part there.` | one_disk_of_two_is_gone_for_good |
+| No record has this mark, or its disk is there and the part was deleted now | Refused | The other records | `No part of a backup is known by the mark ….` | one_disk_of_two_is_gone_for_good |
+| Stopped | All records, or all but that one | The part | | one_disk_of_two_is_gone_for_good |
 
 ## restore
 

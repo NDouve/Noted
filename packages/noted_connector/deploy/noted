@@ -26,6 +26,7 @@ deploy/noted probe FOLDER        Checks filing on a scratch folder of your OneDr
 deploy/noted filing-on           Lets AIs you allow it file to inboxes, after the probe.
 deploy/noted filing-off
 deploy/noted backup [--to FOLDER]
+deploy/noted forget-part MARK    Gives up a part of a backup, on a disk that is gone for good.
 deploy/noted restore FILE
 deploy/noted update              Builds what is in this repository now and changes to it.
 deploy/noted replace-owner       Shows a new owner key and ends the old one.
@@ -48,8 +49,8 @@ misused() {
 # --- ending ---
 
 ECHO_OFF=
-# A backup that is being written.
-PART=
+# A backup that is being written, and the mark of its folder.
+PART='' PART_MARK=''
 # Docker's id of the server while a command has it stopped and it has to run again.
 RESUME=
 
@@ -972,33 +973,85 @@ mark_in() {
   esac
 }
 
-# Deletes the parts. One whose place isn't found by its mark stays known; with $1 that
-# isn't said.
+# Runs the rest in the folder $2 when that has the mark $1. The mark and the rest are of
+# the one directory that was entered, also when another disk is mounted there meanwhile.
+in_place() (
+  CDPATH='' cd -- "$2" 2> /dev/null && [ "$(mark_in .)" = "$1" ] || exit 1
+  shift 2
+  "$@"
+)
+
+# What runs in there. Only a disk that took it all the way answers [sync] well.
+no_part() { rm -f -- "noted-$ID.part" "noted-$ID.link" 2> /dev/null && sync . 2> /dev/null; }
+new_part() { rm -f -- "noted-$ID.part" "noted-$ID.link" && (set -C && : > "noted-$ID.part") 2> /dev/null; }
+write_part() { rm -f -- "noted-$ID.part" && (set -C && pack > "noted-$ID.part") 2> /dev/null; }
+make_mark() {
+  mark_in . && return
+  rm -f -- "noted-$ID.disk"
+  _mark=$(random)
+  (set -C && printf '%s\n' "$_mark" > "noted-$ID.disk") 2> /dev/null && sync && sync . 2> /dev/null && mark_in .
+}
+
+# The records are $1 from now on, all at once.
+keep_parts() {
+  if [ -n "$1" ]; then
+    printf '%s' "$1" > "$PARTS.new" && mv -f -- "$PARTS.new" "$PARTS"
+  else
+    rm -f -- "$PARTS"
+  fi
+}
+
+# Deletes the parts. One stays known until it was deleted, or found not to be there, in the
+# very directory that has its mark; with $1 that isn't said.
 clear_parts() {
   [ -f "$PARTS" ] || return 0
   _stay='' _done=''
   while IFS= read -r _mark && IFS= read -r _dir; do
     [ -n "$_mark" ] && [ -n "$_dir" ] || continue
-    if [ "$(mark_in "$_dir")" = "$_mark" ] \
-      && rm -f -- "$_dir/noted-$ID.part" "$_dir/noted-$ID.link" 2> /dev/null; then
-      _done="$_done$_dir
+    if in_place "$_mark" "$_dir" no_part; then
+      _done="$_done$_mark
+$_dir
 "
       continue
     fi
-    [ -n "${1:-}" ] || warn "A part of a backup is left in $_dir, and the disk it is on isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install. If that folder is gone for good: rm '$PARTS'"
+    [ -n "${1:-}" ] || warn "A part of a backup is left in $_dir, and the disk it is on isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install. If that disk is gone for good: deploy/noted forget-part $_mark"
     _stay="$_stay$_mark
 $_dir
 "
   done < "$PARTS"
   # The part is gone for good before it is forgotten, and its mark goes last.
   sync
-  if [ -n "$_stay" ]; then
-    printf '%s' "$_stay" > "$PARTS.new" && mv -f -- "$PARTS.new" "$PARTS"
-  else
-    rm -f -- "$PARTS"
-  fi || return 0
+  keep_parts "$_stay" || return 0
   sync
-  printf '%s' "$_done" | while IFS= read -r _dir; do rm -f -- "$_dir/noted-$ID.disk" 2> /dev/null; done
+  printf '%s' "$_done" | while IFS= read -r _mark && IFS= read -r _dir; do
+    in_place "$_mark" "$_dir" rm -f -- "noted-$ID.disk" 2> /dev/null
+  done
+}
+
+# Forgets one record, whose disk never comes back. The others stay.
+forget_part() {
+  { [ $# = 1 ] && [ -n "$1" ]; } || misused
+  preflight
+  open_state
+  load || fail 'Nothing is installed.'
+  # A part that can be deleted after all is.
+  clear_parts quietly
+  _stay='' _gone=''
+  if [ -f "$PARTS" ]; then
+    while IFS= read -r _mark && IFS= read -r _dir; do
+      if [ "$_mark" = "$1" ] && [ -z "$_gone" ]; then
+        _gone=$_dir
+        continue
+      fi
+      _stay="$_stay$_mark
+$_dir
+"
+    done < "$PARTS"
+  fi
+  [ -n "$_gone" ] || fail "No part of a backup is known by the mark $1."
+  keep_parts "$_stay" 2> /dev/null || fail "The settings can't be written to $STATE. Is the disk full? Free some space, then run this again."
+  sync
+  say "Forgotten: the part of a backup in $_gone. It wasn't deleted, and nothing will look for it again. Whoever has that disk may have your OneDrive sign-in. If it turns up, delete noted-$ID.part there."
 }
 
 # Makes the file PART for a backup in the folder $1, or ends. Called while the server
@@ -1008,24 +1061,18 @@ open_part() {
 '*) fail 'The name of this folder has a line break. Choose another folder.' ;; esac
   # The mark is on the disk before the record names it, and the record before the part. One
   # that is there already may be in the record.
-  if ! _mark=$(mark_in "$1"); then
-    _mark=$(random)
-    rm -f -- "$1/noted-$ID.disk"
-    { (set -C && printf '%s\n' "$_mark" > "$1/noted-$ID.disk") 2> /dev/null && sync; } || fail "This folder can't be written: $1"
-  fi
-  { { [ ! -f "$PARTS" ] || cat -- "$PARTS"; printf '%s\n' "$_mark" "$1"; } > "$PARTS.new"; } 2> /dev/null && mv -f -- "$PARTS.new" "$PARTS" && sync \
+  PART_MARK=$(CDPATH='' cd -- "$1" 2> /dev/null && make_mark) || fail "This folder can't be written: $1"
+  { { [ ! -f "$PARTS" ] || cat -- "$PARTS"; printf '%s\n' "$PART_MARK" "$1"; } > "$PARTS.new"; } 2> /dev/null && mv -f -- "$PARTS.new" "$PARTS" && sync \
     || fail "The settings can't be written to $STATE. Is the disk full? Free some space, then run this again."
   # Nobody else has this name while the lock is held.
   PART=$1/noted-$ID.part
-  rm -f -- "$PART" "$1/noted-$ID.link"
-  (set -C && : > "$PART") 2> /dev/null || fail "This folder can't be written: $1"
+  in_place "$PART_MARK" "$1" new_part || fail "This folder can't be written: $1"
   is_private "$PART" - || fail "Others could open a backup in $1, and it holds your OneDrive sign-in. Choose a folder that keeps rights."
   ln -- "$PART" "$1/noted-$ID.link" 2> /dev/null || fail "The disk of $1 keeps no links, which a backup needs. Choose a folder on another disk."
   rm -f -- "$1/noted-$ID.link"
 }
 
 drop_part() {
-  rm -f -- "$PART" "${PART%.part}.link"
   PART=
   clear_parts quietly
 }
@@ -1034,9 +1081,8 @@ drop_part() {
 make_backup() {
   [ -n "$PART" ] || open_part "$1"
   BACKUP=$1/noted-$(date -u +%Y%m%dT%H%M%SZ).tar
-  rm -f -- "$PART"
   _whole=
-  if (set -C && pack > "$PART") 2> /dev/null && sync && pack 2> /dev/null | cmp -s - "$PART"; then
+  if in_place "$PART_MARK" "$1" write_part && sync && pack 2> /dev/null | cmp -s - "$PART"; then
     # Never over a file: a link fails where there is one.
     if ln -- "$PART" "$BACKUP" 2> /dev/null; then _whole=yes; fi
   fi
@@ -1307,6 +1353,7 @@ case $_command in
   filing-on) filing on "$@" ;;
   filing-off) filing off "$@" ;;
   backup) backup "$@" ;;
+  forget-part) forget_part "$@" ;;
   restore) restore "$@" ;;
   update) update "$@" ;;
   replace-owner) replace_owner "$@" ;;

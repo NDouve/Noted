@@ -110,6 +110,6 @@ To stop: `sudo deploy/noted filing-off`.
 | change the address, the app id, the port or the tunnel | `sudo deploy/noted install --change` with `--address`, `--app-id`, `--port` or `--proxy tunnel` |
 | take it away | `sudo deploy/noted remove`, which says what stays and how to delete it |
 
-A backup holds your OneDrive sign-in: whoever has it can read, change and delete all your files there. If one to another disk was stopped halfway, a part of it stays there until you connect that disk and run `sudo deploy/noted install`; `check` says so until then.
+A backup holds your OneDrive sign-in: whoever has it can read, change and delete all your files there. If one to another disk was stopped halfway, a part of it stays there until you connect that disk and run `sudo deploy/noted install`; `check` says so until then. If that disk is gone for good, `install` says how to give up that one part.
 
 If a command was stopped halfway, or anything is off: `sudo deploy/noted install`. Do it too when the computer went off or restarted during a backup or an update: the connector may stay stopped until then.
