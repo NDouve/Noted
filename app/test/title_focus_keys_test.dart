@@ -21,8 +21,9 @@ void main() {
     await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await t.sendKeyEvent(LogicalKeyboardKey.keyN);
     await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-    // The new page is written and opened in real time.
-    for (var i = 0; i < 15 && w.nb.currentId == w.first; i++) {
+    // The new page is written and opened in real time, after the rename is saved:
+    // about 15 turns here, more on a slow disk.
+    for (var i = 0; i < 100 && w.nb.currentId == w.first; i++) {
       await w.settle(t);
     }
   }
@@ -49,6 +50,36 @@ void main() {
     final open = w.nb.currentId;
     await w.close(t);
     expect(open, isNot(w.first), reason: 'Ctrl+N made a new page');
+  });
+
+  testWidgets('Ctrl+N pressed while the new title is being saved makes the page after it', (t) async {
+    final w = await ShellWorld.open(t);
+    await t.tap(title);
+    final release = Completer<void>();
+    late Future<void> held;
+    await t.runAsync(() async {
+      held = w.nb.folderLocks.run(w.nb.store.directory, () => release.future);
+    });
+    await t.enterText(title, 'Named');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle(t);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    final handled = await t.sendKeyEvent(LogicalKeyboardKey.keyN);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await w.settle(t);
+    final during = w.nb.currentId;
+    release.complete();
+    await t.runAsync(() => held);
+    for (var i = 0; i < 100 && w.nb.currentId == w.first; i++) {
+      await w.settle(t);
+    }
+    final open = w.nb.currentId;
+    final name = w.nb.pageTitleOf(w.first);
+    await w.close(t);
+    expect(handled, isTrue);
+    expect(during, w.first, reason: 'the save was still held');
+    expect(open, isNot(w.first), reason: 'Ctrl+N made a new page');
+    expect(name, 'Named');
   });
 
   testWidgets('Ctrl+N works after a click on a toolbar tab from the title', (t) async {
@@ -100,7 +131,7 @@ void main() {
       await t.testTextInput.receiveAction(TextInputAction.done);
       await w.settle(t);
       await ctrlN(t, w);
-      for (var i = 0; i < 15 && w.nb.cover != null; i++) {
+      for (var i = 0; i < 100 && w.nb.cover != null; i++) {
         await w.settle(t);
       }
       final cover = w.nb.cover;
