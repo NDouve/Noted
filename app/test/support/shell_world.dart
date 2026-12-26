@@ -71,6 +71,9 @@ class ShellWorld {
         PageStore(Directory('${dir.path}/pages')..createSync()),
         modules == null ? buildModules() : modules(settings),
         saveDelay: saveDelay,
+        // The frames' clock runs faster than the disk: with the app's 5 s, a slow save
+        // on leaving a page brings up the question about unsaved changes.
+        leaveSaveLimit: const Duration(minutes: 10),
         bindersFile: picker == null ? null : File('${dir.path}/app/binders.json'),
         attachmentPicker: picker,
       );

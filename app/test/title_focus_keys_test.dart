@@ -33,6 +33,9 @@ void main() {
     final said = <String?>{};
     for (var i = 0; i < 100 && w.nb.currentId == w.first; i++) {
       await w.settle(t);
+      for (final e in find.descendant(of: find.byType(AlertDialog), matching: find.byType(Text)).evaluate()) {
+        said.add('dialog: ${(e.widget as Text).data}');
+      }
       for (final e in find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)).evaluate()) {
         said.add((e.widget as Text).data);
       }
