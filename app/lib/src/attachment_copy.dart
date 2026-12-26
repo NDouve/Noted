@@ -277,13 +277,19 @@ Future<SetAside> setAsideDamaged(File file, ContentIdentity found, {Coordination
   var leftAt = name;
   try {
     attachmentBeforeSetAsideHook?.call(aside);
-    if (await moveExclusive(file.path, aside, expect: expect) == MoveOutcome.moved) {
+    // Unknown is a move too: the file has left its name, and what is at the
+    // aside's name is checked below.
+    final moved = await moveExclusive(file.path, aside, expect: expect);
+    if (moved == MoveOutcome.moved || moved == MoveOutcome.unknown) {
       leftAt = asideName;
       attachmentAfterSetAsideHook?.call(aside);
       if (await ContentIdentity.ofFile(aside) == found) return (name: asideName, leftAt: asideName);
       // Something else was at the path when it was moved: not the file that
-      // was checked. Put it back where it was if that is free.
-      if (await moveExclusive(aside, file.path, expect: expect) == MoveOutcome.moved) leftAt = name;
+      // was checked. Put it back where it was if that is free. After a lost
+      // answer it is another writer's file at the aside's name: it stays.
+      if (moved == MoveOutcome.unknown) return (name: null, leftAt: leftAt);
+      final back = await moveExclusive(aside, file.path, expect: expect);
+      if (back == MoveOutcome.moved || back == MoveOutcome.unknown) leftAt = name;
       return (name: null, leftAt: leftAt);
     }
   } on FileSystemException catch (e) {
@@ -384,7 +390,7 @@ Future<String?> keepGoodCopy(Directory dir, String name, Uint8List bytes) async 
 /// but a `<fileName>.damaged-…` or `<fileName>.kept-…` file now holds
 /// [hash] at [size] bytes (for instance an in-place writer that was
 /// mid-write when the file was set aside, and finished). The copy is moved
-/// with [publishExclusive], never over anything. Returns whether one was put
+/// with [publishForAnswer], never over anything. Returns whether one was put
 /// back.
 Future<bool> restoreKeptCopy(
   Directory dir,
@@ -409,7 +415,10 @@ Future<bool> restoreKeptCopy(
         notDownloaded?.add(e.path); // not used while it is not here
         continue;
       }
-      if (c.state == AttachmentState.ok && await publishExclusive(e, target)) return true;
+      // Unknown: something is at the name now, and the caller reads it.
+      if (c.state == AttachmentState.ok && await publishForAnswer(e, target) != PublishAnswer.taken) {
+        return FileSystemEntity.typeSync(target, followLinks: false) != FileSystemEntityType.notFound;
+      }
     }
   } on StorageBusy catch (e) {
     debugPrint('The folder is busy; not looking for a kept copy of $fileName: $e');
@@ -424,7 +433,7 @@ String _baseName(String path) => path.split(RegExp(r'[\\/]')).last;
 
 int _counter = 0;
 
-/// Replaces [publishExclusive] in tests (for instance to throw as a volume
+/// Replaces the publish in tests (for instance to throw as a volume
 /// without hard links does).
 @visibleForTesting
 Future<bool> Function(File tmp, String target)? attachmentPublishHook;
@@ -578,7 +587,13 @@ Future<void> sweepAttachmentLeftovers(
             r.notDownloaded.add(target);
             continue;
           }
-          if (await publishExclusive(f, target, expect: check)) continue;
+          final answer = await publishForAnswer(f, target, expect: check);
+          if (answer == PublishAnswer.landed) continue;
+          // Gone from here without an answer: it is at the target, or was.
+          if (answer == PublishAnswer.unknown && !await f.exists()) {
+            r.keptAside.add(target);
+            continue;
+          }
         }
         if (FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.file &&
             await sameContent(f, File(target))) {
@@ -1035,8 +1050,9 @@ Future<void> _streamCopy(File src, File dst) async {
 /// Publishes [tmp] as [target], never over anything: a hard link (or the
 /// platform's exclusive move), and where the volume has no hard links the
 /// target is created exclusively and filled from [tmp], which is then left
-/// where it is (the caller removes it). Returns false when something is at
-/// [target] already.
+/// where it is (the caller removes it). Returns false when something else is at
+/// [target], also when [tmp] may have been there before it: the caller judges
+/// the file there by its content, and never publishes again under another name.
 Future<bool> publishAttachment(File tmp, String target, {CoordinationCheck? expect}) async =>
     (await _publishDetailed(tmp, target, expect: expect)).published;
 
@@ -1052,9 +1068,21 @@ Future<_Published> _publishDetailed(File tmp, String target, {CoordinationCheck?
   try {
     final hook = attachmentPublishHook;
     return (
-      published: await (hook != null ? hook(tmp, target) : publishExclusive(tmp, target, expect: expect)),
+      published: hook != null
+          ? await hook(tmp, target)
+          : switch (await publishForAnswer(tmp, target, expect: expect)) {
+              PublishAnswer.landed => true,
+              PublishAnswer.taken => false,
+              PublishAnswer.unknown =>
+                FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound
+                    ? throw PublicationUnconfirmed(target)
+                    : false,
+            },
       copied: false,
     );
+  } on PublicationUnconfirmed {
+    // Nothing is seen there: a failure, and never filled in by the way below.
+    throw FileSystemException('The file may have been written', target);
   } on StorageBusy {
     // The folder refused the call: nothing was written, and a refusal is not a
     // volume without hard links, so the create-and-fill below never runs on it

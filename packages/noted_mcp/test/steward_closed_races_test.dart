@@ -10,6 +10,8 @@ import 'package:dart_mcp/client.dart';
 import 'package:dart_mcp/stdio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'closed_test.dart' show readLog, token;
@@ -134,6 +136,27 @@ void main() {
       expect(readPage(File(pagePath(free)).readAsStringSync()).meta.title, 'Fresh');
       expect(strays(), isEmpty);
     });
+
+    for (final throws in [true, false]) {
+      test('a new page whose publish lands and then ${throws ? 'fails' : 'finds it there'} is made once', () async {
+        addTearDown(() {
+          debugPublishAsAndroid = null;
+          nonLinkPublisher = null;
+        });
+        debugPublishAsAndroid = true;
+        nonLinkPublisher = (from, to, hook, {bool retainLink = false}) {
+          hook?.call();
+          File(from).renameSync(to);
+          return throws ? throw const FileSystemException('lost', null, OSError('', 64)) : false;
+        };
+        final r = await createPage([taken, free]);
+        expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+        expect((r as AiLinkStewardDone).result['page'], taken);
+        expect(readPage(File(pagePath(taken)).readAsStringSync()).meta.title, 'Fresh');
+        expect(File(pagePath(free)).existsSync(), isFalse, reason: 'no second page');
+        expect(strays(), isEmpty);
+      });
+    }
 
     test('a name taken at the retry too is refused busy: nothing is overwritten and no file is left over', () async {
       File('$trips/$taken.canvas').writeAsStringSync('theirs, written by a sync client');

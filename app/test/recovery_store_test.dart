@@ -11,8 +11,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'support/held_file.dart';
+import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 
@@ -1934,6 +1937,54 @@ void main() {
       );
       expect(await other.writeLandedMark(e, done), LandedMarkOutcome.failed);
       expect(publishes, 1);
+      expect(e.file.readAsStringSync(), text);
+    });
+
+    test('nor is one that came after a mark whose publish landed and said that the name was taken', () async {
+      final (_, e) = await one();
+      final s = store();
+      expect(await s.writeLandedMark(e, settle), LandedMarkOutcome.published);
+      final text = e.file.readAsStringSync();
+      expect(await s.writeLandedMark(e, null), LandedMarkOutcome.published);
+      final sent = loseNextPublish((to) => to == e.file.path, Lost.replaced, saysTaken: true, newer: (_) => text);
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.failed);
+      expect(sent, hasLength(1));
+      expect(e.file.readAsStringSync(), text);
+    });
+
+    for (final (lost, saysTaken) in [(Lost.landed, false), (Lost.landed, true), (Lost.notLanded, false)]) {
+      test('a mark whose publish ${lost.name}, ${saysTaken ? 'says taken' : 'throws'}: there once', () async {
+        final (_, e) = await one();
+        final sent = loseNextPublish((to) => to == e.file.path, lost, saysTaken: saysTaken);
+        expect(await store().writeLandedMark(e, settle), LandedMarkOutcome.published);
+        expect(sent, hasLength(lost == Lost.landed ? 1 : 2));
+        final l = await store().list();
+        expect(l.entries.single.landed, isNotNull);
+        expect(l.problems, isEmpty);
+      });
+    }
+
+    test('nor is one that came after a mark whose publish landed and failed', () async {
+      final (_, e) = await one();
+      final s = store();
+      expect(await s.writeLandedMark(e, settle), LandedMarkOutcome.published);
+      final text = e.file.readAsStringSync();
+      expect(await s.writeLandedMark(e, null), LandedMarkOutcome.published);
+      addTearDown(() => debugPublishAsAndroid = nonLinkPublisher = null);
+      debugPublishAsAndroid = true;
+      var publishes = 0;
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+        hook?.call();
+        final file = to == e.file.path && !from.contains('.cas-');
+        if (file) publishes++;
+        if (File(to).existsSync()) return false;
+        File(from).renameSync(to);
+        if (!file || publishes > 1) return true;
+        File(to).writeAsStringSync(text);
+        throw const FileSystemException('lost', null, OSError('', 64));
+      };
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.failed);
+      expect(publishes, 1, reason: 'never tried over the newer one');
       expect(e.file.readAsStringSync(), text);
     });
 
