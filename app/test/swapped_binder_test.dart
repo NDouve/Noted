@@ -143,17 +143,12 @@ void main() {
     expect(inFolder(work, box), isFalse);
   });
 
-  for (final (what, thenOther, shown) in [('only its own binder', false, false), ('its own binder, then the other one', true, false), ('its own binder, after the swap was shown,', false, true)]) {
+  for (final (what, thenOther) in [('only its own binder', false), ('its own binder, then the other one', true)]) {
     test('removed after the swap, then $what opened where it is now: the kept box is saved there', () async {
       final box = boxThenSwap();
       // Changed there meanwhile: both changes are in it afterwards.
       final file = File('$far/$page.canvas'), theirs = readPage(file.readAsStringSync());
       file.writeAsStringSync(writePage(theirs.withMeta(theirs.meta.withTitle('Theirs'))));
-      if (shown) {
-        await nb.checkBinderFile('$work/$binderFileName');
-        await nb.afterHoldForTest(work);
-        expect(nb.binders.single.hold, BinderHold.otherBinder, reason: 'set-up');
-      }
       await nb.removeBinder(nb.binders.single.path);
       expect(await isKept(box), isTrue, reason: 'set-up');
       await nb.addBinder(far);
@@ -167,6 +162,31 @@ void main() {
       expect(nb.recoveryDamaged, isEmpty);
     });
   }
+
+  test('removed after the swap was shown: its own binder opened elsewhere takes nothing, the folder added again gets the box (0184)', () async {
+    final box = boxThenSwap();
+    await nb.checkBinderFile('$work/$binderFileName');
+    await nb.afterHoldForTest(work);
+    expect(nb.binders.single.hold, BinderHold.otherBinder, reason: 'set-up');
+    await nb.removeBinder(nb.binders.single.path);
+    Future<List<(String, String)>> entries() async => [for (final e in (await nb.recoveryStoreForTest!.list()).entries) (e.folder, e.gen)];
+    final before = await entries();
+    expect(before, hasLength(1), reason: 'set-up');
+    await nb.addBinder(far);
+    await nb.recoverNowForTest();
+    await nb.flush();
+    expect(await entries(), before, reason: 'the entry was taken to another folder');
+    expect(inFolder(far, box), isFalse);
+    expect(nb.recoveryDamaged.single.reason, contains('If its folder is still there, add it again to save them there'));
+    // Out of the list first: while the page is listed there, the edits wait.
+    await nb.removeBinder(nb.binders.single.path);
+    await nb.addBinder(work);
+    await nb.recoverNowForTest();
+    await nb.flush();
+    expect(inFolder(work, box), isTrue);
+    expect(inFolder(far, box), isFalse);
+    expect(await isKept(box), isFalse);
+  });
 
   test('its own binder opened from a copy while the old folder still holds it: nothing moves, and the row says so', () async {
     final box = nb.current!.createBoxAt(const Bounds(40, 40, 0, 0)).id;
