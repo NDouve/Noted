@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:ffi' hide Size;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -24,8 +25,46 @@ import 'support/real_io.dart';
 // replaced during a write (R-4), the Delete… confirmation, the retire after
 // Undo, a stale binder in memory, the bounded settle, and the missing cases.
 
+// Maps [folder] to a free drive letter, as `subst` does, without starting a
+// program. Gives the drive's root and what takes the mapping away again.
+(String, void Function()) _substDrive(String folder) {
+  final k32 = DynamicLibrary.open('kernel32.dll');
+  final drives = k32.lookupFunction<Uint32 Function(), int Function()>('GetLogicalDrives');
+  final define = k32.lookupFunction<
+    Int32 Function(Uint32, Pointer<Uint16>, Pointer<Uint16>),
+    int Function(int, Pointer<Uint16>, Pointer<Uint16>)
+  >('DefineDosDeviceW');
+  final alloc = k32.lookupFunction<Pointer<Uint16> Function(Uint32, IntPtr), Pointer<Uint16> Function(int, int)>('LocalAlloc');
+  final free = k32.lookupFunction<IntPtr Function(Pointer<Uint16>), int Function(Pointer<Uint16>)>('LocalFree');
+  bool call(int flags, String name, String target) {
+    final a = alloc(0x40, (name.length + 1) * 2);
+    final b = alloc(0x40, (target.length + 1) * 2);
+    a.asTypedList(name.length).setAll(0, name.codeUnits);
+    b.asTypedList(target.length).setAll(0, target.codeUnits);
+    try {
+      return define(flags, a, b) != 0;
+    } finally {
+      free(a);
+      free(b);
+    }
+  }
+
+  final used = drives();
+  var i = 25;
+  while (i > 2 && used & (1 << i) != 0) {
+    i--;
+  }
+  final name = '${String.fromCharCode(65 + i)}:';
+  final target = folder.replaceAll('/', r'\');
+  expect(used & (1 << i), 0, reason: 'a free drive letter');
+  expect(call(0, name, target), isTrue, reason: 'mapped');
+  // Remove exactly this definition.
+  return ('$name\\', () => expect(call(2 | 4, name, target), isTrue, reason: 'unmapped'));
+}
+
 void main() {
   late Directory root;
+  void Function()? unmap;
   late Directory data;
   late Notebook nb;
   late AiAccessService service;
@@ -58,6 +97,8 @@ void main() {
     await nb.flush();
     nb.dispose();
     service.dispose();
+    unmap?.call();
+    unmap = null;
     await deleteTestFolder(root);
   });
 
@@ -930,6 +971,115 @@ void main() {
       expect((r as AiLinkError).code, isNot(AiLinkCode.badCode), reason: 'blocked while unreadable, never every code refused');
       expect((await tool(code, 'steward_info')).ok, isTrue);
     });
+
+    // Codex R-1: what a listing showed of a page's file is never dropped by a
+    // later one. Each refusal is busy, never a binder without the page.
+    Future<String> olderCode() async {
+      final (box, _) = await olderBox();
+      final code = await nb.connectSteward(box, 'New');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.flush();
+      return code;
+    }
+
+    Future<void> expectBusy(String code) async {
+      final r = await tool(code, 'steward_info');
+      NotebookSteward.filesListedHookForTest = null;
+      NotebookSteward.stewardPageReadHookForTest = null;
+      expect(r, isA<AiLinkError>(), reason: 'never answered without the page');
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+    }
+
+    test('R-1: a page registered at a conflict-copy name, gone between listing and read: busy', () async {
+      final code = await olderCode();
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      final copy = pageFile(home).renameSync('$binderPath/$home-conflict-0123abcd.canvas');
+      await nb.reopenForTest(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      expect(nb.registeredPathForTest(home), endsWith('$home-conflict-0123abcd.canvas'));
+      final away = '${root.path}/away.bin';
+      NotebookSteward.filesListedHookForTest = (folder) async {
+        if (copy.existsSync()) copy.renameSync(away);
+      };
+      await expectBusy(code);
+      File(away).renameSync(copy.path);
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+    });
+
+    // '-' lists before '.canvas' and '.s' after it (NTFS order).
+    for (final (order, suffix) in [('before', '-conflict-0123abcd'), ('after', '.sync-conflict-20261225-000000-ABCDEFG')]) {
+      test('R-1: the own file and a copy listed $order it both gone in one pass: busy', () async {
+        final code = await olderCode();
+        final f = pageFile(home);
+        final copy = f.copySync('$binderPath/$home$suffix.canvas');
+        final away = '${root.path}/away.bin';
+        NotebookSteward.filesListedHookForTest = (folder) async {
+          if (copy.existsSync()) copy.deleteSync();
+          if (f.existsSync()) f.renameSync(away);
+        };
+        await expectBusy(code);
+        File(away).renameSync(f.path);
+        expect((await tool(code, 'steward_info')).ok, isTrue);
+      });
+    }
+
+    test('R-1: a copy gone at the first listing, the own file gone before the second: busy', () async {
+      final code = await olderCode();
+      final f = pageFile(home);
+      final copy = f.copySync('$binderPath/$home-conflict-0123abcd.canvas');
+      final away = '${root.path}/away.bin';
+      var listings = 0;
+      NotebookSteward.filesListedHookForTest = (folder) async {
+        if (++listings != 1) return;
+        copy.deleteSync();
+        NotebookSteward.stewardPageReadHookForTest = (phase) async {
+          if (phase == 'reading' && f.existsSync()) f.renameSync(away);
+        };
+      };
+      await expectBusy(code);
+      expect(listings, greaterThan(1));
+      File(away).renameSync(f.path);
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+    });
+
+    // Codex R-8: the path of a binder at a drive root ends in a separator.
+    Future<String> onDriveRoot() async {
+      final folder = await Directory('${root.path}/Drive').create();
+      final (drive, remove) = _substDrive(folder.path);
+      unmap = remove;
+      binderPath = (await nb.addBinder(drive)).path;
+      expect(binderPath, drive);
+      await nb.setBinderAiAccess(binderPath, AiAccess.open);
+      home = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      return olderCode();
+    }
+
+    test('R-8: a binder at a drive root: a readable steward page is read, not unreadable', () async {
+      final code = await onDriveRoot();
+      await nb.reopenForTest(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+    }, skip: !Platform.isWindows);
+
+    test('R-8: a binder at a drive root: a registered conflict-copy page that disappears: busy', () async {
+      final code = await onDriveRoot();
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      final copy = pageFile(home).renameSync('$binderPath$home-conflict-0123abcd.canvas');
+      await nb.reopenForTest(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      expect(nb.registeredPathForTest(home), endsWith('$home-conflict-0123abcd.canvas'));
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final away = '${root.path}/away.bin';
+      NotebookSteward.filesListedHookForTest = (folder) async {
+        if (copy.existsSync()) copy.renameSync(away);
+      };
+      await expectBusy(code);
+      File(away).renameSync(copy.path);
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+    }, skip: !Platform.isWindows);
 
     test('D: a page being removed that can\'t be read refuses, even after the box was retired', () async {
       final (box, _) = await olderBox();
