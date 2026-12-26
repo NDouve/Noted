@@ -23,7 +23,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, d
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
 import 'support/notebook_folder.dart';
-import 'support/real_io.dart' show realIoScale;
+import 'support/real_io.dart' show realIoScale, realIoUntil;
 
 import 'support/trouble_world.dart' show FailStore, accessDenied, until;
 
@@ -3977,11 +3977,7 @@ void main() {
         throw const FileSystemException('refused');
       };
       await folderBack(t.nb, t.file, t.bytes);
-      final end = DateTime.now().add(const Duration(seconds: 30) * realIoScale);
-      while ((tried == 0 || t.nb.isBusy(t.a)) && DateTime.now().isBefore(end)) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
-      expect((tried > 0, t.nb.isBusy(t.a)), (true, false));
+      await realIoUntil(() => tried > 0 && !t.nb.isBusy(t.a), 'the pass to give the page back');
       final asked = <UserQuestion>[];
       t.nb.questioner = (q, title) async {
         asked.add(q);
