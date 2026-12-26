@@ -1451,6 +1451,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return job();
   }
 
+  // The binder ids of the folders whose binder is being taken out of the list, or
+  // was: what the removal still writes goes only into that binder.
+  final Map<String, String> _removedIds = {};
+
   // G2, inside a turn at [s]'s folder: reads and parses its binder file. Throws
   // for another binder (and holds the folder) and, without holding it, for a
   // file that isn't there or can't be read now (the watcher decides). This
@@ -1474,7 +1478,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // missing (no hold; the watcher looks soon). [BinderVerdict.none]: nothing
   // to check (no recorded id, a pull-only or away folder).
   Future<BinderVerdict> _classifyLocked(BinderSection s) async {
-    final want = _binderIds[_key(s.path)];
+    // While the binder is being removed its id is in [_removedIds] only.
+    final want = _binderIds[_key(s.path)] ?? _removedIds[_key(s.path)];
     if (want == null || s.missing || _pullOnly(s.path)) return BinderVerdict.none;
     final file = _binderStore(Directory(s.path)).file;
     await syncHook?.call('binder-gate', file.path);
@@ -3552,6 +3557,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // is taken out of the list. An entry itself names only its folder, so after a
   // restart this isn't known.
   final Map<String, ({String id, String title})> _keptForBinder = {};
+
+  // The titles of the binders in [_goneBinders], also once they are listed again.
+  final Map<String, String> _goneTitles = {};
+
+  // The edits kept for the folder [key] so far are those of binder [id], unless
+  // they are another one's.
+  void _noteKeptFor(String key, String id) {
+    for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[]) {
+      if (_key(e.folder) == key) _keptForBinder.putIfAbsent(e.gen, () => (id: id, title: _goneTitles[id] ?? _folderName(e.folder)));
+    }
+  }
 
   // The binder that [e] was kept for, when its folder now holds another one: the
   // edits never go into that.
@@ -12097,6 +12113,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Before the first await, so a pass that runs meanwhile sees it. A binder
     // with no known id records nothing.
     final binderId = _binderIds.remove(_key(path));
+    // What is still written for it is checked against its id all the same.
+    if (binderId != null) _removedIds[_key(path)] = binderId;
     final addedRemoved = binderId != null && recordRemoved && !_removedBinders.contains(binderId);
     if (binderId != null && recordRemoved) _markRemoved(binderId);
     final ids = [for (final e in _loc.entries) if (e.value == path) e.key];
@@ -12109,6 +12127,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // close failed): put back exactly what this call changed.
         if (identical(_binders[path], section)) {
           if (binderId != null) _binderIds[_key(path)] = binderId;
+          _removedIds.remove(_key(path));
           if (addedRemoved) _removedBinders.remove(binderId);
         }
         rethrow;
@@ -12145,13 +12164,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _syncWatchers();
     if (goneId != null) {
       _goneBinders[goneId] = path;
-      // Not when the folder was seen to hold another binder already: the user was
-      // told that the edits are saved there if the folder is added again (0184).
-      if (section._hold != BinderHold.otherBinder) {
-        for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[]) {
-          if (_key(e.folder) == _key(path)) _keptForBinder.putIfAbsent(e.gen, () => (id: goneId, title: section.title));
-        }
-      }
+      _goneTitles[goneId] = section.title;
+      _noteKeptFor(_key(path), goneId);
     }
     if (movedTo != null) await _keptFollow(path, movedTo);
     await _saveSettings();
@@ -13089,6 +13103,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (_disposed || !identical(_binders[path], s)) return;
     if (old != null) _binderIds.remove(key);
+    // The user gives this binder what was kept for the one before it.
+    _keptForBinder.removeWhere((gen, of) => of.id == old && (_recovery?.indexEntries.any((e) => e.gen == gen && _key(e.folder) == key) ?? false));
     _recordBinderId(path, other);
     await _saveSettings();
     await _reopenBinder(path);
@@ -13146,6 +13162,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final recorded = _binderIds[key];
     if (recorded != null && recorded != binder.id) return false;
     final changed = recorded != binder.id;
+    // Edits kept for the folder since its last binder was removed are that one's.
+    final last = _removedIds.remove(key);
+    if (last != null) _noteKeptFor(key, last);
     _binderIds[key] = binder.id;
     final cleared = _removedBinders.remove(binder.id);
     // A found add being made at [path] remembers what it took out of the
@@ -20013,7 +20032,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     };
     if (away && listed != null && !_pullOnly(loc ?? e.folder) && isKeptEdit(e) && !_superseded.containsKey(e.gen)) {
       _saidApart.add(key);
-      _replayProblems[key] = (path: _entryPath(e), why: _apartWhy(loc ?? e.folder, listed, loc == null ? 'is not in the sidebar. Add that folder again to save them there' : "isn't available"), line: null, transient: true);
+      _replayProblems[key] = (path: _entryPath(e), why: _apartWhy(loc ?? e.folder, listed, loc == null ? 'is not in the sidebar. If its folder is still there, add it again to save them there; if not, select this row to read them and save a copy elsewhere' : "isn't available"), line: null, transient: true);
     } else if (_saidApart.remove(key)) {
       _replayProblems.remove(key);
     }
@@ -20087,7 +20106,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (id != null) await adoptUnlistedPageFile(u.path, id);
     if (id == null || at == null || _pathId[_key(u.path)] != id) throw const NotebookException("That file can't be opened now.");
     await open(id); // replays what is kept for it
-    return 'This is the version in ${_placeLabel(at)}. Noted shows it until it closes; nothing was deleted.';
+    return 'Showing the version in ${_placeLabel(at)} until Noted closes.';
   }
 
   /// Whether [openKept] can show the edits that the "Can't open" row of [path] is
@@ -20367,7 +20386,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         path: path,
         why:
             'the edits are for the binder ${of.title}, and its folder now holds another binder. '
-            'Open the binder ${of.title} from where it is now to save them there',
+            'If the binder ${of.title} is in another folder now, open that to save them there; if not, select this '
+            'row to read them and save a copy elsewhere',
         line: null,
         transient: true,
       );

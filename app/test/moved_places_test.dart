@@ -143,7 +143,7 @@ void main() {
       expect(boxes(job, p), 0);
       expect(kept(), 1);
       final row = nb.recoveryDamaged.single;
-      expect(row.reason, contains('the edits wait for the folder Work, which is not in the sidebar. Add that folder again to save them there.'));
+      expect(row.reason, contains('the edits wait for the folder Work, which is not in the sidebar. If its folder is still there, add it again to save them there; if not, select this row to read them and save a copy elsewhere.'));
       expect(nb.canOpenKept(row.path), isTrue);
       nb.dispose();
     });
@@ -205,7 +205,7 @@ void main() {
     expect(File('$work/$p.canvas').existsSync(), isFalse, reason: 'the other binder got the page');
     expect(kept(), 1);
     final row = nb.recoveryDamaged.single;
-    expect(row.reason, contains('the edits are for the binder Work, and its folder now holds another binder. Open the binder Work'));
+    expect(row.reason, contains('the edits are for the binder Work, and its folder now holds another binder. If the binder Work is in another folder now, open that to save them there; if not, select this row to read them and save a copy elsewhere'));
     // They can be read, and stay so.
     await nb.openKept(row.path);
     await nb.recoverNowForTest();
@@ -292,7 +292,7 @@ void main() {
     await nb.recoverNowForTest();
     expect(kept(), 1, reason: 'the page of One is shown');
     final row = nb.unreadable.singleWhere((u) => nb.otherVersion(u) != null);
-    expect(await nb.openOtherVersion(row), 'This is the version in Two. Noted shows it until it closes; nothing was deleted.');
+    expect(await nb.openOtherVersion(row), 'Showing the version in Two until Noted closes.');
     await nb.flush();
     expect(File('${root.path}/Two/same.canvas').readAsStringSync(), contains('Typed in Two'));
     expect(File('${root.path}/One/same.canvas').readAsStringSync(), isNot(contains('Typed in Two')));

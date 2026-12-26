@@ -405,9 +405,10 @@ void main() {
     await stop();
   });
 
-  test('10. Remove binder while held asks; Cancel keeps it; the entries stay; re-adding lands them', () async {
+  test('10. Remove binder while held asks; Cancel keeps it; the entries stay; only their own binder gets them', () async {
     await start();
     final box = addBox();
+    final own = binderFile().readAsStringSync();
     swap(_Swap.other);
     await check();
     answer = false;
@@ -421,11 +422,20 @@ void main() {
     await nb.removeBinder(folder.path);
     expect(nb.binders, isEmpty);
     expect(kept(), hasLength(1), reason: 'the kept changes are never deleted');
+    final before = pageFile(pageId).readAsStringSync();
+    await nb.addBinder(folder.path);
+    await nb.flush();
+    await nb.recoverNowForTest();
+    expect(pageFile(pageId).readAsStringSync(), before, reason: 'the other binder got the edits');
+    expect(kept(), hasLength(1));
+    expect(nb.canOpenKept(nb.recoveryDamaged.single.path), isTrue);
+    await nb.removeBinder(folder.path);
+    binderFile().writeAsStringSync(own);
     await nb.addBinder(folder.path);
     await nb.flush();
     await realIoUntil(
       () => fileHas(pageId, box) && kept().isEmpty,
-      'the edits to land after re-adding',
+      'the edits to land once their own binder is back',
     );
     await stop();
   });

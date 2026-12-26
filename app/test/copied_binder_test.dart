@@ -388,7 +388,7 @@ void main() {
     expect(keptFor(b1), hasLength(1), reason: 'set-up');
     final rows = nb.recoveryDamaged.where((u) => u.reason.contains(elsewhere)).toList();
     expect(rows, hasLength(1), reason: 'the user is told');
-    final state = closed ? 'is not in the sidebar. Add that folder again to save them there' : "isn't available";
+    final state = closed ? 'is not in the sidebar. If its folder is still there, add it again to save them there; if not, select this row to read them and save a copy elsewhere' : "isn't available";
     expect(rows.single.reason, 'Recovery is waiting: the edits wait for b1, which $state. A copy of this page is in b2.');
     expect(nb.keptTitle(rows.single.path), 'Its other title');
     return (nb, rows.single.path);

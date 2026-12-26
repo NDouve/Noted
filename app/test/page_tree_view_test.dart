@@ -1098,7 +1098,7 @@ void main() {
     await tester.tap(row);
     await until(tester, () => nb.pageTitleOf(a) == 'Alpha, changed there' && nb.currentId == a, what: 'the other version');
     expect(find.text('In Pages. The one in Elsewhere is shown.'), findsOneWidget);
-    expect(find.text('This is the version in Elsewhere. Noted shows it until it closes; nothing was deleted.'), findsOneWidget);
+    expect(find.text('Showing the version in Elsewhere until Noted closes.'), findsOneWidget);
     await finish(tester);
   });
 }
