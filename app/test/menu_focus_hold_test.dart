@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart' show BoxRecord;
 
 import 'package:noted/src/notebook.dart' show BinderSection;
 
@@ -125,6 +126,41 @@ void main() {
     expect(c.editorFocusHold.count, 0);
     await w.close(t);
   });
+
+  for (final byKeys in [true, false]) {
+    testWidgets('Edit > Undo ${byKeys ? 'from the keyboard' : 'by pointer'} takes back the last edit in the note, not all of them', (t) async {
+      final w = await _editing(t);
+      final c = w.nb.current!;
+      String text() => (c.page.node('n')! as BoxRecord).snapshotText;
+      const line = 'hello brave new world';
+      // Two more lines like the first, each an edit of its own.
+      final editor = (t.widget(noteEditorFinder) as dynamic).editorState;
+      for (var i = 0; i < 2; i++) {
+        final change = editor.transaction;
+        change.insertNode([1], editor.getNodeAtPath([0]).deepCopy());
+        await (editor.apply(change, skipHistoryDebounce: true) as Future<void>);
+        await _frames(t);
+      }
+      expect(text(), '$line\n$line\n$line');
+      if (byKeys) {
+        await t.sendKeyEvent(LogicalKeyboardKey.f10);
+        await _frames(t);
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await _frames(t, 1);
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await _frames(t);
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      } else {
+        await t.tap(find.byKey(const ValueKey('menu-top-Edit')));
+        await _frames(t);
+        await t.tap(find.byKey(const ValueKey('menu-canvas.undo')));
+      }
+      await _frames(t, 8);
+      expect(text(), '$line\n$line');
+      expect(c.editingId, 'n');
+      await w.close(t);
+    });
+  }
 
   group('every exit releases the hold', () {
     Future<void> enter(WidgetTester t, ShellWorld w) async {

@@ -48,6 +48,13 @@ abstract class TextInputService {
   /// For more information, please check [TextEditingDelta].
   Future<bool> apply(List<TextEditingDelta> deltas);
 
+  /// Noted patch: takes what was typed and is not applied yet (on a phone keys
+  /// wait 10 ms), as an edit of the text the line had, `line`. The caller puts it
+  /// there: after a tap or a close it would go in at the wrong place, or be
+  /// lost. Null if nothing waits.
+  ({String line, int start, int end, String inserted})? takePendingEdit() =>
+      null;
+
   /// Closes the editing state of the text currently being edited.
   void close();
 }

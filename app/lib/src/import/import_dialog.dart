@@ -144,6 +144,8 @@ class _ImportDialogState extends State<ImportDialog> {
         ),
         FilledButton(
           key: const ValueKey('import-ok'),
+          // Enter imports with the choice already made; Tab goes on to the choices.
+          autofocus: true,
           onPressed: _choice == null
               ? null
               : () => Navigator.pop(

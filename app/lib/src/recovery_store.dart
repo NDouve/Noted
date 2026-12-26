@@ -1591,6 +1591,10 @@ class RecoveryStore {
     }
   }
 
+  /// Whether [entry]'s file still holds its page text, read synchronously: for a
+  /// delete that relies on it.
+  bool entryHoldsText(RecoveryEntry entry) => _entryStillHasText(entry.file.path, entry.pageText);
+
   // Whether the entry file at [path] still parses as an entry that passes the
   // identity check and holds exactly [text] (read synchronously, for the guard
   // of a lone .canvas's delete).

@@ -462,9 +462,13 @@ extension TextTransaction on Transaction {
         node.delta!,
         (p, e) => p.compose(e),
       );
-      assert(composed.every((element) => element is TextInsert));
+      // Noted patch: only inserts are stored. A deletion or a format past the
+      // end of the line leaves a delete or a retain; that was an assert, so
+      // the release build saved it.
       updateNode(node, {
-        blockComponentDelta: composed.toJson(),
+        blockComponentDelta: Delta(
+          operations: composed.whereType<TextInsert>().toList(),
+        ).toJson(),
       });
     }
     markNeedsComposing = false;

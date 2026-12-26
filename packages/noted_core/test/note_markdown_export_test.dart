@@ -47,6 +47,72 @@ Map<String, Object?> table(List<List<List<Object?>>> rows) => {
 
 void main() {
   _literalTests();
+  group('nested lists', () {
+    Map<String, Object?> item(String type, String text, [List<Map<String, Object?>> children = const []]) => {
+      ...para([op(text)], type: '${type}_list', data: {if (type == 'todo') 'checked': false}),
+      if (children.isNotEmpty) 'children': children,
+    };
+
+    /// Type and text of each block, nested as they are.
+    List<Object?> outline(List<Object?> blocks) => [
+      for (final b in blocks.cast<Map<String, Object?>>())
+        [
+          b['type'],
+          [for (final o in (b['data']! as Map)['delta'] as List) (o as Map)['insert']].join(),
+          ...outline(b['children'] as List? ?? const []),
+        ],
+    ];
+
+    test('begin under the text of the item they are in', () {
+      expect(
+        export([
+          item('numbered', 'one'),
+          item('numbered', 'two', [
+            item('numbered', 'two-a', [item('bulleted', 'deep', [item('numbered', 'deeper')])]),
+            item('numbered', 'two-b'),
+          ]),
+          item('numbered', 'three', [item('todo', 'check', [item('numbered', 'sub')])]),
+        ]),
+        '1. one\n2. two\n   1. two-a\n      - deep\n        1. deeper\n   2. two-b\n3. three\n   - [ ] check\n     1. sub',
+      );
+    });
+
+    test('under a number of two digits too, and come back as the same note', () {
+      final note = [
+        for (var i = 1; i <= 100; i++)
+          item('numbered', 'n$i', [
+            item('numbered', 'a$i', [item('numbered', 'deep$i')]),
+            item('bulleted', 'b$i', [item('numbered', 'c$i')]),
+          ]),
+      ];
+      final text = export(note);
+      expect(text, contains('\n10. n10\n    1. a10\n       1. deep10\n    - b10\n      1. c10\n11. n11'));
+      expect(text, contains('\n100. n100\n     1. a100\n'));
+      expect(outline(markdownFileToNoteBlocks(text).blocks), outline(note));
+      expect(outline(markdownToNoteBlocks(text)), outline(note));
+      // Again and again, with nothing changed at all.
+      final back = markdownFileToNoteBlocks(text).blocks;
+      expect(export(back), text);
+      expect(markdownFileToNoteBlocks(export(back)).blocks, back);
+    });
+
+    test('a paragraph in an item stays in it', () {
+      final text = export([
+        item('numbered', 'one', [para([op('more')])]),
+        item('numbered', 'two'),
+      ]);
+      expect(text, '1. one\n\n   more\n2. two');
+    });
+
+    test('pin: what AI reads keeps its two spaces', () {
+      final note = doc([
+        item('numbered', 'one', [item('numbered', 'in', [item('bulleted', 'deep')])]),
+      ]);
+      expect(noteToMarkdown(note), '1. one\n  1. in\n    - deep');
+      expect(noteToMarkdown(note, markAi: true), '1. one\n  1. in\n    - deep');
+    });
+  });
+
   group('links', () {
     String link(String href) => exportOps([
       op('x', {'href': href}),

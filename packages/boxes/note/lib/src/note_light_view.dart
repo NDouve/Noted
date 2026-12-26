@@ -104,8 +104,7 @@ bool _lightTable(Node table) {
     }
     if (!seen.add(r * cols + c)) return false;
     if (cell.attributes[TableCellBlockKeys.height] is! num) return false;
-    // A cell shows its first block only.
-    if (!_lightBlock(cell.children.first, inCell: true)) return false;
+    if (!cell.children.every((b) => _lightBlock(b, inCell: true))) return false;
   }
   return true;
 }
@@ -867,10 +866,11 @@ class _LightTableState extends State<_LightTable> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: env.block(context, cellNode.children.first),
-                ),
+                for (final block in cellNode.children)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: env.block(context, block),
+                  ),
               ],
             ),
           ),

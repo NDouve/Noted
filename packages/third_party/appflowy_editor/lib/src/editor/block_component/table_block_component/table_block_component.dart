@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'table_view.dart';
+import 'util.dart';
 
 class TableBlockKeys {
   const TableBlockKeys._();
@@ -154,13 +155,11 @@ class TableBlockComponentBuilder extends BlockComponentBuilder {
         }
 
         // all children should contain rowPosition and colPosition
+        // Noted patch: one pass over the cells, not one for each cell.
+        final cells = cellNodesByPosition(node);
         for (var i = 0; i < colsLen; i++) {
           for (var j = 0; j < rowsLen; j++) {
-            final child = children.where(
-              (n) =>
-                  n.attributes[TableCellBlockKeys.colPosition] == i &&
-                  n.attributes[TableCellBlockKeys.rowPosition] == j,
-            );
+            final child = cells[(i, j)] ?? const <Node>[];
             if (child.isEmpty) {
               AppFlowyEditorLog.editor.debug(
                 'TableBlockComponentBuilder: child($i, $j) is empty',
@@ -253,8 +252,12 @@ class _TableBlockComponentWidgetState extends State<TableBlockComponentWidget>
       listenable: editorState.selectionNotifier,
       remoteSelection: editorState.remoteSelections,
       blockColor: editorState.editorStyle.selectionColor,
+      // Noted patch: a table inside a selection shows it, as an edit of the
+      // selection deletes the table.
+      selectionColor: editorState.editorStyle.selectionColor,
       supportTypes: const [
         BlockSelectionType.block,
+        BlockSelectionType.selection,
       ],
       child: child,
     );
@@ -286,8 +289,44 @@ class _TableBlockComponentWidgetState extends State<TableBlockComponentWidget>
   @override
   Position end() => Position(path: widget.node.path, offset: 1);
 
+  // Noted patch: a point beside the cells (the table's padding, a border) is in
+  // the nearest cell. It was the table as a whole, which showed no selection
+  // and was deleted by the next paste.
   @override
-  Position getPositionInOffset(Offset start) => end();
+  Position getPositionInOffset(Offset start) {
+    SelectableMixin? nearest;
+    var nearestDistance = double.infinity;
+    final blocks = [
+      for (final cell in widget.node.children) ...cell.children,
+    ];
+    for (final block in blocks) {
+      // The whole cell counts for its only block.
+      final box = block.parent!.children.length == 1
+          ? block.parent!.renderBox
+          : block.renderBox;
+      final selectable = block.selectable;
+      if (box == null || !box.hasSize || selectable == null) {
+        continue;
+      }
+      final rect = MatrixUtils.transformRect(
+        box.getTransformTo(null),
+        Offset.zero & box.size,
+      );
+      final inside = Offset(
+        start.dx.clamp(rect.left, rect.right),
+        start.dy.clamp(rect.top, rect.bottom),
+      );
+      // A cell with text before one that holds an equation.
+      final distance =
+          (inside - start).distance + (block.delta == null ? 1e6 : 0);
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = selectable;
+      }
+    }
+
+    return nearest?.getPositionInOffset(start) ?? end();
+  }
 
   @override
   List<Rect> getRectsInSelection(
@@ -309,10 +348,9 @@ class _TableBlockComponentWidgetState extends State<TableBlockComponentWidget>
   }
 
   @override
-  Selection getSelectionInRange(Offset start, Offset end) => Selection.single(
-        path: widget.node.path,
-        startOffset: 0,
-        endOffset: 1,
+  Selection getSelectionInRange(Offset start, Offset end) => Selection(
+        start: getPositionInOffset(start),
+        end: getPositionInOffset(end),
       );
 
   @override

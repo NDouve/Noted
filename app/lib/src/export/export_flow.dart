@@ -56,6 +56,12 @@ final class ExportReady extends ExportCheck {
 /// Shown when the box is gone.
 const String exportBoxRemoved = 'Box removed. Nothing was exported.';
 
+/// Said of a picture that doesn't hold the whole box.
+const String exportPictureCut = 'Part of the box is not in the picture: it is too large.';
+
+/// Said of a picture whose text can't be read.
+const String exportPictureTiny = 'The text in the picture is too small to read: the box is too large.';
+
 /// Shown when the page changed while an export was under way.
 const String exportPageChanged = 'Export stopped: the page changed.';
 
@@ -277,7 +283,7 @@ Future<void> runExportCommand(
     return;
   }
 
-  String? fileNotice;
+  var fileNotice = '';
   final result = await _writerFor(context).write(path, () async {
     // The box is checked again before any bytes are made.
     if (!canvas.mounted || !target.holds) {
@@ -299,7 +305,7 @@ Future<void> runExportCommand(
     try {
       final made = await _makeBytes(context, again, check, format!);
       if (made == null) say('Nothing was exported.');
-      fileNotice = made?.notice;
+      fileNotice = made?.notice ?? '';
       return made?.bytes;
     } on ExportRefused catch (e) {
       // A module's own refusal (an image too large to convert).
@@ -312,11 +318,11 @@ Future<void> runExportCommand(
     }
   });
   // What the module says about the file goes with the news that it is there.
-  final message = [?result.message, if (result.exported) ?fileNotice].join(' ');
+  final message = [?result.message, if (result.exported && fileNotice.isNotEmpty) fileNotice].join(' ');
   if (message.isNotEmpty && context.mounted) say(message);
 }
 
-Future<({Uint8List bytes, String? notice})?> _makeBytes(
+Future<({Uint8List bytes, String notice})?> _makeBytes(
   BuildContext context,
   ExportTarget target,
   ExportReady box,
@@ -325,28 +331,38 @@ Future<({Uint8List bytes, String? notice})?> _makeBytes(
   final b = box.box.bounds;
   final size = Size(b.width, b.height);
   final raw = format.id == ExportFormat.jpeg.id || format.id == ExportFormat.pdf.id;
+  BoxPicture? picture;
   final ctx = ExportContext(
     attachments: target.store,
     size: size,
     page: target.controller.boxes,
-    viewRenderer: () => renderBoxPng(
-      context: context,
-      module: box.module,
-      data: box.data,
-      boxId: box.box.id,
-      size: size,
-      attachments: target.store,
-    ),
+    viewRenderer: () async {
+      picture = await renderBoxPng(
+        context: context,
+        module: box.module,
+        data: box.data,
+        boxId: box.box.id,
+        size: size,
+        attachments: target.store,
+        grow: layoutGrowingTypeIds.contains(box.box.typeId),
+      );
+      return picture?.png;
+    },
   );
   final file = await box.module.hostExport(box.data, raw ? ExportFormat.png : format, ctx);
   if (file == null) return null;
-  if (!raw) return (bytes: file.bytes, notice: file.notice);
+  final notice = [
+    ?file.notice,
+    if (picture?.isCut ?? false) exportPictureCut,
+    if (picture?.isTiny ?? false) exportPictureTiny,
+  ].join(' ');
+  if (!raw) return (bytes: file.bytes, notice: notice);
   final bytes = await derivePngExport(
     png: file.bytes,
     name: _originalName(box.data) ?? box.label,
     pdf: format.id == ExportFormat.pdf.id,
-    boxSize: size,
+    boxSize: picture?.size ?? size,
     run: exportRunner,
   );
-  return (bytes: bytes, notice: file.notice);
+  return (bytes: bytes, notice: notice);
 }

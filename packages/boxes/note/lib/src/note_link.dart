@@ -154,8 +154,9 @@ class _LinkClicks {
 
 final Expando<_LinkClicks> _linkClicks = Expando<_LinkClicks>('link clicks');
 
-/// Drops the click on a link of [editor] that still waits to open the link
-/// menu: its box locked or the editor is going.
+/// Ends the wait for a second click on a link of [editor], and drops the click
+/// that still waits to open the link menu: its box locked, or the editor goes.
+/// The timer holds the editor (invariant 3).
 void cancelLinkClick(EditorState editor) => _linkClicks[editor]?.cancel();
 
 /// Noted's handling of clicks on linked text, in place of appflowy's

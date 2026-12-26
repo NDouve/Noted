@@ -97,6 +97,18 @@ class _Module extends BoxModule<Map<String, Object?>> {
   Widget buildView(BuildContext context, BoxContext<Map<String, Object?>> box) => Text('${box.data['text']}');
 }
 
+/// An editor's undo step: puts [text] back.
+class _PutText implements BoxEdit {
+  const _PutText(this.text);
+  final String text;
+
+  @override
+  (Object?, BoxEdit) apply(Object? data) {
+    final d = data! as Map<String, Object?>;
+    return ({...d, 'text': text}, _PutText(d['text']! as String));
+  }
+}
+
 /// A store whose reads of a page fail with [failReads] once armed, after
 /// [allow] reads have gone through.
 class _ReadFailStore extends PageStore {
@@ -486,6 +498,44 @@ void main() {
       c.redo();
       expect(dataOf(t.nb, 'ba')['text'], 'new text');
     });
+
+    for (final how in ['a write', 'a replace of a revision', 'an append with an entry id']) {
+      test('$how to a box being edited: the typing is an undo step below it', () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final t = await withBox();
+        final c = t.nb.current!;
+        // An open session, as the note editor of an AI box holds one: its text
+        // is in the page, its undo step is recorded when it ends.
+        c.commit('ba', {'by': null, 'text': 'old typed'});
+        late final VoidCallback end;
+        end = () {
+          c.removeEditorCommit(end);
+          c.recordContentStep('ba', const _PutText('old'));
+        };
+        c.addEditorCommit(end, boxId: 'ba');
+        await t.nb.flush();
+        final revision = boxContentRevision((c.page.node('ba')! as BoxRecord).data!.decode());
+
+        final r = await t.nb.handleAiLink(
+          AiLinkWriteBox(
+            code: t.code,
+            session: 's1',
+            app: 'Claude Code',
+            box: 'ba',
+            mode: how.startsWith('an append') ? AiLinkMode.append : AiLinkMode.replace,
+            content: ' ai',
+            expectRevision: how.contains('revision') ? revision : null,
+            entryId: how.contains('entry') ? 'entry-1' : null,
+          ),
+        );
+        expect(r, isA<AiLinkWritten>());
+        expect(dataOf(t.nb, 'ba')['text'], contains(' ai'));
+        c.undo();
+        expect(dataOf(t.nb, 'ba')['text'], 'old typed');
+        c.undo();
+        expect(dataOf(t.nb, 'ba')['text'], 'old');
+      });
+    }
 
     test('append adds to the text', () async {
       final t = await withBox();
@@ -4747,27 +4797,28 @@ void main() {
     test('22b. Retry pressed while a replay of the page runs still starts the backoff, which ends in the unlandable preview', () async {
       final t = await kept(backoff: const Duration(milliseconds: 20));
       t.store.failWrites = const FileSystemException('denied');
-      await folderBack(t.nb, t.file, t.bytes);
-      await t.nb.createPage();
-      await t.nb.open(t.a);
-      expect(t.nb.trouble.kind, TroubleKind.preview);
-      await replayAll(t.nb, retires: false);
-      t.nb.cancelBackoffForTest();
-      expect(t.nb.backoffScheduledForTest, isFalse);
-      // A replay of the page is running (here held open) when Retry is pressed; it fails and schedules nothing.
+      // The first replay fails and starts the backoff by itself, so the one after it is held open: Retry is pressed
+      // while that runs, before the write has failed for as long as the offer takes.
       final gate = Completer<void>();
       addTearDown(() {
         if (!gate.isCompleted) gate.complete();
       });
+      var failed = false;
       var reached = false;
+      t.store.beforeWrite = () => failed = true;
       t.nb.syncHook = (point, path) async {
-        if (point == 'recover-reread' && !reached) {
+        if (point == 'recover-reread' && failed && !reached) {
           reached = true;
           await gate.future;
         }
       };
-      unawaited(t.nb.recoverNowForTest());
+      final back = folderBack(t.nb, t.file, t.bytes);
       await until(() => reached && t.nb.isBusy(t.a), what: 'the replay to start');
+      await t.nb.createPage();
+      await t.nb.open(t.a);
+      expect(t.nb.trouble.kind, TroubleKind.preview);
+      t.nb.cancelBackoffForTest();
+      expect(t.nb.backoffScheduledForTest, isFalse);
       // Earlier ticks must not have made it discardable already, so the end state below comes from the press's wait.
       expect(t.nb.trouble.canDiscardKept, isFalse);
 
@@ -4775,6 +4826,7 @@ void main() {
 
       expect(t.nb.backoffScheduledForTest, isTrue, reason: 'the press leaves a wait running');
       gate.complete();
+      await back;
       t.nb.syncHook = null;
       await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes', within: const Duration(seconds: 30) * realIoScale);
       t.store.failWrites = null;

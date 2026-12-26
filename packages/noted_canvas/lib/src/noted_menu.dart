@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'commands.dart';
 import 'noted_colors.dart';
@@ -218,4 +219,68 @@ class MenuCheckMark extends StatelessWidget {
       child: checked ? Icon(Icons.check_rounded, size: size) : null,
     );
   }
+}
+
+/// The last entry of a menu that leaves the keyboard focus where it is
+/// (`requestFocus: false`): it takes no space, and while the menu is the top
+/// route it takes Escape before the focused box does and closes the menu. A
+/// box would drop what is half typed in it.
+class NotedMenuEscape extends PopupMenuEntry<Never> {
+  const NotedMenuEscape({super.key});
+
+  @override
+  double get height => 0;
+
+  @override
+  bool represents(void value) => false;
+
+  @override
+  State<NotedMenuEscape> createState() => _NotedMenuEscapeState();
+}
+
+class _NotedMenuEscapeState extends State<NotedMenuEscape> {
+  ModalRoute<Object?>? _route;
+
+  // The press that closed the menu: its repeats and its release are the menu's
+  // too, also when the menu is gone by then.
+  bool _held = false;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(_onKey);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  @override
+  void dispose() {
+    if (!_held) FocusManager.instance.removeEarlyKeyEventHandler(_onKey);
+    super.dispose();
+  }
+
+  KeyEventResult _onKey(KeyEvent event) {
+    if (_held) {
+      final mine = event.logicalKey == LogicalKeyboardKey.escape && event is! KeyDownEvent;
+      if (!mine || event is KeyUpEvent) {
+        _held = false;
+        if (!mounted) FocusManager.instance.removeEarlyKeyEventHandler(_onKey);
+      }
+      if (mine) return KeyEventResult.handled;
+    }
+    if (!mounted || event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape) {
+      return KeyEventResult.ignored;
+    }
+    if (!(_route?.isCurrent ?? false)) return KeyEventResult.ignored;
+    _held = true;
+    Navigator.of(context).pop();
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }

@@ -163,6 +163,9 @@ class _BinderCoverState extends State<BinderCover> {
     FocusNode? focusNode,
   }) {
     return Focus(
+      // It only listens.
+      canRequestFocus: false,
+      skipTraversal: true,
       onFocusChange: (focused) {
         if (!focused) _save();
       },
@@ -193,7 +196,10 @@ class _BinderCoverState extends State<BinderCover> {
         final color = binderPageColor(context, binder.color);
         final last = section.lastEdited;
         final pullOnly = widget.notebook.isPullOnlyLocation(widget.path);
-        return Align(
+        // A group of its own, so the page list beside it doesn't cut in: Tab goes
+        // from field to field.
+        return FocusTraversalGroup(
+          child: Align(
           alignment: Alignment.topLeft,
           child: SingleChildScrollView(
             padding: EdgeInsets.all(NotedMetrics.of(context).space6),
@@ -295,6 +301,7 @@ class _BinderCoverState extends State<BinderCover> {
                 ],
               ),
             ),
+          ),
           ),
         );
       },

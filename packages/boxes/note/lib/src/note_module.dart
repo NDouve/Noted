@@ -17,6 +17,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'math_blocks.dart';
 import 'math_input.dart';
+import 'note_caret.dart';
 import 'note_codec.dart';
 import 'note_commands.dart';
 import 'note_editor_state.dart';
@@ -24,6 +25,7 @@ import 'note_find.dart';
 import 'note_link.dart';
 import 'note_light_view.dart';
 import 'note_options.dart';
+import 'note_page_undo.dart';
 import 'note_theme.dart';
 import 'table_formulas.dart';
 import 'table_menu.dart';
@@ -45,7 +47,7 @@ final class NoteModule extends BoxModule<NoteData> {
 
   @override
   Widget buildEditor(BuildContext context, BoxContext<NoteData> box) =>
-      _NoteEditor(box: box, editable: true);
+      _NoteEditor(box: box, editable: true, options: const NoteEditorOptions(pageUndo: plainNotePageUndo));
 
   @override
   Widget buildView(BuildContext context, BoxContext<NoteData> box) =>
@@ -184,10 +186,10 @@ Map<String, BlockComponentBuilder> _lightBuildersFor(ColorScheme scheme, {requir
 }
 
 class _NoteEditorState extends State<_NoteEditor>
-    implements NoteCommandTarget {
+    implements NoteCommandTarget, EditorHistory {
   /// The editor's state, made when the note is first edited and then kept
-  /// (also while the light view is shown), so that its undo history lasts as
-  /// long as the page is open. Null until then.
+  /// (also while the light view is shown). Null until then. Its undo history
+  /// lasts as long as the editing session ([_endSession]).
   NoteEditorState? _editor;
 
   /// The note states that are in the tree, by box id.
@@ -213,6 +215,9 @@ class _NoteEditorState extends State<_NoteEditor>
   late EditorScrollController _scroll;
   late StreamSubscription<EditorTransactionValue> _sub;
   final FocusNode _focus = FocusNode(debugLabel: 'note');
+
+  /// How the keyboard opens the note: the light view has no editor to focus.
+  late final _NoteDoor _door = _NoteDoor(_openAtEnd);
   final GlobalKey _rootKey = GlobalKey();
   final GlobalKey _headerKey = GlobalKey();
   final GlobalKey _footerKey = GlobalKey();
@@ -257,12 +262,13 @@ class _NoteEditorState extends State<_NoteEditor>
     // The host's hold on the editor focus (an app menu has it for a moment).
     _rebindHold();
     _shown = widget.box.data;
+    if (!widget.box.offscreen) _takeCaret();
     // A box a click just created starts as an editor, and so does a note
     // the light view can't draw.
     _forced = !noteLightable(_document.root);
     _editing =
         !noteLightViewEnabled ||
-        (widget.editable && widget.box.autofocus) ||
+        (widget.editable && (widget.box.autofocus || _carried != null)) ||
         _forced;
   }
 
@@ -322,7 +328,17 @@ class _NoteEditorState extends State<_NoteEditor>
   // the canvas can be given another controller (another page) without this
   // note being made again.
   void _rebindHold() {
-    final now = context.findAncestorStateOfType<PageCanvasState>()?.controller.editorFocusHeld;
+    final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    if (!identical(canvas, _canvas)) {
+      _dropSession();
+      _canvas?.removeListener(_canvasChanged);
+      _canvas?.editorHistory.detach(this);
+      _canvas = canvas;
+      canvas?.addListener(_canvasChanged);
+      _offerHistory();
+      _own = _pageData();
+    }
+    final now = canvas?.editorFocusHeld;
     if (identical(now, _held)) return;
     _held?.removeListener(_holdChanged);
     _held = now;
@@ -339,6 +355,238 @@ class _NoteEditorState extends State<_NoteEditor>
     // Released: the demote check runs again, with the real focus.
     _savedSelection = null;
     _scheduleDemote();
+  }
+
+  // The editing session -------------------------------------------------
+  //
+  // With [NoteEditorOptions.pageUndo], what is edited until the note is left is
+  // one page undo step (as in the code block, 0282). Every change is in the page
+  // already, so the step is only recorded. The editor's own history belongs to
+  // the session and goes with it: kept, it would take back what the page's step
+  // covers a second time.
+
+  CanvasController? _canvas;
+
+  // The box's data in the page as this note last took it or committed it. A
+  // record with other data was changed by someone else.
+  RawJson? _own;
+
+  // The page's data before the session's first change; null: no session.
+  RawJson? _sessionStart;
+
+  // The page's data before the first of the undos the editor could still redo.
+  RawJson? _undoneFrom;
+
+  // In a session that began with an empty note, the longest data it had: what a
+  // note filled and emptied in one go held. Null: none, or it began filled.
+  RawJson? _fullest;
+
+  bool get _sessionOpen => _sessionStart != null;
+
+  RawJson? _pageData() => switch (_canvas?.page.node(widget.box.boxId)) {
+    BoxRecord(:final data) => data,
+    _ => null,
+  };
+
+  // A change was committed over [before], the page's data until then.
+  void _sessionChange(RawJson? before, TransactionSource source) {
+    final own = _own;
+    final now = _own = _pageData();
+    if (widget.options.pageUndo == null) return;
+    if (before == null || now == null || identical(now, before) || before != own) {
+      // Refused, or made over a change from outside: undoing it would take that
+      // change back too (0204).
+      _dropSession();
+      final editor = _editor;
+      // After the editor has recorded this change.
+      scheduleMicrotask(() {
+        if (editor != null && !editor.isDisposed) _clearHistory(editor);
+      });
+      return;
+    }
+    // A table's measurements are not an edit (0066).
+    if (source == TransactionSource.none) return;
+    if (source == TransactionSource.userEdit) _undoneFrom = null;
+    if (source == TransactionSource.undo) _undoneFrom ??= before;
+    if (_fullest case final f? when now.text.length > f.text.length) _fullest = now;
+    if (_sessionOpen) return;
+    _sessionStart = before;
+    if (_emptyNote(before)) _fullest = now;
+    _canvas?.addEditorCommit(_endSession, boxId: widget.box.boxId);
+    // Changed without its editor (a to-do ticked in the light view).
+    if (!_focus.hasFocus) _scheduleDemote();
+  }
+
+  static bool _emptyNote(RawJson data) =>
+      const NoteCodec().isEmpty(NoteData(data.decode()! as Map<String, Object?>));
+
+  void _clearHistory(EditorState editor) {
+    editor.undoManager.undoStack.clear();
+    editor.undoManager.redoStack.clear();
+    _canvas?.editorHistory.changed();
+  }
+
+  // The canvas's Undo and Redo use the editor's own steps first, as Ctrl+Z and
+  // Ctrl+Y do here: from the focus until the note is left ([_demote]) or locked.
+  void _offerHistory() {
+    if (widget.editable && _focus.hasFocus) _canvas?.editorHistory.attach(this);
+  }
+
+  @override
+  bool get canUndo => _editor?.undoManager.undoStack.isNonEmpty ?? false;
+
+  @override
+  bool get canRedo => _editor?.undoManager.redoStack.isNonEmpty ?? false;
+
+  @override
+  void undo() => _editor?.undoManager.undo();
+
+  @override
+  void redo() => _editor?.undoManager.redo();
+
+  // Forgets the session with no undo step.
+  void _dropSession() {
+    if (!_sessionOpen) return;
+    _sessionStart = _undoneFrom = _fullest = null;
+    _canvas?.removeEditorCommit(_endSession);
+  }
+
+  // Ends the session: one page undo step if the note differs from what it was,
+  // and one page redo step for what the editor could still redo. A new note
+  // filled and emptied again is two steps, so its text stays in undo.
+  void _endSession() {
+    final start = _sessionStart;
+    final fullest = _fullest;
+    final undone = _undoneFrom;
+    final canvas = _canvas;
+    final how = widget.options.pageUndo;
+    final editor = _editor;
+    _dropSession();
+    if (start == null || canvas == null || how == null || editor == null || editor.isDisposed) return;
+    // A record that changed under the session: no step (0285).
+    if (_pageData() == _own) {
+      final id = widget.box.boxId;
+      final redoable = undone != null && editor.undoManager.redoStack.isNonEmpty;
+      if (fullest != null && !redoable && const NoteCodec().isEmpty(_shown) && !_emptyNote(fullest)) {
+        canvas.recordContentStep(id, NoteDocumentEdit(how, start));
+        canvas.recordContentStep(id, NoteDocumentEdit(how, fullest));
+      } else if (!sameNoteDocument(start, _shown)) {
+        canvas.recordContentStep(id, NoteDocumentEdit(how, start));
+      }
+      if (redoable) canvas.recordContentStep(id, NoteDocumentEdit(how, undone), undone: true);
+    }
+    _clearHistory(editor);
+  }
+
+  // A drag or a resize records its own step: what was typed before it goes
+  // below that.
+  void _canvasChanged() {
+    _focusViewChanged();
+    if (_sessionOpen && _canvas!.isInteracting) _endSession();
+  }
+
+  // The caret over a new editor --------------------------------------------
+  //
+  // A change from outside gives the note a new document and editor, and an AI or
+  // encrypted box a new note state; so does a page that is read-only for a
+  // moment. What the caret was at goes with it: the user types on.
+
+  // Taken from the state this one replaces, until this one's document is there.
+  CarriedSelection? _carried;
+
+  // Whether this state got its caret that way: it isn't put at the start.
+  bool _caretGiven = false;
+
+  // The selection while the page is read-only, for when it no longer is.
+  Selection? _paused;
+
+  // Where the next editor starts scrolled to, or where this one was as it went.
+  double _scrollTo = 0;
+
+  // The next change of selection leaves the scroll position alone.
+  bool _keepScroll = false;
+
+  // Whether the box locked, or an encrypted box replaced this note: nothing of
+  // it waits past this frame.
+  bool _ended = false;
+
+  // Where the caret was in a note that went as the page became read-only, by
+  // the canvas, for a box that shows no note then (an encrypted one): the place
+  // only, never text.
+  static final Expando<({String boxId, Selection selection, double scroll})> _left = Expando('note caret');
+
+  double _scrollNow() =>
+      _headerKey.currentContext?.findAncestorStateOfType<ScrollableState>()?.position.pixels ?? _scrollTo;
+
+  // The selection to give back: the user's here, or the one that waits for the
+  // page to be editable again.
+  Selection? get _caret =>
+      (_focus.hasFocus ? _editor?.selection : null) ?? (_holding ? _savedSelection : null) ?? _paused;
+
+  // Takes the caret from the state of this box on this canvas that goes in this
+  // frame, or that went when the page became read-only.
+  void _takeCaret() {
+    final canvas = _canvas;
+    if (canvas == null) return;
+    final id = widget.box.boxId;
+    final left = _left[canvas];
+    _left[canvas] = null;
+    for (final s in (_live[id] ?? const <_NoteEditorState>[]).reversed) {
+      if (identical(s, this) || !identical(s._canvas, canvas)) continue;
+      final selection = s._caret;
+      if (selection == null) return;
+      final carried = CarriedSelection(s._document.root, selection);
+      if (!widget.editable) {
+        _scrollTo = s._scrollTo;
+        _paused = carried.into(_document.root);
+      } else if (s.widget.editable || s._focus.hasFocus || _mayFocus(canvas)) {
+        // (A caret that waited can have been left for something else since.)
+        _scrollTo = s._scrollTo;
+        _carried = carried;
+        _caretGiven = true;
+      }
+      return;
+    }
+    if (left == null || left.boxId != id || !widget.editable || !_mayFocus(canvas)) return;
+    _scrollTo = left.scroll;
+    _carried = CarriedSelection(_document.root, left.selection);
+    _caretGiven = true;
+  }
+
+  @override
+  void deactivate() {
+    // Before the focus goes with the editor.
+    _scrollTo = _scrollNow();
+    final canvas = _canvas;
+    final selection = _caret;
+    if (canvas != null && canvas.readOnly && selection != null && !_ended && !widget.box.offscreen) {
+      _left[canvas] = (boxId: widget.box.boxId, selection: selection, scroll: _scrollTo);
+    }
+    super.deactivate();
+  }
+
+  // Whether the user is still at this box: it is selected, and nothing outside
+  // the page took the keyboard.
+  bool _mayFocus(CanvasController canvas) {
+    if (canvas.selectedId != widget.box.boxId) return false;
+    final now = FocusManager.instance.primaryFocus;
+    if (now == null) return true;
+    final here = Focus.maybeOf(context, scopeOk: true, createDependency: false);
+    return here == null || identical(now, here) || here.ancestors.contains(now);
+  }
+
+  bool _shownInFocusView = false;
+
+  // Focus view that starts with this note not being edited gives it the caret:
+  // nothing else on the screen could take what is typed.
+  void _focusViewChanged() {
+    final shown = _canvas?.focusViewId == widget.box.boxId;
+    if (shown == _shownInFocusView) return;
+    _shownInFocusView = shown;
+    if (!shown || _canvas?.editingId == widget.box.boxId) return;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _shownInFocusView && !_focus.hasFocus) _openAtEnd();
+    });
   }
 
   // The selection at [s], held to what the document still has.
@@ -365,10 +613,18 @@ class _NoteEditorState extends State<_NoteEditor>
     final editor = _editor;
     if (saved == null || editor == null || !_holding) return;
     _savedSelection = null;
+    _reselect(saved);
+  }
+
+  // Selects [saved] in the editor there is now, after the frame that shows it.
+  void _reselect(Selection saved, {bool keepScroll = false}) {
+    final editor = _editor!;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_editing || editor.isDisposed || !identical(editor, _editor)) return;
+      final selection = _fitted(editor, saved);
+      _keepScroll = keepScroll && editor.selection != selection;
       editor.updateSelectionWithReason(
-        _fitted(editor, saved),
+        selection,
         reason: SelectionUpdateReason.uiEvent,
       );
     });
@@ -380,6 +636,7 @@ class _NoteEditorState extends State<_NoteEditor>
       focused: widget.editable && _focus.hasFocus,
     );
     if (_focus.hasFocus) _restoreSelection();
+    _offerHistory();
     if (!_focus.hasFocus) {
       _scheduleDemote();
     } else if (!_editing) {
@@ -446,7 +703,13 @@ class _NoteEditorState extends State<_NoteEditor>
     // A mounted canvas's controller is live, so no disposed check is needed
     // (and none is added to the controller's API).
     if (c == null || c.readOnly) return false;
-    if (!(redo ? c.canRedo : c.canUndo)) return false;
+    // An open session is the newest step: undo ends and reverts it (the editor
+    // can hold fewer steps than were made), and there is no redo above it (0282).
+    final start = _sessionStart;
+    final can = redo
+        ? c.canRedo && !c.hasOpenEditorCommits
+        : c.canUndo || (start != null && !sameNoteDocument(start, _shown));
+    if (!can) return false;
     redo ? c.redo() : c.undo();
     return true;
   }
@@ -456,12 +719,12 @@ class _NoteEditorState extends State<_NoteEditor>
 
   @override
   Future<void> insertTable() async {
-    if (canInsert) insertTableAtCaret(_editor!, context);
+    if (canInsert) await insertTableAtCaret(_editor!, context);
   }
 
   @override
   Future<void> insertEquation() async {
-    if (canInsert) insertEquationAtCaret(_editor!, context);
+    if (canInsert) await insertEquationAtCaret(_editor!, context);
   }
 
   // The editor's life ---------------------------------------------------
@@ -503,7 +766,9 @@ class _NoteEditorState extends State<_NoteEditor>
     // listener below, so loading never counts as an edit).
     if (widget.editable) _formulas.initialize();
     _sub = editor.transactionStream.listen(_onTransaction);
-    editor.selectionNotifier.addListener(_scheduleReveal);
+    editor.selectionNotifier.addListener(_caretMoved);
+    HardwareKeyboard.instance.addHandler(_keyPressed);
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_pointerPressed);
     editor.selectionNotifier.addListener(_selectionChanged);
     editor.toggledStyleNotifier.addListener(_selectionChanged);
     _applyTheme(_scheme!, renderer: false);
@@ -513,6 +778,8 @@ class _NoteEditorState extends State<_NoteEditor>
   // step, so it goes now, without waiting for the frame that removes the
   // editor. Every edit was sealed when it was made, so nothing is lost.
   void _lockFired() {
+    _ended = true;
+    _canvas?.editorHistory.detach(this);
     final editor = _editor;
     if (editor == null || editor.isDisposed) return;
     // A Cut still waiting for its copy deletes nothing (R1): nothing may be
@@ -528,7 +795,10 @@ class _NoteEditorState extends State<_NoteEditor>
     final editor = _editor;
     if (editor == null) return;
     cancelLinkClick(editor);
-    editor.selectionNotifier.removeListener(_scheduleReveal);
+    editor.selectionNotifier.removeListener(_caretMoved);
+    HardwareKeyboard.instance.removeHandler(_keyPressed);
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_pointerPressed);
+    _lastCaret = null;
     editor.selectionNotifier.removeListener(_selectionChanged);
     editor.toggledStyleNotifier.removeListener(_selectionChanged);
     _sub.cancel();
@@ -573,6 +843,16 @@ class _NoteEditorState extends State<_NoteEditor>
     if (first && _editing) {
       _ensureEditor();
       if (_forced) _scheduleDemote();
+      final carried = _carried;
+      _carried = null;
+      if (carried != null) {
+        final selection = carried.into(_editor!.document.root);
+        if (_holding) {
+          _savedSelection = selection;
+        } else {
+          _reselect(selection, keepScroll: true);
+        }
+      }
     }
   }
 
@@ -600,10 +880,33 @@ class _NoteEditorState extends State<_NoteEditor>
     });
   }
 
+  // The last block with text in [node], itself included: a list item's children
+  // come after its own text.
+  static Node? _lastText(Node node) {
+    for (final child in node.children.reversed) {
+      if (_lastText(child) case final found?) return found;
+    }
+    return node.delta == null ? null : node;
+  }
+
+  // The caret at the end of the note's text: opened from the keyboard, no point
+  // was chosen. A picture or divider after it is passed over; the caret is on the
+  // last one only if the note has no text at all.
+  void _openAtEnd() {
+    if (!mounted || !widget.editable) return;
+    final last = _lastText(_document.root) ?? _document.root.children.lastOrNull;
+    _activate(
+      selection: Selection.collapsed(
+        last == null ? Position(path: [0]) : Position(path: last.path, offset: last.delta?.length ?? 0),
+      ),
+    );
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
   /// Back to the light view once the editor lost the focus, unless one of
   /// its own menus or dialogs is open or a change is being applied.
   void _scheduleDemote() {
-    if (!_editing || _demoteScheduled) return;
+    if (!(_editing || _sessionOpen) || _demoteScheduled) return;
     _demoteScheduled = true;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       _demoteScheduled = false;
@@ -614,20 +917,21 @@ class _NoteEditorState extends State<_NoteEditor>
 
   void _demote() {
     final editor = _editor;
-    if (!mounted || !_editing || editor == null) return;
-    if (!noteLightViewEnabled) return;
+    if (!mounted || editor == null) return;
     if (_focus.hasFocus || keepEditorFocusNotifier.shouldKeepFocus || _holding) return;
     final route = _route;
     if (route != null && !route.isCurrent) return;
+    _canvas?.editorHistory.detach(this);
+    _endSession();
+    if (!_editing || !noteLightViewEnabled) return;
     if (!noteLightable(editor.document.root)) return;
     if (_hasTable(editor.document.root)) {
       // appflowy's table adds listeners to its nodes that it never removes,
       // and the ones left by an unmounted editor measure the table with a
       // stale layout and fight the live ones (row heights flip forever
       // after a column is duplicated). So an editor with a table is not
-      // mounted a second time: one the user has been in stays (with its
-      // undo history); one that was only there for the light view to wait
-      // for the table's measurements is thrown away, and the next click
+      // mounted a second time: one the user has been in stays; one that was
+      // only there for the light view to wait for the table's measurements is thrown away, and the next click
       // makes a new one from the committed data.
       if (!_forced) return;
       if (!noteLightable(Document.fromJson(_shown.document).root)) return;
@@ -643,6 +947,7 @@ class _NoteEditorState extends State<_NoteEditor>
       });
       return;
     }
+    _scrollTo = 0;
     setState(() => _editing = false);
   }
 
@@ -652,7 +957,12 @@ class _NoteEditorState extends State<_NoteEditor>
     _scheduleMeasure();
     NoteCommandFocus.edited(this);
     if (_forced && _editing && !_focus.hasFocus) _scheduleDemote();
+    // Once the editor has recorded this change.
+    scheduleMicrotask(() => _canvas?.editorHistory.changed());
     if (!widget.editable || _syncing) return;
+    // appflowy keeps what could be redone when typing follows an undo of
+    // everything; redone after that it lands in the wrong text.
+    if (options.resolvedSource == TransactionSource.userEdit) _editor!.undoManager.redoStack.clear();
     // Formula values, and references after rows or columns changed. Its own
     // transactions come back here and are skipped; this call commits.
     _syncing = true;
@@ -667,7 +977,9 @@ class _NoteEditorState extends State<_NoteEditor>
     // (its `settings`, keys of a newer build) is kept as it is.
     final next = NoteData({..._shown.document, ...doc});
     _shown = next;
+    final before = _pageData();
     widget.box.commit(next);
+    _sessionChange(before, options.resolvedSource);
     // Find on page: the highlights follow what was typed.
     if (widget.box.find.value != null) _findChanged();
     // The light view shows the editor's document.
@@ -678,6 +990,10 @@ class _NoteEditorState extends State<_NoteEditor>
   void didUpdateWidget(_NoteEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
     _rebindHold();
+    final own = _own;
+    // Whether someone else changed the box since this note last took or
+    // committed it (0204).
+    final outside = own != (_own = _pageData());
     if (oldWidget.options.lockSignal != widget.options.lockSignal) {
       _forgetLock?.call();
       _forgetLock = null;
@@ -693,14 +1009,18 @@ class _NoteEditorState extends State<_NoteEditor>
     }
     // Data changed outside this editor (for example a reload): start over.
     if (!identical(widget.box.data, _shown)) {
-      // The host caches the object it hands over: after a commit it is the
-      // editor's own ([_shown]), so a rebuild for another reason (the pointer
-      // entering or leaving the box, which a table's menu causes) doesn't get
-      // here. The object of the last build again means the host took no commit
-      // and nothing came from outside: the editor keeps its edits and its undo
-      // history. Another object with the last build's content is a change: the
-      // box was put back to it after a commit the last build doesn't have.
-      if (identical(widget.box.data, oldWidget.box.data)) return;
+      // The object of the last build again is no change: the host took no commit
+      // and nothing came from outside, so the editor keeps its edits and its undo
+      // history. So is another object with the last build's content while the
+      // page holds what this note last took or committed. The same content is a
+      // change when the page says so: an older version of the box came back, and
+      // typing on over the newer text would type over what is not in the page.
+      if (identical(widget.box.data, oldWidget.box.data) ||
+          !outside &&
+              jsonEncode(widget.box.data.document) ==
+                  jsonEncode(oldWidget.box.data.document)) {
+        return;
+      }
       // The same content in another object (the host decoded it again): the
       // editor already shows it.
       // A change to the other keys only (the box's settings) leaves the
@@ -709,6 +1029,10 @@ class _NoteEditorState extends State<_NoteEditor>
         _shown = widget.box.data;
         return;
       }
+      _dropSession();
+      final caret = _caret;
+      final carried = caret == null ? null : CarriedSelection(_document.root, caret);
+      _scrollTo = _scrollNow();
       _disposeEditor();
       _lightDoc = null;
       _shown = widget.box.data;
@@ -717,6 +1041,13 @@ class _NoteEditorState extends State<_NoteEditor>
         _forced = true;
       }
       if (_editing) _ensureEditor();
+      _canvas?.editorHistory.changed();
+      final selection = carried?.into(_document.root);
+      if (_paused != null) _paused = selection;
+      if (_savedSelection != null) _savedSelection = selection;
+      if (_editing && _focus.hasFocus && selection != null) {
+        _reselect(selection, keepScroll: true);
+      }
     }
   }
 
@@ -730,9 +1061,15 @@ class _NoteEditorState extends State<_NoteEditor>
     widget.box.find.removeListener(_findChanged);
     _held?.removeListener(_holdChanged);
     _focus.removeListener(_focusChanged);
+    // An open session has no step: the box is gone, or the page switch or close
+    // that takes the note away has ended it ([CanvasController.commitOpenEditors]).
+    _dropSession();
+    _canvas?.removeListener(_canvasChanged);
+    _canvas?.editorHistory.detach(this);
     _disposeEditor();
 
     _focus.dispose();
+    _door.dispose();
     super.dispose();
   }
 
@@ -841,7 +1178,52 @@ class _NoteEditorState extends State<_NoteEditor>
     });
   }
 
-  /// Keeps the caret in view when the box scrolls (its height is fixed).
+  // Whether the last thing the user did was a click or a tap (what they click is
+  // in view), and else the key they pressed last.
+  bool _clicked = false;
+  LogicalKeyboardKey? _lastKey;
+
+  // The selection before the latest change of it.
+  Selection? _lastCaret;
+
+  // How often the page may still be asked to show the caret of this change: once,
+  // and again when the box grew or scrolled for it.
+  int _follow = 0;
+
+  bool _keyPressed(KeyEvent event) {
+    if (event is! KeyUpEvent) {
+      _clicked = false;
+      _lastKey = event.logicalKey;
+    }
+    return false;
+  }
+
+  void _pointerPressed(PointerEvent event) {
+    if (event is PointerDownEvent) _clicked = true;
+  }
+
+  // The page follows the caret of an edit of the user's own and of a caret key.
+  // Not a click, Select all, or a caret given back after a change from outside
+  // ([_keepScroll]).
+  void _caretMoved() {
+    final editor = _editor;
+    final selection = editor?.selection;
+    if (editor != null && selection != null && !_syncing && !_keepScroll && _focus.hasFocus) {
+      final follows = switch (editor.selectionUpdateReason) {
+        SelectionUpdateReason.transaction => !_clicked || selection != _lastCaret,
+        SelectionUpdateReason.uiEvent => !_clicked && _lastKey != LogicalKeyboardKey.keyA,
+        _ => false,
+      };
+      if (follows) _follow = 2;
+      // Typing with a phone's keyboard, which sends no key.
+      if (editor.selectionUpdateReason == SelectionUpdateReason.transaction) _clicked = false;
+    }
+    _lastCaret = selection;
+    _scheduleReveal();
+  }
+
+  /// Keeps the caret in view: the box scrolls when its height is fixed, and the
+  /// page follows what the user types ([_followOnPage]).
   ///
   /// This replaces appflowy's auto-scroll, which is switched off. Its
   /// scroller keeps a 220 px square around the caret in view; in a viewport
@@ -862,7 +1244,11 @@ class _NoteEditorState extends State<_NoteEditor>
 
   void _revealCaret() {
     final editor = _editor;
-    if (editor == null || !_editing) return;
+    final keep = _keepScroll;
+    _keepScroll = false;
+    final follow = _follow;
+    _follow = 0;
+    if (editor == null || !_editing || keep) return;
     final selection = editor.selection;
     final header = _headerKey.currentContext;
     if (selection == null || header == null) return;
@@ -889,10 +1275,31 @@ class _NoteEditorState extends State<_NoteEditor>
           (rect.bottom - visible.bottom) / scale +
           _revealMargin;
     }
-    if (target == null) return;
+    if (target == null) {
+      if (follow > 0) _followOnPage(editor, rect);
+      return;
+    }
     position.jumpTo(
       target.clamp(position.minScrollExtent, position.maxScrollExtent),
     );
+    // Where the caret is once the box has scrolled, or grown to its text.
+    if (follow > 1) {
+      _follow = follow - 1;
+      _scheduleReveal();
+      SchedulerBinding.instance.ensureVisualUpdate();
+    } else if (follow > 0) {
+      _followOnPage(editor, rect);
+    }
+  }
+
+  // Has the page show the caret, at [rect] on the screen. Nothing is laid out
+  // for it: the caret is measured for the box already.
+  void _followOnPage(EditorState editor, Rect rect) {
+    if (_canvas?.showArea(rect) != true) return;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (editor.isDisposed || !identical(editor, _editor)) return;
+      editor.service.keyboardService?.updateCaretPosition();
+    });
   }
 
   /// The editor needs a finite height (it hosts its own Overlay), so it fills
@@ -950,9 +1357,15 @@ class _NoteEditorState extends State<_NoteEditor>
                       ..onCancel = _lightDragEnd,
                   ),
             },
-            child: NoteFindScope(
-              find: _currentFind(),
-              child: _editing ? _editorView(scheme) : _lightView(scheme),
+            child: Focus(
+              focusNode: _door,
+              canRequestFocus: widget.editable,
+              skipTraversal: true,
+              includeSemantics: false,
+              child: NoteFindScope(
+                find: _currentFind(),
+                child: _editing ? _editorView(scheme) : _lightView(scheme),
+              ),
             ),
           ),
         ),
@@ -1087,8 +1500,13 @@ class _NoteEditorState extends State<_NoteEditor>
                 autocorrect: false,
               ),
         focusNode: _focus,
-        autoFocus: widget.editable && widget.box.autofocus,
-        header: SizedBox(key: _headerKey, height: _verticalPadding),
+        autoFocus: widget.editable && widget.box.autofocus && !_caretGiven,
+        header: _StartScrolled(
+          // One per editor: the next one starts where this one was.
+          key: ObjectKey(editor),
+          offset: _scrollTo,
+          child: SizedBox(key: _headerKey, height: _verticalPadding),
+        ),
         footer: SizedBox(key: _footerKey, height: _verticalPadding),
         editorStyle: EditorStyle.desktop(
           // Applied around every block, so only horizontal; the header and
@@ -1109,6 +1527,42 @@ class _NoteEditorState extends State<_NoteEditor>
         ),
     );
   }
+}
+
+/// Puts the scroll view it is in at [offset] before its first layout (the
+/// view clamps it to its content), so no frame shows the top.
+class _StartScrolled extends StatefulWidget {
+  const _StartScrolled({super.key, required this.offset, required this.child});
+
+  final double offset;
+  final Widget child;
+
+  @override
+  State<_StartScrolled> createState() => _StartScrolledState();
+}
+
+class _StartScrolledState extends State<_StartScrolled> {
+  @override
+  void initState() {
+    super.initState();
+    if (widget.offset == 0) return;
+    context.findAncestorStateOfType<ScrollableState>()?.position.correctPixels(widget.offset);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+/// The node the canvas finds in a note when the keyboard opens the box. Asked
+/// for the focus it opens the editor, which takes the focus; it never has it
+/// itself, so the focus never comes back to it.
+class _NoteDoor extends FocusNode {
+  _NoteDoor(this._open) : super(debugLabel: 'note door');
+
+  final VoidCallback _open;
+
+  @override
+  void requestFocus([FocusNode? node]) => _open();
 }
 
 /// A pan that only starts on a note without its editor; while the editor

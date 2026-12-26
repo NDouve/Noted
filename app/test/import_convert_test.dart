@@ -2,11 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/import/convert.dart';
+import 'package:noted/src/import/docx.dart';
 import 'package:noted/src/import/import_format.dart';
 import 'package:noted/src/import/import_limits.dart';
 import 'package:noted/src/import/import_result.dart';
@@ -14,6 +16,27 @@ import 'package:noted/src/import/zip_reader.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/zip_builder.dart';
+
+/// A list that counts how many of its items are read.
+class _CountedList<T> extends ListBase<T> {
+  final List<T> _items = [];
+  int reads = 0;
+
+  @override
+  int get length => _items.length;
+  @override
+  set length(int value) => _items.length = value;
+  @override
+  void add(T element) => _items.add(element);
+  @override
+  T operator [](int index) {
+    reads++;
+    return _items[index];
+  }
+
+  @override
+  void operator []=(int index, T value) => _items[index] = value;
+}
 
 ConvertedNotes conv(ImportFormat f, String name, List<int> bytes, [ImportLimits limits = ImportLimits.desktop]) =>
     convertToNotesNow(f, name, Uint8List.fromList(bytes), limits);
@@ -52,10 +75,10 @@ void main() {
       expect(b.map((e) => e['type']), everyElement('paragraph'));
     });
 
-    test('no markdown is read, and bad bytes are replaced', () {
-      final b = blocksOf(conv(ImportFormat.text, 'n.txt', [...utf8.encode('# not *a* heading '), 0xFF]));
+    test('no markdown is read', () {
+      final b = blocksOf(conv(ImportFormat.text, 'n.txt', utf8.encode('# not *a* heading')));
       expect(b.single['type'], 'paragraph');
-      expect(textOf(b.single), '# not *a* heading �');
+      expect(textOf(b.single), '# not *a* heading');
     });
 
     test('an empty file has nothing to import', () {
@@ -68,6 +91,15 @@ void main() {
       const md = '# T\n\n- a\n- b\n';
       final r = conv(ImportFormat.markdown, 'n.md', utf8.encode(md));
       expect(blocksOf(r), markdownToNoteBlocks(md));
+    });
+
+    test('footnotes and images leave their text, and what is lost is named', () {
+      const md = 'Claim[^1].\n\n![plan](img/plan.png)\n\n[^1]: The note.\n';
+      final r = conv(ImportFormat.markdown, 'n.md', utf8.encode(md));
+      expect(blocksOf(r).map(textOf), ['Claim[1].', 'plan (img/plan.png)', '[1] The note.']);
+      expect(r.notices, ['Noted left out images (their text and address stay) from "n.md".']);
+      // An image was the only thing in it: refused before.
+      expect(conv(ImportFormat.markdown, 'n.md', utf8.encode('![plan](p.png)')).error, isNull);
     });
 
     // A table of [cols] columns and [rows] rows, the header included.
@@ -196,6 +228,65 @@ void main() {
         ['1,5', '2'],
       ]);
     });
+
+    test('a semicolon csv has its own columns, decimal commas whole', () {
+      final t = blocksOf(conv(ImportFormat.csv, 'a.csv', utf8.encode('Name;Prijs\nKaas;1,50\nBrood;2,25\n'))).single;
+      expect(rowsOf(t), [
+        ['Name', 'Prijs'],
+        ['Kaas', '1,50'],
+        ['Brood', '2,25'],
+      ]);
+    });
+
+    test('a csv with tabs, and a one-column tsv with decimal commas', () {
+      expect(rowsOf(blocksOf(conv(ImportFormat.csv, 'a.csv', utf8.encode('a\tb\n1,5\t2\n'))).single), [
+        ['a', 'b'],
+        ['1,5', '2'],
+      ]);
+      expect(rowsOf(blocksOf(conv(ImportFormat.csv, 'a.tsv', utf8.encode('Prijs\n1,50\n2,25\n'))).single), [
+        ['Prijs'],
+        ['1,50'],
+        ['2,25'],
+      ]);
+    });
+
+    test('a semicolon csv as an image has its own columns too', () {
+      final bytes = utf8.encode('Name;Prijs\nKaas;1,50\n');
+      final r = convertToSheetsNow(ImportFormat.csv, 'a.csv', bytes, ImportLimits.desktop);
+      expect(r.sheets.single.rows, [
+        ['Name', 'Prijs'],
+        ['Kaas', '1,50'],
+      ]);
+      expect(r.notices, ['"a.csv": columns split at semicolons.']);
+    });
+
+    const commas = ['"a.csv": columns split at commas.'];
+    const semicolons = ['"a.csv": columns split at semicolons.'], tabs = ['"a.csv": columns split at tabs.'];
+    // Split at the likeliest delimiter, which is named if another is likely too.
+    for (final (text, rows, notices) in [
+      ('Name,Tags (a; b)\nx,1; 2\ny,3; 4\n', [['Name', 'Tags (a; b)'], ['x', '1; 2'], ['y', '3; 4']], commas),
+      ('Prijslijst\nName;Prijs\nKaas;1,50\n', [['Prijslijst', ''], ['Name', 'Prijs'], ['Kaas', '1,50']], semicolons),
+      ('Product;Prijs (EUR, incl. btw)\nKaas;1,50\n', [['Product', 'Prijs (EUR, incl. btw)'], ['Kaas', '1,50']], semicolons),
+      ('Kaas;1,50\nBrood;2,25\n', [['Kaas', '1,50'], ['Brood', '2,25']], semicolons),
+      ('Jaar;1,5;2,5\n2024;3,5;4,5\n', [['Jaar', '1,5', '2,5'], ['2024', '3,5', '4,5']], semicolons),
+      ('a,b,c\n1,2,3\n2024,5,7\n', [['a', 'b', 'c'], ['1', '2', '3'], ['2024', '5', '7']], const <String>[]),
+      ('Comment\nyes; but later\nfine\n', [['Comment'], ['yes; but later'], ['fine']], const <String>[]),
+      ('Name;Prijs\nKaas;1,50\nBrood;2,25\n', [['Name', 'Prijs'], ['Kaas', '1,50'], ['Brood', '2,25']], semicolons),
+      ('a\tb\n1,5\t2\n', [['a', 'b'], ['1,5', '2']], tabs),
+      ('"a;b"\n"1;2"\n', [['a;b'], ['1;2']], const <String>[]),
+      ('"a,b";c\n"1,2";3\n', [['a,b', 'c'], ['1,2', '3']], semicolons),
+      ('Only\none\n', [['Only'], ['one']], const <String>[]),
+    ]) {
+      test('the columns of ${jsonEncode(text)}', () {
+        final bytes = utf8.encode(text);
+        final table = conv(ImportFormat.csv, 'a.csv', bytes);
+        expect(rowsOf(blocksOf(table).single), rows, reason: text);
+        expect(table.notices, notices, reason: text);
+        final image = convertToSheetsNow(ImportFormat.csv, 'a.csv', bytes, ImportLimits.desktop);
+        expect(image.sheets.single.rows, rows, reason: text);
+        expect(image.notices, notices, reason: text);
+      });
+    }
 
     test('a one-row file is kept; an empty one refused', () {
       expect(rowsOf(blocksOf(conv(ImportFormat.csv, 'a.csv', utf8.encode('x,y'))).single), [
@@ -366,6 +457,152 @@ void main() {
       expect(of('$open<w:p>').error, isNotNull, reason: 'unclosed');
     });
 
+    test('lists by the paragraph style, its base style and its levels', () {
+      String style(String id, {String? basedOn, String? num, int? level}) =>
+          '<w:style w:type="paragraph" w:styleId="$id">${basedOn == null ? '' : '<w:basedOn w:val="$basedOn"/>'}<w:pPr>'
+          '${num == null ? '' : '<w:numPr>${level == null ? '' : '<w:ilvl w:val="$level"/>'}<w:numId w:val="$num"/></w:numPr>'}</w:pPr></w:style>';
+      const numbering =
+          '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>'
+          '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl>'
+          '<w:lvl w:ilvl="1"><w:numFmt w:val="lowerLetter"/><w:pStyle w:val="Letters"/></w:lvl></w:abstractNum>'
+          '<w:abstractNum w:abstractNumId="2"><w:numStyleLink w:val="Linked"/></w:abstractNum>'
+          '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+          '<w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>';
+      final r = conv(
+        ImportFormat.word,
+        'd.docx',
+        buildDocx(
+          wp('dot', style: 'ListBullet') +
+              wp('one', style: 'ListNumber') +
+              wp('child', style: 'Child') +
+              wp('a', style: 'Letters') +
+              wp('off', style: 'ListBullet', numId: '0') +
+              wp('own', style: 'ListBullet', numId: '1') +
+              wp('linked', numId: '3') +
+              wp('loop', style: 'Loop') +
+              wp('plain', style: 'Normal'),
+          numbering: numbering,
+          parts: {
+            'styles': style('ListBullet', num: '2') +
+                style('ListNumber', num: '1') +
+                style('Child', basedOn: 'ListNumber') +
+                style('Letters', num: '2') +
+                style('Linked', num: '1') +
+                style('Loop', basedOn: 'Loop') +
+                style('Normal'),
+          },
+        ),
+      );
+      expect({for (final b in blocksOf(r)) textOf(b): b['type']}, {
+        'dot': 'bulleted_list',
+        'one': 'numbered_list',
+        'child': 'numbered_list',
+        'a': 'numbered_list',
+        'off': 'paragraph',
+        'own': 'numbered_list',
+        'linked': 'numbered_list',
+        'loop': 'paragraph',
+        'plain': 'paragraph',
+      });
+      expect(r.notices, isEmpty);
+    });
+
+    test('an image leaves its description, and is named once', () {
+      String image(String attributes) =>
+          '<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Picture 1" $attributes/><a:blip r:embed="rId1"/></wp:inline></w:drawing></w:r></w:p>';
+      final r = conv(
+        ImportFormat.word,
+        'd.docx',
+        buildDocx(
+          '${image('descr="Site &amp; plan"')}${image('')}'
+              '<w:p><w:r><w:t>old </w:t><w:pict><v:shape alt="Logo"><v:imagedata r:id="rId2"/></v:shape></w:pict></w:r></w:p>'
+              '<w:tbl><w:tr><w:tc>${image('title="In a cell"')}</w:tc></w:tr></w:tbl>',
+        ),
+      );
+      final b = blocksOf(r);
+      expect(b.take(3).map(textOf), ['[image: Site & plan]', '[image]', 'old [image: Logo]']);
+      expect(rowsOf(b[3]).single, ['[image: In a cell]']);
+      expect(r.notices, [
+        'Noted left out 4 pictures from "d.docx".',
+        'The descriptions of 3 pictures were kept.',
+      ]);
+    });
+
+    test('the notice of pictures counts them, and names a description only if there was one', () {
+      const plain = '<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Picture 1"/></wp:inline></w:drawing></w:r></w:p>';
+      final said = plain.replaceFirst('name=', 'descr="Plan" name=');
+      List<String> of(String body) =>
+          conv(ImportFormat.word, 'd.docx', buildDocx('${wp('text')}$body')).notices;
+      const one = 'Noted left out one picture from "d.docx".';
+      const two = 'Noted left out 2 pictures from "d.docx".';
+      expect(of(plain), [one]);
+      expect(of(said), [one, 'The description of the picture was kept.']);
+      expect(of('$plain$plain'), [two]);
+      expect(of('$plain$said'), [two, 'The description of one picture was kept.']);
+      expect(of('$said$said'), [two, 'The descriptions of the pictures were kept.']);
+    });
+
+    test('text boxes, footnotes and endnotes keep their text', () {
+      const note = '<w:footnote w:id="0"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>';
+      final r = conv(
+        ImportFormat.word,
+        'd.docx',
+        buildDocx(
+          '<w:p><w:r><w:t>Claim</w:t><w:footnoteReference w:id="7"/></w:r><w:r><w:t>, and</w:t><w:endnoteReference w:id="7"/></w:r>'
+          '<w:r><mc:AlternateContent><mc:Choice><w:drawing><wps:txbx><w:txbxContent>${wp('boxed')}</w:txbxContent></wps:txbx></w:drawing></mc:Choice>'
+          '<mc:Fallback><w:pict><v:textbox><w:txbxContent>${wp('boxed')}</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>'
+          '${wp('after')}',
+          parts: {
+            'footnotes': '$note<w:footnote w:id="7">${wp('The note.')}${wp('More.')}</w:footnote>',
+            'endnotes': '<w:endnote w:id="7">${wp('The end.')}</w:endnote>',
+          },
+        ),
+      );
+      expect(blocksOf(r).map(textOf), ['Claim[1], and[2]', 'boxed', 'after', '[1] The note.', 'More.', '[2] The end.']);
+      expect(r.notices, isEmpty);
+    });
+
+    test('what a note does not have is named in one notice', () {
+      final r = conv(
+        ImportFormat.word,
+        'd.docx',
+        buildDocx(
+          '<w:p><w:hyperlink r:id="rId3"><w:r><w:t>site</w:t></w:r></w:hyperlink>'
+          '<m:oMath><m:r><m:t>x+1</m:t></m:r></m:oMath>'
+          '<w:r><w:sym w:char="F0B7"/><w:object/><w:commentReference w:id="0"/><w:footnoteReference w:id="9"/></w:r></w:p>',
+          parts: {'header1': wp('Company')},
+        ),
+      );
+      expect(textOf(blocksOf(r).single), 'sitex+1[1]');
+      expect(r.notices, [
+        'Noted left out embedded objects, the layout of equations, characters of a symbol font, link addresses, '
+            'comments, headers and footers and parts that can’t be read from "d.docx".',
+      ]);
+    });
+
+    test('each note is looked up once, however many there are', () {
+      final order = _CountedList<(String, String)>();
+      final notes = DocxNotes(order: order);
+      for (var i = 0; i < 1000; i++) {
+        expect(notes.numberOf(('footnotes', '$i')), i + 1);
+      }
+      expect(notes.numberOf(('footnotes', '7')), 8);
+      order.reads = 0;
+      for (var n = 1; n <= 1000; n++) {
+        expect(notes.at(n), ('footnotes', '${n - 1}'));
+      }
+      expect(notes.at(1001), isNull);
+      expect(order.reads, 1000);
+    });
+
+    test('content in a wrapper is read, and a styles part that is broken does not refuse the file', () {
+      final wrapped = conv(ImportFormat.word, 'd.docx', buildDocx('<w:customXml>${wp('in')}</w:customXml><w:ins>${wp('new')}</w:ins>'));
+      expect(blocksOf(wrapped).map(textOf), ['in', 'new']);
+      final broken = conv(ImportFormat.word, 'd.docx', buildDocx(wp('text'), parts: {'styles': '<w:style>'}));
+      expect(blocksOf(broken).map(textOf), ['text']);
+      expect(broken.notices.single, contains('can’t be read'));
+    });
+
     test('a Word file with no text, a non-Word zip and a broken zip are refused', () {
       expect(conv(ImportFormat.word, 'd.docx', buildDocx('')).error, 'has no text to import');
       expect(conv(ImportFormat.word, 'd.docx', buildZip({'x': 'y'})).error, 'is not a Word document');
@@ -512,7 +749,7 @@ void main() {
     test('cut rows and columns name the file, and a csv has no sheet label', () {
       final text = [for (var r = 0; r < 600; r++) [for (var c = 0; c < 60; c++) 'x'].join(',')].join('\n');
       final n = conv(ImportFormat.csv, 'a.csv', utf8.encode(text)).notices.single;
-      expect(n, '"a.csv": left out rows past 500; columns past 50.');
+      expect(n, 'Noted left out rows past 500 and columns past 50 from "a.csv".');
       final cells = [for (var k = 0; k < 60; k++) '<w:tc>${wp('c')}</w:tc>'].join();
       expect(conv(ImportFormat.word, 'd.docx', buildDocx('<w:tbl><w:tr>$cells</w:tr></w:tbl>')).notices.single, startsWith('"d.docx": '));
     });

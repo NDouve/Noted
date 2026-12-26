@@ -191,6 +191,22 @@ class AppSettings extends ChangeNotifier {
     _write();
   }
 
+  /// The page last opened on this device (`"lastPage"`, its id), shown at the
+  /// next start if it is still there; null when none was. Like the notes, never
+  /// saved over a file that couldn't be read. Nothing on screen shows it, so
+  /// listeners aren't told.
+  String? get lastPage {
+    final v = _raw['lastPage'];
+    return v is String && v.isNotEmpty ? v : null;
+  }
+
+  set lastPage(String? value) {
+    if (lastPage == value || _readFailed) return;
+    _raw = {..._raw, 'lastPage': ?value};
+    if (value == null) _raw.remove('lastPage');
+    _write();
+  }
+
   /// The file existed but couldn't be read, so what is in memory is only the
   /// defaults. Nothing the app does by itself may save over it; only a
   /// setting the user changes does.

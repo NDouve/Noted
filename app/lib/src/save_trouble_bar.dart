@@ -55,6 +55,14 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
     }
   }
 
+  // Asks first; nothing is discarded unless the same page is still open.
+  Future<String?> _discardChanges() async {
+    final page = _nb.current;
+    final yes = await _nb.questioner?.call(UserQuestion.discardChanges, _nb.trouble.title) ?? false;
+    if (yes && identical(_nb.current, page)) await _nb.discardChanges();
+    return null;
+  }
+
   Widget _button(String key, String label, VoidCallback onPressed) =>
       TextButton(key: ValueKey(key), onPressed: onPressed, child: Text(label));
 
@@ -113,12 +121,7 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
         _button(
           'save-trouble-discard',
           'Discard changes',
-          () => unawaited(
-            _run(() async {
-              await _nb.discardChanges();
-              return null;
-            }),
-          ),
+          () => unawaited(_run(_discardChanges)),
         ),
       if (t.kind == TroubleKind.preview && t.canDiscardKept)
         _button(
@@ -233,6 +236,11 @@ Future<bool> showTroubleQuestion(
       'This page has changes that couldn\'t be saved and an AI write held back. Delete them too?',
       'Delete them too',
     ),
+    UserQuestion.discardChanges => (
+      'Discard changes?',
+      'The changes to "$title" that couldn\'t be saved will be lost. Discarding them can\'t be undone.',
+      'Discard changes',
+    ),
     UserQuestion.discardKept => (
       'Discard kept changes?',
       'The changes kept for "$title" can\'t be saved to the page. Discarding them can\'t be undone.',
@@ -284,6 +292,12 @@ Future<bool> showTroubleQuestion(
       'Discard the kept edits?',
       '$title will be deleted, and the binder is added without them. This can\'t be undone.',
       'Discard kept edits',
+    ),
+    UserQuestion.deleteUnfinishedSave => (
+      'Delete this unfinished save?',
+      'Noted stopped while it was saving $title. The save may hold changes that are nowhere else. '
+          'Deleting it can\'t be undone.',
+      'Delete the unfinished save',
     ),
   };
   final answer = await showDialog<bool>(

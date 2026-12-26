@@ -193,6 +193,8 @@ void main() {
       'canvas.bringForward',
       'canvas.sendBackward',
       'canvas.sendToBack',
+      '|',
+      'sub:Insert',
     ]);
     expect(find.text('Paste'), findsOneWidget);
     for (final (id, keys) in [

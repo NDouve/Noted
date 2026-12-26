@@ -119,6 +119,28 @@ void main() {
       expect(csvToFlowFile('t.csv', plain, ImportLimits.desktop).error, isNotNull);
     });
 
+    test('a semicolon CSV, and characters that are not UTF-8', () {
+      const text = 'name;start;owner\nCafé, bar;2026-12-01;Ann\n';
+      final bytes = Uint8List.fromList(utf8.encode(text));
+      expect(csvFitsFlow('p.csv', bytes, ImportLimits.desktop), isTrue);
+      final made = csvToFlowFile('p.csv', bytes, ImportLimits.desktop);
+      expect(_imported(made).items.single.title, 'Café, bar');
+      expect(_imported(made).items.single.start, '2026-12-01');
+      expect(made.notice, '"p.csv": columns split at semicolons.');
+      final old = csvToFlowFile('p.csv', latin1.encode(text.replaceAll(';', '\t')), ImportLimits.desktop);
+      expect(_imported(old).items.single.title, 'Café, bar');
+      expect(_imported(old).items.single.start, '2026-12-01');
+      expect(old.notice, contains('"p.csv" isn\'t UTF-8: read as Western European. Check the accents.'));
+    });
+
+    test('semicolons in the text of a comma CSV stay text', () {
+      final bytes = utf8.encode('name,start,tags (a; b)\nShip,2026-12-01,1; 2\n');
+      expect(csvFitsFlow('p.csv', bytes, ImportLimits.desktop), isTrue);
+      final made = csvToFlowFile('p.csv', bytes, ImportLimits.desktop);
+      expect(_imported(made).items.single.title, 'Ship');
+      expect(made.notice, contains('"p.csv": columns split at commas.'));
+    });
+
     test('rows past 2,000 are cut and named in the notice', () {
       final text = StringBuffer('name,start\n');
       for (var i = 0; i < 2010; i++) {

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
@@ -137,6 +138,48 @@ Future<String?> showMathDialog(
   ).whenComplete(hold.answered);
 }
 
+/// Runs [edit], which asks in a dialog, and then gives [editor] its caret and
+/// the keyboard back: a dialog takes them. Without a caret of its own [edit]
+/// leaves it where it was, or at [node]. Not if the box locked, or
+/// the page turned read-only, meanwhile.
+Future<void> givingCaretBack(
+  EditorState editor,
+  Node node,
+  Future<void> Function() edit,
+) async {
+  final before =
+      editor.selection ?? Selection.collapsed(Position(path: node.path));
+  final lock = editor is NoteEditorState ? editor.options?.lockSignal : null;
+  var locked = false;
+  void onLock() => locked = true;
+  lock?.addListener(onLock);
+  try {
+    await edit();
+  } finally {
+    lock?.removeListener(onLock);
+  }
+  if (locked || editor.isDisposed || !editor.editable) return;
+  final caret = editor.selection ?? before;
+  // The document may have changed while the dialog was open.
+  Position? still(Position p) {
+    final at = editor.getNodeAtPath(p.path);
+    if (at == null || p.path.isEmpty) return null;
+    return Position(
+      path: p.path,
+      offset: math.min(p.offset, at.delta?.length ?? 0),
+    );
+  }
+
+  final (start, end) = (still(caret.start), still(caret.end));
+  if (start == null || end == null) return;
+  editor
+      .updateSelectionWithReason(
+        Selection(start: start, end: end),
+        reason: SelectionUpdateReason.uiEvent,
+      )
+      .ignore();
+}
+
 class _MathDialog extends StatefulWidget {
   const _MathDialog({required this.hold, required this.block});
 
@@ -230,12 +273,41 @@ class _MathDialogState extends State<_MathDialog> {
   }
 }
 
-/// Lets the user edit the equation block [node].
+/// Lets the user edit the equation block [node]. With [isNew] it was inserted
+/// just now, and one Undo takes back the equation with its formula.
 Future<void> editMathBlock(
   BuildContext context,
   EditorState editor,
-  Node node,
-) async {
+  Node node, {
+  bool isNew = false,
+}) => givingCaretBack(
+  editor,
+  node,
+  () => _editMathBlock(context, editor, node, isNew: isNew),
+);
+
+Future<void> _editMathBlock(
+  BuildContext context,
+  EditorState editor,
+  Node node, {
+  required bool isNew,
+}) async {
+  final caret = editor.selection;
+  final inserted = isNew ? editor.undoManager.undoStack.last : null;
+  Future<void> apply(Transaction tx) async {
+    final undo = editor.undoManager.undoStack;
+    if (inserted == null || undo.isEmpty || !identical(undo.last, inserted)) {
+      return editor.apply(tx);
+    }
+    inserted
+      ..addAll(tx.operations)
+      ..afterSelection = tx.afterSelection;
+    await editor.apply(
+      tx,
+      options: const ApplyOptions(source: TransactionSource.none),
+    );
+  }
+
   final current = node.attributes[NoteFormat.formulaKey];
   final formula = await showMathDialog(
     context,
@@ -252,23 +324,36 @@ Future<void> editMathBlock(
   if (node.parent!.type == NoteFormat.tableCellType &&
       (formula ?? (current is String ? current : '')).isEmpty) {
     final path = node.path;
-    await editor.apply(
+    await apply(
       editor.transaction
-        ..deleteNode(node)
         ..insertNode(path, paragraphNode())
+        ..deleteNode(node)
         ..afterSelection = Selection.collapsed(Position(path: path)),
     );
     return;
   }
   if (formula == null || formula == current) return;
-  await editor.apply(
-    editor.transaction..updateNode(node, {NoteFormat.formulaKey: formula}),
+  await apply(
+    editor.transaction
+      ..updateNode(node, {NoteFormat.formulaKey: formula})
+      ..afterSelection = caret,
   );
 }
 
 /// Lets the user edit the inline equation at [index] in [node]; an emptied
 /// formula removes it.
 Future<void> editMathInline(
+  BuildContext context,
+  EditorState editor,
+  Node node,
+  int index,
+) => givingCaretBack(
+  editor,
+  node,
+  () => _editMathInline(context, editor, node, index),
+);
+
+Future<void> _editMathInline(
   BuildContext context,
   EditorState editor,
   Node node,

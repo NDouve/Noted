@@ -263,6 +263,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     ];
     final held = _nb.heldAiWrites;
     final keptHolds = _nb.keptEditsHolds;
+    final unfinished = _nb.unfinishedSaves;
     final copies = <(BinderSection, BinderCopyRow)>[];
     var firstBinder = true;
     for (final b in _nb.binders) {
@@ -272,8 +273,10 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       rows.add(_binderHeader(context, b, headerOf[b.path], look));
       if (b.other != null) rows.add(_otherBinderRow(context, b));
       if (b.available && !b.missing && b.other == null) rows.add(_inboxRow(context, b));
-      // The unsaved edits of a held folder, or of one that is gone, are kept in recovery: said under its reason.
-      final kept = b.hold == null && !b.missing ? 0 : _nb.heldPagesFor(b.path);
+      // The unsaved edits of a folder that is held, gone or away are kept in
+      // recovery: said under its reason (after a restart a folder that is away has
+      // no hold).
+      final kept = b.hold == null && !b.missing && b.available ? 0 : _nb.heldPagesFor(b.path);
       if (kept > 0) rows.add(_keptRow(context, b, kept));
       copies.addAll([for (final r in _nb.binderCopyRows(b)) (b, r)]);
       // A binder whose folder is away keeps its pages listed, greyed.
@@ -368,13 +371,14 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
                         for (final u in cantOpen) _cantOpenRow(context, u),
                       ]),
                     ),
-                  if (copies.isNotEmpty || held.isNotEmpty || keptHolds.isNotEmpty)
+                  if (copies.isNotEmpty || held.isNotEmpty || keptHolds.isNotEmpty || unfinished.isNotEmpty)
                     SliverList(
                       delegate: SliverChildListDelegate([
                         if (cantOpen.isEmpty) SidebarGroupHeader(title: "Can't open", disabled: true),
                         for (final h in keptHolds) _keptHoldRow(context, h),
                         for (final (b, r) in copies) _copyRow(context, b, r),
                         for (final h in held) _heldAiRow(context, h),
+                        for (final u in unfinished) _unfinishedRow(context, u),
                       ]),
                     ),
                   // The empty area below the list: dropping here moves a page to
@@ -1004,6 +1008,63 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
             ),
           ),
         ),
+      ],
+    );
+  }
+
+  // A page save that was never finished: what it holds is added to the page by
+  // the user, or deleted after asking.
+  Widget _unfinishedRow(BuildContext context, UnfinishedSave u) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Above the text, or over it where there is no room: the buttons are under it.
+        Tooltip(
+          message: u.tooltip,
+          positionDelegate: (at) => positionDependentBox(
+            size: Size(at.overlaySize.width, at.target.dy + at.targetSize.height / 2),
+            childSize: at.tooltipSize,
+            target: at.target,
+            verticalOffset: at.targetSize.height / 2,
+            preferBelow: false,
+          ),
+          child: SidebarRow(
+            key: ValueKey('unfinished-save-${u.path}'),
+            title: 'Unfinished save of',
+            titleLines: 2,
+            subtitle: '"${u.title}"',
+            status: u.when,
+            muted: u.canAct,
+            disabled: !u.canAct,
+            leading: Icon(
+              Icons.block_rounded,
+              size: NotedMetrics.of(context).icon,
+              color: u.canAct
+                  ? Theme.of(context).colorScheme.onSurfaceVariant
+                  : NotedColors.of(context).textDisabled,
+            ),
+          ),
+        ),
+        if (u.canAct)
+          Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              children: [
+                TextButton(
+                  key: ValueKey('unfinished-save-keep-${u.path}'),
+                  onPressed: () => _guard(() => _nb.keepUnfinishedSave(u.path)),
+                  child: const Text('Keep both'),
+                ),
+                TextButton(
+                  key: ValueKey('unfinished-save-delete-${u.path}'),
+                  onPressed: () => _guard(() async {
+                    await _nb.deleteUnfinishedSave(u.path);
+                  }),
+                  child: const Text('Delete'),
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }

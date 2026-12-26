@@ -182,8 +182,9 @@ bool _fits(int chars, int delimiters, int definitions) =>
     delimiters <= _maxGroupDelimiters &&
     definitions <= _maxGroupDefinitions;
 
-/// Decodes [markdown] within the bounds above.
-List<Map<String, Object?>> _decode(String markdown, _Budget budget) {
+/// Decodes [markdown] within the bounds above; of a [file], keeping what an AI
+/// write drops.
+List<Map<String, Object?>> _decode(String markdown, _Budget budget, [_FileImport? file]) {
   if (markdown.trim().isEmpty) return const [];
   // Chunks: runs of non-blank lines.
   final chunks = <List<String>>[];
@@ -203,7 +204,7 @@ List<Map<String, Object?>> _decode(String markdown, _Budget budget) {
   var chars = 0, delimiters = 0, definitions = 0;
   void flush() {
     if (group.isEmpty) return;
-    out.addAll(_decodeGroup(group));
+    out.addAll(_decodeGroup(group, file));
     group = [];
     chars = delimiters = definitions = 0;
   }
@@ -230,37 +231,54 @@ List<Map<String, Object?>> _decode(String markdown, _Budget budget) {
 /// Decodes a group of chunks together (so a list or a reference link may span
 /// a blank line). If the decoder fails, each chunk is tried alone, and one
 /// that fails again is kept as plain text.
-List<Map<String, Object?>> _decodeGroup(List<List<String>> group) {
+List<Map<String, Object?>> _decodeGroup(List<List<String>> group, _FileImport? file) {
   try {
-    return _decodeText([for (final c in group) c.join('\n')].join('\n\n'));
+    return _decodeText([for (final c in group) c.join('\n')].join('\n\n'), file);
   } on Object {
     // fall through
   }
   return [
-    for (final c in group) ..._decodeOne(c),
+    for (final c in group) ..._decodeOne(c, file),
   ];
 }
 
-List<Map<String, Object?>> _decodeOne(List<String> chunk) {
+List<Map<String, Object?>> _decodeOne(List<String> chunk, _FileImport? file) {
   try {
-    return _decodeText(chunk.join('\n'));
+    return _decodeText(chunk.join('\n'), file);
   } on Object {
     return [_plain(chunk.join('\n'))];
   }
 }
 
-List<Map<String, Object?>> _decodeText(String markdown) {
-  final nodes = md.Document(
-    extensionSet: md.ExtensionSet.gitHubFlavored,
-    inlineSyntaxes: [_FormulaSyntax(), _UnderlineSyntax()],
-    encodeHtml: false,
-  ).parse(_formatMarkdown(markdown));
+List<Map<String, Object?>> _decodeText(String markdown, _FileImport? file) {
+  final List<md.Node> nodes;
+  if (file == null) {
+    nodes = md.Document(
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+      inlineSyntaxes: [_FormulaSyntax(), _UnderlineSyntax()],
+      encodeHtml: false,
+    ).parse(_formatMarkdown(markdown));
+  } else {
+    final document = md.Document(
+      extensionSet: _fileSyntaxes(_FileTableSyntax(file)),
+      inlineSyntaxes: [_FormulaSyntax(), _UnderlineSyntax(), _FootnoteRefSyntax(file)],
+      encodeHtml: false,
+    );
+    nodes = file.keep(document.parse(markdown), document);
+  }
   return [
     for (final n in nodes)
       for (final c in _block(n, _ListKind.none, null))
         if (_allowed.contains(c['type'])) _fix(c),
   ];
 }
+
+/// The parser's footnotes work within one group and drop the ones without a
+/// reference, so a file's are taken out before ([_split]). [table] reads tables.
+md.ExtensionSet _fileSyntaxes(md.TableSyntax table) => md.ExtensionSet([
+  for (final s in md.ExtensionSet.gitHubFlavored.blockSyntaxes)
+    if (s is md.TableSyntax) table else if (s is! md.FootnoteDefSyntax) s,
+], md.ExtensionSet.gitHubFlavored.inlineSyntaxes);
 
 // ---- The block mapping, ported from appflowy_editor's markdown decoder ----
 
@@ -609,8 +627,9 @@ String? _htmlEnd(String line) {
   return null;
 }
 /// Cuts [markdown] into the stretches the decoder would drop (kept as text)
-/// and the rest (for the decoder), in order.
-List<_Part> _split(String markdown) {
+/// and the rest (for the decoder), in order. The footnotes of a [file] go to it,
+/// unless this is the text of one ([footnotes] false).
+List<_Part> _split(String markdown, [_FileImport? file, bool footnotes = true]) {
   final lines = markdown.split(RegExp(r'\r\n|\r|\n'));
   final parts = <_Part>[];
   final rest = <String>[];
@@ -642,8 +661,33 @@ List<_Part> _split(String markdown) {
 
   var blankBefore = true;
   var i = 0;
+  final code = file == null ? const <int>{} : _footnotesInCode(lines);
   while (i < lines.length) {
     final line = lines[i];
+    final note = file != null && footnotes && !code.contains(i) ? _footnoteOpen.firstMatch(line) : null;
+    if (note != null && (note[1]!.length < 4 || inList)) {
+      final body = [note[3]!];
+      var blank = false;
+      for (i++; i < lines.length; i++) {
+        final l = lines[i];
+        if (l.trim().isEmpty) {
+          body.add('');
+          blank = true;
+        } else if (indented(l)) {
+          body.add(l.substring(l.startsWith('\t') ? 1 : 4));
+          blank = false;
+        } else if (blank || _opensBlock(l)) {
+          break;
+        } else {
+          body.add(l);
+        }
+      }
+      file!.addFootnote(note[2]!, body.join('\n'));
+      rest.add('');
+      if (note[1]!.isEmpty) inList = false;
+      blankBefore = true;
+      continue;
+    }
     final fence = _fenceOpen.firstMatch(line);
     final indent = fence?.group(1)?.length ?? 0;
     if (fence != null &&
@@ -690,7 +734,8 @@ List<_Part> _split(String markdown) {
         _blockTag.hasMatch(line) ||
         (startsBlock && _lineTag.hasMatch(line));
     // Indented under a list item, HTML belongs to the item.
-    if (html && line.trim().isNotEmpty && !(inList && line.startsWith(' '))) {
+    final inItem = inList && (line.startsWith(' ') || (file != null && line.startsWith('\t')));
+    if (html && line.trim().isNotEmpty && !inItem) {
       final body = <String>[];
       if (end == null) {
         while (i < lines.length && lines[i].trim().isNotEmpty) {
@@ -708,9 +753,12 @@ List<_Part> _split(String markdown) {
       blankBefore = false;
       continue;
     }
-    rest.add(line);
+    rest.add(
+      file == null || code.contains(i) ? line : line.replaceFirstMapped(_innerFootnote, (m) => '${m[1]}\\${m[2]}'),
+    );
     if (line.trim().isNotEmpty && !line.startsWith(' ') && !line.startsWith('\t')) {
-      inList = _listItem.hasMatch(line);
+      // A line of the item's own paragraph may stand at the edge.
+      inList = _listItem.hasMatch(line) || (file != null && inList && !blankBefore && !_opensBlock(line));
     }
     blankBefore = line.trim().isEmpty;
     i++;
@@ -737,7 +785,7 @@ const Set<Object?> _allowed = {
 /// Links keep their address only for these schemes, and for Noted's own page
 /// and box links (`noted:page/<id>`, `noted:box/<id>`, parsed strictly: every
 /// other `noted:` form is dropped).
-bool _safeHref(Object? href) {
+bool isImportLink(Object? href) {
   if (href is! String) return false;
   if (parseNotedLink(href) != null) return true;
   final m = RegExp(r'^\s*([a-zA-Z][a-zA-Z0-9+.-]*):').firstMatch(href);
@@ -771,7 +819,7 @@ Map<String, Object?> _fix(Map<String, Object?> node) {
         op['insert'] = _inlineMathChar;
       }
       if (op is Map && attrs is Map && attrs.containsKey('href')) {
-        if (!_safeHref(attrs['href'])) attrs.remove('href');
+        if (!isImportLink(attrs['href'])) attrs.remove('href');
         if (attrs.isEmpty) op.remove('attributes');
       }
     }
@@ -784,4 +832,319 @@ Map<String, Object?> _fix(Map<String, Object?> node) {
     ];
   }
   return node;
+}
+
+// ---- A markdown file ------------------------------------------------------
+
+/// What [markdownFileToNoteBlocks] made of a file.
+final class MarkdownFileBlocks {
+  const MarkdownFileBlocks(this.blocks, this.left);
+
+  final List<Map<String, Object?>> blocks;
+
+  /// What a note doesn't have of the file, a phrase for each kind.
+  final List<String> left;
+}
+
+/// Turns the [markdown] of a file the user imports into note blocks (0191).
+/// Like [markdownToNoteBlocks], which AI writes go through and which drops
+/// images (0104), but nothing goes without a trace:
+/// - an image leaves its text and address, as a link where a link may have
+///   that address and as text elsewhere;
+/// - a footnote becomes paragraphs at the end that start with `[label]`, as
+///   its references read;
+/// - a block the mapping has no case for is kept as its text;
+/// - whatever is still left out is in [MarkdownFileBlocks.left].
+MarkdownFileBlocks markdownFileToNoteBlocks(String markdown) {
+  if (markdown.trim().isEmpty) return const MarkdownFileBlocks([], []);
+  final budget = _Budget();
+  final file = _FileImport();
+  List<Map<String, Object?>> convert(List<_Part> parts) => [
+    for (final part in parts)
+      if (part.text != null) _plain(part.text!) else ..._decode(part.markdown!, budget, file),
+  ];
+
+  // All of the file is cut first, so every footnote is known to the text.
+  final parts = _split(markdown, file);
+  final blocks = convert(parts);
+  for (final (label, body) in file.footnotes) {
+    final note = convert(_split(body, file, false));
+    final first = note.firstOrNull;
+    final data = first?['type'] == 'paragraph' ? first!['data'] : null;
+    final delta = data is Map ? data['delta'] : null;
+    blocks.addAll([
+      {
+        'type': 'paragraph',
+        'data': {
+          'delta': [
+            {'insert': '[$label] '},
+            if (delta is List) ...delta,
+          ],
+        },
+      },
+      ...note.skip(delta is List ? 1 : 0),
+    ]);
+  }
+  return MarkdownFileBlocks(blocks, file.finish());
+}
+
+/// What a note leaves out of a markdown file, in the order it is told.
+enum _Left {
+  images('images (their text and address stay)'),
+  embeddedImages('images embedded in the text'),
+  addresses("link addresses that aren't web or mail addresses"),
+  titles('titles of links and images'),
+  definitions('addresses no link uses'),
+  cells('table cells past the last column of the header');
+
+  const _Left(this.phrase);
+
+  final String phrase;
+}
+
+/// The import of one markdown file: its footnotes, and what it lost.
+class _FileImport {
+  /// The label and markdown of each footnote, in the order of the file.
+  final List<(String, String)> footnotes = [];
+  final Set<String> _labels = {};
+  final Set<_Left> _left = {};
+  final Set<String> _defined = {};
+  final Set<String> _used = {};
+
+  void addFootnote(String label, String body) {
+    footnotes.add((label, body));
+    _labels.add(label.toLowerCase());
+  }
+
+  bool hasFootnote(String label) => _labels.contains(label.toLowerCase());
+
+  List<String> finish() {
+    if (!_used.containsAll(_defined)) _left.add(_Left.definitions);
+    return [
+      for (final l in _Left.values)
+        if (_left.contains(l)) l.phrase,
+    ];
+  }
+
+  // The parser escapes the address of a link, but not that of its definition.
+  static String _addressKey(String address) =>
+      address.replaceAll(RegExp('%[0-9A-Fa-f]{2}|[^0-9A-Za-z]'), '');
+
+  /// The nodes of [document] with everything the block mapping would drop in
+  /// a form it keeps.
+  List<md.Node> keep(List<md.Node> nodes, md.Document document) {
+    for (final r in document.linkReferences.values) {
+      _defined.add(_addressKey(r.destination));
+      if (r.title?.isNotEmpty ?? false) _left.add(_Left.titles);
+    }
+    return [for (final n in nodes) ?_topLevel(_kept(n, inLink: false))];
+  }
+
+  static const Set<String> _mapped = {
+    'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'blockquote', 'table', 'hr', //
+  };
+
+  md.Node? _topLevel(md.Node node) {
+    if (node is md.Element && _mapped.contains(node.tag)) return node;
+    final text = node.textContent.trimRight().replaceFirst(RegExp(r'^\s*\n'), '');
+    return text.isEmpty ? null : md.Element('p', [md.Text(text)]);
+  }
+
+  md.Node _kept(md.Node node, {required bool inLink}) {
+    if (node is! md.Element) return node;
+    if (node.tag == 'img') return _image(node, inLink: inLink);
+    final isLink = node.tag == 'a';
+    if (isLink) {
+      final address = node.attributes['href'] ?? '';
+      _used.add(_addressKey(address));
+      if (!isImportLink(address)) _left.add(_Left.addresses);
+      if (node.attributes['title']?.isNotEmpty ?? false) _left.add(_Left.titles);
+    }
+    final children = node.children;
+    if (children == null) return node;
+    final kept = md.Element(node.tag, [
+      for (final c in children) _kept(c, inLink: inLink || isLink),
+    ])..attributes.addAll(node.attributes);
+    if (node.tag == 'table') _addBody(kept);
+    return kept;
+  }
+
+  /// The mapping takes no table that is only a header: it gets an empty row.
+  static void _addBody(md.Element table) {
+    final parts = table.children!.whereType<md.Element>();
+    if (parts.any((p) => p.tag == 'tbody')) return;
+    final columns = _cellsOf(parts.toList(), 'thead', 'th').length;
+    table.children!.add(
+      md.Element('tbody', [
+        md.Element('tr', [for (var i = 0; i < columns; i++) md.Element('td', [])]),
+      ]),
+    );
+  }
+
+  md.Node _image(md.Element image, {required bool inLink}) {
+    final address = image.attributes['src'] ?? '';
+    final text = (image.attributes['alt'] ?? '').trim();
+    _used.add(_addressKey(address));
+    if (image.attributes['title']?.isNotEmpty ?? false) _left.add(_Left.titles);
+    if (address.isEmpty || address.trimLeft().toLowerCase().startsWith('data:')) {
+      // The address is the image itself.
+      _left.add(_Left.embeddedImages);
+      return md.Text(text.isEmpty ? '[image]' : text);
+    }
+    _left.add(_Left.images);
+    // An image in a link has the address of the link already.
+    if (!inLink && isImportLink(address)) {
+      return md.Element('a', [md.Text(text.isEmpty ? address : text)])..attributes['href'] = address;
+    }
+    return md.Text(text.isEmpty ? address : '$text ($address)');
+  }
+
+  void loseCells() => _left.add(_Left.cells);
+}
+
+/// A table, noting when a row is longer than its header: the parser takes the
+/// cells past it away.
+class _FileTableSyntax extends md.TableSyntax {
+  const _FileTableSyntax(this._file);
+
+  final _FileImport _file;
+
+  @override
+  md.Node? parse(md.BlockParser parser) {
+    final table = super.parse(parser);
+    if (table is! md.Element) return table;
+    final parts = table.children!.cast<md.Element>();
+    final columns = _cellsOf(parts, 'thead', 'th').length;
+    final rows = parts.length > 1 ? parts.last.children!.length : 0;
+    // Back over the rows it read.
+    parser.retreatBy(rows);
+    for (var i = 0; i < rows; i++) {
+      if (_cellCount(parser.current.content) > columns) _file.loseCells();
+      parser.advance();
+    }
+    return table;
+  }
+
+  static int _cellCount(String line) {
+    final row = line.trim();
+    var cells = 1;
+    for (var i = row.startsWith('|') ? 1 : 0; i < row.length; i++) {
+      final c = row.codeUnitAt(i);
+      if (c == 0x5C) {
+        i++;
+      } else if (c == 0x7C && i < row.length - 1) {
+        cells++;
+      }
+    }
+    return cells;
+  }
+}
+
+/// A reference `[^label]` to a footnote of the file, as `[label]`.
+class _FootnoteRefSyntax extends md.InlineSyntax {
+  _FootnoteRefSyntax(this._file) : super(r'\[\^([^\]\s]+)\]', startCharacter: 0x5B);
+
+  final _FileImport _file;
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    parser.addNode(md.Text(_file.hasFootnote(match[1]!) ? '[${match[1]}]' : match[0]!));
+    return true;
+  }
+}
+
+final RegExp _footnoteOpen = RegExp(r'^(\s*)\[\^([^\]\s]+)\]:[ \t]*(.*)$');
+
+/// The start of a line that ends the paragraph before it.
+final RegExp _blockOpen = RegExp(r'^ {0,3}(?:#{1,6}(?:\s|$)|>|`{3}|~{3})');
+
+bool _opensBlock(String line) =>
+    _footnoteOpen.hasMatch(line) ||
+    _blockOpen.hasMatch(line) ||
+    _listItem.hasMatch(line) ||
+    _blockTag.hasMatch(line) ||
+    _htmlEnd(line) != null;
+
+/// A footnote inside a quote or a list item, which stays where it is. Without
+/// the backslash the parser takes it for the address of a link.
+final RegExp _innerFootnote = RegExp(r'^((?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*)(\[\^[^\]\s]+\]:)');
+
+/// Which of [lines] look like a footnote but are the text of a code block, of
+/// inline code that began on a line before, or of HTML.
+///
+/// The parser says it, as it reads the lines in the end: each such line gets
+/// a mark, and this looks where the marks come out.
+Set<int> _footnotesInCode(List<String> lines) {
+  const open = '\ue000', close = '\ue001';
+  final own = RegExp('[$open$close]');
+  var isAny = false;
+  final marked = [
+    for (final (i, line) in lines.indexed)
+      if (_tooDeep(line))
+        // Kept as it is by [_decode], which bounds the parser's nesting so.
+        '${_leading.stringMatch(line)}x'
+      else
+        line.replaceAll(own, 'x').replaceFirstMapped(_innerFootnote, (m) {
+          isAny = true;
+          return '${m[1]}$open$i$close${m[2]}';
+        }),
+  ];
+  if (!isAny) return const {};
+
+  final found = <int>{};
+  final mark = RegExp('$open(\\d+)$close');
+  void visit(md.Node node) {
+    if (node is md.Element) {
+      node.children?.forEach(visit);
+    } else if (node is md.UnparsedContent) {
+      // A footnote ends the paragraph, and with it any code begun there.
+      var end = 0;
+      for (final (from, to) in _inlineCode(node.textContent)) {
+        final before = mark.allMatches(node.textContent.substring(end, from));
+        if (before.isNotEmpty) return;
+        for (final m in mark.allMatches(node.textContent.substring(from, to))) {
+          found.add(int.parse(m[1]!));
+        }
+        end = to;
+      }
+    } else {
+      for (final m in mark.allMatches(node.textContent)) {
+        found.add(int.parse(m[1]!));
+      }
+    }
+  }
+
+  try {
+    // Only the blocks: reading what is in them takes much longer.
+    final document = md.Document(extensionSet: _fileSyntaxes(const md.TableSyntax()), encodeHtml: false);
+    md.BlockParser([for (final l in marked) md.Line(l)], document).parseLines().forEach(visit);
+  } on Object {
+    return const {}; // [_decode] keeps what the parser fails on as text.
+  }
+  return found;
+}
+
+final RegExp _leading = RegExp('^ {0,$_maxIndent}');
+
+/// Where the inline code of [text] begins and ends, in order: from a run of
+/// backticks to the next one as long.
+Iterable<(int, int)> _inlineCode(String text) sync* {
+  final runs = RegExp('`+').allMatches(text).toList();
+  // The runs of each length still ahead, the nearest last.
+  final ahead = <int, List<Match>>{};
+  for (final run in runs.reversed) {
+    (ahead[run.end - run.start] ??= []).add(run);
+  }
+  var end = 0;
+  for (final run in runs) {
+    final same = ahead[run.end - run.start]!..removeLast();
+    if (run.start < end || same.isEmpty) continue;
+    var slashes = 0;
+    while (run.start > slashes && text.codeUnitAt(run.start - slashes - 1) == 0x5C) {
+      slashes++;
+    }
+    if (slashes.isOdd) continue;
+    end = same.last.end;
+    yield (run.start, end);
+  }
 }

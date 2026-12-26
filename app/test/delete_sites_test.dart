@@ -913,6 +913,7 @@ void main() {
       'packages/noted_core/lib/src/template/template.dart',
       'app/lib/src/notebook.dart',
       'app/lib/src/notebook_folders.dart',
+      'app/lib/src/notebook_unfinished.dart',
       'app/lib/src/export/export_write.dart',
       'app/lib/src/recovery_store.dart',
     ]) {

@@ -106,7 +106,10 @@ class _DesktopSelectionServiceWidgetState
 
   @override
   void dispose() {
-    clearSelection();
+    // Noted patch: no word to the listeners, as from [clearSelection]: the `/`
+    // menu asked the editor that is going, and threw.
+    _resetPanState();
+    _clearSelection();
     _dropTargetEntry?.dispose();
     _dropTargetEntry = null;
     WidgetsBinding.instance.removeObserver(this);
@@ -127,6 +130,11 @@ class _DesktopSelectionServiceWidgetState
       onPanEnd: _onPanEnd,
       onTapDown: _onTapDown,
       onSecondaryTapDown: _onSecondaryTapDown,
+      // Noted patch: an editor nobody is in (no selection) and without a menu
+      // of its own leaves the press to the canvas, which has the box's menu.
+      takesSecondaryTap: () =>
+          widget.contextMenuBuilder != null ||
+          editorState.selectionNotifier.value != null,
       onDoubleTapDown: _onDoubleTapDown,
       onTripleTapDown: _onTripleTapDown,
       child: widget.child,
@@ -296,7 +304,9 @@ class _DesktopSelectionServiceWidgetState
     if (HardwareKeyboard.instance.isShiftPressed && _panStartPosition != null) {
       selection = Selection(start: _panStartPosition!, end: position);
     } else {
-      selection = selectable.cursorStyle == CursorStyle.verticalLine
+      // Noted patch: or a position in a block inside this one (a table's cell).
+      selection = selectable.cursorStyle == CursorStyle.verticalLine ||
+              !position.path.equals(node!.path)
           ? Selection.collapsed(position)
           : Selection(start: selectable.start(), end: selectable.end());
 

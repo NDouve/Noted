@@ -199,8 +199,13 @@ class ImageBlockComponentWidgetState extends State<ImageBlockComponentWidget>
       listenable: editorState.selectionNotifier,
       remoteSelection: editorState.remoteSelections,
       blockColor: editorState.editorStyle.selectionColor,
-      supportTypes: const [
+      selectionColor: editorState.editorStyle.selectionColor,
+      supportTypes: [
         BlockSelectionType.block,
+        // Noted patch: without the menu below, which draws it, a selected
+        // image showed nothing.
+        if (!widget.showMenu || widget.menuBuilder == null)
+          BlockSelectionType.selection,
       ],
       child: child,
     );

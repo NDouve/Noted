@@ -843,6 +843,19 @@ extension NotebookFolders on Notebook {
     return loc != null && _titleAway(loc) ? binderKeyOf(loc) : null;
   }
 
+  /// Whether the folder of [page] is away ([titleAwayIn]) or gone from disk and
+  /// not noticed yet, as it is while a folder check takes the open drafts.
+  bool titleFolderGone(String page) {
+    if (titleAwayIn(page) != null) return true;
+    final loc = _locShown(page);
+    if (loc == null) return false;
+    try {
+      return !_storeOf(loc).directory.existsSync();
+    } on NotebookException {
+      return true;
+    }
+  }
+
   // The listed binder or folder whose key (see [binderKeyOf]) is [key], or null.
   String? _placeOf(String key) =>
       [..._binders.keys, ..._folders.keys, _standalone].where((loc) => binderKeyOf(loc) == key).firstOrNull;

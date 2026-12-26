@@ -130,6 +130,9 @@ final class TextFileModule extends BoxModule<TextFileData> {
       store.notify(insertStoppedNotice);
       return;
     }
+    // At a clicked point, or on a managed page, they are stacked; in the view
+    // the canvas finds each a free place.
+    final stack = inv != null || host.controller.page.meta.isManaged;
     var index = 0;
     for (final f in files) {
       if (host.controller.readOnly) return;
@@ -148,7 +151,7 @@ final class TextFileModule extends BoxModule<TextFileData> {
         host.controller,
         TextFileData(file: ref, preview: textFilePreview(text)),
         inv?.anchor ?? centre,
-        index++,
+        stack ? index++ : 0,
       );
     }
   }

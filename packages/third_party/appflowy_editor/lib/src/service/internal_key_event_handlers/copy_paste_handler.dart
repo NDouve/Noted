@@ -406,8 +406,9 @@ Future<void> deleteSelectedContent(EditorState editorState) async {
     }
   } else {
     // if the selection is not collapsed, delete the selection
+    // Noted patch: which also puts the caret where it belongs.
     await editorState.deleteSelection(selection);
-    transaction.afterSelection = Selection.collapsed(selection.start);
+    return;
   }
 
   await editorState.apply(transaction);

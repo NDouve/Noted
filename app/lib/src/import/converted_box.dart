@@ -7,7 +7,7 @@ import 'package:noted_canvas/noted_canvas.dart' show IncomingFile;
 /// What a file became: the in-memory file for a box's module, or why not.
 /// Plain data, so it crosses isolates.
 final class ConvertedBox {
-  const ConvertedBox({this.file, this.error, this.report = const []});
+  const ConvertedBox({this.file, this.error, this.report = const [], this.notice});
 
   final IncomingFile? file;
 
@@ -16,4 +16,7 @@ final class ConvertedBox {
 
   /// What didn't come over, a line for each kind.
   final List<String> report;
+
+  /// How the file was read, if the user should know.
+  final String? notice;
 }

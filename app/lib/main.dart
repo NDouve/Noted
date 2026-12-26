@@ -223,6 +223,7 @@ Future<void> main(List<String> args) async {
   );
   final notebook = buildAppNotebook(settings: settings, recoveryLock: recoveryLock);
   FileClipboard.read = readClipboardFiles;
+  NoteClipboard.readHtml = readClipboardHtml;
   final openFiles = OpenFileService(notebook);
   // Null in a build without NOTED_MS_CLIENT_ID: no Microsoft sign-in at all.
   final microsoft = MicrosoftAccount.create();
