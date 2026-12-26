@@ -77,7 +77,9 @@ void main() {
       await nb.checkFile(at(id).path);
       expect(nb.current!.readOnly, isFalse);
       await nb.createPage();
-      expect([for (final n in [id, 'other']) boxCount(readPage(at(n).readAsStringSync()))], contains(1));
+      // In the file the page is shown from; the one that appeared is not touched.
+      expect(nb.pageFileForTest(id), at('other').path);
+      expect({for (final n in ['other', id]) n: boxCount(readPage(at(n).readAsStringSync()))}, {'other': 1, id: 0});
     });
 
     test('in a pull-only folder: closed and opened again, and never editable', () async {
