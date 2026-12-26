@@ -25,7 +25,7 @@ import 'package:file_picker/file_picker.dart' show PlatformFile;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:leak_tracker/leak_tracker.dart' show forceGC, formattedRetainingPath;
+import 'package:leak_tracker/leak_tracker.dart' show formattedRetainingPath;
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_encrypted/src/seal.dart';
 import 'package:noted_box_note/noted_box_note.dart';
@@ -34,6 +34,7 @@ import 'package:noted_box_note/src/note_commands.dart' show NoteCommandFocus;
 import 'package:noted_box_note/src/note_link.dart' show linkMenuDelay;
 import 'package:noted_canvas/noted_canvas.dart';
 
+import 'collected.dart';
 import 'support.dart';
 
 const pass = 'first passphrase';
@@ -288,7 +289,7 @@ void main() {
     expect(AppFlowyClipboard.lastText, isNull);
     // The test binding's own frame records go with a few more frames.
     await t.pump(const Duration(seconds: 2));
-    await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+    await collectGarbage(t, [weak]);
     final reachable = weak.target != null;
     if (reachable && !held && const bool.fromEnvironment('paths')) {
       HttpOverrides.global = null;
@@ -379,7 +380,7 @@ void main() {
         await end(t, c);
         await t.pumpAndSettle();
         await t.pump(const Duration(seconds: 2));
-        await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+        await collectGarbage(t, [weak]);
         expect(weak.target, isNull, reason: 'the pending $name paste still holds the editor state');
         gate.complete();
         await frames(t);
@@ -408,7 +409,7 @@ void main() {
         await end(t, c);
         await t.pumpAndSettle();
         await t.pump(const Duration(seconds: 2));
-        await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+        await collectGarbage(t, [weak]);
         if (weak.target != null && const bool.fromEnvironment('paths')) {
           HttpOverrides.global = null;
           debugPrint('Retaining path [$what, $endName]: ${await t.runAsync(() => formattedRetainingPath(weak))}');
@@ -469,6 +470,47 @@ void main() {
         await end(t, c);
         await expectReleased(t, weak, how, held: false);
       });
+    });
+  });
+
+  // What could keep the editor for a while: each is found while it does, and only then.
+  final holders = <String, void Function() Function(EditorState editor)>{
+    'a timer': (editor) => Timer(const Duration(hours: 1), () => editor.hashCode).cancel,
+    'a post-frame callback': (editor) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => editor.hashCode);
+      return WidgetsBinding.instance.scheduleFrame;
+    },
+    'a listener': (editor) {
+      void listener() => editor.hashCode;
+      FocusManager.instance.addListener(listener);
+      return () => FocusManager.instance.removeListener(listener);
+    },
+    'an async function still waiting': (editor) {
+      final gate = Completer<void>();
+      Future<void> wait(EditorState editor) async {
+        await gate.future;
+        editor.hashCode;
+      }
+
+      unawaited(wait(editor));
+      return gate.complete;
+    },
+  };
+  holders.forEach((name, hold) {
+    testWidgets('control: an editor state held by $name after the lock is found, and gone once it lets go', (t) async {
+      await open(t);
+      final weak = WeakReference<EditorState>(ed(t));
+      access.lockAllNow();
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 2));
+      void Function()? letGo = hold(weak.target!);
+      await collectGarbage(t, [weak]);
+      expect(weak.target, isNotNull);
+      letGo();
+      letGo = null; // it reaches the editor too
+      await frames(t);
+      await collectGarbage(t, [weak]);
+      expect(weak.target, isNull);
     });
   });
 
@@ -588,7 +630,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 10));
     }
     expect(find.byType(AppFlowyEditor), findsNothing);
-    await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+    await collectGarbage(t, [weak]);
     if (weak.target != null && const bool.fromEnvironment('paths')) {
       HttpOverrides.global = null;
       debugPrint('Retaining path [click wait]: ${await t.runAsync(() => formattedRetainingPath(weak))}');
