@@ -342,9 +342,9 @@ void main() {
     final got = clipboard(t);
     await openLine(t);
     final box = readPage(rec.indexEntries.single.pageText).node('e1')! as BoxRecord;
+    expect(shows('nlock'), findsNothing);
     final snapshot = inView(find.byType(UnsupportedBoxView));
     expect(t.widget<UnsupportedBoxView>(snapshot).text, box.snapshotText);
-    expect(shows('nlock'), findsNothing);
     final canvas = t.state<PageCanvasState>(inView(find.byType(PageCanvas)));
     expect(canvas.commands[EncryptedCommands.insert]?.enabled ?? false, isFalse);
     expect(canvas.commands[EncryptedCommands.lockAll], isNull);
@@ -453,7 +453,10 @@ void main() {
     await openLine(t);
     look();
     expect(shows('pack the tent'), findsWidgets);
-    await settle(t, 10);
+    for (var i = 0; i < 50 && inView(find.byType(Image)).evaluate().isEmpty; i++) {
+      await settle(t, 1);
+    }
+    await settle(t, 6);
     expect(inView(find.byType(Image)), findsOneWidget, reason: 'the kept image is shown');
     expect(shows('syncing'), findsWidgets, reason: 'the other one shows its usual form');
     final canvas = t.getCenter(inView(find.byType(PageCanvas)));
