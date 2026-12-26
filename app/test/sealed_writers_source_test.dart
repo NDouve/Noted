@@ -92,8 +92,8 @@ const Map<String, (int, String)> _callers = {
     'a label step on a now sealed box is dropped before it',
   ),
   'packages/noted_core/lib/src/merge/page_merge.dart|withRawLabel': (
-    1,
-    '_mergeBox: only when the result isn\'t sealed',
+    2,
+    '_mergeBox: only when the result isn\'t sealed; mergeBaseInDoubt: only when the base isn\'t, and it is a merge base, never written',
   ),
   'packages/noted_core/lib/src/merge/conflict_copy.dart|withRawLabel': (
     2,

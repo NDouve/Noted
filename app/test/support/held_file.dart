@@ -30,6 +30,9 @@ class _HeldFile implements File {
   String get path => _real.path;
   @override
   Directory get parent => _real.parent;
+  // What every Windows call of the storage code makes its path with.
+  @override
+  File get absolute => _HeldFile(_real.absolute, _fails);
   @override
   RandomAccessFile openSync({FileMode mode = FileMode.read}) {
     _check();

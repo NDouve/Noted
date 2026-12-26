@@ -13,7 +13,7 @@ import 'package:noted_core/noted_core.dart' show conflictCopyOriginalNames, swee
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
 import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere, verifiedSuffix;
-import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, publicationStamp, publishExclusive;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, debugPublishAsAndroid, nonLinkPublisher, publicationStamp, publishExclusive;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'ai_test.dart' show FakeNoted;
@@ -1509,6 +1509,77 @@ void main() {
       expect(names(), ['p.canvas']);
     });
 
+    // A publish that landed and lost its answer (a network folder): it throws,
+    // or the page it finds at the name is its own.
+    for (final throws in [true, false]) {
+      final how = throws ? 'throws' : 'finds its own page there';
+      test('a publish that lands and then $how: done, one page and nothing left over', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        w = writerWith((tmp, target) async {
+          tmp.copySync(target);
+          return throws ? throw const FileSystemException('lost', null, OSError('', 64)) : false;
+        });
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.done);
+        expect(f.readAsStringSync(), 'new');
+        expect(names(), ['p.canvas']);
+      });
+
+      for (final real in [false, true]) {
+        test('a publish that lands, is replaced and then $how${real ? ' (the real publisher)' : ''}: in doubt, never "busy" or "refused"', () async {
+          final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+          bool lost(String from, String target) {
+            File(from).renameSync(target);
+            File('$target.theirs')
+              ..writeAsStringSync('new and theirs')
+              ..renameSync(target);
+            return throws ? throw const FileSystemException('lost', null, OSError('', 64)) : false;
+          }
+
+          if (real) {
+            debugPublishAsAndroid = true;
+            nonLinkPublisher = (from, to, hook, {bool retainLink = false}) {
+              hook?.call();
+              if (!to.endsWith('.tmp')) return lost(from, to);
+              File(from).renameSync(to);
+              return true;
+            };
+            addTearDown(() {
+              debugPublishAsAndroid = null;
+              nonLinkPublisher = null;
+            });
+            w = ClosedWriter(dataDir: data, folders: [folder.path]);
+          } else {
+            w = writerWith((tmp, target) async => lost(tmp.path, target));
+          }
+          expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+          expect(f.readAsStringSync(), 'new and theirs');
+          final kept = names().where((n) => n != 'p.canvas').toList();
+          expect([for (final n in kept) File('${folder.path}/$n').readAsStringSync()], ['old']);
+        });
+      }
+
+      test('a publish that lands and then $how, and cannot be read: in doubt, the old page kept', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        var landed = false;
+        w = writerWith((tmp, target) async {
+          tmp.copySync(target);
+          landed = true;
+          return throws ? throw const FileSystemException('lost', null, OSError('', 64)) : false;
+        });
+        final r = await IOOverrides.runZoned(
+          () => w.replacePage(f.path, expected: old, text: fresh),
+          createFile: (path) {
+            final real = Zone.root.run(() => File(path));
+            return landed && path == f.path ? _BusyPage(real, () => true) : real;
+          },
+        );
+        expect(r, PageReplace.unconfirmed);
+        expect(f.readAsStringSync(), 'new');
+        final kept = names().where((n) => n != 'p.canvas').toList();
+        expect([for (final n in kept) File('${folder.path}/$n').readAsStringSync()], ['old']);
+      });
+    }
+
     test('publishing that throws with the put back impossible keeps the aside and the other file', () async {
       final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
       var first = true;
@@ -1520,7 +1591,8 @@ void main() {
         }
         return publishExclusive(tmp, target);
       });
-      expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.refused);
+      // Nothing says that the new text wasn't there before the other file.
+      expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
       expect(f.readAsStringSync(), 'from sync');
       final kept = names().where((n) => n != 'p.canvas').toList();
       expect(kept, hasLength(1), reason: 'the temporary file is removed');
@@ -2039,6 +2111,9 @@ final class _MovedForAMoment extends IOOverrides {
   final String path;
   bool moved = false, back = false;
 
+  // By name: the server spells the folder its own way (`\` on Windows).
+  static String _name(String path) => path.split(RegExp(r'[\\/]')).last;
+
   @override
   File createFile(String path) {
     if (!moved && path.contains('.noted_mcp-')) {
@@ -2051,7 +2126,7 @@ final class _MovedForAMoment extends IOOverrides {
   @override
   FileSystemEntityType fseGetTypeSync(String path, bool followLinks) {
     final type = super.fseGetTypeSync(path, followLinks);
-    if (moved && !back && path == this.path && type == FileSystemEntityType.notFound) {
+    if (moved && !back && _name(path) == _name(this.path) && type == FileSystemEntityType.notFound) {
       back = true;
       super.createFile('$path.moved').renameSync(path);
     }

@@ -257,6 +257,8 @@ class BinderZipOpen {
             return to;
           case MoveOutcome.targetExists:
             break;
+          case MoveOutcome.unknown:
+            throw BinderZipException('The binder may be in $to. Look there before you open the file again.');
           case MoveOutcome.busy:
             if (clock.elapsed < busyFor) {
               await Future<void>.delayed(busyStep);

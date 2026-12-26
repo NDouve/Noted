@@ -20,6 +20,7 @@ import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind, UserQue
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
+import 'support/lost_publish.dart';
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
 import 'support/notebook_folder.dart';
@@ -6257,6 +6258,60 @@ void main() {
       });
     }
 
+    // The publish answers nothing, and sync made a newer version of the page from
+    // the one that landed before anything looked.
+    for (final closed in [false, true]) {
+      for (final saysTaken in [false, true]) {
+        test('${closed ? 'closed' : 'open'} page: the publish landed, was replaced and then ${saysTaken ? 'said taken' : 'threw'}: '
+            'unsure, one copy, and the same id again is a duplicate', () async {
+          final t = await page(closed);
+          final path = fileOf(t.a).path;
+          final sent = loseNextPublish(
+            (to) => to == path,
+            Lost.replaced,
+            saysTaken: saysTaken,
+            newer: (mine) {
+              final p = readPage(mine);
+              final b = p.node('bb')! as BoxRecord;
+              return writePage(
+                p.replaceNode(b.withContent(data: RawJson.encode({'by': 'sync', 'text': 'b-sync'}), dataVersion: 1, snapshotText: 'b-sync', newRev: 'sync-rev')),
+              );
+            },
+          );
+          final first = await append(t.nb, t.code);
+          expect(sent, isNotEmpty);
+          if (closed) {
+            expectError(first, AiLinkCode.saveFailed, aiPublicationUnsureText);
+            expect(sent, hasLength(1), reason: 'never written over theirs');
+          }
+          keepAnswers();
+          await t.nb.checkFile(path);
+          await t.nb.flush();
+          expect((copies(savedText(t.a)), savedText(t.a, 'bb')), (1, 'b-sync'));
+          expectDuplicate(await append(t.nb, t.code));
+          expect(copies(savedText(t.a)), 1);
+        });
+      }
+    }
+
+    // Landed without an answer, or not landed: the append is there once.
+    for (final closed in [false, true]) {
+      for (final (lost, saysTaken) in [(Lost.landed, false), (Lost.landed, true), (Lost.notLanded, false)]) {
+        test('${closed ? 'closed' : 'open'} page: the publish ${lost.name}, ${saysTaken ? 'said taken' : 'threw'}: one copy, and the same id again is a duplicate', () async {
+          final t = await page(closed);
+          final path = fileOf(t.a).path;
+          final sent = loseNextPublish((to) => to == path, lost, saysTaken: saysTaken);
+          expectLanded(await append(t.nb, t.code));
+          expect(sent, hasLength(lost == Lost.landed ? 1 : 2));
+          keepAnswers();
+          await t.nb.flush();
+          expect(copies(savedText(t.a)), 1);
+          expectDuplicate(await append(t.nb, t.code));
+          expect(copies(savedText(t.a)), 1);
+        });
+      }
+    }
+
     test('R-4: closed page: the file cannot be read from the publication\'s final check to the reread: unsure, started, and the retry is a duplicate', () async {
       final t = await page(true);
       final path = fileOf(t.a).path;
@@ -6868,11 +6923,15 @@ base class _StoppedPath extends IOOverrides {
   final String path;
   final void Function() onAsk;
   bool stopped = false;
+
+  // The app joins a path with the platform's separator, a test with '/'.
+  bool _isIt(String p) => p.replaceAll('\\', '/') == path.replaceAll('\\', '/');
+
   int asked = 0, blocked = 0;
 
   @override
   Future<FileSystemEntityType> fseGetType(String p, bool followLinks) {
-    if (!stopped || p != path) return super.fseGetType(p, followLinks);
+    if (!stopped || !_isIt(p)) return super.fseGetType(p, followLinks);
     asked++;
     scheduleMicrotask(onAsk);
     return Completer<FileSystemEntityType>().future;
@@ -6880,7 +6939,7 @@ base class _StoppedPath extends IOOverrides {
 
   @override
   FileSystemEntityType fseGetTypeSync(String p, bool followLinks) {
-    if (stopped && p == path) blocked++;
+    if (stopped && _isIt(p)) blocked++;
     return super.fseGetTypeSync(p, followLinks);
   }
 }

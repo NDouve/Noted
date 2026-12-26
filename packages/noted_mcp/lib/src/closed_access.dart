@@ -1718,6 +1718,7 @@ final class ClosedAccess {
           PageCreate.done => AiLinkStewardDone(plan2.result),
           PageCreate.taken => attempt == 0 ? null : AiLinkError(AiLinkCode.busy),
           PageCreate.busy => _error(AiLinkCode.busy),
+          PageCreate.unconfirmed => AiLinkError(AiLinkCode.busy, aiPublicationUnsureText),
           PageCreate.refused => _error(AiLinkCode.saveFailed),
         };
       }
