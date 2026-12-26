@@ -65,10 +65,15 @@ void main() {
     final s = await _open(t, note: false);
     await t.tap(_title);
     await t.pump();
+    final before = s.ids;
+    // Real time doesn't pass until the pump below: the paste waits meanwhile.
+    final paste = s.w.canvas(t).insertFiles([_file('a.txt')]);
     await typeText(t, 'Gro');
     final typed = _fieldText(t, _title);
-    await t.runAsync(() => s.w.canvas(t).insertFiles([_file('a.txt')]));
+    expect(s.ids, before);
     await pumpFrames(t);
+    await paste;
+    expect(s.ids.difference(before), hasLength(1));
     await typeText(t, 'e');
     expect(_fieldText(t, _title).length, typed.length + 1);
     expect(s.c.page.meta.title, 'Alpha', reason: 'a half typed title was committed');
@@ -80,9 +85,13 @@ void main() {
     s.w.canvas(t).openFind();
     await pumpFrames(t);
     final field = find.byKey(const ValueKey('find-field'));
+    final before = s.ids;
+    final paste = s.w.canvas(t).insertFiles([_file('a.txt')]);
     await typeText(t, 'ab');
-    await t.runAsync(() => s.w.canvas(t).insertFiles([_file('a.txt')]));
+    expect(s.ids, before);
     await pumpFrames(t);
+    await paste;
+    expect(s.ids.difference(before), hasLength(1));
     await typeText(t, 'c');
     expect(_fieldText(t, field), 'abc');
     await s.w.close(t);

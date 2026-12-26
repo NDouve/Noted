@@ -245,6 +245,102 @@ void main() {
     });
   }
 
+  // Where the keyboard is when an insert starts. Only a user who has moved or
+  // typed since keeps it, wherever that was.
+  FocusNode row(WidgetTester t) => Focus.of(t.element(find.text('Beta').first));
+
+  Future<void> caretInTitle(WidgetTester t) async {
+    await t.tap(_title);
+    await t.pump();
+  }
+
+  for (final command in ['noted.textfile.insert', 'noted.image.insert']) {
+    final image = command.contains('image');
+    final file = _file(image ? 'a.png' : 'a.txt', image ? _png : const [97]);
+
+    for (final from in ['the title', 'the page list', 'another note']) {
+      Future<_World> at(WidgetTester t) async {
+        final s = await _open(t, note: from == 'another note');
+        if (from == 'the title') await caretInTitle(t);
+        if (from == 'the page list') {
+          row(t).requestFocus();
+          await pumpFrames(t);
+        }
+        return s;
+      }
+
+      testWidgets('$command from Edit > Insert, started in $from, nothing touched: the box is opened', (t) async {
+        final s = await at(t);
+        final title = _fieldText(t, _title);
+        final before = s.ids;
+        await fromMenu(t, s, command);
+        final id = await answered(t, s, before, file);
+        expect(_keyboardBox(), id);
+        await typeText(t, 'x');
+        expect(_fieldText(t, _title), title);
+        if (from == 'another note') expect(s.saved('n'), 'NOTE');
+        await s.w.close(t);
+      });
+
+      testWidgets('$command from Edit > Insert, started in $from, the user goes on: not opened', (t) async {
+        final s = await at(t);
+        final before = s.ids;
+        await fromMenu(t, s, command);
+        FocusNode? gone;
+        if (from == 'the title') await typeText(t, 'Gro');
+        if (from == 'the page list') {
+          await caretInTitle(t);
+          gone = FocusManager.instance.primaryFocus;
+        }
+        if (from == 'another note') await typeText(t, 'ab');
+        final title = _fieldText(t, _title);
+        final id = await answered(t, s, before, file);
+        expect(_keyboardBox(), isNot(id));
+        if (gone != null) expect(FocusManager.instance.primaryFocus, gone);
+        await typeText(t, 'w');
+        if (from == 'another note') {
+          expect(s.saved('n'), contains('abw'));
+        } else {
+          expect(_fieldText(t, _title).length, title.length + 1);
+        }
+        await s.w.close(t);
+      });
+    }
+
+    testWidgets('$command from the toolbar, started in the title, nothing touched: the keyboard leaves it', (t) async {
+      final s = await _open(t, note: false);
+      await caretInTitle(t);
+      final before = s.ids;
+      await s.start(t, command);
+      await s.answer(t, [file]);
+      for (var i = 0; i < 5; i++) {
+        await pumpFrames(t);
+      }
+      expect(s.c.selectedId, s.ids.difference(before).single);
+      final field = t.widget<EditableText>(find.descendant(of: _title, matching: find.byType(EditableText)));
+      expect(field.focusNode.hasFocus, isFalse, reason: 'the title kept the keyboard');
+      // The page has it: Delete is for the selected box.
+      await t.sendKeyEvent(LogicalKeyboardKey.delete);
+      await pumpFrames(t);
+      expect(s.ids, before);
+      await s.w.close(t);
+    });
+
+    testWidgets('$command: the caret moved in the title while it waits keeps the keyboard', (t) async {
+      final s = await _open(t, note: false);
+      await caretInTitle(t);
+      final title = _fieldText(t, _title);
+      await s.start(t, command);
+      await t.sendKeyEvent(LogicalKeyboardKey.home);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pump();
+      await s.answer(t, [file]);
+      await typeText(t, 'x');
+      expect(_fieldText(t, _title).length, title.length + 1);
+      await s.w.close(t);
+    });
+  }
+
   testWidgets('a box gone on from, selected again from the page list, gets Delete', (t) async {
     final s = await _open(t);
     final before = s.ids;

@@ -1831,11 +1831,12 @@ class PageCanvasState extends State<PageCanvas>
     _place = at.findAncestorWidgetOfExactType<BoxHost>()?.node.id ?? node;
   }
 
-  // The text of the field that has the keyboard, null if none does.
-  String? get _fieldText {
+  // The text and selection of the field that has the keyboard, null if none does.
+  (String, TextSelection)? get _field {
     final at = _placeNode?.context;
     if (at == null || !at.mounted) return null;
-    return at.findAncestorStateOfType<EditableTextState>()?.textEditingValue.text;
+    final value = at.findAncestorStateOfType<EditableTextState>()?.textEditingValue;
+    return value == null ? null : (value.text, value.selection);
   }
 
   String? _savedText(Object? place) {
@@ -1845,19 +1846,19 @@ class PageCanvasState extends State<PageCanvas>
 
   _Keyboard _keyboardNow() {
     _trackKeyboard();
-    final keyboard = _Keyboard(_place, _savedText(_place), _fieldText);
+    final keyboard = _Keyboard(_place, _savedText(_place), _field);
     scheduleMicrotask(() => keyboard.waited = true);
     return keyboard;
   }
 
   // Whether the user has moved or typed since [start], or may have: what is
   // typed in an encrypted box shows nowhere outside it, so after a wait it
-  // always counts as typed in.
+  // always counts as typed in. Without a start the user asked just now, and the
+  // page title, the find bar or another field outside the boxes keeps what it
+  // has: a new editor takes the keyboard itself.
   bool _wentOn(_Keyboard? start) {
-    final field = _fieldText;
-    // The page title, the find bar and other fields outside the boxes.
-    if (_place is FocusNode && field != null) return true;
-    if (start == null) return false;
+    final field = _field;
+    if (start == null) return _place is FocusNode && field != null;
     final place = _place;
     final box = place is String ? _c.page.node(place) : null;
     return place != start.place ||
@@ -4003,13 +4004,13 @@ class _InputReadout extends StatelessWidget {
 }
 
 // Where the keyboard was: [place], the saved text of the box there and the
-// text of the field.
+// text and selection of the field.
 class _Keyboard {
   _Keyboard(this.place, this.saved, this.field);
 
   Object? place;
   String? saved;
-  String? field;
+  (String, TextSelection)? field;
 
   /// Whether the insert has been waiting since: set by the next microtask.
   bool waited = false;
