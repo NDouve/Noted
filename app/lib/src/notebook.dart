@@ -274,6 +274,27 @@ class PendingReconcile {
   String toString() => '$kind${cause == PendingCause.none ? '' : '/${cause.name}'} $ownedCopy ($reason) on ${triggers.map((t) => t.name).join('+')}, retries $retries, last $lastError';
 }
 
+/// A title the user typed that gave way to a newer version of the page
+/// ([Notebook.titleNotices]).
+class TitleNotice {
+  const TitleNotice({required this.pageId, required this.theirs, required this.ours, this.more});
+
+  final String pageId;
+
+  /// The title the page has now, and the one the user typed, both whole.
+  final String theirs;
+  final String ours;
+
+  /// What else gave way, as a sentence.
+  final String? more;
+
+  /// Both titles cut to a line or two.
+  String get message => [
+    'The title of "${Notebook._shortTitle(theirs, 40)}" was changed elsewhere. Yours was "${Notebook._shortTitle(ours, 80)}".',
+    ?more,
+  ].join(' ');
+}
+
 // How a compare-and-swap page write ended: whether it landed, the identity
 // published (null when nobody asked and the feed wasn't live), and whether
 // nothing was written because the page's file is at another path.
@@ -1833,11 +1854,40 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// undo or redo refused because the page changed elsewhere.
   Stream<String> get attachmentNotices => _notices.stream;
 
-  final StreamController<String> _titleNotices = StreamController<String>.broadcast();
+  final StreamController<TitleNotice> _titleNotices = StreamController<TitleNotice>.broadcast();
 
-  /// Notices that hold the only copy of a title the user typed (it gave way to
-  /// a newer version, [_tellGaveWay]): never hidden by another notice.
-  Stream<String> get titleNotices => _titleNotices.stream;
+  /// Titles the user typed that gave way to a newer version ([_tellGaveWay]).
+  /// The notice holds the only copy: no other notice hides it.
+  Stream<TitleNotice> get titleNotices => _titleNotices.stream;
+
+  /// Gives the page of [n] the title the user had typed, as [rename] does.
+  /// When the page is gone, or its title is not the one the notice told of any
+  /// more, nothing is changed and the result says so. Throws when the rename
+  /// failed: it can be tried again.
+  Future<String?> useTitle(TitleNotice n) async {
+    final c = _current;
+    final open = c != null && c.page.id == n.pageId;
+    if (!open && _loc[n.pageId] == null) return _titlePageGone;
+    if (open && c.readOnly) throw const NotebookException("The page can't be changed now, so its title was left as it is.");
+    try {
+      await rename(n.pageId, n.ours, from: n.theirs);
+      return null;
+    } on _TitleChanged catch (e) {
+      return e.message;
+    } on PathNotFoundException {
+      return _titlePageGone;
+    } on FileSystemException catch (e) {
+      throw NotebookException('The page could not be renamed: ${describeError(e)}');
+    }
+  }
+
+  static const _titlePageGone = 'The page is not there any more, so its title was not changed.';
+
+  /// Test seams: give a notice.
+  @visibleForTesting
+  void giveNoticeForTest(String message) => _notices.add(message);
+  @visibleForTesting
+  void giveTitleNoticeForTest(TitleNotice n) => _titleNotices.add(n);
 
   PageAttachments? _attachments;
 
@@ -6158,14 +6208,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return loc;
   }
 
-  Future<void> rename(String id, String title) async {
+  /// Gives page [id] the title [title]. [from]: only while that is its title,
+  /// else a [_TitleChanged].
+  Future<void> rename(String id, String title, {String? from}) async {
+    void check(NotedPage page) {
+      if (from != null && page.meta.title != from) {
+        throw const _TitleChanged();
+      }
+    }
+
     _assertWritable(_loc[id] ?? _standalone);
     final c = _current;
     if (c != null && c.page.id == id) {
+      check(c.page);
       c.updateMeta(c.page.meta.withTitle(title));
     } else {
       final loc = _loc[id] ?? _standalone;
-      final next = await _updateClosedPage(loc, id, (page) => page.withMeta(page.meta.withTitle(title)));
+      final next = await _updateClosedPage(loc, id, (page) {
+        check(page);
+        return page.withMeta(page.meta.withTitle(title));
+      });
       _touch(loc);
       _metas[id] = next!.meta;
     }
@@ -20596,11 +20658,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   static String _titleOrUntitled(String title) => title.trim().isEmpty ? 'Untitled' : title.trim();
 
-  // A title for a notice: one line, and at most 200 characters of it.
-  static String _shortTitle(String title) {
-    final one = title.replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]+'), ' ');
+  // A title for a notice: one line, at most [max] characters of it, and no marks
+  // that turn the text around it.
+  static String _shortTitle(String title, int max) {
+    final one = title.replaceAll(RegExp(r'[\u200e\u200f\u061c]'), '').replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]+'), ' ');
     final runes = _titleOrUntitled(one).runes;
-    return runes.length <= 200 ? String.fromCharCodes(runes) : '${String.fromCharCodes(runes.take(200))}…';
+    return runes.length <= max ? String.fromCharCodes(runes) : '${String.fromCharCodes(runes.take(max))}…';
   }
 
   static String _entryPath(RecoveryEntry e) {
@@ -20873,14 +20936,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           (gaveWay((p) => (box(p, n.id)!.bounds, box(p, n.id)!.rawLayout?.text)) || gaveWay((p) => (box(p, n.id)!.fixedHeight,))),
     );
     if (!title && !places) return;
-    final now = _shortTitle(merged.meta.title);
-    (title ? _titleNotices : _notices).add(
-      [
-        '${title ? 'This page' : '"$now"'} was changed elsewhere while it was being saved.',
-        if (title) 'Its title is now "$now"; yours was "${_shortTitle(mine.meta.title)}".',
-        if (places) 'Boxes that you moved or resized are where the newer version has them.',
-      ].join(' '),
-    );
+    const moved = 'Boxes that you moved or resized are where the newer version has them.';
+    if (title) {
+      _titleNotices.add(
+        TitleNotice(pageId: merged.id, theirs: merged.meta.title, ours: mine.meta.title, more: places ? moved : null),
+      );
+      return;
+    }
+    final page = merged.id == currentId ? 'This page' : '"${_shortTitle(merged.meta.title, 40)}"';
+    _notices.add('$page was changed elsewhere while it was being saved. $moved');
   }
 
   // After a replay's write has landed: reads the file back and puts right what
@@ -29077,6 +29141,11 @@ class _StewardDenied implements Exception {
   const _StewardDenied(this.code);
 
   final AiLinkCode code;
+}
+
+// A rename that was only for the title [Notebook.rename] was told of.
+class _TitleChanged extends NotebookException {
+  const _TitleChanged() : super('The title was changed again since, so it was left as it is.');
 }
 
 // A closed page's change was published but could not be confirmed (discovery

@@ -984,7 +984,7 @@ void main() {
       nb.current!.insertBoxes(boxes ?? [box('a'), box('enc', type: 'noted.encrypted', text: 'Bank')]);
       await nb.flush();
       final notices = <String>[];
-      final feeds = [nb.attachmentNotices.listen(notices.add), nb.titleNotices.listen(notices.add)];
+      final feeds = [nb.attachmentNotices.listen(notices.add), nb.titleNotices.listen((n) => notices.add(n.message))];
       addTearDown(() => [for (final f in feeds) f.cancel()].wait);
       final path = '${extra.path}$sep$id.canvas';
       expect(titleIn(path), 'Old');
@@ -1006,7 +1006,7 @@ void main() {
       await o.nb.flush();
       await settle(o.nb, o.path);
       expect(titleIn(o.path), 'Theirs');
-      expect(o.notices, ['This page was changed elsewhere while it was being saved. Its title is now "Theirs"; yours was "Typed by hand".']);
+      expect(o.notices, ['The title of "Theirs" was changed elsewhere. Yours was "Typed by hand".']);
     });
 
     test('a place: one short line, also for an encrypted box, with nothing of it', () async {
@@ -1017,7 +1017,7 @@ void main() {
       await o.nb.flush();
       await settle(o.nb, o.path);
       expect((readPage(File(o.path).readAsStringSync()).node('enc')! as BoxRecord).bounds.x, 700);
-      expect(o.notices, ['"Old" was changed elsewhere while it was being saved. Boxes that you moved or resized are where the newer version has them.']);
+      expect(o.notices, ['This page was changed elsewhere while it was being saved. Boxes that you moved or resized are where the newer version has them.']);
     });
 
     test('the title and a place: one notice', () async {
@@ -1028,7 +1028,7 @@ void main() {
       await o.nb.flush();
       await settle(o.nb, o.path);
       expect(o.notices, hasLength(1));
-      expect(o.notices.single, allOf(contains('yours was "Mine"'), contains('Boxes that you moved')));
+      expect(o.notices.single, allOf(contains('Yours was "Mine"'), contains('Boxes that you moved')));
     });
 
     test('nothing gives way: no notice', () async {
@@ -1071,7 +1071,7 @@ void main() {
       await settle(nb, o.path);
       expect(titleIn(o.path), 'Theirs');
       expect(o.notices, hasLength(1));
-      expect(o.notices.single, allOf(contains('yours was "Mine"'), contains('Boxes that you moved')));
+      expect(o.notices.single, allOf(contains('Yours was "Mine"'), contains('Boxes that you moved')));
       expect((await nb.pendingRecovery()).entries, isEmpty);
     });
 
@@ -1105,7 +1105,7 @@ void main() {
         await nb.recoverNowForTest();
         await Future<void>.delayed(Duration.zero);
         expect(titleIn(now), 'Theirs', reason: 'by the app: $byApp');
-        expect(o.notices.where((n) => n.contains('yours was "Mine"')), hasLength(1), reason: 'by the app: $byApp');
+        expect(o.notices.where((n) => n.contains('Yours was "Mine"')), hasLength(1), reason: 'by the app: $byApp');
         expect((await nb.pendingRecovery()).entries, isEmpty);
       }
     });
@@ -1142,7 +1142,7 @@ void main() {
         expect((now.node('a')! as BoxRecord).bounds.x, 700);
         expect((await nb.pendingRecovery()).entries, isEmpty);
         expect(o.notices.where((n) => n.contains('changed elsewhere')), hasLength(1));
-        expect(o.notices.join(), allOf(contains('yours was "Mine"'), isNot(contains('Bank'))));
+        expect(o.notices.join(), allOf(contains('Yours was "Mine"'), isNot(contains('Bank'))));
       });
     }
 
