@@ -848,6 +848,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _error = null;
     _beginGeneration();
     _m._setUnlocked(this, true);
+    _tellCanvas();
     return true;
   }
 
@@ -893,6 +894,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _endGeneration();
     if (wasUnlocked) {
       _m._setUnlocked(this, false);
+      _tellCanvas();
       _leaveFocusView(_canvas, widget.box.boxId);
     }
   }
@@ -902,6 +904,14 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   static void _leaveFocusView(CanvasController? canvas, String boxId) {
     if (canvas == null || canvas.focusViewId != boxId) return;
     WidgetsBinding.instance.addPostFrameCallback((_) => canvas.leaveFocusView(boxId));
+  }
+
+  // Ink that starts in an unlocked box the user is working in is refused: it would
+  // be stored readable (0024).
+  void _tellCanvas() {
+    final id = widget.box.boxId, canvas = _canvas;
+    final isPrivate = _unlocked || (_live[id] ?? const []).any((s) => s._unlocked && identical(s._canvas, canvas));
+    canvas?.setPrivateBox(id, isPrivate: isPrivate);
   }
 
   /// Locks this box only: the inner editor (and its undo) goes away, and the
@@ -949,7 +959,12 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   @override
   void didUpdateWidget(_EncryptedBox oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final old = _canvas;
     _canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    if (!identical(old, _canvas)) {
+      old?.setPrivateBox(widget.box.boxId, isPrivate: false);
+      _tellCanvas();
+    }
     final d = widget.box.data;
     if (identical(d, oldWidget.box.data) || identical(d, _current)) {
       // The data is still what the editor shows: a layout-only change (a drag,

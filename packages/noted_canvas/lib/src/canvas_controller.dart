@@ -345,6 +345,33 @@ class CanvasController extends ChangeNotifier {
   /// The box whose editor has keyboard focus.
   String? get editingId => _editingId;
 
+  final Set<String> _privateBoxes = {};
+  String? _openedPrivateBox;
+  bool _clickedAway = false;
+
+  /// The box with private text (an unlocked encrypted box) that the user clicked
+  /// into last, or null: a click elsewhere, or a lock, ends it. Picking a tool
+  /// doesn't, nor does a click that leaves the caret in the box. In memory only. Ink that starts in it would be stored readable, so
+  /// the canvas refuses it (0024). Host only.
+  String? get openedPrivateBox => _clickedAway && _editingId != _openedPrivateBox ? null : _openedPrivateBox;
+
+  /// A module tells whether box [id] shows private text here. Nobody is told, so it
+  /// may be called in a build. Host only.
+  void setPrivateBox(String id, {required bool isPrivate}) {
+    if (isPrivate) {
+      _privateBoxes.add(id);
+    } else {
+      _privateBoxes.remove(id);
+      if (_openedPrivateBox == id) _openedPrivateBox = null;
+    }
+  }
+
+  /// The user clicked box [id], or empty page (null). Host only.
+  void clickedBox(String? id) {
+    _clickedAway = !_privateBoxes.contains(id);
+    if (!_clickedAway) _openedPrivateBox = id;
+  }
+
   /// A box being dragged or resized. Page bounds don't change until the
   /// gesture ends (0016).
   bool get isInteracting => _gestureId != null || _toolSessions > 0;
@@ -413,6 +440,7 @@ class CanvasController extends ChangeNotifier {
       if (id != _focusViewId) _focusViewId = null;
       _editingId = id;
       _selectedId = id;
+      clickedBox(id);
       _multi.clear();
       _notify();
       return;
