@@ -277,6 +277,7 @@ Future<void> runExportCommand(
     return;
   }
 
+  String? fileNotice;
   final result = await _writerFor(context).write(path, () async {
     // The box is checked again before any bytes are made.
     if (!canvas.mounted || !target.holds) {
@@ -296,9 +297,10 @@ Future<void> runExportCommand(
     }
     if (!context.mounted) return null;
     try {
-      final bytes = await _makeBytes(context, again, check, format!);
-      if (bytes == null) say('Nothing was exported.');
-      return bytes;
+      final made = await _makeBytes(context, again, check, format!);
+      if (made == null) say('Nothing was exported.');
+      fileNotice = made?.notice;
+      return made?.bytes;
     } on ExportRefused catch (e) {
       // A module's own refusal (an image too large to convert).
       say(e.message);
@@ -309,11 +311,12 @@ Future<void> runExportCommand(
       return null;
     }
   });
-  final message = result.message;
-  if (message != null && context.mounted) say(message);
+  // What the module says about the file goes with the news that it is there.
+  final message = [?result.message, if (result.exported) ?fileNotice].join(' ');
+  if (message.isNotEmpty && context.mounted) say(message);
 }
 
-Future<Uint8List?> _makeBytes(
+Future<({Uint8List bytes, String? notice})?> _makeBytes(
   BuildContext context,
   ExportTarget target,
   ExportReady box,
@@ -336,12 +339,13 @@ Future<Uint8List?> _makeBytes(
   );
   final file = await box.module.hostExport(box.data, raw ? ExportFormat.png : format, ctx);
   if (file == null) return null;
-  if (!raw) return file.bytes;
-  return derivePngExport(
+  if (!raw) return (bytes: file.bytes, notice: file.notice);
+  final bytes = await derivePngExport(
     png: file.bytes,
     name: _originalName(box.data) ?? box.label,
     pdf: format.id == ExportFormat.pdf.id,
     boxSize: size,
     run: exportRunner,
   );
+  return (bytes: bytes, notice: file.notice);
 }

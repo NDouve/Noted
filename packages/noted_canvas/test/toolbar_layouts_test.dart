@@ -12,6 +12,7 @@ void main() {
   late CommandRegistry registry;
   late ValueNotifier<bool> pen;
   late ValueNotifier<bool> caret;
+  late ValueNotifier<bool> sheet;
 
   Command cmd(
     String id, {
@@ -32,6 +33,7 @@ void main() {
   setUp(() {
     pen = ValueNotifier(false);
     caret = ValueNotifier(false);
+    sheet = ValueNotifier(false);
     const view = {
       'canvas.zoomOut',
       'canvas.zoomReset',
@@ -62,7 +64,11 @@ void main() {
           cmd(
             id,
             checked: id == 'noted.drawing.pen' ? pen : null,
-            enabled: id.startsWith('noted.note.') ? caret : null,
+            enabled: id.startsWith('noted.note.')
+                ? caret
+                : id.startsWith('noted.sheet.') && id != 'noted.sheet.insert'
+                ? sheet
+                : null,
             readOnly: view.contains(id),
           ),
       ]);
@@ -73,6 +79,7 @@ void main() {
     registry.dispose();
     pen.dispose();
     caret.dispose();
+    sheet.dispose();
   });
 
   Future<void> pump(
@@ -181,6 +188,32 @@ void main() {
         );
         expect(t.widget<IconButton>(b).onPressed, isNull, reason: tip);
       }
+    });
+
+    testWidgets('the Sheet tab comes and is chosen with its box; another tab stays chosen until the next one', (
+      t,
+    ) async {
+      await pump(t, tabbedToolbarLayout);
+      final tab = find.byKey(CommandToolbar.tabKey('sheet'));
+      expect(tab, findsNothing);
+      sheet.value = true;
+      await t.pump();
+      expect(tab, findsOneWidget);
+      expect(shown('noted.sheet.headerRow'), isTrue);
+      await t.tap(find.byKey(CommandToolbar.tabKey('insert')));
+      await t.pump();
+      expect((shown('noted.sheet.headerRow'), shown('noted.ai.insert')), (false, true));
+      expect(tab, findsOneWidget);
+      sheet.value = false;
+      await t.pump();
+      expect(tab, findsNothing);
+      expect(shown('noted.ai.insert'), isTrue);
+      sheet.value = true;
+      await t.pump();
+      expect(shown('noted.sheet.headerRow'), isTrue);
+      sheet.value = false;
+      await t.pump();
+      expect(shown('noted.ai.insert'), isTrue, reason: 'the tab from before is back');
     });
 
     testWidgets('on a read-only page only View is left', (t) async {

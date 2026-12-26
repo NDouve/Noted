@@ -334,7 +334,7 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
       _sessionOpen = true;
       _sessionStart = before;
       _sessionJson = beforeJson;
-      _canvas?.addEditorCommit(_endSession);
+      _canvas?.addEditorCommit(_endSession, boxId: widget.box.boxId);
     }
     if (_notice != null) setState(() => _notice = null);
   }

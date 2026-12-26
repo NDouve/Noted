@@ -725,6 +725,26 @@ codeTest('a draft whose file is damaged waits and says why', (t) async {
       expect(store.notices, hasLength(3));
     });
 
+    codeTest('text files inserted from Focus view leave it, and the last one is selected', (t) async {
+      final (h, store) = await pumpEmpty(t);
+      final canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
+      store.toPick = [IncomingFile('one.txt', bytesOf('1')), IncomingFile('two.txt', bytesOf('2'))];
+      expect(h.c.enterFocusView(h.id), isTrue);
+      await t.pump();
+      await canvas.commands.invoke(TextFileCommands.insert);
+      await h.settle(t);
+      expect(added(h), hasLength(2));
+      expect(h.c.focusViewId, isNull);
+      expect(h.c.selectedId, added(h).last.id);
+
+      expect(h.c.enterFocusView(h.id), isTrue);
+      await t.pump();
+      await canvas.commands.invoke(TextFileCommands.newFile);
+      await h.settle(t);
+      expect(added(h), hasLength(3));
+      expect(h.c.focusViewId, isNull);
+    });
+
     codeTest('New text file makes an empty untitled.txt', (t) async {
       final (h, store) = await pumpEmpty(t);
       final canvas = t.state<PageCanvasState>(find.byType(PageCanvas));

@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'context_menu_world.dart' show TModule, tbox, tpage;
+
 // The canvas-level "commit open editors" hook: a module registers a commit
 // while it holds a draft; the host calls it before it saves and closes a page.
 void main() {
@@ -81,6 +83,94 @@ void main() {
     gone.dispose();
     gone.commitOpenEditors();
     expect(n, 0);
+  });
+
+  group('a commit registered with its box', () {
+    const type = 'test.text', other = 'test.other';
+    late CanvasController c;
+    late List<NotedPage> saved;
+    String? textOf(String id) => (c.page.node(id) as BoxRecord?)?.data!.decode() as String?;
+
+    /// The boxes `a` and `b`, and `o` of another type, each with a draft open.
+    void open({String? Function(String id)? boxId}) {
+      saved = [];
+      c = CanvasController(
+        tpage([
+          tbox('a', type, const Bounds(0, 0, 100, 40), 'alpha'),
+          tbox('b', type, const Bounds(0, 100, 100, 40), 'bravo'),
+          tbox('o', other, const Bounds(0, 200, 100, 40), 'oscar'),
+        ]),
+        ModuleRegistry()
+          ..register(const TModule(type), isDefault: true)
+          ..register(const TModule(other)),
+        onChanged: saved.add,
+      );
+      addTearDown(c.dispose);
+      for (final id in ['a', 'b', 'o']) {
+        c.addEditorCommit(() => c.commit(id, 'draft $id'), boxId: boxId == null ? id : boxId(id));
+      }
+    }
+
+    test('is made when an outside change deletes the box, and only then: the draft wins', () {
+      open();
+      c.applyExternal(c.page.removeNode('a').replaceNode(tbox('b', type, const Bounds(0, 100, 100, 40), 'synced')));
+      expect((textOf('a'), textOf('b'), textOf('o')), ('draft a', 'synced', 'oscar'));
+      expect((c.page.node('a')! as BoxRecord).conflicts.single.deleted, isTrue);
+      expect(saved, hasLength(1), reason: 'only the merged page is told');
+      expect(c.focusViewId, isNull);
+    });
+
+    test('two boxes deleted at once are both kept', () {
+      open();
+      c.applyExternal(c.page.removeNode('a').removeNode('o'), save: false);
+      expect((textOf('a'), textOf('o')), ('draft a', 'draft o'));
+    });
+
+    test('one that didn\'t say its box lets the box go, as before', () {
+      open(boxId: (_) => null);
+      c.applyExternal(c.page.removeNode('a'), save: false);
+      expect((c.page.node('a'), textOf('b')), (null, 'bravo'));
+    });
+
+    test('is made before its type is disallowed, and no other type\'s is', () {
+      open();
+      c.disallowedTypes = {other};
+      expect((textOf('a'), textOf('o')), ('alpha', 'draft o'));
+    });
+
+    test('is made before the page turns read-only, once, and nothing after', () {
+      open();
+      var told = 0;
+      c.addListener(() {
+        if (c.readOnly) told++;
+      });
+      c.readOnly = true;
+      expect([for (final id in ['a', 'b', 'o']) textOf(id)], ['draft a', 'draft b', 'draft o']);
+      expect((c.readOnly, told, saved.length), (true, 1, 3));
+      c.commit('a', 'later');
+      expect(textOf('a'), 'draft a');
+    });
+
+    test('that sets readOnly again: the newest value counts', () {
+      open();
+      var runs = 0;
+      c.addEditorCommit(() {
+        runs++;
+        c.readOnly = true;
+        c.readOnly = false;
+      }, boxId: 'a');
+      c.readOnly = true;
+      expect((c.readOnly, runs), (false, 1));
+      c.readOnly = true;
+      expect((c.readOnly, runs), (false, 2), reason: 'the guard is over after each');
+    });
+
+    test('that disposes the controller: nothing more is set', () {
+      final gone = CanvasController(tpage([]), ModuleRegistry());
+      gone.addEditorCommit(gone.dispose);
+      gone.readOnly = true;
+      expect(gone.readOnly, isFalse);
+    });
   });
 
   group('hasOpenEditorCommits (Box API 0.24)', () {
