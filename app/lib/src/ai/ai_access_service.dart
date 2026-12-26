@@ -56,6 +56,11 @@ enum BoxSettingsSave {
 const String settingsBusyText =
     "Another change to this box isn't saved yet, so this one wasn't made. Try again once it is saved.";
 
+/// The same for a choice between the one in force ([now]) and a wider one
+/// ([wider]) that waits: that one is dropped.
+String settingsDroppedText(String choice, {required String wider, required String now}) =>
+    "$wider wasn't given, and neither was $choice: $now is in force. Choose $choice again once the last change is saved.";
+
 /// What is said of a change that lets more in while its save takes long.
 const String settingsLateText =
     "Noted hasn't been able to save the last change to this box yet. It keeps trying.";
@@ -1024,7 +1029,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     final file = host.aiUnsavedBoxFile(boxId);
     final late = host.aiBoxSettingsLate(boxId);
     AiUnsaved? stands(Object Function(AiAccessSettings s) value) {
-      if (value(shown) != value(settled)) return late ? AiUnsaved.waiting : null;
+      if (value(shown) != value(settled)) return late ? AiUnsaved.waiting : AiUnsaved.saving;
       return file != null && value(shown) != value(of(file.settings)) ? AiUnsaved.inForceHere : null;
     }
 
@@ -1273,9 +1278,15 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     final narrows = value.index <= settled.index;
     // Between the settled value and a wider one that isn't saved yet: the wider
     // one goes now, and [value] is a change like any other (so not made yet).
-    if (!narrows && value.index < writerPermission(boxId).index) set(settled, withdrawal: true).ignore();
-    if (await set(value, withdrawal: narrows)) {
-      return;
+    final wider = writerPermission(boxId);
+    final drops = !narrows && value.index < wider.index;
+    if (drops) set(settled, withdrawal: true).ignore();
+    try {
+      if (await set(value, withdrawal: narrows)) return;
+    } on AiAccessException catch (e) {
+      if (!drops || e.message != settingsBusyText) rethrow;
+      String name(AiWriterPermission p) => aiPermissionText(p).$1;
+      throw AiAccessException(settingsDroppedText(name(value), wider: name(wider), now: name(settled)));
     }
     try {
       store.setWriterPermission(boxId, value);

@@ -108,6 +108,7 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.busy when e.message == notedBusyText => notedBusyText,
     AiLinkCode.busy when e.message == aiEntryLogText => aiEntryLogText,
     AiLinkCode.busy when e.message == aiEntryOpenNotedText => aiEntryOpenNotedText,
+    AiLinkCode.busy when e.message == aiSettingsNotSavedText => aiSettingsNotSavedText,
     AiLinkCode.busy when e.message == storeUnreadableText => storeUnreadableText,
     AiLinkCode.busy when e.message == lockUnusableText => lockUnusableText,
     AiLinkCode.busy when e.message == openNotedOnceText => openNotedOnceText,

@@ -4,6 +4,7 @@
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -17,6 +18,11 @@ class _Actions implements StewardActions {
 
   @override
   String? closedWritesUnsaved(String boxId) => unsaved.value;
+
+  bool saving = false;
+
+  @override
+  bool closedWritesSaving(String boxId) => saving;
 
   @override
   Listenable get changes => unsaved;
@@ -186,6 +192,46 @@ void main() {
       semantics.dispose();
     });
   }
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('text at ${scale}x: what the closed-writes switch says of its save is whole, and in the box', (t) async {
+      t.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      final actions = await show(t);
+      final toggle = find.byKey(const ValueKey('steward-closed-switch'));
+      await t.ensureVisible(toggle);
+      await t.pumpAndSettle();
+      await t.tap(find.byType(Switch));
+      actions
+        ..saving = true
+        ..unsaved.notifyListeners();
+      await t.pumpAndSettle();
+      expect(find.descendant(of: toggle, matching: find.textContaining('Saving…')), findsOneWidget);
+      final box = t.getRect(find.byType(SingleChildScrollView));
+      final mark = find.byKey(const ValueKey('steward-closed-unsaved'));
+      for (final said in ['Not saved yet, so not in force.', 'In force here, not saved yet.']) {
+        actions
+          ..saving = false
+          ..unsaved.value = said;
+        await t.pumpAndSettle();
+        final r = t.getRect(mark);
+        expect(r.top >= box.top && r.bottom <= box.bottom, isTrue, reason: '$r in $box');
+        expect(t.renderObject<RenderParagraph>(find.descendant(of: mark, matching: find.byType(RichText))).didExceedMaxLines, isFalse);
+        expect(find.textContaining('Saving…'), findsNothing);
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('the switch does not take the box away from the rules being typed', (t) async {
+    final actions = await show(t);
+    await t.tap(find.byKey(const ValueKey('steward-rules')));
+    await t.pumpAndSettle();
+    final at = t.getRect(find.byKey(const ValueKey('steward-rules')));
+    actions.unsaved.value = 'Not saved yet, so not in force.';
+    await t.pumpAndSettle();
+    expect(t.getRect(find.byKey(const ValueKey('steward-rules'))), at);
+  });
 
   testWidgets('a box whose settings moved to Binder settings shows only that', (t) async {
     await show(t, moved: 'Moved to Binder settings');

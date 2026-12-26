@@ -1220,7 +1220,8 @@ extension NotebookSteward on Notebook {
     try {
       await _stewardSettingsChange(s, (st) => st.withClosedWrites(value));
     } finally {
-      if (!value) _stewardClosingOff.remove(binderId);
+      // An Off chosen after this one still waits.
+      if (_stewardClosedChoice[binderId] == choice) _stewardClosingOff.remove(binderId);
       notifyListeners();
     }
     // Chosen again while it was saved: that holds.

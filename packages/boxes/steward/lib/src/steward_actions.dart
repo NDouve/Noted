@@ -31,6 +31,9 @@ abstract interface class StewardActions {
   /// it isn't saved, for as long as it isn't; else null. [changes] tells when to ask again.
   String? closedWritesUnsaved(String boxId);
 
+  /// Whether the switch was just turned on and that is being saved.
+  bool closedWritesSaving(String boxId);
+
   Listenable get changes;
 
   /// The Organize codes of the open page's binder that are approved on this

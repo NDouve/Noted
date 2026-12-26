@@ -40,6 +40,9 @@ class NotebookStewardActions implements StewardActions {
   String? closedWritesUnsaved(String boxId) => _nb.stewardClosedWritesUnsaved(boxId);
 
   @override
+  bool closedWritesSaving(String boxId) => _nb.stewardClosedWritesSaving(boxId);
+
+  @override
   Listenable get changes => _nb;
 
   @override

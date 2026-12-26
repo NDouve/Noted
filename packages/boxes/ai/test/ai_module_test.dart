@@ -756,6 +756,79 @@ void main() {
       }
     });
 
+    for (final scale in [1.0, 2.0]) {
+      testWidgets('text at ${scale}x: a choice says at once, in its control, that it is being saved', (t) async {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        final semantics = t.ensureSemantics();
+        access
+          ..permission['a'] = AiWriterPermission.full
+          ..closed['a'] = true
+          ..unsavedNow = (permission: AiUnsaved.saving, ask: AiUnsaved.saving, closed: AiUnsaved.saving, codes: {});
+        await pump(t, pageOf([aiRecord('a', [para('x')]).withBounds(const Bounds(20, 100, 900, 96))]));
+        t.view.physicalSize = const Size(1000, 800);
+        await t.tap(k('ai-box-connections'));
+        await t.pumpAndSettle();
+        for (final key in ['ai-permission-full', 'ai-ask-switch', 'ai-closed-switch']) {
+          await t.ensureVisible(k(key));
+          await t.pumpAndSettle();
+          final title = find.descendant(of: k(key), matching: find.textContaining('Saving…'));
+          expect(title, findsOneWidget, reason: key);
+          final r = t.getRect(title);
+          final all = t.getRect(k(key));
+          expect(all.contains(r.topLeft) && r.right <= all.right && r.bottom <= all.bottom, isTrue, reason: '$key: $r in $all');
+          expect(t.getSemantics(title).flagsCollection.isLiveRegion, isFalse, reason: key);
+        }
+        for (final key in ['ai-note-full', 'ai-note-ask', 'ai-note-closed', 'ai-waiting', 'ai-change-error']) {
+          expect(k(key), findsNothing, reason: 'no message');
+        }
+        access
+          ..unsavedNow = aiAllSaved
+          ..change();
+        await t.pump();
+        expect(find.textContaining('Saving…'), findsNothing);
+        expect(t.takeException(), isNull);
+        semantics.dispose();
+      });
+
+      testWidgets('text at ${scale}x: what is said of a choice stays when the one before it ends, saved or not', (t) async {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        const dropped = "Full wasn't given, and neither was Edit: Append only is in force. Choose Edit again once the last change is saved.";
+        await pump(t, pageOf([aiRecord('a', [para('x')]).withBounds(const Bounds(20, 100, 900, 96))]));
+        t.view.physicalSize = const Size(1000, 800);
+        await t.tap(k('ai-box-connections'));
+        await t.pumpAndSettle();
+        Future<void> choose(String key) async {
+          await t.ensureVisible(k(key));
+          await t.pumpAndSettle();
+          await t.tap(k(key));
+          await t.pumpAndSettle();
+        }
+
+        for (final fails in [false, true]) {
+          final full = access.gate = Completer<void>();
+          access.changeError = null;
+          await choose('ai-permission-full');
+          access
+            ..gate = null
+            ..changeError = const AiBoxAccessException(dropped);
+          await choose('ai-permission-edit');
+          expect(find.text(dropped).hitTestable(at: Alignment.topLeft), findsOneWidget);
+          access.changeError = fails ? const AiBoxAccessException('It was not saved.') : null;
+          full.complete();
+          await t.pumpAndSettle();
+          expect(find.text(dropped), findsOneWidget);
+          expect(find.text('It was not saved.'), fails ? findsOneWidget : findsNothing);
+          expect(t.takeException(), isNull);
+        }
+        access.changeError = null;
+        await choose('ai-permission-append');
+        expect(find.text(dropped), findsNothing);
+        expect(find.text('It was not saved.'), findsNothing);
+      });
+    }
+
     testWidgets('while a Connect waits for its save: the new chat is not connected, and the present Writer is named', (t) async {
       final semantics = t.ensureSemantics();
       access.codes.add(codeOf('w0'.padRight(16, '0'), 'a', label: 'First chat'));

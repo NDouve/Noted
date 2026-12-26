@@ -730,6 +730,10 @@ class AiLinkAuthority {
 
     final misfit = _fit(code, request, hit);
     if (misfit != null) return done(AiLinkResponse.error(misfit));
+    // Refused also after an Allow, which counts for the saved settings only: not asked.
+    if (request is AiLinkWriteBox && hit != null && _allowedUnder(hit).loosenedBy(AiGrantedUnder.of(hit.access))) {
+      return done(AiLinkResponse.error(AiLinkCode.busy, aiSettingsNotSavedText));
+    }
 
     // A write takes its place in line for its box now, so arrival order is
     // kept. A code that isn't approved yet gets its places when it is allowed.

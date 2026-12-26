@@ -172,12 +172,11 @@ class _World {
   }
 
   /// Whether the first Writer may write.
-  Future<bool> write() async {
-    final r = await nb.handleAiLink(
-      AiLinkWriteBox(code: writer, session: 's', app: 'T', box: box, mode: AiLinkMode.append, content: 'x'),
-    );
-    return r.ok;
-  }
+  Future<bool> write() async => (await answer()).ok;
+
+  /// What a write of the first Writer is answered.
+  Future<AiLinkResponse> answer() =>
+      nb.handleAiLink(AiLinkWriteBox(code: writer, session: 's', app: 'T', box: box, mode: AiLinkMode.append, content: 'x'));
 
   Object? _settings(NotedPage p, String id) {
     final live = modules.codecs.resolve(p.node(id)! as BoxRecord) as LiveBox;
@@ -300,7 +299,7 @@ class _Random {
     );
   }
 
-  bool _refused(String? told) => told == _notSaved || told == settingsBusyText;
+  bool _refused(String? told) => told == _notSaved || told == settingsBusyText || (told?.contains("wasn't given") ?? false);
   bool _unsure(List<String?> told) => told.isEmpty || (told.first?.contains("can't tell") ?? false);
 
   /// The first thing that is wider than the user was told, or null.
@@ -597,13 +596,15 @@ void main() {
       }
       final hang = w.binderStore.hanging = Completer<void>();
       final on = w.nb.setStewardClosedWrites(box, true);
-      expect(w.nb.stewardClosedWritesUnsaved(box), isNull, reason: 'a save that is quick says nothing');
+      expect(w.nb.stewardClosedWritesSaving(box), isTrue, reason: 'at once');
+      expect(w.nb.stewardClosedWritesUnsaved(box), isNull, reason: 'a save that is quick says no more');
       var heard = 0;
       void hear() => heard += w.nb.stewardClosedWritesUnsaved(box) == null ? 0 : 1;
       w.nb.addListener(hear);
       await realIoUntil(() => heard > 0, 'the switch to be said not to be saved');
       w.nb.removeListener(hear);
       expect(w.nb.stewardClosedWritesUnsaved(box), AiUnsaved.waiting.text);
+      expect(w.nb.stewardClosedWritesSaving(box), isFalse);
       w.binderStore.hanging = null;
       hang.complete();
       await on;
@@ -709,11 +710,23 @@ void main() {
 
   test('a write allowed while a grant is saved: the grant is not recorded unless it is saved', () async {
     for (final fail in [true, false]) {
-      final before = w.asked;
-      final hang = w.store.hanging = Completer<void>();
-      final on = w.told(() => w.service.setClosedWrites(w.box, true));
+      // More is allowed from elsewhere, so the write is asked about; the grant is made meanwhile.
+      final page = w.page;
+      await w.nb.createPage();
+      w.elsewhere((s) => boxSettingsSetAccess(s, 'writerPermission', fail ? 'edit' : 'full'));
+      await w.nb.open(page);
+      final hang = Completer<void>();
+      late Future<String?> on;
+      var asked = 0;
+      w.nb.aiApprover = (_) async {
+        asked++;
+        w.store.hanging = hang;
+        on = w.told(() => w.service.setClosedWrites(w.box, true));
+        return true;
+      };
       final write = w.write();
-      await realIoUntil(() => w.asked > before, 'the question');
+      await realIoUntil(() => w.consent()['permission'] == (fail ? 1 : 2), 'the answer to be recorded');
+      expect(asked, 1);
       expect(w.consent()['closed'], 0);
       w.store.failing = fail;
       w.store.hanging = null;
@@ -724,6 +737,69 @@ void main() {
       w.store.failing = false;
       await w.nb.retrySave();
     }
+  });
+
+  for (final (name, widen) in <(String, Future<void> Function())>[
+    ('closed writes', () => w.service.setClosedWrites(w.box, true)),
+    ('the Writer permission', () => w.service.setWriterPermission(w.box, AiWriterPermission.full)),
+    ('Ask before each write', () => w.service.setAskBeforeWrite(w.box, false)),
+  ]) {
+    for (final fail in [true, false]) {
+      test('a write while $name, widened, waits for a save that ${fail ? 'fails' : 'lands'}: refused with the reason and not asked, then as set', () async {
+        final ask = name.startsWith('Ask');
+        if (ask) await w.service.setAskBeforeWrite(w.box, true);
+        final before = w.asked;
+        final hang = w.store.hanging = Completer<void>();
+        final on = w.told(widen);
+        final r = await w.answer();
+        expect(r, isA<AiLinkError>().having((e) => (e.code, e.message), 'refusal', (AiLinkCode.busy, aiSettingsNotSavedText)));
+        expect(w.asked, before);
+        w.store.failing = fail;
+        w.store.hanging = null;
+        hang.complete();
+        expect(await on, fail ? _notSaved : isNull);
+        w.store.failing = false;
+        await w.nb.retrySave();
+        expect(await w.write(), isTrue);
+        expect(w.asked, ask && fail ? before + 1 : before);
+      });
+    }
+  }
+
+  test('closed writes of a steward in its box, turned on while the question about its code is open: Allow does not record them unless they are saved', () async {
+    final folder = Directory('${w.root.path}/Work')..createSync();
+    final binder = (await w.nb.addBinder(folder.path)).path;
+    await w.nb.setBinderAiAccess(binder, AiAccess.open);
+    final page = await w.nb.createPage(binderPath: binder);
+    await w.nb.open(page);
+    await w.nb.insertSteward();
+    final c = w.nb.current!;
+    final box = c.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardBoxTypeId).id;
+    final made = newAiToken();
+    final entry = StewardCode.entry(id: made.id, label: 'Mine', hash: made.hash, created: DateTime(2026), binder: w.nb.binders.single.binder!.id, box: box);
+    c.commitBoxSettings(box, boxSettingsAddCode(c.boxSettingsOf(box), entry));
+    await w.nb.flush();
+    final hang = Completer<void>();
+    late Future<String?> on;
+    w.nb.aiApprover = (_) async {
+      w.binderStore.hanging = hang;
+      on = w.told(() => w.nb.setStewardClosedWrites(box, true));
+      return true;
+    };
+    final r = await w.nb.handleAiLink(AiLinkSteward(code: made.token, session: 's', app: 'T', stewardOp: 'steward_info', args: const {}));
+    expect(r.ok, isTrue, reason: '$r');
+    expect(w.accessIn(w.shown(box)).closedWritesSwitch, isTrue, reason: 'waiting for its save');
+    bool allowed() => w.service.store.read().stewardApproval(made.id)!.grantedClosedWrites;
+    expect(allowed(), isFalse);
+    w.binderStore.failing = true;
+    w.binderStore.hanging = null;
+    hang.complete();
+    expect(await on, _notSaved);
+    expect(allowed(), isFalse);
+    w.binderStore.failing = false;
+    await w.nb.retrySave();
+    await w.nb.setStewardClosedWrites(box, true);
+    expect(allowed(), isTrue);
   });
 
   // Changes asked for while the save of another has not returned.
@@ -771,8 +847,13 @@ void main() {
         w.store.failing = fail;
 
         final next = w.store.hanging = Completer<void>();
+        var told = 0;
+        void tell() => told++;
+        w.service.addListener(tell);
         final full = w.told(() => w.service.setWriterPermission(w.box, AiWriterPermission.full));
-        expect(w.service.unsaved(w.box).permission, isNull, reason: 'a save that is quick says nothing');
+        expect(w.service.unsaved(w.box).permission, AiUnsaved.saving, reason: 'at once');
+        expect(told, greaterThan(0), reason: 'an open dialog shows it');
+        w.service.removeListener(tell);
         await realIoUntil(() => w.service.waiting(w.box) != null, 'the change to be said to be late');
         expect(w.service.unsaved(w.box).permission, AiUnsaved.waiting);
         final ask = w.told(() => w.service.setAskBeforeWrite(w.box, true));
@@ -852,7 +933,11 @@ void main() {
           final middle = w.told(() => set(1));
           expect(value(shown()), 0, reason: 'the widest is not in force any more');
           end(fail: fail);
-          expect([await widest, await middle], [fail ? _notSaved : null, settingsBusyText]);
+          final (choice, wider, now) = name.contains('level') ? ('Write', 'Organize', 'Read') : ('Edit', 'Full', 'Append only');
+          expect(
+            [await widest, await middle],
+            [fail ? _notSaved : null, "$wider wasn't given, and neither was $choice: $now is in force. Choose $choice again once the last change is saved."],
+          );
           expect(value(shown()), 0);
         });
       }

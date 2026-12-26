@@ -65,9 +65,14 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
   AiBoxAccess get access => widget.access;
   String get boxId => widget.boxId;
 
-  // Why the last change could not be made, for the user.
-  late String? _error = widget.error;
-  late String? _about = widget.about;
+  // Why the last change could not be made, for the user, and the change; before
+  // it, those of changes begun before it that ended after it.
+  late List<({String? about, String text})> _errors = [
+    if (widget.error case final e?) (about: widget.about, text: e),
+  ];
+
+  // The changes begun.
+  int _runs = 0;
 
   /// Runs a change of the store; a failure shows in the panel (a generic
   /// message, never a path), under what the change was [about].
@@ -75,19 +80,18 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
     final navigator = Navigator.of(context);
     final route = ModalRoute.of(context);
     bool open() => mounted && (route?.isActive ?? true);
+    final run = ++_runs;
     try {
       await change();
-      if (open() && _error != null) setState(() => _error = null);
+      // What was said of a later change stays.
+      if (open() && run == _runs && _errors.isNotEmpty) setState(() => _errors = const []);
     } catch (e) {
       final error = switch (e) {
         StateError(:final message) || AiBoxAccessException(:final message) => message,
         _ => 'Could not save the change.',
       };
       if (open()) {
-        setState(() {
-          _error = error;
-          _about = about;
-        });
+        setState(() => _errors = [(about: about, text: error), if (run != _runs) ..._errors]);
       } else if (navigator.mounted) {
         // Closed meanwhile: it is told all the same.
         await showDialog<void>(
@@ -134,7 +138,8 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
             cueKey: const ValueKey('ai-scroll-cue'),
             messages: [
               if (access.problem case final p?) (key: 'ai-problem', about: null, text: p, isError: true),
-              if (_error != null) (key: 'ai-change-error', about: _about, text: _error!, isError: true),
+              for (final (i, e) in _errors.indexed)
+                (key: i == _errors.length - 1 ? 'ai-change-error' : 'ai-change-error-$i', about: e.about, text: e.text, isError: true),
               if (access.waiting(boxId) case final w?) (key: 'ai-waiting', about: null, text: w, isError: false),
             ],
             child: _body(context),
@@ -200,14 +205,14 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
           child: SwitchListTile(
             key: const ValueKey('ai-ask-switch'),
             contentPadding: EdgeInsets.zero,
-            title: const Text('Ask before each write'),
+            title: _title('Ask before each write', unsaved.ask),
             subtitle: _note(
               Text(
                 'Noted asks you to allow every write to this box.',
                 style: muted,
               ),
               'ask',
-              unsaved.ask?.text ?? (ask && waiting != null ? 'It can be turned off once the last change is saved.' : null),
+              _standing(unsaved.ask) ?? (ask && waiting != null ? 'It can be turned off once the last change is saved.' : null),
             ),
             value: ask,
             onChanged: ask && waiting != null ? null : (v) => _run('Ask before each write', () async {
@@ -224,7 +229,7 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
           child: SwitchListTile(
             key: const ValueKey('ai-closed-switch'),
             contentPadding: EdgeInsets.zero,
-            title: const Text('Allow writes while Noted is closed (no approval)'),
+            title: _title('Allow writes while Noted is closed (no approval)', unsaved.closed),
             subtitle: _note(
               Text(
                 ask
@@ -235,7 +240,7 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
                 style: ask ? muted : muted?.copyWith(color: scheme.error),
               ),
               'closed',
-              unsaved.closed?.text ?? (!ask && !closed && waiting != null ? 'It can be turned on once the last change is saved.' : null),
+              _standing(unsaved.closed) ?? (!ask && !closed && waiting != null ? 'It can be turned on once the last change is saved.' : null),
             ),
             value: closed,
             onChanged: ask || (waiting != null && !closed) ? null : (v) => _run('Allow writes while Noted is closed', () => access.setClosedWrites(boxId, v)),
@@ -252,6 +257,24 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
       ],
     );
   }
+
+  // A control's title, which says it while its choice is being saved.
+  Widget _title(String title, AiUnsaved? unsaved) => unsaved != AiUnsaved.saving
+      ? Text(title)
+      : Text.rich(
+          TextSpan(
+            text: '$title  ',
+            children: [
+              TextSpan(
+                text: AiUnsaved.saving.text,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        );
+
+  // How a choice stands, for the note under its control.
+  String? _standing(AiUnsaved? unsaved) => unsaved == AiUnsaved.saving ? null : unsaved?.text;
 
   // What a setting says of itself, with [note] on how it stands now under it.
   Widget _note(Widget text, String setting, String? note) => note == null
@@ -291,12 +314,12 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
                     size: m.icon,
                     color: scheme.onSurfaceVariant,
                   ),
-                  title: Text(aiPermissionText(p).$1),
+                  title: _title(aiPermissionText(p).$1, p == current ? unsaved : null),
                   subtitle: _note(
                     Text(aiPermissionText(p).$2, style: muted),
                     p.wire,
                     p == current
-                        ? unsaved?.text
+                        ? _standing(unsaved)
                         : waits && p.index > current.index
                         ? 'It can be chosen once the last change is saved.'
                         : null,

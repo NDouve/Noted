@@ -16726,8 +16726,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!_disposed) notifyListeners();
     }));
     _slowSaveTimers.add(timer);
+    void tell() {
+      aiAccess?.changed();
+      if (!_disposed) notifyListeners();
+    }
+
     try {
-      final save = await _grant(g, change);
+      final saving = _grant(g, change);
+      tell();
+      final save = await saving;
       // Together with the end of the grant, so no withdrawal comes between.
       if (save == BoxSettingsSave.saved && !g.withdrawnAgain(change)) inForce?.call();
       return save;
@@ -16735,10 +16742,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       timer.cancel();
       _slowSaveTimers.remove(timer);
       _grants.remove(key);
-      if (g.late) {
-        aiAccess?.changed();
-        if (!_disposed) notifyListeners();
-      }
+      tell();
     }
   }
 
@@ -17011,7 +17015,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // As the Writer permission (AiAccessService.setWriterPermission).
     final settled = stewardLevelFor(box.typeId, grantingSettings(box, _settledSettings(c, boxId)), code, steward: who.ref);
     final narrows = settled.covers(level) && (level != settled || level == StewardLevel.read);
-    if (!settled.covers(level) && !level.covers(stewardLevelOf(boxId, code))) set(settled, withdrawal: true).ignore();
+    final wider = stewardLevelOf(boxId, code);
+    final drops = !settled.covers(level) && !level.covers(wider);
+    if (drops) set(settled, withdrawal: true).ignore();
     if (isAi) {
       // Part C: only the code that owns an AI box, and only Read or Organize.
       if (!(BoxSettings.read(current)?.ownedBy(who.ref) ?? false)) throw const NotebookException('Only the steward that made this box can be given a level in it.');
@@ -17020,7 +17026,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Organize too, so another machine that confirmed Read asks first (B8).
       return set(level, withdrawal: narrows);
     }
-    return set(level, withdrawal: narrows);
+    try {
+      return await set(level, withdrawal: narrows);
+    } on NotebookException catch (e) {
+      if (!drops || e.message != settingsBusyText) rethrow;
+      throw NotebookException(settingsDroppedText(level.label, wider: wider.label, now: settled.label));
+    }
   }
 
   // The steward the Organize code [code] belongs to in the open page's binder,
@@ -17513,6 +17524,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (shown != on(_settledSettings(c, boxId))) return aiBoxSettingsLate(boxId) ? AiUnsaved.waiting.text : null;
     final file = aiUnsavedBoxFile(boxId);
     return file != null && shown != on(file.settings) ? AiUnsaved.inForceHere.text : null;
+  }
+
+  /// Whether that switch was just turned on and is being saved.
+  bool stewardClosedWritesSaving(String boxId) {
+    final c = _current;
+    if (c == null || aiBoxSettingsLate(boxId)) return false;
+    bool on(Object? settings) => BoxSettings.read(settings)?.access?.closedWritesSwitch ?? false;
+    return on(c.boxSettingsOf(boxId)) && !on(_settledSettings(c, boxId));
   }
 
   @override

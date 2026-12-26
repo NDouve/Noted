@@ -1241,6 +1241,7 @@ void main() {
     expect(linkErrorOutput(AiLinkError(AiLinkCode.busy, aiPublicationUnsureText)).text, aiPublicationUnsureText);
     expect(linkErrorOutput(AiLinkError(AiLinkCode.saveFailed, aiPublicationUnsureText)).text, aiPublicationUnsureText);
     expect(linkErrorOutput(AiLinkError(AiLinkCode.busy, 'The change may have been saved.')).text, startsWith('Noted is busy'));
+    expect(linkErrorOutput(AiLinkError(AiLinkCode.busy, aiSettingsNotSavedText)).text, aiSettingsNotSavedText);
   });
 
   group('the narrow writer', () {

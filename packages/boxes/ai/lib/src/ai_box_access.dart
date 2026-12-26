@@ -20,6 +20,9 @@ class AiBoxAccessException implements Exception {
 
 /// How a choice on screen stands while the box's page isn't saved.
 enum AiUnsaved {
+  /// It lets more in, and its save has just begun.
+  saving('Saving…'),
+
   /// It lets more in, and counts only once the page is saved.
   waiting('Not saved yet, so not in force.'),
 
@@ -106,8 +109,7 @@ abstract class AiBoxAccess implements Listenable {
   /// save, else null. Until it ends no other such change is made.
   String? waiting(String boxId);
 
-  /// What of the settings of [boxId] isn't saved: a code that waits at once, the
-  /// others once the save fails or takes long.
+  /// What of the settings of [boxId] isn't saved.
   AiUnsavedSettings unsaved(String boxId);
 
   /// A short message when the store can't be read right now, else null.
