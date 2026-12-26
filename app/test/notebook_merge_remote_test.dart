@@ -11,6 +11,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/busy_retry.dart';
+import 'support/same_path.dart';
 import 'support/spy_modules.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
@@ -177,7 +178,7 @@ void main() {
       await pump();
       expect(events, hasLength(1));
       expect(events.single.kind, LocalChangeKind.published);
-      expect(events.single.path, pathOf(id));
+      expect(events.single.path, isPath(pathOf(id)));
       final onFile = await ContentIdentity.ofFile(pathOf(id));
       expect(events.single.identity, onFile);
       expect(r.identity, onFile);
@@ -554,7 +555,7 @@ void main() {
         source = FlakyDelete(dir),
         modules,
         saveDelay: const Duration(hours: 1),
-        storeFactory: (d) => d.path == dir.path ? PageStore(d) : (dest = FlakyDelete(d)),
+        storeFactory: (d) => samePath(d.path, dir.path) ? PageStore(d) : (dest = FlakyDelete(d)),
       );
       await nb.load();
       final section = await nb.addBinder(folder.path);
@@ -575,7 +576,7 @@ void main() {
         markTestSkipped('the move did not end in both places here');
         return;
       }
-      final here = nb.binderOfPage(id) == section.path ? pathOf(id) : '${folder.path}$sep$id.canvas';
+      final here = samePath(nb.binderOfPage(id) ?? '', section.path) ? pathOf(id) : '${folder.path}$sep$id.canvas';
       final before = File(here).readAsStringSync();
       final r = await nb.mergeRemote(here, bytes(base), bytes(base.insertNode(noteBox('remote'))));
       expect(r.outcome, RemoteMergeOutcome.refused, reason: '$r');

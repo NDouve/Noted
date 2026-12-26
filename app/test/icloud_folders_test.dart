@@ -23,6 +23,7 @@ import 'support/fake_cloud_folder_channel.dart';
 import 'support/held_file.dart';
 import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 
 void main() {
   late Directory root;
@@ -394,7 +395,7 @@ void main() {
       var publishes = 0;
       nonLinkPublisher = (from, to, hook, {retainLink = false}) {
         hook?.call();
-        final file = to == access.path && !from.contains('.cas-');
+        final file = samePath(to, access.path) && !from.contains('.cas-');
         if (file) publishes++;
         if (File(to).existsSync()) return false;
         File(from).renameSync(to);
@@ -417,7 +418,7 @@ void main() {
           if (!first) await f.pick(pickDirectory: () async => a.path);
           // Another writer's bookmark of the same folder.
           final newer = listOf({if (!first) real(a): entries().single['bookmark']! as String, real(b): 'newer'});
-          final sent = loseNextPublish((to) => to == access.path, Lost.replaced, saysTaken: saysTaken, newer: (_) => newer);
+          final sent = loseNextPublish(isAt(access.path), Lost.replaced, saysTaken: saysTaken, newer: (_) => newer);
           await f.pick(pickDirectory: () async => b.path);
           expect(sent, hasLength(1), reason: 'first: $first');
           expect(access.readAsStringSync(), newer);
@@ -427,7 +428,7 @@ void main() {
 
       test('the first list whose publish landed and then $how: there once', () async {
         final f = make();
-        final sent = loseNextPublish((to) => to == access.path, Lost.landed, saysTaken: saysTaken);
+        final sent = loseNextPublish(isAt(access.path), Lost.landed, saysTaken: saysTaken);
         await f.pick(pickDirectory: () async => dir('A').path);
         expect(sent, hasLength(1));
         expect(entries(), hasLength(1));
@@ -447,12 +448,12 @@ void main() {
     test('a list whose publish did not land: the next pick writes it, and a change is tried again', () async {
       final f = make();
       final a = dir('A'), b = dir('B');
-      loseNextPublish((to) => to == access.path, Lost.notLanded);
+      loseNextPublish(isAt(access.path), Lost.notLanded);
       await f.pick(pickDirectory: () async => a.path);
       expect(access.existsSync(), isFalse);
       await f.pick(pickDirectory: () async => a.path);
       expect({for (final e in entries()) e['path']}, {real(a)});
-      loseNextPublish((to) => to == access.path, Lost.notLanded);
+      loseNextPublish(isAt(access.path), Lost.notLanded);
       await f.pick(pickDirectory: () async => b.path);
       expect({for (final e in entries()) e['path']}, {real(a), real(b)});
     });
@@ -462,7 +463,7 @@ void main() {
         final f = make();
         final a = dir('A'), b = dir('B');
         await f.pick(pickDirectory: () async => a.path);
-        final sent = loseNextPublish((to) => to == access.path, Lost.landed, saysTaken: saysTaken);
+        final sent = loseNextPublish(isAt(access.path), Lost.landed, saysTaken: saysTaken);
         await f.pick(pickDirectory: () async => b.path);
         expect(sent, hasLength(1));
         expect({for (final e in entries()) e['path']}, {real(a), real(b)});
@@ -490,7 +491,7 @@ void main() {
       var publishes = 0;
       nonLinkPublisher = (from, to, hook, {retainLink = false}) {
         hook?.call();
-        final file = to == access.path && !from.contains('.cas-');
+        final file = samePath(to, access.path) && !from.contains('.cas-');
         if (file) publishes++;
         if (File(to).existsSync()) return false;
         File(from).renameSync(to);
@@ -518,8 +519,8 @@ void main() {
 
         addTearDown(() => debugBeforeCompare = debugAfterMoveAside = null);
         f.beforeListWrite = () async => replace('before the read');
-        debugBeforeCompare = (t) => t == access.path ? replace('compared') : null;
-        debugAfterMoveAside = (t) async => t == access.path ? replace('moved') : null;
+        debugBeforeCompare = (t) => samePath(t, access.path) ? replace('compared') : null;
+        debugAfterMoveAside = (t) async => samePath(t, access.path) ? replace('moved') : null;
         f.beforeListFinalCheck = (_) async => replace('published');
         await f.pick(pickDirectory: () async => b.path);
         debugBeforeCompare = debugAfterMoveAside = null;
@@ -699,7 +700,7 @@ void main() {
       final nb2 = notebooks.last;
       final b = await nb2.createBinder(name: 'Fresh');
       expect(b.available, isTrue);
-      expect(b.path.replaceAll(r'\', '/'), startsWith(d.path.replaceAll(r'\', '/')));
+      expect(pathKey(b.path), startsWith(pathKey(d.path)));
       await nb2.cloudAccessIdle;
       // A second launch finds the binder in the default folder's list too.
       await quit(nb2, f2);
