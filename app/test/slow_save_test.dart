@@ -995,6 +995,97 @@ void main() {
       }));
     }
   }
+
+  Matcher refused() => throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'Noted is still trying to save this page, so nothing was discarded. Try again later.'));
+
+  for (final stop in Stop.values) {
+    test('Discard changes while a save does not return from the ${stop.name}: refused at once, and nothing is discarded; once the save has failed it discards', () => clock.run(() async {
+      final nb = await begin(stop);
+      await type(nb, const Duration(seconds: 5));
+      expect(nb.trouble.kind, TroubleKind.failing, reason: 'set-up');
+      final page = nb.current, at = clock.now;
+      await expectLater(nb.discardChanges(), refused());
+      expect(clock.now, at, reason: 'at once');
+      expect((nb.current, nb.current!.readOnly), (page, false));
+      expect(writePage(nb.current!.page), contains('word 4.'));
+      nb.current!.insertBox(word(5));
+      await clock.forward(const Duration(seconds: 1), ioOf(nb));
+      expect([for (var n = 0; n < 6; n++) kept(n)], everyElement(isTrue));
+
+      // The drive answers, but takes no save.
+      store.failWith = accessDenied();
+      store.at = null;
+      debugAfterMoveAside = null;
+      nb.questioner = (q, t) async => q == UserQuestion.discardUnsure;
+      store.returns.completeError(const FileSystemException('gone'));
+      await clock.forward(const Duration(seconds: 1), ioOf(nb));
+      await realIoUntil(() => nb.unsavedDescription == null, 'the saves to end');
+      final inFile = pageNow();
+      expect(nb.trouble.kind, TroubleKind.failing, reason: 'set-up');
+      expect(await ended(nb, nb.discardChanges()), isNull);
+      expect(writePage(nb.current!.page), inFile, reason: 'as the file is');
+      expect(inFile, isNot(contains('word 5.')));
+      expect(w.recFiles(), isEmpty);
+      expect((nb.current!.readOnly, nb.trouble.isTrouble), (false, false));
+    }));
+  }
+
+  test('Discard changes while a save that just began does not return: refused after 3 seconds, and the edits land', () => clock.run(() async {
+    final nb = await begin(null);
+    store.failWith = accessDenied();
+    nb.current!.insertBox(word(0));
+    await clock.forward(const Duration(seconds: 1), ioOf(nb));
+    expect(nb.trouble.kind, TroubleKind.failing, reason: 'set-up');
+    store
+      ..failWith = null
+      ..at = Stop.write;
+    unawaited(nb.retrySave());
+    await realIoUntil(() => store.waiting > 0, 'the save to stop');
+    final discarding = nb.discardChanges();
+    final told = expectLater(discarding, refused());
+    await clock.forward(const Duration(milliseconds: 3200), ioOf(nb));
+    await told;
+    expect(nb.current!.readOnly, isFalse);
+    expect(writePage(nb.current!.page), contains('word 0.'));
+    expect(kept(0), isTrue);
+    goOn();
+    await clock.forward(const Duration(minutes: 1), ioOf(nb));
+    await expectLandedOnce(nb, 1);
+  }));
+
+  for (final yes in [true, false]) {
+    test('Discard changes after a save that gave no answer: Noted says that some may be in the file, and ${yes ? 'shows the file' : 'a no discards nothing'}', () => clock.run(() async {
+      final nb = await begin(Stop.check);
+      nb.current!.insertBox(word(0));
+      await clock.forward(const Duration(seconds: 1), ioOf(nb));
+      final asked = <UserQuestion>[];
+      nb.questioner = (q, t) async {
+        asked.add(q);
+        return yes;
+      };
+      await realIoUntil(() => store.waiting > 0, 'the save to stop');
+      // The save's own look at the file, after no answer, fails.
+      nb.syncHook = (point, path) async {
+        if (point == 'check-start' && path == w.pageFile(id).path) throw accessDenied();
+      };
+      store.unconfirmed = true;
+      store.at = null;
+      store.returns.complete();
+      await clock.forward(const Duration(seconds: 1), ioOf(nb));
+      await realIoUntil(() => nb.trouble.isTrouble && nb.unsavedDescription == null, 'the saves to fail');
+      nb.syncHook = null;
+      nb.current!.insertBox(word(1));
+      final file = pageNow();
+      expect(file, allOf(contains('word 0.'), isNot(contains('word 1.'))), reason: 'set-up');
+      expect(await ended(nb, nb.discardChanges()), isNull);
+      expect(asked, [UserQuestion.discardUnsure]);
+      if (yes) expect(pageNow(), file, reason: 'nothing is taken out of the file');
+      expect(writePage(nb.current!.page).contains('word 1.'), !yes);
+      expect(writePage(nb.current!.page), contains('word 0.'));
+      if (yes) expect(w.recFiles(), isEmpty);
+      if (!yes) expect(pageNow().contains('word 1.') || kept(1), isTrue, reason: 'saved as usual, or kept');
+    }));
+  }
 }
 
 // For the numbers in a report.

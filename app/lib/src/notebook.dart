@@ -28727,14 +28727,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final p = _preview;
     final rec = _recovery;
     if (p == null || rec == null || !p.unlandable) return;
-    if (_isBusy(p.id)) {
+    // A save of the page from before it was left can still land, too.
+    bool saving() => _isBusy(p.id) || _savingSessions.any((s) => s.pageId == p.id);
+    if (saving()) {
       throw const NotebookException('Noted is still trying to save this page. Try again in a moment.');
     }
     final title = _trouble.title;
     final place = keptPlace;
     if (!await (place == null ? _ask(UserQuestion.discardKept, title) : _ask(UserQuestion.discardWaiting, '"$title" in $place'))) return;
     // A replay may have started while the question was open.
-    if (_isBusy(p.id)) {
+    if (saving()) {
       throw const NotebookException('Noted is still trying to save this page. Try again in a moment.');
     }
     _busy[p.id] = _busyDiscarding;
@@ -28848,8 +28850,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  static const String _stillSaving = 'Noted is still trying to save this page, so nothing was discarded. Try again later.';
+
+  // Whether the last save of [s] is over and gave no answer: the page's file may
+  // hold what it sent. (A landed one, or a look that found something else there,
+  // has moved [_base].)
+  bool _lastSaveUnsure(SaveSession s) {
+    final sent = s.published;
+    return s.saves == 0 && sent?.base != null && identical(sent!.base, _base);
+  }
+
   /// Discard changes (bar button): throws away what the page holds that was
-  /// not saved, and reopens it as it is on disk plus what has landed.
+  /// not saved, and reopens it as it is on disk plus what has landed. Refused,
+  /// with nothing discarded, while a save does not return: it can still land.
   Future<void> discardChanges() async {
     final c = _current;
     final s = _session;
@@ -28857,6 +28870,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c == null || s == null || _preview != null || !_trouble.isTrouble) return;
     final id = c.page.id;
     if (_busy[id] == _busyDiscarding) return; // a second click while the first waits
+    if (s.slowSaves > 0) throw const NotebookException(_stillSaving);
+    // What a save without an answer sent can be in the file: Discard takes nothing
+    // out of the file, so the user has to know.
+    final unsure = _lastSaveUnsure(s);
+    if (unsure) {
+      if (!await _ask(UserQuestion.discardUnsure, _titleOrUntitled(c.page.meta.title))) return;
+      if (!identical(_current, c) || !identical(_session, s) || !_trouble.isTrouble || _busy[id] == _busyDiscarding) return;
+      if (s.slowSaves > 0) throw const NotebookException(_stillSaving);
+    }
     // A draft goes with the rest. The page turns read-only below, which commits
     // open drafts: one committed only then would be newer than the floor, and
     // be saved.
@@ -28871,8 +28893,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       // A save already running (a retry in file I/O) finishes first. It never
       // publishes anything newer than the floor; one that was already writing
-      // lands, and what landed is part of the page as it reopens.
-      await _chain.idle;
+      // lands, and what landed is part of the page as it reopens. One that is late
+      // by then is not waited for.
+      final done = await _chain.idle.then((_) => true).timeout(_slowSave, onTimeout: () => false);
+      if (!done) throw const NotebookException(_stillSaving);
       if (rec != null && s.own.isNotEmpty) {
         final problem = _lockProblem();
         if (problem != null) throw StateError(problem);
@@ -28891,7 +28915,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _free(id, _busyDiscarding);
       _syncReadOnly();
       s.floor = oldFloor; // nothing was discarded: later snapshots are kept again
+      s.landedPastFloor = false;
       if (identical(_current, c)) _pageChanged(c.page); // and saved again
+      if (e is NotebookException) rethrow;
       throw NotebookException(
         "Couldn't remove the changes kept for this page: ${e is StateError ? e.message : describeError(e)}",
         needsAction: true,
@@ -28903,6 +28929,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!identical(_current, c) || !identical(_session, s)) return;
     if (s.landedPastFloor) {
       _notices.add('A save that was already running finished before Discard, so those changes were kept.');
+    } else if (!unsure && _lastSaveUnsure(s)) {
+      _notices.add("The last save gave no answer, so some of the discarded changes may be in the page's file.");
     }
     _disposeCurrent();
     try {

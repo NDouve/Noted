@@ -259,6 +259,13 @@ Future<bool> showTroubleQuestion(
       'The changes kept for "$title" can\'t be saved to the page. Discarding them can\'t be undone.',
       'Discard kept changes',
     ),
+    UserQuestion.discardUnsure => (
+      'Discard changes?',
+      'Noted couldn\'t check whether the last save of "$title" went through, so some of these changes may already be in '
+          'the page\'s file. Discarding deletes the changes kept on this device, which can\'t be undone, and shows the '
+          'page as its file is now. Changes that are already in the file stay there.',
+      'Discard changes',
+    ),
     UserQuestion.discardWaiting => (
       'Discard kept changes?',
       'The changes are for the page $title and wait to be saved there. Only these changes are deleted, which '

@@ -418,6 +418,10 @@ enum UserQuestion {
   /// Discarding the changes kept for a page that can't be saved. True: discard.
   discardKept,
 
+  /// Discarding the open page's changes after a save that gave no answer: some may
+  /// be in the page's file, and stay there. True: discard.
+  discardUnsure,
+
   /// Discarding edits that only wait for their own page, while a copy of it is
   /// listed (the title is the page and its place). True: discard.
   discardWaiting,
