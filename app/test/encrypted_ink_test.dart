@@ -42,6 +42,11 @@ final dot = DrawingData(
   ],
 );
 
+extension on CanvasController {
+  // The opened boxes, or null when there is none.
+  String? get openedPrivateBox => openedPrivateBoxes.isEmpty ? null : openedPrivateBoxes.join(' ');
+}
+
 void main() {
   late FakeEncryptedAccess access;
   late EncryptedModule encrypted;
@@ -453,7 +458,7 @@ void main() {
       expect((bytes(), notice().evaluate().length), (before, 1), reason: name);
       canvas(t).tools.select(drawing.pen);
       await t.pump();
-      expect((c.editingId, c.openedPrivateBox), (null, null));
+      expect((c.editingId, c.openedPrivateBox), (null, 'e'), reason: 'the caret left later, by no click');
       canvas(t).tools.select(null);
       await t.pumpAndSettle();
     }
@@ -487,7 +492,7 @@ void main() {
     });
   });
 
-  testWidgets('deleted here or by a sync, and undone: the box is not opened', (t) async {
+  testWidgets('deleted here or by a sync, and undone: ink where it was, then refused again', (t) async {
     for (final sync in [false, true]) {
       await open(t);
       await click(t, _inside);
@@ -499,11 +504,15 @@ void main() {
       expect(c.openedPrivateBox, isNull);
       c.applyExternal(c.page.insertNode(box), save: false);
       await t.pumpAndSettle();
-      expect(c.openedPrivateBox, isNull);
+      expect(c.openedPrivateBox, 'e', reason: 'it shows its text again, with no lock between');
+      c.applyExternal(c.page.removeNode(drawings().single.id), save: false);
+      await t.pumpAndSettle();
+      await refuses(t, () => stroke(t));
+      await t.pumpAndSettle();
     }
   });
 
-  testWidgets('another page, and back: the box is not opened', (t) async {
+  testWidgets('another page, and back to the same one: still refused', (t) async {
     await open(t);
     await click(t, _inside);
     final first = c;
@@ -511,8 +520,8 @@ void main() {
     expect(first.openedPrivateBox, isNull);
     await show(t, PageCanvas(controller: first));
     expect(k('enc-lock'), findsOneWidget, reason: 'it opens by itself with the key of this run');
-    await stroke(t);
-    expect(drawings(), hasLength(1));
+    c = first;
+    await refuses(t, () => stroke(t));
   });
 
   testWidgets('the same box shown by another page object: only the canvas on screen knows it as private', (t) async {
@@ -568,6 +577,43 @@ void main() {
     await click(t, const Offset(130, 140));
     await stroke(t);
     expect(drawings(), hasLength(1));
+  });
+
+  testWidgets('a click inside its area never ends it, whatever lies over it there', (t) async {
+    BoxRecord over(BoxCodec<Object?> codec, Object? data, String id, Bounds at) =>
+        commitBox(createBox(codec, at), codec, data).withId(id);
+    final (data, _) = await sealedData(passphrase: _passphrase, inner: noteInner('second'));
+    await open(
+      t,
+      above: [
+        over(const DrawingCodec(), dot, 'drawing', const Bounds(230, 110, 60, 40)),
+        over(const NoteCodec(), NoteData(noteDoc('over')), 'note', const Bounds(310, 60, 60, 60)),
+        encryptedRecord('f', data, x: 420),
+      ],
+    );
+    final e = c.page.node('e')!.bounds!.rect;
+    for (final kind in [PointerDeviceKind.mouse, PointerDeviceKind.touch]) {
+      for (final point in [
+        const Offset(250, 130), // the drawing
+        const Offset(340, 115), // the note
+        const Offset(440, 140), // another encrypted box
+        e.topCenter - const Offset(0, 6), // the grip
+        e.bottomRight, // a resize handle
+        e.centerLeft + const Offset(1, 0),
+      ]) {
+        await click(t, const Offset(130, 140));
+        final spare = c.page;
+        await t.tapAt(at(t, point), kind: kind);
+        await t.pumpAndSettle();
+        expect(c.openedPrivateBoxes, contains('e'), reason: '$point ${kind.name}');
+        final before = bytes();
+        await stroke(t, from: const Offset(130, 140), by: const Offset(20, 5));
+        expect(bytes(), before, reason: '$point ${kind.name}');
+        await t.pumpAndSettle();
+        c.applyExternal(spare, save: false);
+        await t.pumpAndSettle();
+      }
+    }
   });
 
   testWidgets('a resting palm does nothing during a refused stroke, before or after it lands', (t) async {

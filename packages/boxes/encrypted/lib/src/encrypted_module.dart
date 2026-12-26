@@ -624,6 +624,13 @@ enum _Inner {
   unknown,
 }
 
+/// Said when text that was never saved is dropped, by a lock mostly. Never the text.
+const String encryptedTextLostNotice = 'The last text typed in an encrypted box couldn’t be saved and is lost.';
+
+/// Tests only: sealing what is typed fails. Ignored in release and profile builds.
+@visibleForTesting
+bool debugFailSealing = false;
+
 /// What the box with [boxId] holds in memory, for tests: whether its
 /// plaintext note, its last-committed JSON and its data key are set. Null if
 /// no such box is mounted.
@@ -665,6 +672,13 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// the editor shows is committed once the box is writable again
   /// ([_commitUnsaved]).
   bool _unsaved = false;
+
+  /// The editor's last text is in no saved version: it couldn't be sealed, or the
+  /// page refused it. A lock then drops it, and says so ([_tellLost]).
+  bool _notSaved = false;
+
+  // For [_tellLost]: it can come from dispose.
+  ScaffoldMessengerState? _messenger;
 
   /// Why the box is locked, when it isn't just locked.
   String? _error;
@@ -785,6 +799,12 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
+  }
+
+  @override
   void dispose() {
     _access.lockAll.removeListener(_onLockAll);
     final live = _live[widget.box.boxId];
@@ -879,9 +899,23 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _inner = _Inner.unknown;
   }
 
+  // The text the editor held last is dropped without being saved: the user is told,
+  // and nothing of it is shown. After the frame: a lock can come from a build.
+  // The wait holds nothing of this box (invariant 3).
+  void _tellLost() {
+    if (!_notSaved) return;
+    _notSaved = false;
+    _sayLost(_messenger);
+  }
+
+  static void _sayLost(ScaffoldMessengerState? messenger) => WidgetsBinding.instance
+    ..addPostFrameCallback((_) => showTypedTextNotice(messenger, message: encryptedTextLostNotice))
+    ..ensureVisualUpdate();
+
   // Drops the plaintext side, overwriting the key bytes Noted owns.
   void _drop() {
     final wasUnlocked = _unlocked;
+    _tellLost();
     _plain = null;
     _lastJson = null;
     _dataKey?.destroy();
@@ -941,6 +975,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   // [_lock] without asking for a build, for didUpdateWidget (a build follows).
   void _lockQuietly({String? error}) {
     _drop();
+    _canvas?.privateBoxLocked(widget.box.boxId);
     _error = error;
     _generation++;
     _retireEditorArea();
@@ -1002,6 +1037,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     // new body is read (R2).
     _endGeneration();
     _unsaved = false;
+    _tellLost();
     if (body == null) {
       const codec = NoteCodec();
       _plain = codec.create();
@@ -1035,20 +1071,35 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     // A body this build can't fully read is never written over (B3).
     if (_inner != _Inner.note || !widget.editable || widget.box.readOnly) return;
     const codec = NoteCodec();
+    _notSaved = true;
     final json = jsonEncode(codec.encode(note));
     _plain = note;
     // Unlocking and mounting never re-encrypt.
     if (json == _lastJson) {
-      _unsaved = false;
+      _unsaved = _notSaved = false;
       return;
     }
-    final next = _current.withBody(sealBody(key, bodyPlaintext(NoteCodec.id, codec.dataVersion, json), kid));
+    final EncryptedBoxData next;
+    try {
+      if (kDebugMode && debugFailSealing) throw const SealException(SealFailure.format);
+      next = _current.withBody(sealBody(key, bodyPlaintext(NoteCodec.id, codec.dataVersion, json), kid));
+    } on Object catch (e) {
+      // The next edit seals the whole note again. Only the error's type is reported:
+      // nothing of the note.
+      FlutterError.reportError(
+        FlutterErrorDetails(exception: 'Sealing failed: ${e.runtimeType}', library: 'noted_box_encrypted'),
+      );
+      return;
+    }
+    _notSaved = false;
+    final before = _canvas?.page.node(widget.box.boxId);
     widget.box.commit(next);
     // Locked by what the commit told: nothing of the note is kept.
     if (!identical(_dataKey, key)) return;
     // Refused, or beside a version the editor doesn't show.
     if (!_liveHolds(next)) {
       _unsaved = true;
+      _notSaved = identical(_canvas?.page.node(widget.box.boxId), before);
       return;
     }
     _unsaved = false;

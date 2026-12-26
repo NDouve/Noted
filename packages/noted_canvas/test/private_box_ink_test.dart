@@ -74,6 +74,11 @@ BoxRecord _box(String id, Bounds at) => BoxRecord.create(
   rev: 'r',
 );
 
+extension on CanvasController {
+  // The opened boxes, or null when there is none.
+  String? get openedPrivateBox => openedPrivateBoxes.isEmpty ? null : openedPrivateBoxes.join(' ');
+}
+
 void main() {
   CanvasController controllerOf(List<CanvasTool> tools) => CanvasController(
     NotedPage.create(
@@ -84,37 +89,41 @@ void main() {
       ..register(_Module('test.draw', tools)),
   );
 
-  test('the box clicked or edited last is opened, only while it holds private text', () {
+  test('a box is opened by a click or the caret, until a lock or a click outside it', () {
     final c = controllerOf(const []);
     addTearDown(c.dispose);
     var told = 0;
     c
       ..addListener(() => told++)
-      ..clickedBox('a');
+      ..openPrivateBox('a');
     expect(c.openedPrivateBox, isNull);
     c.setPrivateBox('a', isPrivate: true);
     expect(c.openedPrivateBox, isNull, reason: 'not clicked since');
-    c.clickedBox('a');
+    c.openPrivateBox('a');
+    c.leavePrivateBoxes(except: {'a'});
     expect(c.openedPrivateBox, 'a');
-    c.clickedBox(null);
+    c.leavePrivateBoxes(except: {});
     expect((c.openedPrivateBox, told), (null, 0));
     c.setEditing('a', true);
-    c.clickedBox(null);
+    c.leavePrivateBoxes(except: {});
     expect(c.openedPrivateBox, 'a', reason: 'the caret is still in it');
     c.setEditing('a', false);
-    expect(c.openedPrivateBox, isNull);
-    c.setEditing('a', true);
-    c.setEditing('a', false);
-    expect(c.openedPrivateBox, 'a');
-    c.setPrivateBox('b', isPrivate: false);
-    expect(c.openedPrivateBox, 'a');
+    expect(c.openedPrivateBox, 'a', reason: 'no click has left it');
     c.setEditing('b', true);
-    expect(c.openedPrivateBox, isNull);
+    expect(c.openedPrivateBox, 'a', reason: 'the caret in another box is no click');
     c
-      ..clickedBox('a')
+      ..setPrivateBox('b', isPrivate: true)
+      ..openPrivateBox('b');
+    expect(c.openedPrivateBoxes, {'a', 'b'});
+    c.setPrivateBox('a', isPrivate: false);
+    expect(c.openedPrivateBox, 'b');
+    c.setPrivateBox('a', isPrivate: true);
+    expect(c.openedPrivateBoxes, {'a', 'b'}, reason: 'it came back without a lock');
+    c
+      ..privateBoxLocked('a')
       ..setPrivateBox('a', isPrivate: false)
-      ..clickedBox('a');
-    expect(c.openedPrivateBox, isNull);
+      ..setPrivateBox('a', isPrivate: true);
+    expect(c.openedPrivateBox, 'b');
   });
 
   for (final role in StylusRole.values) {
@@ -127,7 +136,7 @@ void main() {
       await t.pump();
       c
         ..setPrivateBox('a', isPrivate: true)
-        ..clickedBox('a');
+        ..openPrivateBox('a');
       final canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
       Future<void> press(Offset page) async => t.tapAt(
         t.getTopLeft(find.byKey(PageCanvas.overlayKey)) + canvas.view!.toScreen(page),

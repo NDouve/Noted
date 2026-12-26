@@ -1185,10 +1185,12 @@ class PageCanvasState extends State<PageCanvas>
         ? e.buttons & kPrimaryButton != 0
         : e.buttons & kMiddleMouseButton == 0;
     if (!usable) return;
-    if (tool.stylusRole != StylusRole.eraser && _isInPrivateBox(_toolPointer(e).position, tool)) {
-      if (e.kind != PointerDeviceKind.touch) _refusedPen = e.pointer;
-      _sayInkRefused(_c.openedPrivateBox!);
-      return;
+    if (tool.stylusRole != StylusRole.eraser) {
+      if (_openedBoxAt(_toolPointer(e).position, tool) case final box?) {
+        if (e.kind != PointerDeviceKind.touch) _refusedPen = e.pointer;
+        _sayInkRefused(box);
+        return;
+      }
     }
     // The mark comes first: a tool's start can already change the page (the
     // eraser's first erase), and its undo step is built from what it saw then.
@@ -1216,18 +1218,18 @@ class PageCanvasState extends State<PageCanvas>
 
   bool get _penHolds => _refusedPen != null || (_session != null && _lastToolEvent?.kind != PointerDeviceKind.touch);
 
-  // Whether [tool] at [world] would write over the private text the user is working
-  // in. The tool's own boxes (drawings) are looked through: it writes on them.
-  bool _isInPrivateBox(Offset world, CanvasTool tool) {
-    final id = _c.openedPrivateBox;
-    if (id == null || _focusOn) return false;
+  // The box with private text the user is working in that [tool] would write over at
+  // [world]. The tool's own boxes (drawings) are looked through: it writes on them.
+  String? _openedBoxAt(Offset world, CanvasTool tool) {
+    final opened = _c.openedPrivateBoxes;
+    if (opened.isEmpty || _focusOn) return null;
     for (final n in _c.page.nodes.reversed) {
       if (n.bounds?.rect.contains(world) != true) continue;
       final module = n is BoxRecord ? _c.modules.moduleFor(n.typeId) : null;
       if (module != null && module.tools.any((t) => identical(t, tool))) continue;
-      return n.id == id;
+      return opened.contains(n.id) ? n.id : null;
     }
-    return false;
+    return null;
   }
 
   // The notice of the last refusal: the page and box it is about, and whether it
@@ -1271,8 +1273,26 @@ class PageCanvasState extends State<PageCanvas>
     if (press == null || press.$1 != e.pointer) return;
     _press = null;
     if (v == null || _focusOn || _upWasPalm || _multiTouch || (e.localPosition - press.$2).distance > kTouchSlop) return;
-    _c.clickedBox(nodesAtPoint(_c.page, v.toWorld(e.localPosition)).firstOrNull);
+    final c = _c;
+    final under = nodesAtPoint(c.page, v.toWorld(e.localPosition));
+    if (under.firstOrNull case final id?) c.openPrivateBox(id);
+    // A box is left by a click outside it only, whatever lies over it, and not while
+    // the caret stays in it: two frames show where this click took the caret.
+    final except = {...under, ...nodesAtPoint(c.page, v.toWorld(press.$2))};
+    final click = _lastClick = Object();
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        WidgetsBinding.instance
+          ..addPostFrameCallback((_) {
+            if (identical(click, _lastClick)) c.leavePrivateBoxes(except: except);
+          })
+          ..scheduleFrame();
+      })
+      ..scheduleFrame();
   }
+
+  // The last click, until the next press.
+  Object? _lastClick;
 
   void _toolMove(PointerMoveEvent e) {
     if (e.pointer != _sessionPointer) return;
@@ -2451,6 +2471,7 @@ class PageCanvasState extends State<PageCanvas>
                 child: Listener(
                   onPointerSignal: _onSignal,
                   onPointerDown: (e) {
+                    _lastClick = null;
                     if (e.buttons & kMiddleMouseButton != 0) {
                       _middlePointer = e.pointer;
                     } else {

@@ -347,15 +347,15 @@ class CanvasController extends ChangeNotifier {
 
   // Each box with private text here, and what its own Lock button runs.
   final Map<String, VoidCallback?> _privateBoxes = {};
-  String? _openedPrivateBox;
-  bool _clickedAway = false;
+  final Set<String> _openedPrivateBoxes = {};
 
-  /// The box with private text (an unlocked encrypted box) that the user clicked
-  /// into last, or null: a click elsewhere, or a lock, ends it. Picking a tool
-  /// doesn't, nor does a click that leaves the caret in the box. In memory only.
-  /// Ink that starts in it would be stored readable, so the canvas refuses it
-  /// (0024). Host only.
-  String? get openedPrivateBox => _clickedAway && _editingId != _openedPrivateBox ? null : _openedPrivateBox;
+  /// The boxes with private text (unlocked encrypted boxes) that the user is
+  /// working in: clicked or edited since they were unlocked, with no click
+  /// elsewhere after it. Only a lock ([privateBoxLocked]) and a click outside a box
+  /// ([leavePrivateBoxes]) end it: no key, tool or other box does, and a box that
+  /// comes back (an undo) is still opened. In memory only. Ink that starts in one
+  /// would be stored readable, so the canvas refuses it (0024). Host only.
+  Set<String> get openedPrivateBoxes => _openedPrivateBoxes.where(_privateBoxes.containsKey).toSet();
 
   /// A module tells whether box [id] shows private text here. Nobody is told, so it
   /// may be called in a build. [lock] is what the box's own Lock button runs.
@@ -365,19 +365,25 @@ class CanvasController extends ChangeNotifier {
       _privateBoxes[id] = lock;
     } else {
       _privateBoxes.remove(id);
-      if (_openedPrivateBox == id) _openedPrivateBox = null;
     }
   }
+
+  /// Box [id] was locked, not only taken off the screen. Host only.
+  void privateBoxLocked(String id) => _openedPrivateBoxes.remove(id);
 
   /// Presses the Lock button of box [id]: nothing if the box is locked or gone.
   /// Host only.
   void lockPrivateBox(String id) => _privateBoxes[id]?.call();
 
-  /// The user clicked box [id], or empty page (null). Host only.
-  void clickedBox(String? id) {
-    _clickedAway = !_privateBoxes.containsKey(id);
-    if (!_clickedAway) _openedPrivateBox = id;
+  /// The user clicked into box [id]: nothing if it has no private text. Host only.
+  void openPrivateBox(String id) {
+    if (_privateBoxes.containsKey(id)) _openedPrivateBoxes.add(id);
   }
+
+  /// The user clicked where only [except] are. A box that still has the caret isn't
+  /// left. Host only.
+  void leavePrivateBoxes({required Set<String> except}) =>
+      _openedPrivateBoxes.removeWhere((id) => !except.contains(id) && id != _editingId);
 
   /// A box being dragged or resized. Page bounds don't change until the
   /// gesture ends (0016).
@@ -447,7 +453,7 @@ class CanvasController extends ChangeNotifier {
       if (id != _focusViewId) _focusViewId = null;
       _editingId = id;
       _selectedId = id;
-      clickedBox(id);
+      openPrivateBox(id);
       _multi.clear();
       _notify();
       return;
