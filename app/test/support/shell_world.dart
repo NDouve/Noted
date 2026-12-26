@@ -19,6 +19,7 @@ import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'notebook_folder.dart';
+import 'real_io.dart';
 import 'test_watchdog.dart';
 
 /// The app window over a real notebook in a temp folder, for the menu bar,
@@ -205,6 +206,24 @@ extension ShellWorldOpen on ShellWorld {
 
   /// Opens page [id] like a click in the tree.
   Future<void> openPage(WidgetTester t, String id) => run(t, () => nb.open(id));
+
+  /// Real time until page [id], whose opening has begun, is open; then settles.
+  /// The page left is saved first, and that save's limit (`leaveSaveLimit`, 5 s)
+  /// runs on the test clock: rounds of [settle] use it up in under 2 s of real
+  /// time, and on a slow disk the user is then asked whether to lose the
+  /// changes. So the test clock moves 1 ms a round here.
+  Future<void> untilOpen(WidgetTester t, String id) async {
+    stepForTest('ShellWorld.untilOpen: waiting for the page to open');
+    final end = DateTime.now().add(const Duration(seconds: 20) * realIoScale);
+    while (nb.currentId != id) {
+      if (DateTime.now().isAfter(end)) {
+        fail('timed out waiting for page $id to open; in flight: ${nb.inFlightForTest ?? 'nothing'}');
+      }
+      await t.pump(const Duration(milliseconds: 1));
+      await t.runAsync(() => realIoPause(10));
+    }
+    await settle(t);
+  }
 }
 
 /// The note editor (appflowy's `AppFlowyEditor`), found by its name: the app
