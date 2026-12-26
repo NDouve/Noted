@@ -48,12 +48,17 @@ enum BoxSettingsSave {
   /// A save gave no answer, or the change could not be taken back.
   unknown,
 
-  /// A withdrawal made after it took all of it away before it was made.
-  overtaken,
+  /// It was not made: another change that lets more in waits for its save.
+  busy,
 }
 
-/// What a change that a later withdrawal overtook tells the user.
-const String settingsOvertakenText = 'This was withdrawn again before it was saved, so nothing was changed.';
+/// What a change tells the user while another one waits for its save.
+const String settingsBusyText =
+    "Another change to this box isn't saved yet, so this one wasn't made. Try again once it is saved.";
+
+/// What is said of a change that lets more in while its save takes long.
+const String settingsLateText =
+    "Noted hasn't been able to save the last change to this box yet. It keeps trying.";
 
 /// What a change that is in force and not saved tells the user.
 const String settingsNotYetText =
@@ -90,10 +95,10 @@ abstract interface class AiBoxSettingsHost {
   /// while the page can't be saved, and stays; any other change is taken back
   /// when the save fails, and what changed elsewhere meanwhile stays.
   ///
-  /// Those other changes to a box run one after the other, take-back included. A
-  /// withdrawal never waits for them: it is made before this returns, runs
-  /// [inForce] then, and holds over all that were asked for before it. [change]
-  /// may be applied more than once.
+  /// Only one of those other changes to a box is made at a time, take-back
+  /// included; the next is [BoxSettingsSave.busy]. A withdrawal never waits for
+  /// it: it is made before this returns, runs [inForce] then, and holds over it.
+  /// [change] may be applied more than once.
   Future<BoxSettingsSave> aiChangeBoxSettings(
     String boxId,
     Object? Function(Object? current) change, {
@@ -104,6 +109,10 @@ abstract interface class AiBoxSettingsHost {
   /// The settings of box [boxId] on the open page without a change that isn't
   /// saved yet and is taken back if it can't be: what a withdrawal is judged by.
   Object? aiSettledBoxSettings(String boxId);
+
+  /// Whether a change to box [boxId] that lets more in has waited long for its
+  /// save. The service's listeners are told when that changes.
+  bool aiBoxSettingsLate(String boxId);
 
   /// Whether the app is issuing a Writer code for a box with this id at a
   /// steward's request (on any page): every change to it answers busy meanwhile.
@@ -995,6 +1004,9 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     "This code's page isn't open, so Noted couldn't revoke it from here. Open its page and revoke the code there.",
   );
 
+  @override
+  String? waiting(String boxId) => boxSettingsHost?.aiBoxSettingsLate(boxId) ?? false ? settingsLateText : null;
+
   /// Issues a code for [boxId]: the code, with the key's hash only, goes into
   /// the box's settings (0239) through an outside-undo commit, and the code is
   /// returned only once that is saved; a save that fails takes all of it back.
@@ -1057,6 +1069,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     } on StateError {
       throw _newerSettings;
     }
+    if (save == BoxSettingsSave.busy) throw const AiAccessException(settingsBusyText);
     if (save == BoxSettingsSave.unknown) throw _connectUnsure;
     if (save != BoxSettingsSave.saved) throw _notSaved;
     // The code that was retired loses its aliases, by code id (0272): the revoke
@@ -1176,8 +1189,8 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
         throw _notYet;
       case BoxSettingsSave.unknown:
         throw _unsure;
-      case BoxSettingsSave.overtaken:
-        throw const AiAccessException(settingsOvertakenText);
+      case BoxSettingsSave.busy:
+        throw const AiAccessException(settingsBusyText);
     }
   }
 
@@ -1231,7 +1244,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     final settled = BoxSettings.read(boxSettingsHost?.aiSettledBoxSettings(boxId))?.access?.writerPermission ?? AiWriterPermission.append;
     final narrows = value.index <= settled.index;
     // Between the settled value and a wider one that isn't saved yet: the wider
-    // one goes now, and [value] is a change like any other.
+    // one goes now, and [value] is a change like any other (so not made yet).
     if (!narrows && value.index < writerPermission(boxId).index) set(settled, withdrawal: true).ignore();
     if (await set(value, withdrawal: narrows)) {
       return;

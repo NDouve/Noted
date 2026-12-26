@@ -18,9 +18,11 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/settings_take_back.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted_canvas/noted_canvas.dart' show CanvasController;
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 const _notSaved = "Noted couldn't save the page, so nothing was changed.";
 
@@ -34,6 +36,9 @@ class _Store extends PageStore {
 
   /// Set: a save hangs until it ends, and then goes on as the others do.
   Completer<void>? hanging;
+
+  /// Set: every save after the one that is [lost] fails.
+  bool failAfterLost = false;
 
   /// The saves that were begun.
   int begun = 0;
@@ -59,6 +64,7 @@ class _Store extends PageStore {
     if (failing) throw const FileSystemException('denied', null, OSError('', 13));
     final landed = lost;
     lost = null;
+    if (landed != null && failAfterLost) failing = true;
     if (landed == false) {
       beforePublish?.call();
       throw const FileSystemException('no answer');
@@ -254,6 +260,9 @@ class _Random {
   final List<Future<void>> open = [];
   int n = 0;
 
+  // The page the AI box was deleted from, while an Undo brings it back.
+  CanvasController? deleted;
+
   void ask(String what, int value, String label, Future<void> Function() change) {
     final told = <String?>[];
     asked.add((what: what, value: value, label: label, told: told));
@@ -262,19 +271,21 @@ class _Random {
     open.add(
       w.told(change).then((t) {
         told.add(t);
-        final short = t == null ? 'saved' : t == _notSaved ? 'unchanged' : t == settingsNotYetText ? 'in force' : t == settingsOvertakenText ? 'overtaken' : t.contains("can't tell") ? 'unsure' : t;
+        final short = t == null ? 'saved' : t == _notSaved ? 'unchanged' : t == settingsNotYetText ? 'in force' : t == settingsBusyText ? 'busy' : t.contains("can't tell") ? 'unsure' : t;
         answers[short] = (answers[short] ?? 0) + 1;
         log.add('$at: $short');
       }),
     );
   }
 
-  bool _refused(String? told) => told == _notSaved || told == settingsOvertakenText;
+  bool _refused(String? told) => told == _notSaved || told == settingsBusyText;
   bool _unsure(List<String?> told) => told.isEmpty || (told.first?.contains("can't tell") ?? false);
 
   /// The first thing that is wider than the user was told, or null.
   String? check() {
+    final gone = w.nb.current!.page.node(w.box) == null;
     for (final MapEntry(key: name, value: s) in settings.entries) {
+      if (gone && name != 'level') continue;
       var most = name == 'ask' ? 1 : 0;
       for (final a in asked.where((a) => a.what == name)) {
         if (a.told.isNotEmpty && _refused(a.told.first)) continue;
@@ -283,6 +294,7 @@ class _Random {
       }
       if (s.now() > most) return '$name is ${s.now()}, told at most $most';
     }
+    if (gone) return null;
     final access = w.accessIn(w.shown(w.box));
     final live = {for (final c in access.codes) if (!access.revoked.contains(c.id)) c.label};
     var may = {'first chat'};
@@ -305,7 +317,7 @@ class _Random {
   Future<String?> go() async {
     for (var i = 0; i < 14; i++) {
       final onPage = w.nb.currentId == w.page && w.nb.aiOpenBoxSettings(w.box) != null && !w.nb.current!.readOnly;
-      switch (r.nextInt(14)) {
+      switch (r.nextInt(16)) {
         case < 6 when onPage:
           final name = settings.keys.elementAt(r.nextInt(settings.length));
           final v = r.nextInt(settings[name]!.values);
@@ -319,6 +331,14 @@ class _Random {
           if (live.isEmpty) break;
           final c = live[r.nextInt(live.length)];
           ask('revoke', 0, c.label, () => w.service.revoke(c.id));
+        case 14 when onPage:
+          log.add('delete');
+          w.nb.current!.delete(w.box);
+          deleted = w.nb.current;
+        case 15 when deleted != null && identical(deleted, w.nb.current) && !deleted!.readOnly:
+          log.add('undo');
+          deleted!.undo();
+          deleted = null;
         case 8:
           w.store.failing = !w.store.failing;
           log.add(w.store.failing ? 'failing' : 'working');
@@ -577,22 +597,21 @@ void main() {
     test('two wider permissions, neither saved: the first value stays, also after a restart', () async {
       final edit = w.told(() => w.service.setWriterPermission(w.box, AiWriterPermission.edit));
       final full = w.told(() => w.service.setWriterPermission(w.box, AiWriterPermission.full));
-      await Future<void>.delayed(Duration.zero);
+      expect(await full, settingsBusyText);
       end(fail: true);
       expect(await edit, _notSaved);
-      expect(await full, _notSaved);
       await throughout(restartFirst: true, () async {
         expect(w.accessIn(w.shown(w.box)).writerPermission, AiWriterPermission.append);
       });
       expect(w.accessIn(w.saved(w.box)).writerPermission, AiWriterPermission.append);
     });
 
-    test('two Connects, both saved: the second is the only Writer', () async {
+    test('two Connects: the second is not made, and the first is the only Writer', () async {
       final both = [for (final l in ['a', 'b']) w.told(() => w.service.connect(w.box, role: AiCodeRole.writer, label: l))];
       end(fail: false);
-      expect(await Future.wait(both), [null, null]);
+      expect(await Future.wait(both), [null, settingsBusyText]);
       final access = w.accessIn(w.saved(w.box));
-      expect([for (final c in access.codes) if (!access.revoked.contains(c.id)) c.label], ['b']);
+      expect([for (final c in access.codes) if (!access.revoked.contains(c.id)) c.label], ['a']);
     });
 
     for (final fail in [true, false]) {
@@ -611,7 +630,7 @@ void main() {
       });
     }
 
-    test('writes while closed off, and a Revoke: in force at once and told so while the save hangs, over what waits', () async {
+    test('writes while closed off, and a Revoke: in force at once and told so while the save hangs, over the grant that waits', () async {
       final on = w.told(() => w.service.setClosedWrites(w.box, true));
       final full = w.told(() => w.service.setWriterPermission(w.box, AiWriterPermission.full));
       final off = w.told(() => w.service.setClosedWrites(w.box, false));
@@ -623,7 +642,7 @@ void main() {
       expect(await Future.wait([off, narrow, revoke]), everyElement(settingsNotYetText), reason: 'the save still hangs');
       end(fail: false);
       expect(await on, isNull);
-      expect(await full, settingsOvertakenText);
+      expect(await full, settingsBusyText);
       await w.nb.flush();
       final access = w.accessIn(w.saved(w.box));
       expect(access.closedWritesSwitch, isFalse);
@@ -650,8 +669,8 @@ void main() {
           final middle = w.told(() => set(1));
           expect(value(shown()), 0, reason: 'the widest is not in force any more');
           end(fail: fail);
-          expect([await widest, await middle], fail ? [_notSaved, _notSaved] : [null, null]);
-          expect(value(shown()), fail ? 0 : 1);
+          expect([await widest, await middle], [fail ? _notSaved : null, settingsBusyText]);
+          expect(value(shown()), 0);
         });
       }
     }
@@ -682,23 +701,114 @@ void main() {
       });
     }
 
-    // Once a save hangs, only the next one takes in what came from elsewhere.
-    Future<void> saving(int begun) async {
-      for (var i = 0; w.store.begun < begun; i++) {
-        if (i == 200) fail('set-up: no save was begun');
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+    // A save that was begun holds the page as it was then.
+    Future<void> saving(int begun) => realIoUntil(() => w.store.begun >= begun, 'a save to begin');
+
+    for (final fail in [true, false]) {
+      test('its save hangs, and then ${fail ? 'fails' : 'lands'}: said after a while, until it is over', () async {
+        final notices = <String>[];
+        final sub = w.nb.attachmentNotices.listen(notices.add);
+        addTearDown(sub.cancel);
+        var heard = 0;
+        void hear() => heard++;
+        w.service.addListener(hear);
+        final connect = w.told(() => w.service.connect(w.box, role: AiCodeRole.writer, label: 'second'));
+        final level = w.told(() => w.nb.setStewardLevel(w.note, '5000000000000001', StewardLevel.organize));
+        final told = <String?>[];
+        unawaited(connect.then(told.add));
+        unawaited(level.then(told.add));
+        expect(w.service.waiting(w.box), isNull, reason: 'a save that is quick says nothing');
+        await realIoUntil(() => w.service.waiting(w.box) != null && notices.isNotEmpty, 'the change to be said to be late');
+        expect(w.service.waiting(w.box), settingsLateText);
+        expect(w.service.waiting(w.note), settingsLateText);
+        expect(notices, [settingsLateText], reason: 'the level has no dialog that says it');
+        expect(heard, greaterThan(0));
+        expect(told, isEmpty);
+        heard = 0;
+        end(fail: fail);
+        expect([await connect, await level], everyElement(fail ? _notSaved : isNull));
+        expect(w.service.waiting(w.box), isNull);
+        expect(heard, greaterThan(0));
+        w.service.removeListener(hear);
+      });
     }
 
-    test('the box sealed elsewhere while a grant is taken back and another waits: neither is written into it', () async {
+    for (final withdrawn in [false, true]) {
+      test('the box deleted while a grant is not saved${withdrawn ? ', after a Revoke' : ''}, then Undo: it comes back without the grant', () async {
+        final before = w.store.begun;
+        final connect = w.told(() => w.service.connect(w.box, role: AiCodeRole.writer, label: 'second'));
+        await saving(before + 1);
+        if (withdrawn) unawaited(w.told(() => w.service.revoke(w.writerId)));
+        w.nb.current!.delete(w.box);
+        end(fail: true);
+        expect(await connect, _notSaved);
+        w.nb.current!.undo();
+        expect(w.nb.current!.page.node(w.box), isNotNull, reason: 'one step: the take-back is none');
+        w.nb.current!.redo();
+        expect(w.nb.current!.page.node(w.box), isNull);
+        w.nb.current!.undo();
+        await w.nb.flush();
+        await throughout(restartFirst: true, () async {
+          final access = w.accessIn(w.shown(w.box));
+          expect(access.codes, hasLength(1));
+          expect(access.revoked, withdrawn ? {w.writerId} : isEmpty);
+        });
+        expect(await w.write(), !withdrawn);
+      });
+    }
+
+    for (final fails in [true, false]) {
+      test('the box deleted while a save of a grant gives no answer, and the next ${fails ? 'fails' : 'lands'}: Undo brings no grant back', () async {
+        final before = w.store.begun;
+        final on = w.told(() => w.service.setClosedWrites(w.box, true));
+        await saving(before + 1);
+        w.nb.current!.delete(w.box);
+        w.store
+          ..lost = true
+          ..failAfterLost = fails;
+        end(fail: false);
+        // The file may hold the grant only as long as the page without the box isn't saved.
+        expect(await on, fails ? settingsUnsureText : _notSaved);
+        expect(readPage(w.file.readAsStringSync()).node(w.box), fails ? isNotNull : isNull);
+        w.nb.current!.undo();
+        expect(w.accessIn(w.shown(w.box)).closedWritesSwitch, isFalse);
+      });
+    }
+
+    for (final inFile in [true, false]) {
+      test('the box deleted ${inFile ? 'while' : 'before'} the save of a grant ${inFile ? 'lands' : 'begins'}: a code only if the file held it', () async {
+        final before = w.store.begun;
+        final connect = w.told(() => w.service.connect(w.box, role: AiCodeRole.writer, label: 'second'));
+        if (inFile) await saving(before + 1);
+        w.nb.current!.delete(w.box);
+        end(fail: false);
+        expect(await connect, inFile ? isNull : _notSaved);
+        w.nb.current!.undo();
+        expect(w.accessIn(w.shown(w.box)).codes, hasLength(inFile ? 2 : 1));
+      });
+    }
+
+    test('the box deleted once a grant is not saved, and the page is saved then: Undo brings no grant back', () async {
+      final before = w.store.begun;
+      final on = w.told(() => w.service.connect(w.box, role: AiCodeRole.writer, label: 'second'));
+      await saving(before + 1);
+      w.nb.current!.delete(w.box);
+      final next = w.nb.flush();
+      w.store.hanging = null;
+      hang.completeError(const FileSystemException('denied', null, OSError('', 13)));
+      expect(await on, _notSaved);
+      await next;
+      w.nb.current!.undo();
+      expect(w.accessIn(w.shown(w.box)).codes, hasLength(1));
+    });
+
+    test('the box sealed elsewhere while a grant is taken back: it is not written into it', () async {
       final before = w.store.begun;
       final on = w.told(() => w.service.setClosedWrites(w.box, true));
-      final full = w.told(() => w.service.setWriterPermission(w.box, AiWriterPermission.full));
       await saving(before + 1);
       final sealed = w.sealedElsewhere();
       end(fail: true);
       expect(await on, _notSaved);
-      expect(await full, _notSaved);
       expect(w.sealedText(w.nb.current!.page.node(w.box)), sealed);
       w.store.failing = false;
       await w.nb.retrySave();
@@ -714,22 +824,19 @@ void main() {
       await w.nb.open(w.page);
       w.store.hanging = hang;
       final before = w.store.begun;
-      final on = w.told(() => w.service.setClosedWrites(w.box, true));
-      final level = w.told(() => w.nb.setStewardLevel(w.note, '5000000000000001', StewardLevel.organize));
       final typed = w.typed();
       final next = w.nb.flush();
+      final on = w.told(() => w.service.setClosedWrites(w.box, true));
+      final level = w.told(() => w.nb.setStewardLevel(w.note, '5000000000000001', StewardLevel.organize));
       await saving(before + 1);
       final sealed = w.sealedElsewhere();
-      // The first save fails; the next one takes the sealed box in and hangs.
+      // The save of the edit fails; the grants' takes the sealed box in and hangs.
       final hang2 = Completer<void>();
       w.store
         ..failing = true
         ..hanging = hang2;
       hang.complete();
-      for (var i = 0; !(w.nb.current!.page.node(w.box)! as BoxRecord).isSealed; i++) {
-        if (i == 200) fail('set-up: the sealed box was not taken in');
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await realIoUntil(() => (w.nb.current!.page.node(w.box)! as BoxRecord).isSealed, 'the sealed box to be taken in');
       await w.nb.open(other);
       expect(w.nb.currentId, other);
       w.store

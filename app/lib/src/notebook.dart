@@ -16384,7 +16384,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     required bool withdrawal,
     void Function()? inForce,
   }) async {
-    switch (await _changeBoxSettings(c, boxId, change, withdrawal: withdrawal, inForce: inForce)) {
+    void late() {
+      if (!_notices.isClosed) _notices.add(settingsLateText);
+    }
+
+    switch (await _changeBoxSettings(c, boxId, change, withdrawal: withdrawal, inForce: inForce, onLate: late)) {
       case BoxSettingsSave.saved:
         if (!withdrawal) inForce?.call();
       case BoxSettingsSave.unchanged:
@@ -16393,14 +16397,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         throw const NotebookException(settingsNotYetText);
       case BoxSettingsSave.unknown:
         throw const NotebookException(settingsUnsureText);
-      case BoxSettingsSave.overtaken:
-        throw const NotebookException(settingsOvertakenText);
+      case BoxSettingsSave.busy:
+        throw const NotebookException(settingsBusyText);
     }
   }
 
-  // The changes to a box's settings that are taken back if the page can't be
-  // saved, by page and box, in the order they were asked for. One runs at a time.
-  final Map<String, List<_SettingsGrant>> _grants = {};
+  // The change to a box's settings that waits for its save and is taken back if
+  // the page can't be saved, by page and box: one at a time.
+  final Map<String, _SettingsGrant> _grants = {};
 
   // See [AiBoxSettingsHost.aiChangeBoxSettings].
   Future<BoxSettingsSave> _changeBoxSettings(
@@ -16409,36 +16413,40 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Object? Function(Object? current) change, {
     required bool withdrawal,
     void Function()? inForce,
+    void Function()? onLate,
   }) async {
     final key = '${c.page.id}/$boxId';
-    if (withdrawal) return _withdraw(c, boxId, change, _grants[key] ?? const [], inForce);
-    final all = _grants[key] ??= [];
-    final before = all.lastOrNull;
-    final g = _SettingsGrant(c, boxId, change);
-    all.add(g);
+    final waits = _grants[key];
+    if (withdrawal) return _withdraw(c, boxId, change, waits, inForce);
+    if (waits != null) return BoxSettingsSave.busy;
+    final g = _grants[key] = _SettingsGrant(c, boxId);
+    final timer = _spawnOutside(() => Timer(_slowSave, () {
+      g.late = true;
+      onLate?.call();
+      aiAccess?.changed();
+    }));
+    _slowSaveTimers.add(timer);
     try {
-      if (before != null) await before.done.future;
-      return await _grant(g);
+      return await _grant(g, change);
     } finally {
-      all.remove(g);
-      if (all.isEmpty) _grants.remove(key);
-      g.done.complete();
+      timer.cancel();
+      _slowSaveTimers.remove(timer);
+      _grants.remove(key);
+      if (g.late) aiAccess?.changed();
     }
   }
 
-  // Made at once, and again over each of [grants] when that is made or taken back.
+  // Made at once, and again when [grant], which waits for its save, is taken back.
   Future<BoxSettingsSave> _withdraw(
     CanvasController c,
     String boxId,
     Object? Function(Object? current) change,
-    List<_SettingsGrant> grants,
+    _SettingsGrant? grant,
     void Function()? inForce,
   ) async {
     final session = _session;
     if (session == null || c.commitBoxSettings(boxId, change(c.boxSettingsOf(boxId))) == null) return BoxSettingsSave.unchanged;
-    for (final g in grants) {
-      g.withdrawn.add(change);
-    }
+    grant?.withdrawn.add(change);
     final seq = session.seq;
     inForce?.call();
     var late = false;
@@ -16453,13 +16461,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Makes the change of [g], and takes it back by a commit of its own when the
   // save fails. That is saved, or kept for recovery, like the change before it,
   // so a restart doesn't bring it back.
-  Future<BoxSettingsSave> _grant(_SettingsGrant g) async {
+  Future<BoxSettingsSave> _grant(_SettingsGrant g, Object? Function(Object? current) change) async {
     final c = g.c;
     final session = _session;
     if (session == null) return BoxSettingsSave.unchanged;
     final before = c.boxSettingsOf(g.boxId);
-    final after = g.withWithdrawals(g.change(before));
-    if (g.withdrawn.isNotEmpty && RawJson.encode(after) == RawJson.encode(before)) return BoxSettingsSave.overtaken;
+    final after = change(before);
     final fileBefore = _settingsInFile(g.boxId);
     if (c.commitBoxSettings(g.boxId, after) == null) return BoxSettingsSave.unchanged;
     final seq = session.seq;
@@ -16471,7 +16478,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await Future<void>.delayed(Duration.zero);
     }
     var without = g.keptWithout;
-    if (session.landed >= seq) return BoxSettingsSave.saved;
+    // Deleted since: an undo must not bring the change back unless the file has it.
+    final deleted = c.page.node(g.boxId) == null;
+    if (session.landed >= seq && !(deleted && _base?.node(g.boxId) == null)) return BoxSettingsSave.saved;
+    if (deleted) {
+      c.changeRemovedBoxSettings(g.boxId, (now) => g.takenBack(now, _settingsInFile(g.boxId)));
+      g.made = null;
+      without ??= session.seq;
+      await flush();
+      if (session.landed >= without) return BoxSettingsSave.unchanged;
+    }
     if (_saveInDoubt(session, seq)) return BoxSettingsSave.unknown;
     if (without == null) {
       // Not possible on a page that was closed meanwhile.
@@ -16489,18 +16505,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // that is being saved, with what was withdrawn since.
   Object? _settledSettings(CanvasController c, String boxId) {
     final now = c.boxSettingsOf(boxId);
-    final g = _grants['${c.page.id}/$boxId']?.firstOrNull;
-    final made = g?.made;
-    if (g == null || made == null) return now;
-    return g.withWithdrawals(
-      settingsTakenBack(
-        current: now,
-        before: made.before,
-        after: made.after,
-        fileBefore: made.fileBefore,
-        fileNow: _settingsInFile(boxId),
-      ),
-    );
+    final g = _grants['${c.page.id}/$boxId'];
+    return g == null ? now : g.takenBack(now, _settingsInFile(boxId));
   }
 
   // The settings of box [boxId] in the open page's file, as last read or written.
@@ -16519,8 +16525,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c == null || !identical(session, _session)) return;
     var next = page;
     final undone = <_SettingsGrant>[];
-    for (final all in _grants.values) {
-      final g = all.first;
+    for (final g in _grants.values) {
       final box = page.node(g.boxId);
       if (!identical(g.c, c) || g.made == null || box is! BoxRecord || box.isSealed) continue;
       final live = modules.codecs.resolve(box);
@@ -17160,6 +17165,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final open = aiOpenBoxSettings(boxId);
     if (c == null || open == null || c.readOnly) return BoxSettingsSave.unchanged;
     return _changeBoxSettings(c, boxId, change, withdrawal: withdrawal, inForce: inForce);
+  }
+
+  @override
+  bool aiBoxSettingsLate(String boxId) {
+    final c = _current;
+    return c != null && (_grants['${c.page.id}/$boxId']?.late ?? false);
   }
 
   @override
@@ -30103,13 +30114,15 @@ class _FileUnreadable implements Exception {
 
 // A change to a box's settings that is taken back if the page can't be saved.
 class _SettingsGrant {
-  _SettingsGrant(this.c, this.boxId, this.change);
+  _SettingsGrant(this.c, this.boxId);
 
   final CanvasController c;
   final String boxId;
-  final Object? Function(Object? current) change;
 
-  /// The withdrawals made since it was asked for: they hold over it.
+  /// Whether its save takes long.
+  bool late = false;
+
+  /// The withdrawals made since: they hold over it.
   final List<Object? Function(Object? current)> withdrawn = [];
 
   /// The settings before and after it and in the page's file then, while it is made.
@@ -30118,9 +30131,14 @@ class _SettingsGrant {
   /// The snapshot in which the page was kept without it as the page was left.
   int? keptWithout;
 
-  final Completer<void> done = Completer<void>();
-
-  Object? withWithdrawals(Object? settings) => withdrawn.fold(settings, (s, w) => w(s));
+  /// [now], the box's settings, without it and with what was withdrawn since.
+  /// [fileNow]: those in the page's file.
+  Object? takenBack(Object? now, Object? fileNow) {
+    final m = made;
+    if (m == null) return now;
+    final back = settingsTakenBack(current: now, before: m.before, after: m.after, fileBefore: m.fileBefore, fileNow: fileNow);
+    return withdrawn.fold(back, (s, w) => w(s));
+  }
 }
 
 // One leave's freeze of the page on screen: the controller it froze and the

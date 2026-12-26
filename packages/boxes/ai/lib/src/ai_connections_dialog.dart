@@ -45,10 +45,13 @@ const int aiActivityShown = 100;
 };
 
 class AiConnectionsDialog extends StatefulWidget {
-  const AiConnectionsDialog({super.key, required this.access, required this.boxId});
+  const AiConnectionsDialog({super.key, required this.access, required this.boxId, this.error});
 
   final AiBoxAccess access;
   final String boxId;
+
+  /// Why a change made before could not be made, or isn't saved.
+  final String? error;
 
   @override
   State<AiConnectionsDialog> createState() => _AiConnectionsDialogState();
@@ -59,21 +62,29 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
   String get boxId => widget.boxId;
 
   // Why the last change could not be made, for the user.
-  String? _error;
+  late String? _error = widget.error;
 
   /// Runs a change of the store; a failure shows in the panel (a generic
   /// message, never a path).
   Future<void> _run(Future<void> Function() change) async {
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context);
+    bool open() => mounted && (route?.isActive ?? true);
     try {
       await change();
-      if (mounted && _error != null) setState(() => _error = null);
+      if (open() && _error != null) setState(() => _error = null);
     } catch (e) {
-      if (mounted) {
-        setState(
-          () => _error = switch (e) {
-            StateError(:final message) || AiBoxAccessException(:final message) => message,
-            _ => 'Could not save the change.',
-          },
+      final error = switch (e) {
+        StateError(:final message) || AiBoxAccessException(:final message) => message,
+        _ => 'Could not save the change.',
+      };
+      if (open()) {
+        setState(() => _error = error);
+      } else if (navigator.mounted) {
+        // Closed meanwhile: it is told all the same.
+        await showDialog<void>(
+          context: navigator.context,
+          builder: (context) => AiConnectionsDialog(access: access, boxId: boxId, error: error),
         );
       }
     }
@@ -132,6 +143,9 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
     final codes = access.connections(boxId);
     final activity = access.activity(boxId).reversed.take(aiActivityShown).toList();
     final problem = access.problem;
+    // While a change that lets more in waits for its save, the others are off.
+    final waiting = access.waiting(boxId);
+    final closed = access.closedWrites(boxId);
     final ask = access.askBeforeWrite(boxId);
     final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
     return Column(
@@ -163,6 +177,10 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
           ),
           SizedBox(height: m.space3),
         ],
+        if (waiting != null) ...[
+          Text(waiting, key: const ValueKey('ai-waiting'), style: text.bodySmall),
+          SizedBox(height: m.space3),
+        ],
         if (codes.isEmpty)
           Text(
             'No chats are connected to this box yet. '
@@ -188,7 +206,7 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
               ),
             ),
         SizedBox(height: m.space2),
-        _permission(context),
+        _permission(context, waits: waiting != null),
         SizedBox(height: m.space2),
         FocusVisibleRing(
           child: SwitchListTile(
@@ -200,7 +218,7 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
               style: muted,
             ),
             value: ask,
-            onChanged: (v) => _run(() async {
+            onChanged: ask && waiting != null ? null : (v) => _run(() async {
               // Turning Ask on also turns closed-app writes off, so turning
               // Ask off later doesn't silently bring them back.
               // Both at once: a save that hangs holds up neither, and Ask says
@@ -223,8 +241,8 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
               key: const ValueKey('ai-closed-note'),
               style: ask ? muted : muted?.copyWith(color: scheme.error),
             ),
-            value: access.closedWrites(boxId),
-            onChanged: ask ? null : (v) => _run(() => access.setClosedWrites(boxId, v)),
+            value: closed,
+            onChanged: ask || (waiting != null && !closed) ? null : (v) => _run(() => access.setClosedWrites(boxId, v)),
           ),
         ),
         SizedBox(height: m.space2),
@@ -239,7 +257,7 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
     );
   }
 
-  Widget _permission(BuildContext context) {
+  Widget _permission(BuildContext context, {required bool waits}) {
     final m = NotedMetrics.of(context);
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
@@ -268,6 +286,7 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
                   ),
                   title: Text(aiPermissionText(p).$1),
                   subtitle: Text(aiPermissionText(p).$2, style: muted),
+                  enabled: !waits || p.index <= current.index,
                   onTap: () => _run(() => access.setWriterPermission(boxId, p)),
                 ),
               ),

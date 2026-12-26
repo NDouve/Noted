@@ -745,6 +745,9 @@ class _FlakyHost implements AiBoxSettingsHost {
   Object? aiSettledBoxSettings(String boxId) => inner.aiSettledBoxSettings(boxId);
 
   @override
+  bool aiBoxSettingsLate(String boxId) => inner.aiBoxSettingsLate(boxId);
+
+  @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);
 }
 
@@ -807,6 +810,9 @@ class _HoldHost implements AiBoxSettingsHost {
 
   @override
   Object? aiSettledBoxSettings(String boxId) => inner.aiSettledBoxSettings(boxId);
+
+  @override
+  bool aiBoxSettingsLate(String boxId) => inner.aiBoxSettingsLate(boxId);
 
   @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);

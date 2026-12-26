@@ -78,6 +78,11 @@ class FakeAccess extends ChangeNotifier implements AiBoxAccess {
   @override
   String? problem;
 
+  String? late;
+
+  @override
+  String? waiting(String boxId) => late;
+
   /// Aliases by code id, and the offer's saves and removals.
   final Map<String, List<String>> aliases = {};
   AiAliasOffer? offer;
@@ -165,6 +170,7 @@ class FakeAccess extends ChangeNotifier implements AiBoxAccess {
 
   @override
   Future<void> setWriterPermission(String boxId, AiWriterPermission value) async {
+    await gate?.future;
     if (changeError != null) throw changeError!;
     permission[boxId] = value;
     notifyListeners();
@@ -589,20 +595,105 @@ void main() {
       await t.pumpAndSettle();
     }
 
-    testWidgets('a code being issued cannot be dismissed or backed out of', (t) async {
+    testWidgets('a dialog closed while its code is saved: the code is shown once it is saved, or why there is none', (t) async {
+      const late = 'Not saved yet.';
+      await pump(t, pageOf([aiRecord('a', [para('x')])]));
+      for (final (how, error) in <(Future<void> Function(), Object?)>[
+        (() => t.tap(k('ai-connect-back')), null),
+        (() => t.sendKeyEvent(LogicalKeyboardKey.escape), null),
+        (() => t.tapAt(const Offset(4, 4)), const AiBoxAccessException('It was not saved.')),
+      ]) {
+        final gate = access.gate = Completer<void>();
+        access.connectError = error;
+        await toDetails(t, 'ai-role-writer');
+        await typeLabel(t, 'Chat');
+        await t.tap(k('ai-connect-create'));
+        await t.pump();
+        expect(find.text(late), findsNothing);
+        access
+          ..late = late
+          ..change();
+        await t.pump();
+        expect(find.text(late), findsOneWidget);
+        expect(find.text('Close'), findsOneWidget);
+        expect(k('ai-code'), findsNothing);
+        await how();
+        await t.pump();
+        // Told also when it comes while the dialog is still on its way out.
+        if (error == null) await t.pumpAndSettle();
+        if (error == null) expect(k('ai-label'), findsNothing);
+        access
+          ..late = null
+          ..change();
+        gate.complete();
+        await t.pumpAndSettle();
+        if (error == null) {
+          expect(k('ai-code'), findsOneWidget);
+          await t.tap(k('ai-code-done'));
+        } else {
+          expect(find.text('It was not saved.'), findsOneWidget);
+          await t.tap(k('ai-connect-back'));
+          await t.pumpAndSettle();
+          await t.tap(find.text('Cancel'));
+        }
+        await t.pumpAndSettle();
+      }
+    });
+
+    testWidgets('while a change waits for its save: what lets more in is off, what lets less in stays on', (t) async {
+      access.permission['a'] = AiWriterPermission.edit;
+      access.closed['a'] = true;
+      access.late = 'Not saved yet.';
+      await pump(t, pageOf([aiRecord('a', [para('x')])]));
+      await t.tap(k('ai-box-connections'));
+      await t.pumpAndSettle();
+      expect(find.text('Not saved yet.'), findsOneWidget);
+      bool on(AiWriterPermission p) => t.widget<ListTile>(k('ai-permission-${p.wire}')).enabled;
+      expect([for (final p in AiWriterPermission.values) on(p)], [true, true, false]);
+      void Function(bool)? change(String key) => t.widget<SwitchListTile>(k(key)).onChanged;
+      expect(change('ai-closed-switch'), isNotNull);
+      expect(change('ai-ask-switch'), isNotNull);
+      access.closed['a'] = false;
+      access.change();
+      await t.pump();
+      expect(change('ai-closed-switch'), isNull);
+      access.ask['a'] = true;
+      access.change();
+      await t.pump();
+      expect(change('ai-ask-switch'), isNull);
+      access.late = null;
+      access.change();
+      await t.pump();
+      expect(find.text('Not saved yet.'), findsNothing);
+      expect(change('ai-ask-switch'), isNotNull);
+      expect(on(AiWriterPermission.full), isTrue);
+    });
+
+    testWidgets('the connections closed while a change is saved: that it failed is told', (t) async {
+      access.gate = Completer<void>();
+      access.changeError = const AiBoxAccessException('It was not saved.');
+      await pump(t, pageOf([aiRecord('a', [para('x')])]));
+      await t.tap(k('ai-box-connections'));
+      await t.pumpAndSettle();
+      await t.tap(k('ai-permission-full'));
+      await t.pump();
+      await t.tap(k('ai-connections-close'));
+      await t.pumpAndSettle();
+      expect(k('ai-connections-close'), findsNothing);
+      access.gate!.complete();
+      await t.pumpAndSettle();
+      expect(find.text('It was not saved.'), findsOneWidget);
+    });
+
+    testWidgets('a code being issued cannot be backed out of', (t) async {
       access.gate = Completer<void>();
       await pump(t, pageOf([aiRecord('a', [para('x')])]));
       await toDetails(t, 'ai-role-writer');
       await typeLabel(t, 'Chat');
       await t.tap(k('ai-connect-create'));
       await t.pump();
-      expect(t.widget<TextButton>(k('ai-connect-back')).onPressed, isNull);
-      await t.sendKeyEvent(LogicalKeyboardKey.escape);
-      await t.pump();
-      expect(k('ai-label'), findsOneWidget);
-      await t.tapAt(const Offset(4, 4));
-      await t.pump();
-      expect(k('ai-label'), findsOneWidget);
+      expect(find.text('Back'), findsNothing);
+      expect(t.widget<FilledButton>(k('ai-connect-create')).onPressed, isNull);
       access.gate!.complete();
       await t.pumpAndSettle();
       expect(k('ai-code'), findsOneWidget);

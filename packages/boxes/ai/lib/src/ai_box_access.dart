@@ -82,6 +82,10 @@ abstract class AiBoxAccess implements Listenable {
   /// host has no alias store.
   AiAliasOffer? aliasOffer(String code);
 
+  /// What to say while a change to [boxId] that lets more in waits long for its
+  /// save, else null. Until it ends no other such change is made.
+  String? waiting(String boxId);
+
   /// A short message when the store can't be read right now, else null.
   String? get problem;
 }
@@ -135,6 +139,9 @@ final class NoAiBoxAccess extends ChangeNotifier implements AiBoxAccess {
 
   @override
   AiAliasOffer? aliasOffer(String code) => null;
+
+  @override
+  String? waiting(String boxId) => null;
 
   @override
   String? get problem => null;
