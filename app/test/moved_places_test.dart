@@ -143,7 +143,7 @@ void main() {
       expect(boxes(job, p), 0);
       expect(kept(), 1);
       final row = nb.recoveryDamaged.single;
-      expect(row.reason, contains('the edits wait for Work'));
+      expect(row.reason, contains('the edits wait for the folder Work, which is not in the sidebar. Add that folder again to save them there.'));
       expect(nb.canOpenKept(row.path), isTrue);
       nb.dispose();
     });
@@ -181,6 +181,83 @@ void main() {
     });
   });
 
+  // Places that hold a file of one page, listed in this order. What each row says,
+  // the first place being shown, then the next.
+  Future<void> named(List<(bool binder, String path)> places, List<List<String>> said) async {
+    final nb = await start();
+    final page = NotedPage.create(PageMeta.create(id: 'same', title: 'Same', order: 5));
+    final at = <String>[];
+    for (final (binder, path) in places) {
+      final dir = Directory('${root.path}/$path')..createSync(recursive: true);
+      File('${dir.path}/same.canvas').writeAsStringSync(writePage(page));
+      binder ? await nb.addBinder(dir.path) : await nb.addStandaloneFolder(dir.path);
+      at.add(dir.path);
+    }
+    List<UnreadablePage> rows() => [
+      for (final path in at)
+        for (final u in [...nb.unreadable, for (final b in nb.binders) ...b.unreadable])
+          if (samePath(File(u.path).parent.path, path)) u,
+    ];
+    for (final (i, texts) in said.indexed) {
+      if (i > 0) await nb.openOtherVersion(rows().firstWhere((u) => samePath(File(u.path).parent.path, at[i])));
+      expect([for (final u in rows()) nb.otherVersion(u)?.text], texts);
+    }
+    await nb.flush();
+    nb.dispose();
+  }
+
+  group('places with one name are told apart:', () {
+    test('a binder and a page folder', () => named([(true, 'a/Work'), (false, 'b/Work')], [
+      ['In the folder Work. The one in the binder Work is shown.'],
+      ['In the binder Work. The one in the folder Work is shown.'],
+    ]));
+    test('page folders, by as much of the path as it takes', () => named([(false, 'a/x/Work'), (false, 'b/x/work'), (false, 'Other')], [
+      ['In the folder work (b/x/work). The one in the folder Work (a/x/Work) is shown.', 'In Other. The one in the folder Work (a/x/Work) is shown.'],
+      ['In the folder Work (a/x/Work). The one in the folder work (b/x/work) is shown.', 'In Other. The one in the folder work (b/x/work) is shown.'],
+    ]));
+    test('two binders and a page folder: no two rows say the same', () => named([(true, 'a/Work'), (true, 'b/Work'), (false, 'c/Work')], [
+      [
+        'In the binder Work (b/Work). The one in the binder Work (a/Work) is shown.',
+        'In the folder Work. The one in the binder Work (a/Work) is shown.',
+      ],
+    ]));
+    test('a page folder with the name of the default one', () => named([(false, 'a/Pages'), (true, 'b/Pages')], [
+      ['In the binder Pages. The one in the folder Pages is shown.'],
+    ]));
+  });
+
+  test('edits kept for a folder that comes back while another version is shown are saved when its own is shown', () async {
+    final nb = await start();
+    final page = NotedPage.create(PageMeta.create(id: 'same', title: 'Same', order: 5));
+    for (final name in ['One', 'Two']) {
+      Directory('${root.path}/$name').createSync();
+      File('${root.path}/$name/same.canvas').writeAsStringSync(writePage(page));
+      await nb.addStandaloneFolder('${root.path}/$name');
+    }
+    await nb.recoveryStoreForTest!.write(
+      folder: '${root.path}/Two',
+      page: page.withMeta(page.meta.withTitle('Typed in Two')),
+      baseText: writePage(page),
+      time: DateTime.utc(2026),
+    );
+    // Its folder is away, and comes back while the page of One is open.
+    Directory('${root.path}/Two').renameSync('${root.path}/away');
+    await nb.checkFolders();
+    await nb.open('same');
+    Directory('${root.path}/away').renameSync('${root.path}/Two');
+    await nb.checkFolders();
+    await nb.recoverNowForTest();
+    expect(kept(), 1, reason: 'the page of One is shown');
+    final row = nb.unreadable.singleWhere((u) => nb.otherVersion(u) != null);
+    expect(await nb.openOtherVersion(row), 'This is the version in Two. Noted shows it until it closes; nothing was deleted.');
+    await nb.flush();
+    expect(File('${root.path}/Two/same.canvas').readAsStringSync(), contains('Typed in Two'));
+    expect(File('${root.path}/One/same.canvas').readAsStringSync(), isNot(contains('Typed in Two')));
+    expect(nb.current!.readOnly, isFalse);
+    expect(kept(), 0);
+    nb.dispose();
+  });
+
   // Page A was moved to [dest] and changed there; [again] is what is in its old
   // place afterwards. After a restart both versions are shown.
   Future<void> bothShown(Directory dest, {required bool copies, required String suffix}) async {
@@ -205,7 +282,7 @@ void main() {
     nb = await start();
     final row = nb.unreadable.firstWhere((u) => samePath(u.path, moved.path) || samePath(u.path, first.path));
     final other = nb.otherVersion(row);
-    expect(other?.text, allOf(contains('Another version of this page, in '), contains('Elsewhere'), contains('Pages')));
+    expect(other?.text, anyOf('In Elsewhere. The one in Pages is shown.', 'In Pages. The one in Elsewhere is shown.'));
     await nb.openOtherVersion(row);
     await nb.flush();
     expect(nb.pageTitleOf(a), 'typed after the move');

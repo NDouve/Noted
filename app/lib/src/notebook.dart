@@ -3682,7 +3682,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// The place that the edits on screen belong to, when that is not where the
   /// page with their id is listed ([openKept]); else null.
   String? get keptPlace => switch (_preview) {
-    final p? when p.apart => _placeTitle(p.loc),
+    final p? when p.apart => _placeLabel(p.loc),
     _ => null,
   };
 
@@ -19987,22 +19987,42 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     };
     if (away && listed != null && !_pullOnly(loc ?? e.folder) && isKeptEdit(e) && !_superseded.containsKey(e.gen)) {
       _saidApart.add(key);
-      _replayProblems[key] = (path: _entryPath(e), why: _apartWhy(loc ?? e.folder, listed, "isn't available"), line: null, transient: true);
+      _replayProblems[key] = (path: _entryPath(e), why: _apartWhy(loc ?? e.folder, listed, loc == null ? 'is not in the sidebar. Add that folder again to save them there' : "isn't available"), line: null, transient: true);
     } else if (_saidApart.remove(key)) {
       _replayProblems.remove(key);
     }
   }
 
   String _apartWhy(String loc, String listed, String state) =>
-      'the edits wait for ${_placeTitle(loc)}, which $state. A copy of this page is in ${_otherPlace(listed, loc)}';
+      'the edits wait for ${_placeLabel(loc, listed)}, which $state. A copy of this page is in ${_placeLabel(listed, loc)}';
 
   // The name a user knows the place at [loc] by, never its path.
   String _placeTitle(String loc) => _binders[loc]?.title ?? (loc == _standalone ? 'Pages' : _folderName(loc));
 
-  // The place at [loc], said beside the one at [than].
-  String _otherPlace(String loc, String than) {
-    final name = _placeTitle(loc);
-    return name == _placeTitle(than) ? 'another folder with the name $name' : name;
+  // The place at [loc] by a name that no other place in the sidebar has, nor
+  // [beside] (which may be out of it): its title; with "the binder" or "the
+  // folder" when another place has that title; and with as much of the end of its
+  // path as tells it from one of the same kind.
+  String _placeLabel(String loc, [String? beside]) {
+    final title = _placeTitle(loc);
+    String plain(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+    final same = {
+      for (final p in [_standalone, ..._folders.keys, ..._binders.keys, ?beside])
+        if (_key(p) != _key(loc) && plain(_placeTitle(p)) == plain(title)) p,
+    };
+    if (same.isEmpty || loc == _standalone) return title;
+    final binder = _binders.containsKey(loc);
+    final name = '${binder ? 'the binder' : 'the folder'} $title';
+    List<String> parts(String p) => p.split(RegExp(r'[\\/]')).where((s) => s.isNotEmpty).toList();
+    final own = parts(loc);
+    final others = [for (final p in same) if (p != _standalone && _binders.containsKey(p) == binder) parts(p)];
+    if (others.isEmpty) return name;
+    String tail(List<String> p, int n) => p.sublist(n < p.length ? p.length - n : 0).join('/');
+    var n = 1;
+    while (n < own.length && others.any((o) => plain(tail(o, n)) == plain(tail(own, n)))) {
+      n++;
+    }
+    return '$name (${tail(own, n)})';
   }
 
   // The entry that the row of [path] is about, when it is for another page than
@@ -20018,9 +20038,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return null;
   }
 
-  /// What the row of [u] says when it is a file of a listed page in another place
-  /// (a copy, or an old version that sync put back): the page's title and where
-  /// both are. Null for any other row. Which of the two is right isn't known, so
+  /// What the "Other versions" row of [u] says when it is a file of a listed page
+  /// in another place (a copy, or an old version that sync put back): the page's
+  /// title and where both are. Null for any other row. Which of the two is right isn't known, so
   /// neither is hidden.
   ({String title, String text})? otherVersion(UnreadablePage u) {
     final id = u.duplicateOf, at = _locationOf(u.path);
@@ -20028,18 +20048,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (id == null || at == null || listed == null || at == listed || _isLocked(at) || _deleteHolds(id)) return null;
     return (
       title: _titleOrUntitled(_metas[id]?.title ?? ''),
-      text: 'Another version of this page, in ${_otherPlace(at, listed)}. The one in ${_placeTitle(listed)} is shown. Select to show this one',
+      text: 'In ${_placeLabel(at)}. The one in ${_placeLabel(listed)} is shown.',
     );
   }
 
   /// Shows the file of [otherVersion]'s row in place of the one that is listed,
-  /// until Noted is closed (0137). Nothing is written, renamed or deleted.
-  Future<void> openOtherVersion(UnreadablePage u) async {
-    final id = u.duplicateOf;
-    if (id == null) return;
-    await adoptUnlistedPageFile(u.path, id);
-    if (_pathId[_key(u.path)] != id) throw const NotebookException("That file can't be opened now.");
-    await open(id);
+  /// until Noted is closed (0137). Nothing is written, renamed or deleted, but
+  /// edits kept for that file are saved in it. Returns what to tell the user.
+  Future<String> openOtherVersion(UnreadablePage u) async {
+    final id = u.duplicateOf, at = _locationOf(u.path);
+    if (id != null) await adoptUnlistedPageFile(u.path, id);
+    if (id == null || at == null || _pathId[_key(u.path)] != id) throw const NotebookException("That file can't be opened now.");
+    await open(id); // replays what is kept for it
+    return 'This is the version in ${_placeLabel(at)}. Noted shows it until it closes; nothing was deleted.';
   }
 
   /// Whether [openKept] can show the edits that the "Can't open" row of [path] is
@@ -21292,7 +21313,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _waits();
         _saidApart.add(_entryKey(e));
         throw _ReplayFailure(
-          'the edits are for the page in ${_placeTitle(loc)}. A copy of this page is in ${_otherPlace(listed, loc)}, and Noted '
+          'the edits are for the page in ${_placeLabel(loc)}. A copy of this page is in ${_placeLabel(listed)}, and Noted '
           'lists that one. They stay kept until only one of the two is left',
           detail: 'two folders hold page $id',
           transient: true,

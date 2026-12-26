@@ -1090,12 +1090,15 @@ void main() {
       await nb.addStandaloneFolder(folder.path);
     });
     await tester.pumpAndSettle();
-    final row = find.textContaining('Another version of this page, in Elsewhere');
+    final row = find.text('In Elsewhere. The one in Pages is shown.');
     expect(row, findsOneWidget);
+    expect(find.text('OTHER VERSIONS'), findsOneWidget);
+    expect(find.text("CAN'T OPEN"), findsNothing, reason: 'it opens');
     expect(find.text('Alpha, changed there'), findsNothing);
     await tester.tap(row);
     await until(tester, () => nb.pageTitleOf(a) == 'Alpha, changed there' && nb.currentId == a, what: 'the other version');
-    expect(find.textContaining('The one in Elsewhere is shown'), findsOneWidget);
+    expect(find.text('In Pages. The one in Elsewhere is shown.'), findsOneWidget);
+    expect(find.text('This is the version in Elsewhere. Noted shows it until it closes; nothing was deleted.'), findsOneWidget);
     await finish(tester);
   });
 }
