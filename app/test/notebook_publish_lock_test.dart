@@ -707,6 +707,7 @@ void main() {
       binderPath: section.path,
       dir: src,
     );
+    nb.questioner = (_, _) async => true; // its pages wait to be put back
     await nb.removeBinder(section.path).timeout(const Duration(seconds: 10));
     events.clear();
     gate.complete();

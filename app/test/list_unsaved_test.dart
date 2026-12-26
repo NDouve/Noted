@@ -7,6 +7,7 @@
 
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
@@ -22,6 +23,8 @@ void main() {
   late Directory root, extra, block;
   late AppSettings settings;
   late Notebook nb;
+  // How many writes failed.
+  var failed = 0;
   final said = <String>[], asked = <(UserQuestion, String)>[];
   var answer = true;
 
@@ -58,6 +61,12 @@ void main() {
   setUp(() async {
     root = Directory((await Directory.systemTemp.createTemp('noted_list')).resolveSymbolicLinksSync());
     extra = Directory('${root.path}/Elsewhere')..createSync();
+    failed = 0;
+    final print = debugPrint;
+    debugPrint = (message, {wrapWidth}) {
+      if (message != null && RegExp('^Saving .* failed|could not save settings').hasMatch(message)) failed++;
+    };
+    addTearDown(() => debugPrint = print);
     said.clear();
     asked.clear();
     answer = true;
@@ -71,7 +80,7 @@ void main() {
     await start(backoff: const Duration(milliseconds: 20));
     full('binders.json');
     await nb.addStandaloneFolder(extra.path);
-    await realIoPause(200); // several tries
+    await realIoUntil(() => failed > 3, 'several tries');
     expect(said, hasLength(1));
     expect(said.single, allOf(contains('"Elsewhere" will be missing from the sidebar'), contains('Noted keeps trying')));
     block.deleteSync();
@@ -125,7 +134,7 @@ void main() {
     await start();
     full('settings.json');
     settings.theme = ThemeSetting.dark;
-    await realIoPause(100);
+    await realIoUntil(() => failed > 3, 'several tries');
     expect(said, [contains("Noted can't save its settings")]);
     block.deleteSync();
     final file = File('${root.path}/app/settings.json');
