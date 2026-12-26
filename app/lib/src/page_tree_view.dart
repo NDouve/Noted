@@ -256,11 +256,16 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       rows.add(SidebarGroupRule(palette: palette));
       rows.add(SidebarGroupLabel(title: 'Binders', palette: palette, height: 22));
     }
-    final cantOpen = <UnreadablePage>[
-      ..._nb.unreadable.where((u) => !_nb.hasLandedNotice(u.path)),
-      ..._nb.recoveryDamaged,
-      ..._nb.discoveryNotes,
-    ];
+    final cantOpen = <UnreadablePage>[];
+    // A file of a page that is listed from another place opens: it has its own list.
+    final versions = <(UnreadablePage, ({String title, String text}))>[];
+    void sort(UnreadablePage u) {
+      final v = _nb.otherVersion(u);
+      v == null ? cantOpen.add(u) : versions.add((u, v));
+    }
+
+    _nb.unreadable.where((u) => !_nb.hasLandedNotice(u.path)).forEach(sort);
+    cantOpen.addAll([..._nb.recoveryDamaged, ..._nb.discoveryNotes]);
     final held = _nb.heldAiWrites;
     final copies = <(BinderSection, BinderCopyRow)>[];
     var firstBinder = true;
@@ -277,7 +282,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       copies.addAll([for (final r in _nb.binderCopyRows(b)) (b, r)]);
       // A binder whose folder is away keeps its pages listed, greyed.
       if (!b.available && !b.readOnly && !b.missing) continue;
-      cantOpen.addAll(b.unreadable.where((u) => !_nb.hasLandedNotice(u.path)));
+      b.unreadable.where((u) => !_nb.hasLandedNotice(u.path)).forEach(sort);
       for (final e in pagesOf[b.path] ?? const <_Entry>[]) {
         rows.add(_row(context, e, look));
       }
@@ -360,6 +365,13 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
                 controller: _scroll,
                 slivers: [
                   SliverList(delegate: SliverChildListDelegate(rows)),
+                  if (versions.isNotEmpty)
+                    SliverList(
+                      delegate: SliverChildListDelegate([
+                        SidebarGroupHeader(title: 'Other versions', disabled: true),
+                        for (final (u, v) in versions) _versionRow(context, u, v),
+                      ]),
+                    ),
                   if (cantOpen.isNotEmpty)
                     SliverList(
                       delegate: SliverChildListDelegate([
@@ -812,6 +824,33 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     );
   }
 
+  // A gap below a row whose text takes several lines, so it ends where the next begins.
+  Widget _apart(BuildContext context, Widget row) =>
+      Padding(padding: EdgeInsets.only(bottom: NotedMetrics.of(context).space2), child: row);
+
+  // A row of the "Other versions" list: a file of a page that is listed from
+  // another place. Selecting it shows that one instead, and says so.
+  Widget _versionRow(BuildContext context, UnreadablePage u, ({String title, String text}) v) => _apart(
+    context,
+    SidebarRow(
+      key: ValueKey('other-version-${u.path}'),
+      title: v.title,
+      titleLines: 2,
+      status: v.text,
+      wholeStatus: true,
+      onTap: () => _guard(() async {
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        final said = await _nb.openOtherVersion(u);
+        messenger?.showSnackBar(SnackBar(content: Text(said), showCloseIcon: true));
+      }),
+      leading: Icon(
+        Icons.file_copy_outlined,
+        size: NotedMetrics.of(context).icon,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    ),
+  );
+
   // A row of the "Can't open" list. An iCloud version row (R5.8) says its own
   // words; an attachment's other version has one action, "Keep it in iCloud".
   // Edits kept for a page that is not listed open as a preview; their row says
@@ -838,6 +877,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         ),
       ),
     );
+    if (kept) return _apart(context, row);
     if (issue == null || !issue.keepable) return row;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

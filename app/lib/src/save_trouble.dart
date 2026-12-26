@@ -439,6 +439,10 @@ enum UserQuestion {
   /// Leaving with a cover change that could not be written. True: leave.
   leaveCoverUnsaved,
 
+  /// Leaving while the list of binders and page folders can't be written (the
+  /// title is what a restart loses, as sentences). True: leave.
+  leaveListUnsaved,
+
   /// Leaving with a cover change that was published at quit and couldn't be
   /// confirmed: its notice would go with the window. True: leave.
   leaveCoverUnsure,
