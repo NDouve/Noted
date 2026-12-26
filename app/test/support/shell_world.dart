@@ -12,6 +12,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/menu_bar.dart';
 import 'package:noted/src/microsoft_account.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/page_attachments.dart' show FilePicker;
 import 'package:noted/src/window_channel.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_box_note/noted_box_note.dart';
@@ -32,7 +33,8 @@ class ShellWorld {
   final String second;
 
   /// Opens the window at [size]. With [checked] the notebook is loaded through
-  /// `loadChecked`, which sets `firstLoadSucceeded` (File items need it).
+  /// `loadChecked`, which sets `firstLoadSucceeded` (File items need it). With a
+  /// [picker], templates and cached images are in the temp folder too.
   static Future<ShellWorld> open(
     WidgetTester t, {
     Size size = const Size(1280, 800),
@@ -41,6 +43,7 @@ class ShellWorld {
     ToolbarStyle toolbar = ToolbarStyle.tabs,
     WindowChannel? window,
     MicrosoftAccount? microsoft,
+    FilePicker? picker,
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -55,6 +58,8 @@ class ShellWorld {
         PageStore(Directory('${dir.path}/pages')..createSync()),
         buildModules(),
         saveDelay: Duration.zero,
+        bindersFile: picker == null ? null : File('${dir.path}/app/binders.json'),
+        attachmentPicker: picker,
       );
       if (checked) {
         await nb.loadChecked();

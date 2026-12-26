@@ -426,6 +426,22 @@ TextTheme notedTextTheme(Color color) {
   );
 }
 
+/// The 2px accent outline of a button that has the keyboard, over its fill.
+Widget _focusOutline(
+  BuildContext context,
+  Set<WidgetState> states,
+  Widget? child,
+) => DecoratedBox(
+  position: DecorationPosition.foreground,
+  decoration: BoxDecoration(
+    borderRadius: NotedMetrics.of(context).borderMd,
+    border: states.contains(WidgetState.focused)
+        ? Border.all(color: Theme.of(context).colorScheme.primary, width: 2)
+        : null,
+  ),
+  child: child,
+);
+
 /// The app theme in [brightness], built from the design tokens: the
 /// [ColorScheme] of [notedColorScheme], the [TextTheme] of [notedTextTheme]
 /// (Inter, falling back to Segoe UI), the [NotedColors], [NotedMetrics] and
@@ -488,13 +504,15 @@ ThemeData notedThemeData(
       return null;
     }),
     // Focus: a 2px accent outline (Flutter has no outline offset, so it
-    // replaces the border).
+    // replaces the border). The overlay is painted over the border, so the
+    // outline is painted once more, over both.
     side: WidgetStateProperty.resolveWith((s) {
       if (s.contains(WidgetState.focused)) {
         return BorderSide(color: tokens.accent, width: 2);
       }
       return border == null ? BorderSide.none : BorderSide(color: border);
     }),
+    backgroundBuilder: _focusOutline,
   );
 
   final menuShape = RoundedRectangleBorder(
@@ -572,6 +590,7 @@ ThemeData notedThemeData(
               ? tokens.surfaceHover
               : null,
         ),
+        backgroundBuilder: _focusOutline,
       ),
     ),
     // Menu: `NotedMenuItem` draws the items; this is the container.

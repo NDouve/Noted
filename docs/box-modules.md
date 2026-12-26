@@ -106,6 +106,10 @@ and label links, link labels, status colours and `done`, or unknown keys. The
 `.noted-flow.json` file carries everything, ids included; importing it gives
 the same data.
 
+The plan box exports PNG: the whole plan with its visible layers, over a legend
+with the scale and the layers' names. What is left out is in the notice
+(`ExportedFile.notice`).
+
 A codec takes a steward's writes through `stewardWrite` (Box API 0.19): a
 `StewardWrite` with markdown `content` for a note box, or with `ops` (the flow
 wire ops, Box API 0.20) for a flow box. Return null for a write the type

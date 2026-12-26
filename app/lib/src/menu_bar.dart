@@ -1086,7 +1086,9 @@ class AppMenuBarState extends State<AppMenuBar> {
         return null;
       }),
       // Keyboard focus is drawn by [_FocusRing] (a solid 2px accent outline inside
-      // the bounds), not by the button's own border, which the ink can lose.
+      // the bounds), not by the button's own border, which the ink can lose, nor
+      // by the theme's outline, which would be a second ring.
+      backgroundBuilder: (_, _, child) => child ?? const SizedBox.shrink(),
     );
   }
 

@@ -177,6 +177,10 @@ const Map<String, (int, String)> _callers = {
     2,
     'editBox refuses a sealed record (null): commitFlowOps answers it as a FlowOpError; the draft saved at deactivate has no view left to tell, and a sealed box opens no draft (read-only binding)',
   ),
+  'packages/boxes/plan/lib/src/ui/active_plan.dart|editBox': (
+    1,
+    'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the plan says that it can\'t be changed; a sealed box has no active plan (read-only binding)',
+  ),
   'packages/boxes/sheet/lib/src/ui/sheet_box_view.dart|editBox': (
     2,
     'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the editor says so and keeps the draft; a sealed box opens no draft (read-only binding)',

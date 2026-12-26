@@ -280,6 +280,7 @@ const ToolbarLayout _insertTools = [
     // Acts on the focused flow box.
     'noted.flow.makeTracker',
     'noted.sheet.insert',
+    'noted.plan.insert',
     'noted.ai.insertDecisionLog',
     'noted.steward.insert',
     'noted.encrypted.insert',
@@ -335,10 +336,50 @@ const ToolbarLayout sheetTools = [
   ['noted.sheet.recalculate'],
 ];
 
+/// The commands that act on the selected items of the Plan box that is edited.
+const ToolbarLayout planItemTools = [
+  [
+    'noted.plan.editText',
+    'noted.plan.duplicate',
+    'noted.plan.rotateLeft',
+    'noted.plan.rotateRight',
+    'noted.plan.mirrorAcross',
+    'noted.plan.mirrorDown',
+    'noted.plan.flipHinge',
+    'noted.plan.flipSwing',
+    'noted.plan.assignRoom',
+    'noted.plan.delete',
+    'noted.plan.openLink',
+    'noted.plan.changePage',
+  ],
+  ['noted.plan.selectAll', 'noted.plan.selectSeveral', 'noted.plan.details'],
+];
+
+/// The commands of the Plan box that is edited in Focus view: in the toolbar
+/// while there is one. Its context menu has [planItemTools] only.
+const ToolbarLayout planTools = [
+  [
+    'noted.plan.select',
+    'noted.plan.wall',
+    'noted.plan.door',
+    'noted.plan.window',
+    'noted.plan.room',
+    'noted.plan.measure',
+    'noted.plan.pin',
+    'noted.plan.pan',
+    'noted.plan.zoom',
+  ],
+  // A dropdown: its symbols are between dividers in the More menu.
+  ['noted.plan.symbol'],
+  ...planItemTools,
+  ['noted.plan.snapping', 'noted.plan.layers', 'noted.plan.units', 'noted.plan.image'],
+  ['noted.plan.zoomOut', 'noted.plan.zoomIn', 'noted.plan.fit'],
+];
+
 /// The commands that act on the box being worked in, for its context menu. A
 /// box gets those of its own type (their ids start with the type's), while any
 /// of them is on.
-const ToolbarLayout boxTools = sheetTools;
+const ToolbarLayout boxTools = [...sheetTools, ...planItemTools];
 
 /// The layering commands (the selected box), for the Draw tab (OneNote keeps
 /// Arrange there) and the Contextual bar.
@@ -349,8 +390,8 @@ const List<String> _layeringTools = [
   'canvas.sendToBack',
 ];
 
-/// Tabs (OneNote-style): Home, Insert, Draw and View, and Sheet while a Sheet
-/// box is active, with Undo and Redo left of the tabs and Search all pages at
+/// Tabs (OneNote-style): Home, Insert, Draw and View, Sheet while a Sheet box
+/// is active, and Plan while a Plan box is edited, with Undo and Redo left of the tabs and Search all pages at
 /// the right, always visible.
 const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
   leading: [_undoRedo],
@@ -376,6 +417,7 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
       ],
     ),
     ToolbarTab(id: 'sheet', label: 'Sheet', whileEnabled: true, groups: sheetTools),
+    ToolbarTab(id: 'plan', label: 'Plan', whileEnabled: true, groups: planTools),
   ],
   trailing: [
     ['app.search'],
@@ -386,7 +428,7 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
 /// Search, Fit all, the zoom level and the page background; between them
 /// the pen's colors and widths while the pen is active, the text tools
 /// while the caret is in a note, the sheet tools while a Sheet box is active,
-/// and the insert tools otherwise.
+/// the plan tools while a Plan box is edited, and the insert tools otherwise.
 const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
   leading: [_tools, _undoRedo],
   sections: [
@@ -421,6 +463,7 @@ const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
       ],
     ),
     ContextualSection(id: 'sheet', whileEnabled: true, groups: sheetTools),
+    ContextualSection(id: 'plan', whileEnabled: true, groups: planTools),
     ContextualSection(id: 'insert', groups: [..._insertTools, _layeringTools]),
   ],
   trailing: [
