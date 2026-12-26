@@ -122,6 +122,10 @@ final class StoredOneDrive implements OneDriveChoices {
   @override
   void signedIn(OneDriveAccount account) =>
       _store.change('account', {'account': account.account, 'drive': account.drive, 'personal': account.isPersonal});
+
+  // The change that chooses a folder, which every version of the store knows.
+  @override
+  void renamed(String item, String name) => _store.change('folder', {'item': item, 'name': name});
 }
 
 /// The store as a filing sees it: the receipts, and nothing else.

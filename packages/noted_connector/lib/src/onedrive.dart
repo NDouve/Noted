@@ -257,10 +257,26 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
     try {
       final (:folders, :oldest) = await _held(setupWait);
       final note = oldest == null ? null : 'OneDrive can\'t be reached now, so nothing can be chosen. Try again later.';
-      return foundBinders(folders, settled: oldest == null, note: note, areChosen: true);
+      final (:labels, :removed) = _names();
+      return foundBinders(folders, settled: oldest == null, note: note, areChosen: true, labels: labels, removedLabels: removed);
     } on StorageUnavailable catch (e) {
-      return FoundBinders(const [], settled: false, note: _forOwner(e.message), areChosen: true);
+      final (:labels, :removed) = _names();
+      return FoundBinders(const [], settled: false, note: _forOwner(e.message), areChosen: true, labels: labels, removedLabels: removed);
     }
+  }
+
+  // The names of the chosen folders by key, those that are empty or gone too, and of
+  // the ones that were. What a copy calls its folder now is kept first.
+  ({Map<String, String> labels, Map<String, String> removed}) _names() {
+    for (final m in _mirrors.values.toList()) {
+      final now = _choices.now, name = m.listedLabel;
+      if (_closed || now == null || name == null || keyOf(now.account, m.item) != m.key) continue;
+      if (now.folders[m.item] case final had? when had != name) _choices.renamed(m.item, name);
+    }
+    return switch (_choices.now) {
+      final now? => (labels: {for (final f in now.folders.entries) keyOf(now.account, f.key): f.value}, removed: now.removed),
+      null => (labels: const {}, removed: const {}),
+    };
   }
 
   // Every chosen folder that is on OneDrive, all as they were at one moment: with

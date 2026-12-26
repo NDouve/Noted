@@ -237,7 +237,11 @@ String keptText(FoundBinders found, BinderGrant allowed, {required Binding? bind
   Permission.read => '',
   Permission.readAndFile =>
     ' Filing to its inbox stays allowed in ${shownName(found.labelOf(allowed.folderId))}${_inChats(binding)}: '
-        'it works again when the binder is back in ${found.areNames ? 'a folder of that name' : 'that same folder'}${canFile() ? '' : ' and this server can file'}.',
+        'it works again when ${switch (found) {
+          _ when found.areNames => 'the binder is back in a folder of that name',
+          _ when found.isRemoved(allowed.folderId) => 'that same folder is chosen again and the binder is in it',
+          _ => 'the binder is back in that same folder',
+        }}${canFile() ? '' : ' and this server can file'}.',
 };
 
 /// What is [allowed] in a folder while the binder isn't read at all. As HTML.

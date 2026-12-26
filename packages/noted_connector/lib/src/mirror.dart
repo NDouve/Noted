@@ -265,10 +265,13 @@ final class FolderMirror {
 
   /// Its name for a person: where it was when it was chosen, and what it is called
   /// now.
-  String get label {
-    final name = copy?.name ?? '';
-    return name.isEmpty ? _label : '${_label.substring(0, _label.lastIndexOf('/') + 1)}$name';
-  }
+  String get label => listedLabel ?? _label;
+
+  /// As [label], only while there is a copy that says what it is called.
+  String? get listedLabel => switch (copy?.name ?? '') {
+    '' => null,
+    final name => '${_label.substring(0, _label.lastIndexOf('/') + 1)}$name',
+  };
 
   /// Brings the copy to what OneDrive holds now, as the refresh [number]. Never
   /// throws.

@@ -127,7 +127,7 @@ final class SetupPages {
       case 'folder_removed':
         final item = form['item'] ?? '';
         if (!(state.oneDrive?.folders.containsKey(item) ?? false)) throw const _Problem('That folder isn\'t chosen.');
-        return (event: 'folder_removed', data: {'item': item}, place: 'storage', now: 'AIs don\'t get anything from the folder any more, and its copy is deleted.');
+        return (event: 'folder_removed', data: {'item': item, 'folder': OneDriveStorage.keyOf(state.oneDrive!.account, item)}, place: 'storage', now: 'AIs don\'t get anything from the folder any more, and its copy is deleted.');
       case 'default':
         if (form['permission'] == 'none') {
           if (!state.defaults.containsKey(binder)) {

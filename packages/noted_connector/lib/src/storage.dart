@@ -10,7 +10,7 @@ typedef FoundBinder = ({String binderId, String folderId, String folder, String 
 
 /// The binder folders the storage holds at one time.
 final class FoundBinders {
-  const FoundBinders(this.all, {this.unreadable = const {}, this.settled = true, this.note, this.areChosen = false, this.areNames = false, this.labels = const {}});
+  const FoundBinders(this.all, {this.unreadable = const {}, this.settled = true, this.note, this.areChosen = false, this.areNames = false, this.labels = const {}, this.removedLabels = const {}});
 
   /// Those whose binder file can be read. One id can be there twice.
   final List<FoundBinder> all;
@@ -35,12 +35,21 @@ final class FoundBinders {
   final bool areNames;
 
   /// The names of all folders for a person, by the last part of their ids: those
-  /// without a binder that can be read too.
+  /// without a binder that can be read too, and with [areChosen] every chosen one.
   final Map<String, String> labels;
 
-  /// The name of the folder [folderId] for a person, or the last part of its id when
-  /// the storage doesn't hold it now.
-  String labelOf(String folderId) => labels[folderNameOf(folderId)] ?? folderNameOf(folderId);
+  /// The last names of folders that aren't chosen any more, likewise.
+  final Map<String, String> removedLabels;
+
+  /// The name of the folder [folderId] for a person, the last one that is known. Never
+  /// the last part of its id where that is no name.
+  String labelOf(String folderId) {
+    final key = folderNameOf(folderId);
+    return labels[key] ?? removedLabels[key] ?? (areNames ? key : 'a folder whose name isn\'t known');
+  }
+
+  /// Whether the folder [folderId] was chosen once and isn't any more.
+  bool isRemoved(String folderId) => areChosen && !labels.containsKey(folderNameOf(folderId));
 
   /// Why nothing can be chosen while they aren't [settled].
   String get unsettledText => note ?? 'The binder folders are changing just now. Try again in a moment.';
@@ -104,7 +113,7 @@ typedef OneDriveAccount = ({String account, String drive, bool isPersonal});
 
 /// What the owner chose of OneDrive.
 final class OneDriveChoice {
-  const OneDriveChoice(this.account, {this.isSignedIn = true, this.folders = const {}});
+  const OneDriveChoice(this.account, {this.isSignedIn = true, this.folders = const {}, this.removed = const {}});
 
   final OneDriveAccount account;
 
@@ -112,8 +121,19 @@ final class OneDriveChoice {
   /// account.
   final bool isSignedIn;
 
-  /// The binder folders: each one's name when it was chosen, by its item id.
+  /// The binder folders: each one's last known name, by its item id.
   final Map<String, String> folders;
+
+  /// The last names of folders that aren't chosen any more, by what stands for them in
+  /// a grant, as long as something is allowed in them.
+  final Map<String, String> removed;
+
+  OneDriveChoice copyWith({bool? isSignedIn, Map<String, String>? folders, Map<String, String>? removed}) => OneDriveChoice(
+    account,
+    isSignedIn: isSignedIn ?? this.isSignedIn,
+    folders: folders ?? this.folders,
+    removed: removed ?? this.removed,
+  );
 }
 
 /// The choice as the storage sees it, and nothing else of the store.
@@ -122,6 +142,10 @@ abstract interface class OneDriveChoices {
 
   /// Records that the server signed in to [account].
   void signedIn(OneDriveAccount account);
+
+  /// Records that the chosen folder [item] is called [name] now. Nothing under way ends
+  /// for it.
+  void renamed(String item, String name);
 }
 
 /// Where the binders are: a folder here, or the owner's OneDrive.
@@ -139,7 +163,8 @@ abstract interface class ConnectorStorage implements FolderSource {
   /// given out, and a filing under way is withdrawn.
   int get refusals;
 
-  /// The binders that are there now.
+  /// The binders that are there now, for a page of the owner's: names that are new are
+  /// kept for when their folders are gone.
   Future<FoundBinders> discover();
 
   /// The inboxes. The store asks [stillGranted] in the same uninterrupted step as

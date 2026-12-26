@@ -33,8 +33,17 @@ final class HeldFolder {
 }
 
 
-/// The binders in [folders], which are all the storage holds.
-FoundBinders foundBinders(List<HeldFolder> folders, {required bool settled, String? note, bool areChosen = false, bool areNames = false}) {
+/// The binders in [folders], which are all the storage holds. [labels] has the names of
+/// others, by key, and [removedLabels] those of [FoundBinders.removedLabels].
+FoundBinders foundBinders(
+  List<HeldFolder> folders, {
+  required bool settled,
+  String? note,
+  bool areChosen = false,
+  bool areNames = false,
+  Map<String, String> labels = const {},
+  Map<String, String> removedLabels = const {},
+}) {
   final out = <FoundBinder>[];
   for (final f in folders) {
     final binder = f.binder;
@@ -49,8 +58,16 @@ FoundBinders foundBinders(List<HeldFolder> folders, {required bool settled, Stri
     ));
   }
   out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-  final labels = {for (final f in folders) f.key: f.label};
-  return FoundBinders(out, unreadable: _unreadable(folders), settled: settled, note: note, areChosen: areChosen, areNames: areNames, labels: labels);
+  return FoundBinders(
+    out,
+    unreadable: _unreadable(folders),
+    settled: settled,
+    note: note,
+    areChosen: areChosen,
+    areNames: areNames,
+    labels: {...labels, for (final f in folders) f.key: f.label},
+    removedLabels: removedLabels,
+  );
 }
 
 /// What a connection with [grants] is answered from: a folder for each grant, and

@@ -59,6 +59,7 @@ final class TestStorage implements ConnectorStorage {
       note: found.note,
       areNames: found.areNames,
       labels: found.labels,
+      removedLabels: found.removedLabels,
     );
   }
 
