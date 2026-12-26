@@ -11,6 +11,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/trouble_world.dart';
 
 // The user types while the save of the page can't get its turn, or its look at the
@@ -55,7 +56,7 @@ void main() {
 
   final hangs = <String, void Function()>{
     'a job before the save': () => unawaited(nb.runOnChainForTest(() => returns.future)),
-    'the save\'s look at the page file': () => nb.syncHook = (point, path) => point == 'check-start' && path == w.pageFile(id).path ? returns.future : Future.value(),
+    'the save\'s look at the page file': () => nb.syncHook = (point, path) => point == 'check-start' && samePath(path, w.pageFile(id).path) ? returns.future : Future.value(),
   };
   for (final MapEntry(key: what, value: hang) in hangs.entries) {
     test('$what does not return: the edits are kept, and later ones, with the usual bar; they land once it does', () async {
@@ -133,7 +134,7 @@ void main() {
     final file = w.pageFile(id);
     final page = readPage(file.readAsStringSync());
     file.writeAsStringSync(writePage(page.withMeta(page.meta.withOrder(7))));
-    nb.syncHook = (point, path) => point == 'check-start' && path == file.path ? returns.future : Future.value();
+    nb.syncHook = (point, path) => point == 'check-start' && samePath(path, file.path) ? returns.future : Future.value();
     store.stall = null;
     gate.complete();
     await realIoUntil(() => kept('First words') && nb.trouble.isTrouble, 'the edits to be kept');

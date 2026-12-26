@@ -13,6 +13,7 @@ import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/stop_store.dart';
 import 'support/test_clock.dart';
 import 'support/trouble_world.dart';
@@ -131,7 +132,7 @@ void main() {
     await over(nb.flush());
     store.stopAt(nb, stop);
     debugAfterMoveAside = (_) => store.pause(Stop.publish);
-    nb.syncHook = (point, path) => point == 'check-start' && path == page.path ? store.pause(Stop.read) : Future.value();
+    nb.syncHook = (point, path) => point == 'check-start' && samePath(path, page.path) ? store.pause(Stop.read) : Future.value();
 
     final told = <String>['${stop.name} ${end.name}'];
     var want = live(nb.current!.page);
