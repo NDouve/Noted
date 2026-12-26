@@ -126,7 +126,7 @@ class SettingsMenu extends StatelessWidget {
                 label: 'Radial context menu',
                 leading: check(contextMenu[AppCommands.contextMenuId(ContextMenuStyle.radial)]!),
               ),
-              const NotedMenuHeading('Units for new plans and photo comparisons'),
+              const NotedMenuHeading('Units for new plans, 3D models and photo comparisons'),
               for (final s in UnitSystem.values)
                 NotedMenuItem<String>(
                   key: ValueKey('new-box-units-${s.value}'),

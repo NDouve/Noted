@@ -171,7 +171,7 @@ void main() {
     Future<void> open() async {
       await t.tap(find.byKey(const ValueKey('settings-menu')));
       await t.pumpAndSettle();
-      expect(find.text('Units for new plans and photo comparisons'), findsOneWidget);
+      expect(find.text('Units for new plans, 3D models and photo comparisons'), findsOneWidget);
     }
 
     bool isChecked(UnitSystem s) => find
