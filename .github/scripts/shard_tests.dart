@@ -8,11 +8,45 @@
 //
 // prints the files of shard <shard> (1-based) of <shards>, one per line, as
 // paths relative to the package dir with forward slashes. The files are every
-// *_test.dart under <package dir>/test, sorted by path (ordinal) and dealt out
-// round-robin, so the split is the same on every OS and every file is in
-// exactly one shard. CI compares the union of all shards with a plain file
-// listing (see the "Check the shards" step of ci.yml).
+// *_test.dart under <package dir>/test. The slowest go first, each to the shard
+// with the least to do so far, so a new file can't put the slow ones together.
+// The split depends on the file names alone: it is the same on every OS, and
+// every file is in exactly one shard. CI compares the union of all shards with
+// a plain file listing (see the "Check the shards" step of ci.yml).
 import 'dart:io';
+
+/// The test files that take 40 s or more of a shard's time on Windows, in
+/// seconds (the mean of three CI runs, 2026-12-26). A rough figure is enough.
+/// Add a file that has become slow; a renamed or removed one fails
+/// .github/scripts/test/shard_tests_test.dart.
+const Map<String, int> slowFiles = {
+  'test/reload_equivalence_test.dart': 440,
+  'test/icloud_reload_equivalence_test.dart': 250,
+  'test/steward_issue_publish_test.dart': 200,
+  'test/unreadable_page_open_test.dart': 150,
+  'test/sidebar_tree_test.dart': 140,
+  'test/search_ui_test.dart': 130,
+  'test/ai_write_test.dart': 120,
+  'test/binder_writes_test.dart': 110,
+  'test/page_tree_view_test.dart': 100,
+  'test/menu_focus_hold_test.dart': 70,
+  'test/noted_link_open_test.dart': 70,
+  'test/steward_ownership_recover_test.dart': 70,
+  'test/working_copy_import_test.dart': 70,
+  'test/export_flow_test.dart': 60,
+  'test/binder_ui_test.dart': 50,
+  'test/import_flow_test.dart': 50,
+  'test/import_images_test.dart': 50,
+  'test/plan_registration_test.dart': 50,
+  'test/templates_test.dart': 50,
+  'test/alias_lifecycle_test.dart': 40,
+  'test/encrypted_ink_random_test.dart': 40,
+  'test/new_page_binder_test.dart': 40,
+  'test/sync_race_test.dart': 40,
+};
+
+/// What any other file counts for: their mean.
+const int otherFile = 5;
 
 List<String> testFiles(String dir) {
   final root = Directory('$dir/test');
@@ -28,9 +62,27 @@ List<String> testFiles(String dir) {
   return files;
 }
 
-List<String> shardOf(List<String> files, int shard, int shards) => [
-  for (var i = shard - 1; i < files.length; i += shards) files[i],
-];
+int _seconds(String file) => slowFiles[file] ?? otherFile;
+
+/// The files of [shard] (1-based) of [shards], sorted by path.
+List<String> shardOf(List<String> files, int shard, int shards) {
+  final slowestFirst = [...files]
+    ..sort((a, b) {
+      final by = _seconds(b).compareTo(_seconds(a));
+      return by != 0 ? by : a.compareTo(b);
+    });
+  final load = List.filled(shards, 0);
+  final mine = <String>[];
+  for (final f in slowestFirst) {
+    var least = 0;
+    for (var i = 1; i < shards; i++) {
+      if (load[i] < load[least]) least = i;
+    }
+    load[least] += _seconds(f);
+    if (least == shard - 1) mine.add(f);
+  }
+  return mine..sort();
+}
 
 int main(List<String> args) {
   if (args.length != 3) {
