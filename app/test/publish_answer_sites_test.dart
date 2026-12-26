@@ -64,7 +64,7 @@ void main() {
     return writePage(p.withMeta(p.meta.withTitle('${p.meta.title} theirs')));
   }
 
-  Future<Notebook> started({Future<String?> Function()? pick, bool recovery = false}) async {
+  Future<Notebook> started({Future<String?> Function()? pick, bool recovery = false, void Function(Notebook nb)? beforeLoad}) async {
     final nb = Notebook(
       PageStore(pages),
       buildModules(),
@@ -75,6 +75,7 @@ void main() {
       pickFolder: pick,
     );
     opened.add(nb);
+    beforeLoad?.call(nb);
     await nb.load();
     await nb.flush();
     return nb;
@@ -1162,6 +1163,113 @@ void main() {
         expect(titleIn(now), 'Theirs', reason: 'by the app: $byApp');
         expect(o.notices.where((n) => n.contains('Yours was "Mine"')), hasLength(1), reason: 'by the app: $byApp');
         expect((await nb.pendingRecovery()).entries, isEmpty);
+      }
+    });
+
+    // Another run of the app: what it knew of saves without an answer is gone.
+    Future<({Notebook nb, List<String> notices, List<TitleNotice> titles})> restarted(Notebook nb) async {
+      await nb.flush();
+      nb.dispose();
+      opened.remove(nb);
+      final notices = <String>[], titles = <TitleNotice>[];
+      // Kept edits are replayed as it loads.
+      final next = await started(recovery: true, beforeLoad: (nb) {
+        final feeds = [nb.attachmentNotices.listen(notices.add), nb.titleNotices.listen(titles.add)];
+        addTearDown(() => [for (final f in feeds) f.cancel()].wait);
+      });
+      return (nb: next, notices: notices, titles: titles);
+    }
+
+    // The page of [open], closed, with a kept edit over it as it is now.
+    Future<void> keep(Notebook nb, String path, NotedPage Function(NotedPage) mine) async {
+      await nb.createPage();
+      await nb.flush();
+      final text = File(path).readAsStringSync();
+      await nb.recoveryStoreForTest!.write(folder: File(path).parent.path, page: mine(readPage(text)), baseText: text, time: DateTime.now().toUtc());
+    }
+
+    for (final (what, after, told) in <(String, Future<void> Function(Notebook nb, String id, String path), String?)>[
+      ('the newer title stays, and nothing is told', (nb, id, path) => nb.rename(id, 'Newer'), null),
+      (
+        'renamed twice, and the older one is there: not told as changed elsewhere',
+        (nb, id, path) async {
+          await nb.rename(id, 'Newer');
+          final text = File(path).readAsStringSync();
+          await nb.rename(id, 'Newest');
+          putTheirs(path, text);
+        },
+        'The page has the title "Newer" now. You had also typed "Newest".',
+      ),
+      (
+        'then another device does: the newer one of the two is offered',
+        (nb, id, path) async {
+          await nb.rename(id, 'Newer');
+          putTheirs(path, writePage(titled(readPage(File(path).readAsStringSync()), 'Third')));
+        },
+        'The title of "Third" was changed elsewhere. Yours was "Newer".',
+      ),
+    ]) {
+      test('the user renames the page while a kept edit is in doubt: $what', () async {
+        final o = await open();
+        final nb = o.nb;
+        await keep(nb, o.path, (p) => titled(p, 'Mine').insertNode(box('ours')));
+        loseNextPublish(isAt(o.path), Lost.replaced, newer: version((p) => titled(p, 'Theirs')));
+        await nb.recoverNowForTest();
+        keepAnswers();
+        await after(nb, o.id, o.path);
+        final there = titleIn(o.path);
+        await nb.recoverNowForTest();
+        await settle(nb, o.path);
+        expect(titleIn(o.path), there);
+        expect((await nb.pendingRecovery()).entries, isEmpty);
+        expect(o.notices, [?told]);
+      });
+    }
+
+    for (final again in [null, ...Lost.values]) {
+      final how = again == null ? '' : ', the first write then without an answer (${again.name})';
+      test('a kept edit after a restart, over another title and place$how: told once, with both titles', () async {
+        final o = await open();
+        await keep(o.nb, o.path, (p) => titled(at(at(p, 'a', 400), 'enc', 400), 'Mine'));
+        final text = File(o.path).readAsStringSync();
+        putTheirs(o.path, writePage(titled(at(at(readPage(text), 'a', 700), 'enc', 700), 'Theirs')));
+        final their = File(o.path).readAsStringSync();
+        if (again != null) loseNextPublish(isAt(o.path), again, newer: (_) => their.replaceFirst('"text"', '"text 2"'));
+        final r = await restarted(o.nb);
+        await r.nb.recoverNowForTest();
+        keepAnswers();
+        await r.nb.recoverNowForTest();
+        await r.nb.recoverNowForTest();
+        await settle(r.nb, o.path);
+        expect((await r.nb.pendingRecovery()).entries, isEmpty);
+        final stays = again == Lost.replaced; // in doubt within this run: theirs, as ever
+        final now = readPage(File(o.path).readAsStringSync());
+        expect(now.meta.title, stays ? 'Theirs' : 'Mine');
+        expect((now.node('a')! as BoxRecord).bounds.x, stays ? 700 : 400);
+        expect(r.notices, isEmpty);
+        expect(r.titles, hasLength(1));
+        expect((r.titles.single.theirs, r.titles.single.ours), stays ? ('Theirs', 'Mine') : ('Mine', 'Theirs'));
+        expect(r.titles.single.message, allOf(contains('Boxes that'), isNot(contains('Bank'))));
+        if (!stays) {
+          expect(r.titles.single.message, startsWith('The title is "Mine" now. Before kept edits were saved, it was "Theirs".'));
+          expect(await r.nb.useTitle(r.titles.single), isNull);
+          expect(titleIn(o.path), 'Theirs');
+        }
+      });
+    }
+
+    test('a kept edit after a restart, over another place: told in one line, and nothing when only one side changed', () async {
+      for (final both in [true, false]) {
+        final o = await open();
+        await keep(o.nb, o.path, (p) => at(p, 'a', 400).insertNode(box('ours')));
+        final text = File(o.path).readAsStringSync();
+        putTheirs(o.path, writePage(both ? at(readPage(text), 'a', 700) : titled(at(readPage(text), 'enc', 700), 'Theirs')));
+        final r = await restarted(o.nb);
+        await r.nb.recoverNowForTest();
+        await settle(r.nb, o.path);
+        expect(r.titles, isEmpty);
+        expect(r.notices, [if (both) 'Kept edits were saved in "Old". Boxes that had been moved or resized in the page as well are where the kept edits have them.']);
+        expect((readPage(File(o.path).readAsStringSync()).node('a')! as BoxRecord).bounds.x, 400);
       }
     });
 
