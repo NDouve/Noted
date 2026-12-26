@@ -18,6 +18,34 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/trouble_world.dart';
 
+// A page folder whose drive stops answering whether it is there.
+class _HungStore extends FailStore {
+  _HungStore(super.directory);
+  Completer<void>? hang;
+  @override
+  Directory get directory => hang == null ? super.directory : _HungFolder(super.directory, this);
+}
+
+class _HungFolder implements Directory {
+  _HungFolder(this._real, this._store);
+  final Directory _real;
+  final _HungStore _store;
+  @override
+  String get path => _real.path;
+  @override
+  Directory get parent => _real.parent;
+  @override
+  bool existsSync() => throw StateError('the window would wait for the drive');
+  @override
+  Future<bool> exists() async {
+    await _store.hang?.future;
+    return _real.exists();
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => throw UnsupportedError('${invocation.memberName}');
+}
+
 void main() {
   late TroubleWorld w;
   late Notebook nb;
@@ -274,6 +302,40 @@ void main() {
     await nb.checkFolders();
     expect(File('${assets(child).path}/files/a.txt').readAsStringSync(), 'attachment of $child');
   });
+
+  for (final quit in [false, true]) {
+    test('the drive hangs while Undo is offered: ${quit ? 'a quit keeps the page, too' : 'it says so in time, and works once it answers'}', () async {
+      nb.syncHook = null;
+      w.crash(nb);
+      final store = w.stores[w.pages.path] = _HungStore(w.pages);
+      nb = w.make();
+      await nb.load();
+      final id = await nb.createPage();
+      await nb.flush();
+      final was = read(id, w.pages);
+      final d = await nb.delete(id);
+      final gate = store.hang = Completer<void>();
+      final clock = Stopwatch()..start();
+      await refused(d, why: "isn't responding");
+      expect(clock.elapsed, lessThan(const Duration(seconds: 2)));
+      if (quit) {
+        nb.questioner = (q, title) async => fail('asked $q');
+        expect(await saveBeforeExit(nb), isTrue);
+      }
+      store.hang = null;
+      gate.complete();
+      if (quit) {
+        w.crash(nb);
+        nb = w.make();
+        await nb.load();
+        await until(() => w.pageFile(id).existsSync(), what: 'the page to be written back');
+      } else {
+        await pumpEventQueue();
+        await nb.undoDelete(d);
+      }
+      expect(read(id, w.pages), was);
+    });
+  }
 
   test('another binder takes the folder while Undo is offered: the page is never put into it', () async {
     final d = await nb.delete(page);

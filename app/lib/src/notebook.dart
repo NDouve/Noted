@@ -6453,6 +6453,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _endHold(ids);
       for (final p in ids) {
         _free(p, _busyDeleting);
+        _goingWith.remove(p);
       }
       if (!_disposed) _syncReadOnly(); // refused: the page is still open
     }
@@ -6470,6 +6471,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     throw const NotebookException("This page couldn't be deleted now, so nothing was deleted. Try again in a moment.");
   }
+
+  // The sessions whose unsaved changes the user agreed to delete with their page, by
+  // page id, while that delete runs.
+  final Map<String, SaveSession> _goingWith = {};
 
   // Refuses (BusyException) when a page of [ids] is busy, asks about kept
   // changes, then marks the pages busy for [why] (3.7 delete and move). A
@@ -6505,8 +6510,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // is dropped without a last save; its entries go once the page is.
           // Not one that was saved, or another page's, since the question.
           // If the delete is refused, a save that has not returned writes the
-          // page as it is now, not an older one with an edit undone since.
-          _leftAsItIs(_session!, _current!.page);
+          // page as it is now, not an older one with an edit undone since. A save
+          // that is due is queued now, for this session: by the autosave it would
+          // run for no session, and put the page back after the delete.
+          final session = _session!, page = _current!.page;
+          _leftAsItIs(session, page);
+          _goingWith[session.pageId] = session;
+          if (_pendingSave != null) {
+            _saveTimer?.cancel();
+            _saveTimer = null;
+            _pendingSave = null;
+            unawaited(_enqueueSave(page, session.seq));
+          }
           _disposeCurrent();
         }
       }
@@ -6550,6 +6565,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // stays ([asked] only tells the user).
     final asked = {...agreed};
     while (true) {
+      // What such a session kept since is what the user saw when it was asked.
+      agreed = {...agreed, for (final p in ids) ...?_goingWith[p]?.own.keys};
       final kept = _keptOf(ids, loc);
       final now = {...kept.edits, ...kept.aiWrites};
       if (agreed.containsAll(now)) {
@@ -6576,6 +6593,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // deleted under this page's name.
     for (var i = 0; i < ids.length; i++) {
       if (pages[i].id != ids[i]) throw const NotebookException('This page could not be deleted: it holds a different page.');
+    }
+    // Pages with a save that has not returned. Undo gives them back as they were last on
+    // screen, and what that save kept in recovery goes with them.
+    final saving = {for (final s in _savingSessions) if (ids.contains(s.pageId)) s, for (final p in ids) ?_goingWith[p]};
+    final asLeft = <String>{};
+    for (final s in saving) {
+      final i = ids.indexOf(s.pageId);
+      final newest = await _asLeft(s, locs[i], pages[i], texts[i]);
+      if (newest == null) continue;
+      pages[i] = newest;
+      asLeft.add(s.pageId);
     }
     // Apple (t2a): every page's assets folder is walked by name before anything
     // is set aside. One that holds a file that is not downloaded refuses the
@@ -6673,7 +6701,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (var i = 0; i < ids.length; i++) {
         final p = ids[i];
         await syncHook?.call('delete-before-unlink', stores[i].directory.path);
-        final r = await _deleteIfUnchanged(locs[i], p, texts[i], at: _deleting[p]?.path, expect: check); // the delete's own decision (t2c)
+        var r = await _deleteIfUnchanged(locs[i], p, texts[i], at: _deleting[p]?.path, expect: check); // the delete's own decision (t2c)
+        // Changed by this device's own save that landed meanwhile, not by another device:
+        // that file goes too. Any other text stays.
+        for (var tries = 0; r.outcome == DeleteOutcome.changed && tries < _maxWriteTries; tries++) {
+          final landed = await _ownLateSave(saving, stores[i], p, texts[i]);
+          if (landed == null) break;
+          texts[i] = landed;
+          if (!asLeft.contains(p)) pages[i] = readPage(landed);
+          r = await _deleteIfUnchanged(locs[i], p, landed, at: _deleting[p]?.path, expect: check);
+        }
         if (!r.deleted && r.outcome != DeleteOutcome.absent) {
           keptIds.add(p);
           continue;
@@ -6684,7 +6721,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _heldPlacement.remove(p);
         _loc.remove(p);
         // A save that returns now neither writes nor keeps the page.
-        for (final s in _savingSessions) {
+        for (final s in {..._savingSessions, ...saving}) {
           if (s.pageId == p) s.floor = s.seq + 1;
         }
       }
@@ -7007,6 +7044,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // What the user chose to delete with the pages goes once they are gone,
     // by exact generation. A page kept because it changed keeps its entries.
     // The files are gone: from here on nothing may throw, or the user has no Undo.
+    final own = {for (final s in saving) if (asLeft.contains(s.pageId) || identical(_goingWith[s.pageId], s)) ...s.own.keys};
+    agreed = {...agreed, ...own};
+    asked.addAll(own);
     for (final s in {...stores}) {
       await _afterDelete('Dropping the kept changes', () async {
         await _dropKeptEntries([for (var i = 0; i < ids.length; i++) if (identical(stores[i], s) && !keptIds.contains(ids[i])) ids[i]], s, agreed, asked);
@@ -7284,6 +7324,38 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     keys.clear();
   }
+
+  // Page [s] was left as, for the Undo of a delete that read [file] ([text]) while a save
+  // of it runs; null when the file is not one it was left over. A file or picture that only
+  // the file or the session embeds is put into it.
+  Future<NotedPage?> _asLeft(SaveSession s, String loc, NotedPage file, String text) async {
+    final last = s.last, wrote = s.published;
+    if (last == null || text != last.over && !(wrote != null && last.over == wrote.over && text == wrote.text)) return null;
+    final risk = _attachmentRisk([file, ...s.embedded], [last.page]);
+    if (risk.isEmpty) return last.page;
+    try {
+      var failed = const <String>{};
+      final page = (await _repairPage(loc, last.page, risk, onFailed: (f) => failed = f))?.page ?? last.page;
+      final left = _attachmentRisk([file, ...s.embedded], [page]);
+      return left.isEmpty || left.heldBesides(failed) ? page : null;
+    } on Object catch (e) {
+      debugPrint('Putting the files of ${s.pageId} into it failed: $e');
+      return null;
+    }
+  }
+
+  // The text of the file of page [id] now, when it is exactly what a save of [saving] put
+  // there, or [over] again (a second save took back what the first added); else null.
+  Future<String?> _ownLateSave(Set<SaveSession> saving, PageStore st, String id, String over) async {
+    try {
+      final now = await _readAtHeld(st, id);
+      bool wrote(SaveSession s) => s.pageId == id && (s.published?.text == now || s.landedText == now);
+      return now == over || saving.any(wrote) ? now : null;
+    } on Object {
+      return null;
+    }
+  }
+
   // Deletes the recovery entries of [pageIds] in the folder of [st], by exact
   // generation (the pages are deleted). A consumed copy's entry stays: Undo
   // may bring the page back, and its re-check decides once the delete is let
@@ -7544,11 +7616,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The folder page [id] of [d] goes back to: its own, or the root's where its
   // own is no longer there (removed from Noted) or can't be written to.
-  String _undoLoc(DeletedPages d, String id) {
+  Future<String> _undoLoc(DeletedPages d, String id) async {
     final own = d._locationOfPage(id);
     if (own == d._location) return own;
     try {
-      _assertThere(own);
+      await _assertThere(own);
       _assertSameBinder(d, own);
       return own;
     } on NotebookException {
@@ -7557,12 +7629,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // As [_assertWritable], and its folder is there now: one that went away since the
-  // last check must not be made anew by what is put back.
-  void _assertThere(String loc) {
+  // last check must not be made anew by what is put back. A drive that doesn't answer
+  // in time is not there.
+  Future<void> _assertThere(String loc) async {
     _assertWritable(loc);
-    if (!_storeOf(loc).directory.existsSync()) {
+    final dir = _storeOf(loc).directory;
+    final there = await _readInTime(dir.path, () => dir.exists().onError<FileSystemException>((_, _) => false));
+    if (there == null) throw const NotebookException("The drive isn't responding.");
+    if (!there) {
       throw NotebookException(_binders.containsKey(loc) ? 'That binder is not available.' : 'That folder is not available.');
     }
+    _assertWritable(loc); // it may have changed meanwhile
+    _storeOf(loc);
   }
 
   void _noteBinders(DeletedPages d) {
@@ -7580,10 +7658,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final wasHeld = _held.contains(deleted);
     // Where each page goes, worked out once: a folder that goes away during the
     // Undo never splits a page from its attachments.
-    final where = {for (final p in deleted.pages) p.id: _undoLoc(deleted, p.id)};
-    String whereOf(String id) => where[id] ?? _undoLoc(deleted, id);
+    final where = <String, String>{};
+    String whereOf(String id) => where[id] ?? deleted._location;
     try {
-      _assertThere(deleted._location);
+      await _assertThere(deleted._location);
+      // Each folder is asked once.
+      final to = <String, String>{};
+      for (final id in {for (final p in deleted.pages) p.id, ...deleted._assets.keys}) {
+        where[id] = to[deleted._locationOfPage(id)] ??= await _undoLoc(deleted, id);
+      }
       _assertSameBinder(deleted, deleted._location);
     } on NotebookException catch (e) {
       throw _hold(deleted, e.message); // still only in memory: Undo can be tried again
@@ -8314,12 +8397,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // check taken after a release (t2c). A location that is unavailable is transient for this page.
     Directory? toDir;
     try {
+      if (rec.inPlace || rec.dir.existsSync()) await _assertThere(target);
       // A set-aside that is gone is put back (an in-place one only while its
       // folder is there to tell).
       if (!rec.dir.existsSync()) {
         return rec.inPlace && !rec.dir.parent.existsSync() ? transient : const _PutBackResult(_PutBack.moved);
       }
-      _assertThere(target);
       toDir = _assetsDir(target, p);
     } on NotebookException catch (e) {
       return _PutBackResult(_PutBack.transient, error: e);
@@ -18463,6 +18546,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           }
           if (!w.landed && !w.unanswered && !w.unconfirmed) notWritten();
           landed = w.landed;
+          if (landed) session?.landedText = session.published?.text;
           identity = w.identity;
           toSave = w.written ?? toSave;
           repair = w.repair;
@@ -29732,9 +29816,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (d._copied.contains(page.id) || d._restored.contains(page.id)) continue;
         String? copy;
         try {
-          _assertThere(_undoLoc(d, page.id)); // a read-only place gets no file
-          _assertSameBinder(d, _undoLoc(d, page.id));
-          final st = _storeOf(_undoLoc(d, page.id));
+          final to = await _undoLoc(d, page.id).timeout(left());
+          await _assertThere(to).timeout(left()); // a read-only place gets no file
+          _assertSameBinder(d, to);
+          final st = _storeOf(to);
           // A copy that lands after the time limit still counts as made.
           final write = d._copying[page.id] ??= () async {
             try {

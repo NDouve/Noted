@@ -198,6 +198,10 @@ class SaveSession {
   /// The newest snapshot that a save landed.
   int landed = 0;
 
+  /// What the last save that landed put in the page's file ([published] is already the
+  /// next save's).
+  String? landedText;
+
   /// How many saves have not returned in time and are still running or queued:
   /// until they do, what is typed is kept for recovery as it would be saved.
   int slowSaves = 0;

@@ -26,8 +26,8 @@ typedef Script = ({Stop stop, End end, List<String> steps});
 // A page whose saves stop, while the user edits, undoes, leaves, moves or deletes
 // it, its folder goes away and recovery stops answering. Whatever the order: once
 // all of it answers again (or after a restart) the page's file holds what was last
-// on screen, exactly, and nothing is left in recovery; a deleted page is gone, or
-// whole when a save landed before the delete got to it.
+// on screen, exactly, and nothing is left in recovery; a page whose delete is done is
+// gone, whatever that save does after it.
 //
 // One group is weaker: a save that is cut off at its last look, after it put the
 // page in place. The version it replaced is then kept beside the page (0128:
@@ -138,6 +138,7 @@ void main() {
     var want = live(nb.current!.page);
     var words = 0, notes = 0;
     var deleted = false, asked = false;
+    DeletedPages? taken;
     Completer<void>? recovery;
     final away = Directory('${w.pages.path}-away');
     void attempt(String what, Future<void> work) =>
@@ -177,7 +178,10 @@ void main() {
           attempt('move', nb.moveToLocation(id, binderPath: to.path));
         case ['delete', 'page'] when !asked:
           asked = true;
-          attempt('delete', nb.delete(id).then((_) => deleted = true, onError: (Object e) {
+          attempt('delete', nb.delete(id).then((d) {
+            taken = d;
+            deleted = true;
+          }, onError: (Object e) {
             asked = false;
             throw e;
           }));
@@ -292,7 +296,9 @@ void main() {
     ];
     // The user said that the page goes, with what is not saved.
     final cutOff = stop == Stop.check && (end == End.fails || end == End.killed);
-    if (going && (files.isEmpty || end == End.killed || cutOff)) {
+    if (deleted && end != End.killed && !cutOff && files.isNotEmpty) {
+      bad.add('there after its delete (${taken?.keptNote})');
+    } else if (going && (files.isEmpty || end == End.killed || cutOff)) {
       // Gone, or cut off in the middle. A save that landed first keeps it, whole.
     } else if (files.length != 1) {
       bad.add('${files.length} files of the page');
@@ -319,6 +325,15 @@ void main() {
   };
   scripts['with an undone delete, the folder away and a refused delete'] = (stop: Stop.read, end: End.changedElsewhere, steps: ['delete word 99.', '+6000', 'undo', '+3500', 'folder away', '+6000', 'delete page', '+100', '+600', '+3500', '+6000']);
   scripts['1109'] = (stop: Stop.publish, end: End.fails, steps: ['delete word 99.', '+3500', 'undo', '+6000', 'note', '+1500', 'delete page', '+3500', '+100', '+1500', '+100', '+6000', '+3500', 'folder away', '+3500', '+100']);
+  scripts['1516'] = (stop: Stop.write, end: End.fails, steps: ['word', '+3500', 'folder away', '+1500', 'delete word 0.', '+100', 'delete page', '+1500']);
+  // The page is deleted while the save hangs: at once, and once the edit is queued.
+  for (final end in [End.returns, End.fails]) {
+    for (final edit in ['word', 'delete word 0.', 'nothing']) {
+      for (final gap in ['+100', '+1500']) {
+        scripts['with its page deleted, ${end.name}, $edit $gap'] = (stop: Stop.write, end: end, steps: ['word', '+3500', edit, gap, 'delete page', '+1500']);
+      }
+    }
+  }
   // A saved box is deleted, and that is undone: the page is as its file was, and
   // still not as the save that hangs has it.
   for (final stop in Stop.values) {
@@ -334,6 +349,22 @@ void main() {
       expect(r.bad, isEmpty, reason: r.told);
     }));
   });
+
+  // The delete is refused, and the save that hung puts the removed box in the file.
+  const refused = '0128: a box deleted during a hung save can come back: parked with the maintainer';
+  for (final (stop, steps) in [
+    (Stop.write, ['word', '+3500', 'folder away', '+1500', 'delete word 0.', '+100', 'delete page', '+1500']),
+    (Stop.publish, ['word', '+3500', 'delete word 0.', '+1500', 'delete page', '+1500']),
+  ]) {
+    test('run with a refused delete, ${stop.name}: nothing is lost', () => clock.run(() async {
+      final r = await play((stop: stop, end: End.returns, steps: steps));
+      expect(r.missing, isEmpty, reason: r.told);
+    }));
+    test('run with a refused delete, ${stop.name}: nothing comes back', () => clock.run(() async {
+      final r = await play((stop: stop, end: End.returns, steps: steps));
+      expect(r.bad, isEmpty, reason: r.told);
+    }), skip: refused);
+  }
 
   // The weaker group.
   final comesBack = <String, Script>{
