@@ -54,7 +54,10 @@ Object? _back(Object? now, Object? before, Object? after, Object? fileBefore, Ob
   return elsewhere ? now : before;
 }
 
-// Equal JSON values, whatever the order of an object's keys.
+/// Whether [a] and [b] are the same settings, whatever the order of an object's keys.
+bool settingsEqual(Object? a, Object? b) => _equal(a, b);
+
+// Equal JSON values.
 bool _equal(Object? a, Object? b) {
   if (a is Map && b is Map) {
     return a.length == b.length && a.keys.every((k) => b.containsKey(k) && _equal(a[k], b[k]));

@@ -761,7 +761,7 @@ class AiLinkAuthority {
           if (h != null) {
             // Approved on this machine only, under the box's settings as they
             // are now (0115, B7, B8).
-            service.store.approveLocal(code.id, grantedUnder: AiGrantedUnder.of(h.access), box: h.box.id, page: h.pageId);
+            service.store.approveLocal(code.id, grantedUnder: _allowedUnder(h), box: h.box.id, page: h.pageId);
           } else {
             service.store.approveCode(code.id);
           }
@@ -783,7 +783,7 @@ class AiLinkAuthority {
         hit = again.hit;
         if (refusal != null) return done(AiLinkResponse.error(refusal));
         try {
-          if (hit != null) service.store.setGrantedUnder(code.id, AiGrantedUnder.of(hit.access));
+          if (hit != null) service.store.setGrantedUnder(code.id, _allowedUnder(hit));
           service.changed();
         } on Object {
           return done(AiLinkResponse.error(AiLinkCode.busy));
@@ -879,6 +879,17 @@ class AiLinkAuthority {
     }
   }
 
+  // The settings the user allows [hit] under now. A change of the user's that isn't
+  // saved yet doesn't count: it is recorded once it is.
+  AiGrantedUnder _allowedUnder(DocCodeHit hit) =>
+      AiGrantedUnder.of(BoxSettings.read(service.boxSettingsHost?.aiSettledBoxSettings(hit.box.id))?.access ?? hit.access);
+
+  // The closed-writes switch of the steward of [hit], in the same way.
+  bool _closedWritesOf(StewardHit hit) {
+    final settled = BoxSettings.read(service.boxSettingsHost?.aiSettledBoxSettings(hit.boundId))?.access;
+    return hit.data.closedWrites && (settled?.closedWritesSwitch ?? true);
+  }
+
   // The steward (0239) ---------------------------------------------------------
 
   static const Set<String> _stewardReads = {'steward_info', 'list_binder', 'read_inbox'};
@@ -933,7 +944,7 @@ class AiLinkAuthority {
       code = again.code!;
       if (refusal != null) return done(AiLinkResponse.error(refusal));
       try {
-        service.store.approveSteward(code.id, binder: hit.binderId, box: hit.boundId, closedWrites: hit.data.closedWrites);
+        service.store.approveSteward(code.id, binder: hit.binderId, box: hit.boundId, closedWrites: _closedWritesOf(hit));
         service.changed();
       } on Object {
         return done(AiLinkResponse.error(AiLinkCode.busy));
@@ -1362,14 +1373,14 @@ class AiLinkAuthority {
     if (invalid != null) return done(AiLinkResponse.error(invalid));
 
     if (!code.isApproved) {
-      final hit = v.hit!;
-      final refusal = await _approveCode(_appName(req), code, deadline, stewardBinder: hit.binderTitle);
+      final refusal = await _approveCode(_appName(req), code, deadline, stewardBinder: v.hit!.binderTitle);
       v = await _verifySteward(req.code);
       if (v.error != null) return done(AiLinkResponse.error(v.error!));
       code = v.code!;
       if (refusal != null) return done(AiLinkResponse.error(refusal));
       try {
-        service.store.approveSteward(code.id, binder: hit.binderId, box: hit.boundId, closedWrites: hit.data.closedWrites);
+        final hit = v.hit!; // as it is after the answer
+        service.store.approveSteward(code.id, binder: hit.binderId, box: hit.boundId, closedWrites: _closedWritesOf(hit));
         service.changed();
       } on Object {
         return done(AiLinkResponse.error(AiLinkCode.busy));
@@ -1463,8 +1474,11 @@ class AiLinkAuthority {
           }
         }
         if (refusal != null) continue;
+        // Looked up again: revoked, or closed writes turned off, meanwhile.
+        final still = await host.aiFindStewardCode(id);
+        if (still == null || still.data.revoked.contains(id)) continue;
         try {
-          service.store.approveSteward(id, binder: hit.binderId, box: hit.boundId, closedWrites: hit.data.closedWrites);
+          service.store.approveSteward(id, binder: still.binderId, box: still.boundId, closedWrites: _closedWritesOf(still));
           service.changed();
         } on Object {
           continue;
@@ -1472,6 +1486,8 @@ class AiLinkAuthority {
       }
       for (final b in await host.aiUnconfirmedAutoCommits(hit)) {
         if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), closedApp: true) == AiConfirmAnswer.allowed) {
+          // Lowered by the user while it was asked: that holds.
+          if (!(await host.aiUnconfirmedAutoCommits(hit)).any((n) => n.page == b.page && n.box == b.box && n.level == b.level)) continue;
           try {
             service.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: b.page, box: b.box, level: b.level);
           } on Object {
@@ -1815,7 +1831,7 @@ class AiLinkAuthority {
       }
       if (still == null || still.isRevoked) continue;
       try {
-        final now = AiGrantedUnder.of(still.access);
+        final now = _allowedUnder(still);
         if (loosened) {
           service.store.setGrantedUnder(id, now);
         } else {

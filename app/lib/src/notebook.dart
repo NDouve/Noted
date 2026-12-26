@@ -13955,10 +13955,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if ((op == 'edit_box' || op == 'edit_flow_box' || op == 'move_box' || op == 'set_box_label' || op == 'rollover_box') && confirmAutoCommit != null) {
       final b = await _unconfirmedLevel(pageArg!, str('box_id') ?? '', hit);
       if (b != null) {
+        final lowered = _levelLowered(pageArg, str('box_id')!);
         final confirmed = await confirmAutoCommit(b.name, b.level);
         if (confirmed == AiConfirmAnswer.missed) return AiLinkResponse.error(AiLinkCode.timeout);
         if (confirmed == AiConfirmAnswer.unshown) return AiLinkResponse.error(AiLinkCode.busy);
-        if (confirmed != AiConfirmAnswer.allowed) return AiLinkResponse.error(AiLinkCode.notApproved);
+        if (confirmed != AiConfirmAnswer.allowed || _levelLowered(pageArg, str('box_id')!) != lowered) return AiLinkResponse.error(AiLinkCode.notApproved);
         try {
           aiAccess?.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: pageArg, box: str('box_id')!, level: b.level);
         } on Object {
@@ -14861,9 +14862,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (stewardMoveRefusal(live.settings, hit.code.id, confirmedHere: _confirmedLevel(hit, ask.page, ask.box), typeId: box.typeId, steward: _stewardRef(hit)) ==
           stewardAutoCommitUnconfirmed) {
         plan.needsConfirm = true;
+        final lowered = _levelLowered(ask.page, ask.box);
         plan.confirmHere = () {
           final f = confirmLevelFailsForTest;
           if (f != null) throw f;
+          if (_levelLowered(ask.page, ask.box) != lowered) return; // the issue is refused then
           aiAccess?.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: ask.page, box: ask.box, level: StewardLevel.organize);
         };
       }
@@ -16376,7 +16379,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Changes the settings of box [boxId] on the open page and waits for the save.
   // Throws unless it is saved; a [withdrawal] is in force all the same.
-  // [inForce] runs once the change is.
   Future<void> _commitStewardSettings(
     CanvasController c,
     String boxId,
@@ -16390,7 +16392,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
     switch (await _changeBoxSettings(c, boxId, change, withdrawal: withdrawal, inForce: inForce, onLate: late)) {
       case BoxSettingsSave.saved:
-        if (!withdrawal) inForce?.call();
+        break;
       case BoxSettingsSave.unchanged:
         throw const NotebookException("Noted couldn't save the page, so nothing was changed.");
       case BoxSettingsSave.notYet:
@@ -16427,7 +16429,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }));
     _slowSaveTimers.add(timer);
     try {
-      return await _grant(g, change);
+      final save = await _grant(g, change);
+      // Together with the end of the grant, so no withdrawal comes between.
+      if (save == BoxSettingsSave.saved && !g.withdrawnAgain(change)) inForce?.call();
+      return save;
     } finally {
       timer.cancel();
       _slowSaveTimers.remove(timer);
@@ -16465,7 +16470,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final c = g.c;
     final session = _session;
     if (session == null) return BoxSettingsSave.unchanged;
-    final before = c.boxSettingsOf(g.boxId);
+    final before = g.before = c.boxSettingsOf(g.boxId);
     final after = change(before);
     final fileBefore = _settingsInFile(g.boxId);
     if (c.commitBoxSettings(g.boxId, after) == null) return BoxSettingsSave.unchanged;
@@ -16658,6 +16663,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // How often the user lowered a steward's level in a box, by page and box: a level
+  // that was asked about or written before then is not confirmed after it.
+  final Map<String, int> _levelsLowered = {};
+
+  // How often closed writes were switched in the settings of a binder's steward, by binder id.
+  final Map<String, int> _stewardClosedChoice = {};
+
+  int _levelLowered(String page, String box) => _levelsLowered['$page/$box'] ?? 0;
+
   /// Steward: Read / Write / Organize: sets what the steward of the Organize
   /// code [code] may do in box [boxId] on the open page (the box's settings,
   /// outside undo). Setting it here confirms it on this machine at the same
@@ -16676,13 +16690,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (current != null && !isKnownBoxSettings(current)) {
       throw const NotebookException('This box was set up by a newer version of Noted.');
     }
-    // A level the user sets is confirmed here once it is in force.
+    // A level the user sets is confirmed here once it is in force, unless it was
+    // lowered while it was saved.
+    final lowered = _levelLowered(c.page.id, boxId);
     Future<void> set(StewardLevel level, {required bool withdrawal}) => _commitStewardSettings(
       c,
       boxId,
       (s) => boxSettingsWithStewardLevelFor(s, who.ref, level),
       withdrawal: withdrawal,
-      inForce: () => aiAccess?.store.confirmStewardLevelFor(binder: who.binderId, steward: who.ref.id, page: c.page.id, box: boxId, level: level),
+      inForce: () {
+        if (withdrawal) {
+          _levelsLowered.update('${c.page.id}/$boxId', (n) => n + 1, ifAbsent: () => 1);
+        } else if (_levelLowered(c.page.id, boxId) != lowered) {
+          return;
+        }
+        aiAccess?.store.confirmStewardLevelFor(binder: who.binderId, steward: who.ref.id, page: c.page.id, box: boxId, level: level);
+      },
     );
     // As the Writer permission (AiAccessService.setWriterPermission).
     final settled = stewardLevelFor(box.typeId, grantingSettings(box, _settledSettings(c, boxId)), code, steward: who.ref);
@@ -17176,7 +17199,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @override
   Object? aiSettledBoxSettings(String boxId) {
     final c = _current;
-    return c == null || aiOpenBoxSettings(boxId) == null ? null : _settledSettings(c, boxId);
+    return c == null || (aiOpenBoxSettings(boxId) == null && !_grants.containsKey('${c.page.id}/$boxId')) ? null : _settledSettings(c, boxId);
   }
 
   // Moves the codes and Writer settings an older build kept for the AI boxes of
@@ -30124,6 +30147,16 @@ class _SettingsGrant {
 
   /// The withdrawals made since: they hold over it.
   final List<Object? Function(Object? current)> withdrawn = [];
+
+  /// Whether what was withdrawn since leaves nothing of it, [change].
+  bool withdrawnAgain(Object? Function(Object? current) change) {
+    if (withdrawn.isEmpty) return false;
+    Object? then(Object? s) => withdrawn.fold(s, (s, w) => w(s));
+    return settingsEqual(then(before), then(change(before)));
+  }
+
+  /// The settings before it.
+  Object? before;
 
   /// The settings before and after it and in the page's file then, while it is made.
   ({Object? before, Object? after, Object? fileBefore})? made;

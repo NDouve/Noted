@@ -96,6 +96,9 @@ class _World {
   final modules = buildModules();
   late _Store store;
 
+  /// The questions asked and allowed.
+  int asked = 0;
+
   /// The store of the binder a test adds.
   late _Store binderStore;
   late AiAccessService service;
@@ -120,7 +123,10 @@ class _World {
       bindersFile: File('${root.path}/binders.json'),
       recoveryDirectory: Directory('${root.path}/recovery'),
     );
-    nb.aiApprover = (_) async => true;
+    nb.aiApprover = (_) async {
+      asked++;
+      return true;
+    };
     await nb.load();
   }
 
@@ -175,6 +181,21 @@ class _World {
   Object? _settings(NotedPage p, String id) {
     final live = modules.codecs.resolve(p.node(id)! as BoxRecord) as LiveBox;
     return live.codec.boxSettings(live.data);
+  }
+
+  static const stewardId = '5000000000000001';
+
+  /// How wide each setting is that this device recorded the user's consent to, by
+  /// name (as in [_Random.settings]); null for a code that isn't approved.
+  Map<String, int?> consent() {
+    final doc = service.store.read();
+    final under = doc.localRow(writerId)?.isApproved ?? false ? doc.grantedUnderOf(writerId, box) : null;
+    return {
+      'closed': under == null ? null : under.closedWrites ? 1 : 0,
+      'permission': under?.writerPermission.index,
+      'ask': under == null ? null : under.askBeforeWrite ? 0 : 1,
+      'level': service.store.confirmedStewardLevel(StewardRef.forCode(stewardId), binderId: '', page: page, box: note).index,
+    };
   }
 
   Object? shown(String id) => _settings(nb.current!.page, id);
@@ -293,6 +314,9 @@ class _Random {
         most = _unsure(a.told) ? max(most, a.value) : a.value;
       }
       if (s.now() > most) return '$name is ${s.now()}, told at most $most';
+      // A value from elsewhere wider than this is asked about.
+      final consent = w.consent()[name];
+      if (consent != null && consent > most) return '$name is recorded as allowed up to $consent, told at most $most';
     }
     if (gone) return null;
     final access = w.accessIn(w.shown(w.box));
@@ -318,7 +342,7 @@ class _Random {
     for (var i = 0; i < 14; i++) {
       final onPage = w.nb.currentId == w.page && w.nb.aiOpenBoxSettings(w.box) != null && !w.nb.current!.readOnly;
       switch (r.nextInt(16)) {
-        case < 6 when onPage:
+        case < 5 when onPage:
           final name = settings.keys.elementAt(r.nextInt(settings.length));
           final v = r.nextInt(settings[name]!.values);
           ask(name, v, '', () => settings[name]!.set(v));
@@ -331,6 +355,9 @@ class _Random {
           if (live.isEmpty) break;
           final c = live[r.nextInt(live.length)];
           ask('revoke', 0, c.label, () => w.service.revoke(c.id));
+        // The first Writer asks at its next write, and is allowed.
+        case 5 when onPage && w.store.hanging == null:
+          log.add('write ${await w.write()}');
         case 14 when onPage:
           log.add('delete');
           w.nb.current!.delete(w.box);
@@ -583,6 +610,106 @@ void main() {
       expect(access().closedWritesSwitch, isFalse);
     });
   }
+
+  // This device's record of what the user allowed: a wider value that arrives from
+  // elsewhere is asked about, a value up to it isn't.
+  for (final (name, id, widen, narrow, wide, arrives) in <(String, String, Future<void> Function(), Future<void> Function(), int, Object? Function(Object?))>[
+    (
+      'closed writes',
+      'closed',
+      () => w.service.setClosedWrites(w.box, true),
+      () => w.service.setClosedWrites(w.box, false),
+      1,
+      (s) => boxSettingsSetAccess(s, 'closedWrites', true),
+    ),
+    (
+      'the Writer permission',
+      'permission',
+      () => w.service.setWriterPermission(w.box, AiWriterPermission.full),
+      () => w.service.setWriterPermission(w.box, AiWriterPermission.append),
+      2,
+      (s) => boxSettingsSetAccess(s, 'writerPermission', 'full'),
+    ),
+    (
+      'Ask before each write',
+      'ask',
+      () => w.service.setAskBeforeWrite(w.box, false),
+      () => w.service.setAskBeforeWrite(w.box, true),
+      1,
+      (s) => boxSettingsSetAccess(s, 'askBeforeWrite', false),
+    ),
+    (
+      'the steward level',
+      'level',
+      () => w.nb.setStewardLevel(w.note, _World.stewardId, StewardLevel.organize),
+      () => w.nb.setStewardLevel(w.note, _World.stewardId, StewardLevel.read),
+      2,
+      (s) => s,
+    ),
+  ]) {
+    test('the consent recorded for $name: withdrawn while the grant is saved, it stays withdrawn once that lands', () async {
+      if (id == 'ask') await narrow();
+      final before = w.consent()[id]!;
+      expect(before, 0);
+      final hang = w.store.hanging = Completer<void>();
+      final on = w.told(widen);
+      expect(w.consent()[id], before, reason: 'not saved yet');
+      final off = w.told(narrow);
+      expect(w.consent()[id], 0, reason: 'at once');
+      w.store.hanging = null;
+      hang.complete();
+      await Future.wait([on, off]);
+      await w.nb.flush();
+      expect(w.consent()[id], 0);
+      // The same grant alone is recorded, also when something else was withdrawn.
+      final again = w.store.hanging = Completer<void>();
+      final alone = w.told(widen);
+      final other = w.told(id == 'level' ? () => w.nb.setStewardLevel(w.box, _World.stewardId, StewardLevel.read) : () => w.service.setAskBeforeWrite(w.box, id != 'ask'));
+      w.store.hanging = null;
+      again.complete();
+      await Future.wait([alone, other]);
+      if (id != 'ask') expect(w.consent()[id], wide);
+      // Withdrawn on a page that can't be saved: at once too.
+      if (id == 'ask') await w.told(widen);
+      w.store.failing = true;
+      await w.told(narrow);
+      expect(w.consent()[id], 0);
+      w.store.failing = false;
+      await w.nb.retrySave();
+      if (id == 'level') return;
+      // The wide value arrives from another device: asked before the write.
+      final asked = <bool>[];
+      w.nb.aiApprover = (r) async {
+        asked.add(r.settingsChanged);
+        return false;
+      };
+      final page = w.page;
+      await w.nb.createPage();
+      w.elsewhere(arrives);
+      await w.nb.open(page);
+      expect(await w.write(), isFalse);
+      expect(asked, [true]);
+    });
+  }
+
+  test('a write allowed while a grant is saved: the grant is not recorded unless it is saved', () async {
+    for (final fail in [true, false]) {
+      final before = w.asked;
+      final hang = w.store.hanging = Completer<void>();
+      final on = w.told(() => w.service.setClosedWrites(w.box, true));
+      final write = w.write();
+      await realIoUntil(() => w.asked > before, 'the question');
+      expect(w.consent()['closed'], 0);
+      w.store.failing = fail;
+      w.store.hanging = null;
+      hang.complete();
+      await on;
+      await write;
+      expect(w.consent()['closed'], fail ? 0 : 1);
+      w.store.failing = false;
+      await w.nb.retrySave();
+    }
+  });
 
   // Changes asked for while the save of another has not returned.
   group('while a grant is being saved', () {

@@ -97,7 +97,9 @@ abstract interface class AiBoxSettingsHost {
   ///
   /// Only one of those other changes to a box is made at a time, take-back
   /// included; the next is [BoxSettingsSave.busy]. A withdrawal never waits for
-  /// it: it is made before this returns, runs [inForce] then, and holds over it.
+  /// it: it is made before this returns, and holds over it. [inForce] runs once the
+  /// change is in force, for a withdrawal before this returns; for another change
+  /// once it is saved, unless what was withdrawn meanwhile undoes it.
   /// [change] may be applied more than once.
   Future<BoxSettingsSave> aiChangeBoxSettings(
     String boxId,
@@ -1180,7 +1182,6 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     }
     switch (save) {
       case BoxSettingsSave.saved:
-        if (!withdrawal) approve();
         changed();
         return true;
       case BoxSettingsSave.unchanged:

@@ -278,6 +278,54 @@ void main() {
       expect(asked, isEmpty, reason: 'confirmed now');
     });
 
+    test('Read set while the question about Organize is open: Allow does not confirm Organize', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = await makeAi(code);
+      final hit = (await nb.aiFindStewardCode(id))!;
+      for (final use in [move, ask]) {
+        await nb.setStewardLevel(box, id, StewardLevel.organize);
+        await confirmHere(id, box, StewardLevel.read);
+        decide = (_) async {
+          await nb.setStewardLevel(box, id, StewardLevel.read);
+          return true;
+        };
+        final r = await use(code, box);
+        if (use == move) expect(r.ok, isFalse);
+        expect(settingsOf(box).access?.codes ?? const [], isEmpty, reason: 'no code was issued');
+        final ref = StewardRef(id: hit.boundId, held: {id}, live: {id});
+        expect(service.store.confirmedStewardLevel(ref, binderId: hit.binderId, page: p1, box: box), StewardLevel.read);
+      }
+    });
+
+    for (final startup in [false, true]) {
+      test('closed writes turned off while the question about a steward code is open${startup ? ' at startup' : ''}: Allow does not record them', () async {
+        await boot();
+        await nb.insertSteward();
+        final box = nb.current!.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardBoxTypeId).id;
+        final code = await nb.connectSteward(box, 'Mine');
+        final id = parseAiToken(code)!.id;
+        await nb.setBinderStewardClosedWrites(binderPath, true);
+        decide = (_) async {
+          await nb.setBinderStewardClosedWrites(binderPath, false);
+          return true;
+        };
+        if (startup) {
+          service.mcpLog.writeAsStringSync(
+            '${AiMcpLogEntry(time: DateTime.now().toUtc().add(const Duration(seconds: 1)), code: id, app: 'Test', op: 'steward_edit_box', target: AiCodeTarget.box(box, page: p1), result: 'pending_approval').encode()}\n',
+          );
+          await nb.askPendingAiApprovals();
+        } else {
+          expect((await nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readPage, target: p1))).ok, isTrue);
+        }
+        expect(asked, isNotEmpty);
+        final approval = service.store.read().stewardApproval(id)!;
+        expect(approval.isApproved, isTrue);
+        expect(approval.grantedClosedWrites, isFalse);
+      });
+    }
+
     test('an unanswered level confirm is timeout, changes no page file and leaves one missed record', () async {
       await boot(timings: const AiLinkTimings(approval: Duration(milliseconds: 300)));
       final code = await connected();
