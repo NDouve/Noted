@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'package:flutter/foundation.dart' show Listenable;
 import 'package:noted_core/noted_core.dart' show StewardLevel;
 
 /// What the steward's boxes need from the app (0239): inserting them,
@@ -25,6 +26,15 @@ abstract interface class StewardActions {
   Future<void> revoke(String boxId, String codeId);
 
   Future<void> setClosedWrites(String boxId, bool value);
+
+  /// What to say beside the closed-writes switch of the steward box [boxId] while
+  /// it isn't saved, for as long as it isn't; else null. [changes] tells when to ask again.
+  String? closedWritesUnsaved(String boxId);
+
+  /// Whether the switch was just turned on and that is being saved.
+  bool closedWritesSaving(String boxId);
+
+  Listenable get changes;
 
   /// The Organize codes of the open page's binder that are approved on this
   /// machine, by id with their labels (for "Steward: Read / Write /

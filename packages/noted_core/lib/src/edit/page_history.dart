@@ -480,7 +480,7 @@ final class HistoryStep {
 
 class _Member {
   _Member(this.change);
-  final PageChange change;
+  PageChange change;
   bool stale = false;
 }
 
@@ -749,6 +749,23 @@ final class PageHistory {
         if (change is! _Replaced || change.before.id != id) continue;
         if (change.before case final BoxRecord box) change.before = show(box);
         if (change.over case final BoxRecord box) change.over = show(box);
+      }
+    }
+  }
+
+  /// Box [id], which the page doesn't hold now, comes back as [change] makes it
+  /// from the version a step would put back (null: as it was). For settings that
+  /// are taken back after the box was deleted (0239): no step is added or ends.
+  void changeRemoved(String id, BoxRecord? Function(BoxRecord box) change) {
+    PageChange of(PageChange c) => switch (c) {
+      _Removed(node: final BoxRecord box, :final index) when box.id == id => PageChange.removed(change(box) ?? box, index),
+      _Group(:final changes, :final independent) => PageChange.group([for (final x in changes) of(x)], independent: independent),
+      _ => c,
+    };
+    for (final e in [..._undo, ..._redo]) {
+      if (!e.expectsAny({_nodeKey(id)})) continue;
+      for (final m in e.members) {
+        m.change = of(m.change);
       }
     }
   }

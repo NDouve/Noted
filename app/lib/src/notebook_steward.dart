@@ -1211,14 +1211,27 @@ extension NotebookSteward on Notebook {
   ) async {
     final s = _stewardWritable(binderPath);
     final binderId = s.binder!.id;
-    if (!value) _stewardClosingOff.add(binderId);
+    final choice = _stewardClosedChoice[binderId] = (_stewardClosedChoice[binderId] ?? 0) + 1;
+    if (!value) {
+      _stewardClosingOff.add(binderId);
+      _approveBinderClosedWrites(binderPath, binderId, false);
+    }
     notifyListeners();
     try {
       await _stewardSettingsChange(s, (st) => st.withClosedWrites(value));
     } finally {
-      _stewardClosingOff.remove(binderId);
+      // An Off chosen after this one still waits.
+      if (_stewardClosedChoice[binderId] == choice) _stewardClosingOff.remove(binderId);
       notifyListeners();
     }
+    // Chosen again while it was saved: that holds.
+    if (_stewardClosedChoice[binderId] == choice) _approveBinderClosedWrites(binderPath, binderId, value);
+    if (!value) await _stewardMirror(binderPath);
+  }
+
+  // This machine's approved codes of the steward in the binder file count as
+  // approved under [value].
+  void _approveBinderClosedWrites(String binderPath, String binderId, bool value) {
     final store = aiAccess?.store;
     final st = _stewardSection(binderPath)?.saved?.steward;
     if (store != null && st != null) {
@@ -1237,7 +1250,6 @@ extension NotebookSteward on Notebook {
         }
       }
     }
-    if (!value) await _stewardMirror(binderPath);
   }
 
   /// Sets the rules the steward follows.
@@ -2553,6 +2565,7 @@ extension NotebookSteward on Notebook {
     if (_current?.page.id == pageId) await flush();
     final done = <String>[];
     final skips = <StewardSkip>[];
+    final lowered = {..._levelsLowered};
     try {
       final published = await _stewardPublishPage(loc, pageId, (p) {
         done.clear();
@@ -2625,6 +2638,7 @@ extension NotebookSteward on Notebook {
     }
     // This machine confirms what the user just assigned (0244).
     for (final b in done) {
+      if (_levelLowered(pageId, b) != (lowered['$pageId/$b'] ?? 0)) continue;
       try {
         aiAccess?.store.confirmStewardLevelFor(
           binder: binderId,
@@ -2680,6 +2694,7 @@ extension NotebookSteward on Notebook {
             isEncryptedBox(n)) {
           continue;
         }
+        final lowered = _levelLowered(id, n.id);
         final ok = await _stewardPublishBox(binderPath, id, n.id, (live) {
           final codec = modules.codecs.codecFor(n.typeId);
           if (codec == null || !codec.hasBoxSettings) return null;
@@ -2692,6 +2707,7 @@ extension NotebookSteward on Notebook {
         });
         if (!ok) continue;
         changed++;
+        if (_levelLowered(id, n.id) != lowered) continue;
         try {
           aiAccess?.store.confirmStewardLevelFor(
             binder: s.binder!.id,
