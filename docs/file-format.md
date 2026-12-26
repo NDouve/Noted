@@ -350,10 +350,9 @@ then `"folder"`). Every box reads both forms whatever the current setting is.
 
 Where the reference sits: an image box's `data` is
 `{"image":<ref>,"width":<px>,"height":<px>,"alt":"<text>"}` and a file box's
-`data` is `{"file":<ref>}`. Other keys in `data` are kept, but re-encoded and written after the known
-keys when the box is saved; unknown keys inside the reference are dropped
-when it is saved. The reference
-(`<ref>`) has these fields:
+`data` is `{"file":<ref>}`. Other keys in `data` and in the reference are kept, but
+re-encoded and written after the known keys when the box is saved. The
+reference (`<ref>`) has these fields:
 
 | Field | Meaning |
 |---|---|
