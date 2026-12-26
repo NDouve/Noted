@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Source test: a path is not put together by hand. New code uses `joinPath`
-// ([_helper]); that file does not exist yet and is the one place allowed to
-// join, so add it there with the first use.
+// in [_helper], the one place allowed to join. That file does not exist yet:
+// whoever needs it first creates it there.
 //
 // It reads lib/ and bin/ of the app and of every package; tests and
 // integration_test are not read. What it flags, once per string or expression:
@@ -24,7 +24,8 @@
 // Known gaps (it reads the text, not the types): a folder under another name
 // or from a call ('$base/x', '$real/x', '${_at(n)}/x'), a separator held under a name it wasn't given from
 // `Platform.pathSeparator` in that file (other than sep, _sep), a join written
-// over two adjacent strings or with a StringBuffer, and the count itself (a
+// over two adjacent strings or with a StringBuffer, `[...].join('/')` (nearly
+// all of those join zip entry names, remote paths and keys), '$r/$name' and the count itself (a
 // join added in a file while another is removed passes).
 //
 // Measured on the code as it was added: one flagged place is no path on this
@@ -308,7 +309,7 @@ void main() {
     final wrong = [
       for (final name in {...counts.keys, ..._baseline.keys}.toList()..sort())
         if ((counts[name] ?? 0) > (_baseline[name] ?? 0))
-          '$name: ${counts[name]} hand-made paths, ${_baseline[name] ?? 0} counted (lines ${lines[name]!.join(', ')}): use joinPath ($_helper)'
+          '$name: ${counts[name]} hand-made paths, ${_baseline[name] ?? 0} counted (lines ${lines[name]!.join(', ')}): use joinPath in $_helper (create it there first if it is not there yet)'
         else if (!counts.containsKey(name))
           '$name: no hand-made path left: remove it from _baseline'
         else if (counts[name]! < _baseline[name]!)

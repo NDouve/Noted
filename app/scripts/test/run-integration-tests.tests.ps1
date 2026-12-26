@@ -27,18 +27,20 @@ function Get-Fn([string]$Name) {
   Import-ScriptFunction $script $Name
 }
 
-$script:runFunctions = 'Get-PathSegments', 'Test-AndroidPath', 'Remove-StaleCmakeCache', 'Get-ExitMeaning', 'Get-RunEnd', 'Get-NotedErrorEvents', 'Get-AbnormalReport', 'Invoke-TestFile', 'Invoke-IntegrationRun'
+$script:runFunctions = 'Get-PathSegments', 'Test-AndroidPath', 'Remove-StaleCmakeCache', 'Get-ExitMeaning', 'Get-RunEnd', 'Get-NotedErrorEvents', 'Get-FailureReport', 'Invoke-TestFile', 'Invoke-IntegrationRun'
 
 # Invoke-TestFile with a fake `flutter` function that prints $Lines and ends
-# with $Code, and a fake Get-WinEvent that answers $Events (or fails, as a
-# denied or missing log does). No program is started.
-function Invoke-FakeFile([string[]]$Lines, [int]$Code, $Events, [switch]$NoLog, [string[]]$Options = @()) {
+# with $Code ($null: it sets none), and a fake Get-WinEvent that answers
+# $Events, says there are none, or fails as a denied log does ($NoLog). No
+# program is started.
+function Invoke-FakeFile([string[]]$Lines, $Code, $Events, [switch]$NoLog, [switch]$Throws, [string[]]$Options = @()) {
   foreach ($fn in $script:runFunctions) { Get-Fn $fn }
   $dir = Join-Path ([IO.Path]::GetTempPath()) ('noted-it-file-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Force $dir | Out-Null
-  $global:fakeFlutter = @{ Lines = $Lines; Code = $Code; Args = $null; Events = $Events; NoLog = [bool]$NoLog; Filter = $null }
+  $global:fakeFlutter = @{ Lines = $Lines; Code = $Code; Args = $null; Events = $Events; NoLog = [bool]$NoLog; Throws = [bool]$Throws; Filter = $null }
   function global:flutter {
     $global:fakeFlutter.Args = ($args | ForEach-Object { "$_" }) -join ' '
+    if ($global:fakeFlutter.Throws) { throw 'no such program' }
     $global:fakeFlutter.Lines
     $global:LASTEXITCODE = $global:fakeFlutter.Code
   }
@@ -46,6 +48,7 @@ function Invoke-FakeFile([string[]]$Lines, [int]$Code, $Events, [switch]$NoLog, 
     param($FilterHashtable, $ErrorAction)
     $global:fakeFlutter.Filter = $FilterHashtable
     if ($global:fakeFlutter.NoLog) { throw 'Attempted to perform an unauthorized operation.' }
+    if ($null -eq $global:fakeFlutter.Events) { Write-Error -Message 'No events were found.' -ErrorId 'NoMatchingEventsFound' -ErrorAction Stop }
     $global:fakeFlutter.Events
   }
   try {
@@ -455,17 +458,32 @@ Describe 'run-integration-tests' {
   }
 }
 
+# What `flutter test --reporter=expanded` prints when the app dies during the
+# second of three tests: test_core 0.6.18 (flutter 3.47.8) starts the rest on
+# the closed channel, then lists every unfinished test, oldest first
+# (runner/engine.dart, runner/reporter/expanded.dart and failure_summary.dart),
+# and flutter exits 1.
+$appDied = @(
+  '00:00 +0: loading C:/app/integration_test/a_test.dart',
+  '00:01 +0: Notes first test',
+  '00:09 +1: Notes second test',
+  '00:10 +1: Notes third test',
+  '00:10 +1: Notes second test - did not complete [E]',
+  '00:10 +1: Notes third test - did not complete [E]',
+  '00:10 +1: Some tests failed.',
+  '',
+  'Failing tests:',
+  '  C:/app/integration_test/a_test.dart: Notes second test (did not complete)',
+  '  C:/app/integration_test/a_test.dart: Notes third test (did not complete)')
+
 Describe 'the log of a run' {
-  It 'keeps the whole output and the exit code, and says nothing more on a pass or a plain failure' {
-    foreach ($case in @(@(0, '00:01 +1: All tests passed!'), @(1, '00:01 +0 -1: Some tests failed.'))) {
-      $r = Invoke-FakeFile @('00:00 +0: loading a_test.dart', '00:00 +0: opens a page', $case[1]) $case[0]
-      $r.Result.Exit | Should Be $case[0]
-      $r.Result.Abnormal | Should Be $false
-      $r.Log | Should Match 'opens a page'
-      $r.Log | Should Match "exit code: $($case[0]) \(0x0000000$($case[0])\)"
-      $r.Log | Should Not Match 'ended abnormally'
-      $r.Since | Should BeNullOrEmpty
-    }
+  It 'keeps the whole output and the exit code, and says nothing more on a pass' {
+    $r = Invoke-FakeFile @('00:00 +0: loading a_test.dart', '00:00 +0: opens a page', '00:01 +1: All tests passed!') 0
+    $r.Result.Exit | Should Be 0
+    $r.Log | Should Match 'opens a page'
+    $r.Log | Should Match 'exit code: 0 \(0x00000000\)'
+    $r.Log | Should Not Match 'failed\.'
+    $r.Since | Should BeNullOrEmpty
   }
 
   It 'asks for the expanded reporter, unless a reporter is given' {
@@ -473,51 +491,64 @@ Describe 'the log of a run' {
     (Invoke-FakeFile @() 0 -Options '--reporter=compact').Args | Should Be 'test a_test.dart --reporter=compact -d windows'
   }
 
-  It 'on a lost app names the last test started, the code in hex and the events of noted.exe' {
+  It 'on any non-zero exit names the last test started, the code and the events of noted.exe, whatever the output says' {
     $events = @(
       (New-Object psobject -Property @{ ProviderName = 'Application Error'; Id = 1000; TimeCreated = 'then'; Message = "Faulting application name: noted.exe`r`nException code: 0xc0000005" }),
       (New-Object psobject -Property @{ ProviderName = 'Application Error'; Id = 1000; TimeCreated = 'then'; Message = 'Faulting application name: noted_mcp.exe' }))
-    $lines = '00:00 +0: (setUpAll)', '00:01 +0: Notes first test', '00:09 +1 ~1: Notes second test', 'Lost connection to device.', '00:10 +1 ~1 -1: Notes second test [E]', '00:10 +1 ~1 -1: (tearDownAll)'
-    $r = Invoke-FakeFile $lines -1073741819 $events
-    $r.Result.Abnormal | Should Be $true
-    $r.Log | Should Match 'a_test\.dart ended abnormally'
-    $r.Log | Should Match 'Last test started: Notes second test\n'
-    $r.Log | Should Match 'Exit code: -1073741819 \(0xC0000005\): access violation'
-    $r.Log | Should Match 'lost the connection'
+    $r = Invoke-FakeFile @('00:01 +0: Notes first test', 'words nobody knows') 1 $events
+    $r.Log | Should Match 'a_test\.dart failed\.'
+    $r.Log | Should Match 'Last test started: Notes first test\n'
+    $r.Log | Should Match "flutter's exit code \(not noted\.exe's\): 1 \(0x00000001\)"
     $r.Log | Should Match 'Exception code: 0xc0000005'
     $r.Log | Should Not Match 'noted_mcp'
+    $r.Log | Should Not Match 'Did not complete'
     ($r.Since -le $r.Started.AddSeconds(5)) | Should Be $true
     ($r.Since -ge $r.Started.AddSeconds(-5)) | Should Be $true
   }
 
-  It 'says so when the app was asked to close its window, and when the event log cannot be read' {
-    $r = Invoke-FakeFile @('00:01 +0: a test', 'flutter: Noted: window close requested; saving before exit.', '00:02 +0 -1: Some tests failed.') 1 -NoLog
-    $r.Result.Abnormal | Should Be $true
-    $r.Log | Should Match 'asked to close its window'
-    $r.Log | Should Match 'No Windows error events for noted\.exe found'
+  It 'when the app dies, points at the first test that did not complete' {
+    $r = Invoke-FakeFile $appDied 1
+    $r.Log | Should Match 'Last test started: Notes third test\n'
+    $r.Log | Should Match 'Did not complete: 2 tests, the first \(running when they stopped\): Notes second test\n'
+    $r.Log | Should Match 'No Windows error events for noted\.exe since the file started'
+    $r.Log | Should Not Match "couldn't be read"
   }
 
-  It 'counts a run that exits 0 without saying how the tests ended as abnormal' {
-    $r = Invoke-FakeFile @('00:01 +0: a test', '00:02 +1: another test') 0
-    $r.Result.Abnormal | Should Be $true
-    $r.Log | Should Match 'Last test started: another test'
-  }
-
-  It 'counts an unexplained code as abnormal, also before any test started' {
-    $r = Invoke-FakeFile @('Building Windows application...') 1
-    $r.Result.Abnormal | Should Be $true
+  It 'gives the load failure and the request to close the window as hints' {
+    $r = Invoke-FakeFile @('00:00 +0 -1: loading C:/a_test.dart [E]', '  Failed to load "C:/a_test.dart": Unable to start the app on the device.') 1
+    $r.Log | Should Match 'The suite did not load: Unable to start the app on the device\.'
     $r.Log | Should Match 'Last test started: none'
+    $r = Invoke-FakeFile @('00:01 +0: a test', 'Noted: window close requested; saving before exit.') 1
+    $r.Log | Should Match 'asked to close its window'
   }
 
-  It 'prints the log folder and keeps one log per file, and fails a file that ended abnormally' {
+  It 'says that the event log could not be read, not that it held nothing' {
+    $r = Invoke-FakeFile @('00:01 +0: a test') 1 -NoLog
+    $r.Log | Should Match "Application log couldn't be read: Attempted to perform an unauthorized operation"
+    $r.Log | Should Not Match 'No Windows error events'
+  }
+
+  It 'keeps a missing exit code apart from -1' {
+    $r = Invoke-FakeFile @() -1
+    $r.Result.Exit | Should Be -1
+    $r.Log | Should Match 'ended from outside'
+    $r = Invoke-FakeFile @() $null
+    $r.Result.Exit | Should BeNullOrEmpty
+    $r.Log | Should Match 'No exit code: flutter gave none'
+    $r.Log | Should Not Match 'ended from outside'
+    $r = Invoke-FakeFile @() 0 -Throws
+    $r.Result.Exit | Should BeNullOrEmpty
+    $r.Log | Should Match 'No exit code: flutter could not be run: no such program'
+  }
+
+  It 'prints the log folder, keeps one log per file and names each result' {
     foreach ($fn in $script:runFunctions) { Get-Fn $fn }
     $dir = New-FakeApp
     $old = @{}
     $names = 'APPDATA', 'LOCALAPPDATA', 'PUB_CACHE', 'FLUTTER_SUPPRESS_ANALYTICS', 'NOTED_IT_LOG_DIR'
     foreach ($n in $names) { $old[$n] = [Environment]::GetEnvironmentVariable($n) }
     function global:flutter {
-      if ("$args" -match 'c_test') { '00:01 +0: a test' } else { '00:01 +0: All tests passed!' }
-      $global:LASTEXITCODE = 0
+      if ("$args" -match 'c_test') { '00:01 +0: a test' } else { '00:01 +0: All tests passed!'; $global:LASTEXITCODE = 0 }
     }
     try {
       $env:APPDATA = $fakeRealApp
@@ -532,7 +563,7 @@ Describe 'the log of a run' {
       $text.Contains("Logs: $($folders[0].FullName)") | Should Be $true
       (@(Get-ChildItem -LiteralPath $folders[0].FullName | Sort-Object Name | ForEach-Object { $_.Name }) -join ',') | Should Be '01-a_test.dart.log,02-c_test.dart.log'
       $text | Should Match 'PASS\s+integration_test.a_test\.dart'
-      $text | Should Match 'FAIL \(ended abnormally\)\s+integration_test.c_test\.dart'
+      $text | Should Match 'FAIL \(no exit code\)\s+integration_test.c_test\.dart'
     } finally {
       Remove-Item -Path function:global:flutter
       foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $old[$n]) }
