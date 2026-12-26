@@ -35,6 +35,9 @@ class _Store extends PageStore {
   /// Set: a save hangs until it ends, and then goes on as the others do.
   Completer<void>? hanging;
 
+  /// The saves that were begun.
+  int begun = 0;
+
   @override
   Future<ReplaceResult> saveIfUnchanged(
     NotedPage page,
@@ -51,6 +54,7 @@ class _Store extends PageStore {
     bool Function()? stillRedundant,
     CoordinationCheck? expect,
   }) async {
+    begun++;
     await hanging?.future;
     if (failing) throw const FileSystemException('denied', null, OSError('', 13));
     final landed = lost;
@@ -179,6 +183,24 @@ class _World {
     } on Object catch (e) {
       return '$e';
     }
+  }
+
+  /// Puts the page in its file with the AI box sealed, as another device leaves
+  /// it. Returns what of the sealed box is sealed (see [sealedText]).
+  String sealedElsewhere() {
+    final p = readPage(file.readAsStringSync());
+    final b = p.node(box)! as BoxRecord;
+    final sealed = b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward'));
+    file.writeAsStringSync(writePage(p.replaceNode(sealed)));
+    return sealedText(sealed);
+  }
+
+  /// The content, revision and seal of a sealed box; not the versions that a
+  /// merge keeps beside them.
+  String sealedText(CanvasNode? box) {
+    final b = box! as BoxRecord;
+    expect(b.isCertifiedSeal, isTrue);
+    return '${b.data?.text} ${b.rev} ${b.noted['seal']?.text}';
   }
 
   /// Puts the page in its file as another device leaves it: [change] made to the
@@ -659,6 +681,72 @@ void main() {
         expect(await w.write(), isTrue);
       });
     }
+
+    // Once a save hangs, only the next one takes in what came from elsewhere.
+    Future<void> saving(int begun) async {
+      for (var i = 0; w.store.begun < begun; i++) {
+        if (i == 200) fail('set-up: no save was begun');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    test('the box sealed elsewhere while a grant is taken back and another waits: neither is written into it', () async {
+      final before = w.store.begun;
+      final on = w.told(() => w.service.setClosedWrites(w.box, true));
+      final full = w.told(() => w.service.setWriterPermission(w.box, AiWriterPermission.full));
+      await saving(before + 1);
+      final sealed = w.sealedElsewhere();
+      end(fail: true);
+      expect(await on, _notSaved);
+      expect(await full, _notSaved);
+      expect(w.sealedText(w.nb.current!.page.node(w.box)), sealed);
+      w.store.failing = false;
+      await w.nb.retrySave();
+      expect(w.sealedText(readPage(w.file.readAsStringSync()).node(w.box)), sealed);
+      await w.restart();
+      expect(w.sealedText(w.nb.current!.page.node(w.box)), sealed);
+    });
+
+    test('the page left with a grant waiting on a box sealed since: it is left as sealed, and the other grant is taken back', () async {
+      // The page that is gone to: made before, as the write of a new one would hang too.
+      w.store.hanging = null;
+      final other = await w.nb.createPage();
+      await w.nb.open(w.page);
+      w.store.hanging = hang;
+      final before = w.store.begun;
+      final on = w.told(() => w.service.setClosedWrites(w.box, true));
+      final level = w.told(() => w.nb.setStewardLevel(w.note, '5000000000000001', StewardLevel.organize));
+      final typed = w.typed();
+      final next = w.nb.flush();
+      await saving(before + 1);
+      final sealed = w.sealedElsewhere();
+      // The first save fails; the next one takes the sealed box in and hangs.
+      final hang2 = Completer<void>();
+      w.store
+        ..failing = true
+        ..hanging = hang2;
+      hang.complete();
+      for (var i = 0; !(w.nb.current!.page.node(w.box)! as BoxRecord).isSealed; i++) {
+        if (i == 200) fail('set-up: the sealed box was not taken in');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await w.nb.open(other);
+      expect(w.nb.currentId, other);
+      w.store
+        ..failing = false
+        ..hanging = null;
+      hang2.completeError(const FileSystemException('denied', null, OSError('', 13)));
+      await next;
+      // Not in the box any more, or not to be taken out of it: nothing is claimed.
+      expect(await on, settingsUnsureText);
+      expect(await level, contains("can't tell"));
+      await w.restart();
+      for (final p in [w.nb.current!.page, readPage(w.file.readAsStringSync())]) {
+        expect(w.sealedText(p.node(w.box)), sealed);
+        expect(p.node(typed), isNotNull);
+      }
+      expect(BoxSettings.read(w.shown(w.note))?.stewardLevel('5000000000000001') ?? StewardLevel.read, StewardLevel.read);
+    });
 
     test('an exit while the save fails: nothing is claimed, and the grant is not there at the next start', () async {
       final on = w.told(() => w.service.setClosedWrites(w.box, true));
