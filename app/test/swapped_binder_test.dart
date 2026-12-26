@@ -194,7 +194,7 @@ void main() {
 
 // Two binders and two more that are put in the place of another one, with random
 // boxes, renames, copies, removals and folder checks. Every box ends in a binder
-// it was drawn in, or waits in recovery.
+// it was drawn in, or waits in recovery; the one exception is [promised].
 Future<void> _randomSwaps(int seed) async {
   final r = Random(seed);
   final root = Directory(Directory.systemTemp.createTempSync('noted_swaps').resolveSymbolicLinksSync());
@@ -211,6 +211,18 @@ Future<void> _randomSwaps(int seed) async {
     nb!.questioner = (q, t) async => true;
     await nb!.load();
     await nb!.discoverBinders();
+  }
+
+  // Decision 0184: a folder that Noted showed as holding another binder when it was
+  // removed gets the edits kept for it when it is added again. By box id.
+  final promised = <String>{};
+  Future<void> remove(String path) async {
+    final shown = nb!.binders.where((s) => s.path == path).firstOrNull?.hold == BinderHold.otherBinder;
+    await nb!.removeBinder(path);
+    if (!shown) return;
+    for (final e in (await nb!.recoveryStoreForTest!.list()).entries) {
+      if (e.folder == path) promised.addAll(e.page.nodes.map((n) => n.id));
+    }
   }
 
   Future<void> settle() async {
@@ -304,7 +316,7 @@ Future<void> _randomSwaps(int seed) async {
         if (m.isEmpty) break;
         final p = m[r.nextInt(m.length)].path;
         trail.add('remove ${nameOf(p)}');
-        await guard('remove', () => nb!.removeBinder(p));
+        await guard('remove', () => remove(p));
       case 5: // add a folder that is there
         if (onDisk.isEmpty) break;
         final a = onDisk.keys.elementAt(r.nextInt(onDisk.length));
@@ -345,7 +357,7 @@ Future<void> _randomSwaps(int seed) async {
   }
   for (var round = 0; round < 3; round++) {
     for (final s in nb!.binders.where((s) => !Directory(s.path).existsSync()).toList()) {
-      await guard('end remove', () => nb!.removeBinder(s.path));
+      await guard('end remove', () => remove(s.path));
     }
     for (final n in onDisk.keys.toList()) {
       await guard('end add', () => nb!.addBinder('$base/$n'));
@@ -379,7 +391,7 @@ Future<void> _randomSwaps(int seed) async {
     final at = found[id];
     if (at == null) {
       if (!keptText.any((t) => t.contains(id))) bad.add('LOST box ${id.substring(12)} of b$b');
-    } else if (at.any((x) => x != b) || foundPage[id]!.any((x) => x != p)) {
+    } else if (at.any((x) => x != b) && !promised.contains(id) || foundPage[id]!.any((x) => x != p)) {
       bad.add('WRONG PLACE box ${id.substring(12)} of b$b/${p.substring(0, 4)} in $at ${foundPage[id]}');
     }
   }

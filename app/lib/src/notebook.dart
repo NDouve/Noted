@@ -12095,6 +12095,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (_disposed || !identical(_binders[path], section)) return;
     }
+    // Seen to hold another binder already, not only by what this removal saves: the
+    // user is told that the edits are saved there if the folder is added again (0184).
+    final shownOther = section._hold == BinderHold.otherBinder;
     // Changes that are not in the folder stay in recovery; the user is told first.
     final keptPages = section._hold != null
         ? heldPagesFor(path)
@@ -12165,7 +12168,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (goneId != null) {
       _goneBinders[goneId] = path;
       _goneTitles[goneId] = section.title;
-      _noteKeptFor(_key(path), goneId);
+      if (shownOther) {
+        _removedIds.remove(_key(path));
+      } else {
+        _noteKeptFor(_key(path), goneId);
+      }
     }
     if (movedTo != null) await _keptFollow(path, movedTo);
     await _saveSettings();
