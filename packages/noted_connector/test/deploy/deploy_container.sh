@@ -266,7 +266,7 @@ real_connect() {
   cat "$WORK/ai1" >> "$WORK/secrets"
   reads "$WORK/ai1"
   noted 0 check
-  says 'The connector is signed in to Microsoft.'
+  says 'The connector keeps a sign-in to Microsoft.'
 }
 
 real_again() {
