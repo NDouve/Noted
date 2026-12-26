@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart' show noFileStampsForTest;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_sync/noted_sync.dart' show GraphClient;
 
+import '../../noted_core/test/support/files_under.dart';
 import '../../noted_sync/test/fake_graph.dart';
 import '../../noted_sync/test/faulty_disk.dart';
 import 'support/bench.dart';
@@ -106,10 +107,7 @@ void main() {
     expect(data, contains(why));
   }
 
-  List<String> cached() {
-    final at = Directory('${bench.dataPath}/cache');
-    return !at.existsSync() ? [] : [for (final f in at.listSync(recursive: true).whereType<File>()) f.path];
-  }
+  List<String> cached() => [for (final f in filesUnder(Directory('${bench.dataPath}/cache'))) f.path];
 
   void goOffline([int times = 1000]) => microsoft.graph.fail('/v1.0/', lose: true, times: times);
 

@@ -413,6 +413,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_sync/noted_sync.dart' show DavIdKind, PullEngine, RoundResult, WebDavClient, WebDavDriver;
 
+import '../../packages/noted_core/test/support/files_under.dart';
 import '../../packages/noted_sync/test/fake_webdav.dart';
 import '../../packages/boxes/encrypted/test/support.dart'
     show FakeEncryptedAccess, encryptedRecord, fakeDerive, noteInner, pageOf, sealBodyFor, sealedData, storedData;
@@ -6742,18 +6743,14 @@ extension _XSteps on _Run {
     ];
   }
 
-  List<File> _xTrash(String id) {
-    final d = Directory('${root.path}${sep}app${sep}deleted-attachments');
-    if (!d.existsSync()) return const [];
-    return [
-      for (final e in d.listSync(recursive: true))
-        if (e is File && e.path.contains(id)) e,
-    ];
-  }
+  List<File> _xTrash(String id) => [
+    for (final f in filesUnder(Directory('${root.path}${sep}app${sep}deleted-attachments')))
+      if (f.path.contains(id)) f,
+  ];
 
   /// The files of page [id] kept in its set-aside, in place or in the trash.
   int _xKept(String id, String loc, {required bool inPlace}) => inPlace
-      ? _xAside(id, loc).expand((d) => d.listSync(recursive: true)).whereType<File>().length
+      ? _xAside(id, loc).expand(filesUnder).length
       : _xTrash(id).length;
 
   void _xExpectBack(String id) {

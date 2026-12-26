@@ -18,6 +18,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+
+import '../../packages/noted_core/test/support/files_under.dart';
 import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
@@ -158,7 +160,7 @@ void main() {
   ];
 
   Directory trashDir() => Directory('${app.path}/deleted-attachments');
-  List<File> trashFiles() => trashDir().existsSync() ? trashDir().listSync(recursive: true).whereType<File>().toList() : [];
+  List<File> trashFiles() => filesUnder(trashDir());
   File live(String id, int n, [Directory? dir]) => File('${(dir ?? pages).path}/${assetsFolderName(id)}/${hashName(n)}');
 
   Future<void> until(bool Function() ok, {int ms = 5000, String what = 'the condition'}) async {
