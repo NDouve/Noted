@@ -1,0 +1,89 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Typing starts a note (0318): which pages and modules it works on.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+class _Codec extends BoxCodec<String> {
+  const _Codec();
+  @override
+  String get typeId => 'test.text';
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  String create() => '';
+  @override
+  String decode(Object? json, int storedVersion) => json! as String;
+  @override
+  Object? encode(String data) => data;
+  @override
+  String snapshotText(String data) => data;
+  @override
+  AiExposure aiExposure(String data) => AiText(data);
+}
+
+class _Module extends BoxModule<String> {
+  _Module(this.takes);
+  final bool takes;
+  @override
+  BoxCodec<String> get codec => const _Codec();
+  @override
+  bool get takesTypedText => takes;
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<String> box) => Text(box.data);
+  @override
+  Widget buildView(BuildContext context, BoxContext<String> box) => Text(box.data);
+}
+
+void main() {
+  Future<CanvasController> pump(
+    WidgetTester t, {
+    bool takes = true,
+    bool readOnly = false,
+    Set<String> disallowed = const {},
+    bool alwaysOn = false,
+  }) async {
+    final modules = ModuleRegistry()..register(_Module(takes), isDefault: true, alwaysOn: alwaysOn);
+    final c = CanvasController(NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)), modules)
+      ..disallowedTypes = disallowed;
+    addTearDown(c.dispose);
+    await t.pumpWidget(
+      MaterialApp(home: Scaffold(body: PageCanvas(controller: c, readOnly: readOnly, disallowedTypes: disallowed))),
+    );
+    t.state<PageCanvasState>(find.byType(PageCanvas)).typeToStart();
+    await t.pump();
+    return c;
+  }
+
+  testWidgets('typed text makes a box of the default module, which is asked for the text once', (t) async {
+    final c = await pump(t);
+    t.testTextInput.updateEditingValue(const TextEditingValue(text: 'ab'));
+    await t.pump();
+    final box = c.page.nodes.single.id;
+    expect(c.takeTypedText('other'), isNull);
+    expect(c.takeTypedText(box), 'ab');
+    expect(c.takeTypedText(box), isNull);
+    expect(t.testTextInput.hasAnyClients, isFalse);
+  });
+
+  for (final (what, takes, readOnly, disallowed) in [
+    ('a module that does not take typed text', false, false, <String>{}),
+    ('a read-only page', true, true, <String>{}),
+    ('a page that does not allow the type', true, false, {'test.text'}),
+  ]) {
+    testWidgets('$what takes no typing', (t) async {
+      final c = await pump(t, takes: takes, readOnly: readOnly, disallowed: disallowed);
+      expect(t.testTextInput.hasAnyClients, isFalse);
+      expect(c.page.nodes, isEmpty);
+    });
+  }
+}

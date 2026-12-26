@@ -802,6 +802,8 @@ class _HomeState extends State<Home> {
     notebook: notebook,
     pageId: current.page.id,
     highlight: _titleHighlight,
+    // Typing on starts a note (0318).
+    onNamed: () => _canvasKey?.currentState?.typeToStart(),
   );
 
   // The save trouble and read-only bands of a page.

@@ -42,6 +42,7 @@ import 'page_find.dart';
 import 'page_issues_dialog.dart';
 import 'toolbar_layout.dart';
 import 'toolbar_placeholders.dart';
+import 'type_to_start.dart';
 
 /// Auto-pan during a tool session: the edge zone, in screen pixels.
 const double autoPanEdge = 40;
@@ -344,6 +345,7 @@ class PageCanvasState extends State<PageCanvas>
     final now = FocusManager.instance.primaryFocus;
     // The window is behind another one: the focus comes back where it was.
     if (now == _focusSeen || now == FocusManager.instance.rootScope) return;
+    if (now != _focus) _endTypingUnmade();
     if (_handingOver && now == _focus.enclosingScope) return;
     final was = _pageHadFocus;
     _focusSeen = now;
@@ -432,13 +434,129 @@ class PageCanvasState extends State<PageCanvas>
 
   // A new note in the middle of the view, or the nearest free place, open for
   // typing.
-  void _insertNote() {
-    final centre = _viewCentre;
-    if (centre == null || _readOnly) return;
-    final at = Bounds(centre.dx - newBoxWidth / 2, centre.dy - newBoxHeight / 2, newBoxWidth, newBoxHeight);
-    final free = _placesFreely ? freePlaceFor(_c.page, at, view: _seenSize) : at;
+  BoxRecord? _insertNote() {
+    final (at, free) = _newNotePlace();
+    if (at == null || free == null || _readOnly) return null;
     final box = _c.createBoxAt(free);
     if (free != at) _panTo(box.id);
+    return box;
+  }
+
+  // Where a new note was meant to go (the middle of the view) and where it goes.
+  (Bounds?, Bounds?) _newNotePlace() {
+    final centre = _viewCentre;
+    if (centre == null) return (null, null);
+    final at = Bounds(centre.dx - newBoxWidth / 2, centre.dy - newBoxHeight / 2, newBoxWidth, newBoxHeight);
+    return (at, _placesFreely ? freePlaceFor(_c.page, at, view: _seenSize) : at);
+  }
+
+  // Typing starts a note (0318) ----------------------------------------------
+
+  // Set from [typeToStart] until the note's editor has what was typed, or the
+  // user went elsewhere.
+  TypeToStart? _typing;
+
+  // The note made for what is typed, until its editor takes the text.
+  String? _typingBox;
+  bool _makingTyped = false;
+
+  /// The text being composed before there is a note, shown where it will be.
+  final ValueNotifier<String> _composing = ValueNotifier('');
+
+  bool get _canTypeToStart {
+    final module = _c.modules.defaultModule;
+    final type = module.codec.typeId;
+    return !_readOnly &&
+        !_focusOn &&
+        _tools.active == null &&
+        module.takesTypedText &&
+        !_off.contains(type) &&
+        !_c.disallowedTypes.contains(type) &&
+        (ModalRoute.of(context)?.isCurrent ?? true);
+  }
+
+  /// Host only. The page was just named: the canvas has the keyboard, and the
+  /// first character typed makes a note, where Insert > Note would (0318).
+  /// Nothing is added to the page before that. A click, a selection, a tool,
+  /// Escape or the keyboard leaving the canvas ends it.
+  void typeToStart() {
+    _endTyping();
+    if (!_canTypeToStart) return;
+    _c.select(null);
+    _focus.requestFocus();
+    final typing = TypeToStart(onText: _typed, onClosed: _endTyping)..open(context);
+    _typing = typing;
+    // A press anywhere, not only where it moves the focus.
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_pressedWhileTyping);
+    final area = _areaKey.currentContext?.findRenderObject();
+    final v = _view;
+    final at = _newNotePlace().$2;
+    if (area is RenderBox && v != null && at != null) {
+      typing.place(area, v.toScreen(at.rect.topLeft) & Size(1, newBoxHeight * v.scale));
+    }
+  }
+
+  void _typed() {
+    final typing = _typing;
+    // With a note already made, the text waits for its editor.
+    if (typing == null || _typingBox != null) return;
+    _composing.value = typing.composing ? typing.text : '';
+    if (typing.composing || typing.text.isEmpty) return;
+    if (!_canTypeToStart) {
+      _endTyping();
+      return;
+    }
+    _makingTyped = true;
+    final box = _insertNote();
+    _makingTyped = false;
+    if (box == null) {
+      _endTyping();
+      return;
+    }
+    _typingBox = box.id;
+    _c.offerTypedText(box.id, () {
+      final text = typing.text;
+      _endTyping();
+      return text;
+    });
+  }
+
+  void _endTyping() {
+    if (_typing != null) GestureBinding.instance.pointerRouter.removeGlobalRoute(_pressedWhileTyping);
+    _typing?.close();
+    _typing = null;
+    _typingBox = null;
+    _composing.value = '';
+  }
+
+  // Unless the note is already made and only waits for its editor.
+  void _endTypingUnmade() {
+    if (_typingBox == null) _endTyping();
+  }
+
+  void _pressedWhileTyping(PointerEvent event) {
+    if (event is PointerDownEvent) _endTypingUnmade();
+  }
+
+  // Ends it when the page or the selection no longer is what it was for.
+  void _checkTyping() {
+    if (_typing == null || _makingTyped) return;
+    final id = _typingBox;
+    final gone = id == null
+        ? _c.selectedId != null || _c.multiSelection.isNotEmpty
+        : _c.selectedId != id || _c.page.node(id) == null;
+    if (_readOnly || gone) _endTyping();
+  }
+
+  // Whether [event] is text for the note to come, not a key of the canvas:
+  // AltGr (Ctrl+Alt on Windows) and macOS's Option type characters too.
+  static bool _isTyping(KeyEvent event) {
+    final c = event.character;
+    if (c == null || c.isEmpty || c.codeUnitAt(0) < 0x20 || c.codeUnitAt(0) == 0x7f) return false;
+    final k = HardwareKeyboard.instance;
+    if (k.isMetaPressed) return false;
+    if (k.isControlPressed) return k.isAltPressed;
+    return !k.isAltPressed || defaultTargetPlatform == TargetPlatform.macOS;
   }
 
   final Map<String, VoidCallback> _openers = {};
@@ -1341,6 +1459,9 @@ class PageCanvasState extends State<PageCanvas>
       _tools.addListener(_toolChanged);
     }
     final disallowedChanged = !setEquals(oldWidget.disallowedTypes, widget.disallowedTypes);
+    if (oldWidget.controller != widget.controller || (widget.readOnly && !oldWidget.readOnly) || disallowedChanged) {
+      _endTyping();
+    }
     if (disallowedChanged) {
       _hostsRevision++;
       _hostPerBox.clear();
@@ -1382,6 +1503,8 @@ class PageCanvasState extends State<PageCanvas>
     _tools.removeListener(_toolChanged);
     FocusManager.instance.removeListener(_focusMoved);
     _cancelSession();
+    _endTyping();
+    _composing.dispose();
     _autoPan?.dispose();
     _multiTouchActive.dispose();
     _transform.dispose();
@@ -1529,6 +1652,7 @@ class PageCanvasState extends State<PageCanvas>
       return;
     }
     _cancelSession();
+    if (_tools.active != null) _endTyping();
     // Picking a tool ends text editing and drops the selection: the tool gets
     // every pointer, and the letters are the tools' (see [_typedAtBox]).
     if (_tools.active != null) {
@@ -1926,6 +2050,7 @@ class PageCanvasState extends State<PageCanvas>
       _pickClose.value = true;
     }
     _syncFocusView();
+    _checkTyping();
     _checkContextTarget();
     _keepFocusOfRemoved();
     _followSelection();
@@ -2799,6 +2924,11 @@ class PageCanvasState extends State<PageCanvas>
       _openContextFromKeyboard();
       return KeyEventResult.handled;
     }
+    if (_typing != null) {
+      // Left to the text input, so no letter picks a tool.
+      if (_isTyping(event)) return KeyEventResult.ignored;
+      if (event.logicalKey == LogicalKeyboardKey.escape) _endTyping();
+    }
     final command = _commands.resolve(
       event,
       // The find bar's text field, and any other (the host's page title), own
@@ -3278,6 +3408,36 @@ class PageCanvasState extends State<PageCanvas>
                     child: CustomPaint(
                       painter: _ToolOverlayPainter(this, _overlay),
                     ),
+                  ),
+                ),
+              ),
+              // Text being composed before there is a note (0318), where it
+              // will be.
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ValueListenableBuilder(
+                    valueListenable: _composing,
+                    builder: (context, text, _) {
+                      final at = text.isEmpty ? null : _newNotePlace().$2;
+                      if (at == null) return const SizedBox.shrink();
+                      final p = view.toScreen(at.rect.topLeft);
+                      return Stack(
+                        children: [
+                          Positioned(
+                            left: p.dx,
+                            top: p.dy,
+                            child: Text(
+                              text,
+                              style: NotedTypography.of(context).body.copyWith(
+                                color: scheme.onSurface,
+                                backgroundColor: scheme.surface,
+                                decoration: TextDecoration.underline,
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),
