@@ -106,6 +106,30 @@ void main() {
     temp.deleteSync(recursive: true);
   }
 
+  // An entry of the table that isn't here is a warning, not a failure.
+  final empty = Directory.systemTemp.createTempSync('shard_tests');
+  try {
+    final here = testSeconds.keys.first;
+    Directory('${empty.path}/$here/test').createSync(recursive: true);
+    final gone = missingKeys(empty.path);
+    check(gone.length == testSeconds.length - 1 && !gone.contains(here),
+        'the entries that are not there: ${gone.length}');
+    final run = Process.runSync(
+      Platform.resolvedExecutable,
+      [File('.github/scripts/shard_tests.dart').absolute.path, '--missing'],
+      workingDirectory: empty.path,
+    );
+    check(run.exitCode == 0, 'a missing entry does not fail: ${run.exitCode}');
+    check(
+        '${run.stdout}'.contains(
+            '::warning::shard_times.dart lists ${gone.last}, which is not here.'),
+        'a warning names the entry: ${run.stdout}');
+  } finally {
+    empty.deleteSync(recursive: true);
+  }
+  check(ci.contains('dart .github/scripts/shard_tests.dart --missing'),
+      'the check step warns about missing entries');
+
   // The Test step's deadline leaves the job time to report a hang.
   final job = int.parse(RegExp(
           r'^  checks:[\s\S]*?^    timeout-minutes: (\d+)',

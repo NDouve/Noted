@@ -15,6 +15,11 @@
 // prints the package dirs of the shard: every packages/* and packages/boxes/*
 // that has a test/ dir.
 //
+//   dart shard_tests.dart --missing
+//
+// prints a warning line for each entry of the table that is not here (branches
+// differ, so it is never a failure).
+//
 // The slowest go first, each to the shard with the least to do so far, by the
 // times in shard_times.dart. The split depends on the names alone: it is the
 // same on every OS, and everything is in exactly one shard. CI compares the
@@ -60,6 +65,15 @@ int fileSeconds(String file) => testSeconds[file] ?? otherFileSeconds;
 
 int packageSeconds(String dir) => testSeconds[dir] ?? otherPackageSeconds;
 
+/// The table entries that are not under [root], the repository.
+List<String> missingKeys([String root = '.']) => [
+  for (final k in testSeconds.keys)
+    if (k.startsWith('test/')
+        ? !File('$root/app/$k').existsSync()
+        : !Directory('$root/$k/test').existsSync())
+      k,
+];
+
 /// The [items] of each of [shards] shards, each sorted. [busy] is what a shard
 /// has to do already.
 List<List<String>> deal(
@@ -98,8 +112,14 @@ List<String> packageShardOf(List<String> dirs, int shard, int shards) =>
     deal(dirs, shards, packageSeconds, busy: {0: onceSeconds})[shard - 1];
 
 void main(List<String> args) {
+  if (args.length == 1 && args[0] == '--missing') {
+    for (final k in missingKeys()) {
+      stdout.writeln('::warning::shard_times.dart lists $k, which is not here.');
+    }
+    return;
+  }
   if (args.length != 3) {
-    stderr.writeln('usage: shard_tests.dart <package dir>|--packages <shard> <shards>');
+    stderr.writeln('usage: shard_tests.dart <package dir>|--packages <shard> <shards>, or --missing');
     exitCode = 2;
     return;
   }

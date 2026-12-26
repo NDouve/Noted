@@ -170,6 +170,10 @@ jobs:
             exit 1
           fi
           echo "$(wc -l < "$RUNNER_TEMP/all-packages.txt") packages with tests, each in one shard"
+          # Once per OS: GitHub keeps only a few warnings of a step.
+          if [ "${{ matrix.shard }}" = packages-1 ]; then
+            dart .github/scripts/shard_tests.dart --missing
+          fi
 
       - name: Analyze
         if: matrix.shard == 'packages-1'
@@ -185,6 +189,7 @@ jobs:
           dart .github/scripts/test/ci_base_test.dart
           dart .github/scripts/test/shard_tests_test.dart
           dart .github/scripts/test/measure_shards_test.dart
+          bash .github/scripts/test/test_step_test.sh
           bash .github/scripts/test/retry_test.sh
           bash .github/scripts/test/retry_cancelled_mac_test.sh
 
@@ -286,7 +291,7 @@ jobs:
               jsonarg="$json"
               if command -v cygpath > /dev/null; then jsonarg=$(cygpath -m "$json"); fi
               code=0
-              # An app shard takes about 15 minutes on Windows, the largest
+              # An app shard takes up to 20 minutes on Windows, the largest
               # package 6.
               budget=900; [ "$dir" = app ] && budget=1800
               left=$((deadline - $(date +%s)))

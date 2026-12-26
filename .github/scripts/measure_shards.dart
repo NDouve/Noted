@@ -7,13 +7,13 @@
 // To renew it: save the logs of the Windows "Analyze and test" jobs of green
 // runs (gh api repos/<owner>/<repo>/actions/jobs/<id>/logs), then
 //
-//   dart .github/scripts/measure_shards.dart --from "runs 1, 2" <log>... [-- <log>...]
+//   dart .github/scripts/measure_shards.dart --from "runs 1, 2" <log>...
 //       > .github/scripts/shard_times.dart
 //
 // An input is a job log, or one package's test-*.log or test-*.json
-// (--file-reporter json) from the test-logs artifact. A time is the mean over
-// the inputs before the first "--" that have it; a file or package they lack
-// comes from the next group, and so on.
+// (--file-reporter json) from the test-logs artifact. A time is the largest
+// over the inputs that have it, so give runs of branches that differ: a file
+// that grew, or one only some branches have, isn't counted short.
 //
 // A package's time is from its group line to the next one (without group
 // lines, the last time of its test run). An app file's time is its share of
@@ -141,15 +141,13 @@ Times jsonTimes(Iterable<String> lines) {
   return out;
 }
 
-/// Each key's mean over the first of [groups] that has it.
-Times merged(List<List<Times>> groups) {
+/// Each key's largest time over [inputs].
+Times largest(List<Times> inputs) {
   final out = <String, double>{};
-  for (final group in groups) {
-    final seen = <String, List<double>>{};
-    for (final input in group) {
-      input.forEach((k, v) => (seen[k] ??= []).add(v));
-    }
-    seen.forEach((k, v) => out.putIfAbsent(k, () => v.reduce((a, b) => a + b) / v.length));
+  for (final input in inputs) {
+    input.forEach((k, v) {
+      if (v >= (out[k] ?? 0)) out[k] = v;
+    });
   }
   return out;
 }
@@ -187,22 +185,20 @@ String table(Times times, String from) {
 
 void main(List<String> args) {
   var from = 'unnamed inputs';
-  final groups = <List<Times>>[[]];
+  final inputs = <Times>[];
   for (var i = 0; i < args.length; i++) {
     if (args[i] == '--from' && i + 1 < args.length) {
       from = args[++i];
-    } else if (args[i] == '--') {
-      groups.add([]);
     } else {
       final lines = const LineSplitter().convert(
         utf8.decode(File(args[i]).readAsBytesSync(), allowMalformed: true),
       );
-      groups.last.add(args[i].endsWith('.json') ? jsonTimes(lines) : logTimes(lines));
+      inputs.add(args[i].endsWith('.json') ? jsonTimes(lines) : logTimes(lines));
     }
   }
-  final times = merged(groups);
+  final times = largest(inputs);
   if (times.isEmpty) {
-    stderr.writeln('usage: measure_shards.dart [--from <text>] <log or json>... [-- ...]');
+    stderr.writeln('usage: measure_shards.dart [--from <text>] <log or json>...');
     exit(2);
   }
   stdout.write(table(times, from));

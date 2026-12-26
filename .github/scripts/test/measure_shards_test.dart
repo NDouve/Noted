@@ -77,17 +77,14 @@ void main() {
   ]);
   check(package['packages/boxes/a'] == 7, 'a package stream: $package');
 
-  final times = merged([
-    [
-      {'test/one_test.dart': 20, 'packages/b': 10},
-      {'test/one_test.dart': 40},
-    ],
-    [
-      {'test/one_test.dart': 500, 'test/small_test.dart': 4},
-    ],
+  final times = largest([
+    {'test/one_test.dart': 20, 'packages/b': 10},
+    {'test/one_test.dart': 30, 'test/small_test.dart': 4},
+    {'test/one_test.dart': 25},
   ]);
-  check(times['test/one_test.dart'] == 30, 'the mean of the first group: $times');
-  check(times['test/small_test.dart'] == 4, 'the rest from the next: $times');
+  check(times['test/one_test.dart'] == 30, 'the largest time: $times');
+  check(times['test/small_test.dart'] == 4 && times['packages/b'] == 10,
+      'a key of one input: $times');
   final text = table(times, 'a test');
   check(text.contains("  'test/one_test.dart': 30,"), 'a slow file is listed');
   check(!text.contains('small_test'), 'a fast file is not');
