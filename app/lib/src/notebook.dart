@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_box_ai/noted_box_ai.dart' show AiUnsaved;
 import 'package:noted_box_flow/noted_box_flow.dart' show trackerOutOfDateReason, trackerStateWords;
 import 'package:noted_core/noted_core.dart';
 // ignore: implementation_imports -- the hidden test seam of the folder walk
@@ -16426,6 +16427,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       g.late = true;
       onLate?.call();
       aiAccess?.changed();
+      if (!_disposed) notifyListeners();
     }));
     _slowSaveTimers.add(timer);
     try {
@@ -16437,7 +16439,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       timer.cancel();
       _slowSaveTimers.remove(timer);
       _grants.remove(key);
-      if (g.late) aiAccess?.changed();
+      if (g.late) {
+        aiAccess?.changed();
+        if (!_disposed) notifyListeners();
+      }
     }
   }
 
@@ -17194,6 +17199,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool aiBoxSettingsLate(String boxId) {
     final c = _current;
     return c != null && (_grants['${c.page.id}/$boxId']?.late ?? false);
+  }
+
+  @override
+  ({Object? settings})? aiUnsavedBoxFile(String boxId) {
+    final c = _current;
+    return c == null || !_trouble.isTrouble || _trouble.pageId != c.page.id ? null : (settings: _settingsInFile(boxId));
+  }
+
+  /// What the closed-writes switch of the steward box [boxId] on the open page
+  /// says while it isn't saved; else null.
+  String? stewardClosedWritesUnsaved(String boxId) {
+    final c = _current;
+    if (c == null) return null;
+    bool on(Object? settings) => BoxSettings.read(settings)?.access?.closedWritesSwitch ?? false;
+    final shown = on(c.boxSettingsOf(boxId));
+    if (shown != on(_settledSettings(c, boxId))) return aiBoxSettingsLate(boxId) ? AiUnsaved.waiting.text : null;
+    final file = aiUnsavedBoxFile(boxId);
+    return file != null && shown != on(file.settings) ? AiUnsaved.inForceHere.text : null;
   }
 
   @override
@@ -18832,6 +18855,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (s == _trouble) return;
     _trouble = s;
     if (!_disposed) notifyListeners();
+    // An AI box says which of its settings isn't saved.
+    aiAccess?.changed();
   }
 
   // Sets the bar after a failed save, by what became of the edits.

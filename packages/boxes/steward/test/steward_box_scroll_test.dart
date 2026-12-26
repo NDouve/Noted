@@ -13,6 +13,14 @@ class _Actions implements StewardActions {
   bool closedWrites = false;
   String? moved;
 
+  final ValueNotifier<String?> unsaved = ValueNotifier(null);
+
+  @override
+  String? closedWritesUnsaved(String boxId) => unsaved.value;
+
+  @override
+  Listenable get changes => unsaved;
+
   @override
   String? movedToBinderSettings(String boxId) => moved;
 
@@ -157,6 +165,27 @@ void main() {
     await t.pump();
     expect(actions.closedWrites, isTrue);
   });
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('text at ${scale}x: the closed-writes switch is marked for as long as it is not saved', (t) async {
+      t.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      final semantics = t.ensureSemantics();
+      final actions = await show(t);
+      final mark = find.byKey(const ValueKey('steward-closed-unsaved'));
+      expect(mark, findsNothing);
+      actions.unsaved.value = 'Not saved yet, so not in force.';
+      await t.pump(const Duration(minutes: 5));
+      expect(mark, findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('steward-closed-switch')), matching: mark), findsOneWidget);
+      expect(t.getSemantics(mark).flagsCollection.isLiveRegion, isTrue);
+      expect(t.takeException(), isNull);
+      actions.unsaved.value = null;
+      await t.pump();
+      expect(mark, findsNothing);
+      semantics.dispose();
+    });
+  }
 
   testWidgets('a box whose settings moved to Binder settings shows only that', (t) async {
     await show(t, moved: 'Moved to Binder settings');

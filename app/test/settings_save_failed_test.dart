@@ -18,6 +18,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/settings_take_back.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted_box_ai/noted_box_ai.dart' show AiUnsaved;
 import 'package:noted_canvas/noted_canvas.dart' show CanvasController;
 import 'package:noted_core/noted_core.dart';
 
@@ -594,13 +595,27 @@ void main() {
         expect(access().closedWritesSwitch, isFalse);
         await recover();
       }
-      await w.nb.setStewardClosedWrites(box, true);
+      final hang = w.binderStore.hanging = Completer<void>();
+      final on = w.nb.setStewardClosedWrites(box, true);
+      expect(w.nb.stewardClosedWritesUnsaved(box), isNull, reason: 'a save that is quick says nothing');
+      var heard = 0;
+      void hear() => heard += w.nb.stewardClosedWritesUnsaved(box) == null ? 0 : 1;
+      w.nb.addListener(hear);
+      await realIoUntil(() => heard > 0, 'the switch to be said not to be saved');
+      w.nb.removeListener(hear);
+      expect(w.nb.stewardClosedWritesUnsaved(box), AiUnsaved.waiting.text);
+      w.binderStore.hanging = null;
+      hang.complete();
+      await on;
+      expect(w.nb.stewardClosedWritesUnsaved(box), isNull);
       expect(access().closedWritesSwitch, isTrue);
 
       fail();
       expect(await w.told(() => w.nb.setStewardClosedWrites(box, false)), lost ? settingsUnsureText : settingsNotYetText);
       expect(access().closedWritesSwitch, isFalse);
+      if (!lost) expect(w.nb.stewardClosedWritesUnsaved(box), AiUnsaved.inForceHere.text);
       await recover();
+      expect(w.nb.stewardClosedWritesUnsaved(box), isNull);
 
       fail();
       expect(await w.told(() => w.nb.revokeSteward(box, code)), lost ? settingsUnsureText : settingsNotYetText);
@@ -740,6 +755,47 @@ void main() {
       final access = w.accessIn(w.saved(w.box));
       expect([for (final c in access.codes) if (!access.revoked.contains(c.id)) c.label], ['a']);
     });
+
+    for (final fail in [true, false]) {
+      test('what the dialogs say is not saved, until it ${fail ? 'fails' : 'lands'}, is what is not in force', () async {
+        final connect = w.told(() => w.service.connect(w.box, role: AiCodeRole.writer, label: 'second'));
+        final waits = w.accessIn(w.shown(w.box)).codes.last.id;
+        expect(w.service.unsaved(w.box).codes, {waits}, reason: 'at once');
+        expect(await w.write(), isFalse, reason: 'the present Writer is refused meanwhile');
+        end(fail: fail);
+        expect(await connect, fail ? _notSaved : isNull);
+        expect(w.service.unsaved(w.box).codes, isEmpty);
+        w.store.failing = false;
+        await w.nb.retrySave();
+        expect(await w.write(), fail, reason: 'and stays the Writer if it fails');
+        w.store.failing = fail;
+
+        final next = w.store.hanging = Completer<void>();
+        final full = w.told(() => w.service.setWriterPermission(w.box, AiWriterPermission.full));
+        expect(w.service.unsaved(w.box).permission, isNull, reason: 'a save that is quick says nothing');
+        await realIoUntil(() => w.service.waiting(w.box) != null, 'the change to be said to be late');
+        expect(w.service.unsaved(w.box).permission, AiUnsaved.waiting);
+        final ask = w.told(() => w.service.setAskBeforeWrite(w.box, true));
+        expect(await ask, settingsNotYetText);
+        final now = w.service.unsaved(w.box);
+        expect((now.permission, now.ask, now.closed), (AiUnsaved.waiting, AiUnsaved.inForceHere, null));
+        w.store.hanging = null;
+        next.complete();
+        expect(await full, fail ? _notSaved : isNull);
+        final after = w.service.unsaved(w.box);
+        expect((after.permission, after.ask), (null, fail ? AiUnsaved.inForceHere : null));
+        w.store.failing = false;
+        var heard = 0;
+        void hear() => heard++;
+        w.service.addListener(hear);
+        await w.nb.retrySave();
+        await w.nb.flush();
+        final last = w.service.unsaved(w.box);
+        expect((last.permission, last.ask, last.closed), (null, null, null));
+        if (fail) expect(heard, greaterThan(0), reason: 'an open dialog shows it');
+        w.service.removeListener(hear);
+      });
+    }
 
     for (final fail in [true, false]) {
       test('the old Writer revoked during a Connect that is ${fail ? 'not ' : ''}saved: it stays revoked', () async {

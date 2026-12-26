@@ -83,6 +83,11 @@ class FakeAccess extends ChangeNotifier implements AiBoxAccess {
   @override
   String? waiting(String boxId) => late;
 
+  AiUnsavedSettings unsavedNow = aiAllSaved;
+
+  @override
+  AiUnsavedSettings unsaved(String boxId) => unsavedNow;
+
   /// Aliases by code id, and the offer's saves and removals.
   final Map<String, List<String>> aliases = {};
   AiAliasOffer? offer;
@@ -667,6 +672,128 @@ void main() {
       expect(find.text('Not saved yet.'), findsNothing);
       expect(change('ai-ask-switch'), isNotNull);
       expect(on(AiWriterPermission.full), isTrue);
+    });
+
+    for (final scale in [1.0, 2.0]) {
+      testWidgets('text at ${scale}x: a refusal and why controls are off stay in sight beside every control, and are announced', (t) async {
+        final semantics = t.ensureSemantics();
+        const refused = "Another change to this box isn't saved yet, so this one wasn't made. Try again once it is saved.";
+        const late = "Noted hasn't been able to save the last change to this box yet. It keeps trying.";
+        // Wide enough for the box's own header at this size.
+        await pump(t, pageOf([aiRecord('a', [para('x')]).withBounds(const Bounds(20, 100, 900, 96))]));
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        t.view.physicalSize = const Size(1000, 800);
+        access
+          ..codes.add(codeOf('w0'.padRight(16, '0'), 'a', label: 'First chat'))
+          ..changeError = const AiBoxAccessException(refused);
+        await t.tap(k('ai-box-connections'));
+        await t.pumpAndSettle();
+        final screen = t.getRect(find.byType(AlertDialog));
+        void inSight(String key) {
+          final r = t.getRect(k(key));
+          expect(r.top >= screen.top && r.bottom <= t.getRect(k('ai-connections-close')).top, isTrue, reason: '$key at $r');
+          // Not under what scrolls: a tap there reaches it.
+          expect(k(key).hitTestable(at: Alignment.topLeft), findsOneWidget, reason: key);
+          expect(t.getSemantics(k(key)).flagsCollection.isLiveRegion, isTrue, reason: key);
+        }
+
+        for (final (key, about) in [
+          ('ai-permission-full', 'Writer permission: Full'),
+          ('ai-ask-switch', 'Ask before each write'),
+          ('ai-closed-switch', 'Allow writes while Noted is closed'),
+        ]) {
+          await t.ensureVisible(k(key));
+          await t.pumpAndSettle();
+          await t.tap(k(key));
+          await t.pumpAndSettle();
+          expect(t.widget<Text>(k('ai-change-error')).data, refused);
+          inSight('ai-change-error');
+          final message = find.ancestor(of: k('ai-change-error'), matching: find.byType(Column)).first;
+          expect(find.descendant(of: message, matching: find.text(about)), findsOneWidget, reason: 'the change it is about');
+        }
+        access
+          ..late = late
+          ..change();
+        await t.pumpAndSettle();
+        for (final key in ['ai-permission-append', 'ai-closed-switch']) {
+          await t.ensureVisible(k(key));
+          await t.pumpAndSettle();
+          inSight('ai-change-error');
+        }
+        // Why each is off is said beside it, too.
+        expect(t.widget<Text>(k('ai-note-full')).data, 'It can be chosen once the last change is saved.');
+        expect(t.widget<Text>(k('ai-note-closed')).data, 'It can be turned on once the last change is saved.');
+        expect(k('ai-waiting'), findsOneWidget);
+        expect(t.takeException(), isNull);
+        semantics.dispose();
+      });
+    }
+
+    testWidgets('only what is in force is said to be: a wider choice that waits, and a narrower one', (t) async {
+      final waits = codeOf('n0'.padRight(16, '0'), 'a', label: 'Second chat');
+      access
+        ..codes.add(waits)
+        ..permission['a'] = AiWriterPermission.full
+        ..ask['a'] = true
+        ..late = 'Not saved.'
+        ..unsavedNow = (permission: AiUnsaved.waiting, ask: AiUnsaved.inForceHere, closed: null, codes: {waits.id});
+      await pump(t, pageOf([aiRecord('a', [para('x')])]));
+      await t.tap(k('ai-box-connections'));
+      await t.pumpAndSettle();
+      expect(t.widget<Text>(k('ai-note-full')).data, 'Not saved yet, so not in force.');
+      expect(t.widget<Text>(k('ai-note-ask')).data, 'In force here, not saved yet.');
+      expect(k('ai-note-closed'), findsNothing);
+      expect(t.widget<Text>(k('ai-waits-${waits.id}')).data, "Not saved yet, so it can't be used.");
+      expect(k('ai-approval-${waits.id}'), findsNothing);
+      access
+        ..late = null
+        ..unsavedNow = aiAllSaved
+        ..change();
+      await t.pump();
+      for (final key in ['ai-note-full', 'ai-note-ask', 'ai-waits-${waits.id}']) {
+        expect(k(key), findsNothing);
+      }
+    });
+
+    testWidgets('while a Connect waits for its save: the new chat is not connected, and the present Writer is named', (t) async {
+      final semantics = t.ensureSemantics();
+      access.codes.add(codeOf('w0'.padRight(16, '0'), 'a', label: 'First chat'));
+      await pump(t, pageOf([aiRecord('a', [para('x')])]));
+      final gate = access.gate = Completer<void>();
+      await toDetails(t, 'ai-role-writer');
+      await typeLabel(t, 'Second chat');
+      await t.tap(k('ai-connect-create'));
+      // As the app: the box holds the new code, and the old one is retired.
+      final waits = codeOf('n0'.padRight(16, '0'), 'a', label: 'Second chat');
+      access
+        ..codes[0] = access.codes[0].copyWith(revoked: DateTime.now().toUtc())
+        ..codes.add(waits)
+        ..unsavedNow = (permission: null, ask: null, closed: null, codes: {waits.id})
+        ..change();
+      await t.pump();
+      expect(t.widget<Text>(k('ai-writer-warning')).data, contains('(First chat)'));
+      access
+        ..late = 'Not saved.'
+        ..change();
+      await t.pump();
+      expect(k('ai-writer-warning'), findsNothing);
+      expect(
+        t.widget<Text>(k('ai-not-connected')).data,
+        "\"Second chat\" isn't connected yet. The present Writer (First chat) can't use this box meanwhile, and stays the Writer if the page can't be saved.",
+      );
+      for (final key in ['ai-not-connected', 'ai-waiting']) {
+        expect(t.getSemantics(k(key)).flagsCollection.isLiveRegion, isTrue, reason: key);
+      }
+      access
+        ..late = null
+        ..codes.clear()
+        ..unsavedNow = aiAllSaved;
+      gate.complete();
+      await t.pumpAndSettle();
+      await t.tap(k('ai-code-done'));
+      await t.pumpAndSettle();
+      semantics.dispose();
     });
 
     testWidgets('the connections closed while a change is saved: that it failed is told', (t) async {

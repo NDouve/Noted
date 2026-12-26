@@ -9,6 +9,7 @@ import 'package:noted_core/noted_core.dart';
 import 'ai_alias_offer.dart';
 import 'ai_box_access.dart';
 import 'ai_code_dialog.dart';
+import 'ai_dialog_body.dart';
 import 'ai_focus_ring.dart';
 
 /// Box header → Connect a chat: choose Writer or Reader, name the connection
@@ -56,6 +57,10 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
   bool _busy = false;
   String? _error;
 
+  // While a code is made: its label, and the Writer it is to replace.
+  String _asked = '';
+  AiCode? _replaces;
+
   // The code, only while it is on screen; Noted keeps just its hash.
   String? _code;
   String _codeLabel = '';
@@ -88,13 +93,15 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
   Future<void> _create() async {
     final label = _label.text.trim();
     if (label.isEmpty || _busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
     // The names of the Writer this code retires, read before it is issued: issuing
     // retires the old Writer, and Noted removes its aliases then.
     final retiring = _role == AiCodeRole.writer ? _currentWriter() : null;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _asked = label;
+      _replaces = retiring;
+    });
     final names = retiring == null ? const <String>[] : widget.access.aliasNames(retiring.id);
     final role = _role;
     final navigator = Navigator.of(context);
@@ -149,9 +156,11 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
     Navigator.pop(context);
   }
 
+  // Not a code that waits for its save: it isn't connected yet.
   AiCode? _currentWriter() {
+    final waits = widget.access.unsaved(widget.boxId).codes;
     for (final c in widget.access.connections(widget.boxId)) {
-      if (c.role == AiCodeRole.writer && !c.isRevoked) return c;
+      if (c.role == AiCodeRole.writer && !c.isRevoked && !waits.contains(c.id)) return c;
     }
     return null;
   }
@@ -233,15 +242,29 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
     final m = NotedMetrics.of(context);
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
-    final writer = _role == AiCodeRole.writer ? _currentWriter() : null;
     final isWriter = _role == AiCodeRole.writer;
+    final writer = !isWriter ? null : _busy ? _replaces : _currentWriter();
+    final named = writer == null || writer.label.isEmpty ? '' : ' (${writer.label})';
     final problem = widget.access.problem;
     final waiting = widget.access.waiting(widget.boxId);
+    // The present Writer is refused from the start, and comes back when the page
+    // can't be saved.
+    final waitsText = !_busy || waiting == null
+        ? null
+        : '"$_asked" isn\'t connected yet.'
+              '${writer == null ? '' : ' The present Writer$named can\'t use this box meanwhile, and stays the Writer if the page can\'t be saved.'}';
     return AlertDialog(
       title: Text(isWriter ? 'Connect a Writer' : 'Connect a Reader'),
       content: SizedBox(
         width: 440,
-        child: SingleChildScrollView(
+        child: AiDialogBody(
+          cueKey: const ValueKey('ai-connect-cue'),
+          messages: [
+            if (problem != null) (key: 'ai-problem', about: null, text: problem, isError: true),
+            if (_error != null) (key: 'ai-error', about: null, text: _error!, isError: true),
+            if (waiting != null) (key: 'ai-waiting', about: null, text: waiting, isError: false),
+            if (waitsText != null) (key: 'ai-not-connected', about: null, text: waitsText, isError: false),
+          ],
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -273,7 +296,7 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
                     ),
                 ],
               ),
-              if (writer != null) ...[
+              if (writer != null && waitsText == null) ...[
                 SizedBox(height: m.space4),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -282,38 +305,13 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
                     SizedBox(width: m.space2),
                     Expanded(
                       child: Text(
-                        'This box already has a Writer'
-                        '${writer.label.isEmpty ? '' : ' (${writer.label})'}. '
+                        'This box already has a Writer$named. '
                         'It stops working when you connect this one.',
                         key: const ValueKey('ai-writer-warning'),
                         style: text.bodySmall,
                       ),
                     ),
                   ],
-                ),
-              ],
-              if (problem != null) ...[
-                SizedBox(height: m.space2),
-                Text(
-                  problem,
-                  key: const ValueKey('ai-problem'),
-                  style: TextStyle(color: scheme.error),
-                ),
-              ],
-              if (waiting != null) ...[
-                SizedBox(height: m.space2),
-                Text(
-                  waiting,
-                  key: const ValueKey('ai-waiting'),
-                  style: text.bodySmall,
-                ),
-              ],
-              if (_error != null) ...[
-                SizedBox(height: m.space2),
-                Text(
-                  _error!,
-                  key: const ValueKey('ai-error'),
-                  style: TextStyle(color: scheme.error),
                 ),
               ],
             ],

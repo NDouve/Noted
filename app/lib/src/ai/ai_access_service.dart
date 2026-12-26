@@ -116,6 +116,11 @@ abstract interface class AiBoxSettingsHost {
   /// save. The service's listeners are told when that changes.
   bool aiBoxSettingsLate(String boxId);
 
+  /// The settings of box [boxId] in the open page's file, while the page can't be
+  /// saved; null when it isn't in trouble. The service's listeners are told when
+  /// that changes.
+  ({Object? settings})? aiUnsavedBoxFile(String boxId);
+
   /// Whether the app is issuing a Writer code for a box with this id at a
   /// steward's request (on any page): every change to it answers busy meanwhile.
   bool aiBoxIssuing(String boxId);
@@ -1008,6 +1013,28 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
 
   @override
   String? waiting(String boxId) => boxSettingsHost?.aiBoxSettingsLate(boxId) ?? false ? settingsLateText : null;
+
+  @override
+  AiUnsavedSettings unsaved(String boxId) {
+    final host = boxSettingsHost;
+    final shown = _open(boxId)?.access;
+    if (host == null || shown == null) return aiAllSaved;
+    AiAccessSettings of(Object? settings) => BoxSettings.read(settings)?.access ?? const AiAccessSettings({});
+    final settled = of(host.aiSettledBoxSettings(boxId));
+    final file = host.aiUnsavedBoxFile(boxId);
+    final late = host.aiBoxSettingsLate(boxId);
+    AiUnsaved? stands(Object Function(AiAccessSettings s) value) {
+      if (value(shown) != value(settled)) return late ? AiUnsaved.waiting : null;
+      return file != null && value(shown) != value(of(file.settings)) ? AiUnsaved.inForceHere : null;
+    }
+
+    return (
+      permission: stands((s) => s.writerPermission),
+      ask: stands((s) => s.askBeforeWrite),
+      closed: stands((s) => s.closedWrites),
+      codes: {for (final c in shown.codes) c.id}.difference({for (final c in settled.codes) c.id}),
+    );
+  }
 
   /// Issues a code for [boxId]: the code, with the key's hash only, goes into
   /// the box's settings (0239) through an outside-undo commit, and the code is

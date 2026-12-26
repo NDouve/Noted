@@ -748,6 +748,9 @@ class _FlakyHost implements AiBoxSettingsHost {
   bool aiBoxSettingsLate(String boxId) => inner.aiBoxSettingsLate(boxId);
 
   @override
+  ({Object? settings})? aiUnsavedBoxFile(String boxId) => inner.aiUnsavedBoxFile(boxId);
+
+  @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);
 }
 
@@ -813,6 +816,9 @@ class _HoldHost implements AiBoxSettingsHost {
 
   @override
   bool aiBoxSettingsLate(String boxId) => inner.aiBoxSettingsLate(boxId);
+
+  @override
+  ({Object? settings})? aiUnsavedBoxFile(String boxId) => inner.aiUnsavedBoxFile(boxId);
 
   @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);

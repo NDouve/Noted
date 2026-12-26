@@ -18,6 +18,26 @@ class AiBoxAccessException implements Exception {
   String toString() => message;
 }
 
+/// How a choice on screen stands while the box's page isn't saved.
+enum AiUnsaved {
+  /// It lets more in, and counts only once the page is saved.
+  waiting('Not saved yet, so not in force.'),
+
+  /// It is what counts here, and the page's file still has another.
+  inForceHere('In force here, not saved yet.');
+
+  const AiUnsaved(this.text);
+
+  /// What is said beside the control.
+  final String text;
+}
+
+/// What of a box's settings isn't saved (null: saved), and the ids of the codes
+/// that wait for their save.
+typedef AiUnsavedSettings = ({AiUnsaved? permission, AiUnsaved? ask, AiUnsaved? closed, Set<String> codes});
+
+const AiUnsavedSettings aiAllSaved = (permission: null, ask: null, closed: null, codes: {});
+
 /// What an AI box needs from the app to manage its own connections (per-box
 /// codes, run 2026-11-01-02). The app implements it over its local
 /// `ai-access.json` store and activity log and hands it to `AiModule`'s
@@ -86,6 +106,10 @@ abstract class AiBoxAccess implements Listenable {
   /// save, else null. Until it ends no other such change is made.
   String? waiting(String boxId);
 
+  /// What of the settings of [boxId] isn't saved: a code that waits at once, the
+  /// others once the save fails or takes long.
+  AiUnsavedSettings unsaved(String boxId);
+
   /// A short message when the store can't be read right now, else null.
   String? get problem;
 }
@@ -142,6 +166,9 @@ final class NoAiBoxAccess extends ChangeNotifier implements AiBoxAccess {
 
   @override
   String? waiting(String boxId) => null;
+
+  @override
+  AiUnsavedSettings unsaved(String boxId) => aiAllSaved;
 
   @override
   String? get problem => null;
