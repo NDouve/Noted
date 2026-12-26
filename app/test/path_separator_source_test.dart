@@ -39,6 +39,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/source_scan.dart';
+
 const _self = 'app/test/path_separator_source_test.dart';
 
 /// Hits that stay: the file, and text of the line. The lib/ ones are still to
@@ -76,7 +78,6 @@ const _known = <({String file, String text, String why})>[
   ),
 ];
 
-typedef _Literal = ({int start, int end, bool raw, String body});
 typedef _Hit = ({int line, String text, String rule});
 
 /// What stands before [at]: enough of it for the patterns below, and cheap in a
@@ -84,100 +85,16 @@ typedef _Hit = ({int line, String text, String rule});
 String _before(String code, int at) =>
     code.substring(at < 400 ? 0 : at - 400, at).trimRight();
 
-/// [source] with comments and the text of strings blanked (quotes and the code
-/// inside `${}` stay), and its string literals.
-(String, List<_Literal>) _lex(String source) {
-  final out = source.split('');
-  final literals = <_Literal>[];
-  void blank(int from, int to) {
-    for (var i = from; i < to && i < out.length; i++) {
-      if (out[i] != '\n' && out[i] != '\r') out[i] = ' ';
-    }
-  }
-
-  late int Function(int, bool) code;
-  int string(int i, bool raw) {
-    final q = source.startsWith(source[i] * 3, i) ? source[i] * 3 : source[i];
-    final start = raw ? i - 1 : i;
-    var j = i + q.length;
-    final open = j;
-    var from = j;
-    while (j < source.length && !source.startsWith(q, j)) {
-      if (!raw && source[j] == r'\') {
-        j += 2;
-      } else if (!raw && source.startsWith(r'${', j)) {
-        blank(from, j);
-        j = code(j + 2, true);
-        from = j;
-      } else {
-        j++;
-      }
-    }
-    blank(from, j);
-    literals.add((
-      start: start,
-      end: j + q.length,
-      raw: raw,
-      body: source.substring(open, j.clamp(open, source.length)),
-    ));
-    return j + q.length;
-  }
-
-  code = (int i, bool interpolation) {
-    var depth = 0;
-    while (i < source.length) {
-      final c = source[i];
-      if (source.startsWith('//', i)) {
-        var end = source.indexOf('\n', i);
-        if (end < 0) end = source.length;
-        blank(i, end);
-        i = end;
-      } else if (source.startsWith('/*', i)) {
-        var end = source.indexOf('*/', i + 2);
-        end = end < 0 ? source.length : end + 2;
-        blank(i, end);
-        i = end;
-      } else if (c == "'" || c == '"') {
-        final raw =
-            i > 0 &&
-            source[i - 1] == 'r' &&
-            (i == 1 || !RegExp(r'[A-Za-z0-9_$]').hasMatch(source[i - 2]));
-        i = string(i, raw);
-      } else if (c == '{') {
-        depth++;
-        i++;
-      } else if (c == '}') {
-        if (interpolation && depth == 0) return i + 1;
-        depth--;
-        i++;
-      } else {
-        i++;
-      }
-    }
-    return i;
-  };
-  code(0, false);
-  literals.sort((a, b) => a.start - b.start);
-  return (out.join(), literals);
-}
-
-String _value(_Literal l) => l.raw
-    ? l.body
-    : l.body.replaceAllMapped(
-        RegExp(r'\\(.)'),
-        (m) => const {'n': '\n', 'r': '\r', 't': '\t'}[m[1]] ?? m[1]!,
-      );
-
 /// Whether a pattern written as [parts] (adjacent literals) holds escapes '/'
 /// where a backslash was meant too.
-bool _slashOnly(List<_Literal> parts) {
+bool _slashOnly(List<Literal> parts) {
   // In a string that isn't raw, `\/` is just '/'.
   if (parts.any(
     (l) => !l.raw && RegExp(r'(?<!\\)(\\\\)*\\/').hasMatch(l.body),
   )) {
     return true;
   }
-  final p = parts.map(_value).join();
+  final p = parts.map(literalValue).join();
   return RegExp(r'^\\/[+*?]?$').hasMatch(p) || _slashClass(p);
 }
 
@@ -258,7 +175,7 @@ String _statement(String source, String code, int at) {
 }
 
 List<_Hit> _scan(String source, {required bool test, bool constants = true}) {
-  final (code, literals) = _lex(source);
+  final (code, literals) = lexDart(source);
   final hits = <_Hit>[];
   void add(int at, String rule) {
     final line = '\n'.allMatches(source.substring(0, at)).length;
@@ -295,7 +212,7 @@ List<_Hit> _scan(String source, {required bool test, bool constants = true}) {
       continue;
     }
     if (!test) continue;
-    final value = _value(l);
+    final value = literalValue(l);
     final split = RegExp(
       r'(\w+)[!?]?\.path\)?[!?]?\.(split|lastIndexOf|indexOf)\($',
     ).firstMatch(before);
@@ -324,17 +241,6 @@ List<_Hit> _scan(String source, {required bool test, bool constants = true}) {
     }
   }
   return hits;
-}
-
-Iterable<Directory> _packages(Directory root) sync* {
-  yield Directory('${root.path}/app');
-  for (final parent in ['packages', 'packages/boxes']) {
-    for (final d in Directory(
-      '${root.path}/$parent',
-    ).listSync().whereType<Directory>()) {
-      if (File('${d.path}/pubspec.yaml').existsSync()) yield d;
-    }
-  }
 }
 
 void main() {
@@ -418,7 +324,7 @@ void main() {
     var files = 0;
     final walked = <String>[];
     final dirs = [
-      for (final package in _packages(root))
+      for (final package in repositoryPackages(root))
         for (final top in ['lib', 'test', 'integration_test', 'bin'])
           Directory('${package.path}/$top'),
       Directory('${root.path}/.github/scripts'),
