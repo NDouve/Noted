@@ -18,6 +18,7 @@ import 'support/held_file.dart';
 import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 
 NotedPage _page(String id, String title) =>
     NotedPage.create(PageMeta.create(id: id, title: title, order: 0));
@@ -1946,7 +1947,7 @@ void main() {
       expect(await s.writeLandedMark(e, settle), LandedMarkOutcome.published);
       final text = e.file.readAsStringSync();
       expect(await s.writeLandedMark(e, null), LandedMarkOutcome.published);
-      final sent = loseNextPublish((to) => to == e.file.path, Lost.replaced, saysTaken: true, newer: (_) => text);
+      final sent = loseNextPublish(isAt(e.file.path), Lost.replaced, saysTaken: true, newer: (_) => text);
       expect(await s.writeLandedMark(e, done), LandedMarkOutcome.failed);
       expect(sent, hasLength(1));
       expect(e.file.readAsStringSync(), text);
@@ -1955,7 +1956,7 @@ void main() {
     for (final (lost, saysTaken) in [(Lost.landed, false), (Lost.landed, true), (Lost.notLanded, false)]) {
       test('a mark whose publish ${lost.name}, ${saysTaken ? 'says taken' : 'throws'}: there once', () async {
         final (_, e) = await one();
-        final sent = loseNextPublish((to) => to == e.file.path, lost, saysTaken: saysTaken);
+        final sent = loseNextPublish(isAt(e.file.path), lost, saysTaken: saysTaken);
         expect(await store().writeLandedMark(e, settle), LandedMarkOutcome.published);
         expect(sent, hasLength(lost == Lost.landed ? 1 : 2));
         final l = await store().list();
@@ -1975,7 +1976,7 @@ void main() {
       var publishes = 0;
       nonLinkPublisher = (from, to, hook, {retainLink = false}) {
         hook?.call();
-        final file = to == e.file.path && !from.contains('.cas-');
+        final file = samePath(to, e.file.path) && !from.contains('.cas-');
         if (file) publishes++;
         if (File(to).existsSync()) return false;
         File(from).renameSync(to);
@@ -2019,8 +2020,8 @@ void main() {
         }
 
         addTearDown(() => debugBeforeCompare = debugAfterMoveAside = null);
-        debugBeforeCompare = (t) => t == e.file.path ? replace('compared') : null;
-        debugAfterMoveAside = (t) async => t == e.file.path ? replace('moved') : null;
+        debugBeforeCompare = (t) => samePath(t, e.file.path) ? replace('compared') : null;
+        debugAfterMoveAside = (t) async => samePath(t, e.file.path) ? replace('moved') : null;
         // As the notebook's guard: what holds edits nothing else has stays.
         final s = store(hook: (p) async => replace(p))
           ..mayGo = (going, by, others, looks) async => () => !going.page.contains('theirs');
@@ -2926,7 +2927,7 @@ void main() {
         test('it vanishes while the folder is read: unknown', () async {
           final f = await make();
           storedReadObserver = (p) {
-            if (p == f.path && f.existsSync()) f.deleteSync();
+            if (samePath(p, f.path) && f.existsSync()) f.deleteSync();
           };
           final r = await scan();
           expect(r.unknown, isTrue);
@@ -2935,7 +2936,7 @@ void main() {
         test('another file appears while it is read: unknown', () async {
           final f = await make();
           storedReadObserver = (p) {
-            if (p == f.path) File('${dir.path}${sep}late.entry').writeAsStringSync('{}');
+            if (samePath(p, f.path)) File('${dir.path}${sep}late.entry').writeAsStringSync('{}');
           };
           final r = await scan();
           expect(r.unavailable, contains(dir.path));

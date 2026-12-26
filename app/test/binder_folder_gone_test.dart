@@ -13,6 +13,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 
 void main() {
   late Directory root;
@@ -426,12 +427,10 @@ base class _PublishBeforeWatch extends IOOverrides {
 
   static final IOOverrides _plain = _Plain();
 
-  static String _norm(String p) => p.replaceAll(r'\', '/').toLowerCase();
-
   @override
   Directory createDirectory(String p) {
     final real = IOOverrides.runWithIOOverrides(() => Directory(p), _plain);
-    return _norm(p) == _norm(path) ? _WatchHook(real, beforeWatch) : real;
+    return samePath(p, path) ? _WatchHook(real, beforeWatch) : real;
   }
 }
 

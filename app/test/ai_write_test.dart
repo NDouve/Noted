@@ -26,6 +26,7 @@ import 'support/raw_fields.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart' show realIoScale;
 
+import 'support/same_path.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied, until;
 
 /// A box type that takes AI writes: `{"by": code id|null, "text": text}`.
@@ -2082,7 +2083,7 @@ void main() {
             expect((r as AiLinkError).code, AiLinkCode.busy, reason: r.message);
             expect(r.message, contains('still downloading'));
             expect(reads, isEmpty, reason: 'nothing was read after the eviction');
-            expect(asked.map((p) => p.replaceAll(r'\', '/')), contains(file.path.replaceAll(r'\', '/')));
+            expect(asked, contains(isPath(file.path)));
             expect(stub ? stubFile.readAsStringSync() : file.readAsStringSync(), before, reason: 'nothing was written');
             expect(stub ? file.existsSync() : true, stub ? isFalse : isTrue);
             // Back again: the next write goes through.
@@ -3523,7 +3524,7 @@ void main() {
         expect(ai.readAsBytesSync(), aiBytes);
         final files = entryFiles();
         expect(files, hasLength(2));
-        final user = files.firstWhere((f) => f.path != ai.path);
+        final user = files.firstWhere((f) => !samePath(f.path, ai.path));
         expect(readPage(jsonDecode(user.readAsStringSync())['page'] as String).meta.title, 'mine');
         expect(jsonDecode(user.readAsStringSync()).containsKey('ai'), isFalse);
         expect(reasons(t.nb), ['withdrawn']);
@@ -3543,7 +3544,7 @@ void main() {
         expect(ai.readAsBytesSync(), aiBytes);
         final files = entryFiles();
         expect(files, hasLength(2), reason: 'the session entry is beside the AI entry');
-        final user = files.firstWhere((f) => f.path != ai.path);
+        final user = files.firstWhere((f) => !samePath(f.path, ai.path));
         expect(readPage(jsonDecode(user.readAsStringSync())['page'] as String).nodes.length, 2);
         expect(t.nb.trouble.kind, isNot(TroubleKind.recoveryFailing), reason: 'the keep was not refused');
       });
@@ -3563,7 +3564,7 @@ void main() {
         final files = entryFiles();
         expect(files, hasLength(2));
         expect(userEntry.readAsBytesSync(), userBytes, reason: 'the user entry is not folded or replaced');
-        final ai = files.firstWhere((f) => f.path != userEntry.path);
+        final ai = files.firstWhere((f) => !samePath(f.path, userEntry.path));
         expect(jsonDecode(ai.readAsStringSync())['ai']['code'], t.codeId);
         expect(readPage(jsonDecode(ai.readAsStringSync())['page'] as String).meta.title, isNot('mine'));
       });
@@ -4836,8 +4837,8 @@ void main() {
         ai: origin,
       );
       await replay(t.nb);
-      final waiting = entryFiles().where((f) => f.path != held.path).single;
-      expect(jsonDecode(waiting.readAsStringSync())['folder'], folder.path, reason: 'it waits behind the held entry');
+      final waiting = entryFiles().where((f) => !samePath(f.path, held.path)).single;
+      expect(jsonDecode(waiting.readAsStringSync())['folder'], isPath(folder.path), reason: 'it waits behind the held entry');
       t.nb.questioner = (q, title) async => true;
 
       expect(await t.nb.deleteHeldAiWrite(t.nb.heldAiWrites.single.gen), isTrue);
@@ -4848,7 +4849,7 @@ void main() {
         final files = entryFiles();
         if (files.length != 1) return false;
         try {
-          return jsonDecode(files.single.readAsStringSync())['folder'] != folder.path;
+          return !samePath(jsonDecode(files.single.readAsStringSync())['folder'] as String, folder.path);
         } on FileSystemException {
           return false;
         }
@@ -6267,7 +6268,7 @@ void main() {
           final t = await page(closed);
           final path = fileOf(t.a).path;
           final sent = loseNextPublish(
-            (to) => to == path,
+            isAt(path),
             Lost.replaced,
             saysTaken: saysTaken,
             newer: (mine) {
@@ -6300,7 +6301,7 @@ void main() {
         test('${closed ? 'closed' : 'open'} page: the publish ${lost.name}, ${saysTaken ? 'said taken' : 'threw'}: one copy, and the same id again is a duplicate', () async {
           final t = await page(closed);
           final path = fileOf(t.a).path;
-          final sent = loseNextPublish((to) => to == path, lost, saysTaken: saysTaken);
+          final sent = loseNextPublish(isAt(path), lost, saysTaken: saysTaken);
           expectLanded(await append(t.nb, t.code));
           expect(sent, hasLength(lost == Lost.landed ? 1 : 2));
           keepAnswers();
@@ -6924,14 +6925,11 @@ base class _StoppedPath extends IOOverrides {
   final void Function() onAsk;
   bool stopped = false;
 
-  // The app joins a path with the platform's separator, a test with '/'.
-  bool _isIt(String p) => p.replaceAll('\\', '/') == path.replaceAll('\\', '/');
-
   int asked = 0, blocked = 0;
 
   @override
   Future<FileSystemEntityType> fseGetType(String p, bool followLinks) {
-    if (!stopped || !_isIt(p)) return super.fseGetType(p, followLinks);
+    if (!stopped || !samePath(p, path)) return super.fseGetType(p, followLinks);
     asked++;
     scheduleMicrotask(onAsk);
     return Completer<FileSystemEntityType>().future;
@@ -6939,7 +6937,7 @@ base class _StoppedPath extends IOOverrides {
 
   @override
   FileSystemEntityType fseGetTypeSync(String p, bool followLinks) {
-    if (stopped && _isIt(p)) blocked++;
+    if (stopped && samePath(p, path)) blocked++;
     return super.fseGetTypeSync(p, followLinks);
   }
 }
