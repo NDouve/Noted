@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'package:flutter/foundation.dart' show Listenable;
 import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_core/noted_core.dart' show StewardLevel;
 
@@ -34,6 +35,15 @@ class NotebookStewardActions implements StewardActions {
 
   @override
   Future<void> setClosedWrites(String boxId, bool value) => _nb.setStewardClosedWrites(boxId, value);
+
+  @override
+  String? closedWritesUnsaved(String boxId) => _nb.stewardClosedWritesUnsaved(boxId);
+
+  @override
+  bool closedWritesSaving(String boxId) => _nb.stewardClosedWritesSaving(boxId);
+
+  @override
+  Listenable get changes => _nb;
 
   @override
   String? movedToBinderSettings(String boxId) => _nb.stewardBoxMovedText(boxId);
