@@ -276,25 +276,49 @@ class PendingReconcile {
   String toString() => '$kind${cause == PendingCause.none ? '' : '/${cause.name}'} $ownedCopy ($reason) on ${triggers.map((t) => t.name).join('+')}, retries $retries, last $lastError';
 }
 
-/// A title the user typed that gave way to a newer version of the page
-/// ([Notebook.titleNotices]).
+/// How the page of a [TitleNotice] got the title it has.
+enum TitleCause {
+  /// From a newer version of the page.
+  elsewhere,
+
+  /// On this device: the user, or the AI, set it here.
+  here,
+
+  /// From edits that recovery had kept, over another title in the page's file.
+  /// Whose that one was is not known: the edits can be from before a restart.
+  keptEdits,
+}
+
+/// A title that gave way to another one ([Notebook.titleNotices]).
 class TitleNotice {
-  const TitleNotice({required this.pageId, required this.theirs, required this.ours, this.more});
+  const TitleNotice({required this.pageId, required this.theirs, required this.ours, this.more, this.cause = TitleCause.elsewhere});
 
   final String pageId;
 
-  /// The title the page has now, and the one the user typed, both whole.
+  /// The title the page has now, and the one that gave way (typed by the user, or
+  /// with [TitleCause.keptEdits] the one the page had), both whole.
   final String theirs;
   final String ours;
+  final TitleCause cause;
 
   /// What else gave way, as a sentence.
   final String? more;
 
   /// Both titles cut to a line or two.
-  String get message => [
-    'The title of "${Notebook._shortTitle(theirs, 40)}" was changed elsewhere. Yours was "${Notebook._shortTitle(ours, 80)}".',
-    ?more,
-  ].join(' ');
+  String get message {
+    final now = Notebook._shortTitle(theirs, 40), was = Notebook._shortTitle(ours, 80);
+    return [
+      switch (cause) {
+        TitleCause.elsewhere => 'The title of "$now" was changed elsewhere. Yours was "$was".',
+        TitleCause.here => 'The page has the title "$now" now. You had also typed "$was".',
+        TitleCause.keptEdits => 'The title is "$now" now. Before kept edits were saved, it was "$was".',
+      },
+      ?more,
+    ].join(' ');
+  }
+
+  /// The button that gives the page [ours].
+  String get action => cause == TitleCause.keptEdits ? 'Change back' : 'Use mine';
 }
 
 // How a compare-and-swap page write ended: whether it landed, the identity
@@ -1216,6 +1240,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     icloud?.onChanged = _cloudChanged;
     icloud?.onLanded = _cloudLanded;
     icloud?.onIssuesChanged = _notifyLoad;
+    settings?.onUnsaved = (message) {
+      if (!_notices.isClosed) _notices.add(message);
+    };
     // Held AI writes are checked again whenever the codes file changes.
     aiAccess?.addListener(_aiCodesChanged);
     // AI boxes keep their codes and Writer settings in their own records (0239).
@@ -1450,6 +1477,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return job();
   }
 
+  // The binder ids of the folders whose binder is being taken out of the list, or
+  // was: what the removal still writes goes only into that binder.
+  final Map<String, String> _removedIds = {};
+
   // G2, inside a turn at [s]'s folder: reads and parses its binder file. Throws
   // for another binder (and holds the folder) and, without holding it, for a
   // file that isn't there or can't be read now (the watcher decides). This
@@ -1473,7 +1504,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // missing (no hold; the watcher looks soon). [BinderVerdict.none]: nothing
   // to check (no recorded id, a pull-only or away folder).
   Future<BinderVerdict> _classifyLocked(BinderSection s) async {
-    final want = _binderIds[_key(s.path)];
+    // While the binder is being removed its id is in [_removedIds] only.
+    final want = _binderIds[_key(s.path)] ?? _removedIds[_key(s.path)];
     if (want == null || s.missing || _pullOnly(s.path)) return BinderVerdict.none;
     final file = _binderStore(Directory(s.path)).file;
     await syncHook?.call('binder-gate', file.path);
@@ -1870,7 +1902,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   final StreamController<TitleNotice> _titleNotices = StreamController<TitleNotice>.broadcast();
 
-  /// Titles the user typed that gave way to a newer version ([_tellGaveWay]).
+  /// Titles that gave way to another one ([_tellGaveWay], [_tellReplaced]).
   /// The notice holds the only copy: no other notice hides it.
   Stream<TitleNotice> get titleNotices => _titleNotices.stream;
 
@@ -1886,6 +1918,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (open() && _current!.readOnly) throw const NotebookException("The page can't be changed now, so its title was left as it is.");
     }
 
+    if (_folderAway(n.pageId)) throw _titleFolderAway;
     if (!open() && _loc[n.pageId] == null) return _titlePageGone;
     assertEditable();
     if (open()) {
@@ -1900,12 +1933,36 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return null;
     } on _TitleChanged catch (e) {
       if (e.title == n.ours) return null;
-      return (said: e.message, again: TitleNotice(pageId: n.pageId, theirs: e.title, ours: n.ours, more: n.more));
+      // The user's newest: an older title is not offered over it again.
+      if (_titlesHere[n.pageId]?.lastOrNull == (title: e.title, typed: true)) {
+        return (said: 'You have since given the page the title "${_shortTitle(e.title, 80)}", so it was left as it is.', again: null);
+      }
+      final cause = n.cause == TitleCause.keptEdits
+          ? n.cause
+          : _setHere(n.pageId, e.title)
+          ? TitleCause.here
+          : TitleCause.elsewhere;
+      return (said: e.message, again: TitleNotice(pageId: n.pageId, theirs: e.title, ours: n.ours, more: n.more, cause: cause));
+    } on FolderUnavailableException {
+      throw _titleFolderAway;
     } on PathNotFoundException {
+      final loc = _loc[n.pageId];
+      if (_folderAway(n.pageId) || loc != null && !await _storeOrFolder(loc).directory.exists()) throw _titleFolderAway;
       return _titlePageGone;
     } on FileSystemException catch (e) {
       throw NotebookException('The page could not be renamed: ${describeError(e)}');
     }
+  }
+
+  static const _titleFolderAway = NotebookException("The page's folder can't be reached now, so its title was left as it is.");
+
+  // Whether the folder of page [id] is known to be away, or its binder can't be used.
+  bool _folderAway(String id) {
+    final loc = _loc[id] ?? _awayLoc[id];
+    if (loc == null) return false;
+    if (loc == _standalone) return _defaultGone;
+    final b = _binders[loc];
+    return b != null ? b.status == BinderStatus.unavailable : _folders[loc]?.missing ?? false;
   }
 
   static const _titleUnread = NotebookException("The page's file can't be read now, so its title was left as it is.");
@@ -2029,10 +2086,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // again. Memory only; cleared with the entry.
   final Map<String, ({String out, NotedPage? theirs, String? copyPath})> _landedText = {};
 
-  // The page that a replay of an entry (by its generation), or the save whose edits
-  // the entry holds ([SaveSession.published]), published without an answer: the next
-  // replay merges with it as [mergeBaseInDoubt] says.
+  // What an entry (by its generation) had in a write without an answer: its own page
+  // after a replay, or the page of the save whose edits it holds
+  // ([SaveSession.published]). The next replay merges with it as
+  // [mergeBaseInDoubt] says.
   final Map<String, NotedPage> _replaySent = {};
+
+  // The file an entry's edits were written over when that had no answer and nothing
+  // was in doubt before: what they replaced in it is told once they are there
+  // ([_tellReplaced]).
+  final Map<String, NotedPage> _replayOver = {};
+
+  // The titles set on this device since the start, by page id, the newest last:
+  // in a page's file such a title is no other device's.
+  final Map<String, List<({String title, bool typed})>> _titlesHere = {};
 
   // Conflict copies a merge consumed, kept as recovery entries until a later
   // read of the page file holds them (_recheckConsumedCopy), by generation.
@@ -2511,6 +2578,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void _carrySent(String from, String? to) {
     final sent = _replaySent[from];
     if (sent != null && to != null) _replaySent[to] = sent;
+    final over = _replayOver[from];
+    if (over != null && to != null) _replayOver[to] = over;
   }
 
   // The AI state of [gen] goes with its entry.
@@ -2993,6 +3062,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, PageMeta> _metas = {};
   // Where each page's file lives: _standalone or a binder's path.
   final Map<String, String> _loc = {};
+  // Where the pages were that left [_loc] because their folder went away.
+  final Map<String, String> _awayLoc = {};
   final Map<String, BinderSection> _binders = {};
   // Extra standalone folders by path; their pages' location is that path.
   final Map<String, StandaloneFolder> _folders = {};
@@ -3191,6 +3262,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<DeletedPages, Future<void>> _undoing = {};
   String? _coverPath;
   RawObject _settings = RawObject.empty;
+  // The list as it was last read or written: what a restart finds.
+  RawObject _listOnDisk = RawObject.empty;
+  // The last write of the list failed; it is tried again by [_listBackoff].
+  bool _listUnsaved = false;
+  late final SaveBackoff _listBackoff = SaveBackoff(
+    first: backoffFirst,
+    max: backoffMax,
+    onTick: () => _spawnOutside(() => unawaited(_inFlight('writing the binder list again', _saveSettings))),
+  );
+  // What the user was told a restart loses while the list can't be written.
+  final Set<String> _listTold = {};
   // Why binder list changes are refused now (null: they are accepted). It starts
   // as pending and is settled by load once the listed binders and folders are
   // open.
@@ -3519,6 +3601,125 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }.length;
   }
 
+  // How many pages of binder [path] have changes that are not in its folder:
+  // kept in recovery, or on screen while the folder can't be written. (The open
+  // page of a folder that can be is saved when it is left, which asks by itself.)
+  int _unsavedPagesIn(String path) {
+    final rec = _recovery, open = _loc[currentId] == path ? currentId : null, key = _key(path);
+    final locked = _isLocked(path);
+    return {
+      if (rec != null)
+        for (final e in rec.indexEntries)
+          if (_key(e.folder) == key && (locked || e.pageId != open) && _waitingEntry(rec, e) && _otherBinderOf(e) == null) e.pageId,
+      if (open != null && locked && _pendingSave != null) open,
+    }.length;
+  }
+
+  // The binder that an entry was kept for, by generation, noted when that binder
+  // is taken out of the list. An entry itself names only its folder, so after a
+  // restart this isn't known. [either]: the folder was shown as holding another
+  // binder then: the edits stay with it, and are saved there if it is added again
+  // (0184).
+  final Map<String, ({String id, String title, bool either})> _keptForBinder = {};
+
+  // The titles of the binders taken out of the list, by binder id.
+  final Map<String, String> _goneTitles = {};
+
+  // The edits kept for the folder [key] so far are those of binder [id], unless
+  // they are another one's.
+  void _noteKeptFor(String key, String id, {bool either = false}) {
+    for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[]) {
+      if (_key(e.folder) != key || !(_keptForBinder[e.gen]?.either ?? true)) continue;
+      _keptForBinder[e.gen] = (id: id, title: _goneTitles[id] ?? _folderName(e.folder), either: either);
+    }
+  }
+
+  // The binder that [e] was kept for, when its folder now holds another one: the
+  // edits never go into that.
+  ({String id, String title, bool either})? _otherBinderOf(RecoveryEntry e) {
+    final of = _keptForBinder[e.gen], now = _binderIds[_key(e.folder)];
+    return of == null || of.either || now == null || now == of.id ? null : of;
+  }
+
+  // The id of the binder that [e] was kept for and may follow, when that was taken
+  // out of the list since the start. None for an entry of a held folder: it is
+  // never re-keyed to another location (0184).
+  String? _keptForId(RecoveryEntry e) => switch (_keptForBinder[e.gen]) {
+    (either: true, id: _, title: _) => null,
+    final of => of?.id ?? _removedIds[_key(e.folder)],
+  };
+
+  // The kept changes of each binder that is open from another folder than the one
+  // they were kept for go there ([_keptFollow]); only those of the binder at
+  // [onlyLoc] if given.
+  Future<void> _keptFollowOpen(RecoveryStore rec, String? onlyLoc) async {
+    for (final b in _binders.values.toList()) {
+      final id = _binderIds[_key(b.path)];
+      if (id == null || !b.available || _isLocked(b.path) || (onlyLoc != null && b.path != onlyLoc)) continue;
+      final from = {
+        for (final e in rec.indexEntries)
+          if (_keptForId(e) == id && _key(e.folder) != _key(b.path)) _key(e.folder): e.folder,
+      };
+      for (final f in from.values) {
+        if (_disposed || !identical(_binders[b.path], b)) return;
+        await _keptFollow(f, b.path);
+      }
+    }
+  }
+
+  // The folders whose kept changes are being taken elsewhere.
+  final Set<String> _following = {};
+
+  // The changes kept for a binder in folder [from], which doesn't hold it any
+  // more (it is gone, or holds another binder), go to [to], where that binder is
+  // now (told by its id): they are saved there once it is opened. What can't
+  // follow stays kept for [from]. The folder above [from] must be there: on a
+  // drive that is taken out, [from] may still hold the binder, and [to] is then a
+  // copy.
+  Future<void> _keptFollow(String from, String to) async {
+    final rec = _recovery, id = _binderIds[_key(to)] ?? _removedIds[_key(from)];
+    if (rec == null || id == null || _lockProblem() != null || _key(from) == _key(to)) return;
+    final key = _key(from), above = File(from).parent.path;
+    if (!rec.indexEntries.any((e) => _key(e.folder) == key && _keptForId(e) == id) || !_following.add(key)) return;
+    try {
+      final gone = await rec.transaction(
+        (tx) => tx.looks.soon(
+          above,
+          leaveSaveLimit ~/ 2,
+          () async =>
+              await FileSystemEntity.type(above) == FileSystemEntityType.directory &&
+              await FileSystemEntity.type(from, followLinks: false) == FileSystemEntityType.notFound,
+        ),
+      );
+      if (gone == null || (!gone && !await _holdsOtherBinder(from, id)) || _disposed) return;
+      final here = [for (final e in rec.indexEntries) if (_key(e.folder) == key) e];
+      // The entries of a page go together, so only when all are this binder's.
+      final others = {for (final e in here) if (_keptForId(e) != id) e.pageId};
+      for (final page in {for (final e in here) if (!others.contains(e.pageId) && !_isBusy(e.pageId)) e.pageId}) {
+        try {
+          final keys = await _rekeyBegin([page], storeFactory(Directory(from)), storeFactory(Directory(to)), from, to);
+          await _settleRekeys(keys, {page});
+        } on Object catch (e) {
+          debugPrint('Taking the kept changes of page $page to $to failed: $e');
+        }
+      }
+    } finally {
+      _following.remove(key);
+    }
+  }
+
+  // Whether the binder file in [folder] is known to be another binder's than [id]:
+  // not when there is none, or it can't be read now.
+  Future<bool> _holdsOtherBinder(String folder, String id) async {
+    final text = (await _readBinderText(_binderStore(Directory(folder)).file)).text;
+    if (text == null) return false;
+    try {
+      return Binder.parse(text).id != id;
+    } on BinderFormatException {
+      return false;
+    }
+  }
+
   // The open page's banner in held folder [s].
   String _heldBanner(BinderSection s, String pageId, BinderHold h) {
     final kept = _recovery?.entriesFor(_normalizePath(s.path), pageId).any(isKeptEdit) ?? false;
@@ -3621,7 +3822,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// The place that the edits on screen belong to, when that is not where the
   /// page with their id is listed ([openKept]); else null.
   String? get keptPlace => switch (_preview) {
-    final p? when p.apart => _placeTitle(p.loc),
+    final p? when p.apart => p.entries.map(_otherBinderOf).nonNulls.firstOrNull?.title ?? _placeLabel(p.loc),
     _ => null,
   };
 
@@ -3645,7 +3846,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// The folder of the binder holding [id]; null for a standalone page.
   String? binderOfPage(String id) {
-    if (_apartOnScreen(id) case final p?) return _binders.containsKey(p.loc) ? p.loc : null;
+    if (_apartOnScreen(id) case final p?) {
+      return _binders.containsKey(p.loc) && !p.entries.any((e) => _otherBinderOf(e) != null) ? p.loc : null;
+    }
     final l = _loc[id];
     return l == null || _isStandaloneLoc(l) ? null : l;
   }
@@ -3984,7 +4187,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _binders.clear();
     _binderIds.clear();
     _removedBinders.clear();
-    _settings = f;
+    _settings = _listOnDisk = f;
     _settingsKind = f.containsKey('binderIds') ? _SettingsKind.current : _SettingsKind.upgrade;
     final removed = f['removedBinders']?.decode();
     for (final id in removed is List ? removed : const []) {
@@ -6332,16 +6535,39 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c != null && c.page.id == id) {
       check(c.page);
       c.updateMeta(c.page.meta.withTitle(title));
+      _noteTitleHere(id, title);
     } else {
       final loc = _loc[id] ?? _standalone;
-      final next = await _updateClosedPage(loc, id, (page) {
+      final next = await _writeTitle(id, () => _updateClosedPage(loc, id, (page) {
         check(page);
+        _noteTitleHere(id, title);
         return page.withMeta(page.meta.withTitle(title));
-      });
+      }));
       _touch(loc);
       _metas[id] = next!.meta;
     }
     _rebuildTree();
+  }
+
+  void _noteTitleHere(String id, String title, {bool typed = true}) => (_titlesHere[id] ??= [])
+    ..removeWhere((t) => t.title == title)
+    ..add((title: title, typed: typed));
+
+  bool _setHere(String id, String title) => _titlesHere[id]?.any((t) => t.title == title) ?? false;
+
+  // Runs [write], which notes the title ([_noteTitleHere]) before it writes it, so
+  // that no reader of the file is ahead of that. A write that surely failed has
+  // set no title.
+  Future<T> _writeTitle<T>(String id, Future<T> Function() write) async {
+    final before = [...?_titlesHere[id]];
+    try {
+      return await write();
+    } on _UnconfirmedSave {
+      rethrow;
+    } on Object {
+      _titlesHere[id] = before;
+      rethrow;
+    }
   }
 
   /// The background of page [id] (the open page's live one), or null for an
@@ -12001,17 +12227,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (_disposed || !identical(_binders[path], section)) return;
     }
-    // A held folder's kept changes stay in recovery; the user is told first.
-    final keptPages = section._hold != null ? heldPagesFor(path) : 0;
+    // Seen to hold another binder already, not only by what this removal saves: the
+    // user is told that the edits are saved there if the folder is added again (0184).
+    final shownOther = section._hold == BinderHold.otherBinder;
+    // Changes that are not in the folder stay in recovery; the user is told first.
+    final keptPages = section._hold != null
+        ? heldPagesFor(path)
+        : recordRemoved
+        ? _unsavedPagesIn(path)
+        : 0;
     if (keptPages > 0) {
       if (!await _ask(UserQuestion.removeWithKeptChanges, '$keptPages')) throw const LeaveCancelled();
       if (_disposed || !identical(_binders[path], section)) return;
     }
+    // The one folder the binder is in now, if its own is gone: read before
+    // anything is dropped.
+    final movedTo = section.missing ? binderMovedTo(path).singleOrNull : null;
     // Past every question the user could answer with Cancel.
     final waiting = _supersedeOpenIn(path);
     // Before the first await, so a pass that runs meanwhile sees it. A binder
     // with no known id records nothing.
     final binderId = _binderIds.remove(_key(path));
+    // What is still written for it is checked against its id all the same.
+    if (binderId != null) _removedIds[_key(path)] = binderId;
     final addedRemoved = binderId != null && recordRemoved && !_removedBinders.contains(binderId);
     if (binderId != null && recordRemoved) _markRemoved(binderId);
     final ids = [for (final e in _loc.entries) if (e.value == path) e.key];
@@ -12024,6 +12262,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // close failed): put back exactly what this call changed.
         if (identical(_binders[path], section)) {
           if (binderId != null) _binderIds[_key(path)] = binderId;
+          _removedIds.remove(_key(path));
           if (addedRemoved) _removedBinders.remove(binderId);
         }
         rethrow;
@@ -12058,6 +12297,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _dropLastDeletedIn(path);
     _rebuildTree();
     _syncWatchers();
+    if (goneId != null) {
+      _goneTitles[goneId] = section.title;
+      if (shownOther) _removedIds.remove(_key(path));
+      _noteKeptFor(_key(path), goneId, either: shownOther);
+    }
+    if (movedTo != null) await _keptFollow(path, movedTo);
     await _saveSettings();
     _cloudReleased(path);
     for (final id in released) {
@@ -12993,6 +13238,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (_disposed || !identical(_binders[path], s)) return;
     if (old != null) _binderIds.remove(key);
+    // The user gives this binder what was kept for the one before it.
+    _keptForBinder.removeWhere((gen, of) => of.id == old && (_recovery?.indexEntries.any((e) => e.gen == gen && _key(e.folder) == key) ?? false));
     _recordBinderId(path, other);
     await _saveSettings();
     await _reopenBinder(path);
@@ -13050,6 +13297,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final recorded = _binderIds[key];
     if (recorded != null && recorded != binder.id) return false;
     final changed = recorded != binder.id;
+    // Edits kept for the folder since its last binder was removed are that one's.
+    final last = _removedIds.remove(key);
+    if (last != null) _noteKeptFor(key, last);
     _binderIds[key] = binder.id;
     final cleared = _removedBinders.remove(binder.id);
     // A found add being made at [path] remembers what it took out of the
@@ -13102,9 +13352,51 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         ]),
         () => tmp.rename(f.path),
       );
+      _listOnDisk = _settings;
+      _listUnsaved = false;
+      _listTold.clear();
+      _listBackoff.reset();
     }, what: 'settings file write').catchError((Object e) {
       debugPrint('Saving ${f.path} failed: $e');
+      if (_disposed) return;
+      _listUnsaved = true;
+      _sayListUnsaved(e);
+      _listBackoff.schedule();
     });
+  }
+
+  // What a restart would find otherwise than it is now, while the list can't be
+  // written: the folders (and binders) that are missing from it, and those that
+  // are still in it.
+  ({List<String> missing, List<String> back}) _listLost() {
+    final now = {for (final p in [..._binders.keys, ..._folders.keys]) _key(p): p};
+    final then = {
+      for (final field in const ['binders', 'standaloneFolders'])
+        if (_listOnDisk[field]?.decode() case final List<Object?> list)
+          for (final p in list.whereType<String>()) _key(_normalizePath(resolveStoredPath(p))): resolveStoredPath(p),
+    };
+    return (
+      missing: [for (final e in now.entries) if (!then.containsKey(e.key)) e.value],
+      back: [for (final e in then.entries) if (!now.containsKey(e.key)) e.value],
+    );
+  }
+
+  // Says once what of the user's own doing a restart loses; a retry that fails
+  // again says nothing, a later change of the user is said too.
+  void _sayListUnsaved(Object e) {
+    final lost = _listLost();
+    final missing = [for (final p in lost.missing) if (_listTold.add('+${_key(p)}')) p];
+    final back = [for (final p in lost.back) if (_listTold.add('-${_key(p)}')) p];
+    if (missing.isEmpty && back.isEmpty || _notices.isClosed) return;
+    _notices.add("Noted can't save its list of binders and page folders: ${describeError(e)}. ${_listLostText(missing, back)} Noted keeps trying.");
+  }
+
+  String _listLostText(List<String> missing, List<String> back) {
+    String names(List<String> paths) => paths.map((p) => '"${_folderName(p)}"').join(', ');
+    return [
+      if (missing.isNotEmpty) 'After a restart ${names(missing)} will be missing from the sidebar; the files stay where they are.',
+      if (back.isNotEmpty) 'After a restart ${names(back)} will be in the sidebar again.',
+    ].join(' ');
   }
 
   // AI requests (invariant 4) --------------------------------------------------
@@ -15870,9 +16162,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           authorize,
           open: (c) {
             c.updateMeta(c.page.meta.withTitle(title));
+            _noteTitleHere(pageId, title, typed: false);
             return null;
           },
-          closed: (p) => p.withMeta(p.meta.withTitle(title)),
+          closed: (p) {
+            _noteTitleHere(pageId, title, typed: false);
+            return p.withMeta(p.meta.withTitle(title));
+          },
         );
         return r ?? AiLinkStewardDone({'page': pageId});
       case 'move_page':
@@ -19250,6 +19546,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // lists say: its own folder lists such a page too, or is not there to say.
   // [_homeOf] asks the drive.
   bool _ofOtherPage(RecoveryEntry e, String loc) {
+    if (_otherBinderOf(e) != null) return true;
     final own = _locOfFolder(e.folder);
     if (own == null || own == loc) return false;
     return _isLocked(own) || _duplicatesAt(own, e.pageId).isNotEmpty;
@@ -20131,22 +20428,57 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     };
     if (away && listed != null && !_pullOnly(loc ?? e.folder) && isKeptEdit(e) && !_superseded.containsKey(e.gen)) {
       _saidApart.add(key);
-      _replayProblems[key] = (path: _entryPath(e), why: _apartWhy(loc ?? e.folder, listed, "isn't available"), line: null, transient: true);
+      _replayProblems[key] = (path: _entryPath(e), why: _apartWhy(loc ?? e.folder, listed, loc == null ? _notInSidebar(e) : "isn't available"), line: null, transient: true);
     } else if (_saidApart.remove(key)) {
       _replayProblems.remove(key);
     }
   }
 
+  // Opening the binder saves the edits wherever it is now, while it is known.
+  String _notInSidebar(RecoveryEntry e) {
+    final note = _keptForBinder[e.gen], of = note != null && note.either ? null : note;
+    if (of != null && _binderIds.containsValue(of.id)) {
+      // Not followed ([_keptFollow]): both folders may hold it.
+      return 'is not in the sidebar. The binder ${of.title} is open from another folder, but this one holds it too or '
+          "can't be read now. To save them here, remove that binder from the sidebar and open this folder; or select "
+          'this row to read them and save a copy elsewhere';
+    }
+    final how = of == null
+        ? 'If its folder is still there, add it again to save them there'
+        : 'If you still have the binder ${of.title}, open it from the folder it is in now to save them there';
+    return 'is not in the sidebar. $how; if not, select this row to read them and save a copy elsewhere';
+  }
+
   String _apartWhy(String loc, String listed, String state) =>
-      'the edits wait for ${_placeTitle(loc)}, which $state. A copy of this page is in ${_otherPlace(listed, loc)}';
+      'the edits wait for ${_placeLabel(loc, listed)}, which $state. A copy of this page is in ${_placeLabel(listed, loc)}';
 
   // The name a user knows the place at [loc] by, never its path.
   String _placeTitle(String loc) => _binders[loc]?.title ?? (loc == _standalone ? 'Pages' : _folderName(loc));
 
-  // The place at [loc], said beside the one at [than].
-  String _otherPlace(String loc, String than) {
-    final name = _placeTitle(loc);
-    return name == _placeTitle(than) ? 'another folder with the name $name' : name;
+  // The place at [loc] by a name that no other place in the sidebar has, nor
+  // [beside] (which may be out of it): its title; with "the binder" or "the
+  // folder" when another place has that title; and with as much of the end of its
+  // path as tells it from one of the same kind.
+  String _placeLabel(String loc, [String? beside]) {
+    final title = _placeTitle(loc);
+    String plain(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+    final same = {
+      for (final p in [_standalone, ..._folders.keys, ..._binders.keys, ?beside])
+        if (_key(p) != _key(loc) && plain(_placeTitle(p)) == plain(title)) p,
+    };
+    if (same.isEmpty || loc == _standalone) return title;
+    final binder = _binders.containsKey(loc);
+    final name = '${binder ? 'the binder' : 'the folder'} $title';
+    List<String> parts(String p) => p.split(RegExp(r'[\\/]')).where((s) => s.isNotEmpty).toList();
+    final own = parts(loc);
+    final others = [for (final p in same) if (p != _standalone && _binders.containsKey(p) == binder) parts(p)];
+    if (others.isEmpty) return name;
+    String tail(List<String> p, int n) => p.sublist(n < p.length ? p.length - n : 0).join('/');
+    var n = 1;
+    while (n < own.length && others.any((o) => plain(tail(o, n)) == plain(tail(own, n)))) {
+      n++;
+    }
+    return '$name (${tail(own, n)})';
   }
 
   // The entry that the row of [path] is about, when it is for another page than
@@ -20157,9 +20489,35 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final e in rec.indexEntries) {
       if (_entryPath(e) != path || !_replayProblems.containsKey(_entryKey(e)) || !_waitingEntry(rec, e)) continue;
       final listed = _loc[e.pageId];
+      if (_otherBinderOf(e) != null) return e;
       return listed == null || listed == _locOfFolder(e.folder) ? null : e;
     }
     return null;
+  }
+
+  /// What the "Other versions" row of [u] says when it is a file of a listed page
+  /// in another place (a copy, or an old version that sync put back): the page's
+  /// title and where both are. Null for any other row. Which of the two is right isn't known, so
+  /// neither is hidden.
+  ({String title, String text})? otherVersion(UnreadablePage u) {
+    final id = u.duplicateOf, at = _locationOf(u.path);
+    final listed = _loc[id];
+    if (id == null || at == null || listed == null || at == listed || _isLocked(at) || _deleteHolds(id)) return null;
+    return (
+      title: _titleOrUntitled(_metas[id]?.title ?? ''),
+      text: 'In ${_placeLabel(at)}. The one in ${_placeLabel(listed)} is shown.',
+    );
+  }
+
+  /// Shows the file of [otherVersion]'s row in place of the one that is listed,
+  /// until Noted is closed (0137). Nothing is written, renamed or deleted, but
+  /// edits kept for that file are saved in it. Returns what to tell the user.
+  Future<String> openOtherVersion(UnreadablePage u) async {
+    final id = u.duplicateOf, at = _locationOf(u.path);
+    if (id != null) await adoptUnlistedPageFile(u.path, id);
+    if (id == null || at == null || _pathId[_key(u.path)] != id) throw const NotebookException("That file can't be opened now.");
+    await open(id); // replays what is kept for it
+    return 'Showing the version in ${_placeLabel(at)} until Noted closes.';
   }
 
   /// Whether [openKept] can show the edits that the "Can't open" row of [path] is
@@ -20268,6 +20626,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final liveGens = {for (final e in rec.indexEntries) e.gen};
       _landedText.removeWhere((g, _) => !liveGens.contains(g));
       _replaySent.removeWhere((g, _) => !liveGens.contains(g));
+      _replayOver.removeWhere((g, _) => !liveGens.contains(g));
       _aiHeld.removeWhere((g, _) => !liveGens.contains(g));
       _aiApproved.removeWhere((g) => !liveGens.contains(g));
       _aiCodeCache.removeWhere((g, _) => !liveGens.contains(g));
@@ -20282,6 +20641,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (rec.landedEntries.isNotEmpty) {
       await _deleteGens(rec, [for (final e in rec.landedEntries) e.gen], null);
     }
+    await _keptFollowOpen(rec, onlyLoc);
     // Entries under a key other than the one their page is listed in go
     // first (3.7: the duplicate is dropped while the other key still exists, or
     // re-keyed), then the rest; a second round takes what re-keying wrote.
@@ -20315,7 +20675,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final id = e.pageId;
         if (_isBusy(id) || _deleteHolds(id)) continue; // a held page replays after the hold (B10)
         final loc = _locOfFolder(e.folder);
-        if (onlyLoc != null && loc != onlyLoc) continue;
+        if (onlyLoc != null && loc != onlyLoc) {
+          if (loc == null) _sayWaitsApart(e, loc);
+          continue;
+        }
         if (loc == null || _isLocked(loc)) {
           _sayWaitsApart(e, loc);
           continue;
@@ -20431,6 +20794,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> _replayEntry(RecoveryStore rec, RecoveryEntry e, String loc) async {
     final key = _entryKey(e);
     final path = _entryPath(e);
+    if (_otherBinderOf(e) case final of?) {
+      _replayProblems[key] = (
+        path: path,
+        why:
+            'the edits are for the binder ${of.title}, and its folder now holds another binder. '
+            'If the binder ${of.title} is in another folder now, open that to save them there; if not, select this '
+            'row to read them and save a copy elsewhere',
+        line: null,
+        transient: true,
+      );
+      return false;
+    }
     try {
       if (await _recoverEntry(rec, e, loc)) {
         _replayProblems.remove(key);
@@ -21409,7 +21784,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _waits();
         _saidApart.add(_entryKey(e));
         throw _ReplayFailure(
-          'the edits are for the page in ${_placeTitle(loc)}. A copy of this page is in ${_otherPlace(listed, loc)}, and Noted '
+          'the edits are for the page in ${_placeLabel(loc)}. A copy of this page is in ${_placeLabel(listed)}, and Noted '
           'lists that one. They stay kept until only one of the two is left',
           detail: 'two folders hold page $id',
           transient: true,
@@ -21727,9 +22102,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (_deleteHolds(id)) return false;
         // An AI write is published only through the guard that runs the whole
         // check again, over exactly the file that was merged against.
-        final asked = merged;
         Never inDoubt() {
-          _replaySent[e.gen] = asked;
+          // The entry's page, not [merged]: that one has values and boxes of
+          // [theirs], and as the base they would read as undone by the user when
+          // this is not the last write without an answer.
+          _replaySent[e.gen] = mine;
+          if (theirs != null && identical(from, base)) _replayOver[e.gen] ??= theirs;
           throw _unconfirmedReplay(label);
         }
 
@@ -21748,7 +22126,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // merged against). Kept in memory from here, before anything is read
         // back, so a retry settles instead of merging again.
         _landedText[e.gen] = (out: out, theirs: theirs, copyPath: null);
-        if (!identical(from, base)) _tellGaveWay(base, mine, theirs!, merged);
+        _tellMerged(e, from, base, mine, theirs, merged);
         await _persistLanded(rec, e.gen);
         await syncHook?.call('recover-published', path);
         return _settleLanded(rec, e, loc, st, path, from, mine, theirs, merged, out, label, repaired: repaired);
@@ -21788,7 +22166,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // settled from this (not merged again, which could bring back a box
       // another writer deleted meanwhile).
       _landedText[e.gen] = (out: back, theirs: theirs, copyPath: null);
-      if (!identical(from, base)) _tellGaveWay(base, mine, theirs!, result);
+      _tellMerged(e, from, base, mine, theirs, result);
       await _persistLanded(rec, e.gen);
       if (!await _deleteEntry(rec, e, _pageHolds(path, back))) _retireKept(label);
       return true;
@@ -21807,6 +22185,57 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return theirs == null || e.baseText == null || sent == null ? base : mergeBaseInDoubt(base, sent, theirs);
   }
 
+  // The edits of [e], [mine], are in the page: [merged], made from [theirs] over
+  // [from] ([_baseInDoubt] of [base]). Tells which values gave way, on either side.
+  void _tellMerged(RecoveryEntry e, NotedPage from, NotedPage base, NotedPage mine, NotedPage? theirs, NotedPage merged) {
+    final over = _replayOver.remove(e.gen);
+    final doubt = !identical(from, base);
+    if (doubt) _tellGaveWay(base, mine, theirs!, merged);
+    final replaced = over ?? (doubt ? null : theirs);
+    if (replaced != null) _tellReplaced(base, mine, replaced, merged);
+  }
+
+  // Whether the title of [merged] is [left]'s, of two that [lost] and [left] each
+  // changed from [base], and whether that holds for a box's place.
+  ({bool title, bool places}) _gaveWay(NotedPage base, NotedPage lost, NotedPage left, NotedPage merged) {
+    bool gaveWay<T>(T? Function(NotedPage p) of) {
+      final b = of(base), m = of(lost), t = of(left);
+      return m != b && t != b && m != t && of(merged) == t;
+    }
+
+    BoxRecord? box(NotedPage p, String id) => switch (p.node(id)) {
+      final BoxRecord x => x,
+      _ => null,
+    };
+    return (
+      title: gaveWay((p) => p.meta.title),
+      places: base.nodes.any(
+        (n) =>
+            n is BoxRecord &&
+            [lost, left, merged].every((p) => box(p, n.id) != null) &&
+            (gaveWay((p) => (box(p, n.id)!.bounds, box(p, n.id)!.rawLayout?.text)) || gaveWay((p) => (box(p, n.id)!.fixedHeight,))),
+      ),
+    );
+  }
+
+  // Tells the user which values of [over], the page's file, the kept edits [mine]
+  // replaced in [merged] (0051: this device's are the later write). The file may
+  // hold another device's title: a save without an answer from before a restart
+  // left nothing that says so.
+  void _tellReplaced(NotedPage base, NotedPage mine, NotedPage over, NotedPage merged) {
+    if (_notices.isClosed) return;
+    final (:title, :places) = _gaveWay(base, over, mine, merged);
+    if (!title && !places) return;
+    const moved = 'Boxes that had been moved or resized in the page as well are where the kept edits have them.';
+    if (title) {
+      _titleNotices.add(
+        TitleNotice(pageId: merged.id, theirs: merged.meta.title, ours: over.meta.title, more: places ? moved : null, cause: TitleCause.keptEdits),
+      );
+      return;
+    }
+    _notices.add('Kept edits were saved in "${_shortTitle(merged.meta.title, 40)}". $moved');
+  }
+
   // Tells the user which values of [mine] the newer version replaced in
   // [merged], after a save in doubt: [mergeBaseInDoubt] lets it, and there is no
   // undo of it. The title is named, so that it can be typed again. Nothing
@@ -21814,27 +22243,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void _tellGaveWay(NotedPage base, NotedPage mine, NotedPage theirs, NotedPage merged) {
     if (_notices.isClosed) return;
     // Both changed it, each to another value, and theirs is the one that is left.
-    bool gaveWay<T>(T? Function(NotedPage p) of) {
-      final b = of(base), m = of(mine), t = of(theirs);
-      return m != b && t != b && m != t && of(merged) == t;
-    }
-
-    final title = gaveWay((p) => p.meta.title);
-    BoxRecord? box(NotedPage p, String id) => switch (p.node(id)) {
-      final BoxRecord x => x,
-      _ => null,
-    };
-    final places = base.nodes.any(
-      (n) =>
-          n is BoxRecord &&
-          [mine, theirs, merged].every((p) => box(p, n.id) != null) &&
-          (gaveWay((p) => (box(p, n.id)!.bounds, box(p, n.id)!.rawLayout?.text)) || gaveWay((p) => (box(p, n.id)!.fixedHeight,))),
-    );
+    var (:title, :places) = _gaveWay(base, mine, theirs, merged);
+    // A title set here after the edits were made is the one that gave way, not
+    // the older one of the edits. When it is the one that is left, none did.
+    // One set before [base] is older than the edits.
+    final all = _titlesHere[merged.id] ?? const [];
+    final here = all.sublist(all.lastIndexWhere((t) => t.title == base.meta.title) + 1);
+    if (title && here.lastOrNull == (title: merged.meta.title, typed: true)) title = false;
     if (!title && !places) return;
     const moved = 'Boxes that you moved or resized are where the newer version has them.';
     if (title) {
       _titleNotices.add(
-        TitleNotice(pageId: merged.id, theirs: merged.meta.title, ours: mine.meta.title, more: places ? moved : null),
+        TitleNotice(
+          pageId: merged.id,
+          theirs: merged.meta.title,
+          ours: here.where((t) => t.typed).lastOrNull?.title ?? mine.meta.title,
+          more: places ? moved : null,
+          cause: _setHere(merged.id, merged.meta.title) ? TitleCause.here : TitleCause.elsewhere,
+        ),
       );
       return;
     }
@@ -24560,6 +24986,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _metas.remove(id);
       _heldPlacement.remove(id);
       _loc.remove(id);
+      _awayLoc[id] = path;
       _conflicts.remove(id);
     }
     for (final e in _pathId.entries.toList()) {
@@ -27977,6 +28404,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     for (final id in ids) {
       _forgetPage(id);
+      _awayLoc[id] = loc;
     }
     if (loc == _standalone) {
       _defaultGone = true;
@@ -29511,6 +29939,44 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  bool Function()? _titleTyping;
+
+  /// The open page's title field: [commit] sets the title that is typed in it, and
+  /// is false when it couldn't. [unregisterTitleTyping] with the same one ends it.
+  void registerTitleTyping(bool Function() commit) => _titleTyping = commit;
+
+  void unregisterTitleTyping(bool Function() commit) {
+    if (_titleTyping == commit) _titleTyping = null;
+  }
+
+  /// Puts what is typed in the open page's title and in the editors of its boxes
+  /// in the page. For everything that takes the page or a box of it out of Noted:
+  /// called right before the page is read. False when something typed isn't in the
+  /// page, because an editor kept it or closed with a notice that has it: the user
+  /// is told before anything goes out.
+  bool commitTyped() {
+    final c = _current;
+    if (c == null) return true;
+    final hasTitle = _titleTyping?.call() ?? true;
+    final lost = typedTextNoticeCount;
+    c.commitOpenEditors();
+    return !c.hasOpenEditorCommits && typedTextNoticeCount == lost && hasTitle;
+  }
+
+  /// Why an export stops when [commitTyped] is false.
+  static const String typedRefusedMessage =
+      "What you typed couldn't be put in the page, so nothing was exported. Check it, then export again.";
+
+  /// What a copy of the page is without, when [commitTyped] is false.
+  static const String typedNotInCopyMessage = "What you typed couldn't be put in the page, so it isn't in the copy.";
+
+  // A copy from the bar of a page that can't be saved goes on without the text
+  // that was refused: it may be the only way to keep the rest. Said first.
+  void _commitForCopy() {
+    if (commitTyped() || _notices.isClosed) return;
+    _notices.add(typedNotInCopyMessage);
+  }
+
   /// The title and the text of the boxes of the page on screen, in reading
   /// order. For unsupported boxes it is their saved snapshot; nothing is
   /// decoded.
@@ -29531,7 +29997,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   /// Copy page text (bar button).
-  Future<void> copyPageText() => Clipboard.setData(ClipboardData(text: pageText()));
+  Future<void> copyPageText() {
+    _commitForCopy();
+    return Clipboard.setData(ClipboardData(text: pageText()));
+  }
 
   /// "Save a copy elsewhere…": asks for a folder and writes the page on screen
   /// there as a new page, with its attachments. Nothing is replaced or deleted.
@@ -29541,6 +30010,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (pick == null) throw const NotebookException('Saving a copy elsewhere is not available on this device.');
     final c = _current;
     if (c == null) return '';
+    _commitForCopy();
     final page = c.page;
     final oldId = _preview?.id ?? page.id;
     final loc = (_apartOnScreen(page.id) ?? _preview)?.loc ?? _loc[oldId] ?? _orphanLoc;
@@ -29816,6 +30286,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var stuck = false;
     await _chain.idle.timeout(bound, onTimeout: () => stuck = true);
     if (stuck) _chain.detach();
+    // The binder list, if its last write failed: one more try, then asked.
+    settings?.retryUnsaved();
+    if (_listUnsaved) {
+      await _saveSettings().timeout(left(), onTimeout: () {});
+      final lost = _listLost();
+      if (_listUnsaved && (lost.missing.isNotEmpty || lost.back.isNotEmpty)) {
+        if (!await _ask(UserQuestion.leaveListUnsaved, _listLostText(lost.missing, lost.back))) return false;
+      }
+    }
     // The merged-copy marks being written are waited for too (0183): a quit
     // then leaves the user's own changes in the entries.
     await _settleMarkWrites(left());
@@ -29969,6 +30448,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void dispose() {
     aiAttention?.dispose();
     _disposed = true;
+    _listBackoff.reset();
+    settings?.onUnsaved = null;
     for (final t in _slowSaveTimers) {
       t.cancel();
     }

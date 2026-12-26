@@ -52,7 +52,9 @@ Future<String?> saveBinderZip(
   nb.binderZipRefuseWhileHeld();
   // A draft open in the page is in the zip too, and what the open cover has
   // typed counts as an edit, as hiding the cover does.
-  nb.current?.commitOpenEditors();
+  final hasTyped = nb.commitTyped();
+  final open = nb.currentId;
+  if (!hasTyped && open != null && nb.binderOfPage(open) == b.path) return Notebook.typedRefusedMessage;
   nb.binderZipTakeCoverTyping(b.path);
   await nb.flush();
   // A save that failed leaves its edits in the editor or recovery: refused.

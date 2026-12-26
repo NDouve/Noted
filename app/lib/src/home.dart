@@ -58,11 +58,11 @@ SnackBar attachmentNoticeBar(String message) {
 }
 
 /// The snack bar of a title that gave way: it stays until it is closed, and
-/// [useMine] gives the page the user's title. On a narrow screen, or with large
+/// [useMine] gives the page the title that gave way. On a narrow screen, or with large
 /// text, the action is below the text, which then has the whole width; text that
 /// is still too high scrolls, so the action stays in reach.
 SnackBar titleNoticeBar(BuildContext context, TitleNotice n, VoidCallback useMine) {
-  final action = SnackBarAction(label: 'Use mine', onPressed: useMine);
+  final action = SnackBarAction(label: n.action, onPressed: useMine);
   final wide = MediaQuery.sizeOf(context).width >= MediaQuery.textScalerOf(context).scale(560);
   Widget text(BuildContext context) => ConstrainedBox(
     constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.65),
@@ -1048,6 +1048,7 @@ class _HomeState extends State<Home> {
               canvas.context,
               canvas,
               roots: () => exportRefusedRoots(notebook, settings: widget.settings),
+              commitTyped: notebook.commitTyped,
             ),
       header: desktopShell ? _canvasHeader(current, NotedMetrics.of(context)) : null,
       notices: desktopShell ? _pageBands() : const [],
