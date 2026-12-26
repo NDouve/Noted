@@ -12,8 +12,10 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/held_reads.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
+import 'support/real_io.dart';
 
 // rollover_box in the running app (task 8): one steward job copies a box's
 // entries to a sealed archive box, verifies it from the archive file and
@@ -407,6 +409,29 @@ void main() {
       }
       expect(found, isTrue, reason: 'every removed entry is in a file on disk');
       expect(strays(p2), isNotEmpty, reason: 'the old bytes are kept');
+    });
+
+    test('the open page\'s file is read slowly after an unconfirmed clear: the folder is free meanwhile, and the page takes in what the file holds by then', () async {
+      final id = await makeBox(p1, ['one', 'two', 'three']);
+      await nb.flush();
+      final before = saved(p1);
+      String titled(String t) => writePage(before.withMeta(before.meta.withTitle(t)));
+      final reads = HeldReads.install();
+      final read = Completer<HeldRead>();
+      nb.asideFinalReadHookForTest = (path) async {
+        if (!path.contains(p1)) return;
+        nb.asideFinalReadHookForTest = null;
+        fileOf(p1).writeAsStringSync(titled('Older'));
+        read.complete(reads.hold(fileOf(p1).path));
+      };
+      final r = tool('rollover_box', args(p1, id, p2));
+      final held = await read.future;
+      await realIoUntil(() => held.asked, 'the read of the open page\'s file');
+      await nb.folderLocks.run(Directory(binderPath), () async => fileOf(p1).writeAsStringSync(titled('Newer'))).timeout(const Duration(seconds: 5));
+      held.end();
+      expect((await r as AiLinkError).message, aiPublicationUnsureText);
+      expect(nb.current!.page.id, p1);
+      expect(nb.current!.page.meta.title, 'Newer');
     });
 
     // Discovery 2, R-1: the page a steward job published is read back for the

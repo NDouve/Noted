@@ -54,6 +54,9 @@ class _Busy implements File {
   bool existsSync() => real.existsSync();
   @override
   Directory get parent => real.parent;
+  // What every Windows call of the storage code makes its path with.
+  @override
+  File get absolute => _Busy(real.absolute, fail);
   @override
   dynamic noSuchMethod(Invocation i) => throw UnimplementedError('${i.memberName}');
 }
@@ -150,7 +153,8 @@ void main() {
     final change = BinderDelta(binderId: 'aa11', kind: BinderDeltaKind.cover, apply: (b) => b.withTitle('Mine'));
 
     setUp(() async {
-      target = '${dir.path}/$binderFileName';
+      // Spelled as the store does, or nothing is held on Windows.
+      target = '${dir.path}${Platform.pathSeparator}$binderFileName';
       store = BinderStore(dir, retryDelay: Duration.zero);
       expect(await store.create(Binder.create(id: 'aa11', title: 'Work', color: binderPalette.first)), BinderCreated.created);
       older = File(target).readAsStringSync();
@@ -162,6 +166,7 @@ void main() {
         final r = await held(() => store.update(change));
         expect((r as BinderUpdated).wrote, isTrue);
         expect(r.kept, isEmpty);
+        expect(failed, greaterThan(0), reason: 'the file was held');
         expect(names(), [binderFileName]);
         expect(Binder.parse(File(target).readAsStringSync()).title, 'Mine');
       });
@@ -174,6 +179,7 @@ void main() {
       };
       final r = await held(() => store.update(change));
       expect((r as BinderRefused).kind, BinderRefusal.unconfirmed);
+      expect(failed, greaterThan(0), reason: 'the file was held');
       expect(File(r.kept.single).readAsStringSync(), older);
       expect(Binder.parse(File(target).readAsStringSync()).title, 'Theirs');
     });

@@ -163,6 +163,58 @@ PageMerge mergePage(
   return PageMerge(merged, conflicted);
 }
 
+/// The base for merging [theirs] into a page whose save of [sent], made from
+/// [base], gave no answer: it may have landed before [theirs] replaced it. What
+/// a merge settles by the last write (header and top-level fields, bounds,
+/// layout, fixed height, label, order) has [sent]'s value where [theirs]
+/// changed it, so the sent change is not written over a newer one; a field
+/// [theirs] left as it was in [base] keeps [base]'s, and the change is saved
+/// again. A box only [sent] added and [theirs] holds proves that [sent] landed,
+/// and is its base. Content that both changed stays [base]'s: a conflict keeps
+/// both versions.
+NotedPage mergeBaseInDoubt(NotedPage base, NotedPage sent, NotedPage theirs) {
+  RawObject fields(RawObject b, RawObject s, RawObject t, Set<String> skip) {
+    var out = b;
+    for (final k in {for (final (k, _) in b.entries) k, for (final (k, _) in t.entries) k}) {
+      if (skip.contains(k) || t[k] == b[k]) continue;
+      final v = s[k];
+      out = v == null ? out.remove(k) : out.set(k, v);
+    }
+    return out;
+  }
+
+  final nodes = <CanvasNode>[];
+  for (final b in base.nodes) {
+    final s = sent.node(b.id), t = theirs.node(b.id);
+    if (b is! BoxRecord || s is! BoxRecord || t is! BoxRecord) {
+      nodes.add(b);
+      continue;
+    }
+    var r = b;
+    if (t.bounds != b.bounds || t.rawLayout != b.rawLayout) r = r.withBounds(s.bounds).withRawLayout(s.rawLayout);
+    if (t.fixedHeight != b.fixedHeight) r = r.withFixedHeight(s.fixedHeight);
+    if (!r.isSealed && t.rawLabel?.text != b.rawLabel?.text) r = r.withRawLabel(s.rawLabel);
+    nodes.add(r);
+  }
+  final common = {
+    for (final n in base.nodes)
+      if (sent.node(n.id) != null && theirs.node(n.id) != null) n.id,
+  };
+  List<String> order(NotedPage p) => [
+    for (final n in p.nodes)
+      if (common.contains(n.id)) n.id,
+  ];
+  if (!sameIds(order(theirs), order(base))) reorderLike(nodes, common, order(sent));
+  for (final s in sent.nodes) {
+    if (s is BoxRecord && base.node(s.id) == null && theirs.node(s.id) != null) nodes.add(s);
+  }
+  return NotedPage.fromParts(
+    fields(base.top, sent.top, theirs.top, const {'nodes', 'noted'}),
+    PageMeta.tryRead(fields(base.meta.fields, sent.meta.fields, theirs.meta.fields, const {'pageId', 'format'})) ?? base.meta,
+    nodes,
+  );
+}
+
 /// The order of the nodes (their stacking) is a change too: when only theirs
 /// reordered the nodes both sides still have from [base], [out] takes theirs'
 /// order for them. When mine reordered them (also when both did), mine's

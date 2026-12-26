@@ -18,6 +18,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/crafted_zip.dart';
+import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
 
 const String _pageA = 'a1b2c3d4e5f60718';
@@ -334,6 +335,55 @@ void main() {
       ).run();
       expect(tries, 3);
       expect(r.path, '${parent.path}${sep}Shared');
+    });
+
+    for (final (lost, saysTaken) in [
+      (Lost.landed, false),
+      (Lost.landed, true),
+      (Lost.replaced, false),
+      (Lost.replaced, true),
+      (Lost.notLanded, false),
+    ]) {
+      test('a rename that ${lost.name} and ${saysTaken ? 'says taken' : 'fails'}: one folder, or told', () async {
+        final nb = await started();
+        final moves = loseNextMove(
+          (to) => to == '${parent.path}${sep}Shared',
+          lost,
+          saysTaken: saysTaken,
+          replace: (to) {
+            Directory(to).renameSync('${root.path}${sep}gone');
+            Directory(to).createSync();
+          },
+        );
+        final run = opener(nb, standardZip()).run();
+        if (lost == Lost.replaced) {
+          await expectLater(run, throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains('may be in'))));
+        } else {
+          await run;
+          expect(File('${parent.path}${sep}Shared$sep$binderFileName').existsSync(), isTrue);
+        }
+        expect(moves, hasLength(lost == Lost.notLanded ? 2 : 1));
+        expect(namesIn(parent), ['Shared']);
+      });
+    }
+
+    test('a rename that may have landed is told, and no other name is tried', () async {
+      final nb = await started();
+      var tries = 0;
+      await expectLater(
+        opener(
+          nb,
+          standardZip(),
+          mover: (from, to, {beforeOsCall}) async {
+            tries++;
+            Directory(from).renameSync(to);
+            return MoveOutcome.unknown;
+          },
+        ).run(),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains('may be in ${parent.path}${sep}Shared'))),
+      );
+      expect(tries, 1);
+      expect(namesIn(parent), ['Shared']);
     });
 
     test('a rename that stays busy rolls back', () async {

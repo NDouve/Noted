@@ -6,6 +6,7 @@
 // file is on disk or in recovery afterwards.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show VoidCallback;
@@ -50,7 +51,7 @@ void main() {
       final page = NotedPage.create(PageMeta.create(id: id, title: 'P', order: 0));
       File('${folder.path}/$binderFileName').writeAsStringSync(Binder.create(title: 'Work', color: binderPalette.first).write());
       at('other').writeAsStringSync(writePage(page));
-      File('${top.path}/binders.json').writeAsStringSync('{"binders":["${folder.path}"]}');
+      File('${top.path}/binders.json').writeAsStringSync(jsonEncode({'binders': [folder.path]}));
       nb = Notebook(
         PageStore(Directory('${top.path}/pages')..createSync()),
         buildModules(),
@@ -76,7 +77,9 @@ void main() {
       await nb.checkFile(at(id).path);
       expect(nb.current!.readOnly, isFalse);
       await nb.createPage();
-      expect([for (final n in [id, 'other']) boxCount(readPage(at(n).readAsStringSync()))], contains(1));
+      // In the file the page is shown from; the one that appeared is not touched.
+      expect(nb.pageFileForTest(id), at('other').path);
+      expect({for (final n in ['other', id]) n: boxCount(readPage(at(n).readAsStringSync()))}, {'other': 1, id: 0});
     });
 
     test('in a pull-only folder: closed and opened again, and never editable', () async {

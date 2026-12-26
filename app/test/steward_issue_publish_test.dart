@@ -21,6 +21,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 
 import 'support/alias_helpers.dart';
 import 'support/gate_store.dart';
+import 'support/held_reads.dart';
 import 'support/real_io.dart';
 import 'support/notebook_folder.dart';
 import 'support/spy_ai_module.dart';
@@ -1235,6 +1236,23 @@ void main() {
         expect(revokedIn(File('$binderPath/$p2.canvas').readAsStringSync(), s.box).contains(parseAiToken(service.aliases!.read().named(s.alias)!.code)!.id), isFalse);
       });
     }
+
+    test('VR-3: the settlement\'s read of the page is slow: the folder is free meanwhile, and a page that changed by then decides', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final file = File('$binderPath/$p2.canvas');
+      final read = HeldReads.install().hold(file.path);
+      s.show(s.original); // lacks the code, so it would be revoked
+      await realIoUntil(() {
+        if (!read.asked) nb.aiBoxIssuing(s.box);
+        return read.asked;
+      }, 'a settlement to read the page');
+      await nb.folderLocks.run(Directory(binderPath), () async => file.writeAsStringSync(s.published)).timeout(const Duration(seconds: 5));
+      read.end();
+      await realIoUntil(() => !nb.aiBoxIssuing(s.box), 'the plan to be settled');
+      await nb.flush();
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
 
     for (final (what, after) in <(String, String Function(String original, String box))>[
       ('lacks the code', (original, box) => original),

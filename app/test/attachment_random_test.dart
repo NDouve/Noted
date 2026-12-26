@@ -159,7 +159,7 @@ class _Run {
   bool somewhere(_Attached a) =>
       inFolder(a) ||
       root.listSync(recursive: true).whereType<File>().any(
-        (f) => !f.path.contains('/cache/') && !f.path.contains('.assets') && utf8.decode(f.readAsBytesSync(), allowMalformed: true).contains(base64Encode(a.bytes)),
+        (f) => !f.path.contains(RegExp(r'[/\\]cache[/\\]')) && !f.path.contains('.assets') && utf8.decode(f.readAsBytesSync(), allowMalformed: true).contains(base64Encode(a.bytes)),
       );
 
   // By the page, or by a kept entry that is still to land in it. A kept copy

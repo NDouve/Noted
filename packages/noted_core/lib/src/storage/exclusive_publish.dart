@@ -9,7 +9,7 @@ import 'dart:typed_data';
 
 import 'coordination.dart';
 import 'dataless.dart' show debugDatalessAbi, hasStub, isDataless, lstatBytes, lstatKnown, sfDataless;
-import 'drop_verified.dart' show noStampsHere;
+import 'drop_verified.dart' show debugSharingAsWindows, noStampsHere;
 
 /// Moves the finished file [tmp] to [target] only if nothing is at [target]
 /// at the moment of publishing. There is no check-then-rename window: the
@@ -58,6 +58,11 @@ import 'drop_verified.dart' show noStampsHere;
 /// [expect], when given, is the caller's [CoordinationCheck]: it is asked at the
 /// entry and again, synchronously, right before the OS call. A no is a
 /// [StorageBusy] and nothing was written.
+///
+/// It only knows yes and no: a publish that landed and lost its answer is false
+/// here when a file is at the name. Only for callers that can't be told more
+/// (the sync package, and the closed writer, which asks [publishAnswerOf]); any
+/// other calls [publishNew] or [publishForAnswer].
 Future<bool> publishExclusive(
   File tmp,
   String target, {
@@ -68,6 +73,67 @@ Future<bool> publishExclusive(
   () => publishExclusiveUncoordinated(tmp, target, beforeOsCall: _busyUnless(expect, target, beforeOsCall)),
   expect: expect,
 );
+
+/// How a publish ended.
+enum PublishAnswer {
+  /// The file is, or was, at the target: the OS said so, or the file there after
+  /// a failed call is the one that was sent.
+  landed,
+
+  /// Nothing was published: a file was at the target before the call, or the OS
+  /// said that one is or refused the call for certain, and it isn't the one that
+  /// was sent.
+  taken,
+
+  /// The call failed without saying which. The file may have landed and been
+  /// replaced since, so it is neither counted as published nor published again.
+  unknown,
+}
+
+/// A new file that may or may not have been published at [path], where something
+/// else may be by now ([PublishAnswer.unknown]). Not a [FileSystemException]: a
+/// handler that says "nothing was written" must not catch it.
+class PublicationUnconfirmed implements Exception {
+  const PublicationUnconfirmed(this.path);
+
+  final String path;
+
+  @override
+  String toString() => 'The file may have been written. Check it before trying again. ($path)';
+}
+
+/// [publishExclusive] with all three answers. It throws only when nothing was
+/// published and nothing is at [target].
+Future<PublishAnswer> publishForAnswer(
+  File tmp,
+  String target, {
+  void Function()? beforeOsCall,
+  CoordinationCheck? expect,
+}) => coordinated(
+  _publishIntents(tmp, target),
+  () => publishForAnswerUncoordinated(tmp, target, beforeOsCall: _busyUnless(expect, target, beforeOsCall)),
+  expect: expect,
+);
+
+/// [publishForAnswer] for a caller with one thing to do when the name is taken:
+/// true when [tmp] landed, false when it surely did not because a file is there.
+/// Throws [PublicationUnconfirmed] when that isn't known.
+Future<bool> publishNew(
+  File tmp,
+  String target, {
+  void Function()? beforeOsCall,
+  CoordinationCheck? expect,
+}) async => switch (await publishForAnswer(tmp, target, beforeOsCall: beforeOsCall, expect: expect)) {
+  PublishAnswer.landed => true,
+  PublishAnswer.taken => false,
+  PublishAnswer.unknown => throw PublicationUnconfirmed(target),
+};
+
+final Expando<PublishAnswer> _answers = Expando();
+
+/// The answer of the last publish of this [tmp] object, for a caller of
+/// [publishExclusive]. Null when it threw, or none was made with it.
+PublishAnswer? publishAnswerOf(File tmp) => _answers[tmp];
 
 // [hook], then a [StorageBusy] when [expect] no longer holds.
 void Function()? _busyUnless(CoordinationCheck? expect, String target, void Function()? hook) {
@@ -99,6 +165,9 @@ enum ExclusivePublish {
   /// A file is at the target; the target is untouched and the source stays.
   exists,
 
+  /// See [PublishAnswer.unknown].
+  unknown,
+
   /// The guard said no right before the OS call: nothing was published, and
   /// the source stays.
   refused,
@@ -123,14 +192,18 @@ Future<ExclusivePublish> publishExclusiveIf(
   CoordinationCheck? expect,
 }) => coordinated(_publishIntents(tmp, target), () async {
   try {
-    final ok = await publishExclusiveUncoordinated(
+    final answer = await publishForAnswerUncoordinated(
       tmp,
       target,
       beforeOsCall: _busyUnless(expect, target, () {
         if (!stillAllowed()) throw const PublishRefused();
       }),
     );
-    return ok ? ExclusivePublish.published : ExclusivePublish.exists;
+    return switch (answer) {
+      PublishAnswer.landed => ExclusivePublish.published,
+      PublishAnswer.taken => ExclusivePublish.exists,
+      PublishAnswer.unknown => ExclusivePublish.unknown,
+    };
   } on PublishRefused {
     return ExclusivePublish.refused;
   }
@@ -145,6 +218,10 @@ Future<ExclusivePublish> publishExclusiveIf(
 /// package's libraries. `retainLink` is that of [publishExclusiveUncoordinated].
 bool Function(String from, String to, void Function()? beforeOsCall, {bool retainLink})?
 nonLinkPublisher;
+
+/// Set by [nonLinkPublisher] when it answers false without the OS having said
+/// that a file is at the target. Read right after the call.
+bool nonLinkPublisherInDoubt = false;
 
 /// A test seam: makes every `link` call of the publish fail with this errno
 /// without calling. Null in production. Not exported by the package's libraries.
@@ -171,32 +248,87 @@ Future<bool> publishExclusiveUncoordinated(
   String target, {
   void Function()? beforeOsCall,
   bool retainLink = false,
-}) async => _publishExclusiveSync(tmp, target, beforeOsCall: beforeOsCall, retainLink: retainLink);
+}) async {
+  final r = _publishExclusiveSync(tmp, target, beforeOsCall: beforeOsCall, retainLink: retainLink);
+  if (r.error case final e?) Error.throwWithStackTrace(e, r.trace!);
+  return r.ok;
+}
 
-bool _publishExclusiveSync(
+/// [publishForAnswer] without the coordination hook, as
+/// [publishExclusiveUncoordinated] is of [publishExclusive]. Not exported by the
+/// package's libraries.
+Future<PublishAnswer> publishForAnswerUncoordinated(
+  File tmp,
+  String target, {
+  void Function()? beforeOsCall,
+  bool retainLink = false,
+}) async {
+  final r = _publishExclusiveSync(tmp, target, beforeOsCall: beforeOsCall, retainLink: retainLink);
+  return r.answer ?? Error.throwWithStackTrace(r.error!, r.trace!);
+}
+
+// Both views of one publish: [answer], null when nothing was published and
+// nothing is at the target ([error] then says why); and [ok] or [error], what
+// [publishExclusive] gives.
+typedef _Publish = ({PublishAnswer? answer, bool ok, FileSystemException? error, StackTrace? trace});
+
+bool _present(String path) => FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound;
+
+// The volume and file id of the plain file at [path]; null when there are none.
+Object? _fileKey(String path) => switch (publicationStamp(path)) {
+  (final Object volume, final Object id, Object _, Object _) => (volume, id),
+  (final Object volume, final Object id, Object _, Object _, Object _) => (volume, id),
+  _ => null,
+};
+
+_Publish _publishExclusiveSync(
   File tmp,
   String target, {
   void Function()? beforeOsCall,
   bool retainLink = false,
 }) {
   final from = tmp.path;
+  _answers[tmp] = null;
+  _Publish done(PublishAnswer? answer, {bool ok = false, FileSystemException? error, StackTrace? trace}) {
+    _answers[tmp] = answer;
+    return (answer: answer, ok: ok, error: error, trace: trace);
+  }
+
   // A stubbed name (`.<name>.icloud`) is taken: nothing is published over a
   // file that is not downloaded.
-  if (hasStub(target)) return false;
+  if (hasStub(target)) return done(PublishAnswer.taken);
+  // What tells afterwards whether a call that failed landed all the same.
+  final sent = _present(from);
+  final key = sent ? _fileKey(from) : null;
+  var asked = true; // false once the caller's hook threw: nothing was tried
+  var wasTaken = false;
+  final callers = beforeOsCall;
+  beforeOsCall = () {
+    asked = false;
+    callers?.call();
+    asked = true;
+    wasTaken = _present(target);
+  };
   final bool ok;
+  // The failed call itself said that a file is at the target.
+  var saidTaken = false;
   // The Windows error code of a failed move, so the exception can carry it.
   var errorCode = 0;
   try {
     if (debugPublishAsAndroid ?? Platform.isAndroid) {
       final publisher = nonLinkPublisher;
+      nonLinkPublisherInDoubt = false;
       ok = publisher != null
           ? publisher(from, target, beforeOsCall, retainLink: retainLink)
           : _linkPosix(from, target, beforeOsCall, retainLink);
+      saidTaken = publisher != null && !ok && !nonLinkPublisherInDoubt;
     } else if (Platform.isWindows) {
       checkWindowsName(target);
       final moved = _moveWindows(windowsPath(from), windowsPath(target), beforeOsCall);
       ok = moved.ok;
       errorCode = moved.error;
+      // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS.
+      saidTaken = errorCode == 80 || errorCode == 183 || definitelyRefused(errorCode);
     } else if (Platform.isLinux ||
         Platform.isMacOS ||
         Platform.isIOS ||
@@ -208,24 +340,66 @@ bool _publishExclusiveSync(
         target,
       );
     }
-  } on FileSystemException {
-    rethrow;
+  } on FileSystemException catch (e, st) {
+    if (!asked) rethrow;
+    return done(
+      _answerOfFailed(from, target, key, sent: sent, taken: wasTaken, saidTaken: definitelyRefused(e.osError?.errorCode)),
+      error: e,
+      trace: st,
+    );
   } catch (e) {
     // FFI unavailable or a symbol is missing: fail safe, never replace.
     throw FileSystemException('Exclusive publish failed: $e', target);
   }
-  if (ok) return true;
-  // The call failed. If something is at the target, that is the reason.
-  if (FileSystemEntity.typeSync(target, followLinks: false) !=
-      FileSystemEntityType.notFound) {
-    return false;
-  }
+  if (ok) return done(PublishAnswer.landed, ok: true);
+  final answer = _answerOfFailed(from, target, key, sent: sent, taken: wasTaken, saidTaken: saidTaken);
+  // The call failed. If something is at the target, [publishExclusive] takes
+  // that for the reason.
+  if (_present(target)) return done(answer ?? PublishAnswer.taken);
   // The code is only so messages and [isSharingViolation] can tell why.
-  throw FileSystemException(
-    'Could not publish the file',
-    target,
-    errorCode == 0 ? null : OSError('Could not publish the file.', errorCode),
+  return done(
+    answer,
+    error: FileSystemException(
+      'Could not publish the file',
+      target,
+      errorCode == 0 ? null : OSError('Could not publish the file.', errorCode),
+    ),
+    trace: StackTrace.current,
   );
+}
+
+/// Whether [code] says that a publish installed nothing. A short list, of
+/// codes only the local file system gives before it changes anything: on
+/// Windows access denied (5), write protected (19), sharing and lock violation
+/// (32, 33) and disk full (39, 112); elsewhere EPERM (1), EACCES (13), ENOSPC
+/// (28) and EROFS (30), the same numbers on Linux, Android and Apple. Network
+/// errors, any other code and an error without a code (the POSIX and Android
+/// publishers give none) say nothing. Not exported by the package's libraries.
+bool definitelyRefused(int? code) {
+  final codes = debugSharingAsWindows ?? Platform.isWindows ? const {5, 19, 32, 33, 39, 112} : const {1, 13, 28, 30};
+  return codes.contains(code);
+}
+
+// What a publish of [from], which was the file [key] before the call, came to
+// when the call failed. [taken]: a file was at [target] right before the call.
+// [saidTaken]: the call said there is one, or was refused for certain. Null: nothing was published and
+// nothing is at [target]. A POSIX `link` doesn't say why it failed, so a file
+// that took the name between the look and the call is in doubt too.
+PublishAnswer? _answerOfFailed(
+  String from,
+  String target,
+  Object? key, {
+  required bool sent,
+  required bool taken,
+  required bool saidTaken,
+}) {
+  final there = _present(target);
+  if (there && key != null && _fileKey(target) == key) return PublishAnswer.landed;
+  if (!sent || taken) return there ? PublishAnswer.taken : null;
+  // Still under its own name: a move did nothing.
+  final still = _present(from);
+  if (!there) return still ? null : PublishAnswer.unknown;
+  return saidTaken && still ? PublishAnswer.taken : PublishAnswer.unknown;
 }
 
 // --- Windows ---------------------------------------------------------------
