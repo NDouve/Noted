@@ -3967,8 +3967,21 @@ void main() {
     });
 
     test('13c. deleting a page whose AI entry is pending (not held) asks the kept-changes question', () async {
-      final t = await kept();
+      final t = await kept(backoff: const Duration(hours: 1));
+      // The pass that the folder check starts can't write the page, so the entry stays pending. It is waited
+      // for: a delete while it has the page is refused before anything is asked.
+      var tried = 0;
+      t.nb.syncHook = (point, _) async {
+        if (point != 'recover-before-publish') return;
+        tried++;
+        throw const FileSystemException('refused');
+      };
       await folderBack(t.nb, t.file, t.bytes);
+      final end = DateTime.now().add(const Duration(seconds: 30) * realIoScale);
+      while ((tried == 0 || t.nb.isBusy(t.a)) && DateTime.now().isBefore(end)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect((tried > 0, t.nb.isBusy(t.a)), (true, false));
       final asked = <UserQuestion>[];
       t.nb.questioner = (q, title) async {
         asked.add(q);
