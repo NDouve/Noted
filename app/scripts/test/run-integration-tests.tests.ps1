@@ -8,7 +8,7 @@
   test file, integration_test/android never passed, APPDATA and LOCALAPPDATA
   always scratch and restored. No Noted and no real flutter is started: the
   script runs with -DryRun or with a fake flutter that logs its arguments and
-  environment.
+  environment, or with a fake `flutter` function that prints given lines.
 
   Run: Invoke-Pester app\scripts\test\run-integration-tests.tests.ps1
 #>
@@ -25,6 +25,45 @@ $fakeRealLocal = Join-Path $fakeReal 'Local'
 # Defines one function of the script (globally) by parsing the file.
 function Get-Fn([string]$Name) {
   Import-ScriptFunction $script $Name
+}
+
+$script:runFunctions = 'Get-PathSegments', 'Test-AndroidPath', 'Remove-StaleCmakeCache', 'Get-ExitMeaning', 'Get-RunEnd', 'Get-NotedErrorEvents', 'Get-AbnormalReport', 'Invoke-TestFile', 'Invoke-IntegrationRun'
+
+# Invoke-TestFile with a fake `flutter` function that prints $Lines and ends
+# with $Code, and a fake Get-WinEvent that answers $Events (or fails, as a
+# denied or missing log does). No program is started.
+function Invoke-FakeFile([string[]]$Lines, [int]$Code, $Events, [switch]$NoLog, [string[]]$Options = @()) {
+  foreach ($fn in $script:runFunctions) { Get-Fn $fn }
+  $dir = Join-Path ([IO.Path]::GetTempPath()) ('noted-it-file-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  $global:fakeFlutter = @{ Lines = $Lines; Code = $Code; Args = $null; Events = $Events; NoLog = [bool]$NoLog; Filter = $null }
+  function global:flutter {
+    $global:fakeFlutter.Args = ($args | ForEach-Object { "$_" }) -join ' '
+    $global:fakeFlutter.Lines
+    $global:LASTEXITCODE = $global:fakeFlutter.Code
+  }
+  function global:Get-WinEvent {
+    param($FilterHashtable, $ErrorAction)
+    $global:fakeFlutter.Filter = $FilterHashtable
+    if ($global:fakeFlutter.NoLog) { throw 'Attempted to perform an unauthorized operation.' }
+    $global:fakeFlutter.Events
+  }
+  try {
+    $log = Join-Path $dir 'a.log'
+    $started = Get-Date
+    $r = Invoke-TestFile 'a_test.dart' $Options $log 6>$null
+    [pscustomobject]@{
+      Result = $r
+      Log = (@(Get-Content -LiteralPath $log) -join "`n")
+      Args = $global:fakeFlutter.Args
+      Since = $global:fakeFlutter.Filter.StartTime
+      Started = $started
+    }
+  } finally {
+    Remove-Item -Path function:global:flutter, function:global:Get-WinEvent
+    Remove-Variable -Name fakeFlutter -Scope Global
+    Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+  }
 }
 
 # An app folder with test files (including one in android/, one that isn't a
@@ -52,7 +91,7 @@ function Invoke-Fake([string[]]$ScriptArgs, [switch]$NoFlutter, [string]$WorkDir
   try {
     $log = Join-Path $dir 'log.txt'
     $path = if ($NoFlutter) { "$env:SystemRoot\System32" } else { (Join-Path $dir 'bin') + ';' + $env:PATH }
-    $extra = @{ FAKE_LOG = $log; PATH = $path; APPDATA = $fakeRealApp; LOCALAPPDATA = $fakeRealLocal; PUB_CACHE = $null }
+    $extra = @{ FAKE_LOG = $log; NOTED_IT_LOG_DIR = (Join-Path $dir 'logs'); PATH = $path; APPDATA = $fakeRealApp; LOCALAPPDATA = $fakeRealLocal; PUB_CACHE = $null }
     $ErrorActionPreference = 'Continue'
     $out = Invoke-ScratchPowerShell (Join-Path $dir 'app\scripts\run.ps1') $ScriptArgs $dir $extra (Join-Path (Join-Path $dir 'app') $WorkDir)
     $code = $LASTEXITCODE
@@ -71,15 +110,16 @@ function Invoke-Fake([string[]]$ScriptArgs, [switch]$NoFlutter, [string]$WorkDir
 # scratch folders flutter saw are gone and whether a neighbouring
 # noted_it_appdata_* folder (not the script's) survived.
 function Invoke-InProcess([switch]$NoFlutter, [string[]]$RunArgs = @()) {
-  Get-Fn 'Get-PathSegments'; Get-Fn 'Test-AndroidPath'; Get-Fn 'Remove-StaleCmakeCache'; Get-Fn 'Invoke-IntegrationRun'
+  foreach ($fn in $script:runFunctions) { Get-Fn $fn }
   $dir = New-FakeApp
   $neighbour = Join-Path ([IO.Path]::GetTempPath()) ('noted_it_appdata_' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Force $neighbour | Out-Null
-  $names = 'PATH', 'FAKE_LOG', 'APPDATA', 'LOCALAPPDATA', 'PUB_CACHE', 'FLUTTER_SUPPRESS_ANALYTICS'
+  $names = 'PATH', 'FAKE_LOG', 'NOTED_IT_LOG_DIR', 'APPDATA', 'LOCALAPPDATA', 'PUB_CACHE', 'FLUTTER_SUPPRESS_ANALYTICS'
   $old = @{}; foreach ($n in $names) { $old[$n] = [Environment]::GetEnvironmentVariable($n) }
   try {
     $log = Join-Path $dir 'log.txt'
     $env:FAKE_LOG = $log
+    $env:NOTED_IT_LOG_DIR = Join-Path $dir 'logs'
     if ($NoFlutter) { $env:PATH = "$env:SystemRoot\System32" } else { $env:PATH = (Join-Path $dir 'bin') + ';' + $env:PATH }
     Assert-ScratchPath $fakeRealApp 'fake APPDATA'
     Assert-ScratchPath $fakeRealLocal 'fake LOCALAPPDATA'
@@ -169,7 +209,7 @@ Describe 'run-integration-tests' {
     It 'runs each file alone, in order, never as a folder' {
       $r = Invoke-Fake @()
       $r.Lines.Count | Should Be 3
-      $r.Lines[0] | Should Match '^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart -d windows\|'
+      $r.Lines[0] | Should Match '^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart -d windows --reporter=expanded\|'
       $r.Lines[1] | Should Match '^integration_test\\b_fail_test\.dart\|'
       $r.Lines[2] | Should Match '^integration_test\\c_test\.dart\|'
     }
@@ -177,7 +217,7 @@ Describe 'run-integration-tests' {
     It 'runs one given file alone, with options for every run, a value with a space intact' {
       $r = Invoke-Fake @('integration_test\a_test.dart', '--plain-name=foo bar')
       $r.Lines.Count | Should Be 1
-      $r.Lines[0] | Should Match '^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart "?--plain-name=foo bar"? -d windows\|'
+      $r.Lines[0] | Should Match '^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart "?--plain-name=foo bar"? -d windows --reporter=expanded\|'
       $r = Invoke-Fake @('integration_test\a_test.dart', 'integration_test\c_test.dart', '--plain-name=x')
       $r.Lines.Count | Should Be 2
     }
@@ -210,7 +250,7 @@ Describe 'run-integration-tests' {
         $r = Invoke-Fake @($flag, 'integration_test\a_test.dart')
         $r.Exit | Should Be 0
         $r.Lines.Count | Should Be 1
-        $r.Lines[0] | Should Match "^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart $flag -d windows\|"
+        $r.Lines[0] | Should Match "^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart $flag -d windows --reporter=expanded\|"
       }
     }
 
@@ -227,7 +267,7 @@ Describe 'run-integration-tests' {
       $r = Invoke-Fake @('--plain-name=test', 'integration_test\a_test.dart')
       $r.Exit | Should Be 0
       $r.Lines.Count | Should Be 1
-      $r.Lines[0] | Should Match 'a_test\.dart --plain-name=test -d windows\|'
+      $r.Lines[0] | Should Match 'a_test\.dart --plain-name=test -d windows --reporter=expanded\|'
     }
 
     It 'refuses a bare --, --device-id in any form, --help and --version, and runs nothing' {
@@ -412,6 +452,92 @@ Describe 'run-integration-tests' {
     }
 
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  }
+}
+
+Describe 'the log of a run' {
+  It 'keeps the whole output and the exit code, and says nothing more on a pass or a plain failure' {
+    foreach ($case in @(@(0, '00:01 +1: All tests passed!'), @(1, '00:01 +0 -1: Some tests failed.'))) {
+      $r = Invoke-FakeFile @('00:00 +0: loading a_test.dart', '00:00 +0: opens a page', $case[1]) $case[0]
+      $r.Result.Exit | Should Be $case[0]
+      $r.Result.Abnormal | Should Be $false
+      $r.Log | Should Match 'opens a page'
+      $r.Log | Should Match "exit code: $($case[0]) \(0x0000000$($case[0])\)"
+      $r.Log | Should Not Match 'ended abnormally'
+      $r.Since | Should BeNullOrEmpty
+    }
+  }
+
+  It 'asks for the expanded reporter, unless a reporter is given' {
+    (Invoke-FakeFile @() 0).Args | Should Be 'test a_test.dart -d windows --reporter=expanded'
+    (Invoke-FakeFile @() 0 -Options '--reporter=compact').Args | Should Be 'test a_test.dart --reporter=compact -d windows'
+  }
+
+  It 'on a lost app names the last test started, the code in hex and the events of noted.exe' {
+    $events = @(
+      (New-Object psobject -Property @{ ProviderName = 'Application Error'; Id = 1000; TimeCreated = 'then'; Message = "Faulting application name: noted.exe`r`nException code: 0xc0000005" }),
+      (New-Object psobject -Property @{ ProviderName = 'Application Error'; Id = 1000; TimeCreated = 'then'; Message = 'Faulting application name: noted_mcp.exe' }))
+    $lines = '00:00 +0: (setUpAll)', '00:01 +0: Notes first test', '00:09 +1 ~1: Notes second test', 'Lost connection to device.', '00:10 +1 ~1 -1: Notes second test [E]', '00:10 +1 ~1 -1: (tearDownAll)'
+    $r = Invoke-FakeFile $lines -1073741819 $events
+    $r.Result.Abnormal | Should Be $true
+    $r.Log | Should Match 'a_test\.dart ended abnormally'
+    $r.Log | Should Match 'Last test started: Notes second test\n'
+    $r.Log | Should Match 'Exit code: -1073741819 \(0xC0000005\): access violation'
+    $r.Log | Should Match 'lost the connection'
+    $r.Log | Should Match 'Exception code: 0xc0000005'
+    $r.Log | Should Not Match 'noted_mcp'
+    ($r.Since -le $r.Started.AddSeconds(5)) | Should Be $true
+    ($r.Since -ge $r.Started.AddSeconds(-5)) | Should Be $true
+  }
+
+  It 'says so when the app was asked to close its window, and when the event log cannot be read' {
+    $r = Invoke-FakeFile @('00:01 +0: a test', 'flutter: Noted: window close requested; saving before exit.', '00:02 +0 -1: Some tests failed.') 1 -NoLog
+    $r.Result.Abnormal | Should Be $true
+    $r.Log | Should Match 'asked to close its window'
+    $r.Log | Should Match 'No Windows error events for noted\.exe found'
+  }
+
+  It 'counts a run that exits 0 without saying how the tests ended as abnormal' {
+    $r = Invoke-FakeFile @('00:01 +0: a test', '00:02 +1: another test') 0
+    $r.Result.Abnormal | Should Be $true
+    $r.Log | Should Match 'Last test started: another test'
+  }
+
+  It 'counts an unexplained code as abnormal, also before any test started' {
+    $r = Invoke-FakeFile @('Building Windows application...') 1
+    $r.Result.Abnormal | Should Be $true
+    $r.Log | Should Match 'Last test started: none'
+  }
+
+  It 'prints the log folder and keeps one log per file, and fails a file that ended abnormally' {
+    foreach ($fn in $script:runFunctions) { Get-Fn $fn }
+    $dir = New-FakeApp
+    $old = @{}
+    $names = 'APPDATA', 'LOCALAPPDATA', 'PUB_CACHE', 'FLUTTER_SUPPRESS_ANALYTICS', 'NOTED_IT_LOG_DIR'
+    foreach ($n in $names) { $old[$n] = [Environment]::GetEnvironmentVariable($n) }
+    function global:flutter {
+      if ("$args" -match 'c_test') { '00:01 +0: a test' } else { '00:01 +0: All tests passed!' }
+      $global:LASTEXITCODE = 0
+    }
+    try {
+      $env:APPDATA = $fakeRealApp
+      $env:LOCALAPPDATA = $fakeRealLocal
+      $env:NOTED_IT_LOG_DIR = Join-Path $dir 'logs'
+      Push-Location (Join-Path $dir 'app')
+      try { $out = @(Invoke-IntegrationRun @((Join-Path 'integration_test' 'a_test.dart'), (Join-Path 'integration_test' 'c_test.dart')) $false 6>&1) } finally { Pop-Location }
+      $text = ($out | ForEach-Object { "$_" }) -join "`n"
+      $out[-1] | Should Be 1
+      $folders = @(Get-ChildItem -LiteralPath (Join-Path $dir 'logs'))
+      $folders.Count | Should Be 1
+      $text.Contains("Logs: $($folders[0].FullName)") | Should Be $true
+      (@(Get-ChildItem -LiteralPath $folders[0].FullName | Sort-Object Name | ForEach-Object { $_.Name }) -join ',') | Should Be '01-a_test.dart.log,02-c_test.dart.log'
+      $text | Should Match 'PASS\s+integration_test.a_test\.dart'
+      $text | Should Match 'FAIL \(ended abnormally\)\s+integration_test.c_test\.dart'
+    } finally {
+      Remove-Item -Path function:global:flutter
+      foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $old[$n]) }
+      Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+    }
   }
 }
 
