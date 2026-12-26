@@ -319,6 +319,15 @@ real_filing() {
   # As README.md says it: the connection that read until now is given more, and files.
   cat "$WORK/owner.key" "$WORK/ai1" > "$WORK/owner-ai1"
   world "$WORK/owner-ai1" file
+  # Another probe ends that before it begins, and one that fails leaves it so.
+  world /dev/null account account-2
+  probe 1
+  world /dev/null account account-1
+  says 'Filing is off now.'
+  if docker inspect -f '{{.Config.Cmd}}' noted | grep -e --onedrive-filing; then fail 'the server may still file'; fi
+  noted 0 check
+  says 'Filing is off.'
+  noted 1 filing-on
   noted 0 filing-off
   reads "$WORK/ai1"
 }

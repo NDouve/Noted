@@ -20,16 +20,16 @@ A look at Docker has three answers: there, not there, and none. "Not there" is o
 | Docker before 28 | Refused | All as it was | `This Docker is version …. Version 28 or later is needed: before it, others in your network can reach a port that is only for this computer.` | computer_is_refused |
 | Docker Desktop | Refused | Nothing was made | `This is Docker Desktop. Use Docker Engine on Linux.` | computer_is_refused |
 | No memory limits | Refused | Nothing was made | `Docker can't limit a container's memory here (docker info says so).` | computer_is_refused |
-| No buildx (`install`, `update`) | Refused | All as it was | `Docker can't build here. Install its plugin buildx (docker-buildx-plugin, docker-buildx or docker-cli-buildx).` | no_buildx |
+| No buildx (`install`, `update`, and every other command that changes something, but `remove`, when the tools' image is gone) | Refused | All as it was | `Docker can't build here. Install its plugin buildx (docker-buildx-plugin, docker-buildx or docker-cli-buildx).` | no_buildx |
 | Another `deploy/noted` runs | Refused | The other goes on | `Another deploy/noted is running. Wait until it has ended.` | one_at_a_time |
 | Locks hold nobody back | Refused | All as it was | `The file system of … keeps no locks. Use a disk of this computer.` | locks_that_hold_nobody |
 | Others can open the settings | Refused | All as it was | `Others can open …, or it isn't yours. Run this as the same user every time.` | rights_of_the_state |
 | Damaged settings | Refused; nothing of them is run | All as it was | `… isn't as deploy/noted wrote it. Nothing was changed.` | settings_are_read_not_run |
 | The settings can't be written | Refused | The settings before; `install` goes on from them | `The settings can't be written to …. Is the disk full? Free some space, then run this again.` | settings_cannot_be_written |
-| A container, volume or network of the same name without our label | Refused | Theirs, untouched | `Docker has a … named "…" that isn't of this installation. It was left as it is. Rename or remove it, then run this again.` | things_of_others |
+| A container, volume or network of the same name without our label | Refused | Theirs, untouched; one that was stopped stays stopped | `Docker has a … named "…" that isn't of this installation. It was left as it is. Rename or remove it, then run this again.` | things_of_others, starts_only_what_it_stopped |
 | A volume that isn't on a plain local disk | Refused | The volume, untouched | `The volume "…" isn't on a plain disk of this computer. It was left as it is.` | volume_elsewhere |
 | The disk is full while Docker makes something | Refused | What was done so far; the same command goes on | `The disk is full. Free some space, then run this again.` | disk_is_full |
-| Ctrl+C | Stops; a server stopped for a copy starts again | As stopped at that step, below | `Stopped. Run the same command again, or "deploy/noted install" to put the connector right.` | real_interrupted |
+| Ctrl+C | Stops; a server this command stopped for a copy starts again, by Docker's id of it | As stopped at that step, below | `Stopped. Run the same command again, or "deploy/noted install" to put the connector right.` | real_interrupted, starts_only_what_it_stopped |
 | A reboot or a power cut while the server is stopped for a backup or an update | Docker leaves the server stopped | The data, and the backup if it was made | `check` says it: `The connector is stopped. Run: deploy/noted install` | checks_each_part, stopped_backup, stopped_update |
 | A server that was stopped for a copy can't be started again | Ends with 1 | The data; `install` goes on | `The connector is still stopped. Run: deploy/noted install` | server_that_does_not_start_again |
 | Not installed (all but `install`) | Refused | Nothing | `Nothing is installed.` | nothing_is_installed |
@@ -54,6 +54,7 @@ A look at Docker has three answers: there, not there, and none. "Not there" is o
 | `--change`, not installed | Refused | Nothing | `Nothing is installed. Run: deploy/noted install` | a_new_token |
 | Port taken, first time | Refused | The volume and the key; `--change --port` goes on | `Port … is used by another program. Choose another: deploy/noted install --change --port PORT` | port_is_taken, real_port |
 | Port taken, `--change --port` | Refused | The server on its old port | `Port … is used by another program. Choose another: deploy/noted install --change --port PORT` | port_is_taken |
+| Port taken, `--change --port`, server stopped before | Refused | The data and the settings before; no server runs until `install` | `Port … is used by another program. Choose another: deploy/noted install --change --port PORT` | starts_only_what_it_stopped |
 | The server doesn't answer within a minute | Refused | The server, its log | `The connector doesn't answer. It says: …` | server_that_says_nothing |
 | The image is gone | Refused | The data | `The connector's image is gone from Docker. Run: deploy/noted update` | image_is_gone |
 | Stopped before any step | The next `install` goes on. A key that may not have been seen is never kept: the volume is made anew while nothing was in it | What that step had made | `The last … was stopped. Putting the connector right.` | stopped_install, stopped_change |
@@ -75,7 +76,12 @@ It changes nothing, so a stop leaves nothing and a full disk doesn't matter.
 | Container, no volume | Ends with 1 | | `The volume with the connector's data is gone: …. Put a backup back: deploy/noted restore FILE` | container_without_volume |
 | Tunnel stopped | Ends with 1 | | `The tunnel is down. Run: deploy/noted install` | checks_each_part, real_tunnel_down |
 | A command was stopped | Ends with 1 | | `The last … was stopped. Run: deploy/noted install` | check_after_a_stop |
-| Filing on, another Microsoft account, or no pass | Ends with 1; the server itself files for the account of the pass only | | `Filing is on, but the probe hasn't passed for this Microsoft account, so nothing is filed. Run the probe again, or: deploy/noted filing-off` | account_changes, files_for_one_account |
+| The server that runs may file, for another Microsoft account | Ends with 1; the server itself files for the account of the pass only | | `Filing is on, but the probe hasn't passed for this Microsoft account, so nothing is filed. Run the probe again, or: deploy/noted filing-off` | account_changes, files_for_one_account |
+| Filing off in the settings, the server that runs may still file | Ends with 1 | | `Filing is switched off, but the connector that runs may still file. Run: deploy/noted install` | check_says_what_runs, probe_ends_filing |
+| Filing on in the settings, the server that runs doesn't file | Ends with 1 | | `Filing is switched on, but the connector that runs files nothing. Run: deploy/noted filing-on` | check_says_what_runs |
+| No server runs | Ends with 1 | | `Nothing is filed while the connector doesn't run.` | check_says_what_runs |
+
+Whether anything is filed is read from the options of the container that runs, not from the settings.
 
 What the looks at the port, the tunnel and the public address say is in `tool/look.dart`; its tests are in `test/deploy_tools_test.dart`, and against real containers in real_install, real_tunnel_down, real_wrong_host and real_wrong_certificate.
 
@@ -85,11 +91,12 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 |---|---|---|---|---|
 | `probe`, not signed in | Refused | No pass | `Sign in to Microsoft first: …` | probe_fails |
 | `probe` passes | The pass is saved, for this account | The scratch folder without an inbox | `The probe passed. To let AIs you allow it file to inboxes: deploy/noted filing-on` | filing_needs_the_pass, real_filing |
-| `probe` passes, filing on | The server is made anew for this account | Filing on | `The probe passed. Filing is on.` | files_for_one_account |
+| `probe`, filing on | First the pass goes and the server is made anew without filing; `filing-on` after a pass brings it back | Filing off | `Filing is off now. To have it again once the probe has passed: deploy/noted filing-on` | probe_ends_filing, files_for_one_account, real_filing |
+| The same, and the server can't be made anew | Nothing is probed | What `check` says of the server that runs | `Filing is switched off, but the connector that runs may still file. Run: deploy/noted install` | probe_ends_filing |
 | `probe` fails | The pass before is gone | The probe says what is in the folder | `The probe didn't pass. Filing stays off.` | probe_fails, real_probe_other_account |
-| `probe` fails, filing on | The pass before is gone; the server that runs isn't touched, and the next one is made without filing | Filing on | `The probe didn't pass, and filing is on. Switch it off: deploy/noted filing-off` | probe_fails, files_for_one_account |
-| `probe` stopped | The pass before is gone | As the probe left the folder | | probe_is_stopped |
-| The account changes during `probe` | No pass | | `The probe didn't pass. Filing stays off.` | probe_of_another_account |
+| `probe` stopped | The pass before is gone | As the probe left the folder; filing off once the pass is gone | | probe_is_stopped, stopped_probe |
+| The sign-in to the probe is to another account or drive than the connector had when it began, also when setup changes to that one and back | No pass; nothing is written there | | `The probe didn't pass. Filing stays off.` | account_changes_and_back, real_probe_other_account |
+| The connector's account changes during `probe` | No pass | | `The probe didn't pass. Filing stays off.` | probe_of_another_account |
 | `filing-on` without the pass, or with another account | Refused | Filing off | `Filing can't be switched on: the probe hasn't passed for the Microsoft account the connector uses. Run: deploy/noted probe "Noted probe"` | filing_needs_the_pass, account_changes, real_filing_refused |
 | `filing-on`, `filing-off`, first time or again | Makes the server anew when it changes | The same data | `Filing is ….` | filing_needs_the_pass |
 | Either, server stopped, or no container | Starts it as it should be | The same data | `Filing is ….` | filing_starts_the_server |
@@ -110,7 +117,7 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 | The server doesn't run again after it | Ends with 1 | The backup, whole; `install` goes on | `Backup verified. …` | server_that_does_not_start_again |
 | No volume | Refused | | `The volume with the connector's data is gone: …. Put a backup back: deploy/noted restore FILE` | commands_without_a_volume |
 | Stopped at any step | `install` starts the server and deletes the part | The backups before | `The last … was stopped. Putting the connector right.` | stopped_backup |
-| Stopped, and the disk of `--to` isn't there | The next command that changes something says so, and deletes the part once the disk is back | The part, with the sign-in in it | `A part of a backup is left in …, and that disk isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install` | backup_part_on_another_disk |
+| Stopped, and the disk of `--to` isn't there, or another one is mounted in its place | The next command that changes something says so, and deletes the part once the disk is back: the one that has the random mark written beside the part, in `noted-ID.disk` | The part, with the sign-in in it, and the mark | `A part of a backup is left in …, and the disk it is on isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install. If that folder is gone for good: rm '…'` | backup_part_on_another_disk, another_disk_at_the_same_place |
 
 ## restore
 

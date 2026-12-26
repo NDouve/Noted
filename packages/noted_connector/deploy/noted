@@ -50,13 +50,13 @@ misused() {
 ECHO_OFF=
 # A backup that is being written.
 PART=
-# Set while the server is stopped only for a copy of its data.
+# Docker's id of the server while a command has it stopped and it has to run again.
 RESUME=
 
 ending() {
   [ -z "$ECHO_OFF" ] || stty echo 2> /dev/null
   [ -z "$PART" ] || drop_part
-  [ -z "$RESUME" ] || docker start "$SERVER" > /dev/null 2>&1 || warn 'The connector is still stopped. Run: deploy/noted install'
+  [ -z "$RESUME" ] || docker start "$RESUME" > /dev/null 2>&1 || warn 'The connector is still stopped. Run: deploy/noted install'
 }
 interrupted() {
   warn 'Stopped. Run the same command again, or "deploy/noted install" to put the connector right.'
@@ -286,6 +286,20 @@ drop_container() {
   [ "$WHOSE" = ours ] || return 0
   try docker stop -t 30 "$1" || fail "$(explain "The container \"$1\" can't be stopped.")"
   try docker rm -f "$1" || fail "$(explain "The container \"$1\" can't be removed.")"
+}
+
+# Sets RESUME, just before the server is stopped: empty when it doesn't run. The id is
+# looked at together with whose it is, so that no other container is started in the end.
+will_resume() {
+  RESUME=
+  claim container "$SERVER"
+  [ "$WHOSE" = ours ] || return 0
+  _is=$(docker container inspect -f "{{.Id}} {{.State.Running}} {{index .Config.Labels \"$LABEL\"}}" "$SERVER" 2> /dev/null) || unsure "whether the container \"$SERVER\" runs"
+  case $_is in
+    ?*" true $ID") RESUME=${_is%% *} ;;
+    ?*" false $ID") ;;
+    *) unsure "whether the container \"$SERVER\" runs" ;;
+  esac
 }
 
 drop_volume() {
@@ -553,6 +567,8 @@ begin() {
   open_state
   load || fail 'Nothing is installed. Run: deploy/noted install'
   [ -n "$IMAGE" ] || fail 'The installation isn'\''t complete. Run: deploy/noted install'
+  # Asked here for all of them: [need_tools] builds what is missing.
+  if [ "$1" = update ] || ! is_image "$TOOLS"; then can_build; fi
   clear_away
   need_tools
   # A restore needs nothing of what is there, and an update can do without the image.
@@ -656,13 +672,19 @@ install() {
   if [ -n "$_changed" ]; then
     # A port that is taken leaves the connector where it was.
     if [ "$PORT" != "$_before" ] && [ "$KEY" = shown ] && [ -z "$PENDING" ]; then
-      RESUME=yes
       put_network
       put_volume
+      will_resume
+      _ran=$RESUME
       if ! put_server; then
         _why=$ERROR
         load
-        if [ -n "$IMAGE" ]; then put_server || warn "$ERROR"; fi
+        if [ -z "$_ran" ]; then
+          # One that was stopped before stays stopped: `install` makes it.
+          drop_container "$SERVER"
+        elif [ -n "$IMAGE" ]; then
+          put_server || warn "$ERROR"
+        fi
         fail "$_why"
       fi
     fi
@@ -750,6 +772,41 @@ looks_good() {
   return 1
 }
 
+# Says whether the server that runs, when $1 is yes, may file. That is in its own options:
+# the settings may be ahead of it.
+check_filing() {
+  if [ -z "$1" ]; then
+    say 'Nothing is filed while the connector doesn'\''t run.'
+    return
+  fi
+  _options=$(docker container inspect -f '{{.Config.Cmd}}' "$SERVER" 2> /dev/null) || unsure 'whether the connector files'
+  case "$FILING $_options" in
+    *' --onedrive-filing'*) ;;
+    off*)
+      say 'Filing is off.'
+      return
+      ;;
+    *)
+      say 'Filing is switched on, but the connector that runs files nothing. Run: deploy/noted filing-on'
+      return 1
+      ;;
+  esac
+  if [ "$FILING" = off ]; then
+    say 'Filing is switched off, but the connector that runs may still file. Run: deploy/noted install'
+    return 1
+  fi
+  case $_options in
+    *" --onedrive-filing-account ${ACCOUNT:-}"[!0-9a-f]*) ;;
+    *)
+      if [ -n "$ACCOUNT" ]; then
+        say 'Filing is on, but the probe hasn'\''t passed for this Microsoft account, so nothing is filed. Run the probe again, or: deploy/noted filing-off'
+        return 1
+      fi
+      ;;
+  esac
+  say 'Filing is on.'
+}
+
 check() {
   [ $# = 0 ] || misused
   preflight
@@ -763,16 +820,18 @@ check() {
     _bad=1
   fi
   if [ -f "$PARTS" ]; then
-    while IFS= read -r _disk && IFS= read -r _dir; do
+    while IFS= read -r _mark && IFS= read -r _dir; do
       say "A part of a backup is left in $_dir. It holds your OneDrive sign-in. Run: deploy/noted install"
     done < "$PARTS"
     _bad=1
   fi
+  _up=
   whose container "$SERVER"
+  if [ "$WHOSE" = ours ] && is_running "$SERVER"; then _up=yes; fi
   if [ "$WHOSE" != ours ]; then
     say 'The connector isn'\''t there. Run: deploy/noted install'
     _bad=1
-  elif ! is_running "$SERVER"; then
+  elif [ -z "$_up" ]; then
     say 'The connector is stopped. Run: deploy/noted install'
     _bad=1
   elif ! docker exec "$SERVER" /noted_connector health > /dev/null 2>&1; then
@@ -818,14 +877,7 @@ check() {
   fi
   looks_good "$PUBLIC_IS_GOOD" "$_net" public "$ORIGIN" || _bad=1
   say "$SAID"
-  if [ "$FILING" = off ]; then
-    say 'Filing is off.'
-  elif [ -z "$PASSED" ] || { [ -n "$ACCOUNT" ] && [ "$ACCOUNT" != "$PASSED" ]; }; then
-    say 'Filing is on, but the probe hasn'\''t passed for this Microsoft account, so nothing is filed. Run the probe again, or: deploy/noted filing-off'
-    _bad=1
-  else
-    say 'Filing is on.'
-  fi
+  check_filing "$_up" || _bad=1
   return $_bad
 }
 
@@ -836,27 +888,23 @@ probe() {
   read_account || fail 'The connector'\''s data can'\''t be read.'
   [ -n "$ACCOUNT" ] || fail "Sign in to Microsoft first: $ORIGIN/setup"
   _first=$ACCOUNT
-  # A pass counts until the next try.
+  # A pass counts until the next try, and so does what the server may do with it.
   PASSED=
+  if [ "$FILING" = on ]; then
+    FILING=off PENDING=filing-off
+    save
+    finish
+    say 'Filing is off now. To have it again once the probe has passed: deploy/noted filing-on'
+  fi
   save
   put_network
-  if run_tool "--network $NETWORK -v $VOLUME:/work/data:ro -e NOTED_MS_CLIENT_ID=$CLIENT_ID" /tools/graph_probe --data-dir /work/data "$1" \
+  # It goes on only when the person signs in to that very account, whatever setup has then.
+  if run_tool "--network $NETWORK -e NOTED_MS_CLIENT_ID=$CLIENT_ID" /tools/graph_probe --account "$_first" "$1" \
     && read_account && [ "$ACCOUNT" = "$_first" ]; then
     PASSED=$_first
-    if [ "$FILING" = on ]; then
-      # The server that runs files for the account it was made with.
-      PENDING=filing-on
-      save
-      finish
-      say 'The probe passed. Filing is on.'
-      return
-    fi
     save
     say 'The probe passed. To let AIs you allow it file to inboxes: deploy/noted filing-on'
     return
-  fi
-  if [ "$FILING" = on ]; then
-    fail 'The probe didn'\''t pass, and filing is on. Switch it off: deploy/noted filing-off'
   fi
   fail 'The probe didn'\''t pass. Filing stays off.'
 }
@@ -907,32 +955,50 @@ unpack() {
     sha256sum -c --quiet --strict ../manifest'
 }
 
-# Where a part of a backup may be, two lines each: the disk (where it is mounted) and the
-# folder. A part holds the sign-in too, so it is known until it is gone.
+# Where a part of a backup may be, two lines each: the mark of the place and the folder.
+# A part holds the sign-in too, so it is known until it is gone.
 PARTS=$STATE/parts
 
-disk_of() { df -P -- "$1" 2> /dev/null | sed -n '2s/^.*[0-9-]%\{0,1\} \{1,\}\(\/.*\)$/\1/p'; }
+# Prints the mark in the folder $1: random, in a file beside the part, so that another
+# disk that is mounted there isn't taken for the one that has the part.
+mark_in() {
+  _mark_file=$1/noted-$ID.disk
+  [ -f "$_mark_file" ] && [ ! -h "$_mark_file" ] || return 1
+  _found=$(cat -- "$_mark_file" 2> /dev/null)
+  case $_found in
+    *[!0-9a-f]*) return 1 ;;
+    ????????????????) printf '%s' "$_found" ;;
+    *) return 1 ;;
+  esac
+}
 
-# Deletes the parts. One on a disk that isn't there stays known; with $1 that isn't said.
+# Deletes the parts. One whose place isn't found by its mark stays known; with $1 that
+# isn't said.
 clear_parts() {
   [ -f "$PARTS" ] || return 0
-  _stay=
-  while IFS= read -r _disk && IFS= read -r _dir; do
-    [ -n "$_disk" ] && [ -n "$_dir" ] || continue
-    if [ "$(disk_of "$_disk")" = "$_disk" ] \
+  _stay='' _done=''
+  while IFS= read -r _mark && IFS= read -r _dir; do
+    [ -n "$_mark" ] && [ -n "$_dir" ] || continue
+    if [ "$(mark_in "$_dir")" = "$_mark" ] \
       && rm -f -- "$_dir/noted-$ID.part" "$_dir/noted-$ID.link" 2> /dev/null; then
+      _done="$_done$_dir
+"
       continue
     fi
-    [ -n "${1:-}" ] || warn "A part of a backup is left in $_dir, and that disk isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install"
-    _stay="$_stay$_disk
+    [ -n "${1:-}" ] || warn "A part of a backup is left in $_dir, and the disk it is on isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install. If that folder is gone for good: rm '$PARTS'"
+    _stay="$_stay$_mark
 $_dir
 "
   done < "$PARTS"
+  # The part is gone for good before it is forgotten, and its mark goes last.
+  sync
   if [ -n "$_stay" ]; then
     printf '%s' "$_stay" > "$PARTS.new" && mv -f -- "$PARTS.new" "$PARTS"
   else
     rm -f -- "$PARTS"
-  fi
+  fi || return 0
+  sync
+  printf '%s' "$_done" | while IFS= read -r _dir; do rm -f -- "$_dir/noted-$ID.disk" 2> /dev/null; done
 }
 
 # Makes the file PART for a backup in the folder $1, or ends. Called while the server
@@ -940,9 +1006,14 @@ $_dir
 open_part() {
   case $1 in *'
 '*) fail 'The name of this folder has a line break. Choose another folder.' ;; esac
-  _disk=$(disk_of "$1")
-  [ -n "$_disk" ] || fail "The disk of $1 can't be told. Choose another folder."
-  { { [ ! -f "$PARTS" ] || cat -- "$PARTS"; printf '%s\n' "$_disk" "$1"; } > "$PARTS.new"; } 2> /dev/null && mv -f -- "$PARTS.new" "$PARTS" && sync \
+  # The mark is on the disk before the record names it, and the record before the part. One
+  # that is there already may be in the record.
+  if ! _mark=$(mark_in "$1"); then
+    _mark=$(random)
+    rm -f -- "$1/noted-$ID.disk"
+    { (set -C && printf '%s\n' "$_mark" > "$1/noted-$ID.disk") 2> /dev/null && sync; } || fail "This folder can't be written: $1"
+  fi
+  { { [ ! -f "$PARTS" ] || cat -- "$PARTS"; printf '%s\n' "$_mark" "$1"; } > "$PARTS.new"; } 2> /dev/null && mv -f -- "$PARTS.new" "$PARTS" && sync \
     || fail "The settings can't be written to $STATE. Is the disk full? Free some space, then run this again."
   # Nobody else has this name while the lock is held.
   PART=$1/noted-$ID.part
@@ -975,10 +1046,9 @@ make_backup() {
 }
 
 stop_server() {
-  claim container "$SERVER"
-  { [ "$WHOSE" = ours ] && is_running "$SERVER"; } || return 0
-  RESUME=yes
-  try docker stop -t 30 "$SERVER" || fail "$(explain 'The connector can'\''t be stopped.')"
+  will_resume
+  [ -n "$RESUME" ] || return 0
+  try docker stop -t 30 "$RESUME" || fail "$(explain 'The connector can'\''t be stopped.')"
 }
 
 has_data() {
@@ -1038,7 +1108,6 @@ is_good() {
 update() {
   [ $# = 0 ] || misused
   begin update
-  can_build
   has_data
   # A build takes the tag, and Docker may drop an image without one, also one in use.
   for _name in "$IMAGE noted_connector" "$TOOLS noted_connector_tools"; do

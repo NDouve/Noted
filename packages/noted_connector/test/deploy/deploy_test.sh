@@ -529,7 +529,7 @@ filing_needs_the_pass() {
   ends 0
   says 'Filing is on.'
   must 'the server files' asked --onedrive-filing
-  must 'the folder came as one word' asked '/tools/graph_probe --data-dir /work/data Noted probe'
+  must 'the folder came as one word' asked '/tools/graph_probe --account aaaaaaaaaaaaaaaaaaaaaaaa Noted probe'
   is_whole
   noted filing-on
   ends 0
@@ -550,7 +550,7 @@ probe_fails() {
   filing_on
   rm "$FAKE/probe"
   noted probe x
-  refuses "The probe didn't pass, and filing is on. Switch it off: deploy/noted filing-off"
+  refuses "The probe didn't pass. Filing stays off."
   is_set passed ''
 }
 probe_is_stopped() {
@@ -575,6 +575,83 @@ probe_of_another_account() {
   noted probe x
   refuses "The probe didn't pass."
   is_set passed ''
+}
+account_changes_and_back() {
+  installed probe-a-b-a
+  sign_in
+  : > "$FAKE/probe"
+  # Setup goes to B before the person signs in as B, and back to A while the checks run.
+  echo bbbbbbbbbbbbbbbbbbbbbbbb > "$FAKE/account-during"
+  cp "$FAKE/account-during" "$FAKE/signs-in"
+  cp "$(data)/account" "$FAKE/account-after"
+  noted probe x
+  refuses "The probe didn't pass. Filing stays off."
+  says "This isn't the account the connector is signed in to. Nothing was written."
+  is_set passed ''
+  noted filing-on
+  refuses "Filing can't be switched on"
+}
+# What the server that runs may do, not what the settings say.
+may_file() { grep -q -e --onedrive-filing "$FAKE/containers/noted"; }
+may_not_file() { ! may_file; }
+probe_ends_filing() {
+  installed probe-live
+  filing_on
+  must 'the server files' may_file
+  rm "$FAKE/probe"
+  noted probe x
+  refuses "The probe didn't pass. Filing stays off."
+  says 'Filing is off now. To have it again once the probe has passed: deploy/noted filing-on'
+  must 'it was off before the probe began' is_equal "$(grep -c -e --onedrive-filing "$FAKE/server-at-probe")" 0
+  must 'the server does not file' may_not_file
+  is_set filing off
+  is_whole
+  noted check
+  ends 0
+  says 'Filing is off.'
+  # A pass alone brings it not back.
+  : > "$FAKE/probe"
+  noted probe x
+  ends 0
+  must 'the server does not file' may_not_file
+  noted filing-on
+  ends 0
+  must 'the server files' may_file
+  # Not when the server can't be put back: then nothing is probed.
+  echo 'stop *|a fault of Docker' > "$FAKE/fail"
+  : > "$FAKE/calls"
+  noted probe x
+  ends 1
+  must 'nothing was probed' is_equal "$(count graph_probe)" 0
+  noted check
+  ends 1
+  says 'Filing is switched off, but the connector that runs may still file. Run: deploy/noted install'
+  never_says 'Filing is off.'
+  rm "$FAKE/fail"
+  noted install
+  ends 0
+  must 'the server does not file' may_not_file
+}
+check_says_what_runs() {
+  installed live
+  filing_on
+  noted filing-off
+  # The settings are ahead of the server, and it is the server that files or not.
+  sed -i.old 's/^filing=off$/filing=on/' "$STATE/deployment" && rm "$STATE/deployment.old"
+  noted check
+  ends 1
+  says 'Filing is switched on, but the connector that runs files nothing. Run: deploy/noted filing-on'
+  noted filing-on
+  ends 0
+  sed -i.old 's/^filing=on$/filing=off/' "$STATE/deployment" && rm "$STATE/deployment.old"
+  noted check
+  ends 1
+  says 'Filing is switched off, but the connector that runs may still file.'
+  sed -i.old '3s/true/false/' "$FAKE/containers/noted" && rm "$FAKE/containers/noted.old"
+  noted check
+  ends 1
+  says "Nothing is filed while the connector doesn't run."
+  never_says 'Filing is'
 }
 account_changes() {
   installed account
@@ -1095,9 +1172,50 @@ what_stays_is_said_or_not() {
   says "can't be removed. Docker says: image is being used"
   must 'the data is there' has_connection
 }
+# What was not ours, or did not run, is not started when a command ends.
+starts_only_what_it_stopped() {
+  installed foreign-stopped
+  printf '%s\n' '' '' false sha256:1 v '' f0f0f0f0f0f0f0f0 > "$FAKE/containers/noted"
+  for command in 'install --change --port 9000' backup update install 'filing-off' replace-owner; do
+    # shellcheck disable=SC2086
+    noted $command
+    refuses 'Docker has a container named "noted" that isn'\''t of this installation. It was left as it is.'
+    must "theirs stays stopped ($command)" is_equal "$(sed -n 3p "$FAKE/containers/noted")" false
+    never_says 'still stopped'
+  done
+  must 'nothing was started' is_equal "$(count 'start ')" 0
+  # Ours, which its owner stopped, and a change that is refused.
+  installed ours-stopped
+  sed -i.old '3s/true/false/' "$FAKE/containers/noted" && rm "$FAKE/containers/noted.old"
+  echo 'volume inspect*|Error response from daemon: context deadline exceeded' > "$FAKE/fail"
+  noted install --change --port 9000
+  ends 1
+  must 'ours stays stopped' is_equal "$(sed -n 3p "$FAKE/containers/noted")" false
+  rm "$FAKE/fail"
+  echo 9000 > "$FAKE/busy-port"
+  noted install --change --port 9000
+  refuses 'Port 9000 is used by another program.'
+  must 'the connector does not run' [ "$(sed -n 3p "$FAKE/containers/noted" 2> /dev/null)" != true ]
+  is_set port 8787
+  noted install
+  ends 0
+  is_whole
+  # Another one that has the name by the time the command ends.
+  installed name-taken
+  printf '%s\n' '' '' false sha256:1 v '' f0f0f0f0f0f0f0f0 > "$FAKE/theirs"
+  mkdir "$T/bin2"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\n[ ! -f "$FAKE/theirs" ] || mv "$FAKE/theirs" "$FAKE/containers/noted"\nexit 1\n' > "$T/bin2/cmp"
+  chmod 755 "$T/bin2/cmp"
+  REAL_PATH=$T/bin2:$REAL_PATH
+  noted backup
+  REAL_PATH=${REAL_PATH#*:}
+  ends 1
+  must 'theirs stays stopped' is_equal "$(sed -n 3p "$FAKE/containers/noted")" false
+}
 server_that_does_not_start_again() {
   installed not-again
-  echo 'start noted|a fault of Docker' > "$FAKE/fail"
+  echo 'start *|a fault of Docker' > "$FAKE/fail"
   noted backup
   ends 1
   says 'Backup verified.'
@@ -1130,12 +1248,6 @@ a_look_that_says_nothing() {
 backup_part_on_another_disk() {
   installed part-elsewhere
   mkdir "$T/disk"
-  # The disk is $T/disk while $FAKE/no-disk isn't there.
-  mkdir "$T/bin2"
-  # shellcheck disable=SC2016
-  printf '#!/bin/sh\necho Filesystem 1024-blocks Used Available Capacity Mounted on\ncase $3 in */disk*) [ -f "$FAKE/no-disk" ] || { echo "/dev/x 9 1 8 10%% ${3%%%%/disk*}/disk"; exit; } ;; esac\necho "/dev/y 9 1 8 10%% /"\n' > "$T/bin2/df"
-  chmod 755 "$T/bin2/df"
-  REAL_PATH=$T/bin2:$REAL_PATH
   noted backup --to "$T/disk"
   ends 0
   must 'nothing is kept of it' is_gone "$STATE/parts"
@@ -1150,17 +1262,58 @@ backup_part_on_another_disk() {
   noted check
   ends 1
   says "A part of a backup is left in $T/disk."
-  : > "$FAKE/no-disk"
+  # Without the disk there is only the empty folder it was mounted on, or not even that.
+  mv "$T/disk" "$T/disk-away"
   noted install
   ends 0
-  says "A part of a backup is left in $T/disk, and that disk isn't there"
+  says "A part of a backup is left in $T/disk, and the disk it is on isn't there or can't be written."
+  mkdir "$T/disk"
+  noted install
+  ends 0
   must 'the part is still known' [ -s "$STATE/parts" ]
-  rm "$FAKE/no-disk"
+  rmdir "$T/disk"
+  mv "$T/disk-away" "$T/disk"
   noted install
   ends 0
   must 'the part went' is_gone "$part"
+  must 'nothing else is left there' is_equal "$(find "$T/disk" -type f | wc -l | tr -d ' ')" 0
   must 'nothing is kept of it' is_gone "$STATE/parts"
-  REAL_PATH=${REAL_PATH#*:}
+}
+another_disk_at_the_same_place() {
+  installed part-swapped
+  mkdir "$T/disk"
+  noted backup --to "$T/disk"
+  rm "$T/disk"/noted-*.tar
+  at=$(grep -n 'work/manifest' "$FAKE/calls" | tail -n 1 | cut -d: -f1)
+  echo "$at" > "$FAKE/kill"
+  : > "$FAKE/calls"
+  noted backup --to "$T/disk"
+  rm "$FAKE/kill"
+  part=noted-$(setting id).part
+  must 'a part is left' [ -s "$T/disk/$part" ]
+  # Disk B comes to where disk A was.
+  mv "$T/disk" "$T/disk-a"
+  mkdir "$T/disk"
+  noted install
+  ends 0
+  says "A part of a backup is left in $T/disk, and the disk it is on isn't there or can't be written."
+  must 'the part is still known' [ -s "$STATE/parts" ]
+  noted check
+  ends 1
+  says "A part of a backup is left in $T/disk."
+  # A whole backup on B leaves nothing of its own, and still knows of A.
+  noted backup --to "$T/disk"
+  ends 0
+  must 'only the backup is on B' is_equal "$(find "$T/disk" -type f | wc -l | tr -d ' ')" 1
+  must 'the part is still known' is_equal "$(wc -l < "$STATE/parts" | tr -d ' ')" 2
+  mv "$T/disk" "$T/disk-b"
+  mv "$T/disk-a" "$T/disk"
+  noted install
+  ends 0
+  must 'nothing is left on A' is_equal "$(find "$T/disk" -type f | wc -l | tr -d ' ')" 0
+  must 'nothing is kept of it' is_gone "$STATE/parts"
+  noted check
+  ends 0
 }
 token_changed_before_a_stop() {
   installed token-stop
@@ -1187,6 +1340,26 @@ no_buildx() {
   install_all
   refuses "Docker can't build here. Install its plugin buildx"
   must 'nothing was saved' is_gone "$STATE/deployment"
+  # With the tools' image gone, every command would build it.
+  installed no-buildx-2
+  noted backup
+  file=$(a_backup)
+  rm "$FAKE/images/$(setting tools | cut -d: -f2)"
+  echo "buildx*|docker: 'buildx' is not a docker command." > "$FAKE/fail"
+  for command in update backup "restore $file" 'probe x' filing-on filing-off replace-owner install; do
+    : > "$FAKE/calls"
+    # shellcheck disable=SC2086
+    noted $command
+    refuses "Docker can't build here. Install its plugin buildx"
+    must "nothing was built ($command)" is_equal "$(count 'build --platform')" 0
+    must "the server was not stopped ($command)" runs noted
+  done
+  # An update builds, whatever is there.
+  installed no-buildx-3
+  echo "buildx*|docker: 'buildx' is not a docker command." > "$FAKE/fail"
+  noted update
+  refuses "Docker can't build here. Install its plugin buildx"
+  must 'nothing was built' is_equal "$(count 'build --platform')" 0
 }
 backup_without_links() {
   installed no-links
@@ -1260,6 +1433,9 @@ files_for_one_account() {
   # Another account passes: the server that runs is for the first.
   sign_in bbbbbbbbbbbbbbbbbbbbbbbb
   noted probe x
+  ends 0
+  must 'the server files for nobody yet' may_not_file
+  noted filing-on
   ends 0
   must 'the server has the new one' asked '--onedrive-filing-account bbbbbbbbbbbbbbbbbbbbbbbb'
   # Without a pass there is no account, and the server isn't made to file for any.
@@ -1349,6 +1525,14 @@ stopped_filing() {
   SETUP='' AFTER='install' STILL=still_connected
   stopped_at_every_step filing-ready filing-off
 }
+# Whatever is done of it, the server may do what the settings say once it is put right.
+files_as_set() { still_connected && if [ "$(setting filing)" = on ]; then may_file; else may_not_file; fi || not_ok 'the server files, or not, against the settings'; }
+stopped_probe() {
+  installed filing-ready-2
+  filing_on
+  SETUP='' AFTER='install' STILL=files_as_set
+  stopped_at_every_step filing-ready-2 probe x
+}
 stopped_remove() {
   SETUP='' AFTER='install' STILL=still_connected
   stopped_at_every_step installed remove
@@ -1359,17 +1543,17 @@ locks_that_hold_nobody settings_are_read_not_run installs asks_for_what_is_missi
 installs_again starts_what_is_stopped volume_without_container container_without_volume other_values_are_refused
 changes_a_value a_new_token port_is_taken disk_is_full settings_cannot_be_written things_of_others volume_elsewhere
 server_that_says_nothing checks checks_each_part nothing_is_installed filing_needs_the_pass probe_fails
-probe_is_stopped probe_of_another_account account_changes backs_up backup_goes_elsewhere
+probe_is_stopped probe_of_another_account account_changes_and_back probe_ends_filing check_says_what_runs account_changes backs_up backup_goes_elsewhere
 backup_that_others_could_open backup_of_a_stopped_server backup_with_a_full_disk backup_that_reads_back_wrong
 backup_never_over_a_file restores restore_of_no_backup restore_without_a_volume replaces_the_owner_key updates
 update_goes_back update_cannot_be_built update_with_a_full_disk image_is_gone removes removes_data_by_name
 check_after_a_stop filing_starts_the_server commands_without_a_volume docs_have_the_options states_are_as_the_script
 docker_does_not_say what_stays_is_said_or_not data_after_a_stopped_remove server_that_does_not_start_again
-a_look_that_says_nothing backup_part_on_another_disk token_changed_before_a_stop no_buildx backup_without_links
+a_look_that_says_nothing starts_only_what_it_stopped backup_part_on_another_disk another_disk_at_the_same_place token_changed_before_a_stop no_buildx backup_without_links
 update_with_open_backups names_the_volume_before_it_fails sign_in_that_ended files_for_one_account
 failed_change failed_backup failed_update failed_restore failed_remove failed_remove_data
 stopped_install stopped_change
-stopped_update stopped_backup stopped_restore stopped_replace_owner stopped_filing stopped_remove'
+stopped_update stopped_backup stopped_restore stopped_replace_owner stopped_filing stopped_probe stopped_remove'
 
 OUT=''
 fresh installed

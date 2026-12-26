@@ -13,6 +13,8 @@
 #   version-server, version-tools   what a build makes: another text, another image
 #   broken     the ids of images whose server doesn't start
 #   look-KIND, probe, busy-port     what the looks, the probe and the port answer
+#   signs-in   the account the person signs in to when the probe asks, else the connector's
+#   account-during, account-after   the account setup is switched to before that, and at the end
 #   look-silent, look-other         the looks fail and say nothing; or end well and say something else
 #
 # It notes in live-copy each copy of a volume that a running container writes to.
@@ -71,18 +73,25 @@ users() {
   done
 }
 
-# Sets the fields of the container $1.
+# Sets the fields of the container $1, a name or an id, and its name in `at`.
 read_container() {
-  [ -f "$C/$1" ] || no
+  at=$1
+  if [ ! -f "$C/$at" ]; then
+    at=
+    for f in "$C"/*; do [ ! -f "$f" ] || [ "$(sed -n 7p "$f")" != "$1" ] || at=${f##*/}; done
+    [ -n "$at" ] || no
+  fi
   {
     read -r label
     read -r made
     read -r running
     read -r image
     read -r volume
-  } < "$C/$1"
+    read -r cmd
+    read -r id
+  } < "$C/$at"
 }
-write_container() { printf '%s\n' "$label" "$made" "$running" "$image" "$volume" > "$C/$1"; }
+write_container() { printf '%s\n' "$label" "$made" "$running" "$image" "$volume" "$cmd" "$id" > "$C/$1"; }
 
 run() {
   name='' label='' made='' volume='' mode='' at='' detached='' port=''
@@ -126,7 +135,7 @@ run() {
       echo "Conflict. The container name \"/$name\" is already in use" >&2
       exit 125
     fi
-    running=true
+    running=true cmd=$* id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
     ! broken "$image" || running=false
     if [ -n "$port" ] && [ -f "$FAKE/busy-port" ] && read -r busy < "$FAKE/busy-port" && [ "$port" = "127.0.0.1:$busy:8787" ]; then
       running=false
@@ -171,6 +180,17 @@ run() {
       esac
       ;;
     '/tools/graph_probe '*)
+      # The person has setup and the sign-in, whatever the probe is given.
+      data=$V/$(sed -n 5p "$C/noted")
+      cp "$C/noted" "$FAKE/server-at-probe"
+      signs=$(cat "$FAKE/signs-in" 2> /dev/null || cat "$data/account")
+      [ ! -f "$FAKE/account-during" ] || cp "$FAKE/account-during" "$data/account"
+      case $2 in
+        --account) for=$3 ;;
+        --data-dir) for=$(cat "$data/account") ;;
+        *) for=$signs ;;
+      esac
+      [ "$signs" = "$for" ] || { echo "This isn't the account the connector is signed in to. Nothing was written."; exit 1; }
       [ ! -f "$FAKE/account-after" ] || cp "$FAKE/account-after" "$data/account"
       [ -f "$FAKE/probe" ] || exit 1
       ;;
@@ -263,17 +283,17 @@ case ${1:-} in
     read_container "$2"
     ! broken "$image" || { echo 'no start' >&2; exit 1; }
     running=true
-    write_container "$2"
+    write_container "$at"
     ;;
   stop)
     # `stop -t 30 NAME`
     read_container "$4"
     running=false
-    write_container "$4"
+    write_container "$at"
     ;;
   rm)
-    [ -f "$C/$3" ] || no
-    rm -f "$C/$3"
+    read_container "$3"
+    rm -f "$C/${at:?}"
     ;;
   container)
     if [ "$2" = ls ]; then
@@ -282,6 +302,8 @@ case ${1:-} in
     fi
     read_container "$5"
     case $4 in
+      '{{.Id}} {{.State.Running}} '*) echo "$id $running $label" ;;
+      *Config.Cmd*) echo "[$cmd]" ;;
       *connector.made*) echo "$made" ;;
       *Labels*) echo "$label" ;;
       *Running*) echo "$running" ;;
