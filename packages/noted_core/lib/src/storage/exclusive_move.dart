@@ -83,9 +83,9 @@ int Function(int code, String from, String to)? debugMoveAnswer;
 /// Before the call, [to] is lstat-ed: a present target is
 /// [MoveOutcome.targetExists] and no call is made. On a failure it is lstat-ed
 /// again: the source itself there is [MoveOutcome.moved], another file with the
-/// source gone is [MoveOutcome.unknown] unless the OS said that the target
-/// exists, and any other present target is the reason. Otherwise the OS error
-/// decides (see [moveOutcomeForErrorCode]).
+/// source gone is [MoveOutcome.unknown], whatever the OS said, and any other
+/// present target is the reason. Otherwise the OS error decides (see
+/// [moveOutcomeForErrorCode]).
 ///
 /// Throws a [FileSystemException] when [from] is missing, when [to]'s folder
 /// is missing (on Windows also when a held source made the call fail with a
@@ -291,7 +291,7 @@ MoveOutcome moveExclusiveUncoordinated(
     if (source != null && there != null && source.volume == there.volume && source.fileId == there.fileId) {
       return (MoveOutcome.moved, 0);
     }
-    return (_isAbsent(from) && !_saidExists(code) ? MoveOutcome.unknown : MoveOutcome.targetExists, code);
+    return (_isAbsent(from) ? MoveOutcome.unknown : MoveOutcome.targetExists, code);
   }
   if (_isAbsent(from)) {
     if (checkDataless) _requireDownloaded(from);
@@ -322,10 +322,6 @@ MoveOutcome _outcomeWithoutCode(String from, String to) {
   } catch (_) {}
   return MoveOutcome.busy;
 }
-
-/// The failed move's code says that something is at the target.
-bool _saidExists(int code) =>
-    code == _eexist || (Platform.isWindows ? code == 80 || code == 183 : code == _eexistErrno || code == _enotempty);
 
 /// Something is at [path], or only its stub is (a stubbed name is taken).
 bool _taken(String path) => !_isAbsent(path) || hasStub(path);
@@ -572,7 +568,6 @@ typedef _UnlinkD = int Function(Pointer<Uint8>);
 const int _eperm = 1;
 const int _eacces = 13;
 const int _eexistErrno = 17;
-final int _enotempty = Platform.isMacOS || Platform.isIOS ? 66 : 39;
 
 /// Android's `publishExclusive`: moves the finished file [from] to [to] only
 /// if nothing is there, without replacing anything. True when published

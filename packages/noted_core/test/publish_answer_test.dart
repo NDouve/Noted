@@ -12,6 +12,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/exclusive_move.dart' show debugMoveAnswer;
 import 'package:noted_core/src/storage/exclusive_publish.dart'
     show debugFileIdError, debugPublishAsAndroid, nonLinkPublisher, publishExclusiveIf;
 
@@ -301,6 +302,16 @@ void main() {
         expect(r, replaced ? 'unknown' : 'moved');
         expect(b.pathFor(p.id), to);
       }
+    });
+
+    test('that says "exists" with the source gone is unknown, not taken', () async {
+      File(at('a')).writeAsStringSync('mine');
+      debugMoveAnswer = (code, from, to) {
+        theirs(to, 'theirs');
+        return Platform.isWindows ? 183 : 17;
+      };
+      addTearDown(() => debugMoveAnswer = null);
+      expect(await end(() => moveExclusive(at('a'), at('b'))), 'unknown');
     });
 
     test('onto a file that is there stays "target exists"', () async {

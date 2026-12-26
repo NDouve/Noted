@@ -285,7 +285,9 @@ Future<SetAside> setAsideDamaged(File file, ContentIdentity found, {Coordination
       attachmentAfterSetAsideHook?.call(aside);
       if (await ContentIdentity.ofFile(aside) == found) return (name: asideName, leftAt: asideName);
       // Something else was at the path when it was moved: not the file that
-      // was checked. Put it back where it was if that is free.
+      // was checked. Put it back where it was if that is free. After a lost
+      // answer it is another writer's file at the aside's name: it stays.
+      if (moved == MoveOutcome.unknown) return (name: null, leftAt: leftAt);
       final back = await moveExclusive(aside, file.path, expect: expect);
       if (back == MoveOutcome.moved || back == MoveOutcome.unknown) leftAt = name;
       return (name: null, leftAt: leftAt);

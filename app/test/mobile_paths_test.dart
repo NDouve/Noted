@@ -827,6 +827,19 @@ void _recoveryTests() {
     });
   }
 
+  for (final (lost, saysTaken) in [(Lost.landed, false), (Lost.landed, true), (Lost.notLanded, false)]) {
+    test('a re-key, ${lost.name}, ${saysTaken ? 'says taken' : 'throws'}: one entry in the end', () async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+      loseNextPublish((to) => to.endsWith('.entry'), lost, saysTaken: saysTaken);
+      final s = store();
+      expect((await s.list()).problems.join(), isNot(contains('may have been')));
+      expect(titles(await s.list()), {'one'});
+      expect(entryFiles(), hasLength(1));
+      expect(entryFiles().single.readAsStringSync(), contains('"folder":"@documents/Noted/'));
+      expect(others(), isEmpty);
+    });
+  }
+
   test('a different, later entry at the new key never makes the old one redundant: both are kept', () async {
     await writeOld(oldFolder('pages'), _page('p1', 'old edit'), t1);
     final e2 = await store().write(folder: newFolder('pages'), page: _page('p1', 'new edit'), baseText: null, time: t2);

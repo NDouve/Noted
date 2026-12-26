@@ -1892,6 +1892,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // again. Memory only; cleared with the entry.
   final Map<String, ({String out, NotedPage? theirs, String? copyPath})> _landedText = {};
 
+  // The page a replay of an entry (by its generation) published without an
+  // answer: the next replay merges with it as [mergeBaseInDoubt] says.
+  final Map<String, NotedPage> _replaySent = {};
+
   // Conflict copies a merge consumed, kept as recovery entries until a later
   // read of the page file holds them (_recheckConsumedCopy), by generation.
   // The entry holds the merged-copy mark (`consumed`, with the user's own
@@ -2299,11 +2303,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // written ([_WriteOutcome.written]). Null: the
   // file changed (merge again). A refusal holds the entry (never retried); a
   // codes file that can't be read is a transient problem.
-  Future<NotedPage?> _publishAi(RecoveryEntry e, String loc, NotedPage page, String? expected, String label, {List<NotedPage> older = const []}) async {
+  Future<NotedPage?> _publishAi(RecoveryEntry e, String loc, NotedPage page, String? expected, String label, {required Never Function() onUnconfirmed, List<NotedPage> older = const []}) async {
     final w = await _writeIfUnchangedFull(loc, page, expected, authorize: () => _aiReplayGuard(e, page, loc), older: older);
     // Published but unconfirmed: the entry and its generation stay; a later
     // replay reconciles it with the saved file (discovery R-3..R-6).
-    if (w.unconfirmed) throw _unconfirmedReplay(label);
+    if (w.unconfirmed) onUnconfirmed();
     final denied = w.denied;
     if (denied == null) return w.written;
     if (denied == AiLinkCode.busy) {
@@ -2853,6 +2857,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The open page as last read from or written to disk: the base of the
   // three-way merge when its file changes (0020).
   NotedPage? _base;
+
+  // The open page's last save that gave no answer, and the base it was made
+  // from: while that is still the base, [mergeBaseInDoubt] stands in for it.
+  ({NotedPage base, NotedPage sent})? _sentInDoubt;
   // Whether the file [_base] was read from or written to starts with a byte order
   // mark, for a base kept once that file's text is forgotten ([_baseTextIfOpen]).
   bool _baseMarked = false;
@@ -8735,10 +8743,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final aside = damagedCopyName(name, found.sha256);
       final asidePath = '$folder${Platform.pathSeparator}$aside';
       await syncHook?.call('move-before-aside', dst);
-      if (await moveExclusive(dst, asidePath, expect: check) != MoveOutcome.moved) return MoveOutcome.targetExists;
+      final asideMove = await moveExclusive(dst, asidePath, expect: check);
+      if (asideMove != MoveOutcome.moved && asideMove != MoveOutcome.unknown) return MoveOutcome.targetExists;
       await syncHook?.call('move-after-aside', dst);
       // What was set aside is what was checked; if not, it goes back when it can.
-      if (await ContentIdentity.ofFile(asidePath) != found) {
+      final isAside = await ContentIdentity.ofFile(asidePath) == found;
+      if (!isAside && asideMove == MoveOutcome.unknown) {
+        // It left [dst], and another file is at the aside's name: that one stays
+        // there, and the good file takes the free name.
+        _notices.add('A damaged copy of $name may have been kept as $asidePath, but another file is there now. Check it.');
+        return await moveExclusive(src, dst, expect: check);
+      }
+      if (!isAside) {
         await moveExclusive(asidePath, dst, expect: check); // refused too when the check expired: the file stays under its aside name
         return MoveOutcome.targetExists;
       }
@@ -19321,6 +19337,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (listing.problems.isEmpty && listing.damaged.isEmpty && rec.damagedAiWrites.isEmpty) {
       final liveGens = {for (final e in rec.indexEntries) e.gen};
       _landedText.removeWhere((g, _) => !liveGens.contains(g));
+      _replaySent.removeWhere((g, _) => !liveGens.contains(g));
       _aiHeld.removeWhere((g, _) => !liveGens.contains(g));
       _aiApproved.removeWhere((g) => !liveGens.contains(g));
       _aiCodeCache.removeWhere((g, _) => !liveGens.contains(g));
@@ -20625,7 +20642,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Otherwise what the file learned since the base (a recorded conflict)
       // is taken as it is, so a repeat replay over it changes nothing.
       final noBase = e.baseText == null;
-      final settled = theirs == null || noBase ? null : settledInFile(base, mine, theirs);
+      // An earlier replay may have landed before this file replaced it.
+      final sent = _replaySent[e.gen];
+      final from = theirs == null || noBase || sent == null ? base : mergeBaseInDoubt(base, sent, theirs);
+      final settled = theirs == null || noBase ? null : settledInFile(from, mine, theirs);
       var merged = theirs == null
           ? mine
           : noBase
@@ -20638,10 +20658,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               forRecovery: true,
             ).page
           : mergePage(
-              base,
+              from,
               settled!,
               theirs,
-              _mergeCodecs(id, [base, settled, theirs]),
+              _mergeCodecs(id, [from, settled, theirs]),
               theirsTime: time,
               markLanded: false,
             ).page;
@@ -20668,11 +20688,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (_deleteHolds(id)) return false;
         // An AI write is published only through the guard that runs the whole
         // check again, over exactly the file that was merged against.
+        final asked = merged;
+        Never inDoubt() {
+          _replaySent[e.gen] = asked;
+          throw _unconfirmedReplay(label);
+        }
+
         final published = ai != null
-            ? await _publishAi(e, loc, merged, theirsText, label, older: [base, mine])
+            ? await _publishAi(e, loc, merged, theirsText, label, older: [base, mine], onUnconfirmed: inDoubt)
             : theirsText == null
-            ? (await _writeNew(loc, merged, over: e.baseText).onError<_UnconfirmedSave>((_, _) => throw _unconfirmedReplay(label)) ? merged : null)
-            : await _writeIfUnchanged(loc, merged, theirsText, onUnconfirmed: () => throw _unconfirmedReplay(label), older: [base, mine]);
+            ? (await _writeNew(loc, merged, over: e.baseText).onError<_UnconfirmedSave>((_, _) => inDoubt()) ? merged : null)
+            : await _writeIfUnchanged(loc, merged, theirsText, onUnconfirmed: inDoubt, older: [base, mine]);
         if (published == null) continue; // the file changed since it was read
         final repaired = !identical(published, merged);
         if (repaired) {
@@ -22200,6 +22226,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Kept copies are merged as below; the page's cached stamp is no longer
       // the file's, and the file is checked like any changed file.
       final path = atPath ?? st.pathFor(page.id);
+      final base = _base;
+      if (base != null && _current?.page.id == page.id) _sentInDoubt = (base: base, sent: page);
       _recordStamp(_key(path), null);
       if (!_disposed) {
         for (final kept in [if (result.keptPath != null) result.keptPath!, ...result.alsoKept]) {
@@ -25612,7 +25640,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (theirs.id != c.page.id) return false;
     if (mergeOpenFailsForTest?.call() ?? false) return false;
     assert(_base != null || _preview != null, 'an editable page has a base');
-    final base = _base;
+    final doubt = _sentInDoubt;
+    // A save from this base may have landed before [theirs] replaced it.
+    final base = doubt != null && identical(doubt.base, _base) ? mergeBaseInDoubt(doubt.base, doubt.sent, theirs) : _base;
     final p = _preview;
     if (base == null) noBaseMergesForTest++;
     if (base == null && p != null) {

@@ -1952,6 +1952,18 @@ void main() {
       expect(e.file.readAsStringSync(), text);
     });
 
+    for (final (lost, saysTaken) in [(Lost.landed, false), (Lost.landed, true), (Lost.notLanded, false)]) {
+      test('a mark whose publish ${lost.name}, ${saysTaken ? 'says taken' : 'throws'}: there once', () async {
+        final (_, e) = await one();
+        final sent = loseNextPublish((to) => to == e.file.path, lost, saysTaken: saysTaken);
+        expect(await store().writeLandedMark(e, settle), LandedMarkOutcome.published);
+        expect(sent, hasLength(lost == Lost.landed ? 1 : 2));
+        final l = await store().list();
+        expect(l.entries.single.landed, isNotNull);
+        expect(l.problems, isEmpty);
+      });
+    }
+
     test('nor is one that came after a mark whose publish landed and failed', () async {
       final (_, e) = await one();
       final s = store();

@@ -132,6 +132,19 @@ void main() {
       });
     }
 
+    test('a copy that did not land: the version stays, and the next look lands it', () async {
+      final f = await w.picked();
+      final file = w.write('p1.canvas', 'current');
+      channel.addVersion(file.path, b('theirs'));
+      loseNextPublish((to) => to.contains('-icloud-'), Lost.notLanded);
+      await f.landVersions([file.path]);
+      expect(channel.unresolvedOf(file.path), hasLength(1));
+      await f.landVersions([file.path]);
+      expect(text('p1-icloud-${h8('theirs')}.canvas'), 'theirs');
+      expect(w.names(), hasLength(2));
+      expect(channel.unresolvedOf(file.path), isEmpty);
+    });
+
     test('a version is resolved only after the copy is read back equal', () async {
       final f = await w.picked();
       final file = w.write('p1.canvas', 'current');

@@ -6294,6 +6294,24 @@ void main() {
       }
     }
 
+    // Landed without an answer, or not landed: the append is there once.
+    for (final closed in [false, true]) {
+      for (final (lost, saysTaken) in [(Lost.landed, false), (Lost.landed, true), (Lost.notLanded, false)]) {
+        test('${closed ? 'closed' : 'open'} page: the publish ${lost.name}, ${saysTaken ? 'said taken' : 'threw'}: one copy, and the same id again is a duplicate', () async {
+          final t = await page(closed);
+          final path = fileOf(t.a).path;
+          final sent = loseNextPublish((to) => to == path, lost, saysTaken: saysTaken);
+          expectLanded(await append(t.nb, t.code));
+          expect(sent, hasLength(lost == Lost.landed ? 1 : 2));
+          keepAnswers();
+          await t.nb.flush();
+          expect(copies(savedText(t.a)), 1);
+          expectDuplicate(await append(t.nb, t.code));
+          expect(copies(savedText(t.a)), 1);
+        });
+      }
+    }
+
     test('R-4: closed page: the file cannot be read from the publication\'s final check to the reread: unsure, started, and the retry is a duplicate', () async {
       final t = await page(true);
       final path = fileOf(t.a).path;

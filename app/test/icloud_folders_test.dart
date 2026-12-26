@@ -444,6 +444,44 @@ void main() {
       });
     }
 
+    test('a list whose publish did not land: the next pick writes it, and a change is tried again', () async {
+      final f = make();
+      final a = dir('A'), b = dir('B');
+      loseNextPublish((to) => to == access.path, Lost.notLanded);
+      await f.pick(pickDirectory: () async => a.path);
+      expect(access.existsSync(), isFalse);
+      await f.pick(pickDirectory: () async => a.path);
+      expect({for (final e in entries()) e['path']}, {real(a)});
+      loseNextPublish((to) => to == access.path, Lost.notLanded);
+      await f.pick(pickDirectory: () async => b.path);
+      expect({for (final e in entries()) e['path']}, {real(a), real(b)});
+    });
+
+    for (final saysTaken in [false, true]) {
+      test('a changed list that landed and then ${saysTaken ? 'says taken' : 'throws'}: there once', () async {
+        final f = make();
+        final a = dir('A'), b = dir('B');
+        await f.pick(pickDirectory: () async => a.path);
+        final sent = loseNextPublish((to) => to == access.path, Lost.landed, saysTaken: saysTaken);
+        await f.pick(pickDirectory: () async => b.path);
+        expect(sent, hasLength(1));
+        expect({for (final e in entries()) e['path']}, {real(a), real(b)});
+      });
+    }
+
+    for (final (lost, saysTaken) in [(Lost.replaced, false), (Lost.replaced, true), (Lost.notLanded, false)]) {
+      test('the copy of an unreadable list, ${lost.name}, ${saysTaken ? 'says taken' : 'throws'}: the unreadable list stays', () async {
+        access.parent.createSync(recursive: true);
+        access.writeAsStringSync('{ not json');
+        loseNextPublish((to) => to.contains('unreadable'), lost, saysTaken: saysTaken);
+        final f = make();
+        await f.start();
+        final kept = [for (final e in access.parent.listSync()) if (e is File) e.readAsStringSync()];
+        expect(kept, contains('{ not json'), reason: 'never the last copy gone');
+        if (lost == Lost.replaced) expect(kept, contains('theirs'));
+      });
+    }
+
     test('a new list for an unreadable one whose publish landed and failed: a new list, not an unavailable one', () async {
       access.parent.createSync(recursive: true);
       access.writeAsStringSync('{ not json');

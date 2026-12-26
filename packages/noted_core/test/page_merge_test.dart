@@ -73,6 +73,39 @@ PageMerge merge(NotedPage base, NotedPage mine, NotedPage theirs, {int time = 10
     mergePage(base, mine, theirs, registry(), theirsTime: time);
 
 void main() {
+  group('after a save that gave no answer (mergeBaseInDoubt)', () {
+    const moved = Bounds(10, 0, 100, 50), further = Bounds(90, 90, 100, 50);
+    final base = pageOf([box('a', 'test.plain', 'a'), box('b', 'test.plain', 'b')], title: 'Old');
+    NotedPage at(NotedPage p, String id, Bounds b) => p.replaceNode((p.node(id)! as BoxRecord).withBounds(b));
+    NotedPage titled(NotedPage p, String t) => p.withMeta(p.meta.withTitle(t));
+    final sent = titled(at(base, 'a', moved), 'Mine').insertNode(box('n', 'test.plain', 'new'));
+    NotedPage merged(NotedPage mine, NotedPage theirs) => merge(mergeBaseInDoubt(base, sent, theirs), mine, theirs).page;
+
+    test('it landed and a newer version replaced it: the newer one stays', () {
+      final theirs = titled(at(at(sent, 'a', further), 'n', further), 'Theirs');
+      final m = merged(sent, theirs);
+      expect(writePage(m), writePage(theirs));
+      expect(writePage(merge(base, sent, theirs).page), isNot(writePage(theirs)), reason: 'with the old base it did not');
+    });
+
+    test('it did not land: the change is made on what is there', () {
+      final m = merged(sent, base);
+      expect(writePage(m), writePage(sent));
+      final other = merged(sent, at(base, 'b', further));
+      expect((other.meta.title, other.node('a')!.bounds, other.node('b')!.bounds), ('Mine', moved, further));
+      expect(other.node('n'), isNotNull);
+    });
+
+    test('what was changed after the save is kept, and content both changed is a conflict', () {
+      final theirs = titled(sent.replaceNode(edit(sent.node('b')! as BoxRecord, 'theirs')), 'Theirs');
+      final mine = titled(sent.replaceNode(edit(sent.node('b')! as BoxRecord, 'mine')), 'Later');
+      final m = merged(mine, theirs);
+      expect(m.meta.title, 'Later');
+      expect(dataOf(m.node('b')), 'mine');
+      expect((m.node('b')! as BoxRecord).conflicts, hasLength(1));
+    });
+  });
+
   _sameRevTests();
   final a = box('a', 'test.merge', 'one');
   final b = box('b', 'test.plain', 'two');

@@ -509,6 +509,43 @@ void main() {
     }
   });
 
+  group('a publish without an answer', () {
+    for (final (lost, saysTaken) in [(Lost.landed, false), (Lost.landed, true), (Lost.notLanded, false)]) {
+      final how = '${lost.name}, ${saysTaken ? 'says taken' : 'throws'}';
+      List<String> files() => [for (final e in Directory(binderPath).listSync()) if (e.path.endsWith('.canvas')) e.path];
+
+      test('create_page ($how): one page, or a failure and none', () async {
+        final code = await connected();
+        expect((await tool(code, 'steward_info')).ok, isTrue);
+        await nb.flush();
+        final before = files().length;
+        final sent = loseNextPublish((to) => to.endsWith('.canvas'), lost, saysTaken: saysTaken);
+        final made = tool(code, 'create_page', {'title': 'New'});
+        if (lost == Lost.landed) {
+          expect((await made).ok, isTrue);
+        } else {
+          // The link server answers a throw with a plain "save failed".
+          await expectLater(made, throwsA(isA<FileSystemException>()));
+        }
+        expect(sent, hasLength(1));
+        expect(files(), hasLength(before + (lost == Lost.landed ? 1 : 0)));
+      });
+
+      test('rename_page of a closed page ($how): applied once', () async {
+        final code = await connected();
+        expect((await tool(code, 'steward_info')).ok, isTrue);
+        final stewardPage = nb.currentId!;
+        final target = await nb.createPage(binderPath: binderPath);
+        await nb.open(stewardPage);
+        await nb.flush();
+        final sent = loseNextPublish((to) => to.endsWith('$target.canvas'), lost, saysTaken: saysTaken);
+        expect((await tool(code, 'rename_page', {'page_id': target, 'title': 'X'})).ok, isTrue);
+        expect(sent, hasLength(lost == Lost.landed ? 1 : 2));
+        expect(readPage(File(sent.last).readAsStringSync()).meta.title, 'X');
+      });
+    }
+  });
+
   group('create_page whose approval lapses during a coordination wait (R-1, 0229, 0239)', () {
     late String code;
     late String realRoot;
