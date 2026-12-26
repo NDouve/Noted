@@ -13,7 +13,7 @@ import 'package:noted_core/noted_core.dart' show conflictCopyOriginalNames, swee
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
 import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere, verifiedSuffix;
-import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, publicationStamp, publishExclusive;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, debugPublishAsAndroid, nonLinkPublisher, publicationStamp, publishExclusive;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'ai_test.dart' show FakeNoted;
@@ -1524,6 +1524,40 @@ void main() {
         expect(names(), ['p.canvas']);
       });
 
+      for (final real in [false, true]) {
+        test('a publish that lands, is replaced and then $how${real ? ' (the real publisher)' : ''}: in doubt, never "busy" or "refused"', () async {
+          final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+          bool lost(String from, String target) {
+            File(from).renameSync(target);
+            File('$target.theirs')
+              ..writeAsStringSync('new and theirs')
+              ..renameSync(target);
+            return throws ? throw const FileSystemException('lost', null, OSError('', 64)) : false;
+          }
+
+          if (real) {
+            debugPublishAsAndroid = true;
+            nonLinkPublisher = (from, to, hook, {bool retainLink = false}) {
+              hook?.call();
+              if (!to.endsWith('.tmp')) return lost(from, to);
+              File(from).renameSync(to);
+              return true;
+            };
+            addTearDown(() {
+              debugPublishAsAndroid = null;
+              nonLinkPublisher = null;
+            });
+            w = ClosedWriter(dataDir: data, folders: [folder.path]);
+          } else {
+            w = writerWith((tmp, target) async => lost(tmp.path, target));
+          }
+          expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+          expect(f.readAsStringSync(), 'new and theirs');
+          final kept = names().where((n) => n != 'p.canvas').toList();
+          expect([for (final n in kept) File('${folder.path}/$n').readAsStringSync()], ['old']);
+        });
+      }
+
       test('a publish that lands and then $how, and cannot be read: in doubt, the old page kept', () async {
         final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
         var landed = false;
@@ -1557,7 +1591,8 @@ void main() {
         }
         return publishExclusive(tmp, target);
       });
-      expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.refused);
+      // Nothing says that the new text wasn't there before the other file.
+      expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
       expect(f.readAsStringSync(), 'from sync');
       final kept = names().where((n) => n != 'p.canvas').toList();
       expect(kept, hasLength(1), reason: 'the temporary file is removed');

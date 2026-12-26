@@ -13,11 +13,11 @@ import '../merge/conflict_copy.dart';
 import 'coordination.dart';
 import 'dataless.dart';
 import 'drop_verified.dart';
-import 'exclusive_publish.dart' show PublishRefused, publishExclusiveUncoordinated;
+import 'exclusive_publish.dart' show PublishAnswer, PublishRefused, definitelyRefused, publishForAnswerUncoordinated;
 import 'file_stamp.dart' show publicationIdentity;
 import 'stored_read.dart';
 
-export 'drop_verified.dart' show isSharingViolation, verifiedSuffix;
+export 'drop_verified.dart' show debugSharingAsWindows, isSharingViolation, verifiedSuffix;
 
 /// The ending of the unique name a file is moved to while it is being replaced.
 /// [PageStore.scan] puts any such file left behind back (see [sweepAsideFiles]).
@@ -47,10 +47,6 @@ void Function(String target)? debugBeforeCompare;
 /// folder and before it decides whether the folder is coordinated. Null in
 /// production.
 Future<void> Function()? debugSweepExists;
-
-/// A test seam: true (or false) decides whether an error counts as a Windows
-/// sharing violation on any platform. Null in production (the platform decides).
-bool? debugSharingAsWindows;
 
 const List<Duration> _asideDelays = [
   Duration(milliseconds: 100),
@@ -202,7 +198,7 @@ Future<String?> _keepAsConflictCopy(
   for (var attempt = 0; attempt < 8; attempt++) {
     final path = '$dir$sep${conflictCopyName(name, label: label, extension: ext, random: _random)}';
     try {
-      if (await publishExclusiveUncoordinated(file, path, beforeOsCall: _refuseUnless(allowed))) {
+      if (await _publishKept(file, path, _refuseUnless(allowed))) {
         await _dropLeftoverLink(file, path, target, allowed: allowed);
         return path;
       }
@@ -214,6 +210,18 @@ Future<String?> _keepAsConflictCopy(
     }
   }
   return null;
+}
+
+/// Publishes [file], a set-aside or kept file, at [target]. Also true when it
+/// went there without an answer and something else is there by now: nothing is
+/// left to put anywhere. False when the name is taken and [file] stays.
+Future<bool> _publishKept(File file, String target, void Function()? hook) async {
+  final answer = await publishForAnswerUncoordinated(file, target, beforeOsCall: hook);
+  if (answer != PublishAnswer.unknown) return answer == PublishAnswer.landed;
+  if (FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound) {
+    throw FileSystemException('Could not publish the file', target);
+  }
+  return FileSystemEntity.typeSync(file.path, followLinks: false) == FileSystemEntityType.notFound;
 }
 
 /// A `beforeOsCall` hook that refuses ([PublishRefused]) unless [allowed] says
@@ -504,9 +512,10 @@ Future<ReplaceResult> replaceIfUnchanged(
   );
 }
 
-/// [publishExclusiveUncoordinated] with the retries of a replace, and with
+/// [publishForAnswerUncoordinated] with the retries of a replace, and with
 /// [stillAllowed] asked right before the OS call. Null: refused, nothing
-/// published. Each failed try is noted in [tries] as it fails, so nothing that
+/// published. False: not known to be published, and something is at [target];
+/// [tries] says whether it surely wasn't. Each failed try is noted in [tries] as it fails, so nothing that
 /// ends the call later loses it.
 Future<bool?> _publishAllowed(
   File tmp,
@@ -519,7 +528,8 @@ Future<bool?> _publishAllowed(
   if (stillAllowed == null) {
     return _retry(
       () => tries.noting(
-        () => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink),
+        target,
+        () => publishForAnswerUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink),
       ),
     );
   }
@@ -527,7 +537,8 @@ Future<bool?> _publishAllowed(
   final ok = await _retry(() async {
     try {
       return await tries.noting(
-        () => publishExclusiveUncoordinated(
+        target,
+        () => publishForAnswerUncoordinated(
           tmp,
           target,
           beforeOsCall: () {
@@ -547,33 +558,27 @@ Future<bool?> _publishAllowed(
 
 /// What the failed tries of one publish say together.
 class _PublishTries {
-  /// A try failed without a definite refusal by the OS: it may have installed
-  /// the file. Never taken back.
+  /// A try failed without a definite refusal by the OS, or gave no answer
+  /// ([PublishAnswer.unknown]): it may have installed the file. Never taken back.
   bool uncertain = false;
 
-  Future<bool> noting(Future<bool> Function() attempt) async {
+  /// A try gave no answer.
+  bool unanswered = false;
+
+  Future<bool> noting(String target, Future<PublishAnswer> Function() attempt) async {
     try {
-      return await attempt();
+      final answer = await attempt();
+      if (answer != PublishAnswer.unknown) return answer == PublishAnswer.landed;
+      uncertain = unanswered = true;
+      if (FileSystemEntity.typeSync(target, followLinks: false) != FileSystemEntityType.notFound) return false;
+      throw FileSystemException('Could not publish the file', target);
     } on PublishRefused {
       rethrow; // asked before the OS call: nothing was tried
     } on Object catch (e) {
-      if (e is! FileSystemException || !_definitelyRefused(e)) uncertain = true;
+      if (e is! FileSystemException || !definitelyRefused(e.osError?.errorCode)) uncertain = true;
       rethrow;
     }
   }
-}
-
-/// Whether the OS said that this publish installed nothing. A short list, of
-/// codes only the local file system gives before it changes anything: on
-/// Windows access denied (5), write protected (19), sharing and lock violation
-/// (32, 33) and disk full (39, 112); elsewhere EPERM (1), EACCES (13), ENOSPC
-/// (28) and EROFS (30), the same numbers on Linux, Android and Apple. Network
-/// errors, any other code and an error without a code (the POSIX and Android
-/// publishers give none) say nothing.
-bool _definitelyRefused(FileSystemException e) {
-  final code = e.osError?.errorCode;
-  final codes = debugSharingAsWindows ?? Platform.isWindows ? const {5, 19, 32, 33, 39, 112} : const {1, 13, 28, 30};
-  return codes.contains(code);
 }
 
 Future<ReplaceResult> _replaceIfUnchanged(
@@ -605,13 +610,17 @@ Future<ReplaceResult> _replaceIfUnchanged(
   if (expected == null && identity == null) {
     // One attempt, no retry, when the caller asked for no last check.
     final bool? ok = stillAllowed == null
-        ? await publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink)
+        ? await tries.noting(
+            target,
+            () => publishForAnswerUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink),
+          )
         : await _publishAllowed(tmp, target, beforePublish, stillAllowed, retainLink, tries);
     if (ok == null) {
       // Nothing was displaced: a lapsed coordination is busy, as at the entry.
       _requireHolds(expect, target);
       return ReplaceResult.refused(null, tries.uncertain);
     }
+    if (!ok && tries.uncertain) return const ReplaceResult(ReplaceOutcome.publishedUnconfirmed);
     return ReplaceResult(ok ? ReplaceOutcome.replaced : ReplaceOutcome.changed);
   }
   // R-2: what is published, taken from the finished file before anything is
@@ -723,6 +732,14 @@ Future<ReplaceResult> _replaceIfUnchanged(
         FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound;
     final kept = await _putBack(aside, target, beforeRestore);
     if (!tries.uncertain && nothingSeen && kept == null) throw PublishNotInstalled(e.message, e.path, e.osError);
+    // Another file came to the name after a try that gave no answer: never a
+    // plain failure, which the caller would take for "not written".
+    if (tries.unanswered &&
+        e is! StorageBusy &&
+        kept != null &&
+        FileSystemEntity.typeSync(target, followLinks: false) != FileSystemEntityType.notFound) {
+      return ReplaceResult.superseded(kept, mayBeInstalled: true);
+    }
     rethrow;
   }
   // The caller no longer wants the write: the original goes back as it was.
@@ -942,7 +959,7 @@ Future<void> _sweepNamed(
     final verified = t.verified;
     final dir = f.parent.path;
     try {
-      if (await publishExclusiveUncoordinated(f, '$dir$sep$targetName', beforeOsCall: _refuseUnless(allowed))) {
+      if (await _publishKept(f, '$dir$sep$targetName', _refuseUnless(allowed))) {
         out.add('$dir$sep$targetName');
         continue;
       }
@@ -1081,7 +1098,7 @@ Future<ReplaceResult> _restore(
   final bool ok;
   try {
     ok = await _retry(
-      () => publishExclusiveUncoordinated(aside, target, beforeOsCall: hook),
+      () => _publishKept(aside, target, hook),
     );
   } on FileSystemException catch (e) {
     throw FileSystemException(
@@ -1107,7 +1124,7 @@ Future<String?> _putBack(File aside, String target, void Function()? hook) async
 }
 
 /// A replace whose OS publish was definitely refused at every try
-/// ([_definitelyRefused]) with nothing at the target, and whose original was put
+/// ([definitelyRefused]) with nothing at the target, and whose original was put
 /// back there: the new file was never there. Any other failure of a replace, one
 /// that left the original under its set-aside name included, does not say whether
 /// the new file is or was at the target.
@@ -1532,7 +1549,7 @@ Future<({bool restored, String? kept})> _keepForDelete(
   bool Function()? allowed,
 }) async {
   try {
-    if (await _retry(() => publishExclusiveUncoordinated(file, target, beforeOsCall: hook))) {
+    if (await _retry(() => _publishKept(file, target, hook))) {
       return (restored: true, kept: null);
     }
   } on FileSystemException {

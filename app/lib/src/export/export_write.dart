@@ -67,7 +67,7 @@ final RegExp _asideTail = RegExp(r'\.\d+-[0-9a-f]+-[0-9a-f]+\.cas-(old|verified)
 
 /// Writes one export file into a user-chosen folder (design: box export, the
 /// write on every platform). The file is staged in a temporary beside the
-/// target and published with [publishExclusive], which never replaces; a
+/// target and published with [publishNew], which never replaces; a
 /// taken name is replaced only after Noted's own "Replace NAME?" prompt, and
 /// only through [replaceIfUnchanged] against the identity read before the
 /// prompt, so a file that changed or was swapped meanwhile is never
@@ -79,7 +79,7 @@ class ExportWriter {
     required this.askReplace,
     required this.askPutBack,
     this.sandboxed = false,
-    this.publish = publishExclusive,
+    this.publish = publishNew,
     this.replace,
     this.hardLinks,
     this.opener,
@@ -418,6 +418,8 @@ class ExportWriter {
   }) async {
     if (_nothingWritten(e)) return null;
     if (await _holds(target, exported)) return _exported(name);
+    // It may have landed and been replaced since, whatever was there before.
+    if (e is PublicationUnconfirmed) return _unsure(name, const []);
     final nothing = _taken(target) ? wasTaken : Directory(_folderOf(target)).existsSync();
     return nothing ? null : _unsure(name, const []);
   }
@@ -513,6 +515,9 @@ class ExportWriter {
         linked = await publish(a, linkPath);
       } on FileSystemException {
         linked = false;
+      } on PublicationUnconfirmed {
+        linked = false;
+        await _removeTemp(linkPath, probe);
       }
       if (linked) await _removeTemp(linkPath, probe);
       return linked;
@@ -541,7 +546,7 @@ class ExportWriter {
   /// or `.cas-verified`, left by a replace that didn't finish) when
   /// [target] is absent, skipping those of replaces in flight. The target is
   /// checked again after the prompt; the aside is then published to the name
-  /// with [publishExclusive]. Otherwise the aside stays.
+  /// with [publishNew]. Otherwise the aside stays.
   Future<void> putBack(String target) async {
     if (_taken(target)) return;
     final name = exportBaseName(target);
@@ -559,7 +564,11 @@ class ExportWriter {
       if (!await askPutBack(name, aside)) return;
       // Absent after the prompt too, or nothing is published.
       if (_taken(target)) return;
-      await publish(File(aside), target);
+      try {
+        await publish(File(aside), target);
+      } on PublicationUnconfirmed {
+        // Something is at the name: the export looks at it as at any file.
+      }
       return;
     }
   }

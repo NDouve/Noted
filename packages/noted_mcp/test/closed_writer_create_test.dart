@@ -78,6 +78,18 @@ void main() {
       expect(names(), ['$id.canvas']);
     });
 
+    test('a publish that lands, is replaced and then $how: in doubt, never "taken" or "refused"', () async {
+      final target = '${pages.path}/$id.canvas';
+      final r = await lost(
+        after: () => File('$target.theirs')
+          ..writeAsStringSync('mine and theirs')
+          ..renameSync(target),
+      ).createPage(pages.path, id, bytes('mine'));
+      expect(r, PageCreate.unconfirmed);
+      expect(File(target).readAsStringSync(), 'mine and theirs');
+      expect(names(), ['$id.canvas']);
+    });
+
     test('a publish that lands and then $how, and cannot be read: in doubt', () async {
       final target = File('${pages.path}/$id.canvas');
       var landed = false;

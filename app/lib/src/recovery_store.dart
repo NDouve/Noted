@@ -1261,6 +1261,8 @@ class RecoveryStore {
   // Writes [text] to a unique tmp and publishes it at the free slot [f] without
   // replacing anything. False if a file is at [f] now (the tmp is removed).
   // [stillWanted]: asked right before the publish; false counts as such a file.
+  // Throws [PublicationUnconfirmed] when the entry may have been there before
+  // the file that is at [f] now: it is not written to another slot.
   Future<bool> _atomicNew(File f, String text, {bool Function()? stillWanted}) async {
     final tmp = File('${f.path}.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     try {
@@ -1289,12 +1291,12 @@ class RecoveryStore {
   // anything. False if something is there now. Where the volume can't do an
   // exclusive publish (no hard links) and the slot is still free, it renames,
   // as the store always did: only for files of the same form (cross-form moves
-  // call [publishExclusive] themselves). The no-replace rename comes first
+  // call [publishNew] themselves). The no-replace rename comes first
   // (the coordinated [moveExclusive]); the check-then-rename stays only for a
   // volume that can't rename without replacing, and a busy file rethrows.
   Future<bool> _moveToFree(File from, File to) async {
     try {
-      return await publishExclusive(from, to.path);
+      return await publishNew(from, to.path);
     } on StorageBusy {
       rethrow; // nothing was written: never a fallback write
     } on FileSystemException catch (e, st) {
@@ -1303,6 +1305,8 @@ class RecoveryStore {
           return true;
         case MoveOutcome.targetExists:
           return false;
+        case MoveOutcome.unknown:
+          throw PublicationUnconfirmed(to.path);
         case MoveOutcome.busy:
           Error.throwWithStackTrace(e, st);
         case MoveOutcome.cannotRename:
@@ -1324,6 +1328,11 @@ class RecoveryStore {
       // Nothing more to do.
     }
   }
+
+  // Old files (their names) whose entry in the current form may have been
+  // written and replaced since. Not written again while this store lives.
+  final Set<String> _inDoubt = {};
+  static const _convertedInDoubt = 'it may have been converted already; it is kept as it is';
 
   static String _encode(
     String folder,
@@ -1568,7 +1577,11 @@ class RecoveryStore {
     if (stillWanted != null) {
       // Without replacing: new edits may take the slot meanwhile.
       fence();
-      if (!await _atomicNew(target, content, stillWanted: stillWanted)) throw const RecoveryRefused('its place was taken, or it is not wanted any more');
+      try {
+        if (!await _atomicNew(target, content, stillWanted: stillWanted)) throw const RecoveryRefused('its place was taken, or it is not wanted any more');
+      } on PublicationUnconfirmed {
+        throw const RecoveryRefused('it may have been written already');
+      }
       fence();
     } else {
       await _atomic(target, content, checkSlot: true, selectedGen: selectedGen, tx: tx, mayReplace: mayReplace);
@@ -1894,7 +1907,15 @@ class RecoveryStore {
           if (!_occupied(f)) {
             // Taken without replacing anything; if something appeared
             // meanwhile, the same slot is looked at again.
-            if (await _atomicNew(f, content)) {
+            if (_inDoubt.contains(base)) throw const FormatException(_convertedInDoubt);
+            final bool made;
+            try {
+              made = await _atomicNew(f, content);
+            } on PublicationUnconfirmed {
+              _inDoubt.add(base);
+              throw const FormatException(_convertedInDoubt);
+            }
+            if (made) {
               envs = null; // the entries changed
               holder = f.path; // the entry just published holds the text
               break;
@@ -2021,7 +2042,15 @@ class RecoveryStore {
             if (fresh && _occupied(target)) continue;
             if (!_occupied(target)) {
               // Never over a file that appeared meanwhile.
-              if (await _moveToFree(f, target)) {
+              final bool moved;
+              try {
+                moved = await _moveToFree(f, target);
+              } on PublicationUnconfirmed {
+                envs = null;
+                if (_occupied(f)) rethrow;
+                break; // it is not here any more: whatever is there stands
+              }
+              if (moved) {
                 envs = null; // the entries changed
                 break;
               }
@@ -2377,6 +2406,7 @@ class RecoveryStore {
     RecoveryTx tx, {
     bool deleteOnStop = true,
   }) async {
+    final gen = _generationOf(env.folder, env.time, env.base, env.text);
     for (var k = 1; ; k++) {
       if (tx.abandoned || tx.outOfTime) {
         if (deleteOnStop) await _tryDelete(tmp);
@@ -2386,7 +2416,12 @@ class RecoveryStore {
       if (!_occupied(slot)) {
         final bool done;
         try {
-          done = await publishExclusive(tmp, slot.path);
+          if (_inDoubt.contains(gen)) throw PublicationUnconfirmed(slot.path);
+          done = await publishNew(tmp, slot.path);
+        } on PublicationUnconfirmed {
+          _inDoubt.add(gen);
+          if (deleteOnStop) await _tryDelete(tmp);
+          throw const FormatException(_convertedInDoubt);
         } on StorageBusy {
           // Nothing was written: the old file stays the copy; a later listing retries.
           if (deleteOnStop) await _tryDelete(tmp);

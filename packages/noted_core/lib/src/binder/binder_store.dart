@@ -601,7 +601,8 @@ class BinderStore {
       }
       // A refusal by [stillAllowed] first: the file is as it was (or, when the
       // original couldn't be put back, kept), and it is not a change to retry.
-      if (r.refused) {
+      // Kept after a try that may have landed: in doubt, as below.
+      if (r.refused && !(r.mayBeInstalled && r.keptPath != null)) {
         if (r.keptPath != null) kept.add(r.keptPath!);
         kept.addAll(r.alsoKept);
         return BinderRefused(BinderRefusal.denied, 'This change is no longer allowed', kept: kept);
@@ -800,7 +801,8 @@ class BinderStore {
   /// nothing, is rethrown as it is, and the temporary file is deleted by its
   /// bytes.
   /// [expect] is the caller's coordination check (t2c): a no is a [StorageBusy]
-  /// with nothing published.
+  /// with nothing published. Throws [PublicationUnconfirmed] when the file may
+  /// have been published and another is there now.
   Future<BinderCreated> create(
     Binder binder, {
     void Function()? beforePublish,
@@ -829,7 +831,7 @@ class BinderStore {
       beforePublish?.call();
       final bool published;
       try {
-        published = await publishExclusive(
+        published = await publishNew(
           tmp,
           file.path,
           beforeOsCall: hook == null
@@ -863,6 +865,9 @@ class BinderStore {
       }
       return BinderCreated.created;
     } on FileSystemException {
+      await _deleteQuiet(tmp, bytes);
+      rethrow;
+    } on PublicationUnconfirmed {
       await _deleteQuiet(tmp, bytes);
       rethrow;
     }

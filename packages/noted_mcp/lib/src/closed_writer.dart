@@ -9,7 +9,7 @@ import 'package:noted_core/noted_core_read.dart';
 // The core's read-only barrel leaves out storage code; two storage files are
 // imported directly (invariant_test.dart allows exactly these two).
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/exclusive_publish.dart' show publicationStamp, publishExclusive;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show PublishAnswer, publicationStamp, publishAnswerOf, publishExclusive;
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show hasStub, isDataless;
 // ignore: implementation_imports
@@ -199,7 +199,8 @@ final class ClosedWriter {
   /// If a file is at the page's path at that point (another writer, such as a
   /// sync client, put one there), it is untouched, the aside stays as a
   /// conflict copy holding the page's previous bytes, and the answer is
-  /// [PageReplace.busy]. The server never deletes a kept copy; after a
+  /// [PageReplace.busy], or [PageReplace.unconfirmed] unless the publish is
+  /// known not to have landed. The server never deletes a kept copy; after a
   /// successful publish it deletes the aside only if it still verifies. If publishing
   /// fails, the aside is put back the same exclusive way (kept as a conflict
   /// copy if that is not possible) and the answer is [PageReplace.refused],
@@ -302,6 +303,7 @@ final class ClosedWriter {
         return await _putBack(aside, file) ? PageReplace.changed : PageReplace.busy;
       }
       if (beforePublish != null) await beforePublish!();
+      final sent = tmp;
       bool published;
       try {
         published = await publish(tmp, file.path);
@@ -310,13 +312,25 @@ final class ClosedWriter {
         published = false;
         // The new text may be there all the same (a network folder that lost
         // the answer): refused only when it is seen not to be.
-        if (_landed(path, text) == false && (await _putBack(aside, file) || _landed(path, text) == false)) {
+        if (!_unanswered(sent, path) && _landed(path, text) == false && await _putBack(aside, file)) {
           return PageReplace.refused;
         }
       }
-      // There, or a file that can't be read: the drop below confirms it or
-      // leaves it in doubt, and never counts a guess as landed.
-      if (!published && _landed(path, text) != false) published = true;
+      if (!published) {
+        // There, or a file that can't be read: the drop below confirms it or
+        // leaves it in doubt, and never counts a guess as landed.
+        if (_landed(path, text) != false) {
+          published = true;
+        } else if (_unanswered(sent, path)) {
+          // It may have landed and been replaced since: never "not written",
+          // which the caller would write again. With nothing seen there, the
+          // old page goes back.
+          if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
+            await _putBack(aside, file);
+          }
+          return PageReplace.unconfirmed;
+        }
+      }
       // Another file is at the page's path: it stays, and so does the aside.
       if (!published) return PageReplace.busy;
       // R-2: the aside may be the only copy of the previous bytes while the
@@ -375,6 +389,15 @@ final class ClosedWriter {
       }
     }
   }
+
+  // Whether the last publish of [sent], which failed or found a file at [path],
+  // leaves open that it landed: nothing says that it didn't, and what is there
+  // may have replaced it.
+  bool _unanswered(File sent, String path) => switch (publishAnswerOf(sent)) {
+    PublishAnswer.taken => false,
+    PublishAnswer.landed || PublishAnswer.unknown => true,
+    null => FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound,
+  };
 
   // Whether a publish of [text] at [path] that failed, or found a file there,
   // landed all the same. Null: it can't be told (the file can't be read or isn't
@@ -458,7 +481,8 @@ final class ClosedWriter {
   /// steward's new page (0239). The text goes to a temporary file created
   /// exclusively in that folder and is published with [publishExclusive],
   /// which never replaces: a file already at the name is left untouched
-  /// ([PageCreate.taken]). [mayCommit] is asked right before the publish
+  /// ([PageCreate.taken], or [PageCreate.unconfirmed] unless the new page is
+  /// known not to have landed there before it). [mayCommit] is asked right before the publish
   /// (the hold and the code's expiry); false publishes nothing. No other file
   /// is written, and the parent page's file never is.
   Future<PageCreate> createPage(
@@ -516,7 +540,7 @@ final class ClosedWriter {
       }
       return switch (landed) {
         true => PageCreate.done,
-        false => end,
+        false => _unanswered(made, target) ? PageCreate.unconfirmed : end,
         null => PageCreate.unconfirmed,
       };
     } on Object {

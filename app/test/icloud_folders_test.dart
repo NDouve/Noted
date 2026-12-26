@@ -21,6 +21,7 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublish
 
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/held_file.dart';
+import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
 
 void main() {
@@ -402,9 +403,46 @@ void main() {
         throw const FileSystemException('lost', null, OSError('', 64));
       };
       await f.pick(pickDirectory: () async => b.path);
-      expect(publishes, 2);
+      expect(publishes, 1, reason: 'never tried over the newer one');
       expect(access.readAsStringSync(), newer);
     });
+
+    for (final saysTaken in [false, true]) {
+      final how = saysTaken ? 'says taken' : 'throws';
+      test('the first list, or a change of one, whose publish landed, was replaced and then $how: theirs stays', () async {
+        for (final first in [true, false]) {
+          if (access.existsSync()) access.deleteSync();
+          final f = make();
+          final a = dir('A'), b = dir('B');
+          if (!first) await f.pick(pickDirectory: () async => a.path);
+          // Another writer's bookmark of the same folder.
+          final newer = listOf({if (!first) real(a): entries().single['bookmark']! as String, real(b): 'newer'});
+          final sent = loseNextPublish((to) => to == access.path, Lost.replaced, saysTaken: saysTaken, newer: (_) => newer);
+          await f.pick(pickDirectory: () async => b.path);
+          expect(sent, hasLength(1), reason: 'first: $first');
+          expect(access.readAsStringSync(), newer);
+          keepAnswers();
+        }
+      });
+
+      test('the first list whose publish landed and then $how: there once', () async {
+        final f = make();
+        final sent = loseNextPublish((to) => to == access.path, Lost.landed, saysTaken: saysTaken);
+        await f.pick(pickDirectory: () async => dir('A').path);
+        expect(sent, hasLength(1));
+        expect(entries(), hasLength(1));
+      });
+
+      test('the copy of an unreadable list whose publish landed and then $how: one copy, and a new list', () async {
+        access.parent.createSync(recursive: true);
+        access.writeAsStringSync('{ not json');
+        final sent = loseNextPublish((to) => to.contains('unreadable'), Lost.landed, saysTaken: saysTaken);
+        final f = make();
+        await f.start();
+        expect(sent, hasLength(1));
+        expect(f.listState, CloudListState.restarted);
+      });
+    }
 
     test('a new list for an unreadable one whose publish landed and failed: a new list, not an unavailable one', () async {
       access.parent.createSync(recursive: true);
@@ -423,7 +461,7 @@ void main() {
       };
       final f = make();
       await f.start();
-      expect(publishes, 2);
+      expect(publishes, 1);
       expect(f.listState, CloudListState.restarted);
       expect(keptLists(), isEmpty);
       expect([for (final e in access.parent.listSync()) if (e.path.endsWith('.tmp')) e.path], isEmpty);

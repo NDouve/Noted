@@ -11,6 +11,7 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
 
 // The steward through the running app (0239; design 2026-12-06-lane-steward,
@@ -471,6 +472,41 @@ void main() {
       expect(r.ok, isFalse);
       expect(Directory(binderPath).listSync().length, before);
     });
+  });
+
+  group('a publish that landed, was replaced and lost its answer', () {
+    String theirs(String mine) {
+      final p = readPage(mine);
+      return writePage(p.withMeta(p.meta.withTitle('${p.meta.title} theirs')));
+    }
+
+    for (final saysTaken in [false, true]) {
+      final how = saysTaken ? 'says taken' : 'throws';
+      test('create_page ($how): unsure, never "busy", which would make a second page', () async {
+        final code = await connected();
+        expect((await tool(code, 'steward_info')).ok, isTrue);
+        await nb.flush();
+        final sent = loseNextPublish((to) => to.endsWith('.canvas'), Lost.replaced, saysTaken: saysTaken, newer: theirs);
+        final r = await tool(code, 'create_page', {'title': 'New'});
+        expect((r as AiLinkError).message, aiPublicationUnsureText);
+        expect(sent, hasLength(1));
+        expect(readPage(File(sent.single).readAsStringSync()).meta.title, 'New theirs');
+      });
+
+      test('rename_page of a closed page ($how): unsure, and applied once', () async {
+        final code = await connected();
+        expect((await tool(code, 'steward_info')).ok, isTrue);
+        final stewardPage = nb.currentId!;
+        final target = await nb.createPage(binderPath: binderPath);
+        await nb.open(stewardPage);
+        await nb.flush();
+        final sent = loseNextPublish((to) => to.endsWith('$target.canvas'), Lost.replaced, saysTaken: saysTaken, newer: theirs);
+        final r = await tool(code, 'rename_page', {'page_id': target, 'title': 'X'});
+        expect((r as AiLinkError).message, aiPublicationUnsureText);
+        expect(sent, hasLength(1));
+        expect(readPage(File(sent.single).readAsStringSync()).meta.title, 'X theirs');
+      });
+    }
   });
 
   group('create_page whose approval lapses during a coordination wait (R-1, 0229, 0239)', () {

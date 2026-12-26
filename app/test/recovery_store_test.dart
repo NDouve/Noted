@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'support/held_file.dart';
+import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 
@@ -1939,6 +1940,18 @@ void main() {
       expect(e.file.readAsStringSync(), text);
     });
 
+    test('nor is one that came after a mark whose publish landed and said that the name was taken', () async {
+      final (_, e) = await one();
+      final s = store();
+      expect(await s.writeLandedMark(e, settle), LandedMarkOutcome.published);
+      final text = e.file.readAsStringSync();
+      expect(await s.writeLandedMark(e, null), LandedMarkOutcome.published);
+      final sent = loseNextPublish((to) => to == e.file.path, Lost.replaced, saysTaken: true, newer: (_) => text);
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.failed);
+      expect(sent, hasLength(1));
+      expect(e.file.readAsStringSync(), text);
+    });
+
     test('nor is one that came after a mark whose publish landed and failed', () async {
       final (_, e) = await one();
       final s = store();
@@ -1959,7 +1972,7 @@ void main() {
         throw const FileSystemException('lost', null, OSError('', 64));
       };
       expect(await s.writeLandedMark(e, done), LandedMarkOutcome.failed);
-      expect(publishes, 2);
+      expect(publishes, 1, reason: 'never tried over the newer one');
       expect(e.file.readAsStringSync(), text);
     });
 

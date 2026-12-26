@@ -422,7 +422,7 @@ void main() {
         throw const FileSystemException('lost', null, OSError('', 64));
       };
       final r = await write(writer(), 'new');
-      expect(publishes, 2);
+      expect(publishes, 1, reason: 'never tried over theirs');
       expect(
         r.message,
         startsWith('out.txt may have been exported, but another app changed it or has it open. Check it before exporting again. Your previous out.txt is kept as '),

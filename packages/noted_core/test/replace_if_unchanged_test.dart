@@ -1143,7 +1143,7 @@ void sharingTests() {
       final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
       try {
         final r = await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3], stillAllowed: stillAllowed);
-        return stillAllowed == null ? null : r;
+        return r;
       } on Object catch (e) {
         return e;
       }
@@ -1157,12 +1157,18 @@ void sharingTests() {
       expect(names().where((n) => n.contains('.cas-')), isEmpty);
     });
 
+    // Never a plain failure once something is at the name: the caller would
+    // write again.
+    final inDoubt = isA<ReplaceResult>()
+        .having((r) => r.outcome, 'outcome', ReplaceOutcome.supersededKept)
+        .having((r) => r.mayBeInstalled, 'mayBeInstalled', isTrue);
+
     test('a throw with the new file there: not said', () async {
       final e = await failure((from, to) {
         File(from).copySync(to);
         throw const FileSystemException('failed after the call');
       });
-      expect(e, allOf(isA<FileSystemException>(), isNot(isA<PublishNotInstalled>())));
+      expect(e, inDoubt);
     });
 
     test('a throw with another file there: not said, and nothing is lost', () async {
@@ -1170,7 +1176,7 @@ void sharingTests() {
         File(to).writeAsBytesSync([5]);
         throw const FileSystemException('failed after the call');
       });
-      expect(e, allOf(isA<FileSystemException>(), isNot(isA<PublishNotInstalled>())));
+      expect(e, inDoubt);
       expect(File(p('a.bin')).readAsBytesSync(), [5]);
       final kept = dir.listSync().whereType<File>().where((f) => f.path.contains('a') && f.readAsBytesSync().length == 3);
       expect(kept, hasLength(1), reason: 'the original is kept beside it');
@@ -1235,15 +1241,15 @@ void sharingTests() {
     }
 
     for (final (code, may) in [(32, false), (64, true)]) {
-      test('a try failed ($code), another file there at the next: the result says whether the new one may have been installed', () async {
+      test('a try failed ($code) with another file there: the result says whether the new one may have been installed', () async {
         debugSharingAsWindows = true;
         var tries = 0;
         final r = await failure((from, to) {
-          if (tries++ > 0) return;
+          tries++;
           File(to).writeAsBytesSync([5]);
           throw _busy(to, code);
         }, stillAllowed: () => true);
-        expect(tries, 2);
+        expect(tries, 1, reason: 'nothing is left to try');
         expect(
           r,
           isA<ReplaceResult>()

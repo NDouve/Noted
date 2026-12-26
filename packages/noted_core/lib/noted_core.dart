@@ -92,6 +92,7 @@ export 'src/storage/dataless.dart'
         sfDataless;
 export 'src/storage/exclusive_move.dart'
     hide
+        debugMoveAnswer,
         debugMoveStrategy,
         debugMoveVolumeOf,
         debugNoReplaceErrno,
@@ -108,11 +109,15 @@ export 'src/storage/exclusive_publish.dart'
         debugLinkCalls,
         debugLinkErrno,
         debugPublishAsAndroid,
+        definitelyRefused,
         fileIdUnsupported,
         PublishRefused,
         nonLinkPublisher,
+        nonLinkPublisherInDoubt,
         publicationStamp,
+        publishAnswerOf,
         publishExclusiveUncoordinated,
+        publishForAnswerUncoordinated,
         windowsPath;
 export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, noFileStampsForTest, stampDoubtForTest;
 export 'src/storage/folder_locks.dart';

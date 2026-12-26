@@ -18,6 +18,7 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublish
 
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/icloud_world.dart';
+import 'support/lost_publish.dart';
 import 'support/scripted_coordinator.dart';
 
 void main() {
@@ -103,6 +104,33 @@ void main() {
       expect(text('p1-icloud-${h8('theirs')}.canvas'), 'something else');
       expect(channel.unresolvedOf(file.path), isEmpty);
     });
+
+    for (final saysTaken in [false, true]) {
+      final how = saysTaken ? 'says taken' : 'throws';
+      test('a copy that landed and then $how: one copy, and the version is resolved', () async {
+        final f = await w.picked();
+        final file = w.write('p1.canvas', 'current');
+        channel.addVersion(file.path, b('theirs'));
+        final sent = loseNextPublish((to) => to.contains('-icloud-'), Lost.landed, saysTaken: saysTaken);
+        await f.landVersions([file.path]);
+        expect(sent, hasLength(1));
+        expect(w.names(), unorderedEquals(['p1-icloud-${h8('theirs')}.canvas', 'p1.canvas']));
+        expect(channel.unresolvedOf(file.path), isEmpty);
+      });
+
+      test('a copy that landed, was replaced and then $how: no second copy, the version stays and is listed', () async {
+        final f = await w.picked();
+        final file = w.write('p1.canvas', 'current');
+        channel.addVersion(file.path, b('theirs'));
+        final sent = loseNextPublish((to) => to.contains('-icloud-'), Lost.replaced, saysTaken: saysTaken, newer: (_) => 'newer');
+        await f.landVersions([file.path]);
+        expect(sent, hasLength(1));
+        expect(text('p1-icloud-${h8('theirs')}.canvas'), 'newer');
+        expect(w.names(), unorderedEquals(['p1-icloud-${h8('theirs')}.canvas', 'p1.canvas']));
+        expect(channel.unresolvedOf(file.path), hasLength(1));
+        expect(f.versionIssues, isNotEmpty);
+      });
+    }
 
     test('a version is resolved only after the copy is read back equal', () async {
       final f = await w.picked();

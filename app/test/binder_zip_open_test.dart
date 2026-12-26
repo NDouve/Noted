@@ -336,6 +336,25 @@ void main() {
       expect(r.path, '${parent.path}${sep}Shared');
     });
 
+    test('a rename that may have landed is told, and no other name is tried', () async {
+      final nb = await started();
+      var tries = 0;
+      await expectLater(
+        opener(
+          nb,
+          standardZip(),
+          mover: (from, to, {beforeOsCall}) async {
+            tries++;
+            Directory(from).renameSync(to);
+            return MoveOutcome.unknown;
+          },
+        ).run(),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains('may be in ${parent.path}${sep}Shared'))),
+      );
+      expect(tries, 1);
+      expect(namesIn(parent), ['Shared']);
+    });
+
     test('a rename that stays busy rolls back', () async {
       final nb = await started();
       await expectLater(
