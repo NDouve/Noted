@@ -3,14 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:noted_core/noted_core.dart' show flowCsvGuard;
+import 'package:noted_core/sheet.dart';
 
-import '../engine/address.dart';
-import '../engine/value.dart';
-import 'cell_text.dart';
-import 'sheet_cell.dart';
-import 'sheet_data.dart';
 import 'sheet_edit.dart';
-import 'sheet_rows.dart';
 
 /// The most cells, blanks included, that one copy writes as text.
 const int maxCopiedCells = 1000000;

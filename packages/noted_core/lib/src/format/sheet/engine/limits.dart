@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
+
 /// Every limit of the formula engine.
 ///
 /// Over a formula limit (the constants) a formula is `#ERROR!`, and a text
@@ -48,11 +50,46 @@ final class EvaluationPaused implements Exception {
   const EvaluationPaused();
 }
 
+/// The work units that several calculations share (see [FormulaLimits.work]),
+/// such as those of one call to the MCP server.
+///
+/// A formula may take a quarter of the whole. Each one given up halves what
+/// the next may take, down to a small share, so the first heavy ones can't
+/// waste more than half and light formulas after them still get results.
+final class WorkBudget {
+  WorkBudget(this.limit);
+
+  /// The part of the whole one formula may take, and the least it comes to.
+  static const int formulaPart = 4;
+  static const int leastPart = 1024;
+
+  final int limit;
+
+  /// The units used so far. The last formula may pass [limit] by the work on
+  /// one cell or one text.
+  int used = 0;
+
+  /// How many formulas were given up for their own work.
+  int givenUp = 0;
+
+  int get left => used < limit ? limit - used : 0;
+
+  /// The most units the next formula may take.
+  int get share {
+    var part = formulaPart;
+    for (var i = 0; i < givenUp && part < leastPart; i++) {
+      part *= 2;
+    }
+    return math.min(left, limit ~/ part);
+  }
+}
+
 /// Counts the work of one calculation.
 final class WorkMeter {
   WorkMeter(this.limit);
 
-  final int limit;
+  /// The most [work]; [CellEvaluator] moves it for each formula.
+  int limit;
   int work = 0;
 
   /// The [work] at which the running slice ends; null when nothing slices.

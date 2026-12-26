@@ -297,19 +297,19 @@ final class NotedToolbox {
       _pageTool(code, AiLinkAction.search, query, (tools) => tools.search(query));
 
   /// [pageId] narrows a read of an Open or granted page (box ids are only
-  /// unique per page); a box code ignores it.
-  Future<ToolOutput> readBox(String boxId, {String? code, String? pageId}) async {
+  /// unique per page); a box code ignores it. [range] is a part of a Sheet box.
+  Future<ToolOutput> readBox(String boxId, {String? code, String? pageId, String? range}) async {
     final c = _clean(code);
-    if (c == null) return NotedTools(await _load(), decode: boxDecode).readBox(boxId, pageId: pageId);
+    if (c == null) return NotedTools(await _load(), decode: boxDecode).readBox(boxId, pageId: pageId, range: range);
     final grant = await _grant(c, AiLinkAction.readBox, boxId);
     if (grant is ToolOutput) return grant;
     switch (grant) {
       case AiLinkBoxGrant():
         // The app granted one box; it must be the one asked for.
         if (grant.box != boxId) return _error(noSuchBox(boxId));
-        return NotedTools(await _load(), openPages: false, decode: boxDecode).readGrantedBox(grant);
+        return NotedTools(await _load(), openPages: false, decode: boxDecode).readGrantedBox(grant, range: range);
       case AiLinkPagesGrant():
-        return NotedTools(await _load(), granted: grant.pages.toSet(), decode: boxDecode).readBox(boxId, pageId: pageId);
+        return NotedTools(await _load(), granted: grant.pages.toSet(), decode: boxDecode).readBox(boxId, pageId: pageId, range: range);
       default:
         return _error("Noted's answer wasn't understood.");
     }
