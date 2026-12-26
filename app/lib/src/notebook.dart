@@ -30233,10 +30233,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   static const String typedNotInCopyMessage = "What you typed couldn't be put in the page, so it isn't in the copy.";
 
   // A copy from the bar of a page that can't be saved goes on without the text
-  // that was refused: it may be the only way to keep the rest. Said first.
-  void _commitForCopy() {
-    if (commitTyped() || _notices.isClosed) return;
-    _notices.add(typedNotInCopyMessage);
+  // that was refused: it may be the only way to keep the rest. Said once there is a
+  // copy, not when the user cancels or it can't be written.
+  void _sayCopied({required bool hasTyped}) {
+    if (!hasTyped && !_notices.isClosed) _notices.add(typedNotInCopyMessage);
   }
 
   /// The title and the text of the boxes of the page on screen, in reading
@@ -30259,9 +30259,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   /// Copy page text (bar button).
-  Future<void> copyPageText() {
-    _commitForCopy();
-    return Clipboard.setData(ClipboardData(text: pageText()));
+  Future<void> copyPageText() async {
+    final hasTyped = commitTyped();
+    await Clipboard.setData(ClipboardData(text: pageText()));
+    _sayCopied(hasTyped: hasTyped);
   }
 
   /// "Save a copy elsewhere…": asks for a folder and writes the page on screen
@@ -30272,7 +30273,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (pick == null) throw const NotebookException('Saving a copy elsewhere is not available on this device.');
     final c = _current;
     if (c == null) return '';
-    _commitForCopy();
+    final hasTyped = commitTyped();
     final page = c.page;
     final oldId = _preview?.id ?? page.id;
     final loc = (_apartOnScreen(page.id) ?? _preview)?.loc ?? _loc[oldId] ?? _orphanLoc;
@@ -30352,6 +30353,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         throw const NotebookException('A file for the copy already exists, so nothing was written.');
       }
       pagePublished = true;
+      _sayCopied(hasTyped: hasTyped);
       if (await target.readText(newPageId) != writePage(copy)) {
         throw const NotebookException('The copy was not written correctly.');
       }
