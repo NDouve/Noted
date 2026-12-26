@@ -449,6 +449,22 @@ void main() {
       });
     }
 
+    test('both pages say it files again in that same folder, and a new one with its name isn\'t it', () async {
+      await moved();
+      const kept = 'Reading only here. Filing to its inbox stays allowed in Noted&#47;Trips: it works again when the binder is back in that same folder.';
+      // Another binder in it, so that it has a name to show.
+      d.graph.addFile('Noted/Trips/$binderFileName', binderFile('b9', 'Other'));
+      expect((await d.owner.page()).body, contains(kept));
+      expect((await d.owner.browser.get(Client(d.bench).target())).body, contains(kept));
+      d.graph.delete('Noted/Trips');
+      d.graph.addFile('Noted/Trips/$inboxFileName', inboxWith(['Milk']));
+      d.graph.addFile('Noted/Trips/$binderFileName', d.graph.lookup('Noted/Moved/$binderFileName')!.bytes);
+      d.graph.delete('Noted/Moved/$binderFileName');
+      await d.press('folder', {'item': d.graph.idOf('Noted/Trips')});
+      expect((await d.file('Ours', 'e')).$1, 'not_filed');
+      expect(d.texts, ['Milk']);
+    });
+
     test('after a lost answer it is unknown, and nothing is written', () async {
       await start();
       d.graph.refuse[WriteStep.commit] = [(503, 'x')];

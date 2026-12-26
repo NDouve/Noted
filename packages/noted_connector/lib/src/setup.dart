@@ -482,9 +482,9 @@ final class _Page {
       for (final d in doubled.values)
         '<section class="card"><h3>${shownName(d.holding.first.name)}</h3>${_savedAt('binder:${d.holding.first.binderId}')}'
             '<p class="notice">${twoFolders(d, isRead: _isRead(d.holding.first.binderId))}</p>'
-            '${_taken(d.holding.first.binderId)}${_phrase(d.holding.first.binderId)}</section>',
+            '${_newOnes(d.holding.first.binderId)}${_taken(d.holding.first.binderId)}${_phrase(d.holding.first.binderId)}</section>',
       for (final id in gone)
-        '<section class="card"><h3>${escaped(_plain(id, status: !_isRead(id)))}</h3>${_savedAt('binder:$id')}${_taken(id)}${_holding(all, id).isEmpty ? '' : _phrase(id)}</section>',
+        '<section class="card"><h3>${escaped(_plain(id, status: !_isRead(id)))}</h3>${_savedAt('binder:$id')}${_newOnes(id)}${_taken(id)}${_holding(all, id).isEmpty ? '' : _phrase(id)}</section>',
     ];
     return '<h2>Binders</h2>${_savedAt('binders')}'
         '<p class="muted">What a new connection may do in each binder. The connections you have keep what they were given; their own lists are below.</p>'
@@ -505,7 +505,7 @@ final class _Page {
     final name = shownName(b.name), id = b.binderId;
     final chosen = state.defaults[id];
     final others = copies[id]!;
-    final moved = chosen == null ? null : movedText(all, chosen, BinderPlace(b, const []));
+    final moved = chosen == null ? null : _moved(id, chosen, BinderPlace(b, const []));
     return '<section class="card"><h3>$name</h3>${_savedAt('binder:$id')}<p class="muted">Folder: ${foldersOf([b])}</p>'
         '${others.isEmpty ? '' : '<p class="notice">${others.length == 1 ? 'Another folder holds a copy' : 'Other folders hold copies'} of this binder: ${foldersOf(others)}. '
                   'Pages that are in both are given to no AI.</p>'}'
@@ -515,6 +515,17 @@ final class _Page {
             '${_button('Save', about: name, main: chosen == null)}')}'
         '${_taken(id)}${_phrase(id)}</section>';
   }
+
+  // What a permission in the binder [id] comes to where it isn't read from its own folder.
+  String? _moved(String id, BinderGrant grant, BinderPlace place) =>
+      movedText(all, grant, place, binding: state.bindings[id], canFile: () => storage.canFile);
+  String _away(String id, BinderGrant grant) => awayText(all, grant, binding: state.bindings[id], canFile: () => storage.canFile);
+
+  // What new connections get in a binder that isn't read for them.
+  String _newOnes(String id) => switch (state.defaults[id]) {
+    final grant? => '<p>New connections: ${_away(id, grant)}</p>',
+    null => '',
+  };
 
   // Setting the phrase of a binder that any folder holds.
   String _phrase(String id) =>
@@ -543,8 +554,10 @@ final class _Page {
     final holding = _holding(all, id);
     if (holding.isEmpty || holding.length == 1 && found.containsKey(id)) return '';
     String folder(BinderGrant grant) => switch (all.placeOf(id, grant.folderId).at) {
-      null => 'nothing now. Allowed in ${shownName(all.labelOf(grant.folderId))}.',
-      final at when at.folderId != grant.folderId => '${shownName(at.folder)}, reading only',
+      null => _away(id, grant),
+      final at when at.folderId != grant.folderId =>
+        '${all.settled ? '${shownName(at.folder)}, reading only' : 'last seen in ${shownName(at.folder)}, reading only there'}.'
+            '${keptText(all, grant, binding: state.bindings[id], canFile: () => storage.canFile)}',
       final at => shownName(at.folder),
     };
     return '<ul>${[
@@ -561,7 +574,7 @@ final class _Page {
   // What a connection may do in a binder it has, in the folder it got it in.
   String _granted(ConnectionRecord c, String id, BinderGrant grant, String name) {
     final place = all.placeOf(id, grant.folderId);
-    final moved = movedText(all, grant, place), binder = _plain(id, status: place.at == null);
+    final moved = place.at == null && _isChosen ? _away(id, grant) : _moved(id, grant, place), binder = _plain(id, status: place.at == null);
     return '${moved == null ? '' : '<p class="notice">${escaped(binder)}: $moved</p>'}'
         '${_form('grant', {'connection': c.id, 'binder': id, 'folder': place.at?.folderId ?? grant.folderId}, '${_choice(binder, 'permission', _permissions, chosen: grant.permission.name)}${_button('Change', about: '${escaped(binder)}, $name')}')}';
   }

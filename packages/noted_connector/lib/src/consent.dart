@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'package:noted_mcp/noted_mcp.dart' show Fallback, Permission;
+import 'package:noted_mcp/noted_mcp.dart' show Binding, Fallback, Permission;
 
 import 'authority.dart';
 import 'clients.dart';
@@ -156,18 +156,17 @@ final class ConsentPages {
         canAllow = false;
         return '<li>${shownName(place.holding.first.name)}: ${twoFolders(place)}</li>';
       }
-      final moved = movedText(found, allowed, place);
+      final binding = state.bindings[id];
+      final moved = movedText(found, allowed, place, binding: binding, canFile: _canFile);
       final waits = moved == null && allowed.permission == Permission.readAndFile && !_canFile();
       final permission = waits || moved != null ? Permission.read : allowed.permission;
-      final without = switch (state.bindings[id]?.fallback) {
-        null => '',
-        Fallback.nothing => ', only in chats with your project phrase',
-        Fallback.readOnly when permission == Permission.read => '',
-        Fallback.readOnly => ', without your project phrase only read',
-      };
-      return '<li>${escaped(binderName(state, id, place.at?.name))}: ${permissionText(permission)}$without'
+      // Where the binder can't be read, or it isn't known whether it can.
+      final away = 'Allowed in ${shownName(found.labelOf(allowed.folderId))}. '
+          '${found.settled ? 'Nothing is given while the binder can&#39;t be read.' : 'Where the binder is now can&#39;t be checked.'}';
+      return '<li>${escaped(binderName(state, id, place.at?.name))}: ${grantedText(permission, binding)}'
           '${moved == null ? '' : '. $moved'}'
-          '${waits ? '. Filing to its inbox is allowed too, but this server can&#39;t do that now.' : ''}</li>';
+          '${waits ? '. Filing to its inbox is allowed too${_inChats(binding)}, but this server can&#39;t do that now.' : ''}'
+          '${place.at != null ? '' : '${waits ? '' : '.'} $away'}</li>';
     }
 
     return (list: [for (final d in state.defaults.entries) binder(d.key, d.value)].join(), canAllow: canAllow);
@@ -221,15 +220,46 @@ String twoFolders(BinderPlace place, {bool isRead = false}) {
 }
 
 /// That the binder [allowed] is for is at [place] and not in the folder it was allowed
-/// in, so that it is only read. Null when it is there, or nowhere. As HTML.
-String? movedText(FoundBinders found, BinderGrant allowed, BinderPlace place) => switch (place.at) {
+/// in, so that it is only read, and what is kept for that one. Null when it is there, or
+/// nowhere. As HTML.
+String? movedText(FoundBinders found, BinderGrant allowed, BinderPlace place, {required Binding? binding, required bool Function() canFile}) => switch (place.at) {
   final at? when at.folderId != allowed.folderId =>
-    'Allowed in ${shownName(found.labelOf(allowed.folderId))}. Now in ${shownName(at.folder)}. Reading only here.',
+    'Allowed in ${shownName(found.labelOf(allowed.folderId))}. '
+        // Out of reach it may be back already, and an AI's call waits longer than a page.
+        '${found.settled ? 'Now in ${shownName(at.folder)}. Reading only here.' : 'Last seen in ${shownName(at.folder)}. Reading only there.'}'
+        '${keptText(found, allowed, binding: binding, canFile: canFile)}',
   _ => null,
 };
 
+/// That filing stays [allowed] in its own folder while the binder is read from another
+/// one, and when it works again. Empty for a permission to read. As HTML.
+String keptText(FoundBinders found, BinderGrant allowed, {required Binding? binding, required bool Function() canFile}) => switch (allowed.permission) {
+  Permission.read => '',
+  Permission.readAndFile =>
+    ' Filing to its inbox stays allowed in ${shownName(found.labelOf(allowed.folderId))}${_inChats(binding)}: '
+        'it works again when the binder is back in ${found.areNames ? 'a folder of that name' : 'that same folder'}${canFile() ? '' : ' and this server can file'}.',
+};
+
+/// What is [allowed] in a folder while the binder isn't read at all. As HTML.
+String awayText(FoundBinders found, BinderGrant allowed, {required Binding? binding, required bool Function() canFile}) =>
+    '${found.settled ? 'nothing now' : 'can&#39;t be checked now'}. '
+    'Allowed in ${shownName(found.labelOf(allowed.folderId))}: ${grantedText(allowed.permission, binding)}.'
+    '${allowed.permission == Permission.read || canFile() ? '' : ' This server can&#39;t file now.'}';
+
+// For filing, which no chat without the phrase may do.
+String _inChats(Binding? binding) => binding == null ? '' : ', only in chats with your project phrase';
+
 /// The names of the folders of [binders], as HTML.
 String foldersOf(Iterable<FoundBinder> binders) => (binders.map((b) => shownName(b.folder)).toList()..sort()).join(', ');
+
+/// What [permission] allows in a binder with [binding], in words.
+String grantedText(Permission permission, Binding? binding) =>
+    '${permissionText(permission)}${switch (binding?.fallback) {
+      null => '',
+      Fallback.nothing => _inChats(binding),
+      Fallback.readOnly when permission == Permission.read => '',
+      Fallback.readOnly => ', without your project phrase only read',
+    }}';
 
 /// What [permission] allows, in words.
 String permissionText(Permission permission) => switch (permission) {

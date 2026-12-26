@@ -10,7 +10,7 @@ typedef FoundBinder = ({String binderId, String folderId, String folder, String 
 
 /// The binder folders the storage holds at one time.
 final class FoundBinders {
-  const FoundBinders(this.all, {this.unreadable = const {}, this.settled = true, this.note, this.areChosen = false, this.labels = const {}});
+  const FoundBinders(this.all, {this.unreadable = const {}, this.settled = true, this.note, this.areChosen = false, this.areNames = false, this.labels = const {}});
 
   /// Those whose binder file can be read. One id can be there twice.
   final List<FoundBinder> all;
@@ -29,6 +29,10 @@ final class FoundBinders {
   /// Whether the owner chose the folders one by one, where otherwise every folder in
   /// one place counts.
   final bool areChosen;
+
+  /// Whether the last part of a folder's id is its name, so that another folder with that
+  /// name counts as the same one.
+  final bool areNames;
 
   /// The names of all folders for a person, by the last part of their ids: those
   /// without a binder that can be read too.

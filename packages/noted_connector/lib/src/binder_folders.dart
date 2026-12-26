@@ -34,7 +34,7 @@ final class HeldFolder {
 
 
 /// The binders in [folders], which are all the storage holds.
-FoundBinders foundBinders(List<HeldFolder> folders, {required bool settled, String? note, bool areChosen = false}) {
+FoundBinders foundBinders(List<HeldFolder> folders, {required bool settled, String? note, bool areChosen = false, bool areNames = false}) {
   final out = <FoundBinder>[];
   for (final f in folders) {
     final binder = f.binder;
@@ -50,7 +50,7 @@ FoundBinders foundBinders(List<HeldFolder> folders, {required bool settled, Stri
   }
   out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
   final labels = {for (final f in folders) f.key: f.label};
-  return FoundBinders(out, unreadable: _unreadable(folders), settled: settled, note: note, areChosen: areChosen, labels: labels);
+  return FoundBinders(out, unreadable: _unreadable(folders), settled: settled, note: note, areChosen: areChosen, areNames: areNames, labels: labels);
 }
 
 /// What a connection with [grants] is answered from: a folder for each grant, and
