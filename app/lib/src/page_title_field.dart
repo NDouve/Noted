@@ -111,7 +111,9 @@ class _PageTitleFieldState extends State<PageTitleField> {
     widget.highlight?.addListener(_highlightChanged);
     _highlightChanged();
     _focus.addListener(_onFocus);
-    _nb.addListener(_sync);
+    _nb
+      ..addListener(_sync)
+      ..registerTitleTyping(_commitTyped);
     WidgetsBinding.instance.addPostFrameCallback((_) => _takeFocusIfAsked());
   }
 
@@ -123,7 +125,9 @@ class _PageTitleFieldState extends State<PageTitleField> {
     if (typed.isNotEmpty && typed != _known && nb.readOnlyReason == null) {
       Future.microtask(() => nb.rename(id, typed).catchError((Object _) {}));
     }
-    _nb.removeListener(_sync);
+    _nb
+      ..removeListener(_sync)
+      ..unregisterTitleTyping(_commitTyped);
     widget.highlight?.removeListener(_highlightChanged);
     final h = widget.highlight;
     if (h != null && h.value?.pageId == widget.pageId) {
@@ -174,6 +178,20 @@ class _PageTitleFieldState extends State<PageTitleField> {
 
   void _onFocus() {
     if (!_focus.hasFocus) _commit();
+  }
+
+  // For an export of the page: the title is set now, and the field stays open.
+  // An empty one is no title yet. False when the page didn't take it.
+  bool _commitTyped() {
+    final t = _text.text.trim();
+    // Not typed: the page may have been renamed elsewhere since.
+    if (t.isEmpty || t == _title || t == _known) return true;
+    if (_nb.readOnlyReason != null || _nb.currentId != widget.pageId) return false;
+    // The open page has it before the first wait.
+    _nb.rename(widget.pageId, t).ignore();
+    if (_title != t) return false;
+    _known = t;
+    return true;
   }
 
   Future<void> _commit() async {

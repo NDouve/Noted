@@ -13,6 +13,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../import/convert.dart' show ImportRunner, runInIsolate;
+import '../notebook.dart' show Notebook;
 import '../settings_panel.dart' show boxTypeSingularName;
 import 'export_derive.dart';
 import 'export_dialogs.dart';
@@ -221,15 +222,23 @@ void Function(String) _noticeTo(BuildContext context, ExportTarget target) => (m
 /// The page is captured first and again after the save dialog, and before any
 /// bytes are made the box is checked again (it exists, is allowed, its module
 /// is on, it isn't encrypted). The bytes are made in memory from the record the
-/// page's controller holds.
+/// page's controller holds. [commitTyped] ([Notebook.commitTyped]) puts what is
+/// still typed in the page before each of the two; when it can't, nothing is
+/// exported and the user is told why.
 Future<void> runExportCommand(
   BuildContext context,
   PageCanvasState canvas, {
   required List<String> Function() roots,
+  required bool Function() commitTyped,
 }) async {
   if (!canvas.mounted) return;
+  final hasTyped = commitTyped();
   final target = canvas.captureExportTarget();
   final say = _noticeTo(context, target);
+  if (!hasTyped) {
+    say(Notebook.typedRefusedMessage);
+    return;
+  }
   final boxId = target.controller.selectedId;
   if (boxId == null) return;
   final first = await checkBoxForExport(target, boxId);
@@ -282,6 +291,10 @@ Future<void> runExportCommand(
     // The box is checked again before any bytes are made.
     if (!canvas.mounted || !target.holds) {
       say(exportPageChanged);
+      return null;
+    }
+    if (!commitTyped()) {
+      say(Notebook.typedRefusedMessage);
       return null;
     }
     final again = canvas.captureExportTarget();

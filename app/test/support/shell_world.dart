@@ -45,6 +45,7 @@ class ShellWorld {
     WindowChannel? window,
     MicrosoftAccount? microsoft,
     FilePicker? picker,
+    Future<String?> Function()? pickFolder,
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -61,6 +62,7 @@ class ShellWorld {
         saveDelay: Duration.zero,
         bindersFile: picker == null ? null : File('${dir.path}/app/binders.json'),
         attachmentPicker: picker,
+        pickFolder: pickFolder,
       );
       if (checked) {
         await nb.loadChecked();
