@@ -315,3 +315,9 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0311 Active: The remote connector's private data folder in invariant 4
 - 0312 Active: When the tracker's Review panel calls an item stalled
 - 0313 Active: An encrypted steward box is never decoded, and a refusal says nothing of the box
+- 0314 Active: The saved forms of the Model, chart and photo comparison boxes
+- 0315 Active: Older versions of page content are kept on each device for 30 days
+- 0316 Active: A drive is asked before a save
+- 0317 Active: Kept text can be read while its folder is away
+- 0318 Active: After a page is named with Enter, typing starts a note
+- 0319 Active: In a read-only folder, "Discard kept changes" appears by itself
