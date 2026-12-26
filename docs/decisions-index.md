@@ -312,3 +312,5 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0308 Active: A Writer code that may be in the file is settled from the file, not from the error
 - 0309 Active: The connector core and the remote server: grants, project phrases, OAuth, one private data folder
 - 0310 Active: The connector reads binders from OneDrive and appends to `Inbox.md` there
+- 0311 Active: The remote connector's private data folder in invariant 4
+- 0312 Active: When the tracker's Review panel calls an item stalled
