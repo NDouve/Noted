@@ -213,7 +213,8 @@ Future<void> _runImport(
     }
     if (stopped) return;
   }
-  if (notices.isNotEmpty && target.holds) store.notify(notices.join(' '));
+  // Also when the page changed after the last file: nothing was stopped then.
+  if (notices.isNotEmpty) store.notify(notices.join(' '));
 }
 
 /// The Import command: the target is taken first, then the open dialog.
