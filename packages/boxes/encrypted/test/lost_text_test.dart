@@ -117,6 +117,18 @@ void main() {
     });
   });
 
+  testWidgets('a note that does not encode: handled as a failed seal', (t) async {
+    final editor = await open(t);
+    // An attribute JSON doesn't take: the encode fails, not the seal.
+    await editor.apply(editor.transaction..insertText(editor.document.root.children.first, 0, marker, attributes: {'x': Object()}));
+    await t.pump(const Duration(milliseconds: 100));
+    expect(t.takeException(), 'Sealing failed: JsonUnsupportedObjectError');
+    expect(storedData(c.page, 'e').body, stored.body);
+    access.lockAllNow();
+    await t.pumpAndSettle();
+    expect((notice.evaluate().length, encryptedBoxDebugState('e')?.plain), (1, false));
+  });
+
   testWidgets('text the page refused, then a lock: the user is told', (t) async {
     final editor = await open(t);
     c.readOnly = true;

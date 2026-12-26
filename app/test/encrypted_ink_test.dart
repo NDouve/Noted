@@ -15,6 +15,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
+// ignore: implementation_imports
+import 'package:noted_box_encrypted/src/encrypted_module.dart' show debugFailSealing;
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -56,7 +58,7 @@ void main() {
 
   setUp(() {
     debugAllowWeakKdf = true;
-    addTearDown(() => debugAllowWeakKdf = false);
+    addTearDown(() => debugAllowWeakKdf = debugFailSealing = false);
   });
 
   CanvasController controllerOf(NotedPage page) => CanvasController(
@@ -75,7 +77,13 @@ void main() {
     t.view.physicalSize = window;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    await t.pumpWidget(MaterialApp(localizationsDelegates: noteLocalizationsDelegates, home: Scaffold(body: body)));
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: noteLocalizationsDelegates,
+        builder: (context, child) => NotedMessenger(child: child!), // as the app
+        home: Scaffold(body: body),
+      ),
+    );
     await t.pumpAndSettle();
   }
 
@@ -270,6 +278,7 @@ void main() {
 
   final gone = <String, Future<void> Function(WidgetTester)>{
     'the box is locked': (t) async => access.pulse.fire(),
+    'the box is deleted here': (t) async => c.delete('e'),
     'the box is deleted by a sync': (t) async => c.applyExternal(c.page.removeNode('e'), save: false),
     'the box is replaced by a sync': (t) async {
       final (data, _) = await sealedData(passphrase: 'another phrase', inner: noteInner('theirs'));
@@ -291,22 +300,66 @@ void main() {
     },
   };
   gone.forEach((name, happen) {
-    testWidgets('Lock in the notice after $name does nothing', (t) async {
+    testWidgets('the notice goes after $name, with a screen reader too, and a late Lock does nothing', (t) async {
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      t.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(accessibleNavigation: true);
       await open(t);
       await refused(t);
+      final lock = t.widget<SnackBarAction>(noticeLock).onPressed;
       await happen(t);
       for (final settled in [false, true]) {
         if (settled) await t.pumpAndSettle();
         final before = bytes(), clears = access.secureCopyClears, saves = saved.length;
-        t.widget<SnackBarAction>(noticeLock).onPressed();
+        lock();
         // In the frame of a deletion the box is still there: it locks.
         if (settled) expect(access.secureCopyClears, clears);
         expect((bytes(), saved.length, t.takeException()), (before, saves, null));
       }
-      await t.tap(noticeLock);
-      await t.pumpAndSettle();
-      expect((notice().evaluate().length, t.takeException()), (0, null));
+      expect(notice(), findsNothing);
     });
+
+    testWidgets('text that could not be saved, then $name: told at once, not after the notice of ink', (t) async {
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      t.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(accessibleNavigation: true);
+      await open(t);
+      await click(t, const Offset(130, 140));
+      debugFailSealing = true;
+      t.testTextInput.enterText('$marker ');
+      await t.pump(const Duration(milliseconds: 100));
+      expect(t.takeException(), 'Sealing failed: SealException');
+      await stroke(t, from: const Offset(150, 140));
+      await t.pumpAndSettle();
+      expect(notice(), findsOneWidget);
+      while (t.takeException() != null) {}
+      await happen(t);
+      await t.pumpAndSettle();
+      expect((notice().evaluate().length, find.text(encryptedTextLostNotice).evaluate().length), (0, 1));
+      expect(find.textContaining(marker, findRichText: true), findsNothing);
+    });
+  });
+
+  testWidgets('a click elsewhere takes the notice away, a click in the box does not', (t) async {
+    await open(t);
+    await click(t, const Offset(130, 140));
+    await stroke(t, from: const Offset(150, 140));
+    await t.pumpAndSettle();
+    await click(t, const Offset(130, 140));
+    expect(notice(), findsOneWidget);
+    await click(t, const Offset(900, 600));
+    expect(notice(), findsNothing);
+  });
+
+  testWidgets('a notice still waiting behind another when the box locks never stays, and the other does', (t) async {
+    await open(t);
+    ScaffoldMessenger.of(t.element(find.byType(PageCanvas))).showSnackBar(const SnackBar(content: Text('other')));
+    await click(t, const Offset(130, 140));
+    await stroke(t, from: const Offset(150, 140));
+    access.pulse.fire();
+    await t.pumpAndSettle();
+    expect((find.text('other').evaluate().length, notice().evaluate().length), (1, 0));
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    expect((find.text('other').evaluate().length, notice().evaluate().length), (0, 0));
   });
 
   testWidgets('a refusal in another box: its notice takes over at once, and locks that box only', (t) async {
@@ -511,6 +564,38 @@ void main() {
       await t.pumpAndSettle();
     }
   });
+
+  for (final keyBack in [false, true]) {
+    testWidgets('deleted, everything locked, undone, ${keyBack ? 'its key held again before' : 'then Unlock'}: ink, until a click into it', (t) async {
+      await open(t);
+      final kdf = storedData(c.page, 'e').kdf, scope = storedData(c.page, 'e').scope;
+      final kek = encrypted.session.kek(scope, kdf)!.copy();
+      await click(t, _inside);
+      c.delete('e');
+      await t.pumpAndSettle();
+      access.lockAllNow();
+      await t.pumpAndSettle();
+      if (keyBack) encrypted.session.put(scope, kdf, kek);
+      c.undo();
+      await t.pumpAndSettle();
+      if (!keyBack) {
+        await t.tap(k('enc-unlock').first, kind: PointerDeviceKind.mouse);
+        await t.pumpAndSettle();
+        await t.enterText(k('enc-passphrase'), _passphrase);
+        await t.tap(k('enc-ok'), kind: PointerDeviceKind.mouse);
+        await t.pumpAndSettle();
+      }
+      expect((k('enc-lock').evaluate().length, c.openedPrivateBox), (1, null));
+      await stroke(t);
+      expect((drawings().length, notice().evaluate().length), (1, 0));
+      await click(t, const Offset(130, 140));
+      expect(c.openedPrivateBox, 'e');
+      final before = bytes();
+      await stroke(t, from: const Offset(130, 140), by: const Offset(20, 5));
+      expect((bytes(), notice().evaluate().length), (before, 1));
+      await t.pumpAndSettle();
+    });
+  }
 
   testWidgets('another page, and back to the same one: still refused', (t) async {
     await open(t);

@@ -831,6 +831,7 @@ class PageCanvasState extends State<PageCanvas>
   void initState() {
     super.initState();
     _c.addListener(_changed);
+    _c.privateBoxChanges.addListener(_checkInkNotice);
     _tools.addListener(_toolChanged);
     _find = _makeFind();
     _buildCommands();
@@ -905,6 +906,9 @@ class PageCanvasState extends State<PageCanvas>
       _cancelSession(on: oldWidget.controller);
       oldWidget.controller.removeListener(_changed);
       widget.controller.addListener(_changed);
+      oldWidget.controller.privateBoxChanges.removeListener(_checkInkNotice);
+      widget.controller.privateBoxChanges.addListener(_checkInkNotice);
+      _checkInkNotice();
       _view = null;
       _pageView = null;
       _focusShown = _c.focusViewId;
@@ -973,6 +977,8 @@ class PageCanvasState extends State<PageCanvas>
     // Listeners first: ending a session notifies the controller, and a
     // canvas being disposed must not rebuild.
     _c.removeListener(_changed);
+    _c.privateBoxChanges.removeListener(_checkInkNotice);
+    _checkInkNotice();
     _tools.removeListener(_toolChanged);
     _cancelSession();
     _autoPan?.dispose();
@@ -1232,20 +1238,32 @@ class PageCanvasState extends State<PageCanvas>
     return null;
   }
 
-  // The notice of the last refusal: the page and box it is about, and whether it
-  // has come on screen.
-  ({CanvasController canvas, String box})? _inkNotice;
-  bool _inkNoticeSeen = false;
+  // The notice of the last refusal.
+  _InkNotice? _inkNotice;
+
+  // The notice goes once its box is no longer opened, or its page no longer shown:
+  // its Lock would do nothing, and it would hold up the next one. After the frame: a
+  // lock can come from a build, and a box can come back in the same frame.
+  void _checkInkNotice() {
+    if (_inkNotice == null) return;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        final notice = _inkNotice;
+        if (notice == null) return;
+        if (mounted && identical(notice.canvas, _c) && _c.openedPrivateBoxes.contains(notice.box)) return;
+        _inkNotice = null;
+        notice.withdraw();
+      })
+      ..ensureVisualUpdate();
+  }
 
   void _sayInkRefused(String box) {
-    final notice = (canvas: _c, box: box);
-    if (_inkNotice == notice) return;
+    if (_inkNotice case final n? when identical(n.canvas, _c) && n.box == box) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     // Its Lock is for one box: the notice about another box goes first.
-    if (_inkNotice != null && _inkNoticeSeen) messenger.removeCurrentSnackBar();
-    _inkNotice = notice;
-    _inkNoticeSeen = false;
+    _inkNotice?.withdraw();
+    final notice = _inkNotice = _InkNotice(messenger, _c, box);
     final bar = messenger.showSnackBar(
       SnackBar(
         // Its own: the next notice would take over the state of a pressed Lock.
@@ -1253,15 +1271,18 @@ class PageCanvasState extends State<PageCanvas>
         duration: const Duration(seconds: 10),
         persist: MediaQuery.accessibleNavigationOf(context),
         showCloseIcon: true,
-        onVisible: () {
-          if (_inkNotice == notice) _inkNoticeSeen = true;
-        },
-        content: const Text(inkInPrivateBoxNotice),
+        content: Builder(
+          builder: (_) {
+            notice.shown();
+            return const Text(inkInPrivateBoxNotice);
+          },
+        ),
         action: SnackBarAction(label: 'Lock', onPressed: () => notice.canvas.lockPrivateBox(box)),
       ),
     );
     bar.closed.then((_) {
-      if (_inkNotice == notice) _inkNotice = null;
+      notice.closed = true;
+      if (identical(_inkNotice, notice)) _inkNotice = null;
     });
   }
 
@@ -3328,5 +3349,35 @@ class _InputReadout extends StatelessWidget {
               ),
             ),
     );
+  }
+}
+
+/// The notice of refused ink about [box] on [canvas]. A messenger can only take away
+/// the bar on screen, so one withdrawn while it waits for its turn goes when it comes.
+class _InkNotice {
+  _InkNotice(this.messenger, this.canvas, this.box);
+
+  final ScaffoldMessengerState messenger;
+  final CanvasController canvas;
+  final String box;
+  bool closed = false;
+  bool _onScreen = false;
+  bool _withdrawn = false;
+
+  void withdraw() {
+    _withdrawn = true;
+    if (_onScreen) _remove();
+  }
+
+  /// Called while the bar is built: only the one on screen is.
+  void shown() {
+    _onScreen = true;
+    if (_withdrawn) WidgetsBinding.instance.addPostFrameCallback((_) => _remove());
+  }
+
+  void _remove() {
+    if (closed || !messenger.mounted) return;
+    closed = true;
+    messenger.removeCurrentSnackBar();
   }
 }
