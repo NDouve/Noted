@@ -6,6 +6,7 @@
 // still work, and a picture inserted from there answers to the keys.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -18,14 +19,31 @@ import 'support/shell_world.dart';
 
 void main() {
   Future<void> ctrlN(WidgetTester t, ShellWorld w) async {
+    final focus = '${FocusManager.instance.primaryFocus}'.replaceAll('\n', ' ');
+    final watch = Stopwatch()..start();
+    final steps = <String>[];
+    w.nb.syncHook = (point, path) async => steps.add('$point@${watch.elapsedMilliseconds}');
+    int files() => Directory('${w.dir.path}/pages').listSync().where((f) => f.path.endsWith('.canvas')).length;
+    final before = files();
     await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await t.sendKeyEvent(LogicalKeyboardKey.keyN);
+    final handled = await t.sendKeyEvent(LogicalKeyboardKey.keyN);
     await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     // The new page is written and opened in real time, after the rename is saved:
     // about 15 turns here, more on a slow disk.
+    final said = <String?>{};
     for (var i = 0; i < 100 && w.nb.currentId == w.first; i++) {
       await w.settle(t);
+      for (final e in find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)).evaluate()) {
+        said.add((e.widget as Text).data);
+      }
     }
+    w.nb.syncHook = null;
+    if (w.nb.currentId != w.first) return;
+    // A failure seen only on some computers: say what happened.
+    printOnFailure(
+      'Ctrl+N: taken $handled; focus before $focus, now ${FocusManager.instance.primaryFocus}; '
+      'page files $before, now ${files()}; said $said; ${watch.elapsedMilliseconds} ms; steps $steps',
+    );
   }
 
   final title = find.byKey(const ValueKey('page-title-field'));
