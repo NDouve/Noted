@@ -183,6 +183,29 @@ void main() {
       expect(selection.active, tool);
     });
 
+    testWidgets('works after an inserted box, which the keyboard is handed to, is let go', (t) async {
+      final c = page('p');
+      await pump(t, c);
+      c.insertBox(
+        BoxRecord.create(
+          id: 'new',
+          typeId: 'test.text',
+          dataVersion: 1,
+          bounds: const Bounds(0, 200, 200, 100),
+          data: RawJson.encode('box'),
+          snapshotText: 'box',
+          rev: 'r',
+        ),
+      );
+      c.select('new');
+      await t.pumpAndSettle();
+      expect(c.selectedId, 'new');
+      await press(t, LogicalKeyboardKey.escape);
+      expect(c.selectedId, isNull);
+      await press(t, LogicalKeyboardKey.keyR);
+      expect(selection.active, tool);
+    });
+
     testWidgets('typed at a selected box picks nothing', (t) async {
       final c = page('p');
       await pump(t, c);
