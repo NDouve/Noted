@@ -314,3 +314,4 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0310 Active: The connector reads binders from OneDrive and appends to `Inbox.md` there
 - 0311 Active: The remote connector's private data folder in invariant 4
 - 0312 Active: When the tracker's Review panel calls an item stalled
+- 0313 Active: An encrypted steward box is never decoded, and a refusal says nothing of the box
