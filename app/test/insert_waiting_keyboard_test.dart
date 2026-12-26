@@ -169,6 +169,82 @@ void main() {
     });
   }
 
+  // Edit > Insert opens the box it adds, after the command.
+  Future<void> fromMenu(WidgetTester t, _World s, String command) async {
+    await t.tap(find.byKey(const ValueKey('menu-top-Edit')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('menu-sub-Insert')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(ValueKey('menu-$command')));
+    for (var i = 0; i < 40 && s.picks.isEmpty; i++) {
+      await pumpFrames(t, 2);
+    }
+  }
+
+  Future<String> answered(WidgetTester t, _World s, Set<String?> before, IncomingFile file) async {
+    await s.answer(t, [file]);
+    // The menu opens the box some frames after the command is done.
+    for (var i = 0; i < 5; i++) {
+      await pumpFrames(t);
+    }
+    return s.ids.difference(before).single!;
+  }
+
+  for (final command in ['noted.textfile.insert', 'noted.image.insert']) {
+    final image = command.contains('image');
+    final file = _file(image ? 'a.png' : 'a.txt', image ? _png : const [97]);
+
+    testWidgets('$command from Edit > Insert: nothing done while it waits, the new box takes the keyboard', (t) async {
+      final s = await _open(t);
+      final before = s.ids;
+      await fromMenu(t, s, command);
+      final id = await answered(t, s, before, file);
+      expect(s.c.selectedId, id);
+      expect(_keyboardBox(), id);
+      await s.w.close(t);
+    });
+
+    testWidgets('$command from Edit > Insert: the title gone to while it waits keeps the keyboard', (t) async {
+      final s = await _open(t);
+      final before = s.ids;
+      await fromMenu(t, s, command);
+      await t.tap(_title);
+      await t.pump();
+      await typeText(t, 'Gro');
+      final typed = _fieldText(t, _title);
+      await answered(t, s, before, file);
+      expect(_keyboardBox(), isNull);
+      await typeText(t, 'w');
+      expect(_fieldText(t, _title).length, typed.length + 1);
+      await s.w.close(t);
+    });
+
+    testWidgets('$command from Edit > Insert: the page list gone to while it waits keeps the keyboard', (t) async {
+      final s = await _open(t);
+      final before = s.ids;
+      await fromMenu(t, s, command);
+      final row = Focus.of(t.element(find.text('Beta').first));
+      row.requestFocus();
+      await pumpFrames(t);
+      await answered(t, s, before, file);
+      expect(FocusManager.instance.primaryFocus, row);
+      await s.w.close(t);
+    });
+
+    testWidgets('$command from Edit > Insert: another note typed in while it waits keeps the keyboard', (t) async {
+      final s = await _open(t);
+      await s.w.addNote(t, 'm', 'OTHER', at: const Bounds(100, 300, 300, 40));
+      final before = s.ids;
+      await fromMenu(t, s, command);
+      await s.w.editNote(t, 'm');
+      final id = await answered(t, s, before, file);
+      expect(_keyboardBox(), isNot(id));
+      await typeText(t, 'xyz');
+      expect(s.saved(id), isNot(contains('xyz')));
+      await s.w.close(t);
+    });
+  }
+
   testWidgets('in Focus view an insert ends it and the new editor gets the keyboard', (t) async {
     final s = await _open(t);
     expect(s.c.enterFocusView('n'), isTrue);

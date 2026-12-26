@@ -440,13 +440,14 @@ class PageCanvasState extends State<PageCanvas>
   /// Does with box [id], just added, what Enter on its strip does: its editor
   /// takes the focus, or a box without one is selected. Waits until the box is
   /// built and has taken the focus itself, if it does. Nothing happens if by then
-  /// it is no longer the selected box, or a dialog is open.
+  /// it is no longer the selected box, a dialog is open, or the user went on
+  /// while the box was made.
   void openBox(String id) {
     final c = _c;
     final binding = SchedulerBinding.instance;
     binding.addPostFrameCallback((_) {
       binding.addPostFrameCallback((_) {
-        if (!mounted || !identical(c, _c) || _readOnly || c.selectedId != id) return;
+        if (!mounted || !identical(c, _c) || _readOnly || c.selectedId != id || _wentOnFrom == id) return;
         if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
         _openers[id]?.call();
       });
