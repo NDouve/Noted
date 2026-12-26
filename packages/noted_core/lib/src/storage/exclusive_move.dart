@@ -16,6 +16,7 @@ import 'exclusive_publish.dart'
         debugLinkErrno,
         debugPublishAsAndroid,
         nonLinkPublisher,
+        nonLinkPublisherInDoubt,
         windowsPath;
 import 'file_stamp.dart';
 import 'folder_walk.dart';
@@ -37,6 +38,11 @@ enum MoveOutcome {
   /// The platform can't rename this pair: another volume, or a cloud file
   /// system that refuses it. Nothing moved; the caller copies instead.
   cannotRename,
+
+  /// The call failed, nothing is at the source any more, and what is at the
+  /// target isn't known to be what was there: it may have moved and been
+  /// replaced since. The caller neither moves nor writes it again.
+  unknown,
 }
 
 /// How [moveExclusive] makes the call on POSIX. A seam for tests: set
@@ -65,6 +71,10 @@ MoveStrategy? debugMoveStrategy;
 /// without calling. Null in production. Not exported by `noted_core.dart`.
 int? debugNoReplaceErrno;
 
+/// A test seam: the code a move's OS call answers, given its own and the two
+/// paths (a lost answer). Null in production. Not exported by `noted_core.dart`.
+int Function(int code, String from, String to)? debugMoveAnswer;
+
 /// Moves the file or folder [from] to [to] only if nothing is at [to] at the
 /// moment of moving: it never replaces and never deletes. Both must be on one
 /// volume for a rename to work; another volume gives
@@ -72,8 +82,10 @@ int? debugNoReplaceErrno;
 ///
 /// Before the call, [to] is lstat-ed: a present target is
 /// [MoveOutcome.targetExists] and no call is made. On a failure it is lstat-ed
-/// again (a present target is the reason), and otherwise the OS error decides
-/// (see [moveOutcomeForErrorCode]).
+/// again: the source itself there is [MoveOutcome.moved], another file with the
+/// source gone is [MoveOutcome.unknown], whatever the OS said, and any other
+/// present target is the reason. Otherwise the OS error decides (see
+/// [moveOutcomeForErrorCode]).
 ///
 /// Throws a [FileSystemException] when [from] is missing, when [to]'s folder
 /// is missing (on Windows also when a held source made the call fail with a
@@ -262,9 +274,11 @@ MoveOutcome moveExclusiveUncoordinated(
   }
   if (Platform.isWindows) checkWindowsName(to);
   if (_taken(to)) return (MoveOutcome.targetExists, _eexist);
-  final int code;
+  final source = fileStamp(from);
+  int code;
   try {
     code = _callOs(from, to, hook, force ?? debugMoveStrategy);
+    if (debugMoveAnswer case final f?) code = f(code, from, to);
   } on FileSystemException {
     rethrow;
   } catch (e) {
@@ -272,7 +286,13 @@ MoveOutcome moveExclusiveUncoordinated(
     throw FileSystemException('Exclusive move failed: $e', to);
   }
   if (code == 0) return (MoveOutcome.moved, 0);
-  if (_taken(to)) return (MoveOutcome.targetExists, code);
+  if (_taken(to)) {
+    final there = fileStamp(to);
+    if (source != null && there != null && source.volume == there.volume && source.fileId == there.fileId) {
+      return (MoveOutcome.moved, 0);
+    }
+    return (_isAbsent(from) ? MoveOutcome.unknown : MoveOutcome.targetExists, code);
+  }
   if (_isAbsent(from)) {
     if (checkDataless) _requireDownloaded(from);
     throw FileSystemException('The source is missing', from);
@@ -574,7 +594,11 @@ const int _eexistErrno = 17;
 bool publishByRename(String from, String to, void Function()? hook, {bool retainLink = false}) {
   final linked = _linkOnce(from, to, hook, retainLink);
   if (linked == 0) return true;
-  if (linked == _eexistErrno || _taken(to)) return false;
+  if (linked == _eexistErrno) return false;
+  if (_taken(to)) {
+    nonLinkPublisherInDoubt = true;
+    return false;
+  }
   if (linked != _eacces && linked != _eperm) {
     throw FileSystemException(
       'Exclusive publish failed: link (errno $linked)',
@@ -595,6 +619,9 @@ bool publishByRename(String from, String to, void Function()? hook, {bool retain
     case MoveOutcome.moved:
       return true;
     case MoveOutcome.targetExists:
+      return false;
+    case MoveOutcome.unknown:
+      nonLinkPublisherInDoubt = true;
       return false;
     case MoveOutcome.busy:
     case MoveOutcome.cannotRename:

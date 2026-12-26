@@ -213,5 +213,17 @@ Future<void> until(
   }
 }
 
+/// No try to save the kept changes of page [id] runs, and none comes by itself: a
+/// Discard that meets one refuses because of it, whatever else is wrong.
+Future<void> quiet(Notebook nb, String id) async {
+  var idle = 0;
+  await until(() {
+    // A try that was running schedules the next one as it ends.
+    if (nb.backoffScheduledForTest || nb.isBusy(id) || nb.inFlightForTest != null) idle = 0;
+    nb.cancelBackoffForTest();
+    return ++idle > 20;
+  }, what: 'the tries to end', within: const Duration(minutes: 1));
+}
+
 /// The text of the only note box of [page], or the number of boxes.
 int boxCount(NotedPage page) => page.nodes.whereType<BoxRecord>().length;

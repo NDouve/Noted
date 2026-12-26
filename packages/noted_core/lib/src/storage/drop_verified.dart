@@ -368,6 +368,10 @@ Future<T> _retryIo<T>(Future<T> Function() op) async {
   }
 }
 
+/// A test seam: true (or false) decides whether an error counts as a Windows
+/// sharing violation on any platform. Null in production (the platform decides).
+bool? debugSharingAsWindows;
+
 /// True for a Windows sharing violation (32) or lock violation (33): another
 /// process has the file open, which it will usually let go of in a moment. On
 /// any other platform, and for any other error, false (errno 32 on POSIX is

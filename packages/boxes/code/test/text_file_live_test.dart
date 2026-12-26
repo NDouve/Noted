@@ -117,6 +117,25 @@ void main() {
       both();
     });
 
+    codeTest('Ctrl+Z in the editor after a keystroke gives the change back, and Redo the key', (t) async {
+      final (h, store) = await _typedIn(t);
+      final other = await textData(store, 'other', name: 'b.txt');
+      h.c.applyExternal(_withData(h, other), save: false);
+      final theirs = h.c.page.node(h.id)! as BoxRecord;
+      h.controllerIn(t).replaceSelection('K');
+      final typed = h.controllerIn(t).text;
+      await t.pump();
+      await sendCtrl(t, LogicalKeyboardKey.keyZ);
+      expect(h.c.page.node(h.id)!.toRaw(), theirs.toRaw());
+      await h.settle(t);
+      expect(h.controllerIn(t).text, 'other');
+      // Loading the other file took the editor, and the focus, away: the page redoes.
+      h.c.redo();
+      await h.settle(t);
+      expect(h.controllerIn(t).text, typed);
+      expect((h.c.page.node(h.id)! as BoxRecord).conflicts.single.node, theirs.toRaw());
+    });
+
     codeTest('a keystroke in a box that was sealed: it is recorded, and the sealed box stays', (t) async {
       final (h, _) = await _typedIn(t);
       final old = h.c.page.node(h.id)! as BoxRecord;
@@ -464,5 +483,24 @@ void main() {
       expect(h.saved.file.file, isNot(base.file.file));
       expect(utf8.decode(store.folder[h.saved.file.file!]!), contains('A'));
     });
+  });
+
+  codeTest('typed after an undo, before the other file is read: both texts are kept', (t) async {
+    final store = FakeStore();
+    final h = await TextHarness.pump(t, store: store, data: await textData(store, 'start'));
+    await h.focusEditor(t);
+    h.c.applyExternal(_withData(h, await textData(store, 'theirs')), save: false);
+    h.controllerIn(t).replaceSelection('A');
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect((h.saved.draft, h.saved.preview), (null, 'theirs'));
+    h.controllerIn(t).replaceSelection('B');
+    h.c.commitOpenEditors();
+    await h.settle(t);
+    final box = h.c.page.node(h.id)! as BoxRecord;
+    final other = textCodec.decode((readNode(box.conflicts.single.node!, fallbackId: h.id) as BoxRecord).data!.decode(), 1);
+    expect(utf8.decode(store.folder[other.file.file!]!), 'theirs');
+    expect(utf8.decode(store.folder[h.saved.file.file!]!), contains('B'));
   });
 }

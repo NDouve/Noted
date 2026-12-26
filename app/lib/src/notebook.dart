@@ -278,13 +278,15 @@ class PendingReconcile {
 // published (null when nobody asked and the feed wasn't live), and whether
 // nothing was written because the page's file is at another path.
 class _WriteOutcome {
-  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false, this.denied, this.unconfirmed = false, this.mayBeInstalled = false, this.written, this.repair});
+  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false, this.denied, this.unconfirmed = false, this.mayBeInstalled = false, this.unanswered = false, this.written, this.repair});
   final bool landed;
   // Not landed, and if the last check said yes in this write, the page may have
   // been installed all the same: another file was found at the page's place
   // (ReplaceOutcome.changedKept, supersededKept), or a try of the publish failed
   // without a definite refusal (ReplaceResult.mayBeInstalled).
   final bool mayBeInstalled;
+  // Of these, the last case alone: with the others the page was surely not put there.
+  final bool unanswered;
   // The page was published but the publication could not be confirmed
   // (ReplaceOutcome.publishedUnconfirmed, discovery R-3..R-6): it may have
   // landed. The caller never applies its change again on this, and nothing read
@@ -1902,6 +1904,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // again. Memory only; cleared with the entry.
   final Map<String, ({String out, NotedPage? theirs, String? copyPath})> _landedText = {};
 
+  // The page that a replay of an entry (by its generation), or the save whose edits
+  // the entry holds ([SaveSession.published]), published without an answer: the next
+  // replay merges with it as [mergeBaseInDoubt] says.
+  final Map<String, NotedPage> _replaySent = {};
+
   // Conflict copies a merge consumed, kept as recovery entries until a later
   // read of the page file holds them (_recheckConsumedCopy), by generation.
   // The entry holds the merged-copy mark (`consumed`, with the user's own
@@ -2309,11 +2316,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // written ([_WriteOutcome.written]). Null: the
   // file changed (merge again). A refusal holds the entry (never retried); a
   // codes file that can't be read is a transient problem.
-  Future<NotedPage?> _publishAi(RecoveryEntry e, String loc, NotedPage page, String? expected, String label, {List<NotedPage> older = const []}) async {
+  Future<NotedPage?> _publishAi(RecoveryEntry e, String loc, NotedPage page, String? expected, String label, {required Never Function() onUnconfirmed, List<NotedPage> older = const []}) async {
     final w = await _writeIfUnchangedFull(loc, page, expected, authorize: () => _aiReplayGuard(e, page, loc), older: older);
     // Published but unconfirmed: the entry and its generation stay; a later
     // replay reconciles it with the saved file (discovery R-3..R-6).
-    if (w.unconfirmed) throw _unconfirmedReplay(label);
+    if (w.unconfirmed) onUnconfirmed();
     final denied = w.denied;
     if (denied == null) return w.written;
     if (denied == AiLinkCode.busy) {
@@ -4015,8 +4022,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       await tmp.writeAsString(text, flush: true);
       await _binderSeam('settings-publish', f.path);
-      if (!await publishExclusive(tmp, f.path)) {
-        // Something arrived: the next retry reads it.
+      if (await publishForAnswer(tmp, f.path) != PublishAnswer.landed) {
+        // Something arrived, or replaced the new list: the next retry reads it.
         await dropTemp();
         _absentSince = null;
         notifyListeners();
@@ -5196,14 +5203,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Exactly the record that the page file held when last read or written.
       sourceSaved: (box) => _base?.node(box)?.toRaw() == c.page.node(box)?.toRaw(),
     );
-    if (r.changed > 0) _rememberMoves(before, c.page);
+    if (r.changed > 0) _rememberMoves(session, before, c.page);
     return r;
   }
 
   // Notes each file that a conversion moved between the page ([before], [after])
   // and its folder, either way: an undo makes the other move.
-  void _rememberMoves(NotedPage before, NotedPage after) {
+  void _rememberMoves(SaveSession session, NotedPage before, NotedPage after) {
     final codecs = _mergeCodecs(after.id, [after]);
+    final embedding = <BoxRecord>{};
     for (final now in after.nodes) {
       final was = before.node(now.id);
       if (now is! BoxRecord || was is! BoxRecord || now.isSealed || was.isSealed || now.data == was.data) continue;
@@ -5216,6 +5224,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           for (final y in inFolder.codec.attachments(inFolder.data)) {
             final name = y.file;
             if (y.hash != x.hash || y.isEmbedded || name == null) continue;
+            embedding.add(embedded);
             (_attachmentMoves[after.id] ??= []).add(
               AttachmentMove(embedded: embedded, folder: folder, name: name, identity: ContentIdentity(bytes.length, x.hash)),
             );
@@ -5226,6 +5235,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       note(was, a, now, b);
       note(now, b, was, a);
     }
+    if (embedding.isNotEmpty) session.embedded.add(NotedPage.fromParts(after.top, after.meta, [...embedding]));
   }
 
   /// A test seam: runs synchronously in the check of the folder files, after
@@ -6560,7 +6570,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       Future<void> settle(int i, {required bool published}) async {
         if (!ours.containsKey(i) || _disposed) return;
         try {
-          final back = await _readAtHeld(stores[i], ids[i]);
+          final turn = _ReadTurn();
+          final back = await _readAtHeld(stores[i], ids[i], turn: turn);
+          if (turn.stale) return;
           var onTop = false;
           if (back != texts[i]) {
             final now = published ? _tryRead(back) : null;
@@ -6601,7 +6613,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               // published beside the file as a copy, never over it (0053).
               String? there;
               try {
-                there = await _readAtHeld(stores[i], ids[i]);
+                final turn = _ReadTurn();
+                there = await _readAtHeld(stores[i], ids[i], turn: turn);
+                if (turn.stale) there = null;
               } on Object {
                 there = null;
               }
@@ -7401,6 +7415,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final kept = <String>[]; // titles whose restored version stays beside the file
     final notRestored = <String>[]; // titles that could not be put anywhere
     final failedWrite = <String>[]; // titles whose write threw
+    final unsure = <String>[]; // titles that may have been written
     for (final page in deleted.pages) {
       if (deleted._restored.contains(page.id)) continue;
       final title = _titleOrUntitled(page.meta.title);
@@ -7410,6 +7425,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         at = _restorePath(deleted, page.id, _storeOf(whereOf(page.id)));
         _notePublished(deleted, page.id, at);
         wrote = await _writeNew(whereOf(page.id), page, at: at);
+      } on _UnconfirmedSave {
+        unsure.add(title); // still held, for the user to decide
+        continue;
       } on Object catch (e) {
         debugPrint('Restoring page ${page.id} failed: $e');
         failedWrite.add(title); // still only in memory
@@ -7474,6 +7492,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             '${notRestored.length == 1 ? 'version' : 'versions'} could not be saved beside it.',
       if (failedWrite.isNotEmpty)
         '${failedWrite.map((t) => '"$t"').join(', ')} could not be written back.',
+      if (unsure.isNotEmpty)
+        '${unsure.map((t) => '"$t"').join(', ')} may have been written back, but another file is there now. '
+            'Check it before you undo again.',
       if (attachmentsLeft.isNotEmpty)
         'The ${deleted.pages.length == 1 ? 'page was' : 'pages were'} brought back, but the '
             'attachments of ${attachmentsLeft.length == 1 ? 'one page' : '${attachmentsLeft.length} pages'} could not be restored completely'
@@ -7497,7 +7518,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Publishes [page] beside its file as a conflict copy (never over anything)
-  // and returns its path, or null if that failed.
+  // and returns its path, or null if that failed. The name is drawn at random, so
+  // a file there after a lost answer is the copy, or what a sync made of it.
   Future<String?> _publishConflictCopy(
     PageStore st,
     NotedPage page, {
@@ -7516,7 +7538,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         await tmp.writeAsString(text, flush: true);
         await syncHook?.call('undo-copy-before-publish', st.directory.path);
         final published = await _underFolderLock(st, () async {
-          if (!await publishExclusive(tmp, path, expect: expect)) return false;
+          final answer = await publishForAnswer(tmp, path, expect: expect);
+          if (answer == PublishAnswer.taken) return false;
+          if (answer == PublishAnswer.unknown && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
+            throw PublicationUnconfirmed(path);
+          }
           _emitPublished(path, _identityOf(() => text), () => text);
           return true;
         });
@@ -7525,6 +7551,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // A refusal is not a taken name: no further names are tried (C2).
         debugPrint('The folder is busy; not saving the restored page beside its file: $e');
         return null;
+      } on PublicationUnconfirmed catch (e) {
+        debugPrint('Saving the restored page beside its file: $e');
+        return null; // never a second copy
       } on FileSystemException catch (e) {
         debugPrint('Saving the restored page beside its file failed: $e');
       } on NotebookException catch (e) {
@@ -7643,7 +7672,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         return o;
       });
-      return r == MoveOutcome.moved ? target : null;
+      // The name is random: a folder there after a lost answer is the one that moved.
+      return r == MoveOutcome.moved || r == MoveOutcome.unknown ? target : null;
     } on _LockTimeout catch (e) {
       throw _FolderBusy(e.path);
     } on _BinderUnreadableNow catch (e) {
@@ -8735,7 +8765,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               r = MoveOutcome.busy;
             }
             if (r == MoveOutcome.targetExists && kept != null) r = await _takenHashName(e.path, target, kept, check);
-            if (r != MoveOutcome.moved) left.add(e.path);
+            if (r == MoveOutcome.unknown) {
+              _notices.add('$name may have been moved to ${d.path}, but another file is there now. Check it.');
+            } else if (r != MoveOutcome.moved) {
+              left.add(e.path);
+            }
           default:
             left.add(e.path); // a link or junction is never followed
         }
@@ -8778,16 +8812,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final aside = damagedCopyName(name, found.sha256);
       final asidePath = '$folder${Platform.pathSeparator}$aside';
       await syncHook?.call('move-before-aside', dst);
-      if (await moveExclusive(dst, asidePath, expect: check) != MoveOutcome.moved) return MoveOutcome.targetExists;
+      final asideMove = await moveExclusive(dst, asidePath, expect: check);
+      if (asideMove != MoveOutcome.moved && asideMove != MoveOutcome.unknown) return MoveOutcome.targetExists;
       await syncHook?.call('move-after-aside', dst);
       // What was set aside is what was checked; if not, it goes back when it can.
-      if (await ContentIdentity.ofFile(asidePath) != found) {
+      final isAside = await ContentIdentity.ofFile(asidePath) == found;
+      if (!isAside && asideMove == MoveOutcome.unknown) {
+        // It left [dst], and another file is at the aside's name: that one stays
+        // there, and the good file takes the free name.
+        _notices.add('A damaged copy of $name may have been kept as $asidePath, but another file is there now. Check it.');
+        return await moveExclusive(src, dst, expect: check);
+      }
+      if (!isAside) {
         await moveExclusive(asidePath, dst, expect: check); // refused too when the check expired: the file stays under its aside name
         return MoveOutcome.targetExists;
       }
       final r = await moveExclusive(src, dst, expect: check);
       final k = DamagedKept(folder: folder, name: name, aside: aside, incomplete: found.length < srcLength);
-      k.replaced = r == MoveOutcome.moved;
+      k.replaced = r == MoveOutcome.moved || r == MoveOutcome.unknown;
       kept.add(k);
       return r;
     } on FileSystemException {
@@ -8871,6 +8913,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     if (r == MoveOutcome.moved) return (outcome: r, left: const <String>[]);
+    if (r == MoveOutcome.unknown) {
+      // Nothing is left at the source, and nothing is moved again.
+      _notices.add('The files of ${_assetsOwnerName(src)} may have been moved to ${dst.path}, but another folder is there now. Check it.');
+      return (outcome: r, left: const <String>[]);
+    }
     if (stopOnCannot && r == MoveOutcome.cannotRename) return (outcome: r, left: [src.path]);
     return (
       outcome: r,
@@ -9107,12 +9154,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Gives page [p]'s file in [st] the path [to] (a rename that never replaces),
-  // and the store its new path. False when that name is taken or won't move.
+  // and the store its new path. False when that name is taken or won't move. A
+  // lost answer counts as renamed: the file has left its old name, and the one
+  // at the new name is read again.
   Future<bool> _renameStoreFile(PageStore st, String p, String to, {CoordinationCheck? expect}) async {
     final cur = st.pathFor(p);
     if (_key(cur) == _key(to)) return true;
     try {
-      if (await moveExclusive(cur, to, expect: expect) != MoveOutcome.moved) return false;
+      switch (await moveExclusive(cur, to, expect: expect)) {
+        case MoveOutcome.moved:
+          break;
+        case MoveOutcome.unknown:
+          _spawnOutside(() => unawaited(checkFile(to, nested: true)));
+        case MoveOutcome.targetExists || MoveOutcome.busy || MoveOutcome.cannotRename:
+          return false;
+      }
     } on FileSystemException {
       return false;
     }
@@ -9187,7 +9243,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return _RenameOne.busy;
       case MoveOutcome.cannotRename:
         return _RenameOne.cannot;
-      case MoveOutcome.moved:
+      // The file has left this folder. If another version is at the new place
+      // its stamp differs below, and it is read like any change.
+      case MoveOutcome.moved || MoveOutcome.unknown:
         break;
     }
     if (forward) {
@@ -11275,6 +11333,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await templatePublishedHook?.call(file.path);
     } on StorageBusy {
       throw const NotebookException('Could not save the template: the folder is busy. Try again.');
+    } on PublicationUnconfirmed {
+      throw const NotebookException('The template may have been saved, but another file is in its place now. Check the templates before saving it again.');
     } on FileSystemException catch (e) {
       throw NotebookException('Could not save the template: ${e.message}');
     }
@@ -11612,7 +11672,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final sw = await binders.sweepLeftovers(restore: false);
           if (sw.copies.any((c) => c.isTemp && c.binder != null)) return null;
         }
-        final r = await binders.create(made.binder, expect: folderCheck);
+        final BinderCreated r;
+        try {
+          r = await binders.create(made.binder, expect: folderCheck);
+        } on PublicationUnconfirmed {
+          throw const NotebookException(
+            'The binder file may have been created, but another one is in that folder now. Check the folder before trying again.',
+          );
+        }
         if (r == BinderCreated.created) {
           _emitPublished(binders.file.path, binderIdentity, () => made.binder.write());
         }
@@ -11638,7 +11705,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final published = await folderLocks.run(pages.directory, () async {
           // Checked again inside the job, and its decision rides with the publish (R-4).
           _assertTested(dir.path);
-          if (!await pages.saveNew(p, expect: folderCheck)) return false;
+          if (!await _publishedNew(pages.pathFor(p.id), () => pages.saveNew(p, expect: folderCheck))) return false;
           _emitPublished(pages.pathFor(p.id), pageIdentity, () => writePage(p));
           return true;
         });
@@ -12268,7 +12335,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             title: _folderName(path),
             color: binderPalette[_binders.length % binderPalette.length],
           );
-          if (await binders.create(fresh, beforeOsCall: _publishGuards[_key(path)]) == BinderCreated.created) {
+          BinderCreated result;
+          try {
+            result = await binders.create(fresh, beforeOsCall: _publishGuards[_key(path)]);
+          } on PublicationUnconfirmed {
+            result = BinderCreated.exists; // what is there now is read below
+          }
+          if (result == BinderCreated.created) {
             made = true;
             _publishGuards.remove(_key(path)); // asked right before the publish
             once = (read: BinderFound(fresh), text: fresh.write());
@@ -12572,7 +12645,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       final bool ok;
       try {
-        ok = await publishExclusive(tmp, store.file.path);
+        ok = await publishNew(tmp, store.file.path);
+      } on PublicationUnconfirmed {
+        await _quietDelete(tmp.path, bytes);
+        throw const NotebookException('The binder file may have been put back, but another one is there now. The copy was kept. Check the binder before trying again.');
       } on Object {
         await _quietDelete(tmp.path, bytes);
         rethrow;
@@ -15084,7 +15160,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [retry] when the file is there and could not be read; not when it is missing,
   // not downloaded or not text, which only an event changes.
   Future<({String? text, bool retry})> _readForSettle(String path) async {
-    var abandoned = false;
+    var turn = _ReadTurn();
     try {
       return await _whileBusy(
         () => _readUnderFolderLock(File(path).parent, () async {
@@ -15094,8 +15170,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             StoredFailed(:final error) => (text: null, retry: _isHeldFile(error)),
             _ => (text: null, retry: false),
           };
-        }, onAbandoned: () => abandoned = true),
-      ).then((r) => abandoned ? (text: null, retry: true) : r);
+        }, turn: turn = _ReadTurn()),
+      ).then((r) => turn.stale ? (text: null, retry: true) : r);
     } on Object catch (e) {
       return (text: null, retry: _isHeldFile(e));
     }
@@ -15107,7 +15183,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final path = _storeOf(loc).pathFor(pageId);
     try {
       return await _whileBusy(
-        () => _readUnderFolderLock(File(path).parent, () async {
+        () => _readLatest(File(path), () async {
           final r = await _read(path);
           return r is StoredBytes ? r.pageText : null;
         }),
@@ -15675,14 +15751,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final page = NotedPage.create(meta);
         if (authorize() case final denied?) return AiLinkResponse.error(denied);
         AiLinkCode? deniedAtPublish;
-        final ok = await _writeNew(
-          loc,
-          page,
-          stillAllowed: () {
-            deniedAtPublish = authorize();
-            return deniedAtPublish == null;
-          },
-        );
+        final bool ok;
+        try {
+          ok = await _writeNew(
+            loc,
+            page,
+            stillAllowed: () {
+              deniedAtPublish = authorize();
+              return deniedAtPublish == null;
+            },
+          );
+        } on _UnconfirmedSave {
+          return AiLinkResponse.error(AiLinkCode.saveFailed, aiPublicationUnsureText);
+        }
         if (!ok) return AiLinkResponse.error(deniedAtPublish ?? AiLinkCode.busy);
         // Registered before the job ends, so the tree and a delete see it.
         _touch(loc);
@@ -16427,10 +16508,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (box == null) return (page: page, box: null, what: 'the page "$title"');
     final b = c.page.id == page ? c.page.node(box) : null;
     if (b is! BoxRecord || !c.canDelete(box)) {
-      throw const NotebookException('Open the page with that box first.');
+      throw NotebookException(_whyBoxStays(b) ?? 'Open the page with that box first.');
     }
     final first = b.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
     return (page: page, box: box, what: first.isEmpty ? 'a box on "$title"' : 'the box "$first"');
+  }
+
+  // Why [CanvasController.canDelete] refuses [box], on the open page: this
+  // device can't run it (0035). Null: another reason, or it isn't there.
+  String? _whyBoxStays(CanvasNode? box) {
+    if (box is! BoxRecord || (_current?.readOnly ?? true)) return null;
+    final codec = modules.codecs.codecFor(box.typeId);
+    if (codec == null) return "This box can't be changed.";
+    return box.dataVersion > codec.dataVersion ? 'This box was set up by a newer version of Noted.' : null;
   }
 
   /// Delete… on a delete request: checks it again ([stewardDeleteTarget]),
@@ -17763,7 +17853,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Any other locked place: the save is refused and the page kept in recovery.
     if (_preview != null) return; // a preview is never saved
     final s = _session;
-    if (s != null && s.pageId == page.id) s.seq++;
+    if (s != null && s.pageId == page.id) {
+      s.seq++;
+      if (s.embedded.isNotEmpty && from != null && _touchesMoved(s, from, page)) s.touched = s.seq;
+    }
     // What the save will hold beyond the file last seen: this app's own edits
     // (a sync revert merged in by _mergeOpen moved the base along, so it isn't).
     if (_current?.page.id == page.id) _noteOwnEdits(page.id, _base, page);
@@ -17777,6 +17870,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _saveTimer?.cancel();
     // Made outside any job that changed the page: the job doesn't wait for it.
     _saveTimer = _spawnOutside(() => Timer(saveDelay, () => unawaited(flush())));
+  }
+
+  // Whether [to] has a box of a type whose files were moved in [s] that [from]
+  // hasn't, or has otherwise: an undo or redo may have brought back a reference
+  // to a folder file that has gone. Compared as objects, never decoded.
+  static bool _touchesMoved(SaveSession s, NotedPage from, NotedPage to) {
+    final types = {for (final p in s.embedded) for (final n in p.nodes) if (n is BoxRecord) n.typeId};
+    return to.nodes.any((n) => n is BoxRecord && types.contains(n.typeId) && !identical(from.node(n.id), n));
   }
 
   /// A test seam (tracing only): told, for each save, how it was queued and
@@ -18002,13 +18103,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         } on NotebookException catch (e) {
           return await _saveFailed(loc, st, toSave, savedSeq, session, reason: e.message, baseText: snapshotBase);
         }
-        // From here until the save returns the file holds [known] or this.
+        // From here on the file holds [over] or this.
         final earlier = session?.published;
-        final writing = known == null ? null : (seq: savedSeq, page: toSave, over: known, text: pageFileText(toSave, known));
+        final over = snapshotBase.text;
+        final writing = over == null ? null : (seq: savedSeq, page: toSave, over: over, text: pageFileText(toSave, over), base: isOpen ? _base : null);
         if (writing != null) session?.published = writing;
         // It has returned, and surely put nothing in place.
         void notWritten() {
-          if (writing != null && identical(session?.published, writing)) session?.published = earlier;
+          if (writing == null || !identical(session?.published?.page, writing.page)) return;
+          session?.published = earlier;
+          _replaySent.removeWhere((_, sent) => identical(sent, writing.page));
         }
 
         var publishing = false;
@@ -18027,14 +18131,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               wantIdentity: wantIdentity,
               onlyAtPath: _deleteHolds(page.id) ? path : null,
               marked: _isMarked(snapshotBase.text),
+              older: session?.atRisk ?? const [],
               onPublishing: () => publishing = true,
-              onInstalled: (written, text) => session?.published = (seq: savedSeq, page: written, over: known!, text: text),
+              onInstalled: (written, text) => session?.published = (seq: savedSeq, page: written, over: over!, text: text, base: writing?.base),
             );
-          } on Object {
-            if (!publishing) notWritten();
+          } on Object catch (e) {
+            if (!publishing || e is PublishNotInstalled) notWritten();
             rethrow;
           }
-          if (!w.landed && !w.mayBeInstalled && !w.unconfirmed) notWritten();
+          if (!w.landed && !w.unanswered && !w.unconfirmed) notWritten();
           landed = w.landed;
           identity = w.identity;
           toSave = w.written ?? toSave;
@@ -18078,6 +18183,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (session != null) {
         if (savedSeq < session.floor) session.landedPastFloor = true;
         if (savedSeq > session.landed) session.landed = savedSeq;
+        if (savedSeq >= session.touched) session.touched = 0;
       }
       if (_current?.page.id == toSave.id && (session == null || identical(session, _session))) {
         _base = toSave;
@@ -18550,7 +18656,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   //
   // [canvasHeld]: entries that are passed over as well, but whose edits are in
   // [page]. [onGen] hears each generation before it is written; [older] deletes the
-  // other entries, before any look. The entry written last.
+  // other entries, before any look. [atRisk]: boxes whose embedded files may be
+  // in no file at all ([SaveSession.atRisk]). The entry written last.
   Future<RecoveryEntry> _writeKept(
     RecoveryStore rec,
     RecoveryTx tx,
@@ -18562,6 +18669,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     required Set<String> passOver,
     Set<String> canvasHeld = const {},
     void Function(String gen)? onGen,
+    List<NotedPage> atRisk = const [],
     required Future<void> Function(RecoveryEntry written) older,
   }) async {
     final copies = <RecoveryEntry, RecoveryEntry>{}; // each with the entry it is of
@@ -18618,6 +18726,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final base = baseText == null ? null : _tryRead(baseText);
     final risk = _attachmentRisk(
       [
+        ...atRisk,
         for (final e in entries)
           if (e.ai == null) ..._pagesHeld(e.pageText, e.baseText),
       ],
@@ -18795,7 +18904,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The first question to the drive; the synchronous looks come after it.
     await FileSystemEntity.type(path, followLinks: false);
     if (_isPlaceholder(path)) return unknown;
-    switch (await _read(path)) {
+    // In turn with the saves: Windows can't replace a file that is open for reading.
+    final turn = _ReadTurn();
+    final read = await _readUnderFolderLock(st.directory, () => _read(path), turn: turn);
+    if (turn.stale) return unknown;
+    switch (read) {
       case final StoredBytes b:
         final p = _tryRead(b.pageText);
         return p == null || p.id != id ? unknown : (page: p, known: true);
@@ -19025,7 +19138,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return true;
     }
     if (_isBusy(id) || _isLocked(loc) || _deleteHolds(id)) return true;
-    final text = await _storeOf(loc).readText(id);
+    final st = _storeOf(loc);
+    final turn = _ReadTurn();
+    final text = await _readUnderFolderLock(st.directory, () => st.readText(id), turn: turn); // as [_pageFileSoon]
+    if (turn.stale) return true; // looked at again later
     final page = _tryRead(text);
     if (page == null || page.id != id) return false;
     final risk = _attachmentRisk(older, [page], entry: true, under: [if (copy) page]);
@@ -19079,7 +19195,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     RecoveryStore rec,
     RecoveryTx tx,
     String folder,
-    ({int seq, NotedPage page, String over, String text}) published,
+    ({int seq, NotedPage page, String over, String text, NotedPage? base}) published,
     SaveSession session,
     List<RecoveryEntry> entries,
   ) async {
@@ -19133,7 +19249,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // What a save that has not returned published, with what was typed since.
     final published = session.published;
     String? first;
-    if (published != null && seq > published.seq && baseText == published.over) {
+    final overSame = published != null && baseText == published.over;
+    if (overSame && seq > published.seq) {
       first = await _keepPublished(rec, tx, folder, published, session, entries);
       if (first != null) baseText = published.text;
     }
@@ -19186,12 +19303,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       passOver: consumed,
       // Recorded before writing: a tmp file that gets promoted is recognised.
       onGen: (g) => session.own[g] = seq,
+      atRisk: session.atRisk,
       older: older,
     );
     // A generation the write replaced is gone from the disk (a tmp left by an
     // earlier failed rename is older than this one and is deleted at the next
     // listing), so only the new one is still ours.
     session.own.removeWhere((g, _) => g != written.gen && !rec.indexEntries.any((e) => e.gen == g));
+    // The entry over the text before that save, unless it said meanwhile that it put
+    // nothing in place.
+    if (overSame && identical(published.page, session.published?.page)) _replaySent[first ?? written.gen] = published.page;
     return KeepOutcome(KeepKind.kept, gen: written.gen);
   }
 
@@ -19664,6 +19785,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (listing.problems.isEmpty && listing.damaged.isEmpty && rec.damagedAiWrites.isEmpty) {
       final liveGens = {for (final e in rec.indexEntries) e.gen};
       _landedText.removeWhere((g, _) => !liveGens.contains(g));
+      _replaySent.removeWhere((g, _) => !liveGens.contains(g));
       _aiHeld.removeWhere((g, _) => !liveGens.contains(g));
       _aiApproved.removeWhere((g) => !liveGens.contains(g));
       _aiCodeCache.removeWhere((g, _) => !liveGens.contains(g));
@@ -21065,7 +21187,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Otherwise what the file learned since the base (a recorded conflict)
       // is taken as it is, so a repeat replay over it changes nothing.
       final noBase = e.baseText == null;
-      final settled = theirs == null || noBase ? null : settledInFile(base, mine, theirs);
+      // An earlier replay may have landed before this file replaced it.
+      final sent = _replaySent[e.gen];
+      final from = theirs == null || noBase || sent == null ? base : mergeBaseInDoubt(base, sent, theirs);
+      final settled = theirs == null || noBase ? null : settledInFile(from, mine, theirs);
       var merged = theirs == null
           ? mine
           : noBase
@@ -21078,10 +21203,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               forRecovery: true,
             ).page
           : mergePage(
-              base,
+              from,
               settled!,
               theirs,
-              _mergeCodecs(id, [base, settled, theirs]),
+              _mergeCodecs(id, [from, settled, theirs]),
               theirsTime: time,
               markLanded: false,
             ).page;
@@ -21108,11 +21233,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (_deleteHolds(id)) return false;
         // An AI write is published only through the guard that runs the whole
         // check again, over exactly the file that was merged against.
+        final asked = merged;
+        Never inDoubt() {
+          _replaySent[e.gen] = asked;
+          throw _unconfirmedReplay(label);
+        }
+
         final published = ai != null
-            ? await _publishAi(e, loc, merged, theirsText, label, older: [base, mine])
+            ? await _publishAi(e, loc, merged, theirsText, label, older: [base, mine], onUnconfirmed: inDoubt)
             : theirsText == null
-            ? (await _writeNew(loc, merged, over: e.baseText) ? merged : null)
-            : await _writeIfUnchanged(loc, merged, theirsText, onUnconfirmed: () => throw _unconfirmedReplay(label), older: [base, mine]);
+            ? (await _writeNew(loc, merged, over: e.baseText).onError<_UnconfirmedSave>((_, _) => inDoubt()) ? merged : null)
+            : await _writeIfUnchanged(loc, merged, theirsText, onUnconfirmed: inDoubt, older: [base, mine]);
         if (published == null) continue; // the file changed since it was read
         final repaired = !identical(published, merged);
         if (repaired) {
@@ -21252,6 +21383,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (e.ai != null) _aiHold(e, 'the page was deleted or moved');
         try {
           await _writeNew(loc, merged, over: out);
+        } on _UnconfirmedSave {
+          throw _unconfirmedReplay(label);
         } on Object catch (ex) {
           wait("the saved page of $label can't be written back just now", '$ex');
         }
@@ -21906,11 +22039,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The text of page [id] in [st], read at the file it was registered at (see
-  // [_deleteIfUnchanged]).
-  Future<String> _readAtHeld(PageStore st, String id) {
+  // [_deleteIfUnchanged]). The store is asked for the path as the read starts, so
+  // it maps the page to that file only until then: the read may outlast its turn.
+  Future<String> _readAtHeld(PageStore st, String id, {_ReadTurn? turn}) {
     final at = _deleting[id]?.path;
     if (at == null) return st.readText(id);
-    return _readUnderFolderLock(st.directory, () => _mapped(st, id, at, () => st.readText(id)));
+    return _readUnderFolderLock(st.directory, () {
+      final before = st.adoptionOf(id);
+      st.adopt(id, at);
+      try {
+        return st.readText(id);
+      } finally {
+        _mapBack(st, id, at, before);
+      }
+    }, turn: turn);
   }
 
   // Runs [job], a single store call, with [st] mapping page [id] to [at]; the
@@ -21921,11 +22063,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       return await job();
     } finally {
-      if (before == null) {
-        st.unadopt(id);
-      } else if (_key(before) != _key(at)) {
-        st.adopt(id, before);
-      }
+      _mapBack(st, id, at, before);
+    }
+  }
+
+  void _mapBack(PageStore st, String id, String at, String? before) {
+    if (before == null) {
+      st.unadopt(id);
+    } else if (_key(before) != _key(at)) {
+      st.adopt(id, before);
     }
   }
 
@@ -21953,7 +22099,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Checked again inside the lock: the location may have gone while this waited.
       final check = expect ?? captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
-      if (!await st.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, expect: check)) return false;
+      if (!await _publishedNew(path, () => st.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, expect: check))) return false;
       _emitPublished(path, identity, () => text);
       if (at != null) _registerRestored(loc, st, page, key, text, pubStamp);
       return true;
@@ -22132,6 +22278,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     );
   }
 
+  // [save], which publishes a new page file at [path]. One that may have landed
+  // is neither a yes nor a no: an [_UnconfirmedSave], and what is there now is
+  // read like any changed file.
+  Future<bool> _publishedNew(String path, Future<bool> Function() save) async {
+    try {
+      return await save();
+    } on PublicationUnconfirmed {
+      if (!_disposed) _spawnOutside(() => unawaited(checkFile(path, nested: true)));
+      throw const _UnconfirmedSave();
+    }
+  }
+
+  // What [save], which publishes a new page file, came to as a replace's result.
+  static Future<ReplaceResult> _newAsReplace(Future<bool> Function() save) async {
+    try {
+      return ReplaceResult(await save() ? ReplaceOutcome.replaced : ReplaceOutcome.changed);
+    } on PublicationUnconfirmed {
+      return const ReplaceResult(ReplaceOutcome.publishedUnconfirmed);
+    }
+  }
+
   // Like [_write], for a page that must be NEW at its path: false, with
   // nothing written, when a file is there at the moment of publishing. [over] is
   // the text of the file it moves or puts back, whose byte order mark it keeps.
@@ -22159,9 +22326,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The coordination this write rests on, taken in the step the job starts (t2c).
       final check = expect ?? captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
-      final landed = text == canonical
-          ? await st.saveNew(page, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, stillAllowed: stillAllowed, expect: check)
-          : await st.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, stillAllowed: stillAllowed, expect: check);
+      final landed = await _publishedNew(
+        path,
+        () => text == canonical
+            ? st.saveNew(page, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, stillAllowed: stillAllowed, expect: check)
+            : st.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, stillAllowed: stillAllowed, expect: check),
+      );
       if (!landed) return false;
       _emitPublished(path, identity, () => text);
       if (at != null) _registerRestored(loc, st, page, key, text, pubStamp);
@@ -22185,7 +22355,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<T> _underFolderLock<T>(PageStore st, Future<T> Function() job, {bool gate = true}) =>
       _lockRun(st.directory, job, gate: gate);
 
-  // How long a read of a page file waits for its folder's other jobs.
+  // How long a read of a page file waits for its folder's other jobs, and how
+  // long they wait for it.
   static const Duration _readLockWait = Duration(milliseconds: 500);
 
   // A single read of a page file, taking its turn with the writes and scans of
@@ -22193,40 +22364,84 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // folder for longer than [_readLockWait] is hung (a stalled write holds its
   // lock until it ends, and the reads of that folder must not wait for it), and
   // the read goes ahead without the lock, as it did before reads took turns.
+  // Nor do the others wait for a read that is slow or never returns: the lock is
+  // let go after [_readLockWait] and the read goes on. A save that then meets the
+  // open file on Windows tries again.
+  // [turn] says whether the answer may be out of date because of either; what
+  // decides something from it asks.
   // Not queued at all when the caller already runs inside a job on the folder,
   // which would wait on itself.
-  Future<T> _readUnderFolderLock<T>(
-    Directory folder,
-    Future<T> Function() read, {
-    void Function()? onAbandoned,
-  }) async {
+  Future<T> _readUnderFolderLock<T>(Directory folder, Future<T> Function() read, {_ReadTurn? turn}) async {
     if (FolderLocks.isHeld(folder)) return read();
+    final mine = turn ?? _ReadTurn();
     final started = Completer<void>();
-    var abandoned = false;
-    final job = folderLocks.run<T?>(folder, () async {
-      if (abandoned) return null;
+    late final Future<T> reading;
+    final job = folderLocks.run<void>(folder, () async {
+      if (mine.missed) return;
+      mine.followed = FolderLocks.followed();
+      final over = Completer<void>();
+      final limit = Timer(_readLockWait, () {
+        mine.letGo = true;
+        over.complete();
+      });
+      void ended() {
+        limit.cancel();
+        if (!over.isCompleted) over.complete();
+      }
+
+      reading = Future.sync(read);
+      unawaited(reading.then<void>((_) => ended(), onError: (Object _) => ended()));
       started.complete();
-      return read();
+      await over.future;
     });
     // What the read's hold requested starts when the job is done (G1).
     _afterLockJob(job);
     final timer = Timer(_readLockWait, () {
       if (started.isCompleted) return;
-      abandoned = true;
+      mine.missed = true;
       started.complete();
     });
     await started.future;
     timer.cancel();
-    if (!abandoned) return (await job) as T;
-    // Its turn, when it comes, does nothing.
-    unawaited(job.then<void>((_) {}, onError: (_) {}));
-    onAbandoned?.call();
+    if (mine.missed) {
+      // Its turn, when it comes, does nothing.
+      unawaited(job.then<void>((_) {}, onError: (_) {}));
+    } else {
+      await job;
+      if (!mine.letGo) return reading;
+    }
     try {
-      return await read();
+      return await (mine.missed ? read() : reading);
     } finally {
       // Read outside the lock: what it requested starts now.
       _startRequested();
     }
+  }
+
+  // [_readUnderFolderLock] of [file], again while the answer is out of date: other
+  // jobs had the folder during the read, and the file isn't the one it began with.
+  Future<T> _readLatest<T>(File file, Future<T> Function() read) async {
+    while (true) {
+      final turn = _ReadTurn();
+      late Object before;
+      bool outdated() => !_disposed && turn.stale && _fileMark(file.path) != before;
+      try {
+        final r = await _readUnderFolderLock(file.parent, () {
+          before = _fileMark(file.path);
+          return read();
+        }, turn: turn);
+        if (!outdated()) return r;
+      } on FileSystemException {
+        if (!outdated()) rethrow;
+      }
+    }
+  }
+
+  // What tells a version of the file at [path] from another, or from none.
+  static Object _fileMark(String path) {
+    if (fileStamp(path) case final stamp?) return stamp;
+    final s = FileStat.statSync(path);
+    return (s.type, s.size, s.modified);
   }
 
   // The conflict copies a scan of [loc] found: merged later when the place can
@@ -22595,7 +22810,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final r = atPath != null
           ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check)
           : again
-          ? ReplaceResult(await st.saveNewText(page, text(), onPublishStamp: (s) => pubStamp = s, expect: check) ? ReplaceOutcome.replaced : ReplaceOutcome.changed)
+          ? await _newAsReplace(() => st.saveNewText(page, text(), onPublishStamp: (s) => pubStamp = s, expect: check))
           : await st.saveIfUnchanged(
               page,
               expectedText,
@@ -22624,10 +22839,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }).whenComplete(ticket.done);
     final mayBeInstalled =
         result != null && (result.mayBeInstalled || result.keptPath != null && !result.replaced && result.outcome != ReplaceOutcome.publishedUnconfirmed);
-    if (denied != null) return _WriteOutcome(landed: false, denied: denied, mayBeInstalled: mayBeInstalled);
-    if (held || (result?.refused ?? false)) return _WriteOutcome(landed: false, held: true, mayBeInstalled: mayBeInstalled);
+    final unanswered = result?.mayBeInstalled ?? false;
+    // It may have landed before the file that is there now: never applied again
+    // over that one, and never told as a plain no.
+    final inDoubt =
+        result != null && (result.outcome == ReplaceOutcome.publishedUnconfirmed || result.mayBeInstalled && result.keptPath != null);
+    if (denied != null && !inDoubt) return _WriteOutcome(landed: false, denied: denied, mayBeInstalled: mayBeInstalled, unanswered: unanswered);
+    if (held || (result?.refused ?? false)) return _WriteOutcome(landed: false, held: true, mayBeInstalled: mayBeInstalled, unanswered: unanswered);
     if (pathMoved) return const _WriteOutcome(landed: false, pathMoved: true);
-    if (result!.outcome == ReplaceOutcome.publishedUnconfirmed) {
+    if (inDoubt) {
       // Kept copies are merged as below; the page's cached stamp is no longer
       // the file's, and the file is checked like any changed file.
       final path = atPath ?? st.pathFor(page.id);
@@ -22641,7 +22861,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       return const _WriteOutcome(landed: false, unconfirmed: true);
     }
-    if (!result.replaced) {
+    if (!result!.replaced) {
       // A page copy kept by a write that did not land (the exclusive publish
       // lost, so the displaced version is a conflict copy): merged now, as
       // below. The attempted page stays with
@@ -22651,7 +22871,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (kept.endsWith('.canvas')) _spawnOutside(() => unawaited(checkFile(kept, nested: true)));
         }
       }
-      return _WriteOutcome(landed: false, mayBeInstalled: mayBeInstalled);
+      return _WriteOutcome(landed: false, mayBeInstalled: mayBeInstalled, unanswered: unanswered);
     }
     onPublishedStamp?.call(pubStamp);
     if (atPath == null) {
@@ -23478,7 +23698,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (section == null) return;
     if (section.missing) return; // checkFolders brings a returned folder back
     final dir = Directory(section.path);
-    var abandoned = false;
+    final turn = _ReadTurn();
+    var outdated = false;
     // G1: what the read found holds the folder (or clears its hold) before the
     // lock is released.
     var held = false;
@@ -23486,14 +23707,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final got = await _readUnderFolderLock(
       dir,
       () async {
+        final before = _fileMark(path);
         final r = await _readBinderText(File(path));
-        if (!_disposed && identical(_binders[section.path], section)) {
-          (held: held, cleared: cleared) = await _classifyWatched(section, r, abandoned: abandoned);
+        // Read over a replace of our own: it decides nothing.
+        outdated = turn.stale && _fileMark(path) != before;
+        if (!outdated && !_disposed && identical(_binders[section.path], section)) {
+          (held: held, cleared: cleared) = await _classifyWatched(section, r, abandoned: turn.stale);
         }
         return r;
       },
-      onAbandoned: () => abandoned = true,
+      turn: turn,
     );
+    if (outdated) {
+      if (!_disposed) _recheckLater(section.path);
+      return;
+    }
     final text = got.text;
     String? unreadable = got.damaged;
     if (got.failure != null) {
@@ -23516,9 +23744,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return;
       }
       if (_disposed) return;
-      // A read that ran after its lock wait was given up may have caught our own
-      // replace half done: it decides nothing.
-      if (abandoned) {
+      // A read that ran without the lock may have caught our own replace half
+      // done: it decides nothing.
+      if (turn.stale) {
         _recheckLater(section.path);
         return;
       }
@@ -24042,7 +24270,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       //
       // A file whose stamp is the one last classified is not read (rule P, S): the
       // open page's file and a blocked page are always read.
-      Future<({String? text, int time, FileStamp? stamp, bool skip, bool downloading, bool notText})> read() => _readUnderFolderLock(file.parent, () async {
+      Future<({String? text, int time, FileStamp? stamp, bool skip, bool downloading, bool notText})> read() => _readLatest(file, () async {
         final before = fileStamp(path);
         if (!isOpen && _diskBlockId == null && before != null && _fileStamps[key] == before) {
           return (text: '', time: 0, stamp: before, skip: true, downloading: false, notText: false);
@@ -26057,11 +26285,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (theirs.id != c.page.id) return false;
     if (mergeOpenFailsForTest?.call() ?? false) return false;
     assert(_base != null || _preview != null, 'an editable page has a base');
-    // What a save of this session put there before it failed is no change of
-    // another's: an undo made since stays undone.
-    final wrote = _session?.published;
+    // What a save of this session sent and is not known to have landed. The file
+    // that holds just that is its own landing, no change of another's: an undo made
+    // since stays undone. Any other may have replaced it.
+    final sent = _session?.published;
     final before = _base;
-    final base = before != null && wrote != null && wrote.text == text && _baseFileText(before, wrote.over) == wrote.over ? theirs : before;
+    final base = before == null || sent == null || !identical(sent.base, before)
+        ? before
+        : sent.text == text
+        ? theirs
+        : mergeBaseInDoubt(before, sent.page, theirs);
     final p = _preview;
     if (base == null) noBaseMergesForTest++;
     if (base == null && p != null) {
@@ -28757,6 +28990,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           needsAction: true,
         );
       }
+    } on PublicationUnconfirmed {
+      // Its files stay: the page may be there and refer to them.
+      throw const NotebookException('The copy may have been saved, but another file is in its place now. Check the folder before saving it again.', needsAction: true);
     } on FileSystemException catch (e) {
       throw NotebookException("Couldn't save the copy: ${describeError(e)}", needsAction: true);
     }
@@ -29144,6 +29380,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     tools.dispose();
     super.dispose();
   }
+}
+
+// How a read under a folder's lock went ([Notebook._readUnderFolderLock]).
+class _ReadTurn {
+  // It never got the lock: another job had the folder for too long.
+  bool missed = false;
+
+  // The lock was let go before the read ended.
+  bool letGo = false;
+  bool Function()? followed;
+
+  // Whether other jobs may have had the folder during the read, so that the
+  // answer may be from before what they wrote.
+  bool get stale => missed || (letGo && followed!());
 }
 
 // One running [Notebook._afterHold] of a folder (by key); inactive once it

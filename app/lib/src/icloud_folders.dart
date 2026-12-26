@@ -1524,15 +1524,18 @@ class IcloudFolders extends ChangeNotifier {
 
   // Publishes [tmp] under the first free name that holds [bytes]: an equal
   // file already there is adopted and the temp removed; both names taken by
-  // unequal files give null.
+  // unequal files give null, and so does one that may have been published and
+  // replaced since: the other name is not tried, the version stays unresolved.
   Future<({String path, bool adopted})?> _publishCopy(File tmp, Uint8List bytes, List<String> names) async {
     for (final n in names) {
-      if (await publishExclusive(tmp, n)) return (path: n, adopted: false);
+      final answer = await publishForAnswer(tmp, n);
+      if (answer == PublishAnswer.landed) return (path: n, adopted: false);
       final have = await _readOrNull(n);
       if (have != null && _bytesEqual(have, bytes)) {
         await _removeTemp(tmp.path, bytes);
         return (path: n, adopted: true);
       }
+      if (answer == PublishAnswer.unknown) return null;
     }
     return null;
   }
@@ -2147,13 +2150,19 @@ class IcloudFolders extends ChangeNotifier {
           await file.parent.create(recursive: true);
           await tmp.writeAsBytes(bytes, flush: true);
           if (r.bytes == null) {
-            if (!await publishExclusive(tmp, file.path)) {
+            final answer = await publishForAnswer(tmp, file.path);
+            if (answer != PublishAnswer.landed) {
+              if (answer == PublishAnswer.unknown) {
+                // As a replace that can't be confirmed, over an empty list.
+                published = bytes;
+                from = utf8.encode(jsonEncode({'version': 1, 'folders': <Object>[]}));
+              }
               await _dropTemp(tmp, Uint8List.fromList(bytes));
               continue; // it appeared meanwhile
             }
           } else {
             final res = await replaceIfUnchanged(tmp, file.path, r.bytes, beforeFinalCheck: beforeListFinalCheck);
-            if (res.outcome == ReplaceOutcome.publishedUnconfirmed) {
+            if (res.outcome == ReplaceOutcome.publishedUnconfirmed || res.mayBeInstalled) {
               published = bytes;
               from = r.bytes;
             }
@@ -2233,7 +2242,8 @@ class IcloudFolders extends ChangeNotifier {
     final tmp = File('${copy.path}.tmp');
     try {
       await tmp.writeAsBytes(bytes, flush: true);
-      if (!await publishExclusive(tmp, copy.path) || !_bytesEqual(await copy.readAsBytes(), bytes)) {
+      // Read back, so an answer that was lost doesn't matter.
+      if (await publishForAnswer(tmp, copy.path) == PublishAnswer.taken || !_bytesEqual(await copy.readAsBytes(), bytes)) {
         await _dropTemp(tmp, bytes);
         _listState = CloudListState.unavailable;
         return _Read(const [], bytes, refused: true);
@@ -2251,7 +2261,8 @@ class IcloudFolders extends ChangeNotifier {
       final res = await replaceIfUnchanged(t2, file.path, bytes);
       // The unreadable list is in [copy]: the ones kept with the same bytes may go.
       await dropEqualKept([copy.path, ?res.keptPath, ...res.alsoKept]);
-      if (res.outcome == ReplaceOutcome.publishedUnconfirmed && !again) {
+      if ((res.outcome == ReplaceOutcome.publishedUnconfirmed || res.mayBeInstalled) && !again) {
+        if (res.mayBeInstalled) await _dropTemp(t2, fresh);
         final now = await _readList(again: true);
         if (now.bytes != null && _bytesEqual(now.bytes!, fresh)) _listState = CloudListState.restarted;
         return now;
@@ -2312,4 +2323,6 @@ class IcloudFolders extends ChangeNotifier {
   }
 }
 
-Future<bool> _publishProbe(File tmp, String target) => publishExclusive(tmp, target);
+// A drive that loses the answer is not one to rely on: only a sure yes passes.
+Future<bool> _publishProbe(File tmp, String target) async =>
+    await publishForAnswer(tmp, target) == PublishAnswer.landed;

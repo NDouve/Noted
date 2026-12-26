@@ -231,12 +231,6 @@ const List<Site> deleteSites = [
     _call,
   ),
   (
-    'packages/boxes/drawing/lib/src/drawing_tools.dart',
-    'c.delete(id, undoTo: _before[id]);',
-    1,
-    _call,
-  ),
-  (
     'packages/boxes/note/lib/src/table_formulas.dart',
     'if (endOld > start) change.delete(endOld - start);',
     1,
@@ -701,7 +695,7 @@ const List<Site> writeSites = [
 /// `removeFolderCoordinated`) and `TemplateStore.save`. `moveExclusive` is not
 /// here: it answers `MoveOutcome.busy` itself and never throws a StorageBusy.
 final RegExp _coordinatedCall = RegExp(
-  r'\b(publishExclusive|replaceIfUnchanged|deleteFileIfUnchanged|deleteFileIfMatches|sweepAsideFiles|coordinated|\w+Coordinated|TemplateStore\([^)]*\)\.save|_mutateIn|into)\(',
+  r'\b(publishExclusive|publishNew|publishForAnswer|replaceIfUnchanged|deleteFileIfUnchanged|deleteFileIfMatches|sweepAsideFiles|coordinated|\w+Coordinated|TemplateStore\([^)]*\)\.save|_mutateIn|into)\(',
 );
 
 /// The 1-based line of each `try` in [source] whose body calls a storage
@@ -756,7 +750,7 @@ List<int> handlersWithoutStorageBusy(String source) {
 /// removal of staging temps and their asides. All are checked primitives; the
 /// export code has no raw delete or rename of its own.
 const List<Site> exportSites = [
-  ('app/lib/src/export/export_write.dart', 'this.publish = publishExclusive,', 1, 'the export publish: never replaces; the probe uses it too'),
+  ('app/lib/src/export/export_write.dart', 'this.publish = publishNew,', 1, 'the export publish: never replaces; the probe uses it too'),
   ('app/lib/src/export/export_write.dart', 'published = await publish(tmp, target);', 2, 'the export publish of the staging temp (bytes, or a file: a binder .zip)'),
   ('app/lib/src/export/export_write.dart', 'await deleteFileIfMatches(tmp.path, identity: identity);', 1, "the removal of an unpublished temp streamed from a file, against that file's identity"),
   ('app/lib/src/export/exclusive_create.dart', 'final r = await deleteFileIfMatches(path, identity: head);', 1, "the streamed exclusive create's cleanup: a partial file removed only when it holds the bytes written"),
@@ -859,7 +853,7 @@ void main() {
   test('the export code publishes, replaces and removes only through the checked primitives', () {
     final calls = <(String, String), int>{};
     final raw = <String>[];
-    final call = RegExp(r'\bpublish\(|publishExclusive,|replaceIfUnchanged\(tmp|deleteFileIfMatches\(|\bawait createExclusive\(');
+    final call = RegExp(r'\bpublish\(|publishNew,|replaceIfUnchanged\(tmp|deleteFileIfMatches\(|\bawait createExclusive\(');
     for (final f in Directory('${root.path}/app/lib/src/export').listSync().whereType<File>()) {
       if (!f.path.endsWith('.dart')) continue;
       final rel = f.path.substring(root.path.length + 1).replaceAll(r'\', '/');

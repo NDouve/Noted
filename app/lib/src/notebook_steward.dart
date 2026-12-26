@@ -2866,7 +2866,8 @@ extension NotebookSteward on Notebook {
       if (currentId != page) await open(page);
       final c = _current;
       if (c == null || c.page.id != page || !c.canDelete(box)) {
-        throw const NotebookException('That box is not there any more.');
+        final why = c?.page.id == page ? _whyBoxStays(c?.page.node(box)) : null;
+        throw NotebookException(why ?? 'That box is not there any more.');
       }
       final b = c.page.node(box);
       final title = Notebook._titleOrUntitled(_metas[page]?.title ?? '');
@@ -2880,7 +2881,8 @@ extension NotebookSteward on Notebook {
       final what = first.isEmpty ? 'a box on "$title"' : 'the box "$first"';
       if (!await confirmBox(what)) return;
       if (_current?.page.id != page || !c.canDelete(box)) {
-        throw const NotebookException('That box is not there any more.');
+        final why = _current?.page.id == page ? _whyBoxStays(c.page.node(box)) : null;
+        throw NotebookException(why ?? 'That box is not there any more.');
       }
       c.delete(box);
       await flush();

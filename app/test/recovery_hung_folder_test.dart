@@ -37,7 +37,8 @@ void main() {
 
   tearDown(() async {
     io.hung = false;
-    await clock.run(w.dispose);
+    // In real time: it waits for what still runs, and no wait ends on a clock that stands still.
+    await w.dispose();
   });
 
   Future<void> inHungWorld(Future<void> Function() body) => IOOverrides.runWithIOOverrides(() => clock.run(body), io);
@@ -257,6 +258,9 @@ void main() {
       io
         ..hung = false
         ..onAsk = null;
+      // No process is killed here: what still runs must not write into the next start.
+      Future<void> ended() => realIoUntil(() => nb.inFlightForTest == null, 'the notebook to end');
+      await ended();
       st.failWith = null;
 
       for (final (i, (point, files)) in moments.indexed) {
@@ -270,7 +274,12 @@ void main() {
         nb = await start();
         await nb.recoverNowForTest();
         await nb.open(id);
-        await nb.flush();
+        // A file given back to the page is a save of its own, and a save moves the
+        // page file aside for a moment.
+        await realIoUntil(() {
+          unawaited(nb.flush());
+          return nb.inFlightForTest == null;
+        }, 'the saves to end');
         final page = readPage(file.readAsStringSync());
         final text = writePage(page);
         final newer = text.contains('typed words');
@@ -284,6 +293,7 @@ void main() {
           expect(holds(base64Encode(ref.bytes!)) || text.contains(base64Encode(ref.bytes!)) || File('${w.pages.path}/$id.assets/${ref.hash}.txt').existsSync(), isTrue, reason: '$why: the file');
         }
         w.crash(nb);
+        await ended();
       }
     }));
   }
@@ -605,12 +615,21 @@ void main() {
     Future<void> tenMinutes(Notebook nb) => clock.forward(
       const Duration(minutes: 10),
       () async {
-        // A try can schedule the next one before it is over. It is in flight from
-        // its timer to its end, however slow the machine is; then what it left
-        // for recovery to do.
-        await realIoUntil(() => nb.inFlightForTest == null, 'the try to end');
+        // However slow the machine is: while something is kept, a try ends by
+        // scheduling the next. With nothing kept it need not: idle for a while then,
+        // as a try has moments with nothing in flight.
+        bool keeps() => w.rec.listSync().any((f) => f.path.endsWith('.entry'));
+        var idle = 0;
+        await realIoUntil(
+          () => nb.backoffScheduledForTest || (idle = !keeps() && nb.inFlightForTest == null ? idle + 1 : 0) > 50,
+          'the try to end',
+          limit: const Duration(minutes: 1),
+        );
+        // It can schedule the next one before it is over.
+        Future<void> landed() => realIoUntil(() => nb.inFlightForTest == null, 'the rest of the try', limit: const Duration(minutes: 1));
+        await landed();
         await nb.recoveryStoreForTest!.transaction((tx) async {}).catchError((Object _) {}, test: (e) => e is RecoveryTimeout);
-        await realIoUntil(() => nb.inFlightForTest == null, 'the rest of it');
+        await landed();
       },
     );
 

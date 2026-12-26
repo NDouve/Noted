@@ -173,6 +173,18 @@ class SaveSession {
   /// The recovery generations this session wrote, by the snapshot they hold.
   final Map<String, int> own = {};
 
+  /// The boxes whose files this session moved between the page and its folder,
+  /// as they embed them. Undo and Redo go between the two forms, so these files
+  /// may be nowhere else.
+  final List<NotedPage> embedded = [];
+
+  /// The last snapshot in which such a box came back or changed: until it is
+  /// saved, each save looks for the files of [embedded] in the folder.
+  int touched = 0;
+
+  /// What a save has to look for besides the file it replaces.
+  List<NotedPage> get atRisk => touched > 0 ? embedded : const [];
+
   /// Set when the session is over (the page was closed).
   bool ended = false;
 
@@ -190,12 +202,14 @@ class SaveSession {
   /// do, what is typed is kept for recovery as it would be saved.
   int slowSaves = 0;
 
-  /// What a save that has not returned is putting, or has put, in the page's file:
-  /// snapshot `seq` of the page, over the text `over`. Which of the two the file
-  /// holds is not known until the save returns, so what is kept meanwhile is
-  /// right for both. It stays when the save has returned: a keep that began
-  /// before that is still over the text before.
-  ({int seq, NotedPage page, String over, String text})? published;
+  /// What the last save is putting, or has put, in the page's file: snapshot `seq`
+  /// of the page, over the text `over`, which was read as `base` (null for a page
+  /// that was not open). Which of the two the file holds is not known until the save
+  /// returns, nor after it when the publish gave no answer, so what is kept
+  /// meanwhile is right for both, and the file is merged as `mergeBaseInDoubt` says
+  /// while `base` is still the page's base. It stays when the save has returned: a
+  /// keep that began before that is still over the text before.
+  ({int seq, NotedPage page, String over, String text, NotedPage? base})? published;
 
   /// The page as it was last left, and the file text it was taken against (moved
   /// on by a save of this session that lands): what a save writes that comes to

@@ -14,7 +14,7 @@ import 'package:noted_core/noted_core.dart';
 import 'draft_hook.dart';
 import 'flow_header.dart';
 import 'flow_module.dart';
-import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowClearToMoveText, flowMakeTrackerBlocked;
+import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowClearToMoveText, flowMakeTrackerBlocked, releaseFlowFocus;
 import 'roadmap_layout.dart';
 import 'roadmap_painter.dart';
 import 'timeline_painter.dart';
@@ -203,7 +203,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   void dispose() {
     unhookDraft();
     _focus.removeListener(_focusChanged);
-    if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
+    releaseFlowFocus(widget.module, this);
     _focus.dispose();
     _editorFocus.dispose();
     _editor.dispose();

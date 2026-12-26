@@ -117,6 +117,9 @@ void main() {
     return page.replaceNode(commitBox(box, codec, FileData(ref: ref.inFolder('${ref.hash}.txt'))));
   }
 
+  // As the app joins it or a listing gives it: on Windows with either separator.
+  String slashes(String path) => path.replaceAll('\\', '/');
+
   // The files that hold [b], raw or as base64 (a page, a conflict or recovered
   // copy, a recovery entry); the display cache doesn't count.
   List<String> holders(Uint8List b) {
@@ -124,8 +127,8 @@ void main() {
     final hash = contentHash(b);
     return [
       for (final f in root.listSync(recursive: true).whereType<File>())
-        if (!f.path.contains('/cache/'))
-          if (f.readAsBytesSync() case final x when contentHash(x) == hash || utf8.decode(x, allowMalformed: true).contains(coded)) f.path,
+        if (!slashes(f.path).contains('/cache/'))
+          if (f.readAsBytesSync() case final x when contentHash(x) == hash || utf8.decode(x, allowMalformed: true).contains(coded)) slashes(f.path),
     ];
   }
 
@@ -151,7 +154,7 @@ void main() {
       final (nb, a) = await embeddedPage();
       final id = await attach(nb, bytes);
       await nb.flush();
-      expect(holders(bytes), [pageFile(a).path], reason: 'set-up');
+      expect(holders(bytes), [slashes(pageFile(a).path)], reason: 'set-up');
       await toFolder(nb, a);
       asset(a, bytes).deleteSync();
       await survivesRestart(nb, a, {id: bytes});
@@ -283,7 +286,7 @@ void main() {
       expect((await nb.convertAttachments(a, AttachmentStorage.embedded)).changed, 1);
       await nb.flush();
       asset(a, bytes).deleteSync();
-      expect(holders(bytes), [pageFile(a).path], reason: 'set-up');
+      expect(holders(bytes), [slashes(pageFile(a).path)], reason: 'set-up');
       nb.current!.undo();
       await survivesRestart(nb, a, {id: bytes});
     });
@@ -304,6 +307,129 @@ void main() {
       expect(holders(bytes), isNotEmpty, reason: 'the second failed save replaced the only copy');
       await survivesRestart(nb, a, {id: bytes});
     });
+
+    // A step that brings a reference to a folder file back over the saved,
+    // embedded version. What sync does to that file, when, and how the page is
+    // left: every combination.
+    final losses = <String, void Function(File)>{
+      'removed': (f) => f.deleteSync(),
+      'removed with its folder': (f) => f.parent.deleteSync(recursive: true),
+      'only partly there': (f) => f.writeAsBytesSync(bytes.sublist(0, 5)),
+      'empty': (f) => f.writeAsBytesSync(const []),
+      'other bytes of the same length': (f) => f.writeAsBytesSync(foreign),
+    };
+    for (final redo in [true, false]) {
+      for (final MapEntry(key: what, value: lose) in losses.entries) {
+        for (final before in [true, false]) {
+          for (final end in ['a page switch', 'a quit', 'a failed save']) {
+            final step = redo ? 'redo of a move to the folder' : 'undo of a move to the page';
+            test('$step, the file $what ${before ? 'before' : 'after'} it, then $end', () async {
+              final nb = make();
+              await nb.load();
+              final a = nb.currentId!;
+              if (redo) await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
+              final id = await attach(nb, bytes);
+              await nb.flush();
+              expect((await nb.convertAttachments(a, redo ? AttachmentStorage.folder : AttachmentStorage.embedded)).changed, 1);
+              final c = nb.current!;
+              if (redo) c.undo();
+              await nb.flush();
+              expect(refs(nb)[id]!.isEmbedded, isTrue, reason: 'set-up');
+              expect(pageFile(a).readAsStringSync(), contains(base64Encode(bytes)), reason: 'set-up');
+              if (before) lose(asset(a, bytes));
+              redo ? c.redo() : c.undo();
+              expect(refs(nb)[id]!.isEmbedded, isFalse, reason: 'set-up: the step brought the reference back');
+              if (!before) lose(asset(a, bytes));
+              expect(holders(bytes), [pageFile(a).path], reason: 'set-up: the last copy');
+              switch (end) {
+                case 'a page switch':
+                  await nb.createPage();
+                  expect(nb.currentId, isNot(a), reason: 'set-up');
+                  await nb.open(a);
+                  expect(refs(nb)[id]!.bytes, bytes, reason: 'the page embeds the file again');
+                case 'a failed save':
+                  store.failWith = accessDenied();
+                  await nb.flush();
+                  expect(holders(bytes), isNotEmpty);
+              }
+              await survivesRestart(nb, a, {id: bytes});
+              expect(refs(opened.last)[id]!.bytes, bytes, reason: 'the page embeds the file again');
+            });
+          }
+        }
+      }
+    }
+
+    test('the file goes after the redo was saved: undo brings it back into the page', () async {
+      final (nb, a) = await embeddedPage();
+      final id = await attach(nb, bytes);
+      await nb.flush();
+      await toFolder(nb, a);
+      nb.current!.undo();
+      await nb.flush();
+      nb.current!.redo();
+      await nb.flush();
+      expect(holders(bytes), [asset(a, bytes).path], reason: 'set-up');
+      asset(a, bytes).deleteSync();
+      nb.current!.undo();
+      await nb.createPage();
+      expect(holders(bytes), [pageFile(a).path]);
+      await survivesRestart(nb, a, {id: bytes});
+    });
+
+    // The embedded copy is in no file any more, only in the undo history.
+    for (final fails in [false, true]) {
+      final how = fails ? ', and that save fails' : '';
+
+      // A page with a box moved to the folder and not saved since.
+      Future<(Notebook, String, String)> moved() async {
+        final (nb, a) = await embeddedPage();
+        final id = await attach(nb, bytes);
+        await nb.flush();
+        await toFolder(nb, a);
+        return (nb, a, id);
+      }
+
+      Future<void> comesBack(Notebook nb, String a, String id) async {
+        expect(refs(nb)[id]!.isEmbedded, isFalse, reason: 'set-up: the reference is back');
+        expect(holders(bytes), isEmpty, reason: 'set-up: only the history has it');
+        if (fails) {
+          store.failWith = accessDenied();
+          await nb.flush();
+          expect(holders(bytes).single, contains('/rec/'));
+        }
+        await survivesRestart(nb, a, {id: bytes});
+        expect(refs(opened.last)[id]!.bytes, bytes, reason: 'the page embeds the file again');
+      }
+
+      test('undo of a delete after a move, the file gone before the delete is saved$how', () async {
+        final (nb, a, id) = await moved();
+        nb.current!.delete(id);
+        asset(a, bytes).deleteSync();
+        await nb.flush();
+        nb.current!.undo();
+        await comesBack(nb, a, id);
+      });
+
+      test('undo of a delete that was saved before the file went$how', () async {
+        final (nb, a, id) = await moved();
+        nb.current!.delete(id);
+        await nb.flush();
+        asset(a, bytes).deleteSync();
+        nb.current!.undo();
+        await comesBack(nb, a, id);
+      });
+
+      test('undo and redo with no save between, the file gone since the move was saved$how', () async {
+        final (nb, a, id) = await moved();
+        await nb.flush();
+        asset(a, bytes).deleteSync();
+        nb.current!
+          ..undo()
+          ..redo();
+        await comesBack(nb, a, id);
+      });
+    }
   });
 
   group('other retirements', () {
@@ -400,7 +526,7 @@ void main() {
       final before = store.attempts;
       await toFolder(nb, a);
       expect(store.attempts, before + 1, reason: 'the embedded page was saved');
-      expect(holders(bytes), containsAll([pageFile(a).path, asset(a, bytes).path]));
+      expect(holders(bytes), containsAll([slashes(pageFile(a).path), slashes(asset(a, bytes).path)]));
       await nb.flush();
       await attach(nb, second, name: 'b.txt');
       await nb.flush();
@@ -914,7 +1040,7 @@ void main() {
     // The two files of an entry in the old layout.
     void oldPair(String id, NotedPage page, NotedPage base) {
       var h = 0xcbf29ce484222325;
-      for (final u in utf8.encode('${pages.path.toLowerCase()}|$id')) {
+      for (final u in utf8.encode('${slashes(pages.path).toLowerCase()}|$id')) {
         h = ((h ^ u) * 0x100000001b3) & 0x7fffffffffffffff;
       }
       rec.createSync();
@@ -941,7 +1067,7 @@ void main() {
       await realIoUntil(() => refs(nb)[id]?.bytes != null, 'the page to embed it again');
       expect(refs(nb)[id]?.bytes, bytes, reason: 'the page embeds it again');
       await nb.flush();
-      expect(holders(bytes), contains(pageFile(a).path));
+      expect(holders(bytes), contains(slashes(pageFile(a).path)));
       await survivesRestart(nb, a, {id: bytes});
     }
 
@@ -1098,7 +1224,7 @@ void main() {
           expect(holders(bytes), everyElement(contains('/rec/')), reason: 'start $i');
         }
         await start(x, allow: true);
-        expect(holders(bytes), [pageFile(x.page).path]);
+        expect(holders(bytes), [slashes(pageFile(x.page).path)]);
       }
 
       for (final what in ['a kept copy', 'an entry whose base holds it', 'an entry of the old layout']) {
@@ -1238,6 +1364,9 @@ void main() {
   });
 }
 
+/// Whether [a] and [b] are one path, with either separator (Windows).
+bool _samePath(String a, String b) => a.replaceAll('\\', '/') == b.replaceAll('\\', '/');
+
 /// Unlinks the file at [path] right after it is opened for reading, once
 /// [armed]: the open handle still reads its bytes (POSIX).
 base class _UnlinkOnOpen extends IOOverrides {
@@ -1251,7 +1380,7 @@ base class _UnlinkOnOpen extends IOOverrides {
   @override
   File createFile(String p) {
     final f = IOOverrides.runWithIOOverrides(() => File(p), _plain);
-    return armed && !unlinked && p.replaceAll('\\', '/') == path ? _UnlinkedFile(f, this) : f;
+    return armed && !unlinked && _samePath(p, path) ? _UnlinkedFile(f, this) : f;
   }
 }
 
@@ -1269,7 +1398,7 @@ base class _StuckFile extends IOOverrides {
   @override
   File createFile(String p) {
     final f = IOOverrides.runWithIOOverrides(() => File(p), _UnlinkOnOpen._plain);
-    return p.replaceAll('\\', '/') == path ? _Stuck(f, this) : f;
+    return _samePath(p, path) ? _Stuck(f, this) : f;
   }
 }
 

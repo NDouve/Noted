@@ -107,6 +107,7 @@ class _StickyLabelEditor extends StatefulWidget {
 
 class _StickyLabelEditorState extends State<_StickyLabelEditor> {
   late final TextEditingController _controller;
+  late final BoxFieldHistory _history;
 
   /// What this editor last committed. The host hands the same object back as
   /// `box.data`, so a different object means the data changed elsewhere
@@ -118,6 +119,7 @@ class _StickyLabelEditorState extends State<_StickyLabelEditor> {
     super.initState();
     _current = widget.box.data;
     _controller = TextEditingController(text: _current.text);
+    _history = BoxFieldHistory(_controller, onEdit: _commitText);
   }
 
   @override
@@ -126,21 +128,31 @@ class _StickyLabelEditorState extends State<_StickyLabelEditor> {
     final data = widget.box.data;
     if (!identical(data, _current)) {
       _current = data;
-      if (_controller.text != data.text) _controller.text = data.text;
+      if (_controller.text != data.text) _history.restart(() => _controller.text = data.text);
     }
   }
 
   @override
   void dispose() {
+    _history.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   /// Commits [next]. `copyWith` keeps the unknown keys of the data.
-  void _commit(StickyLabelData next) {
+  void _commit(StickyLabelData next, {String? color}) {
     setState(() => _current = next);
     widget.box.commit(next);
+    if (color != null) {
+      context.findAncestorStateOfType<PageCanvasState>()?.controller.committedView(
+        widget.box.boxId,
+        show: (d) => (d! as StickyLabelData).copyWith(color: color),
+      );
+    }
+    _history.committed(context, widget.box.boxId);
   }
+
+  void _commitText() => _commit(_current.copyWith(text: _controller.text));
 
   @override
   Widget build(BuildContext context) {
@@ -150,15 +162,19 @@ class _StickyLabelEditorState extends State<_StickyLabelEditor> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: TextField(
-              key: const ValueKey('sticky-label-field'),
-              controller: _controller,
-              autofocus: widget.box.autofocus,
-              maxLines: null,
-              expands: true,
-              decoration: const InputDecoration.collapsed(hintText: 'Label'),
-              style: Theme.of(context).textTheme.bodyLarge,
-              onChanged: (text) => _commit(_current.copyWith(text: text)),
+            child: _history.wrap(
+              context,
+              widget.box.boxId,
+              TextField(
+                key: const ValueKey('sticky-label-field'),
+                controller: _controller,
+                autofocus: widget.box.autofocus,
+                maxLines: null,
+                expands: true,
+                decoration: const InputDecoration.collapsed(hintText: 'Label'),
+                style: Theme.of(context).textTheme.bodyLarge,
+                onChanged: (_) => _commitText(),
+              ),
             ),
           ),
           const SizedBox(height: 6),
@@ -169,7 +185,7 @@ class _StickyLabelEditorState extends State<_StickyLabelEditor> {
                   name: name,
                   shade: stickyLabelShade(context, name),
                   selected: name == _current.color,
-                  onTap: () => _commit(_current.copyWith(color: name)),
+                  onTap: () => _commit(_current.copyWith(color: name), color: name),
                 ),
             ],
           ),

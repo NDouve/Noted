@@ -469,6 +469,10 @@ class PageStore {
   /// authority withdrawn meanwhile, 0229, 0239): false
   /// publishes nothing and returns false, as a taken name does; the caller asks
   /// it again to tell the two apart.
+  ///
+  /// Throws [PublicationUnconfirmed] when the page may have been published and
+  /// another file is there now: not to be written again, under this name or
+  /// another.
   Future<bool> saveNew(
     NotedPage page, {
     Future<void> Function()? beforePublish,
@@ -508,8 +512,12 @@ class PageStore {
       // The guard is asked inside the coordinated body, right before the OS
       // call, so a coordination wait can't outlive the authority.
       published = stillAllowed == null
-          ? await publishExclusive(tmp, path, expect: expect)
-          : await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed, expect: expect) == ExclusivePublish.published;
+          ? await publishNew(tmp, path, expect: expect)
+          : switch (await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed, expect: expect)) {
+              ExclusivePublish.published => true,
+              ExclusivePublish.exists || ExclusivePublish.refused => false,
+              ExclusivePublish.unknown => throw PublicationUnconfirmed(path),
+            };
     } catch (_) {
       if (await tmp.exists()) await tmp.delete();
       rethrow;
@@ -712,7 +720,8 @@ class PageStore {
   /// Moves the page's file to [to]'s folder under the same file name, with
   /// [moveExclusive]: it never replaces a file and never deletes one, and it
   /// never reads the file. The source's path and adoption are dropped on
-  /// [MoveOutcome.moved], and [to] then reads and writes the page at the new
+  /// [MoveOutcome.moved] and [MoveOutcome.unknown] (the page is not at the
+  /// source any more), and [to] then reads and writes the page at the new
   /// path; an adoption [to] holds for this page that names another file is
   /// dropped (the moved file is not adopted there, a scan ranks it). Other
   /// outcomes change nothing. Throws as [moveExclusive] does, and a
@@ -724,7 +733,7 @@ class PageStore {
     final from = _pathFor(pageId);
     final target = '${to.directory.path}${Platform.pathSeparator}${_name(from)}';
     final outcome = await moveExclusive(from, target, beforeOsCall: beforeOsCall, expect: expect);
-    if (outcome == MoveOutcome.moved) {
+    if (outcome == MoveOutcome.moved || outcome == MoveOutcome.unknown) {
       _paths.remove(pageId);
       _adopted.remove(pageId);
       to._paths[pageId] = target;

@@ -346,7 +346,7 @@ void main() {
     test('run $name: nothing comes back', () => clock.run(() async {
       final r = await play(script);
       expect(r.bad, isEmpty, reason: r.told);
-    }), skip: 'needs a change of 0128: the replaced version is kept, and merged back');
+    }), skip: '0128 keeps the replaced version, which is merged back: parked with the maintainer as a question about 0128');
   });
 
   const from = int.fromEnvironment('HUNG_FROM', defaultValue: 1), to = int.fromEnvironment('HUNG_TO', defaultValue: 41);

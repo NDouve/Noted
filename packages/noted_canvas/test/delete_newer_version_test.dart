@@ -63,6 +63,49 @@ void main() {
     expect(w.c.page.node('a')?.toRaw(), newer.toRaw());
   });
 
+  testWidgets('Backspace, the command, the menu and a multiple selection keep it; its frame says why', (t) async {
+    final w = World(t);
+    final other = tbox('b', _type, const Bounds(500, 100, 200, 100), 'beta');
+    await w.pump(nodes: [box, other]);
+    w.c.select('a');
+    await t.pump();
+    final newer = _newer(box);
+    w.c.applyExternal(w.c.page.replaceNode(newer));
+    await t.pump();
+    expect(find.text('Editable on other devices'), findsOneWidget);
+    expect(w.state.commands[CanvasCommands.delete]!.enabled, isFalse);
+    await w.state.commands[CanvasCommands.delete]!.run();
+    await t.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await w.rightClick(w.at(const Offset(120, 120)));
+    expect(w.enabled(CanvasCommands.delete), isFalse);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pump();
+    w.c
+      ..select('b')
+      ..toggleMulti('a');
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.delete);
+    await t.pump();
+    expect(w.c.page.node('a')?.toRaw(), newer.toRaw());
+    expect(w.c.page.node('b'), isNotNull);
+  });
+
+  test('Redo of its deletion, and leaving its emptied editor, keep it', () {
+    final empty = tbox('a', _type, const Bounds(100, 100, 300, 160), '');
+    final newer = _newer(empty);
+    final c = open(tpage([empty]))
+      ..delete('a')
+      ..undo()
+      ..applyExternal(tpage([newer]))
+      ..redo();
+    expect(c.page.node('a')?.toRaw(), newer.toRaw());
+    final d = open(tpage([empty]))
+      ..setEditing('a', true)
+      ..applyExternal(tpage([newer]))
+      ..setEditing('a', false);
+    expect(d.page.node('a')?.toRaw(), newer.toRaw());
+  });
+
   test('Undo of adding a box since replaced by a newer version keeps it', () {
     final c = open(tpage([]));
     final id = c.createBoxAt(const Bounds(10, 10, 100, 40)).id;

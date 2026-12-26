@@ -79,7 +79,7 @@ void main() {
       expect(_cmd(t, CanvasCommands.redo).enabled, isTrue, reason: 'the session is a step that can be redone');
     });
 
-    codeTest('Redo is disabled while a session is open and the redo history survives', (t) async {
+    codeTest('typing after an undo ends Redo', (t) async {
       final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
       await h.focusEditor(t);
       await h.type(t, 'a');
@@ -90,11 +90,11 @@ void main() {
       expect(_cmd(t, CanvasCommands.redo).enabled, isTrue);
 
       await h.focusEditor(t);
-      await h.type(t, 'b'); // a new session over redo history
+      await h.type(t, 'b');
       expect(h.c.hasOpenEditorCommits, isTrue);
       expect(_cmd(t, CanvasCommands.redo).enabled, isFalse);
       expect(await _cmd(t, CanvasCommands.redo).run(), isFalse);
-      expect(h.c.canRedo, isTrue, reason: 'the redo history is still there');
+      expect(h.c.canRedo, isFalse);
       expect(h.saved.text, contains('b'));
     });
   });

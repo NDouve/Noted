@@ -8,6 +8,7 @@ library;
 
 export 'src/attachment_convert.dart';
 export 'src/attachment_store.dart';
+export 'src/box_field_history.dart';
 export 'src/box_host.dart'
     show
         BoxHost,

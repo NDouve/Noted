@@ -558,6 +558,47 @@ void main() {
     });
   });
 
+  group('Redo of the page\'s steps on the box', () {
+    Future<CanvasController> undone(WidgetTester t, String id, EncryptedBoxData data, NotedPage page) async {
+      final c = await pump(t, page);
+      c.replaceBoxData({id: data});
+      c.undo();
+      await t.pumpAndSettle();
+      expect(c.canRedo, isTrue);
+      return c;
+    }
+
+    testWidgets('stays after a measurement of the note, not after typing', (t) async {
+      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('mine'));
+      final c = await undone(t, 'e', data, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      final editor = await edit(t);
+      final raw = rawOf(c, 'e');
+      await editor.apply(
+        editor.transaction..updateNode(editor.getNodeAtPath([0])!, {'measured': 1}),
+        options: const ApplyOptions(source: TransactionSource.none),
+      );
+      expect(rawOf(c, 'e'), isNot(raw));
+      expect(c.canRedo, isTrue);
+      editor.selection = Selection.collapsed(Position(path: [0], offset: 0));
+      await type(t, editor, 'x');
+      expect(c.canRedo, isFalse);
+    });
+
+    testWidgets('stays after a rewrap', (t) async {
+      access.labels['binder:b1'] = 'Work';
+      final (here, _) = await sealedData(passphrase: _p1, inner: noteInner('here'));
+      final (moved, _) = await sealedData(passphrase: 'work passphrase', scope: 'binder:b1', inner: noteInner('moved'));
+      final c = await undone(t, 'm', moved, pageOf([encryptedRecord('h', here), encryptedRecord('m', moved, y: 400)]));
+      await unlock(t, passphrase: _p1);
+      await unlock(t, passphrase: 'work passphrase');
+      await t.tap(k('enc-rewrap'));
+      await t.pumpAndSettle();
+      expect(storedData(c.page, 'm').scope, appScope);
+      expect(c.canRedo, isTrue);
+    });
+  });
+
   group('bodies this build can\'t edit (B3)', () {
     Future<void> neverCommits(WidgetTester t, String inner, Finder shows) async {
       final (data, _) = await sealedData(passphrase: _p1, inner: inner);

@@ -1154,6 +1154,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final wrap = wrapDataKey(kek, key.bytes, scope: ref.scope, kid: kid, kdf: ref.kdf);
     final next = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap);
     widget.box.commit(next);
+    _canvas?.committedView(widget.box.boxId); // the note is the same
     // Refused: the box keeps the passphrase it has.
     if (_canvas != null && _liveData()?.wrap != wrap) return;
     setState(() => _current = next);
