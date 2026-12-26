@@ -170,6 +170,8 @@ void main() {
   late Directory out;
   late List<String> notices;
   String? copied;
+  late String? Function() picked;
+  var clipboardFails = false;
   var format = ExportFormat.png;
   var offered = const <ExportFormat>[];
 
@@ -177,6 +179,8 @@ void main() {
     out = Directory.systemTemp.createTempSync('noted_typed_out');
     notices = [];
     copied = null;
+    picked = () => '${out.path}${Platform.pathSeparator}copy';
+    clipboardFails = false;
     offered = const [];
     final (picker, save, zipSave) = (exportFormatPicker, exportSavePicker, binderZipSavePicker);
     exportFormatPicker = (_, _, formats) async {
@@ -185,6 +189,7 @@ void main() {
     };
     exportSavePicker = (name, format) async => '${out.path}${Platform.pathSeparator}${notices.length} $name';
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData' && clipboardFails) throw PlatformException(code: 'busy');
       if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
       return null;
     });
@@ -197,7 +202,7 @@ void main() {
   });
 
   Future<ShellWorld> open(WidgetTester t, BoxRecord? box) async {
-    final w = await ShellWorld.open(t, size: const Size(1440, 900), pickFolder: () async => '${out.path}${Platform.pathSeparator}copy');
+    final w = await ShellWorld.open(t, size: const Size(1440, 900), pickFolder: () async => picked());
     w.nb.modules.setEnabled(StickyLabelCodec.id, true);
     final sub = w.nb.attachmentNotices.listen(notices.add);
     addTearDown(sub.cancel);
@@ -404,6 +409,45 @@ void main() {
       await _into(t, find.byKey(flowCellEditorKey), 'half', false);
     }),
   };
+
+  // The text that a copy is without is said once there is a copy.
+  final noCopy = <String, void Function()>{
+    'the folder picker is cancelled': () => picked = () => null,
+    'the folder can not be made': () {
+      final file = File('${out.path}${Platform.pathSeparator}file')..writeAsStringSync('');
+      picked = () => '${file.path}${Platform.pathSeparator}copy';
+    },
+  };
+  for (final MapEntry(key: why, value: arrange) in noCopy.entries) {
+    testWidgets('refused, and $why: nothing is said about a copy', (t) async {
+      final w = await open(t, shellNote('b', 'text'));
+      final c = w.nb.current!;
+      void commit() {}
+      c.addEditorCommit(commit, boxId: 'b');
+      addTearDown(() => c.removeEditorCommit(commit));
+      arrange();
+      // Cancelled: an empty answer. Not written: why.
+      String? said;
+      await w.run(t, () async => said = await w.nb.saveCopyElsewhere().catchError((Object e) => (e as NotebookException).message));
+      await t.pump();
+      expect(said, anyOf(isEmpty, startsWith("Couldn't save the copy")));
+      expect(notices, isEmpty);
+      await w.close(t);
+    });
+  }
+
+  testWidgets('refused, and the clipboard fails: nothing is said about a copy', (t) async {
+    final w = await open(t, shellNote('b', 'text'));
+    final c = w.nb.current!;
+    void commit() {}
+    c.addEditorCommit(commit, boxId: 'b');
+    addTearDown(() => c.removeEditorCommit(commit));
+    clipboardFails = true;
+    await t.runAsync(() => expectLater(w.nb.copyPageText(), throwsA(isA<PlatformException>())));
+    await t.pump();
+    expect(notices, isEmpty);
+    await w.close(t);
+  });
 
   for (final MapEntry(key: name, value: (box, type)) in refused.entries) {
     testWidgets('refused, $name: an export says so before its dialogs, and writes nothing', (t) async {
