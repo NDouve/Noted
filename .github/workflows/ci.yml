@@ -25,9 +25,11 @@ concurrency:
 
 env:
   FLUTTER_VERSION: 3.47.8
-  # How many slices the app's test files are split into; the matrix below
-  # lists app-1 .. app-<APP_SHARDS> (checked by the shard check step).
-  APP_SHARDS: 6
+  # How many shards the app's test files and the other packages are split
+  # into; the matrix below lists app-1 .. app-<APP_SHARDS> and packages-1 ..
+  # packages-<PACKAGE_SHARDS> (checked by the shard check step).
+  APP_SHARDS: 5
+  PACKAGE_SHARDS: 3
 
 jobs:
   # Resolves main's revision once per workflow run. Every shard of a run/*
@@ -63,18 +65,23 @@ jobs:
     # Both Windows and Linux block a push, so Linux-only failures, such as
     # per-process file locks, stop it too.
     #
-    # Shards, on both OSes: the app's test files in six slices (app-1 .. app-6
-    # of APP_SHARDS, .github/scripts/shard_tests.dart) and every other package in one
-    # job (packages). The app took about 40 of the 54 test minutes. The packages
-    # job also runs analyze and the script tests, which need running once.
+    # Shards, on both OSes: the app's test files (app-1 .. app-5) and the other
+    # packages (packages-1 .. packages-3), dealt out by measured time
+    # (.github/scripts/shard_tests.dart and shard_times.dart). packages-1 also
+    # runs analyze and the script tests, which need running once.
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
-        shard: [app-1, app-2, app-3, app-4, app-5, app-6, packages]
+        shard: [app-1, app-2, app-3, app-4, app-5, packages-1, packages-2, packages-3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
+      # The Test step ends its work in time for the job's limit.
+      - name: Note the start time
+        shell: bash
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
       # A push to a run/* branch (a builder's branch, run/<task>) is tested
       # merged with main, as the PM will merge it: the full history is
       # fetched so that main can be merged in. Every other push and every
@@ -123,20 +130,21 @@ jobs:
         shell: bash
         run: bash .github/scripts/retry.sh flutter pub get
 
-      # Every test file is in exactly one app shard: the shards' files, put
-      # together, must equal a plain listing of app/test.
-      - name: Check the shards cover every app test file
+      # Every app test file is in exactly one app shard, and every package with
+      # a test/ dir in exactly one package shard: the shards, put together, must
+      # equal a plain listing.
+      - name: Check the shards cover every test
         shell: bash
         run: |
-          find app/test -name '*_test.dart' | sort > "$RUNNER_TEMP/all-tests.txt"
-          : > "$RUNNER_TEMP/sharded-tests.txt"
-          # The matrix must list exactly app-1 .. app-$APP_SHARDS.
-          listed=$(grep -E '^\s+shard: \[' .github/workflows/ci.yml | grep -oE 'app-[0-9]+' | tr '\n' ' ')
-          expected=$(for i in $(seq 1 "$APP_SHARDS"); do printf 'app-%s ' "$i"; done)
+          # The matrix must list exactly app-1 .. and packages-1 .. as counted.
+          listed=$(grep -E '^\s+shard: \[' .github/workflows/ci.yml | grep -oE '(app|packages)-[0-9]+' | tr '\n' ' ')
+          expected=$(for i in $(seq 1 "$APP_SHARDS"); do printf 'app-%s ' "$i"; done; for i in $(seq 1 "$PACKAGE_SHARDS"); do printf 'packages-%s ' "$i"; done)
           if [ "$listed" != "$expected" ]; then
-            echo "::error title=Matrix and APP_SHARDS disagree::The matrix lists '$listed' but APP_SHARDS=$APP_SHARDS expects '$expected'."
+            echo "::error title=Matrix and shard counts disagree::The matrix lists '$listed' but APP_SHARDS=$APP_SHARDS and PACKAGE_SHARDS=$PACKAGE_SHARDS expect '$expected'."
             exit 1
           fi
+          find app/test -name '*_test.dart' | sort > "$RUNNER_TEMP/all-tests.txt"
+          : > "$RUNNER_TEMP/sharded-tests.txt"
           for i in $(seq 1 "$APP_SHARDS"); do
             dart .github/scripts/shard_tests.dart app "$i" "$APP_SHARDS" > "$RUNNER_TEMP/shard-$i.txt"
             sed 's|^|app/|' "$RUNNER_TEMP/shard-$i.txt" >> "$RUNNER_TEMP/sharded-tests.txt"
@@ -147,26 +155,43 @@ jobs:
             exit 1
           fi
           echo "$(wc -l < "$RUNNER_TEMP/all-tests.txt") app test files, each in one shard"
+          # Every package at any depth, so one the script doesn't find fails.
+          find packages -name pubspec.yaml -not -path '*/build/*' -not -path '*/.*' | while read -r spec; do
+            dir=${spec%/pubspec.yaml}
+            if [ -d "$dir/test" ]; then echo "$dir"; fi
+          done | sort > "$RUNNER_TEMP/all-packages.txt"
+          : > "$RUNNER_TEMP/sharded-packages.txt"
+          for i in $(seq 1 "$PACKAGE_SHARDS"); do
+            dart .github/scripts/shard_tests.dart --packages "$i" "$PACKAGE_SHARDS" >> "$RUNNER_TEMP/sharded-packages.txt"
+          done
+          tr -d '\r' < "$RUNNER_TEMP/sharded-packages.txt" | sort > "$RUNNER_TEMP/packages-sorted.txt"
+          if ! diff "$RUNNER_TEMP/all-packages.txt" "$RUNNER_TEMP/packages-sorted.txt"; then
+            echo "::error title=Shards differ from the package list::A package with a test/ dir is in no shard or in two."
+            exit 1
+          fi
+          echo "$(wc -l < "$RUNNER_TEMP/all-packages.txt") packages with tests, each in one shard"
 
       - name: Analyze
-        if: matrix.shard == 'packages'
+        if: matrix.shard == 'packages-1'
         run: flutter analyze
 
       - name: Test the annotation script
-        if: matrix.shard == 'packages'
+        if: matrix.shard == 'packages-1'
         shell: bash
         run: |
           dart .github/scripts/test/test_annotations_test.dart
           dart .github/scripts/test/quarantine_test.dart
           dart .github/scripts/test/slowest_tests_test.dart
           dart .github/scripts/test/ci_base_test.dart
+          dart .github/scripts/test/shard_tests_test.dart
+          dart .github/scripts/test/measure_shards_test.dart
           bash .github/scripts/test/retry_test.sh
           bash .github/scripts/test/retry_cancelled_mac_test.sh
 
       # The PowerShell scripts that package the app and register the MCP
       # server. Windows PowerShell 5.1 with the Pester 3 it ships.
       - name: Test the Windows scripts
-        if: runner.os == 'Windows' && matrix.shard == 'packages'
+        if: runner.os == 'Windows' && matrix.shard == 'packages-1'
         shell: powershell
         run: |
           Import-Module Pester -MaximumVersion 3.99 -Force
@@ -187,9 +212,12 @@ jobs:
       # flutter test runs them all. A failing package does not stop the rest.
       # Each package's dart_test.yaml fails a test after 2 minutes, but a test
       # stuck in a synchronous loop never lets that timer run. So a package
-      # gets 15 minutes in all (the app 25); then its test process is killed and the last
-      # tests it started are reported. Failed tests are reported by name, with
-      # their own error message (.github/scripts/test_annotations.dart).
+      # gets 15 minutes in all (an app shard 30), and never more than is left
+      # until 38 minutes after the job began, so the budgets together stay under
+      # the job's 45 and a hang is reported here. Then its test process is
+      # killed and the last tests it started are reported. Failed tests are
+      # reported by name, with their own error message
+      # (.github/scripts/test_annotations.dart).
       # (Annotations can be read without signing in; the log can't.)
       #
       # Where a failure's cause is found:
@@ -220,12 +248,20 @@ jobs:
           first="$RUNNER_TEMP/annotations-first.txt"
           per_test="$RUNNER_TEMP/annotations-tests.txt"
           : > "$first"; : > "$per_test"
-          # An app shard runs its slice of app/test; the packages shard runs
-          # every package but the app, whole.
+          # An app shard runs its slice of app/test; a packages shard runs its
+          # packages, whole.
           case "${{ matrix.shard }}" in
             app-*) dirs=app; shard_no="${{ matrix.shard }}"; shard_no="${shard_no#app-}" ;;
-            *) dirs=$(ls -d packages/* packages/boxes/*) ;;
+            packages-*)
+              n="${{ matrix.shard }}"; n="${n#packages-}"
+              if ! dart .github/scripts/shard_tests.dart --packages "$n" "$PACKAGE_SHARDS" > "$RUNNER_TEMP/shard-packages.txt" || [ ! -s "$RUNNER_TEMP/shard-packages.txt" ]; then
+                echo "::error title=Shard list failed::shard_tests.dart gave no packages for shard $n of $PACKAGE_SHARDS."
+                exit 1
+              fi
+              dirs=$(tr -d '\r' < "$RUNNER_TEMP/shard-packages.txt") ;;
+            *) echo "::error title=Unknown shard::${{ matrix.shard }}"; exit 1 ;;
           esac
+          deadline=$((JOB_START + 38 * 60))
           for dir in $dirs; do
             if [ -d "$dir/test" ]; then
               files=""
@@ -250,9 +286,18 @@ jobs:
               jsonarg="$json"
               if command -v cygpath > /dev/null; then jsonarg=$(cygpath -m "$json"); fi
               code=0
-              # An app shard has a slice of the files: 20 minutes (the whole
-              # app took 40 on Windows).
-              budget=900; [ "$dir" = app ] && budget=1200
+              # An app shard takes about 15 minutes on Windows, the largest
+              # package 6.
+              budget=900; [ "$dir" = app ] && budget=1800
+              left=$((deadline - $(date +%s)))
+              [ "$left" -lt "$budget" ] && budget=$left
+              if [ "$budget" -lt 60 ]; then
+                # (timeout takes 0 for no limit.)
+                echo "::error title=Not run: $dir::No time left in this job." >> "$first"
+                failed="$failed $dir"
+                echo "::endgroup::"
+                continue
+              fi
               # $files is unquoted on purpose: one argument per file (none
               # have spaces).
               (cd "$dir" && timeout "$budget" flutter test --reporter expanded --file-reporter "json:$jsonarg" $files > "$log" 2>&1) || code=$?
