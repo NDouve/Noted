@@ -274,6 +274,27 @@ class PendingReconcile {
   String toString() => '$kind${cause == PendingCause.none ? '' : '/${cause.name}'} $ownedCopy ($reason) on ${triggers.map((t) => t.name).join('+')}, retries $retries, last $lastError';
 }
 
+/// A title the user typed that gave way to a newer version of the page
+/// ([Notebook.titleNotices]).
+class TitleNotice {
+  const TitleNotice({required this.pageId, required this.theirs, required this.ours, this.more});
+
+  final String pageId;
+
+  /// The title the page has now, and the one the user typed, both whole.
+  final String theirs;
+  final String ours;
+
+  /// What else gave way, as a sentence.
+  final String? more;
+
+  /// Both titles cut to a line or two.
+  String get message => [
+    'The title of "${Notebook._shortTitle(theirs, 40)}" was changed elsewhere. Yours was "${Notebook._shortTitle(ours, 80)}".',
+    ?more,
+  ].join(' ');
+}
+
 // How a compare-and-swap page write ended: whether it landed, the identity
 // published (null when nobody asked and the feed wasn't live), and whether
 // nothing was written because the page's file is at another path.
@@ -1845,6 +1866,108 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// undo or redo refused because the page changed elsewhere.
   Stream<String> get attachmentNotices => _notices.stream;
 
+  final StreamController<TitleNotice> _titleNotices = StreamController<TitleNotice>.broadcast();
+
+  /// Titles the user typed that gave way to a newer version ([_tellGaveWay]).
+  /// The notice holds the only copy: no other notice hides it.
+  Stream<TitleNotice> get titleNotices => _titleNotices.stream;
+
+  /// Gives the page of [n] the title the user had typed, as [rename] does.
+  /// The title is compared with the one in the page's file, which the open page
+  /// may not have read yet. When the page is gone, or its title is not the one
+  /// the notice told of any more, nothing is changed and the result says so,
+  /// with the notice for the title it has now (`again`). Throws when the file
+  /// couldn't be read or the rename failed: it can be tried again.
+  Future<({String said, TitleNotice? again})?> useTitle(TitleNotice n) async {
+    bool open() => _current?.page.id == n.pageId;
+    void assertEditable() {
+      if (open() && _current!.readOnly) throw const NotebookException("The page can't be changed now, so its title was left as it is.");
+    }
+
+    if (!open() && _loc[n.pageId] == null) return _titlePageGone;
+    assertEditable();
+    if (open()) {
+      await _readForTitle(n.pageId);
+      if (_disposed) return null;
+      // Another page may be open by now: this one is then renamed as closed.
+      if (!open() && _loc[n.pageId] == null) return _titlePageGone;
+      assertEditable();
+    }
+    try {
+      await (open() ? rename(n.pageId, n.ours, from: n.theirs) : _useTitleClosed(n));
+      return null;
+    } on _TitleChanged catch (e) {
+      if (e.title == n.ours) return null;
+      return (said: e.message, again: TitleNotice(pageId: n.pageId, theirs: e.title, ours: n.ours, more: n.more));
+    } on PathNotFoundException {
+      return _titlePageGone;
+    } on FileSystemException catch (e) {
+      throw NotebookException('The page could not be renamed: ${describeError(e)}');
+    }
+  }
+
+  static const _titleUnread = NotebookException("The page's file can't be read now, so its title was left as it is.");
+
+  // Renames the page of [n], which is not open. Its file is read first: without an
+  // answer in time nothing is changed, also when the answer comes later.
+  Future<void> _useTitleClosed(TitleNotice n) async {
+    final path = _storeOrFolder(_loc[n.pageId]!).pathFor(n.pageId);
+    if (await _readInTime(path, () => _driveAnswers(path).then((_) => true)) == null) throw _titleUnread;
+    var read = false, late = false;
+    final answered = Completer<void>();
+    final renaming = rename(n.pageId, n.ours, from: n.theirs, onRead: () {
+      if (late) throw _titleUnread;
+      read = true;
+      if (!answered.isCompleted) answered.complete();
+    });
+    renaming.whenComplete(() {
+      if (!answered.isCompleted) answered.complete();
+    }).ignore();
+    await answered.future.timeout(leaveSaveLimit, onTimeout: () {});
+    if (!answered.isCompleted) {
+      late = true;
+      throw _titleUnread;
+    }
+    // It is being written: that is not taken back, and the title is in Noted's hands.
+    final slow = read ? Timer(leaveSaveLimit, () {
+      if (!_notices.isClosed) _notices.add('Your title is still being saved: the drive isn\'t responding.');
+    }) : null;
+    try {
+      await renaming;
+    } finally {
+      slow?.cancel();
+    }
+  }
+
+  // The ordinary check of open page [id]'s file, so that the page has the title
+  // that is there. Throws when the file couldn't be read, or gave no answer in
+  // [leaveSaveLimit]: a check that ends later only updates the page.
+  Future<void> _readForTitle(String id) async {
+    final path = _storeOrFolder(_loc[id] ?? _orphanLoc ?? _standalone).pathFor(id);
+    final bool? blocked;
+    try {
+      blocked = await _queued(() async {
+        await _driveAnswers(path);
+        return _checkFile(path);
+      }).timeout(leaveSaveLimit);
+    } on Object catch (e) {
+      debugPrint('Checking $path for its title failed: $e');
+      throw _titleUnread;
+    }
+    // A file that is not downloaded was not read.
+    if (blocked == true || notDownloaded(path)) throw _titleUnread;
+  }
+
+  static const _titlePageGone = (said: 'The page is not there any more, so its title was not changed.', again: null);
+
+  /// Test seams: give a notice.
+  @visibleForTesting
+  void giveNoticeForTest(String message) => _notices.add(message);
+  @visibleForTesting
+  void giveTitleNoticeForTest(TitleNotice n) => _titleNotices.add(n);
+  @visibleForTesting
+  void giveKeptNoticeForTest(KeptNotice n) => _keptNotices.add(n);
+
   PageAttachments? _attachments;
 
   /// The open page's images and files, or null with no page open.
@@ -2376,9 +2499,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // A re-keyed entry keeps what is known of it: the refusal replay recorded and
   // the user's approval.
   void _carryAi(String from, String to) {
+    _carrySent(from, to);
     final held = _aiHeld[from];
     if (held != null) _aiHeld[to] = held;
     if (_aiApproved.contains(from)) _aiApproved.add(to);
+  }
+
+  // A re-keyed entry is still the one whose save is in doubt.
+  void _carrySent(String from, String? to) {
+    final sent = _replaySent[from];
+    if (sent != null && to != null) _replaySent[to] = sent;
   }
 
   // The AI state of [gen] goes with its entry.
@@ -5756,9 +5886,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
 
     final out = <String>[];
+    // What is at the aside's name is not the file that was moved there, or
+    // could not be read back.
+    for (final k in c.damagedKept.where((k) => k.unsure)) {
+      out.add(
+        'A damaged copy of "${k.name}" in $targetPlace may have been kept as "${k.aside}", but the file there now may be another one. Check it. '
+        '${k.replaced ? 'The good copy was used.' : "The good copy wasn't put in its place and stays in $sourcePlace."}',
+      );
+    }
     for (final incomplete in [false, true]) {
       for (final replaced in [true, false]) {
-        final of = c.damagedKept.where((k) => k.incomplete == incomplete && k.replaced == replaced).toList();
+        final of = c.damagedKept.where((k) => !k.unsure && k.incomplete == incomplete && k.replaced == replaced).toList();
         if (of.isEmpty) continue;
         final one = of.length == 1;
         final what = '${one ? 'A' : '${of.length}'} ${incomplete ? 'incomplete' : 'damaged'} '
@@ -6175,14 +6313,28 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return loc;
   }
 
-  Future<void> rename(String id, String title) async {
+  /// Gives page [id] the title [title]. [from]: only while that is its title,
+  /// else a [_TitleChanged]. [onRead]: told when the page as it is now is at hand;
+  /// when it throws, nothing is changed.
+  Future<void> rename(String id, String title, {String? from, void Function()? onRead}) async {
+    void check(NotedPage page) {
+      onRead?.call();
+      if (from != null && page.meta.title != from) {
+        throw _TitleChanged(page.meta.title);
+      }
+    }
+
     _assertPageWritable(id);
     final c = _current;
     if (c != null && c.page.id == id) {
+      check(c.page);
       c.updateMeta(c.page.meta.withTitle(title));
     } else {
       final loc = _loc[id] ?? _standalone;
-      final next = await _updateClosedPage(loc, id, (page) => page.withMeta(page.meta.withTitle(title)));
+      final next = await _updateClosedPage(loc, id, (page) {
+        check(page);
+        return page.withMeta(page.meta.withTitle(title));
+      });
       _touch(loc);
       _metas[id] = next!.meta;
     }
@@ -6956,6 +7108,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             if (!out.safe || out.gen == null) {
               refuse(out.why ?? (out.cause == null ? 'it could not be written' : describeError(out.cause!)));
             }
+            _carrySent(e.gen, out.gen);
             mine.add(_Rekey(p, e, out.gen!, true));
           } else {
             // Its own fresh slot, so the pair is the generation and its copy.
@@ -18843,11 +18996,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Whether the folder of [st], at [loc], holds a file of page [id], under its own
-  // name or one that is listed as a duplicate. Null: not known (the folder is not
+  // name or one that is listed as a duplicate. A conflict copy that the page left
+  // there is a version of it, not the page. Null: not known (the folder is not
   // there, or such a file is not downloaded or can't be read).
   Future<bool?> _folderHolds(PageStore st, String loc, String id) async {
     var known = true;
-    for (final path in {st.pathFor(id), for (final u in _duplicatesAt(loc, id)) u.path}) {
+    final at = st.pathFor(id), own = _baseName(at).toLowerCase();
+    bool isCopy(String path) => conflictCopyOriginalNames(_baseName(path)).any((n) => n.toLowerCase() == own);
+    for (final path in {at, for (final u in _duplicatesAt(loc, id)) if (!isCopy(u.path)) u.path}) {
       // The first question to the drive, which doesn't block; the read's own does.
       await FileSystemEntity.type(path, followLinks: false);
       switch (await _read(path)) {
@@ -21096,6 +21252,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       exactBase: true,
     );
     if (!out.safe) return _waits();
+    _carrySent(e.gen, out.gen);
     await _deleteEntry(rec, e);
     return true;
   }
@@ -21129,6 +21286,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   static String _titleOrUntitled(String title) => title.trim().isEmpty ? 'Untitled' : title.trim();
+
+  // A title for a notice: one line, at most [max] characters of it, and no marks
+  // that turn the text around it.
+  static String _shortTitle(String title, int max) {
+    final one = title.replaceAll(RegExp(r'[\u200e\u200f\u061c]'), '').replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]+'), ' ');
+    final runes = _titleOrUntitled(one).runes;
+    return runes.length <= max ? String.fromCharCodes(runes) : '${String.fromCharCodes(runes.take(max))}…';
+  }
 
   static String _entryPath(RecoveryEntry e) {
     final p = e.file.path;
@@ -21323,6 +21488,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // merged against). Kept in memory from here, before anything is read
         // back, so a retry settles instead of merging again.
         _landedText[e.gen] = (out: out, theirs: theirs, copyPath: null);
+        if (!identical(from, base)) _tellGaveWay(base, mine, theirs!, merged);
         await _persistLanded(rec, e.gen);
         await syncHook?.call('recover-published', path);
         return _settleLanded(rec, e, loc, st, path, from, mine, theirs, merged, out, label, repaired: repaired);
@@ -21362,6 +21528,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // settled from this (not merged again, which could bring back a box
       // another writer deleted meanwhile).
       _landedText[e.gen] = (out: back, theirs: theirs, copyPath: null);
+      if (!identical(from, base)) _tellGaveWay(base, mine, theirs!, result);
       await _persistLanded(rec, e.gen);
       if (!await _deleteEntry(rec, e, _pageHolds(path, back))) _retireKept(label);
       return true;
@@ -21378,6 +21545,41 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   NotedPage _baseInDoubt(RecoveryEntry e, NotedPage base, NotedPage? theirs) {
     final sent = _replaySent[e.gen];
     return theirs == null || e.baseText == null || sent == null ? base : mergeBaseInDoubt(base, sent, theirs);
+  }
+
+  // Tells the user which values of [mine] the newer version replaced in
+  // [merged], after a save in doubt: [mergeBaseInDoubt] lets it, and there is no
+  // undo of it. The title is named, so that it can be typed again. Nothing
+  // of a box is.
+  void _tellGaveWay(NotedPage base, NotedPage mine, NotedPage theirs, NotedPage merged) {
+    if (_notices.isClosed) return;
+    // Both changed it, each to another value, and theirs is the one that is left.
+    bool gaveWay<T>(T? Function(NotedPage p) of) {
+      final b = of(base), m = of(mine), t = of(theirs);
+      return m != b && t != b && m != t && of(merged) == t;
+    }
+
+    final title = gaveWay((p) => p.meta.title);
+    BoxRecord? box(NotedPage p, String id) => switch (p.node(id)) {
+      final BoxRecord x => x,
+      _ => null,
+    };
+    final places = base.nodes.any(
+      (n) =>
+          n is BoxRecord &&
+          [mine, theirs, merged].every((p) => box(p, n.id) != null) &&
+          (gaveWay((p) => (box(p, n.id)!.bounds, box(p, n.id)!.rawLayout?.text)) || gaveWay((p) => (box(p, n.id)!.fixedHeight,))),
+    );
+    if (!title && !places) return;
+    const moved = 'Boxes that you moved or resized are where the newer version has them.';
+    if (title) {
+      _titleNotices.add(
+        TitleNotice(pageId: merged.id, theirs: merged.meta.title, ours: mine.meta.title, more: places ? moved : null),
+      );
+      return;
+    }
+    final page = merged.id == currentId ? 'This page' : '"${_shortTitle(merged.meta.title, 40)}"';
+    _notices.add('$page was changed elsewhere while it was being saved. $moved');
   }
 
   // After a replay's write has landed: reads the file back and puts right what
@@ -26366,11 +26568,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // since stays undone. Any other may have replaced it.
     final sent = _session?.published;
     final before = _base;
-    final base = before == null || sent == null || !identical(sent.base, before)
-        ? before
-        : sent.text == text
+    final unsure = before != null && sent != null && identical(sent.base, before);
+    final inDoubt = unsure && sent.text != text;
+    final base = inDoubt
+        ? mergeBaseInDoubt(before, sent.page, theirs)
+        : unsure
         ? theirs
-        : mergeBaseInDoubt(before, sent.page, theirs);
+        : before;
     final p = _preview;
     if (base == null) noBaseMergesForTest++;
     if (base == null && p != null) {
@@ -26420,7 +26624,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Merging the changed file of page ${c.page.id} failed: $e');
       return false;
     }
-    final save = pageFileText(merged, text) != text || _pendingSave?.id == merged.id;
+    if (inDoubt) _tellGaveWay(before, c.page, theirs, merged);
+    // Edits kept from the save in doubt go with the next landed save: without
+    // one, a replay after a restart, which knows of no doubt, would write them
+    // over [theirs].
+    final kept = inDoubt && (_session?.own.isNotEmpty ?? false);
+    final save = pageFileText(merged, text) != text || _pendingSave?.id == merged.id || kept;
     _dropStaleSuperseded(merged.id, text);
     _base = theirs;
     _baseMarked = _isMarked(text);
@@ -28991,14 +29200,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!identical(_current, c) || !identical(_session, s)) return;
     if (s.landedPastFloor) {
       _notices.add('A save that was already running finished before Discard, so those changes were kept.');
-    } else if (!unsure && _lastSaveUnsure(s)) {
-      _notices.add("The last save gave no answer, so some of the discarded changes may be in the page's file.");
     }
+    // A save that ran while Discard waited and never said that it landed: whether
+    // the file holds it shows as the page is read again. Nothing is taken out.
+    final sent = s.landedPastFloor || unsure ? null : s.published;
+    final key = _key(_storeOrFolder(_loc[id] ?? _orphanLoc ?? _standalone).pathFor(id));
     _disposeCurrent();
+    var read = false;
     try {
       await _openFresh(id);
+      read = true;
     } on _OpenSuperseded {
       // a newer open owns the screen
+    } finally {
+      if (sent != null && sent.seq > s.landed && !_notices.isClosed) {
+        final now = read ? _known[key] : null;
+        if (now == sent.text) {
+          _notices.add('A save that was already running finished before Discard, so those changes were kept.');
+        } else if (now != sent.over) {
+          _notices.add("The last save gave no answer, so some of the discarded changes may be in the page's file.");
+        }
+      }
     }
   }
 
@@ -29523,6 +29745,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _current?.dispose();
     _attachments?.dispose();
     unawaited(_notices.close());
+    unawaited(_titleNotices.close());
     unawaited(_changes.close());
     tools.dispose();
     super.dispose();
@@ -29708,6 +29931,14 @@ class _StewardDenied implements Exception {
   const _StewardDenied(this.code);
 
   final AiLinkCode code;
+}
+
+// A rename that was only for the title [Notebook.rename] was told of.
+class _TitleChanged extends NotebookException {
+  const _TitleChanged(this.title) : super('The title was changed again since, so it was left as it is.');
+
+  /// The title the page has.
+  final String title;
 }
 
 // A closed page's change was published but could not be confirmed (discovery
