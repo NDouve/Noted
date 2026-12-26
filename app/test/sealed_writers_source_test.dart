@@ -273,7 +273,7 @@ const Map<String, (int, String)> _callers = {
     'set_box_label: labelRefusal answers sealRefusal first, open and closed; setLabel\'s false is notWritable',
   ),
   'app/lib/src/notebook.dart|commitBoxSettings': (
-    2,
+    3,
     'CanvasController.commitBoxSettings returns null for a sealed record',
   ),
 };

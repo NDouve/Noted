@@ -734,6 +734,13 @@ class _FlakyHost implements AiBoxSettingsHost {
   Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change) => inner.aiCommitBoxSettings(boxId, change);
 
   @override
+  Future<BoxSettingsSave> aiChangeBoxSettings(
+    String boxId,
+    Object? Function(Object? current) change, {
+    required bool withdrawal,
+  }) => inner.aiChangeBoxSettings(boxId, change, withdrawal: withdrawal);
+
+  @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);
 }
 
@@ -785,6 +792,13 @@ class _HoldHost implements AiBoxSettingsHost {
 
   @override
   Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change) => inner.aiCommitBoxSettings(boxId, change);
+
+  @override
+  Future<BoxSettingsSave> aiChangeBoxSettings(
+    String boxId,
+    Object? Function(Object? current) change, {
+    required bool withdrawal,
+  }) => inner.aiChangeBoxSettings(boxId, change, withdrawal: withdrawal);
 
   @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);

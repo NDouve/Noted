@@ -89,11 +89,14 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
         expires: _days == 0 ? null : DateTime.now().add(Duration(days: _days)),
       );
     } catch (e) {
-      // Nothing was issued, so there is no code to show.
+      // The code wasn't saved, or that isn't known: none is shown.
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e is StateError ? e.message : 'Could not create the code.';
+          _error = switch (e) {
+            StateError(:final message) || AiBoxAccessException(:final message) => message,
+            _ => 'Could not create the code.',
+          };
         });
       }
       return;

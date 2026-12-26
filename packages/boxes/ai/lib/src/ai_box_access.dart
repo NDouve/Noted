@@ -7,6 +7,17 @@ import 'package:noted_core/noted_core.dart';
 
 import 'ai_alias_offer.dart';
 
+/// A change to a box's connections or settings failed; [message] is fit to
+/// show the user.
+class AiBoxAccessException implements Exception {
+  const AiBoxAccessException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// What an AI box needs from the app to manage its own connections (per-box
 /// codes, run 2026-11-01-02). The app implements it over its local
 /// `ai-access.json` store and activity log and hands it to `AiModule`'s

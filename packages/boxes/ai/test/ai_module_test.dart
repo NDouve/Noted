@@ -68,6 +68,9 @@ class FakeAccess extends ChangeNotifier implements AiBoxAccess {
   /// Thrown by revoke, revokeSession and setAskBeforeWrite.
   Object? changeError;
 
+  /// Thrown by setClosedWrites once it has made the change.
+  Object? closedNotSaved;
+
   /// When set, connect waits for it.
   Completer<void>? gate;
   String nextCode = 'noted_0123456789abcdef_secretkey';
@@ -175,6 +178,7 @@ class FakeAccess extends ChangeNotifier implements AiBoxAccess {
     if (changeError != null) throw changeError!;
     closed[boxId] = value;
     notifyListeners();
+    if (closedNotSaved != null) throw closedNotSaved!;
   }
 
   @override
@@ -520,6 +524,19 @@ void main() {
       expect(k('ai-code'), findsNothing);
     });
 
+    testWidgets('a Connect whose save is in doubt shows what the app says and no code', (t) async {
+      access.connectError = const AiBoxAccessException("Noted can't tell whether the page was saved.");
+      await pump(t, pageOf([aiRecord('a', [para('x')])]));
+      await openConnect(t);
+      await t.tap(k('ai-role-writer'));
+      await t.pumpAndSettle();
+      await typeLabel(t, 'Chat');
+      await t.tap(k('ai-connect-create'));
+      await t.pumpAndSettle();
+      expect(find.text("Noted can't tell whether the page was saved."), findsOneWidget);
+      expect(k('ai-code'), findsNothing);
+    });
+
     testWidgets('without AI access Connect is off and says why', (t) async {
       modules = ModuleRegistry()
         ..register(const NoteModule(), alwaysOn: true, isDefault: true)
@@ -613,6 +630,7 @@ void main() {
 
     for (final error in <Object>[
       StateError('Could not write ai-access.json.'),
+      const AiBoxAccessException("Noted couldn't save the page yet."),
       const FileSystemException('denied', r'C:\secret\ai-access.json'),
     ]) {
       testWidgets('a failed change shows in the panel (${error.runtimeType})', (t) async {
@@ -621,7 +639,10 @@ void main() {
         await t.tap(k('ai-box-connections'));
         await t.pumpAndSettle();
         access.changeError = error;
-        final expected = error is StateError ? error.message : 'Could not save the change.';
+        final expected = switch (error) {
+          StateError(:final message) || AiBoxAccessException(:final message) => message,
+          _ => 'Could not save the change.',
+        };
 
         await t.tap(k('ai-permission-full'));
         await t.pumpAndSettle();
@@ -850,6 +871,18 @@ void main() {
       await t.pumpAndSettle();
       expect(access.closed['a'], isFalse);
       expect(t.widget<SwitchListTile>(k('ai-closed-switch')).value, isFalse);
+    });
+
+    testWidgets('Ask is turned on also when writes while closed are off and not saved yet', (t) async {
+      access.codes.add(codeOf('a000000000000001', 'a'));
+      access.closed['a'] = true;
+      await pump(t, pageOf([aiRecord('a', [para('x')])]));
+      await open(t);
+      access.closedNotSaved = const AiBoxAccessException('Not saved yet.');
+      await t.tap(k('ai-ask-switch'));
+      await t.pumpAndSettle();
+      expect(access.closed['a'], isFalse);
+      expect(access.ask['a'], isTrue);
     });
 
     testWidgets('an expired code shows no approval line', (t) async {

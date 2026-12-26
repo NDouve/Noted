@@ -22,6 +22,7 @@ import 'ai/ai_access_service.dart';
 import 'ai/ai_link_authority.dart';
 import 'ai/ai_merge_service.dart';
 import 'ai/approval_attention.dart';
+import 'ai/settings_take_back.dart';
 import 'app_settings.dart';
 import 'attachment_copy.dart';
 import 'attachment_risk.dart';
@@ -16373,17 +16374,63 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Commits [settings] to box [boxId] on the open page outside undo and waits
-  // for the save; throws if it wasn't saved.
-  Future<void> _commitStewardSettings(CanvasController c, String boxId, Object? settings) async {
-    final pageId = c.page.id;
-    if (c.commitBoxSettings(boxId, settings) == null) {
-      throw const NotebookException("Noted couldn't change the box, so nothing was changed.");
+  // for the save. Throws if it wasn't saved, except for a [withdrawal], which
+  // stays in force: the caller throws what this returns once it has withdrawn its
+  // own part.
+  Future<NotebookException?> _commitStewardSettings(CanvasController c, String boxId, Object? settings, {bool withdrawal = false}) async {
+    switch (await _changeBoxSettings(c, boxId, settings, withdrawal: withdrawal)) {
+      case BoxSettingsSave.saved:
+        return null;
+      case BoxSettingsSave.unchanged:
+        throw const NotebookException("Noted couldn't save the page, so nothing was changed.");
+      case BoxSettingsSave.notYet:
+        return const NotebookException(settingsNotYetText);
+      case BoxSettingsSave.unknown:
+        const unsure = NotebookException(settingsUnsureText);
+        return withdrawal ? unsure : throw unsure;
     }
+  }
+
+  // Commits [settings] to box [boxId] on the open page [c] outside undo, and
+  // waits for the save. When it fails, a [withdrawal] stays, and anything else
+  // is taken back by a commit of its own: it touches only what [settings]
+  // changed, and is saved or kept for recovery like the change before it, so a
+  // restart doesn't bring that back.
+  Future<BoxSettingsSave> _changeBoxSettings(CanvasController c, String boxId, Object? settings, {required bool withdrawal}) async {
+    final pageId = c.page.id;
+    final session = _session;
+    // The settings the page file holds, as last read or written.
+    Object? inFile() {
+      final box = _base?.node(boxId);
+      if (box is! BoxRecord) return null;
+      final live = modules.codecs.resolve(box);
+      return live is LiveBox ? live.codec.boxSettings(live.data) : null;
+    }
+
+    final before = c.boxSettingsOf(boxId), fileBefore = inFile();
+    if (c.commitBoxSettings(boxId, settings) == null) return BoxSettingsSave.unchanged;
+    final seq = session?.seq ?? 0;
     final failures = _saveFailures[pageId] ?? 0;
     await flush();
-    if ((_saveFailures[pageId] ?? 0) != failures) {
-      throw const NotebookException("Noted couldn't save the page, so nothing was changed.");
-    }
+    if ((_saveFailures[pageId] ?? 0) == failures && !(_trouble.isTrouble && _trouble.pageId == pageId)) return BoxSettingsSave.saved;
+    // A save that gave no answer may have landed.
+    final sent = session?.published;
+    if (session == null || (sent != null && sent.seq >= seq && sent.seq > session.landed)) return BoxSettingsSave.unknown;
+    if (withdrawal) return BoxSettingsSave.notYet;
+    if (!identical(c, _current) || !identical(session, _session)) return BoxSettingsSave.unknown;
+    final back = settingsTakenBack(
+      current: c.boxSettingsOf(boxId),
+      before: before,
+      after: settings,
+      fileBefore: fileBefore,
+      fileNow: inFile(),
+    );
+    if (c.commitBoxSettings(boxId, back) == null) return BoxSettingsSave.unknown;
+    final undone = session.seq;
+    await flush();
+    // Kept for recovery with the change, and not again without it.
+    final kept = session.newestWritten >= seq && session.newestWritten < undone && session.landed < undone;
+    return kept ? BoxSettingsSave.unknown : BoxSettingsSave.unchanged;
   }
 
   /// Insert → Steward: the steward box and its inbox side by side, as one undo
@@ -16453,13 +16500,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final at = currentId == null ? null : _loc[currentId!];
     if (at != null && (_binders[at]?.saved?.hasStewardMember ?? false)) return revokeBinderSteward(at, codeId);
     final o = _openStewardBox(boxId, stewardBoxTypeId);
-    await _commitStewardSettings(o.c, boxId, boxSettingsRevoke(o.c.boxSettingsOf(boxId), [codeId]));
-    // The tombstone is saved: this machine's approval goes too (N5).
+    final late = await _commitStewardSettings(o.c, boxId, boxSettingsRevoke(o.c.boxSettingsOf(boxId), [codeId]), withdrawal: true);
+    // The tombstone is there: this machine's approval goes too (N5).
     try {
       aiAccess?.store.dropStewardApproval(codeId);
     } on Object {
       // The tombstone refuses the code already.
     }
+    if (late != null) throw late;
   }
 
   /// Turns the steward box's writes while Noted is closed on or off (0241),
@@ -16470,14 +16518,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final at = currentId == null ? null : _loc[currentId!];
     if (at != null && (_binders[at]?.saved?.hasStewardMember ?? false)) return setBinderStewardClosedWrites(at, value);
     final o = _openStewardBox(boxId, stewardBoxTypeId);
-    await _commitStewardSettings(o.c, boxId, boxSettingsSetAccess(o.c.boxSettingsOf(boxId), 'closedWrites', value));
+    final late = await _commitStewardSettings(o.c, boxId, boxSettingsSetAccess(o.c.boxSettingsOf(boxId), 'closedWrites', value), withdrawal: !value);
+    _approveStewardClosedWrites(o.c, o.binderId, boxId, value);
+    if (late != null) throw late;
+  }
+
+  // This machine's approved codes of the steward box count as approved under [value].
+  void _approveStewardClosedWrites(CanvasController c, String binderId, String boxId, bool value) {
     final store = aiAccess?.store;
-    final live = _stewardLive(o.c.page, boxId, stewardBoxTypeId)?.data;
+    final live = _stewardLive(c.page, boxId, stewardBoxTypeId)?.data;
     if (store == null || live is! StewardBoxData) return;
     for (final code in live.codes) {
       try {
         if (store.read().stewardApproval(code.id)?.isApproved ?? false) {
-          store.approveSteward(code.id, binder: o.binderId, box: boxId, closedWrites: value);
+          store.approveSteward(code.id, binder: binderId, box: boxId, closedWrites: value);
         }
       } on Object {
         // Asked again on the next write: the safe side.
@@ -16503,18 +16557,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (current != null && !isKnownBoxSettings(current)) {
       throw const NotebookException('This box was set up by a newer version of Noted.');
     }
+    final less = !level.covers(stewardLevelOf(boxId, code)) || level == StewardLevel.read;
     if (isAi) {
       // Part C: only the code that owns an AI box, and only Read or Organize.
       if (!(BoxSettings.read(current)?.ownedBy(who.ref) ?? false)) throw const NotebookException('Only the steward that made this box can be given a level in it.');
       if (level == StewardLevel.write) throw const NotebookException("An AI box can't be given Write: a steward never writes it.");
       // A level the user sets is stored and confirmed here (0244): an owner's
       // Organize too, so another machine that confirmed Read asks first (B8).
-      await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevelFor(current, who.ref, level));
+      final late = await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevelFor(current, who.ref, level), withdrawal: less);
       aiAccess?.store.confirmStewardLevelFor(binder: who.binderId, steward: who.ref.id, page: c.page.id, box: boxId, level: level);
+      if (late != null) throw late;
       return;
     }
-    await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevelFor(current, who.ref, level));
+    final late = await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevelFor(current, who.ref, level), withdrawal: less);
     aiAccess?.store.confirmStewardLevelFor(binder: who.binderId, steward: who.ref.id, page: c.page.id, box: boxId, level: level);
+    if (late != null) throw late;
   }
 
   // The steward the Organize code [code] belongs to in the open page's binder,
@@ -16965,6 +17022,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final failures = _saveFailures[pageId] ?? 0;
     await flush();
     return (_saveFailures[pageId] ?? 0) == failures && !(_trouble.isTrouble && _trouble.pageId == pageId);
+  }
+
+  @override
+  Future<BoxSettingsSave> aiChangeBoxSettings(
+    String boxId,
+    Object? Function(Object? current) change, {
+    required bool withdrawal,
+  }) async {
+    if (_boxIssuing(boxId)) throw const AiAccessException(aiBoxIssuingText);
+    final c = _current;
+    final open = aiOpenBoxSettings(boxId);
+    if (c == null || open == null || c.readOnly) return BoxSettingsSave.unchanged;
+    // While the page can't be saved, only a withdrawal is made.
+    if (!withdrawal && _trouble.isTrouble && _trouble.pageId == c.page.id) return BoxSettingsSave.unchanged;
+    return _changeBoxSettings(c, boxId, change(open.settings), withdrawal: withdrawal);
   }
 
   // Moves the codes and Writer settings an older build kept for the AI boxes of

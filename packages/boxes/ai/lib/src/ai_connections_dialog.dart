@@ -69,7 +69,12 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
       if (mounted && _error != null) setState(() => _error = null);
     } catch (e) {
       if (mounted) {
-        setState(() => _error = e is StateError ? e.message : 'Could not save the change.');
+        setState(
+          () => _error = switch (e) {
+            StateError(:final message) || AiBoxAccessException(:final message) => message,
+            _ => 'Could not save the change.',
+          },
+        );
       }
     }
   }
@@ -198,7 +203,13 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
             onChanged: (v) => _run(() async {
               // Turning Ask on also turns closed-app writes off, so turning
               // Ask off later doesn't silently bring them back.
-              if (v) await access.setClosedWrites(boxId, false);
+              if (v) {
+                try {
+                  await access.setClosedWrites(boxId, false);
+                } catch (_) {
+                  // Ask is turned on all the same, and says whether it was saved.
+                }
+              }
               await access.setAskBeforeWrite(boxId, v);
             }),
           ),
