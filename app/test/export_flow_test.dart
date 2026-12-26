@@ -131,11 +131,13 @@ void main() {
   }
 
   Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 300 && !done(); i++) {
+    // Real time, not turns: on a busy computer one write to the disk can take seconds.
+    final watch = Stopwatch()..start();
+    while (!done() && watch.elapsed < const Duration(seconds: 60)) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }
-    expect(done(), isTrue, reason: 'waited too long');
+    expect(done(), isTrue, reason: 'waited ${watch.elapsedMilliseconds} ms');
   }
 
   Future<void> insert(WidgetTester t, ShellWorld w, BoxRecord box) async {
