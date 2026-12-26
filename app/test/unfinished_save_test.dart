@@ -1047,14 +1047,15 @@ void main() {
       await settle();
       await t.tap(find.byKey(const ValueKey('trouble-question-yes')));
       await settle();
-      for (var i = 0; i < 20 && nb.unfinishedSaves.length > 1; i++) {
+      for (var i = 0; i < 100 && nb.unfinishedSaves.length > 1; i++) {
         await settle();
       }
       await settle();
       expect(file.existsSync(), isFalse);
       expect(find.textContaining('Unfinished save'), findsOneWidget);
       await t.tap(find.byKey(ValueKey('unfinished-save-keep-${of(kept)}')));
-      for (var i = 0; i < 20 && nb.unfinishedSaves.isNotEmpty; i++) {
+      // 18 turns on an idle computer.
+      for (var i = 0; i < 100 && nb.unfinishedSaves.isNotEmpty; i++) {
         await settle();
       }
       await settle();
