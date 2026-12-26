@@ -4,7 +4,7 @@
 
 // The automated hands-on checklist. Run from `app/`:
 //
-//     flutter test integration_test -d windows
+//     powershell -File scripts\run-integration-tests.ps1 integration_test\checklist_test.dart
 //
 // See docs/testing/checklist-coverage.md. All suites are in this one entry
 // point so that the app is built and started once.
@@ -20,9 +20,11 @@ import 'suites/page_tree_suite.dart';
 import 'suites/search_suite.dart';
 import 'suites/shell_suite.dart';
 import 'suites/templates_suite.dart';
+import 'support/real_profile.dart';
 import 'support/semantics_guard.dart';
 
 void main() {
+  requireScratchProfile();
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   // A Windows accessibility client connecting mid-test must not fail it; see
   // support/semantics_guard.dart.

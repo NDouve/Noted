@@ -46,6 +46,28 @@
   them) is deleted, with the CMakeFiles folder beside it, so CMake configures
   again. Nothing else is deleted.
 
+  Nothing of the Flutter tool's own state is copied into the scratch APPDATA.
+  `.flutter_tool_state` there holds the bot check, the last used versions and
+  notices already shown, all made again when missing. `.dart-tool` there is
+  analytics only (id, settings, log), and analytics are off for the run. A
+  `flutter config` setting (`.flutter_settings`) is not copied either: Windows
+  desktop is on by default.
+
+  Every run keeps a log folder (its path is printed at the start and at the
+  end) with one file per test file: the whole output and the exit code. It is
+  never removed. It is made under the temp folder, or under
+  NOTED_IT_LOG_DIR when that is set. `--reporter=expanded` is passed unless a
+  --reporter is given, so the output names each test as it starts.
+
+  For every file with a non-zero exit code the script prints the last test
+  started, flutter's exit code (also in hex, with its meaning when known) and
+  the Windows "Application Error" and "Windows Error Reporting" events for
+  noted.exe since the file started, or that the event log couldn't be read.
+  The exit code is flutter's, not noted.exe's: the app's own code is in its
+  error event. The output adds hints: the tests that did not complete (the
+  first was the one running), a suite that never loaded and a request to close
+  the app's window.
+
 .PARAMETER DryRun
   Print the `flutter test` runs that would happen, then "scratch", and stop.
 
@@ -111,6 +133,118 @@ function Remove-StaleCmakeCache([string]$AppDir) {
   $true
 }
 
+
+# The meaning of an exit code, or '' when not known.
+function Get-ExitMeaning([int]$Code) {
+  switch ('{0:X8}' -f $Code) {
+    '00000001' { 'a test failed, or the tool stopped with an error' }
+    '0000004F' { 'no tests ran' }
+    '000000FF' { 'an unhandled Dart error in the tool' }
+    '40010004' { 'ended by a debugger' }
+    '80000003' { 'breakpoint' }
+    'C0000005' { 'access violation' }
+    'C00000FD' { 'stack overflow' }
+    'C0000135' { 'a DLL was not found' }
+    'C0000142' { 'a DLL failed to start' }
+    'C000013A' { 'stopped by Ctrl+C or by closing the console' }
+    'C0000374' { 'heap corruption' }
+    'C0000409' { 'fail fast (stack buffer overrun or abort)' }
+    'FFFFFFFF' { 'the process was ended from outside (for example Stop-Process)' }
+    default { '' }
+  }
+}
+
+# What a run's output says: the last test started, the tests the reporter says
+# did not complete (test_core prints them in the order they began, so the
+# first is the one that was running), why a suite never loaded, and whether the
+# app was asked to close its window. Only hints: the exit code decides.
+function Get-RunEnd([string[]]$Lines) {
+  $last = $null; $load = $null; $closed = $false
+  $unfinished = New-Object Collections.Generic.List[string]
+  foreach ($line in $Lines) {
+    # main.dart's words.
+    if ($line -match 'Noted: window close requested') { $closed = $true }
+    # test_core's platform_helpers.dart; flutter_tools' integration_test_device.dart and desktop_device.dart.
+    if ($line -match '(Connection closed before test suite loaded\.|Unable to start the app on the device\.|The VM Service is not available on the test device\.|Error waiting for a debug connection)') { $load = $Matches[1] }
+    if ($line -notmatch '^\s*(?:\d+:)?\d+:\d\d \+\d+(?: ~\d+)?(?: -\d+)?: (.*)$') { continue }
+    $name = $Matches[1]
+    # test_core's reporter/expanded.dart.
+    if ($name -match '^(.*) - did not complete \[E\]\s*$') { $unfinished.Add($Matches[1]); continue }
+    if ($name -match '\[E\]\s*$' -or $name -match '^(All tests passed!|Some tests failed\.|All tests skipped\.)') { continue }
+    if ($name -notmatch '^loading |\((setUpAll|tearDownAll)\)$') { $last = $name }
+  }
+  [pscustomobject]@{ LastTest = $last; Unfinished = $unfinished.ToArray(); LoadFailure = $load; CloseRequested = $closed }
+}
+
+# The Windows Application log's error events for noted.exe since $Since, and
+# why the log couldn't be read ($null when it could).
+function Get-NotedErrorEvents([datetime]$Since) {
+  $found = @(); $problem = $null
+  try {
+    $filter = @{ LogName = 'Application'; ProviderName = @('Application Error', 'Windows Error Reporting'); StartTime = $Since }
+    $found = @(Get-WinEvent -FilterHashtable $filter -ErrorAction Stop | Where-Object { "$($_.Message)" -match '(?i)\bnoted\.exe\b' })
+  } catch {
+    # Get-WinEvent's error for a log it read that has no such event.
+    if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { $problem = "$($_.Exception.Message)" }
+  }
+  [pscustomobject]@{ Events = $found; Problem = $problem }
+}
+
+# The lines printed for a file that failed. $Code is $null when there is no
+# exit code, and $RunError then says why flutter could not be run.
+function Get-FailureReport([string]$File, $Code, [string]$RunError, $End, [datetime]$Since) {
+  "$File failed."
+  "  Last test started: $(if ($End.LastTest) { $End.LastTest } else { 'none' })"
+  if ($RunError) { "  No exit code: flutter could not be run: $RunError" }
+  elseif ($null -eq $Code) { '  No exit code: flutter gave none.' }
+  else {
+    $meaning = Get-ExitMeaning $Code
+    "  flutter's exit code (not noted.exe's): {0} (0x{1:X8}){2}" -f $Code, $Code, $(if ($meaning) { ": $meaning" })
+  }
+  if ($End.Unfinished.Count -gt 0) { "  Did not complete: $($End.Unfinished.Count) tests, the first (running when they stopped): $($End.Unfinished[0])" }
+  if ($End.LoadFailure) { "  The suite did not load: $($End.LoadFailure)" }
+  if ($End.CloseRequested) { '  The app was asked to close its window (the close button, Alt+F4 or WM_CLOSE).' }
+  $log = Get-NotedErrorEvents $Since
+  if ($log.Problem) { "  The Windows Application log couldn't be read: $($log.Problem)" }
+  elseif ($log.Events.Count -eq 0) { '  No Windows error events for noted.exe since the file started.' }
+  foreach ($e in $log.Events) {
+    "  Windows event: $($e.ProviderName) $($e.Id) at $($e.TimeCreated)"
+    foreach ($m in @("$($e.Message)" -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -First 12)) { "    $m" }
+  }
+}
+
+# Runs `flutter test` for one file, showing its output and writing all of it
+# and the exit code to $Log. Returns the file and the code, $null when there
+# is none.
+function Invoke-TestFile([string]$File, [string[]]$Options, [string]$Log) {
+  $ErrorActionPreference = 'Continue'
+  $since = Get-Date
+  $code = $null
+  $runError = ''
+  $lines = New-Object Collections.Generic.List[string]
+  $writer = New-Object IO.StreamWriter($Log, $false, (New-Object Text.UTF8Encoding($false)))
+  $writer.AutoFlush = $true
+  try {
+    $report = @($Options | Where-Object { $_ -match '^(?i)--reporter=' })
+    $extra = @(if ($report.Count -eq 0) { '--reporter=expanded' })
+    $global:LASTEXITCODE = $null
+    try {
+      # Write-Host keeps flutter's output out of this function's return value.
+      & flutter test $File @Options -d windows @extra 2>&1 | ForEach-Object { $t = "$_"; $lines.Add($t); $writer.WriteLine($t); Write-Host $t }
+      $code = $LASTEXITCODE
+    } catch {
+      $runError = "$_"
+      [Console]::Error.WriteLine("flutter could not be run: $_")
+    }
+    if ($null -eq $code) { $writer.WriteLine('exit code: none') }
+    else { $writer.WriteLine(('exit code: {0} (0x{1:X8})' -f $code, $code)) }
+    if ($code -ne 0) {
+      $end = Get-RunEnd $lines.ToArray()
+      foreach ($r in @(Get-FailureReport $File $code $runError $end $since)) { $writer.WriteLine($r); Write-Host $r }
+    }
+  } finally { $writer.Dispose() }
+  [pscustomobject]@{ File = $File; Exit = $code }
+}
 
 # Runs every test file alone and returns the exit code: 0, 1 when a file
 # failed or flutter could not be run, 2 for a refused argument or nothing to run.
@@ -197,29 +331,36 @@ function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
   $scratchLocal = Join-Path $tmp ('noted_it_localappdata_' + [guid]::NewGuid().ToString('N'))
   $made = @()
   $results = @()
+  $logDir = Join-Path $(if ($env:NOTED_IT_LOG_DIR) { $env:NOTED_IT_LOG_DIR } else { $tmp }) ('noted_it_log_{0}_{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N').Substring(0, 8))
+  New-Item -ItemType Directory -Force $logDir | Out-Null
+  Write-Host "Logs: $logDir"
+  $encoding = $null
   try {
+    # flutter writes UTF-8; Windows PowerShell would read it in the console's code page.
+    try { $encoding = [Console]::OutputEncoding; [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch { }
     if (-not $old['PUB_CACHE'] -and $old['LOCALAPPDATA']) { $env:PUB_CACHE = Join-Path $old['LOCALAPPDATA'] 'Pub\Cache' }
     # A scratch APPDATA has no analytics opt-out of the user's: keep the tool quiet.
     $env:FLUTTER_SUPPRESS_ANALYTICS = 'true'
     foreach ($d in $scratchApp, $scratchLocal) { New-Item -ItemType Directory -Force $d | Out-Null; $made += $d }
     $env:APPDATA = $scratchApp
     $env:LOCALAPPDATA = $scratchLocal
+    $n = 0
     foreach ($f in $files) {
-      $global:LASTEXITCODE = $null
-      $code = -1
-      try {
-        # Out-Host keeps flutter's output out of this function's return value.
-        & flutter test $f @options -d windows | Out-Host
-        if ($null -ne $LASTEXITCODE) { $code = $LASTEXITCODE }
-      } catch { [Console]::Error.WriteLine("flutter could not be run: $_") }
-      $results += [pscustomobject]@{ File = $f; Exit = $code }
+      $n++
+      $log = Join-Path $logDir ('{0:d2}-{1}.log' -f $n, ($f -split '[\\/]')[-1])
+      $results += Invoke-TestFile $f $options.ToArray() $log
     }
   } finally {
     foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $old[$n]) }
+    if ($encoding) { try { [Console]::OutputEncoding = $encoding } catch { } }
     foreach ($d in $made) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
   }
   Write-Host 'Integration test summary:'
-  foreach ($r in $results) { Write-Host ('  {0}  {1}' -f $(if ($r.Exit -eq 0) { 'PASS' } else { "FAIL (exit $($r.Exit))" }), $r.File) }
+  foreach ($r in $results) {
+    $word = if ($null -eq $r.Exit) { 'FAIL (no exit code)' } elseif ($r.Exit -ne 0) { "FAIL (exit $($r.Exit))" } else { 'PASS' }
+    Write-Host ('  {0}  {1}' -f $word, $r.File)
+  }
+  Write-Host "Logs: $logDir"
   if ($results.Count -lt $files.Count -or @($results | Where-Object { $_.Exit -ne 0 }).Count -gt 0) { return 1 }
   0
 }

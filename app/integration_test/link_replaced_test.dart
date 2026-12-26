@@ -6,7 +6,7 @@
 // is open (a reload, a sync merge): the note starts over with a new editor,
 // and the link must still land in it, or the user is told. Run from `app/`:
 //
-//     flutter test integration_test/link_replaced_test.dart -d windows
+//     powershell -File scripts\run-integration-tests.ps1 integration_test\link_replaced_test.dart
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +17,7 @@ import 'package:noted_box_note/src/note_link.dart' show linkNotAddedNotice;
 
 import 'support/harness.dart';
 import 'support/note_helpers.dart';
+import 'support/real_profile.dart';
 import 'support/semantics_guard.dart';
 
 NoteData _text(String text, [String? second]) => NoteData({
@@ -27,6 +28,7 @@ NoteData _text(String text, [String? second]) => NoteData({
 });
 
 void main() {
+  requireScratchProfile();
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   ignorePlatformSemantics();
 
