@@ -17958,6 +17958,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // How long a save of the open page may take before its edits are kept.
   static const Duration _slowSave = Duration(seconds: 3);
+  // How long the bar goes on saying that all is kept while newer edits are not yet.
+  static const Duration _slowKeep = Duration(seconds: 1);
   final Set<Timer> _slowSaveTimers = {};
 
   // A save that does not return (it waits behind a job that hangs, or its own look
@@ -18008,8 +18010,32 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final st = _storeOrFolder(loc);
     // The file text known with [page], as in _leaveOpenPage.
     final ({String? text}) base = (text: _knownWithPage(_key(st.pathFor(page.id)), session, page.id) ?? _baseTextIfOpen(session));
+    // The bar doesn't wait for the keep, which can hang as well: until it is done the
+    // edits are in this window only. When the bar says already that they are kept,
+    // the newer ones get [_slowKeep] first, so that it doesn't flicker.
+    void onlyHere() {
+      if (!waits() || _binders[loc]?._hold != null || _trouble.kind == TroubleKind.recoveryFailing) return;
+      _setTrouble(
+        TroubleState(
+          TroubleKind.failing,
+          pageId: page.id,
+          title: _titleOrUntitled(page.meta.title),
+          reason: "the drive isn't responding",
+          canSaveCopy: pickFolder != null,
+          kept: false,
+        ),
+      );
+    }
+
+    Timer? late;
+    if (_trouble.pageId == page.id && _trouble.kept == true) {
+      _slowSaveTimers.add(late = Timer(_slowKeep, onlyHere));
+    } else {
+      onlyHere();
+    }
     try {
       final keep = await _keepForRecovery(loc, st, page, session: session, seq: session.seq, snapshotBase: base);
+      late?.cancel();
       // Not in the page's file: the bar says so, as after a failed save (0137). A
       // held folder has its own notice, from the save when its turn comes.
       if (waits() && !keep.discardedSnapshot && !(keep.safe && _binders[loc]?._hold != null)) {
@@ -18017,6 +18043,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     } on Object catch (e) {
       debugPrint('Keeping page ${page.id} while it is saved failed: $e');
+    } finally {
+      late?.cancel();
+      _slowSaveTimers.remove(late);
     }
   }
 
@@ -18441,6 +18470,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             title: title,
             reason: reason,
             canSaveCopy: pickFolder != null,
+            kept: true,
           ),
         );
       }
@@ -28032,9 +28062,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final token = ++_openToken;
     _openingId = id;
     _openingLoc = _loc[id] ?? _standalone;
+    _openingSlowly = false;
+    final late = _spawnOutside(() => Timer(_slowSave, () {
+      if (token != _openToken || _disposed) return;
+      _openingSlowly = true;
+      notifyListeners();
+    }));
+    _slowSaveTimers.add(late);
     try {
       await _openFreshRead(id, token, () => otherPage = true);
     } finally {
+      late.cancel();
+      _slowSaveTimers.remove(late);
+      if (token == _openToken && _openingSlowly) {
+        _openingSlowly = false;
+        if (!_disposed) notifyListeners();
+      }
       if (token == _openToken) {
         _openingId = null;
         _openingLoc = null;
@@ -28282,6 +28325,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // its wait).
   int _openToken = 0;
   String? _openingId;
+  bool _openingSlowly = false;
+
+  /// The title of the page that is being opened, once that takes longer than a
+  /// moment; null otherwise. No page is on screen meanwhile.
+  String? get slowOpening => _openingSlowly && _openingId != null && _current == null ? _titleOrUntitled(_metas[_openingId]?.title ?? '') : null;
   // The page whose open is waiting for its missing file (set only then).
   String? _waitingAbsentId;
   static const String _stillOpening = 'That page is still opening. Try again in a moment.';
@@ -28306,6 +28354,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final o = _openingId;
     _openToken++;
     _openingId = null;
+    _openingSlowly = false;
     _openingLoc = null;
     return o;
   }

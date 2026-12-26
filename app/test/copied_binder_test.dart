@@ -769,6 +769,37 @@ void main() {
     });
   }
 
+  testWidgets('a page whose folder does not answer: the window says that it is loading, and has no page to type into', (t) async {
+    late Notebook nb;
+    late Future<void> opening;
+    final back = Completer<void>();
+    await t.runAsync(() async {
+      await loadInter();
+      (nb, _) = await firstAway(blank());
+      if (nb.currentId == id) await nb.open(await nb.createPage());
+      nb.syncHook = (point, path) => point == 'open-read' ? back.future : Future.value();
+    });
+    await shown(t, nb, size: const Size(390, 844), text: 2);
+    await t.runAsync(() async {
+      opening = nb.open(id);
+      await realIoUntil(() => nb.slowOpening != null, 'the open to be slow');
+    });
+    await t.pump();
+    final says = find.byKey(const ValueKey('page-still-loading'));
+    expect(says, findsOneWidget);
+    expect(t.widget<Text>(says).data, contains("still loading: its drive isn't responding"));
+    expect(t.takeException(), isNull);
+    expect(find.byKey(const ValueKey('page-canvas-slot')), findsNothing);
+    await t.runAsync(() async {
+      back.complete();
+      await opening;
+    });
+    await t.pump();
+    expect(says, findsNothing);
+    expect(find.byKey(const ValueKey('page-canvas-slot')), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('the notice at quit names the page, not its file', (t) async {
     late Notebook nb;
     late String row;

@@ -788,6 +788,28 @@ class _HomeState extends State<Home> {
       ReadOnlyBanner(key: const ValueKey('read-only-banner'), reason: notebook.readOnlyReason!),
   ];
 
+  // No page is on screen: one is being opened. When that takes long, its folder
+  // doesn't answer, and an empty window would pass for an empty page.
+  Widget _opening(NotedMetrics m) {
+    final title = notebook.slowOpening;
+    if (title == null) return const CircularProgressIndicator();
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(m.space6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const CircularProgressIndicator(),
+          SizedBox(height: m.space4),
+          Text(
+            '"$title" is still loading: its drive isn\'t responding. The page opens when the drive answers.',
+            key: const ValueKey('page-still-loading'),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    );
+  }
+
   // "Binder / Page", or "Pages / Page" for a standalone page.
   // Kept edits of a page that isn't listed name the place they belong to.
   String _breadcrumb(String pageId) {
@@ -950,7 +972,7 @@ class _HomeState extends State<Home> {
                       narrow,
                       m,
                       notebook.loadError == null
-                          ? Center(child: notebook.checkingICloud ? const Text(CloudFolderTexts.checking, key: ValueKey('checking-icloud')) : const CircularProgressIndicator())
+                          ? Center(child: notebook.checkingICloud ? const Text(CloudFolderTexts.checking, key: ValueKey('checking-icloud')) : _opening(m))
                           : LoadErrorView(
                               error: notebook.loadError!,
                               stillLoading: notebook.loadRunning,

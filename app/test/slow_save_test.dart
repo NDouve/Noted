@@ -996,7 +996,89 @@ void main() {
     }
   }
 
-  Matcher refused() => throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'Noted is still trying to save this page, so nothing was discarded. Try again later.'));
+  // Recovery's folder hangs too, from its next write until the completer ends.
+  Completer<void> recoveryHangs(Notebook nb) {
+    final back = Completer<void>();
+    nb.recoveryStoreForTest!.hook = (point) async {
+      if (point == 'write') await back.future;
+    };
+    return back;
+  }
+
+  test('neither the page folder nor recovery answers: after 3 seconds the bar says that the edits are in this window only, and that they are kept once they are', () => clock.run(() async {
+    final nb = await begin(Stop.write);
+    final back = recoveryHangs(nb);
+    nb.current!.insertBox(word(0));
+    final typed = clock.now;
+    while (!nb.trouble.isTrouble && clock.now - typed < const Duration(seconds: 20)) {
+      await clock.forward(const Duration(milliseconds: 250), () => realIoPause(20));
+    }
+    expect(clock.now - typed, lessThanOrEqualTo(const Duration(seconds: 4)));
+    expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, false));
+    expect(kept(0), isFalse, reason: 'set-up: it is nowhere');
+    back.complete();
+    await realIoUntil(() => nb.trouble.kept == true, 'the bar to say that they are kept');
+    expect(kept(0), isTrue);
+    goOn();
+    await clock.forward(const Duration(minutes: 1), ioOf(nb));
+    await expectLandedOnce(nb, 1);
+    expect(nb.trouble.isTrouble, isFalse);
+  }));
+
+  test('recovery stops answering after the first edits were kept: the bar no longer says that all are', () => clock.run(() async {
+    final nb = await begin(Stop.write);
+    await type(nb, const Duration(seconds: 5));
+    expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, true), reason: 'set-up');
+    final back = recoveryHangs(nb);
+    nb.current!.insertBox(word(5));
+    await clock.forward(const Duration(milliseconds: 2500), () => realIoPause(20));
+    expect(kept(5), isFalse, reason: 'set-up');
+    expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, false));
+    back.complete();
+    await realIoUntil(() => nb.trouble.kept == true, 'the bar to say that they are kept');
+    expect(kept(5), isTrue);
+    goOn();
+    await clock.forward(const Duration(minutes: 1), ioOf(nb));
+    await expectLandedOnce(nb, 6);
+  }));
+
+  test('the page lands while recovery still does not answer: the bar goes', () => clock.run(() async {
+    final nb = await begin(Stop.write);
+    final back = recoveryHangs(nb);
+    nb.current!.insertBox(word(0));
+    await clock.forward(const Duration(seconds: 5), () => realIoPause(20));
+    expect(nb.trouble.kept, isFalse, reason: 'set-up');
+    goOn();
+    await realIoUntil(() => pageNow().contains('word 0.') && !nb.trouble.isTrouble, 'the page to land and the bar to go');
+    back.complete();
+    await clock.forward(const Duration(minutes: 1), ioOf(nb));
+    await expectLandedOnce(nb, 1);
+    expect(nb.trouble.isTrouble, isFalse);
+  }));
+
+  test('a page whose folder does not answer: after 3 seconds Noted says that it is loading, with no page to type into, until it opens', () => clock.run(() async {
+    final nb = await begin(null);
+    final other = await nb.createPage();
+    await nb.open(other);
+    final back = Completer<void>();
+    nb.syncHook = (point, path) => point == 'open-read' ? back.future : Future.value();
+    final opening = nb.open(id);
+    await realIoUntil(() => nb.current == null, 'the other page to close');
+    expect(nb.slowOpening, isNull);
+    var told = 0;
+    nb.addListener(() => told++);
+    await clock.forward(const Duration(seconds: 4), () => realIoPause(20));
+    expect(nb.slowOpening, isNotNull);
+    expect(told, greaterThan(0));
+    expect(nb.current, isNull);
+    back.complete();
+    expect(await ended(nb, opening), isNull);
+    expect(nb.slowOpening, isNull);
+    expect((nb.currentId, nb.current!.readOnly), (id, false));
+    expect(writePage(nb.current!.page), contains('word 99.'));
+  }));
+
+  final refusal = isA<NotebookException>().having((e) => e.message, 'message', 'Noted is still trying to save this page, so nothing was discarded. Try again later.');
 
   for (final stop in Stop.values) {
     test('Discard changes while a save does not return from the ${stop.name}: refused at once, and nothing is discarded; once the save has failed it discards', () => clock.run(() async {
@@ -1004,7 +1086,10 @@ void main() {
       await type(nb, const Duration(seconds: 5));
       expect(nb.trouble.kind, TroubleKind.failing, reason: 'set-up');
       final page = nb.current, at = clock.now;
-      await expectLater(nb.discardChanges(), refused());
+      Object? said;
+      unawaited(nb.discardChanges().then((_) => said = 'discarded', onError: (Object e) => said = e));
+      await realIoUntil(() => said != null, 'an answer without the drive');
+      expect(said, refusal);
       expect(clock.now, at, reason: 'at once');
       expect((nb.current, nb.current!.readOnly), (page, false));
       expect(writePage(nb.current!.page), contains('word 4.'));
@@ -1042,9 +1127,11 @@ void main() {
     unawaited(nb.retrySave());
     await realIoUntil(() => store.waiting > 0, 'the save to stop');
     final discarding = nb.discardChanges();
-    final told = expectLater(discarding, refused());
+    Object? said;
+    unawaited(discarding.then((_) => said = 'discarded', onError: (Object e) => said = e));
     await clock.forward(const Duration(milliseconds: 3200), ioOf(nb));
-    await told;
+    await realIoUntil(() => said != null, 'an answer without the drive');
+    expect(said, refusal);
     expect(nb.current!.readOnly, isFalse);
     expect(writePage(nb.current!.page), contains('word 0.'));
     expect(kept(0), isTrue);

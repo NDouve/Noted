@@ -364,6 +364,7 @@ class TroubleState {
     this.canDiscardKept = false,
     this.canSaveCopy = true,
     this.apart = false,
+    this.kept,
   });
 
   static const saved = TroubleState(TroubleKind.saved);
@@ -387,6 +388,10 @@ class TroubleState {
   /// A preview of edits that wait for another page than the listed one.
   final bool apart;
 
+  /// Whether what the page holds is in recovery ([TroubleKind.failing]): true once
+  /// it is, false while it is not yet, null when nothing was said about it.
+  final bool? kept;
+
   bool get isTrouble => kind != TroubleKind.saved;
 
   @override
@@ -398,11 +403,12 @@ class TroubleState {
       other.advice == advice &&
       other.canDiscardKept == canDiscardKept &&
       other.apart == apart &&
+      other.kept == kept &&
       other.title == title;
 
   @override
   int get hashCode =>
-      Object.hash(kind, pageId, reason, advice, canDiscardKept, apart, title);
+      Object.hash(kind, pageId, reason, advice, canDiscardKept, apart, kept, title);
 }
 
 /// A question the notebook asks the user, answered by the window.

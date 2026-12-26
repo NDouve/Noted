@@ -24,7 +24,7 @@ class StatusStrip extends StatelessWidget {
     final t = nb.trouble;
     if (t.isTrouble) {
       return switch (t.kind) {
-        TroubleKind.failing => "Couldn't save this page",
+        TroubleKind.failing => t.kept == false ? 'Changes exist only on screen' : "Couldn't save this page",
         TroubleKind.recoveryFailing => 'Changes exist only on screen',
         TroubleKind.preview => "Kept changes haven't been saved to this page",
         TroubleKind.saved => null,

@@ -201,7 +201,17 @@ void main() {
     );
   });
 
-  const failing = TroubleState(TroubleKind.failing, pageId: 'p', title: 'T', reason: "the drive isn't responding");
+  const failing = TroubleState(TroubleKind.failing, pageId: 'p', title: 'T', reason: "the drive isn't responding", kept: true);
+
+  testWidgets('the bar says of edits that are not kept that they are in this window only, and nothing when it does not know', (tester) async {
+    for (final (kept, says) in [(false, ' Your latest changes are in this window only: keep Noted open. Noted keeps trying to save them.'), (null, '')]) {
+      final nb = _Troubled(TroubleState(TroubleKind.failing, pageId: 'p', title: 'T', reason: "the drive isn't responding", kept: kept));
+      await tester.pumpWidget(host(SaveTroubleBar(notebook: nb)));
+      expect(find.text("Couldn't save this page: the drive isn't responding.$says"), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      nb.dispose();
+    }
+  });
 
   testWidgets('the bar says that the changes are kept, and Retry that it is trying and what came of it', (tester) async {
     final nb = _Troubled(failing);
