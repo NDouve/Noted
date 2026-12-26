@@ -16,6 +16,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/io_trace.dart' show IoTrace, TracingFile;
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/trouble_world.dart';
 
 // New edits kept for recovery while the page folder's drive has stopped
@@ -368,7 +369,7 @@ void main() {
     expect((await nb.keepClosedForTest(typed(disk, 'typed words'), disk, w.pages.path)).kind, KeepKind.kept);
     final here = [
       for (final t in kept())
-        if ((jsonDecode(t) as Map)['folder'] == w.pages.path) t,
+        if (samePath((jsonDecode(t) as Map)['folder'] as String, w.pages.path)) t,
     ];
     for (final n in [0, 1]) {
       expect(here.any((t) => t.contains(base64Encode(utf8.encode('the bytes of file $n of disk')))), isTrue, reason: 'file $n');
@@ -837,7 +838,7 @@ void main() {
           if (point != 'verify') throw accessDenied();
           // The copy that was just written.
           for (final f in w.rec.listSync().whereType<File>()) {
-            if (f.path.endsWith('.entry') && (jsonDecode(f.readAsStringSync()) as Map)['folder'] == w.pages.path) f.deleteSync();
+            if (f.path.endsWith('.entry') && samePath((jsonDecode(f.readAsStringSync()) as Map)['folder'] as String, w.pages.path)) f.deleteSync();
           }
         });
         await nb.recoverNowForTest();
@@ -884,7 +885,7 @@ void main() {
           }
           final listed = (await rec.transaction((tx) => tx.list())).entries;
           expect(listed, hasLength(2));
-          found = (listed.first.folder == at.path) == editsFirst;
+          found = samePath(listed.first.folder, at.path) == editsFirst;
           if (!found) {
             for (final e in listed) {
               e.file.deleteSync();
@@ -1033,7 +1034,7 @@ base class _HungFolder extends IOOverrides {
 
   static final IOOverrides _plain = _Plain();
   T _past<T>(T Function() f) => IOOverrides.runWithIOOverrides(f, _plain);
-  bool _stuck(String p) => hung && p.replaceAll('\\', '/').startsWith(folder.replaceAll('\\', '/'));
+  bool _stuck(String p) => hung && pathKey(p).startsWith(pathKey(folder));
 
   Future<T> never<T>() {
     clock.pass(const Duration(milliseconds: 2600));

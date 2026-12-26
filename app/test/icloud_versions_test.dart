@@ -19,6 +19,7 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublish
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/icloud_world.dart';
 import 'support/lost_publish.dart';
+import 'support/same_path.dart';
 import 'support/scripted_coordinator.dart';
 
 void main() {
@@ -33,7 +34,6 @@ void main() {
   tearDown(() => w.dispose());
 
   List<int> b(String s) => utf8.encode(s);
-  String slashes(String s) => s.replaceAll(r'\', '/');
   String h8(String s) => contentHash(b(s)).substring(0, 8);
   String h16(String s) => contentHash(b(s)).substring(0, 16);
   List<String> temps() => [for (final n in w.names()) if (n.contains('.noted-version-')) n];
@@ -60,7 +60,7 @@ void main() {
       expect(seen.single, matches(RegExp(r'[\\/]\.p1\.canvas\.noted-version-[0-9a-f]{16}\.tmp$')));
       expect(File(seen.single).parent.path, w.drive.path, reason: 'the temp is in the target\'s own folder');
       expect(temps(), isEmpty);
-      expect(landed.single.published.map(slashes), [slashes(w.path('p1-icloud-${h8('theirs')}.canvas'))]);
+      expect(landed.single.published.map(pathKey), [pathKey(w.path('p1-icloud-${h8('theirs')}.canvas'))]);
       expect(landed.single.resolved, 1);
       expect(channel.methods, isNot(contains('removeOtherVersions')));
       expect(f.versionIssues, isEmpty);
@@ -586,11 +586,11 @@ void main() {
       expect(channel.callsOf('coordinate').length, before + 1, reason: 'one call');
       final intents = channel.intentsById.values.last;
       expect(
-        [for (final i in intents) '${i['kind']} ${slashes('${i['path']}')}'],
+        [for (final i in intents) '${i['kind']} ${pathKey('${i['path']}')}'],
         unorderedEquals([
-          'write ${slashes(w.drive.path)}',
-          'move ${slashes(left.path)}',
-          'move ${slashes(other.path)}',
+          'write ${pathKey(w.drive.path)}',
+          'move ${pathKey(left.path)}',
+          'move ${pathKey(other.path)}',
         ]),
       );
       expect(left.existsSync() && other.existsSync(), isTrue, reason: 'nothing consumed, the leftover without versions too');
@@ -944,7 +944,7 @@ void main() {
       f.dispose();
       final g = await w.relaunched();
       await g.landAllVersions();
-      expect(slashes(g.versionIssues.single.path), slashes(other.path));
+      expect(pathKey(g.versionIssues.single.path), pathKey(other.path));
       expect(other.existsSync(), isTrue);
     });
 

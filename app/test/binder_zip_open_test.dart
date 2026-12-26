@@ -20,6 +20,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/crafted_zip.dart';
 import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 
 const String _pageA = 'a1b2c3d4e5f60718';
 const String _pageB = 'b1b2c3d4e5f60718';
@@ -347,7 +348,7 @@ void main() {
       test('a rename that ${lost.name} and ${saysTaken ? 'says taken' : 'fails'}: one folder, or told', () async {
         final nb = await started();
         final moves = loseNextMove(
-          (to) => to == '${parent.path}${sep}Shared',
+          isAt('${parent.path}${sep}Shared'),
           lost,
           saysTaken: saysTaken,
           replace: (to) {

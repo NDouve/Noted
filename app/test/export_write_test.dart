@@ -20,6 +20,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 
 import 'support/held_file.dart';
+import 'support/same_path.dart';
 
 Uint8List b(String s) => Uint8List.fromList(s.codeUnits);
 
@@ -413,7 +414,7 @@ void main() {
       nonLinkPublisher = (from, to, hook, {retainLink = false}) {
         hook?.call();
         // The first call, for the taken name, is not the replace's.
-        final file = asked.isNotEmpty && to == target && !from.contains('.cas-');
+        final file = asked.isNotEmpty && samePath(to, target) && !from.contains('.cas-');
         if (file) publishes++;
         if (File(to).existsSync()) return false;
         File(from).renameSync(to);
