@@ -3590,64 +3590,103 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }.length;
   }
 
-  // Where the binders were that were taken out of the list, by binder id: one of
-  // them opened from another folder was renamed or moved outside Noted.
-  final Map<String, String> _goneBinders = {};
-
   // The binder that an entry was kept for, by generation, noted when that binder
   // is taken out of the list. An entry itself names only its folder, so after a
-  // restart this isn't known.
-  final Map<String, ({String id, String title})> _keptForBinder = {};
+  // restart this isn't known. [either]: the folder was shown as holding another
+  // binder then, and gets the edits too if it is added again (0184).
+  final Map<String, ({String id, String title, bool either})> _keptForBinder = {};
 
-  // The titles of the binders in [_goneBinders], also once they are listed again.
+  // The titles of the binders taken out of the list, by binder id.
   final Map<String, String> _goneTitles = {};
 
   // The edits kept for the folder [key] so far are those of binder [id], unless
   // they are another one's.
-  void _noteKeptFor(String key, String id) {
+  void _noteKeptFor(String key, String id, {bool either = false}) {
     for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[]) {
-      if (_key(e.folder) == key) _keptForBinder.putIfAbsent(e.gen, () => (id: id, title: _goneTitles[id] ?? _folderName(e.folder)));
+      if (_key(e.folder) != key || !(_keptForBinder[e.gen]?.either ?? true)) continue;
+      _keptForBinder[e.gen] = (id: id, title: _goneTitles[id] ?? _folderName(e.folder), either: either);
     }
   }
 
   // The binder that [e] was kept for, when its folder now holds another one: the
   // edits never go into that.
-  ({String id, String title})? _otherBinderOf(RecoveryEntry e) {
+  ({String id, String title, bool either})? _otherBinderOf(RecoveryEntry e) {
     final of = _keptForBinder[e.gen], now = _binderIds[_key(e.folder)];
-    return of == null || now == null || now == of.id ? null : of;
+    return of == null || of.either || now == null || now == of.id ? null : of;
   }
 
-  // The kept changes of binder folder [from], which is gone, go to [to], where
-  // that binder is now (told by its id): they are saved there once it is opened.
-  // What can't follow stays kept for [from]. The folder above [from] must be
-  // there: on a drive that is taken out, [from] may still hold the binder, and
-  // [to] is then a copy.
-  Future<void> _keptFollow(String from, String to) async {
-    final rec = _recovery;
-    if (rec == null || _lockProblem() != null || _key(from) == _key(to)) return;
-    final key = _key(from), above = File(from).parent.path;
-    if (!rec.indexEntries.any((e) => _key(e.folder) == key)) return;
-    final gone = await rec.transaction(
-      (tx) => tx.looks.soon(
-        above,
-        leaveSaveLimit ~/ 2,
-        () async =>
-            await FileSystemEntity.type(above) == FileSystemEntityType.directory &&
-            await FileSystemEntity.type(from, followLinks: false) == FileSystemEntityType.notFound,
-      ),
-    );
-    final here = [for (final e in rec.indexEntries) if (_key(e.folder) == key) e];
-    // Another binder is in the old folder now: only the edits kept for this one go.
-    final id = _binderIds[_key(to)];
-    final others = {for (final e in here) if (_otherBinderOf(e) == null || _otherBinderOf(e)?.id != id) e.pageId};
-    final ids = {for (final e in here) if (gone == true || !others.contains(e.pageId)) e.pageId};
-    for (final id in ids) {
-      try {
-        final keys = await _rekeyBegin([id], storeFactory(Directory(from)), storeFactory(Directory(to)), from, to);
-        await _settleRekeys(keys, {id});
-      } on Object catch (e) {
-        debugPrint('Taking the kept changes of page $id to $to failed: $e');
+  // The id of the binder that [e] was kept for, when that was taken out of the
+  // list since the start.
+  String? _keptForId(RecoveryEntry e) => _keptForBinder[e.gen]?.id ?? _removedIds[_key(e.folder)];
+
+  // The kept changes of each binder that is open from another folder than the one
+  // they were kept for go there ([_keptFollow]); only those of the binder at
+  // [onlyLoc] if given.
+  Future<void> _keptFollowOpen(RecoveryStore rec, String? onlyLoc) async {
+    for (final b in _binders.values.toList()) {
+      final id = _binderIds[_key(b.path)];
+      if (id == null || !b.available || _isLocked(b.path) || (onlyLoc != null && b.path != onlyLoc)) continue;
+      final from = {
+        for (final e in rec.indexEntries)
+          if (_keptForId(e) == id && _key(e.folder) != _key(b.path)) _key(e.folder): e.folder,
+      };
+      for (final f in from.values) {
+        if (_disposed || !identical(_binders[b.path], b)) return;
+        await _keptFollow(f, b.path);
       }
+    }
+  }
+
+  // The folders whose kept changes are being taken elsewhere.
+  final Set<String> _following = {};
+
+  // The changes kept for a binder in folder [from], which doesn't hold it any
+  // more (it is gone, or holds another binder), go to [to], where that binder is
+  // now (told by its id): they are saved there once it is opened. What can't
+  // follow stays kept for [from]. The folder above [from] must be there: on a
+  // drive that is taken out, [from] may still hold the binder, and [to] is then a
+  // copy.
+  Future<void> _keptFollow(String from, String to) async {
+    final rec = _recovery, id = _binderIds[_key(to)] ?? _removedIds[_key(from)];
+    if (rec == null || id == null || _lockProblem() != null || _key(from) == _key(to)) return;
+    final key = _key(from), above = File(from).parent.path;
+    if (!rec.indexEntries.any((e) => _key(e.folder) == key && _keptForId(e) == id) || !_following.add(key)) return;
+    try {
+      final gone = await rec.transaction(
+        (tx) => tx.looks.soon(
+          above,
+          leaveSaveLimit ~/ 2,
+          () async =>
+              await FileSystemEntity.type(above) == FileSystemEntityType.directory &&
+              await FileSystemEntity.type(from, followLinks: false) == FileSystemEntityType.notFound,
+        ),
+      );
+      if (gone == null || (!gone && !await _holdsOtherBinder(from, id)) || _disposed) return;
+      final here = [for (final e in rec.indexEntries) if (_key(e.folder) == key) e];
+      // The entries of a page go together, so only when all are this binder's.
+      final others = {for (final e in here) if (_keptForId(e) != id) e.pageId};
+      for (final page in {for (final e in here) if (!others.contains(e.pageId) && !_isBusy(e.pageId)) e.pageId}) {
+        try {
+          final keys = await _rekeyBegin([page], storeFactory(Directory(from)), storeFactory(Directory(to)), from, to);
+          await _settleRekeys(keys, {page});
+        } on Object catch (e) {
+          debugPrint('Taking the kept changes of page $page to $to failed: $e');
+        }
+      }
+    } finally {
+      _following.remove(key);
+    }
+  }
+
+  // Whether the binder file in [folder] is known to be another binder's than [id]:
+  // not when there is none, or it can't be read now.
+  Future<bool> _holdsOtherBinder(String folder, String id) async {
+    final text = (await _readBinderText(_binderStore(Directory(folder)).file)).text;
+    if (text == null) return false;
+    try {
+      return Binder.parse(text).id != id;
+    } on BinderFormatException {
+      return false;
     }
   }
 
@@ -10877,7 +10916,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (now != null && now.available && !_isLocked(path)) {
         await _mergePendingCopies(inQueue: true);
         if (!_disposed && _binders[path] == now && now.available) _usableAgain(path);
-        if (_goneBinders.remove(now.binder?.id) case final was?) await _keptFollow(was, path);
         if (!_disposed && _binders[path] == now && now.available) await _recoverPending(onlyLoc: path);
       }
       return (section: _binders[path] ?? section, added: true, wasRemoved: wasRemoved, refused: null);
@@ -12230,13 +12268,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _rebuildTree();
     _syncWatchers();
     if (goneId != null) {
-      _goneBinders[goneId] = path;
       _goneTitles[goneId] = section.title;
-      if (shownOther) {
-        _removedIds.remove(_key(path));
-      } else {
-        _noteKeptFor(_key(path), goneId);
-      }
+      if (shownOther) _removedIds.remove(_key(path));
+      _noteKeptFor(_key(path), goneId, either: shownOther);
     }
     if (movedTo != null) await _keptFollow(path, movedTo);
     await _saveSettings();
@@ -20107,10 +20141,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     };
     if (away && listed != null && !_pullOnly(loc ?? e.folder) && isKeptEdit(e) && !_superseded.containsKey(e.gen)) {
       _saidApart.add(key);
-      _replayProblems[key] = (path: _entryPath(e), why: _apartWhy(loc ?? e.folder, listed, loc == null ? 'is not in the sidebar. If its folder is still there, add it again to save them there; if not, select this row to read them and save a copy elsewhere' : "isn't available"), line: null, transient: true);
+      _replayProblems[key] = (path: _entryPath(e), why: _apartWhy(loc ?? e.folder, listed, loc == null ? _notInSidebar(e) : "isn't available"), line: null, transient: true);
     } else if (_saidApart.remove(key)) {
       _replayProblems.remove(key);
     }
+  }
+
+  // Opening the binder saves the edits wherever it is now, while it is known.
+  String _notInSidebar(RecoveryEntry e) {
+    final of = _keptForBinder[e.gen];
+    if (of != null && _binderIds.containsValue(of.id)) {
+      // Not followed ([_keptFollow]): both folders may hold it.
+      return 'is not in the sidebar. The binder ${of.title} is open from another folder, but this one holds it too or '
+          "can't be read now. To save them here, remove that binder from the sidebar and open this folder; or select "
+          'this row to read them and save a copy elsewhere';
+    }
+    final how = of == null
+        ? 'If its folder is still there, add it again to save them there'
+        : 'If you still have the binder ${of.title}, open it from the folder it is in now to save them there';
+    return 'is not in the sidebar. $how; if not, select this row to read them and save a copy elsewhere';
   }
 
   String _apartWhy(String loc, String listed, String state) =>
@@ -20305,6 +20354,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (rec.landedEntries.isNotEmpty) {
       await _deleteGens(rec, [for (final e in rec.landedEntries) e.gen], null);
     }
+    await _keptFollowOpen(rec, onlyLoc);
     // Entries under a key other than the one their page is listed in go
     // first (3.7: the duplicate is dropped while the other key still exists, or
     // re-keyed), then the rest; a second round takes what re-keying wrote.

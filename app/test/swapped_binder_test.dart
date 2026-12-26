@@ -143,6 +143,70 @@ void main() {
     expect(inFolder(work, box), isFalse);
   });
 
+  for (final (what, thenOther, shown) in [('only its own binder', false, false), ('its own binder, then the other one', true, false), ('its own binder, after the swap was shown,', false, true)]) {
+    test('removed after the swap, then $what opened where it is now: the kept box is saved there', () async {
+      final box = boxThenSwap();
+      // Changed there meanwhile: both changes are in it afterwards.
+      final file = File('$far/$page.canvas'), theirs = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(theirs.withMeta(theirs.meta.withTitle('Theirs'))));
+      if (shown) {
+        await nb.checkBinderFile('$work/$binderFileName');
+        await nb.afterHoldForTest(work);
+        expect(nb.binders.single.hold, BinderHold.otherBinder, reason: 'set-up');
+      }
+      await nb.removeBinder(nb.binders.single.path);
+      expect(await isKept(box), isTrue, reason: 'set-up');
+      await nb.addBinder(far);
+      if (thenOther) await nb.addBinder(work);
+      await nb.recoverNowForTest();
+      await nb.flush();
+      expect(inFolder(far, box), isTrue, reason: 'the edits are not in their own binder');
+      expect(readPage(file.readAsStringSync()).meta.title, 'Theirs');
+      expect(inFolder(work, box), isFalse);
+      expect(await isKept(box), isFalse);
+      expect(nb.recoveryDamaged, isEmpty);
+    });
+  }
+
+  test('its own binder opened from a copy while the old folder still holds it: nothing moves, and the row says so', () async {
+    final box = nb.current!.createBoxAt(const Bounds(40, 40, 0, 0)).id;
+    final file = File('$work/$binderFileName'), own = file.readAsStringSync();
+    file.writeAsStringSync('{ not json');
+    await nb.removeBinder(nb.binders.single.path); // the box is kept
+    file.writeAsStringSync(own);
+    Directory(far).createSync();
+    for (final f in Directory(work).listSync().whereType<File>()) {
+      f.copySync('$far/${f.uri.pathSegments.last}');
+    }
+    await nb.addBinder(far);
+    await nb.recoverNowForTest();
+    expect(inFolder(far, box), isFalse);
+    expect(await isKept(box), isTrue);
+    expect(nb.recoveryDamaged.single.reason, contains('To save them here, remove that binder from the sidebar and open this folder'));
+    // What it says works.
+    await nb.removeBinder(nb.binders.single.path);
+    await nb.addBinder(work);
+    await nb.recoverNowForTest();
+    await nb.flush();
+    expect(inFolder(work, box), isTrue);
+    expect(inFolder(far, box), isFalse);
+  });
+
+  test('its own binder opened while the old folder can not be told: the box is saved there once it can', () async {
+    final box = boxThenSwap();
+    final file = File('$work/$binderFileName'), other = file.readAsStringSync();
+    await nb.removeBinder(nb.binders.single.path);
+    file.writeAsStringSync('{ not json');
+    await nb.addBinder(far);
+    await nb.recoverNowForTest();
+    expect(inFolder(far, box), isFalse, reason: 'the first folder may still hold the binder');
+    expect(await isKept(box), isTrue);
+    file.writeAsStringSync(other);
+    await nb.recoverNowForTest();
+    await nb.flush();
+    expect(inFolder(far, box), isTrue);
+  });
+
   test('a removed binder whose file was made again: its row opens the kept box, to save a copy in the folder', () async {
     final box = nb.current!.createBoxAt(const Bounds(40, 40, 0, 0)).id;
     File('$work/$binderFileName').writeAsStringSync(Binder.create(title: 'Work', color: binderPalette[2]).write());
@@ -336,6 +400,21 @@ Future<void> _randomSwaps(int seed) async {
         Directory('${root.path}/spare/$other').renameSync('$base/$a');
         onDisk[a] = other;
         trail.add('swap: $a->$z, binder $other at $a');
+      case 8: // a swap Noted hasn't seen, the binder removed, and opened where it is now
+        final here = [for (final s in nb!.binders) if (onDisk.containsKey(nameOf(s.path))) nameOf(s.path)];
+        final room = names.where((n) => !onDisk.containsKey(n)).toList();
+        if (here.isEmpty || spare.isEmpty || room.isEmpty) break;
+        final a = here[r.nextInt(here.length)], z = room[r.nextInt(room.length)], other = spare.removeLast();
+        final thenOther = r.nextBool();
+        Directory('$base/$a').renameSync('$base/$z');
+        onDisk[z] = onDisk.remove(a)!;
+        if (copies.remove(a)) copies.add(z);
+        Directory('${root.path}/spare/$other').renameSync('$base/$a');
+        onDisk[a] = other;
+        trail.add('swap: $a->$z, binder $other at $a; removed, $z opened${thenOther ? ', then $a' : ''}');
+        await guard('remove', () => remove('$base/$a'));
+        await guard('add', () => nb!.addBinder('$base/$z'));
+        if (thenOther) await guard('add', () => nb!.addBinder('$base/$a'));
       case 7: // a sync client's copy of a binder folder
         if (onDisk.isEmpty || r.nextInt(3) != 0) break;
         final a = onDisk.keys.elementAt(r.nextInt(onDisk.length));
@@ -386,9 +465,21 @@ Future<void> _randomSwaps(int seed) async {
       for (final f in Directory('${root.path}/rec').listSync(recursive: true).whereType<File>())
         String.fromCharCodes(f.readAsBytesSync()),
   ];
+  final kept = (await nb!.recoveryStoreForTest!.list()).entries;
+  // A folder that Noted has not looked at since a rename still shows its last binder.
+  bool seen(BinderSection s) => s.binder?.id == Binder.parse(File('${s.path}/$binderFileName').readAsStringSync()).id;
+  final open = {for (final s in nb!.binders) if (s.available && s.hold == null && seen(s)) onDisk[nameOf(s.path)]};
   final bad = <String>[];
   for (final MapEntry(key: id, value: (b, p)) in boxes.entries) {
     final at = found[id];
+    // Its own binder is open: the box is in it, or a row says that it waits.
+    if (open.contains(b) && !(at?.contains(b) ?? false)) {
+      for (final e in kept.where((e) => writePage(e.page).contains(id))) {
+        final said = nb!.recoveryDamaged.any((u) => nameOf(u.path).startsWith(e.pageId)) ||
+            nb!.trouble.isTrouble && nb!.trouble.pageId == e.pageId; // the open page: the bar says it
+        if (!said) bad.add('NOT SAID box ${id.substring(12)} of b$b, kept for ${nameOf(e.folder)}');
+      }
+    }
     if (at == null) {
       if (!keptText.any((t) => t.contains(id))) bad.add('LOST box ${id.substring(12)} of b$b');
     } else if (at.any((x) => x != b) && !promised.contains(id) || foundPage[id]!.any((x) => x != p)) {
