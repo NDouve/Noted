@@ -3,7 +3,7 @@
 Claude then reads the binders on your OneDrive that you allow it, from anywhere.
 
 You need:
-- a computer that stays on, with 64-bit Linux (Intel or AMD) and [Docker Engine 28 or later](https://docs.docker.com/engine/install/)
+- a computer that stays on, with 64-bit Linux (Intel or AMD) and [Docker Engine 28 or later](https://docs.docker.com/engine/install/) with its buildx plugin, and git
 - a Microsoft account whose OneDrive has your binders
 - a name in a domain of yours, such as `noted.example.com`. With Cloudflare Tunnel, the domain is at Cloudflare.
 
@@ -49,7 +49,7 @@ Your own proxy must lead the name to `http://127.0.0.1:8787` and pass the `Host`
 
 If it says that the port is used, choose another: `sudo deploy/noted install --change --port 8788`.
 
-A sender that is deliberately slow can take up the connector's connections, through the tunnel or your own proxy; its memory limit keeps that from the rest of the computer.
+A request whose content hasn't arrived whole within 30 seconds is answered with 408, and its connection is closed.
 
 Then look at every part:
 
@@ -90,7 +90,9 @@ This is for a personal OneDrive only.
    sudo deploy/noted filing-on
    ```
 
-4. In `https://noted.example.com/setup`, allow filing per binder.
+4. Open `https://noted.example.com/setup`. Under **Connections**, find Claude's card. At each binder it may file to, choose **read and file to its inbox** and press **Change**. What a binder gives new connections doesn't change the ones you have.
+
+Filing is on for the Microsoft account that passed the check. After signing in with another one, nothing is filed until you do steps 1 to 3 again.
 
 To stop: `sudo deploy/noted filing-off`.
 
@@ -108,4 +110,4 @@ To stop: `sudo deploy/noted filing-off`.
 
 A backup holds your OneDrive sign-in: whoever has it can read, change and delete all your files there.
 
-If a command was stopped halfway, or anything is off: `sudo deploy/noted install`.
+If a command was stopped halfway, or anything is off: `sudo deploy/noted install`. Do it too when the computer went off or restarted during a backup or an update: the connector may stay stopped until then.

@@ -299,7 +299,7 @@ A user saves a code in Noted under a name (an alias); the AI passes the name as 
 
 When two folders hold one binder, each connection keeps the one it was allowed in. A permission whose folder is gone gives nothing while several others hold the binder, and that connection then gets no page of any binder. While setup can't tell which of several folders a new permission is for, it names them and where each connection has the binder, and no other connection can be allowed it until one folder is left. The consent page allows no connection while such a permission is among those that new connections get. A permission for a folder whose binder file can't be read gives nothing until it can. A project phrase can be set as long as one of the folders can be read.
 
-**Filing** works for binders on a personal OneDrive, when the server is started with `--onedrive-filing`: see [Filing on OneDrive](#filing-on-onedrive). Otherwise no binder file is written, and `file_to_inbox` answers `not_filed` with the reason: for a binder folder of this computer, a work or school account, and without that option. The one exception is an `entry_id` that was filed to OneDrive before filing was switched off: it still answers `already_filed`, or `unknown` while it isn't known whether it landed. The AI's instructions, setup and the consent page say what this server can do now, apart from what you allowed.
+**Filing** works for binders on a personal OneDrive, when the server is started with `--onedrive-filing`: see [Filing on OneDrive](#filing-on-onedrive). Otherwise no binder file is written, and `file_to_inbox` answers `not_filed` with the reason: for a binder folder of this computer, a work or school account, without that option, and for another account than the one the option was given for. The one exception is an `entry_id` that was filed to OneDrive before filing was switched off: it still answers `already_filed`, or `unknown` while it isn't known whether it landed. The AI's instructions, setup and the consent page say what this server can do now, apart from what you allowed.
 
 ### Starting it
 
@@ -307,7 +307,7 @@ When two folders hold one binder, each connection keeps the one it was allowed i
 dart compile exe packages\noted_connector\bin\noted_connector.dart -o noted_connector.exe
 noted_connector init --data-dir DIR
 noted_connector --data-dir DIR --binder-root DIR --public-origin https://noted.example.com [--listen 127.0.0.1] [--port 8787]
-noted_connector --data-dir DIR --storage onedrive --public-origin https://noted.example.com [--onedrive-filing]   # NOTED_MS_CLIENT_ID is set
+noted_connector --data-dir DIR --storage onedrive --public-origin https://noted.example.com [--onedrive-filing [--onedrive-filing-account MARK]]   # NOTED_MS_CLIENT_ID is set
 noted_connector health [--port 8787]
 ```
 
@@ -345,6 +345,8 @@ In setup, choose OneDrive as the storage, sign in, then choose the binder folder
 
 `--onedrive-filing` is off by default, because Microsoft doesn't document every answer it relies on. Check them on your account first, from `packages/noted_connector`, with a scratch folder that has no `Inbox.md`: `dart run tool/graph_probe.dart "FOLDER"`. With `--data-dir DIR` before the folder it goes on only with the account that data folder is signed in to. It asks you to sign in and writes only that folder's `Inbox.md`, over nothing but its own. It can't delete a file, so near the end it asks you to delete and rename that one by hand. It stops at the first check that fails: leave filing off then.
 
+`--onedrive-filing-account MARK` keeps filing to the one account and drive that passed, looked at again right before each write, also after a new sign-in and a restart. MARK is a hash of the two, which `deploy/noted` keeps from the probe and always gives. Without it, filing is on for whichever personal account is signed in: run the probe again when you change the account.
+
 - **What is written.** Only the `Inbox.md` directly in the folder of a binder the connection may file to. Each filing reads it from OneDrive, adds one entry and replaces it only if it is still the version that was read, up to five times. A missing one is made first. Copies of it are never touched, and don't stop a filing.
 - **What is left alone**, with `not_filed`: an `Inbox.md` that isn't the binder's inbox (no header, and not chosen in Noted), of a newer Noted, not UTF-8, full (16 MB), not a file, or named in other case.
 - **The answers.** `filed` and `already_filed` are given only after the entry was seen in the file or its receipt says so. `not_filed` means nothing of it was or will be written. `unknown` means it may have been: the AI calls again with the same `entry_id`, which adds nothing twice. An entry that isn't in a file others have changed since stays `unknown`, and the user looks.
@@ -373,9 +375,9 @@ docker run -d --name noted --restart unless-stopped --stop-timeout 30 \
   noted_connector --data-dir /data --storage onedrive --public-origin https://noted.example.com --listen 0.0.0.0
 ```
 
-`--onedrive-filing` goes at the end.
+`--onedrive-filing`, and `--onedrive-filing-account MARK` with it, go at the end.
 
-It runs as user 10001, who owns the volume, and has no shell. The volume holds the connections, the refresh token and the copies in the clear. Whoever has it or a backup of it can read, change and delete everything in this OneDrive: keep it on a disk of the computer, and don't share it. For `replace-owner`, stop the container and run it as `init` above. A client that sends its request slowly keeps its connection, up to the container's memory; there is no time limit yet, behind a tunnel or another proxy.
+It runs as user 10001, who owns the volume, and has no shell. The volume holds the connections, the refresh token and the copies in the clear. Whoever has it or a backup of it can read, change and delete everything in this OneDrive: keep it on a disk of the computer, and don't share it. For `replace-owner`, stop the container and run it as `init` above. A request's body has 30 seconds to arrive whole, however it trickles; then the answer is 408 and the connection is closed.
 
 ### How it protects itself
 - **Tokens.** An access token lasts an hour, a code five minutes and one use. PKCE (S256) and the `resource` are required. A refresh gives a new pair; repeating the last refresh gives the same pair, and using an older one ends the connection's tokens. Only hashes are stored.
@@ -386,4 +388,4 @@ It runs as user 10001, who owns the volume, and has no shell. The volume holds t
 - **Project phrases** are worked out two at a time, connections taking turns; nothing is refused for coming often.
 - **A long answer** is cut to what Claude takes and names the boxes that are cut or missing, to be read with `read_box`. The rest of a single box that is too long can't be read here.
 
-Tests, in `packages/noted_connector/test`: `client_test.dart` runs a client from its first 401 to a filing and through a restart, `security_test.dart` the races and the search for secrets in every output, `invariant_test.dart` pins which library may open a socket or write a file, and `onedrive_test.dart` and `filing_test.dart` run against a fake Microsoft. `.github/scripts/connector_container.sh`, a CI job, runs `container_client.dart` against the container without a network. `deploy/deploy_test.sh` runs every command of `deploy/noted` against a fake `docker`, stopped at each step too, and `deploy/deploy_container.sh`, a CI job, against the real one.
+Tests, in `packages/noted_connector/test`: `client_test.dart` runs a client from its first 401 to a filing and through a restart, `security_test.dart` the races and the search for secrets in every output, `invariant_test.dart` pins which library may open a socket or write a file, and `onedrive_test.dart` and `filing_test.dart` run against a fake Microsoft. `slow_test.dart` sends bodies that never end. `.github/scripts/connector_container.sh`, a CI job, runs `container_client.dart` against the container without a network. `deploy/deploy_test.sh` runs every command of `deploy/noted` against a fake `docker`, stopped at each step too, and `deploy/deploy_container.sh`, a CI job, against the real one.

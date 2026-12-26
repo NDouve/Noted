@@ -32,7 +32,7 @@ void main() {
     await expectLater(world.step('refused', secret: first), throwsA(isA<Unexpected>()));
     await expectLater(world.step('read', secret: 'none'), throwsA(anything));
     await world.step('another-ai');
-    await world.step('file');
+    await world.step('file', secret: '${bench.ownerKey}\n$first');
 
     await bench.stop();
     forget(bench.dataPath);

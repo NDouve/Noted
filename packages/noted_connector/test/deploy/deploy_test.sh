@@ -584,7 +584,7 @@ account_changes() {
   says 'Filing is on.'
   sign_in bbbbbbbbbbbbbbbbbbbbbbbb
   noted check
-  refuses "Filing is on, but the probe hasn't passed for this Microsoft account. Switch it off: deploy/noted filing-off"
+  refuses "Filing is on, but the probe hasn't passed for this Microsoft account, so nothing is filed. Run the probe again, or: deploy/noted filing-off"
   noted filing-on
   refuses "Filing can't be switched on"
 }
@@ -1065,6 +1065,8 @@ docker_does_not_say() {
   cp -Rp "$T" "$ALL/not-said-0"
   for pattern in 'container inspect*' 'volume inspect*' 'image inspect*' '* inspect*'; do
     for command in "remove" "remove --volume $volume" update "restore $file" 'install --change --port 9000' backup install replace-owner; do
+      # These ask nothing about an image.
+      case "$pattern $command" in "image inspect* remove"*) continue ;; esac
       rm -rf "${T:?}"
       cp -Rp "$ALL/not-said-0" "$T"
       echo "$pattern|Error response from daemon: context deadline exceeded" > "$FAKE/fail"

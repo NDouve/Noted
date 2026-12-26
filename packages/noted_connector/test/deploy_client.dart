@@ -8,7 +8,8 @@
 //
 //   deploy_client world APP_ID       Stays. It is Microsoft at port 443.
 //   deploy_client do STEP [ARG]      Has the world do a step (World.step). A secret it
-//                                    needs comes from standard input.
+//                                    needs comes from standard input; `file` needs two,
+//                                    the owner key and the AI's token, a line each.
 //   deploy_client tunnel ...         As cloudflared is started: the public address.
 
 import 'dart:async';
@@ -73,7 +74,7 @@ final class World {
         await _press(owner, 'default', {'binder': 'b1', 'permission': 'read'});
         return await _ai(owner);
       case 'another-ai':
-        return await _ai(await _owner(secret));
+        return await _ai(await _owner(secret), name: 'Another AI');
       case 'read':
         final ai = Client(siteOf(''))..access = secret;
         final (status, _) = await ai.call('read_page', {'page_id': _page});
@@ -84,11 +85,18 @@ final class World {
         _must(a.status == 401, 'the token is refused (${a.status})');
         return '';
       case 'file':
-        final owner = await _owner(secret);
-        await _press(owner, 'default', {'binder': 'b1', 'permission': 'readAndFile'});
-        final ai = Client(owner.bench)..access = await _ai(owner);
+        // As deploy/README.md says it: a connection that may only read is given more.
+        final [key, token] = secret.split('\n');
+        final ai = Client(siteOf(''))..access = token;
+        final (before, _) = await ai.call('file_to_inbox', {'text': 'Too early.', 'entry_id': 'early'});
+        _must(before != 'filed', 'an AI that may only read files nothing');
+        final owner = await _owner(key);
+        // Its card in setup has its name.
+        final card = (await owner.page()).body.split('<section ').singleWhere((s) => s.contains('<h3>Claude Code</h3>'));
+        final id = RegExp('name="connection" value="([^"]+)"').firstMatch(card)![1]!;
+        await _press(owner, 'grant', {'connection': id, 'binder': 'b1', 'permission': 'readAndFile'});
         final (status, why) = await ai.call('file_to_inbox', {'text': 'Book the tram.', 'entry_id': 'e'});
-        _must(status == 'filed', 'an AI files to the inbox ($status $why)');
+        _must(status == 'filed', 'the AI files to the inbox ($status $why)');
         return '';
       // What the probe asks a person for.
       case 'delete':
@@ -131,10 +139,10 @@ final class World {
   }
 
   // A new AI that the owner allows, and that reads. Returns its token.
-  Future<String> _ai(Owner owner) async {
+  Future<String> _ai(Owner owner, {String name = 'Claude Code'}) async {
     const redirect = 'http://localhost/callback';
     final made = await owner.bench.postJson('/register', {
-      'client_name': 'Claude Code',
+      'client_name': name,
       'redirect_uris': [redirect],
     });
     _must(made.status == 201, 'the AI registers (${made.status})');

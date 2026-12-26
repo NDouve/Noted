@@ -6,8 +6,10 @@
 # One life of an installation of deploy/noted with a real Docker: each function real_*
 # goes on from the one before. Microsoft, the people and Cloudflare's program are
 # test/deploy_client.dart; nothing leaves this computer but what the two builds fetch.
-# For ci.yml's `connector-deploy` job; needs Docker, dart and openssl, and takes the
-# names "noted", "noted-next" and "noted-tunnel". From the root of the repository.
+# For ci.yml's `connector-deploy` job; needs Docker, dart and openssl. It takes the names
+# "noted", "noted-next" and "noted-tunnel", which must be free, and restarts Docker, so
+# nothing else may run in it. All it makes has the label $MINE, and it removes nothing
+# else. From the root of the repository.
 
 set -Eeuo pipefail
 umask 022
@@ -17,8 +19,14 @@ APP=11111111-2222-3333-4444-555555555555
 WRONG_APP=99999999-2222-3333-4444-555555555555
 # Of the form of a real one; it is nobody's.
 TOKEN=$(printf '{"a":"00000000000000000000000000000000","t":"00000000-0000-0000-0000-000000000001","s":"ZmFrZS10dW5uZWwtdG9rZW4tb2YtYS10ZXN0"}' | base64 -w 0)
-WORLD=noted-world
-WORLD_IMAGE=noted-world:test
+# This run, in the names and the label of what it makes.
+RUN=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+MINE=org.noted.test=$RUN
+OTHERS=org.noted.test.others=$RUN
+WORLD=noted-world-$RUN
+WORLD_IMAGE=noted-world:$RUN
+TAKER=noted-taker-$RUN
+REAL_TUNNEL=noted-cloudflared-$RUN
 WORK=$(mktemp -d)
 REPO=$WORK/repo
 DEPLOY=$REPO/packages/noted_connector/deploy
@@ -39,11 +47,17 @@ fail() {
 }
 trap 'fail "line $LINENO"' ERR
 
-clean() {
-  [ -z "$SAMPLER" ] || kill "$SAMPLER" 2> /dev/null || true
-  docker rm -f "$WORLD" noted noted-next noted-tunnel noted-taker noted-cloudflared > /dev/null 2>&1 || true
+clean() { # label
+  for c in $(docker ps -aq --filter "label=$1"); do docker rm -f "$c" > /dev/null 2>&1 || true; done
+  for v in $(docker volume ls -q --filter "label=$1"); do docker volume rm "$v" > /dev/null 2>&1 || true; done
+  for n in $(docker network ls -q --filter "label=$1"); do docker network rm "$n" > /dev/null 2>&1 || true; done
+  for i in $(docker image ls -q --filter "label=$1" | sort -u); do docker image rm -f "$i" > /dev/null 2>&1 || true; done
 }
-trap clean EXIT
+finish() {
+  [ -z "$SAMPLER" ] || kill "$SAMPLER" 2> /dev/null || true
+  clean "$MINE"
+  clean "$OTHERS"
+}
 
 setting() { sed -n "s/^$1=//p" "$STATE/deployment"; }
 
@@ -51,7 +65,7 @@ setting() { sed -n "s/^$1=//p" "$STATE/deployment"; }
 collect() {
   local all
   {
-    all=$(docker ps -aq)
+    all=$(docker ps -aq --filter "label=$MINE")
     # shellcheck disable=SC2086
     [ -z "$all" ] || docker inspect $all
     for c in noted noted-tunnel; do docker logs "$c" 2>&1 || true; done
@@ -88,7 +102,7 @@ world() {
 }
 start_world() {
   docker rm -f "$WORLD" > /dev/null 2>&1 || true
-  docker run -d --name "$WORLD" --restart unless-stopped --network "noted-$(setting id)" \
+  docker run -d --name "$WORLD" --label "$MINE" --restart unless-stopped --network "noted-$(setting id)" \
     --network-alias graph.microsoft.com --network-alias login.microsoftonline.com \
     "$WORLD_IMAGE" world "$APP" > /dev/null
   wait_for 'The world is there.' docker logs "$WORLD"
@@ -102,21 +116,53 @@ wait_for() { # text, command...
   done
   fail "no \"$text\" after $n seconds"
 }
-healthy() { wait_for healthy docker inspect -f '{{.State.Health.Status}}.' noted; }
+health() { docker inspect -f '{{.State.Health.Status}}' "$1"; }
+is_healthy() { [ "$(health "$1")" = healthy ]; }
+healthy() {
+  for _ in $(seq 1 60); do
+    if is_healthy noted; then return; fi
+    sleep 1
+  done
+  fail "its health is \"$(health noted)\""
+}
 reads() { world "$1" read; }
 id_of() { docker inspect -f '{{.Id}}' "$1"; }
 is_running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2> /dev/null)" = true ]; }
-data_volumes() { docker volume ls -q | grep -c '^noted-data-' || true; }
+data_volumes() { docker volume ls -q --filter "label=$MINE" --filter name=noted-data- | wc -l; }
+
+# Someone else's, with names like those of this test. They have to be there at the end.
+neighbours() {
+  printf 'FROM scratch\nLABEL %s\n' "$OTHERS" | docker build -q -t "noted-neighbour:$RUN" - > /dev/null
+  for c in noted-world noted-taker noted-cloudflared; do
+    docker create --name "$c" "noted-neighbour:$RUN" none > /dev/null || fail "There is a container \"$c\" already."
+  done
+  docker volume create --label "$OTHERS" noted-cloudflared > /dev/null
+  docker volume create --label "$OTHERS" noted-data-neighbour > /dev/null
+}
+real_neighbours() {
+  clean "$MINE"
+  for what in "ps -aq" 'volume ls -q' 'network ls -q' 'image ls -q'; do
+    # shellcheck disable=SC2086
+    [ -z "$(docker $what --filter "label=$MINE")" ] || fail "\"docker $what\" has something of this test"
+  done
+  for c in noted-world noted-taker noted-cloudflared; do docker rm "$c" > /dev/null || fail "$c is gone"; done
+  for v in noted-cloudflared noted-data-neighbour; do
+    [ "$(docker volume ls -q --filter "label=$OTHERS" --filter "name=$v")" = "$v" ] || fail "the volume $v is gone"
+    docker volume rm "$v" > /dev/null
+  done
+  docker image rm "noted-neighbour:$RUN" > /dev/null
+}
 
 setup() {
   [ -n "$DART" ] || fail 'No base image in the Dockerfile.'
+  docker ps -a --format '{{.Names}}' > "$WORK/taken"
   for c in noted noted-next noted-tunnel; do
-    if docker container inspect "$c" > /dev/null 2>&1; then
-      # Not this test's: it stays.
-      trap - EXIT
-      fail "There is a container \"$c\" already."
-    fi
+    # Not this test's: it stays.
+    if grep -qx "$c" "$WORK/taken"; then fail "There is a container \"$c\" already."; fi
   done
+  [ -z "$(docker ps -q)" ] || fail 'Other containers run, and this test restarts Docker.'
+  trap finish EXIT
+  neighbours
   mkdir -p "$WORK/home" "$WORK/bin" "$WORK/image"
   chmod 755 "$WORK"
   git archive --format=tar --prefix=repo/ HEAD | tar -xf - -C "$WORK"
@@ -131,18 +177,23 @@ setup() {
   openssl x509 -req -in "$WORK/bad.csr" -signkey "$WORK/image/bad.key" -days 2 -extfile "$WORK/names" -out "$WORK/image/bad.crt" 2> /dev/null
   dart compile exe packages/noted_connector/test/deploy_client.dart -o "$WORK/image/deploy_client" > /dev/null
   printf 'FROM %s\nCOPY deploy_client /deploy_client\nCOPY *.crt *.key /tls/\nRUN chmod 755 /deploy_client /tls && chmod 644 /tls/*\nENTRYPOINT ["/deploy_client"]\n' "$DART" > "$WORK/image/Dockerfile"
-  docker build -q -t "$WORLD_IMAGE" "$WORK/image"
+  docker build -q --label "$MINE" -t "$WORLD_IMAGE" "$WORK/image"
   docker run --rm --entrypoint cat "$WORLD_IMAGE" /etc/ssl/certs/ca-certificates.crt > "$WORK/bundle.crt"
   { echo; cat "$WORK/image/ca.crt"; } >> "$WORK/bundle.crt"
   chmod 644 "$WORK/bundle.crt"
 
   # The docker of deploy/noted: the real one, with the test's certificate among those
-  # that are trusted, and the stand-in for cloudflared. It notes every call.
+  # that are trusted, and the stand-in for cloudflared. It notes every call, and what is
+  # made has this test's label.
   cat > "$WORK/bin/docker" << END
 #!/bin/sh
 echo "\$*" >> '$WORK/calls'
-[ "\$1" = run ] || exec '$DOCKER' "\$@"
-shift
+case "\$1 \$2" in
+  'volume create' | 'network create') what=\$1; shift 2; exec '$DOCKER' "\$what" create --label '$MINE' "\$@" ;;
+  'build '*) shift; exec '$DOCKER' build --label '$MINE' "\$@" ;;
+  'run '*) shift ;;
+  *) exec '$DOCKER' "\$@" ;;
+esac
 case " \$* " in
   *' cloudflare/cloudflared:'*)
     for a; do
@@ -150,11 +201,11 @@ case " \$* " in
       case \$a in cloudflare/cloudflared:*) a=$WORLD_IMAGE ;; esac
       set -- "\$@" "\$a"
     done
-    exec '$DOCKER' run --user 65532:65532 --network-alias noted.example.com -e "STAND_IN=\$STAND_IN" "\$@"
+    exec '$DOCKER' run --label '$MINE' --user 65532:65532 --network-alias noted.example.com -e "STAND_IN=\$STAND_IN" "\$@"
     ;;
 esac
 [ ! -e '$WORK/slow' ] || sleep 3
-exec '$DOCKER' run -v '$WORK/bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro' "\$@"
+exec '$DOCKER' run --label '$MINE' -v '$WORK/bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro' "\$@"
 END
   chmod 755 "$WORK/bin/docker"
   : > "$WORK/calls"
@@ -163,6 +214,21 @@ END
   printf '%s\ndevice-secret\nrefresh-\ngraph-access-secret\n' "$TOKEN" > "$WORK/secrets"
   (while :; do ps -eo args; sleep 0.2; done >> "$WORK/processes") &
   SAMPLER=$!
+}
+
+# What deploy/noted and the fake docker of deploy_test.sh take Docker to say.
+real_docker_says() {
+  local none=noted-none-$RUN said
+  if said=$(docker image inspect "$none" 2>&1); then fail 'an image that isn'\''t there is there'; fi
+  case $said in *'No such image'*) ;; *) fail "of an image that isn't there Docker says: $said" ;; esac
+  docker run -d --name "$TAKER" --label "$MINE" --health-cmd false --health-interval 1s --health-retries 1 --entrypoint sleep "$WORLD_IMAGE" 600 > /dev/null
+  for _ in $(seq 1 30); do
+    [ "$(health "$TAKER")" != unhealthy ] || break
+    sleep 1
+  done
+  [ "$(health "$TAKER")" = unhealthy ] || fail 'the health check never failed'
+  if is_healthy "$TAKER"; then fail '"unhealthy" counts as healthy'; fi
+  docker rm -f "$TAKER" > /dev/null
 }
 
 real_install() {
@@ -214,6 +280,7 @@ real_again() {
   reads "$WORK/ai1"
 }
 
+# Before the probe has passed the AI only reads, and filing can't be switched on.
 real_filing_refused() {
   noted 1 filing-on
   says "Filing can't be switched on"
@@ -249,7 +316,9 @@ real_filing() {
   noted 0 check
   says 'Filing is on.'
   healthy
-  world "$WORK/owner.key" file
+  # As README.md says it: the connection that read until now is given more, and files.
+  cat "$WORK/owner.key" "$WORK/ai1" > "$WORK/owner-ai1"
+  world "$WORK/owner-ai1" file
   noted 0 filing-off
   reads "$WORK/ai1"
 }
@@ -388,21 +457,22 @@ real_reboot() {
 
 # The real one, with no network: it takes the options and can read the token.
 real_cloudflared() {
-  docker volume create noted-cloudflared > /dev/null
-  docker run --rm -i -v noted-cloudflared:/token "$DART" sh -c 'cat > /token/token && chmod 0400 /token/token && chown 65532:65532 /token/token' < <(printf '%s' "$TOKEN")
+  docker volume create --label "$MINE" "$REAL_TUNNEL" > /dev/null
+  docker run --rm -i --label "$MINE" -v "$REAL_TUNNEL:/token" "$DART" sh -c 'cat > /token/token && chmod 0400 /token/token && chown 65532:65532 /token/token' < <(printf '%s' "$TOKEN")
   (
     set +u
     # shellcheck source=/dev/null
     . "$DEPLOY/options.sh"
     # shellcheck disable=SC2034
-    NETWORK=none ID=test TUNNEL=noted-cloudflared TUNNEL_VOLUME=noted-cloudflared
+    NETWORK=none ID=test TUNNEL=$REAL_TUNNEL TUNNEL_VOLUME=$REAL_TUNNEL
+    docker() { command docker run --label "$MINE" "${@:2}"; }
     run_tunnel test > /dev/null
   )
-  wait_for 'tunnelID=00000000-0000-0000-0000-000000000001' docker logs noted-cloudflared
-  docker logs noted-cloudflared 2>&1 | tail -n 20
-  [ "$(docker inspect -f '{{.Config.User}}' noted-cloudflared)" = 65532:65532 ] || fail 'cloudflared has another user'
-  docker rm -f noted-cloudflared > /dev/null
-  docker volume rm noted-cloudflared > /dev/null
+  wait_for 'tunnelID=00000000-0000-0000-0000-000000000001' docker logs "$REAL_TUNNEL"
+  docker logs "$REAL_TUNNEL" 2>&1 | tail -n 20
+  [ "$(docker inspect -f '{{.Config.User}}' "$REAL_TUNNEL")" = 65532:65532 ] || fail 'cloudflared has another user'
+  docker rm -f "$REAL_TUNNEL" > /dev/null
+  docker volume rm "$REAL_TUNNEL" > /dev/null
 }
 
 real_secrets() {
@@ -430,17 +500,17 @@ real_remove() {
   if docker network inspect "noted-$(setting id)" > /dev/null 2>&1; then fail 'the network is left'; fi
   if docker volume inspect "noted-tunnel-$(setting id)" > /dev/null 2>&1; then fail 'the token is left'; fi
   [ "$(data_volumes)" = 3 ] || fail "$(data_volumes) volumes with data are left"
-  [ -z "$(docker image ls -q noted_connector)$(docker image ls -q noted_connector_tools)" ] || fail 'an image is left'
+  [ -z "$(docker image ls -q --filter "label=$MINE" noted_connector)$(docker image ls -q --filter "label=$MINE" noted_connector_tools)" ] || fail 'an image is left'
   [ -f "$BACKUP" ] || fail 'the backup is gone'
   noted 0 remove
   says 'Already removed.'
-  for volume in $(docker volume ls -q | grep '^noted-data-'); do noted 0 remove --volume "$volume"; done
+  for volume in $(docker volume ls -q --filter "label=$MINE" --filter name=noted-data-); do noted 0 remove --volume "$volume"; done
   [ "$(data_volumes)" = 0 ] || fail 'a volume is left'
 }
 
 real_port() {
   rm "$STATE/deployment"
-  docker run -d --name noted-taker -p 127.0.0.1:8788:9 --entrypoint sleep "$WORLD_IMAGE" 600 > /dev/null
+  docker run -d --name "$TAKER" --label "$MINE" -p 127.0.0.1:8788:9 --entrypoint sleep "$WORLD_IMAGE" 600 > /dev/null
   IN=$WORK/token
   noted 1 install --address "$ORIGIN" --app-id "$APP" --proxy tunnel --port 8788
   says 'Port 8788 is used by another program. Choose another: deploy/noted install --change --port PORT'
@@ -455,9 +525,10 @@ real_port() {
   noted 0 remove --volume "$(setting volume)"
 }
 
-for step in setup real_install real_wrong_app real_connect real_again real_filing_refused real_probe_other_account \
+for step in setup real_docker_says real_install real_wrong_app real_connect real_again real_filing_refused real_probe_other_account \
   real_filing real_tunnel_down real_wrong_host real_wrong_certificate real_backup real_interrupted real_update \
-  real_update_fails real_restore real_no_rights real_reboot real_cloudflared real_secrets real_remove real_port; do
+  real_update_fails real_restore real_no_rights real_reboot real_cloudflared real_secrets real_remove real_port \
+  real_neighbours; do
   NOW=$step
   since=$SECONDS
   echo "== $step"
