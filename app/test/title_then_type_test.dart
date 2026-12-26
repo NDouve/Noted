@@ -215,7 +215,13 @@ void main() {
 
   testWidgets('on a page with a box in the middle the note goes to a free place', (t) async {
     final w = await ShellWorld.open(t);
-    await w.addNote(t, 'a', 'note text', at: const Bounds(200, 0, 600, 600));
+    // Wide boxes from the middle of the view down: the free place is below the view.
+    final view = w.canvas(t).view!;
+    final area = t.getSize(find.byKey(PageCanvas.overlayKey));
+    final middle = view.toWorld(area.center(Offset.zero));
+    for (var i = 0; i < 16; i++) {
+      await w.addNote(t, 'a$i', 'note text', at: Bounds(middle.dx - 1000, middle.dy - 40 + i * 50, 2000, 40));
+    }
     await t.tap(title);
     await t.enterText(title, 'Named');
     await t.testTextInput.receiveAction(TextInputAction.done);
@@ -223,9 +229,11 @@ void main() {
     send(t, 'x');
     await w.settle(t);
     final boxes = [for (final n in w.nb.current!.page.nodes) n.bounds!.rect];
+    final shown = (Offset.zero & area).contains(w.canvas(t).view!.toScreen(boxes.last.topLeft));
     await w.close(t);
-    expect(boxes, hasLength(2));
-    expect(boxes[0].overlaps(boxes[1]), isFalse);
+    expect(boxes, hasLength(17));
+    expect(boxes.take(16).where(boxes.last.overlaps), isEmpty);
+    expect(shown, isTrue, reason: 'scrolled into view');
   });
 
   // What ends the state: after each, typed text makes no note.
