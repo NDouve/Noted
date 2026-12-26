@@ -414,8 +414,14 @@ void main() {
   );
 
   group('one dated ahead of the clock', () {
-    int inAnHour() =>
-        DateTime.now().add(const Duration(hours: 1)).microsecondsSinceEpoch;
+    // Windows' clock can give two calls the same time.
+    var last = 0;
+    int inAnHour() {
+      final at = DateTime.now()
+          .add(const Duration(hours: 1))
+          .microsecondsSinceEpoch;
+      return last = at > last ? at : last + 1;
+    }
 
     test('is listed once its file has stayed as it is', () async {
       page().writeAsStringSync(_old);
