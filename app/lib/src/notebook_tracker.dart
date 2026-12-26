@@ -551,17 +551,20 @@ extension NotebookTracker on Notebook {
     final have = _trackerBinders[binderPath];
     if (have != null && have.signature == signature()) {
       // The same files and pages as the last derivation: nothing is read. Only a
-      // merge the copies owe can still be done, judged by what that derivation
-      // read of the boxes (N-5: a record the cleanup drops is owed to nobody).
-      if (!merged.changed) return;
-      final cleaned = cleanTrackerProposals(merged.entries, now: now().millisecondsSinceEpoch, appliedAt: have.appliedAt);
+      // merge the copies owe can still be done, or an applied record that has
+      // expired since dropped, judged first by what that derivation read of the
+      // boxes (N-5: a record the cleanup drops is owed to nobody).
+      final at = now().millisecondsSinceEpoch;
+      if (!merged.changed && !_trackerDrops(fileEntries, have.appliedAt, at)) return;
+      final cleaned = cleanTrackerProposals(merged.entries, now: at, appliedAt: have.appliedAt);
       if (_sameRaws(cleaned, fileEntries)) return;
       final files = Object.hashAll([binder.write(), for (final l in copyEntries) for (final e in l) e.raw]);
       if (!force && _trackerLandRefused[binderPath] == files) return;
-      if (await _trackerLandMerge(s, binderPath, copyEntries, have.appliedAt)) {
+      final landed = await _trackerLandMerge(s, binderPath, copyEntries, boxes, have.appliedAt);
+      if (landed == true) {
         _trackerLandRefused.remove(binderPath);
         await _trackerRefreshNow(binderPath);
-      } else {
+      } else if (landed == false) {
         _trackerLandRefused[binderPath] = files;
       }
       return;
@@ -592,18 +595,21 @@ extension NotebookTracker on Notebook {
       // before these reads, so the next reading derives again.
       sig = after;
     }
-    // A merge is owed when the copies add something and the cleaned result
-    // differs from the file (N-5): a record the cleanup drops is not written back.
-    final cleaned = cleanTrackerProposals(merged.entries, now: now().millisecondsSinceEpoch, appliedAt: appliedAt);
-    final owed = merged.changed && !_sameRaws(cleaned, fileEntries);
+    // A write is owed when the copies add something and the cleaned result
+    // differs from the file (N-5: a record the cleanup drops is not written
+    // back), or an applied record of the file has expired (0262).
+    final at = now().millisecondsSinceEpoch;
+    final cleaned = cleanTrackerProposals(merged.entries, now: at, appliedAt: appliedAt);
+    final owed = (merged.changed || _trackerDrops(fileEntries, appliedAt, at)) && !_sameRaws(cleaned, fileEntries);
     if (owed) {
       // Refused for these very files: not tried again until one changes (F-2),
       // unless the user reads again.
       final files = Object.hashAll([binder.write(), for (final l in copyEntries) for (final e in l) e.raw]);
       if (force || _trackerLandRefused[binderPath] != files) {
-        if (!await _trackerLandMerge(s, binderPath, copyEntries, appliedAt)) {
+        final landed = await _trackerLandMerge(s, binderPath, copyEntries, boxes, appliedAt);
+        if (landed == false) {
           _trackerLandRefused[binderPath] = files;
-        } else {
+        } else if (landed == true) {
           _trackerLandRefused.remove(binderPath);
         }
       }
@@ -641,31 +647,109 @@ extension NotebookTracker on Notebook {
     }
   }
 
+  // Whether Noted may write binder [s]'s file by itself.
+  bool _trackerMayWrite(BinderSection s, String binderPath) => !_disposed && identical(_binders[binderPath], s) && !s.missing && !_isLocked(binderPath);
+
+  // Whether the cleanup at [at] drops a record of [entries]: an applied one past
+  // its 30 days (a rejected one is only made small).
+  static bool _trackerDrops(List<TrackerProposalEntry> entries, Map<String, int> applied, int at) =>
+      cleanTrackerProposals(entries, now: at, appliedAt: applied).length < entries.length;
+
+  // The approval times the boxes [boxes] hold in their page files, read now. None
+  // from a box that can't be read, is waiting, sealed, conflicted or disallowed;
+  // an open page gives only the marks its file holds too, and none while it has
+  // unsaved edits. Each page is read once; [from] takes the box of each date.
+  Map<String, int> _trackerSavedDates(String binderPath, Set<String> boxes, [Map<String, String>? from]) {
+    final out = <String, int>{};
+    final pages = <String, List<String>>{};
+    for (final key in boxes) {
+      final parts = key.split('|');
+      (pages[parts.first] ??= []).add(parts.last);
+    }
+    for (final MapEntry(key: pageId, value: onPage) in pages.entries) {
+      if (_loc[pageId] != binderPath || _deleteHolds(pageId)) continue;
+      final c = _current;
+      final open = c != null && c.page.id == pageId;
+      if (open && (_pendingSave != null || _screenAheadOfFile(pageId))) continue;
+      final NotedPage saved;
+      try {
+        final r = _readSync(_storeOf(binderPath).pathFor(pageId));
+        if (r is! StoredBytes) continue;
+        saved = readPage(r.pageText);
+      } on Object {
+        continue;
+      }
+      if (saved.id != pageId) continue;
+      for (final boxId in onPage) {
+        final data = _trackerFlowOf(saved, boxId);
+        final shown = open ? _trackerFlowOf(c.page, boxId) : data;
+        if (data == null || shown == null) continue;
+        final held = {for (final a in shown.trackerApplied) a.id: a.at};
+        for (final a in data.trackerApplied) {
+          if (a.at == null || held[a.id] != a.at) continue;
+          out[a.id] = a.at!;
+          from?[a.id] = _boxKey(pageId, boxId);
+        }
+      }
+    }
+    return out;
+  }
+
   // The merge by id lands in the binder file: records a counting copy holds that
-  // the file lacks or holds at an earlier state. Nothing else changes, and
-  // cleanup runs because trackerProposals is written (30-day rules).
-  // Whether it landed (or there was nothing to land): false when the store
-  // refused it. The ids of the copies' records are passed as held by their copy
-  // (which stays), so a refused landing leaves no temp (F-2).
-  Future<bool> _trackerLandMerge(BinderSection s, String binderPath, List<List<TrackerProposalEntry>> copies, Map<String, int> applied) async {
-    if (_pullOnly(binderPath) || _isLocked(binderPath)) return false;
-    final at = now().millisecondsSinceEpoch;
+  // the file lacks or holds at an earlier state, and applied records past their
+  // 30 days go. The file is written for one of these two only, and then cleanup
+  // runs because trackerProposals is written (30-day rules). The dates are read
+  // from [boxes] now, and again before the publish from the boxes of the ids
+  // dropped. A record only a copy holds is not added when the dates [seen] by the
+  // derivation drop it (N-5); one in the file is dropped by the saved dates only.
+  // True when written; false when the store refused it; null when nothing was
+  // written for another reason (nothing to do, or Noted may not write here),
+  // which is not remembered. The ids of the copies' records are passed as held by
+  // their copy (which stays), so a refused landing leaves no temp (F-2).
+  Future<bool?> _trackerLandMerge(BinderSection s, String binderPath, List<List<TrackerProposalEntry>> copies, Set<String> boxes, Map<String, int> seen) async {
+    if (!_trackerMayWrite(s, binderPath)) return null;
     final ids = <String>{
       for (final l in copies)
         for (final e in l)
           if (e.record != null) e.record!.id,
     };
     try {
-      final res = await _binderMemberUpdate(s, (onDisk) {
-        final entries = onDisk.trackerProposalEntries;
-        if (entries == null) return onDisk;
-        final m = mergeTrackerProposals(entries, copies);
-        if (!m.changed) return onDisk;
-        final cleaned = cleanTrackerProposals(m.entries, now: at, appliedAt: applied);
-        if (_sameRaws(cleaned, entries)) return onDisk;
-        return onDisk.withTrackerProposals(cleaned);
-      }, filed: ids);
-      return res is! BinderRefused;
+      final from = <String, String>{};
+      final applied = await _stewardPageRead(() async => _trackerSavedDates(binderPath, boxes, from));
+      final at = now().millisecondsSinceEpoch;
+      final dropped = <String>{};
+      final res = await _binderMemberUpdate(
+        s,
+        (onDisk) {
+          dropped.clear();
+          final entries = onDisk.trackerProposalEntries;
+          if (entries == null) return onDisk;
+          final m = mergeTrackerProposals(entries, copies);
+          if (!m.changed && !_trackerDrops(entries, applied, at)) return onDisk;
+          final inFile = {for (final e in entries) ?e.record?.id};
+          final cleaned = [
+            for (final e in cleanTrackerProposals(m.entries, now: at, appliedAt: applied))
+              if (e.record == null || inFile.contains(e.record!.id) || !_trackerDrops([e], seen, at)) e,
+          ];
+          if (_sameRaws(cleaned, entries)) return onDisk;
+          dropped.addAll([
+            for (final e in m.entries)
+              if (_trackerDrops([e], applied, at)) e.record!.id,
+          ]);
+          return onDisk.withTrackerProposals(cleaned);
+        },
+        filed: ids,
+        stillAllowed: () {
+          if (!_trackerMayWrite(s, binderPath)) return false;
+          if (dropped.isEmpty) return true;
+          final again = _trackerSavedDates(binderPath, {for (final id in dropped) ?from[id]});
+          return dropped.every((id) => again[id] == applied[id]);
+        },
+      );
+      if (res is BinderUpdated) return res.wrote ? true : null;
+      final kind = (res as BinderRefused).kind;
+      if (kind == BinderRefusal.denied || kind == BinderRefusal.readOnly || !_trackerMayWrite(s, binderPath)) return null;
+      return false;
     } on Object catch (e) {
       debugPrint('Merging the tracker proposals of $binderPath failed: $e');
       return false;

@@ -19,6 +19,7 @@ import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/binder_seams.dart';
+import 'support/counting_io.dart';
 import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart' show FailStore, until;
@@ -525,6 +526,529 @@ void main() {
       await nb.refreshTrackerProposals(binderPath);
       expect(file.readAsBytesSync(), bytes);
       expect(file.lastModifiedSync(), stamp);
+    });
+  });
+
+  // 0262: an applied record goes 30 days after its approval, with no other
+  // change of the binder file.
+  group('an applied record that has expired', () {
+    late String code, page, box;
+    final day = const Duration(days: 1).inMilliseconds;
+    setUp(() async {
+      code = await connected();
+      (page, box) = await trackerBox(code);
+    });
+
+    File binderFile() => File('$binderPath/$binderFileName');
+    File pageFile() => File('$binderPath/$page.canvas');
+    List<String> ids() => [for (final r in savedBinder().trackerProposals) r.id];
+    ({String text, DateTime at}) snap() => (text: binderFile().readAsStringSync(), at: binderFile().lastModifiedSync());
+
+    // No record left; a write in progress (the file set aside) is not yet that.
+    bool gone() {
+      try {
+        return ids().isEmpty;
+      } on FileSystemException {
+        return false;
+      }
+    }
+
+    // The binder file as after an approval: the record, and nothing else done.
+    void fileRecords(List<TrackerProposalEntry> entries) => binderFile().writeAsStringSync(savedBinder().withTrackerProposals(entries).write());
+
+    FlowData marked(FlowData d, Map<String, int> at) => FlowData(
+      top: {
+        ...d.top,
+        'tracker': {
+          'v': 1,
+          'applied': [
+            for (final e in at.entries) {'id': e.key, 'at': e.value},
+          ],
+        },
+      },
+      statuses: d.statuses,
+      items: d.items,
+    );
+
+    int daysAgo(int n) => DateTime.now().millisecondsSinceEpoch - n * day;
+
+    // 'appl0001', approved [days] ago: in the open box (saved) and in the file.
+    Future<void> applied(int days) async {
+      expect(nb.current!.replaceBoxData({box: codec.decode(marked(flowOf(box), {'appl0001': daysAgo(days)}).toJson(), 1)}), 1);
+      await nb.flush();
+      await until(() => !nb.trackerBusyForTest, what: 'the readings to end');
+      fileRecords([TrackerProposalEntry.of(record('appl0001', page, box, [_idea]))]);
+    }
+
+    // The saved page with another approval time, as sync would leave it.
+    void rewritePage(int at) {
+      final p = readPage(pageFile().readAsStringSync());
+      final node = p.node(box)! as BoxRecord;
+      final d = codec.decode(node.data!.decode(), 1);
+      final next = commitBox(node, codec, codec.decode(marked(d, {'appl0001': at}).toJson(), 1), device: 'PC-B', at: DateTime.now().millisecondsSinceEpoch);
+      pageFile().writeAsStringSync(writePage(p.replaceNode(next)));
+    }
+
+    // [id] as approved [days] ago in box [b] of the open page [p], saved.
+    Future<void> applied0(String p, String b, String id, int days) async {
+      expect(nb.currentId, p);
+      expect(nb.current!.replaceBoxData({b: codec.decode(marked(flowOf(b), {id: daysAgo(days)}).toJson(), 1)}), 1);
+      await nb.flush();
+      await until(() => !nb.trackerBusyForTest, what: 'the readings to end');
+    }
+
+    void later(int days) => nb.now = () => DateTime.now().add(Duration(days: days));
+
+    Future<void> refresh() => nb.refreshTrackerProposals(binderPath);
+
+    Future<void> elsewhere() async {
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      await until(() => !nb.trackerBusyForTest, what: 'the readings to end');
+    }
+
+    Future<void> restart({PageStore Function(Directory)? storeFactory, List<String> readOnly = const []}) async {
+      await nb.flush();
+      nb.dispose();
+      service.dispose();
+      service = AiAccessService(dataFolder: data);
+      nb = Notebook(
+        PageStore(Directory('${data.path}/pages')),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data.path}/binders.json'),
+        aiAccess: service,
+        storeFactory: storeFactory ?? PageStore.new,
+        binderStoreFactory: (d) => SeamStore(d, seams),
+        readOnlyRoots: readOnly,
+      );
+      nb.aiApprover = (r) async => true;
+      await nb.load();
+    }
+
+    test('X-load: expired with nothing else changed: the load drops it, in one write', () async {
+      await applied(31);
+      final base = seams.updates;
+      await restart();
+      await until(() => gone() && !nb.trackerBusyForTest, what: 'the record to go');
+      expect(seams.updates, base + 1);
+      expect(tempsIn(binderPath), isEmpty);
+    });
+
+    test('X-open: expired in an open binder: one write, and none on the next refresh', () async {
+      await applied(31);
+      final base = seams.updates;
+      await refresh();
+      expect(ids(), isEmpty);
+      final after = snap();
+      await refresh();
+      await refresh();
+      expect(seams.updates, base + 1, reason: 'no second write');
+      expect(snap(), after);
+    });
+
+    test('X-cached: derived while young, expired later with the same files: dropped; at 29 days it stays', () async {
+      await applied(29);
+      await refresh();
+      final before = snap();
+      final base = seams.updates;
+      await refresh();
+      expect(snap(), before, reason: '29 days: the file is left alone');
+      expect(seams.updates, base);
+      later(2);
+      await refresh();
+      expect(ids(), isEmpty);
+      expect(seams.updates, base + 1);
+    });
+
+    test('X-bytes: unreadable entries, unknown keys and a pending record survive byte for byte; a rejected record is kept', () async {
+      await applied(31);
+      final pending = TrackerProposalEntry.of(TrackerProposal.tryRead({...record('pend0001', page, box, [_idea]).json, 'later': {'x': 1}})!);
+      final young = TrackerProposalEntry.of(record('rcnt0001', page, box, [_idea]).rejectedAt(daysAgo(5)));
+      final j = jsonDecode(binderFile().readAsStringSync()) as Map<String, Object?>;
+      j['somethingNew'] = {'a': [1, 2]};
+      j['trackerProposals'] = [
+        ...j['trackerProposals']! as List,
+        {'from': 'a newer version'},
+        jsonDecode(pending.raw),
+        jsonDecode(young.raw),
+      ];
+      binderFile().writeAsStringSync(jsonEncode(j));
+      final before = savedBinder().trackerProposalEntries!.map((e) => e.raw).toList();
+      await refresh();
+      expect(savedBinder().trackerProposalEntries!.map((e) => e.raw), before.sublist(1));
+      expect(binderFile().readAsStringSync(), contains('"somethingNew":{"a":[1,2]}'));
+    });
+
+    test('X-rejected: a rejected record older than 30 days alone makes no write; with an expired one it becomes its small record', () async {
+      final old = TrackerProposalEntry.of(record('rejd0001', page, box, [_idea]).rejectedAt(daysAgo(40)));
+      fileRecords([old]);
+      final before = snap();
+      await refresh();
+      await refresh();
+      expect(snap(), before);
+      await applied(31);
+      fileRecords([...savedBinder().trackerProposalEntries!, old]);
+      await refresh();
+      expect(ids(), ['rejd0001']);
+      expect((jsonDecode(savedBinder().trackerProposalEntries!.single.raw) as Map).keys.toSet(), {'id', 'state', 'decidedAt'});
+    });
+
+    test('X-copy: a conflict copy still holds the expired record: it is not written back', () async {
+      await applied(31);
+      writeCopy([record('appl0001', page, box, [_idea])]);
+      await nb.refreshBinderCopies(binderPath);
+      await refresh();
+      expect(ids(), isEmpty);
+      final base = seams.updates;
+      await refresh();
+      expect(ids(), isEmpty);
+      expect(seams.updates, base);
+    });
+
+    test('X-two: two devices clean the same file the same way, and the other\'s cleaned copy adds nothing', () async {
+      await applied(31);
+      final original = binderFile().readAsStringSync();
+      await refresh();
+      final first = binderFile().readAsStringSync();
+      expect(ids(), isEmpty);
+      binderFile().writeAsStringSync(original);
+      await refresh();
+      expect(binderFile().readAsStringSync(), first);
+      File('$binderPath/noted-binder-conflict-1.json').writeAsStringSync(first);
+      await nb.refreshBinderCopies(binderPath);
+      final base = seams.updates;
+      await refresh();
+      expect(seams.updates, base);
+      expect(binderFile().readAsStringSync(), first);
+    });
+
+    test('X-waiting: the page comes later than the binder file: nothing dropped until it is there', () async {
+      await applied(31);
+      final text = pageFile().readAsStringSync();
+      await elsewhere();
+      pageFile().deleteSync();
+      final before = snap();
+      await restart();
+      await refresh();
+      expect(snap(), before);
+      pageFile().writeAsStringSync(text);
+      await restart();
+      await until(() => gone(), what: 'the record to go');
+    });
+
+    test('X-undo: Undo takes the applied mark back: the record stays and is offered again', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await refresh();
+      await approveOf(page, box, id);
+      nb.current!.undo();
+      await nb.flush();
+      later(31);
+      await refresh();
+      expect(ids(), [id]);
+      expect(statusOf(page, box, id), TrackerProposalStatus.pending);
+    });
+
+    test('X-clock: a clock set back drops nothing', () async {
+      await applied(31);
+      nb.now = () => DateTime.now().subtract(const Duration(days: 100));
+      final before = snap();
+      await refresh();
+      expect(snap(), before);
+    });
+
+    test('X-unreadable: a box that can\'t be read now keeps its record, whatever was read before', () async {
+      await applied(29);
+      await elsewhere();
+      await refresh();
+      pageFile().writeAsStringSync('{ not a page');
+      later(2);
+      final before = snap();
+      await refresh();
+      expect(snap(), before);
+    });
+
+    test('X-fresh: a page changed on disk and not noticed yet gives the fresh date', () async {
+      await applied(29);
+      await elsewhere();
+      await refresh();
+      rewritePage(daysAgo(1));
+      later(2);
+      final before = snap();
+      await refresh();
+      expect(snap(), before);
+    });
+
+    test('X-open-differs: an open page whose file holds another approval time gives none', () async {
+      await applied(31);
+      rewritePage(daysAgo(32));
+      final before = snap();
+      await refresh();
+      expect(snap(), before);
+    });
+
+    test('X-unsaved: an open page with unsaved edits gives no date', () async {
+      await applied(31);
+      FailStore? failing;
+      await restart(storeFactory: (d) => FailStore(d));
+      failing = nb.binders.firstWhere((b) => b.path == binderPath).store as FailStore;
+      await until(() => gone() && !nb.trackerBusyForTest, what: 'the load to clean');
+      await nb.open(page);
+      fileRecords([TrackerProposalEntry.of(record('appl0001', page, box, [_idea]))]);
+      failing.failWith = const FileSystemException('disk full');
+      final r = applyFlowOps(flowOf(box), [FlowWireOp.updateItem('s1', {'title': 'Unsaved'})]) as FlowOpsApplied;
+      nb.current!.editBox(box, r.data, undo: FlowEdit(r.inverse));
+      await nb.flush();
+      final before = snap();
+      await refresh();
+      expect(snap(), before);
+      failing.failWith = null;
+    });
+
+    test('X-failed-approval: an approval whose page save keeps failing keeps its proposal', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await refresh();
+      FailStore? failing;
+      await restart(storeFactory: (d) => FailStore(d));
+      failing = nb.binders.firstWhere((b) => b.path == binderPath).store as FailStore;
+      await nb.open(page);
+      failing.failWith = const FileSystemException('disk full');
+      await refresh();
+      await expectLater(approveOf(page, box, id), throwsA(isA<NotebookException>()));
+      expect(flowOf(box).trackerAppliedIds, {id});
+      await refresh();
+      later(31);
+      final before = snap();
+      await refresh();
+      expect(snap(), before);
+      failing.failWith = null;
+    });
+
+    // A second box with an expired record on the same page, and a box of another
+    // page whose record is young.
+    test('X-reads: the check before the publish reads only the pages of the dropped ids, each once', () async {
+      final (page2, box2) = await trackerBox(code);
+      expect(page2, page);
+      await elsewhere();
+      final (other, otherBox) = await trackerBox(code);
+      await applied0(other, otherBox, 'appl0009', 1);
+      await nb.open(page);
+      await applied0(page, box, 'appl0001', 31);
+      await applied0(page, box2, 'appl0002', 31);
+      await elsewhere();
+      fileRecords([
+        for (final (id, p, b) in [('appl0001', page, box), ('appl0002', page, box2), ('appl0009', other, otherBox)]) TrackerProposalEntry.of(record(id, p, b, [_idea])),
+      ]);
+      final log = IoLog();
+      var asked = 0;
+      seams.beforePublish = () {
+        asked++;
+        log.clear();
+      };
+      await countingIo(log, refresh);
+      seams.beforePublish = null;
+      expect(asked, 1);
+      expect(ids(), ['appl0009']);
+      expect((log.reads('$page.canvas'), log.reads('$other.canvas')), (1, 0));
+    });
+
+    test('X-read-fails: a page that can\'t be read at the publish gives no date: the record stays', () async {
+      await applied(31);
+      await elsewhere();
+      final log = IoLog();
+      seams.beforePublish = () => log.failRead = (path) => path.endsWith('$page.canvas');
+      final before = snap();
+      await countingIo(log, refresh);
+      seams.beforePublish = null;
+      expect(snap(), before);
+      expect(tempsIn(binderPath), isEmpty);
+    });
+
+    test('X-copy-unsaved: an expired record only a copy holds is not written back while its box is open and unsaved', () async {
+      await applied(29);
+      fileRecords(const []);
+      FailStore? failing;
+      await restart(storeFactory: (d) => FailStore(d));
+      failing = nb.binders.firstWhere((b) => b.path == binderPath).store as FailStore;
+      await nb.open(page);
+      failing.failWith = const FileSystemException('disk full');
+      final r = applyFlowOps(flowOf(box), [FlowWireOp.updateItem('s1', {'title': 'Unsaved'})]) as FlowOpsApplied;
+      nb.current!.editBox(box, r.data, undo: FlowEdit(r.inverse));
+      await nb.flush();
+      later(2);
+      writeCopy([record('appl0001', page, box, [_idea]), record('new00001', page, box, [_idea])]);
+      await nb.refreshBinderCopies(binderPath);
+      await refresh();
+      expect(ids(), ['new00001']);
+      failing.failWith = null;
+    });
+
+    // The page put back where it was, as sync would and no check saw yet, and a
+    // copy that owes the file a merge.
+    Future<void> backAndMerge(String text) async {
+      pageFile().writeAsStringSync(text);
+      writeCopy([record('new00001', page, box, [_idea])]);
+      await nb.refreshBinderCopies(binderPath);
+      await refresh();
+      expect(ids(), ['appl0001', 'new00001']);
+    }
+
+    test('X-deleted: a deleted page whose Undo is still offered keeps its expired record', () async {
+      await applied(31);
+      await elsewhere();
+      final text = pageFile().readAsStringSync();
+      await nb.delete(page);
+      expect(nb.deleteHoldsForTest(page), isTrue);
+      await backAndMerge(text);
+    });
+
+    // A delete in flight: the file and the page's binder are still as they were.
+    test('X-deleting: a page a delete holds gives no date', () async {
+      await applied(31);
+      await elsewhere();
+      final text = pageFile().readAsStringSync();
+      nb.holdDeleteForTest(page);
+      addTearDown(() => nb.holdDeleteForTest(page, hold: false));
+      await backAndMerge(text);
+    });
+
+    test('X-moved: a page that is in another binder now keeps its expired record here', () async {
+      await applied(31);
+      await elsewhere();
+      final text = pageFile().readAsStringSync();
+      final folder = await Directory('${root.path}/Other').create();
+      final other = (await nb.addBinder(folder.path)).path;
+      expect(await nb.moveToLocation(page, binderPath: other), isTrue);
+      await until(() => !nb.trackerBusyForTest, what: 'the readings to end');
+      await backAndMerge(text);
+    });
+
+    test('X-pull-only: a pull-only binder is left alone', () async {      await applied(31);
+      final before = snap();
+      final base = seams.updates;
+      await restart(readOnly: [binderPath]);
+      await refresh();
+      await until(() => !nb.trackerBusyForTest, what: 'the readings to end');
+      expect(snap(), before);
+      expect(seams.updates, base);
+    });
+
+    // The hold is set, then this binder's file is put back without a check: only
+    // the hold stands against the write.
+    Future<String> holdBinder() async {
+      final own = binderFile().readAsStringSync();
+      binderFile().writeAsStringSync(own.replaceAll(savedBinder().id, 'ffffffffffffffff'));
+      await nb.checkBinderFile(binderFile().path, force: true);
+      expect(nb.binders.firstWhere((b) => b.path == binderPath).hold, BinderHold.otherBinder);
+      binderFile().writeAsStringSync(own);
+      return own;
+    }
+
+    test('X-held: a held binder is left alone', () async {
+      await applied(31);
+      await holdBinder();
+      final before = snap();
+      final base = seams.updates;
+      await refresh();
+      expect(snap(), before);
+      expect(seams.updates, base);
+    });
+
+    test('X-hold-waiting: a hold set while the update waits stops it, and the refresh after it writes', () async {
+      await applied(31);
+      final gate = seams.holdNext();
+      final base = seams.updates;
+      final running = refresh();
+      await until(() => seams.updates > base, what: 'the update to wait');
+      await holdBinder();
+      final before = snap();
+      gate.complete();
+      await running;
+      expect(snap(), before);
+      expect(tempsIn(binderPath), isEmpty);
+      await nb.checkBinderFile(binderFile().path, force: true);
+      expect(nb.binders.firstWhere((b) => b.path == binderPath).hold, isNull);
+      await refresh();
+      expect(ids(), isEmpty);
+    });
+
+    test('X-date-waiting: a date that changed while the update waits stops it', () async {
+      await applied(31);
+      await elsewhere();
+      final gate = seams.holdNext();
+      final base = seams.updates;
+      final running = refresh();
+      await until(() => seams.updates > base, what: 'the update to wait');
+      rewritePage(daysAgo(1));
+      final before = snap();
+      gate.complete();
+      await running;
+      expect(snap(), before);
+      expect(tempsIn(binderPath), isEmpty);
+    });
+
+    test('X-missing: a binder whose folder is gone is left alone', () async {
+      await applied(31);
+      await elsewhere();
+      // Marked as gone, then back without a check: only the mark stands.
+      final away = await Directory(binderPath).rename('${root.path}/Away');
+      await nb.checkBinderFile(binderFile().path, force: true);
+      expect(nb.binders.firstWhere((b) => b.path == binderPath).available, isFalse);
+      await away.rename(binderPath);
+      final before = snap();
+      final base = seams.updates;
+      await refresh();
+      expect(snap(), before);
+      expect(seams.updates, base);
+    });
+
+    test('X-newer: a binder file from a newer Noted is left alone', () async {
+      await applied(31);
+      final j = jsonDecode(binderFile().readAsStringSync()) as Map<String, Object?>;
+      j['format'] = 999;
+      binderFile().writeAsStringSync(jsonEncode(j));
+      final before = snap();
+      await refresh();
+      expect(snap(), before);
+    });
+
+    test('X-read-only: a read-only binder file is left alone, and written by the refresh after it is writable', () async {
+      await applied(31);
+      Future<void> writable(bool yes) async {
+        final r = Platform.isWindows
+            ? await Process.run('attrib', [yes ? '-r' : '+r', binderFile().path.replaceAll('/', r'\')])
+            : await Process.run('chmod', [yes ? 'u+w' : 'a-w', binderFile().path]);
+        expect(r.exitCode, 0);
+      }
+
+      await writable(false);
+      addTearDown(() => writable(true));
+      final before = snap();
+      await refresh();
+      expect(snap(), before);
+      await writable(true);
+      await refresh();
+      expect(ids(), isEmpty);
+    });
+
+    test('X-refused: a refused write isn\'t repeated for the same files; the next start tries again', () async {
+      await applied(31);
+      seams.failMoves = 1000;
+      final base = seams.updates;
+      await nb.checkBinderFile(binderFile().path, force: true);
+      await nb.flush();
+      await until(() => seams.updates > base && !nb.trackerBusyForTest, what: 'the first try');
+      final tried = seams.updates;
+      // Unforced readings: a page change asks for one.
+      await elsewhere();
+      await nb.checkBinderFile(binderFile().path, force: true);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(seams.updates, tried);
+      expect(ids(), ['appl0001']);
+      expect(tempsIn(binderPath), isEmpty);
+      seams.failMoves = 0;
+      await restart();
+      await until(() => gone(), what: 'the record to go');
     });
   });
 
