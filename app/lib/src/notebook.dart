@@ -18006,37 +18006,41 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final earlier = session?.published;
         final writing = known == null ? null : (seq: savedSeq, page: toSave, over: known, text: pageFileText(toSave, known));
         if (writing != null) session?.published = writing;
-        // It returned, and surely wrote nothing.
+        // It has returned, and surely put nothing in place.
         void notWritten() {
           if (writing != null && identical(session?.published, writing)) session?.published = earlier;
         }
 
+        var publishing = false;
         try {
           // Over exactly the file last seen, checked at the moment of replacing
           // (0128): a version that landed since is not overwritten.
           // A save of a page a delete holds (the close save that timed out and
           // detached, B10) writes only the file it was queued against: the delete
           // drops the store's path, and by id the write would land in another file.
-          final w = await _writeIfUnchangedFull(
-            loc,
-            toSave,
-            known,
-            wantIdentity: wantIdentity,
-            onlyAtPath: _deleteHolds(page.id) ? path : null,
-            marked: _isMarked(snapshotBase.text),
-            onInstalled: (written, text) => session?.published = (seq: savedSeq, page: written, over: known!, text: text),
-          );
+          final _WriteOutcome w;
+          try {
+            w = await _writeIfUnchangedFull(
+              loc,
+              toSave,
+              known,
+              wantIdentity: wantIdentity,
+              onlyAtPath: _deleteHolds(page.id) ? path : null,
+              marked: _isMarked(snapshotBase.text),
+              onPublishing: () => publishing = true,
+              onInstalled: (written, text) => session?.published = (seq: savedSeq, page: written, over: known!, text: text),
+            );
+          } on Object {
+            if (!publishing) notWritten();
+            rethrow;
+          }
+          if (!w.landed && !w.mayBeInstalled && !w.unconfirmed) notWritten();
           landed = w.landed;
           identity = w.identity;
           toSave = w.written ?? toSave;
           repair = w.repair;
-          if (!landed && !w.mayBeInstalled && !w.unconfirmed) notWritten();
         } on FolderUnavailableException {
-          notWritten(); // looked at before anything is written
           return await _saveFailed(loc, st, toSave, savedSeq, session, folderGone: true, baseText: snapshotBase);
-        } on NotebookException {
-          notWritten(); // as is this
-          rethrow;
         } on FileSystemException catch (e) {
           if (e is StorageBusy && e.reason == StorageBusyReason.dataless) {
             // The page file is not downloaded (R5.5): ask for it and keep the
@@ -22483,6 +22487,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [marked]: the page's last file started with a byte order mark (0306). With no
   // [expectedText] the page is written again with it, still only where no file is.
   //
+  // [onPublishing] is called right before the page may get to its file.
   // [onInstalled] hears the page and its text as soon as they are in the file, in
   // place of [expectedText]: before the replaced file is dropped, which may not
   // return, and before it is known whether they stay there.
@@ -22502,6 +22507,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool marked = false,
     List<NotedPage> older = const [],
     void Function(NotedPage written)? onWriting,
+    void Function()? onPublishing,
     void Function(NotedPage written, String text)? onInstalled,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
@@ -22596,6 +22602,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               onPublishStamp: (s) => pubStamp = s,
               stillAllowed: stillAllowed,
               stillRedundant: stillRedundant,
+              beforePublish: onPublishing,
               beforeAsideDelete: (aside) async {
                 onInstalled?.call(page, text());
                 await asideDeleteHookForTest?.call(aside);

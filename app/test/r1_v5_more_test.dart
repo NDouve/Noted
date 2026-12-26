@@ -218,8 +218,7 @@ void main() {
   });
 
   group('snapshots of a page are ordered', () {
-    test('a stalled save, more typing, a leave: the leave entry holds the newest; the old save of the closed page is refused and kept, and its replay lands it', () async {
-      // The backoff is short here: the entry the refused save keeps is replayed by it.
+    test('a stalled save, more typing, a leave: the leave entry holds the newest, and the leave\'s own save lands it once the old one has returned', () async {
       final nb = w.make(backoffFirst: const Duration(milliseconds: 200), backoffMax: const Duration(seconds: 1));
       final id = await w.editedPage(nb);
       await nb.addStandaloneFolder(w.other.path); // (this saves the first box)
@@ -237,16 +236,18 @@ void main() {
       nb.current!.createBoxAt(const Bounds(200, 40, 0, 0)); // a4
       final other = await nb.createPage(folderPath: w.other.path);
       expect(nb.currentId, other);
-      expect(w.recFiles(), hasLength(1));
-      final kept = (await nb.pendingRecovery()).entries.single;
+      // What the stalled save may have put in place, and the edits since over that.
+      final entries = [...(await nb.pendingRecovery()).entries]..sort((a, b) => a.time.compareTo(b.time));
+      expect(entries, hasLength(2));
+      expect(entries.last.baseText, entries.first.pageText);
+      final kept = entries.last;
       expect(
         kept.page.nodes,
         hasLength(4),
         reason: 'the leave entry holds the newest snapshot',
       );
-      // The stalled save lands; the leave's own save (queued behind it) expects the
-      // file it was queued against, is refused and kept, and the backoff replays it,
-      // which retires the entries. Nothing is lost and nothing waits for ever.
+      // The stalled save lands, and the leave's own save (queued behind it) lands over
+      // it, which retires the entries. Nothing is lost and nothing waits for ever.
       store.stall!.complete();
       await until(() => !nb.isBusy(id), what: 'the page to be free');
       // The replay's landed mark replaces the entry file (moved aside, then published), so
