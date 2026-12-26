@@ -6500,7 +6500,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       Future<void> settle(int i, {required bool published}) async {
         if (!ours.containsKey(i) || _disposed) return;
         try {
-          final back = await _readAtHeld(stores[i], ids[i]);
+          final turn = _ReadTurn();
+          final back = await _readAtHeld(stores[i], ids[i], turn: turn);
+          if (turn.stale) return;
           var onTop = false;
           if (back != texts[i]) {
             final now = published ? _tryRead(back) : null;
@@ -6541,7 +6543,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               // published beside the file as a copy, never over it (0053).
               String? there;
               try {
-                there = await _readAtHeld(stores[i], ids[i]);
+                final turn = _ReadTurn();
+                there = await _readAtHeld(stores[i], ids[i], turn: turn);
+                if (turn.stale) there = null;
               } on Object {
                 there = null;
               }
@@ -15024,7 +15028,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [retry] when the file is there and could not be read; not when it is missing,
   // not downloaded or not text, which only an event changes.
   Future<({String? text, bool retry})> _readForSettle(String path) async {
-    var abandoned = false;
+    var turn = _ReadTurn();
     try {
       return await _whileBusy(
         () => _readUnderFolderLock(File(path).parent, () async {
@@ -15034,8 +15038,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             StoredFailed(:final error) => (text: null, retry: _isHeldFile(error)),
             _ => (text: null, retry: false),
           };
-        }, onAbandoned: () => abandoned = true),
-      ).then((r) => abandoned ? (text: null, retry: true) : r);
+        }, turn: turn = _ReadTurn()),
+      ).then((r) => turn.stale ? (text: null, retry: true) : r);
     } on Object catch (e) {
       return (text: null, retry: _isHeldFile(e));
     }
@@ -15047,7 +15051,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final path = _storeOf(loc).pathFor(pageId);
     try {
       return await _whileBusy(
-        () => _readUnderFolderLock(File(path).parent, () async {
+        () => _readLatest(File(path), () async {
           final r = await _read(path);
           return r is StoredBytes ? r.pageText : null;
         }),
@@ -18588,7 +18592,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The first question to the drive; the synchronous looks come after it.
     await FileSystemEntity.type(path, followLinks: false);
     if (_isPlaceholder(path)) return unknown;
-    switch (await _read(path)) {
+    // In turn with the saves: Windows can't replace a file that is open for reading.
+    final turn = _ReadTurn();
+    final read = await _readUnderFolderLock(st.directory, () => _read(path), turn: turn);
+    if (turn.stale) return unknown;
+    switch (read) {
       case final StoredBytes b:
         final p = _tryRead(b.pageText);
         return p == null || p.id != id ? unknown : (page: p, known: true);
@@ -18818,7 +18826,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return true;
     }
     if (_isBusy(id) || _isLocked(loc) || _deleteHolds(id)) return true;
-    final text = await _storeOf(loc).readText(id);
+    final st = _storeOf(loc);
+    final turn = _ReadTurn();
+    final text = await _readUnderFolderLock(st.directory, () => st.readText(id), turn: turn); // as [_pageFileSoon]
+    if (turn.stale) return true; // looked at again later
     final page = _tryRead(text);
     if (page == null || page.id != id) return false;
     final risk = _attachmentRisk(older, [page], entry: true, under: [if (copy) page]);
@@ -21435,11 +21446,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The text of page [id] in [st], read at the file it was registered at (see
-  // [_deleteIfUnchanged]).
-  Future<String> _readAtHeld(PageStore st, String id) {
+  // [_deleteIfUnchanged]). The store is asked for the path as the read starts, so
+  // it maps the page to that file only until then: the read may outlast its turn.
+  Future<String> _readAtHeld(PageStore st, String id, {_ReadTurn? turn}) {
     final at = _deleting[id]?.path;
     if (at == null) return st.readText(id);
-    return _readUnderFolderLock(st.directory, () => _mapped(st, id, at, () => st.readText(id)));
+    return _readUnderFolderLock(st.directory, () {
+      final before = st.adoptionOf(id);
+      st.adopt(id, at);
+      try {
+        return st.readText(id);
+      } finally {
+        _mapBack(st, id, at, before);
+      }
+    }, turn: turn);
   }
 
   // Runs [job], a single store call, with [st] mapping page [id] to [at]; the
@@ -21450,11 +21470,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       return await job();
     } finally {
-      if (before == null) {
-        st.unadopt(id);
-      } else if (_key(before) != _key(at)) {
-        st.adopt(id, before);
-      }
+      _mapBack(st, id, at, before);
+    }
+  }
+
+  void _mapBack(PageStore st, String id, String at, String? before) {
+    if (before == null) {
+      st.unadopt(id);
+    } else if (_key(before) != _key(at)) {
+      st.adopt(id, before);
     }
   }
 
@@ -21714,7 +21738,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<T> _underFolderLock<T>(PageStore st, Future<T> Function() job, {bool gate = true}) =>
       _lockRun(st.directory, job, gate: gate);
 
-  // How long a read of a page file waits for its folder's other jobs.
+  // How long a read of a page file waits for its folder's other jobs, and how
+  // long they wait for it.
   static const Duration _readLockWait = Duration(milliseconds: 500);
 
   // A single read of a page file, taking its turn with the writes and scans of
@@ -21722,40 +21747,84 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // folder for longer than [_readLockWait] is hung (a stalled write holds its
   // lock until it ends, and the reads of that folder must not wait for it), and
   // the read goes ahead without the lock, as it did before reads took turns.
+  // Nor do the others wait for a read that is slow or never returns: the lock is
+  // let go after [_readLockWait] and the read goes on. A save that then meets the
+  // open file on Windows tries again.
+  // [turn] says whether the answer may be out of date because of either; what
+  // decides something from it asks.
   // Not queued at all when the caller already runs inside a job on the folder,
   // which would wait on itself.
-  Future<T> _readUnderFolderLock<T>(
-    Directory folder,
-    Future<T> Function() read, {
-    void Function()? onAbandoned,
-  }) async {
+  Future<T> _readUnderFolderLock<T>(Directory folder, Future<T> Function() read, {_ReadTurn? turn}) async {
     if (FolderLocks.isHeld(folder)) return read();
+    final mine = turn ?? _ReadTurn();
     final started = Completer<void>();
-    var abandoned = false;
-    final job = folderLocks.run<T?>(folder, () async {
-      if (abandoned) return null;
+    late final Future<T> reading;
+    final job = folderLocks.run<void>(folder, () async {
+      if (mine.missed) return;
+      mine.followed = FolderLocks.followed();
+      final over = Completer<void>();
+      final limit = Timer(_readLockWait, () {
+        mine.letGo = true;
+        over.complete();
+      });
+      void ended() {
+        limit.cancel();
+        if (!over.isCompleted) over.complete();
+      }
+
+      reading = Future.sync(read);
+      unawaited(reading.then<void>((_) => ended(), onError: (Object _) => ended()));
       started.complete();
-      return read();
+      await over.future;
     });
     // What the read's hold requested starts when the job is done (G1).
     _afterLockJob(job);
     final timer = Timer(_readLockWait, () {
       if (started.isCompleted) return;
-      abandoned = true;
+      mine.missed = true;
       started.complete();
     });
     await started.future;
     timer.cancel();
-    if (!abandoned) return (await job) as T;
-    // Its turn, when it comes, does nothing.
-    unawaited(job.then<void>((_) {}, onError: (_) {}));
-    onAbandoned?.call();
+    if (mine.missed) {
+      // Its turn, when it comes, does nothing.
+      unawaited(job.then<void>((_) {}, onError: (_) {}));
+    } else {
+      await job;
+      if (!mine.letGo) return reading;
+    }
     try {
-      return await read();
+      return await (mine.missed ? read() : reading);
     } finally {
       // Read outside the lock: what it requested starts now.
       _startRequested();
     }
+  }
+
+  // [_readUnderFolderLock] of [file], again while the answer is out of date: other
+  // jobs had the folder during the read, and the file isn't the one it began with.
+  Future<T> _readLatest<T>(File file, Future<T> Function() read) async {
+    while (true) {
+      final turn = _ReadTurn();
+      late Object before;
+      bool outdated() => !_disposed && turn.stale && _fileMark(file.path) != before;
+      try {
+        final r = await _readUnderFolderLock(file.parent, () {
+          before = _fileMark(file.path);
+          return read();
+        }, turn: turn);
+        if (!outdated()) return r;
+      } on FileSystemException {
+        if (!outdated()) rethrow;
+      }
+    }
+  }
+
+  // What tells a version of the file at [path] from another, or from none.
+  static Object _fileMark(String path) {
+    if (fileStamp(path) case final stamp?) return stamp;
+    final s = FileStat.statSync(path);
+    return (s.type, s.size, s.modified);
   }
 
   // The conflict copies a scan of [loc] found: merged later when the place can
@@ -22986,7 +23055,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (section == null) return;
     if (section.missing) return; // checkFolders brings a returned folder back
     final dir = Directory(section.path);
-    var abandoned = false;
+    final turn = _ReadTurn();
+    var outdated = false;
     // G1: what the read found holds the folder (or clears its hold) before the
     // lock is released.
     var held = false;
@@ -22994,14 +23064,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final got = await _readUnderFolderLock(
       dir,
       () async {
+        final before = _fileMark(path);
         final r = await _readBinderText(File(path));
-        if (!_disposed && identical(_binders[section.path], section)) {
-          (held: held, cleared: cleared) = await _classifyWatched(section, r, abandoned: abandoned);
+        // Read over a replace of our own: it decides nothing.
+        outdated = turn.stale && _fileMark(path) != before;
+        if (!outdated && !_disposed && identical(_binders[section.path], section)) {
+          (held: held, cleared: cleared) = await _classifyWatched(section, r, abandoned: turn.stale);
         }
         return r;
       },
-      onAbandoned: () => abandoned = true,
+      turn: turn,
     );
+    if (outdated) {
+      if (!_disposed) _recheckLater(section.path);
+      return;
+    }
     final text = got.text;
     String? unreadable = got.damaged;
     if (got.failure != null) {
@@ -23024,9 +23101,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return;
       }
       if (_disposed) return;
-      // A read that ran after its lock wait was given up may have caught our own
-      // replace half done: it decides nothing.
-      if (abandoned) {
+      // A read that ran without the lock may have caught our own replace half
+      // done: it decides nothing.
+      if (turn.stale) {
         _recheckLater(section.path);
         return;
       }
@@ -23550,7 +23627,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       //
       // A file whose stamp is the one last classified is not read (rule P, S): the
       // open page's file and a blocked page are always read.
-      Future<({String? text, int time, FileStamp? stamp, bool skip, bool downloading, bool notText})> read() => _readUnderFolderLock(file.parent, () async {
+      Future<({String? text, int time, FileStamp? stamp, bool skip, bool downloading, bool notText})> read() => _readLatest(file, () async {
         final before = fileStamp(path);
         if (!isOpen && _diskBlockId == null && before != null && _fileStamps[key] == before) {
           return (text: '', time: 0, stamp: before, skip: true, downloading: false, notText: false);
@@ -28591,6 +28668,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     tools.dispose();
     super.dispose();
   }
+}
+
+// How a read under a folder's lock went ([Notebook._readUnderFolderLock]).
+class _ReadTurn {
+  // It never got the lock: another job had the folder for too long.
+  bool missed = false;
+
+  // The lock was let go before the read ended.
+  bool letGo = false;
+  bool Function()? followed;
+
+  // Whether other jobs may have had the folder during the read, so that the
+  // answer may be from before what they wrote.
+  bool get stale => missed || (letGo && followed!());
 }
 
 // One running [Notebook._afterHold] of a folder (by key); inactive once it

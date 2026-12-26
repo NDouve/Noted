@@ -1372,6 +1372,7 @@ void main() {
     await nb.createPage();
     await nb.open(id);
     await until(() => nb.trouble.canDiscardKept, what: 'Discard kept changes');
+    await quiet(nb, id);
     final entry = w.recFiles().single;
     nb.questioner = (q, t) async {
       final json = jsonDecode(entry.readAsStringSync()) as Map<String, dynamic>;

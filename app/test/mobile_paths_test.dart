@@ -603,8 +603,9 @@ void _notebookTests() {
     await nb.open(id);
     await nb.retrySave(); // starts the backoff, which ends in the unlandable preview
     await until(() => nb.trouble.canDiscardKept, what: 'Discard kept changes');
+    await quiet(nb, id);
     nb.questioner = (q, t) async => true;
-    await expectLater(nb.discardKept(), throwsA(isA<NotebookException>()));
+    await expectLater(nb.discardKept(), throwsA(isA<NotebookException>().having((e) => e.message, 'message', startsWith("Couldn't remove"))));
     expect((await nb.pendingRecovery()).entries.where((e) => e.pageId == id), isNotEmpty, reason: 'the entry is still listed');
     expect(nb.trouble.kind, TroubleKind.preview, reason: 'nothing was discarded');
   });

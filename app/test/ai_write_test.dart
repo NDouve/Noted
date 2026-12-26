@@ -6868,11 +6868,15 @@ base class _StoppedPath extends IOOverrides {
   final String path;
   final void Function() onAsk;
   bool stopped = false;
+
+  // The app joins a path with the platform's separator, a test with '/'.
+  bool _isIt(String p) => p.replaceAll('\\', '/') == path.replaceAll('\\', '/');
+
   int asked = 0, blocked = 0;
 
   @override
   Future<FileSystemEntityType> fseGetType(String p, bool followLinks) {
-    if (!stopped || p != path) return super.fseGetType(p, followLinks);
+    if (!stopped || !_isIt(p)) return super.fseGetType(p, followLinks);
     asked++;
     scheduleMicrotask(onAsk);
     return Completer<FileSystemEntityType>().future;
@@ -6880,7 +6884,7 @@ base class _StoppedPath extends IOOverrides {
 
   @override
   FileSystemEntityType fseGetTypeSync(String p, bool followLinks) {
-    if (stopped && p == path) blocked++;
+    if (stopped && _isIt(p)) blocked++;
     return super.fseGetTypeSync(p, followLinks);
   }
 }
