@@ -170,6 +170,12 @@ class _HomeState extends State<Home> {
   String? _canvasKeyFor;
 
   StreamSubscription<String>? _notices;
+  StreamSubscription<String>? _titles;
+
+  // The notice on screen ([_showNotice]), and those behind it: while it or one
+  // of them holds a title that is nowhere else, none hides another.
+  _Notice? _notice;
+  final List<_Notice> _nextNotices = [];
   StreamSubscription<KeptNotice>? _kept;
   StreamSubscription<String>? _keptCleared;
   String? _keptShownFor;
@@ -185,6 +191,7 @@ class _HomeState extends State<Home> {
     widget.window?.onNcPointerDown = _ncPointerDown;
     _search.addListener(_searchChanged);
     _notices = notebook.attachmentNotices.listen(_showNotice);
+    _titles = notebook.titleNotices.listen((m) => _showNotice(m, title: true));
     _kept = notebook.keptNotices.listen(_showKept);
     _keptCleared = notebook.keptNoticesCleared.listen(_hideKept);
     final settings = widget.settings;
@@ -254,12 +261,37 @@ class _HomeState extends State<Home> {
     }
   }
 
-  // A one-line notice about attachments (a file too large to embed).
-  void _showNotice(String message) {
+  // A one-line notice about attachments (a file too large to embed). With
+  // [title] it holds the only copy of a title the user typed: it waits behind a
+  // notice that is up, and later ones wait behind it.
+  void _showNotice(String message, {bool title = false}) {
     if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(attachmentNoticeBar(message));
+    final notice = _Notice(message, title: title);
+    final up = _notice;
+    if (up != null && (title || up.title || _nextNotices.isNotEmpty)) {
+      _nextNotices.add(notice);
+      return;
+    }
+    ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    _putUp(notice);
+  }
+
+  void _putUp(_Notice notice) {
+    final bar = ScaffoldMessenger.maybeOf(context)?.showSnackBar(attachmentNoticeBar(notice.message));
+    if (bar == null) return;
+    _notice = notice;
+    unawaited(
+      bar.closed.then((why) {
+        if (!mounted || !identical(_notice, notice)) return;
+        _notice = null;
+        // Another message took its place, not the user or its time: a title
+        // comes back behind that one.
+        if (notice.title && (why == SnackBarClosedReason.hide || why == SnackBarClosedReason.remove)) {
+          _nextNotices.insert(0, notice);
+        }
+        if (_nextNotices.isNotEmpty) _putUp(_nextNotices.removeAt(0));
+      }),
+    );
   }
 
   // A new canvas (and key) for each page, as the page id key gave before.
@@ -442,6 +474,7 @@ class _HomeState extends State<Home> {
     _search.removeListener(_searchChanged);
     _titleHighlight.dispose();
     unawaited(_notices?.cancel());
+    unawaited(_titles?.cancel());
     unawaited(_kept?.cancel());
     unawaited(_keptCleared?.cancel());
     _searchCommands.dispose();
@@ -1049,6 +1082,13 @@ class _GuardState {
   Object? source;
   GuardQuestion? answered;
   GuardPrompt? prompt;
+}
+
+// A notice of the notebook. [title]: see [Notebook.titleNotices].
+class _Notice {
+  const _Notice(this.message, {required this.title});
+  final String message;
+  final bool title;
 }
 
 // The kept-edits snackbar on screen (or queued), and what became of it.

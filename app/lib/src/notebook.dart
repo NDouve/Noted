@@ -1833,6 +1833,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// undo or redo refused because the page changed elsewhere.
   Stream<String> get attachmentNotices => _notices.stream;
 
+  final StreamController<String> _titleNotices = StreamController<String>.broadcast();
+
+  /// Notices that hold the only copy of a title the user typed (it gave way to
+  /// a newer version, [_tellGaveWay]): never hidden by another notice.
+  Stream<String> get titleNotices => _titleNotices.stream;
+
   PageAttachments? _attachments;
 
   /// The open page's images and files, or null with no page open.
@@ -20590,6 +20596,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   static String _titleOrUntitled(String title) => title.trim().isEmpty ? 'Untitled' : title.trim();
 
+  // A title for a notice: one line, and at most 200 characters of it.
+  static String _shortTitle(String title) {
+    final one = title.replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]+'), ' ');
+    final runes = _titleOrUntitled(one).runes;
+    return runes.length <= 200 ? String.fromCharCodes(runes) : '${String.fromCharCodes(runes.take(200))}…';
+  }
+
   static String _entryPath(RecoveryEntry e) {
     final p = e.file.path;
     return p.substring(0, p.length - '.entry'.length);
@@ -20860,11 +20873,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           (gaveWay((p) => (box(p, n.id)!.bounds, box(p, n.id)!.rawLayout?.text)) || gaveWay((p) => (box(p, n.id)!.fixedHeight,))),
     );
     if (!title && !places) return;
-    final now = _titleOrUntitled(merged.meta.title);
-    _notices.add(
+    final now = _shortTitle(merged.meta.title);
+    (title ? _titleNotices : _notices).add(
       [
         '${title ? 'This page' : '"$now"'} was changed elsewhere while it was being saved.',
-        if (title) 'Its title is now "$now"; yours was "${_titleOrUntitled(mine.meta.title)}".',
+        if (title) 'Its title is now "$now"; yours was "${_shortTitle(mine.meta.title)}".',
         if (places) 'Boxes that you moved or resized are where the newer version has them.',
       ].join(' '),
     );
@@ -28878,6 +28891,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _current?.dispose();
     _attachments?.dispose();
     unawaited(_notices.close());
+    unawaited(_titleNotices.close());
     unawaited(_changes.close());
     tools.dispose();
     super.dispose();

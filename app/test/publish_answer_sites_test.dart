@@ -984,8 +984,8 @@ void main() {
       nb.current!.insertBoxes(boxes ?? [box('a'), box('enc', type: 'noted.encrypted', text: 'Bank')]);
       await nb.flush();
       final notices = <String>[];
-      final feed = nb.attachmentNotices.listen(notices.add);
-      addTearDown(feed.cancel);
+      final feeds = [nb.attachmentNotices.listen(notices.add), nb.titleNotices.listen(notices.add)];
+      addTearDown(() => [for (final f in feeds) f.cancel()].wait);
       final path = '${extra.path}$sep$id.canvas';
       expect(titleIn(path), 'Old');
       return (nb: nb, id: id, path: path, extra: extra, notices: notices);
