@@ -356,6 +356,8 @@ class PageCanvasState extends State<PageCanvas>
 
   bool _pasteHolds(_PasteTarget t) =>
       mounted &&
+      // A page that was left is closed before the next frame takes its canvas away.
+      !t.controller.isDisposed &&
       identical(_c, t.controller) &&
       _c.page.id == t.pageId &&
       identical(widget.attachments, t.store) &&

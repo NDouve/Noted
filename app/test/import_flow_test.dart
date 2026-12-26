@@ -250,6 +250,35 @@ void main() {
     await w.close(t);
   });
 
+  for (final (last, said) in [
+    (true, '"a.txt" could not be read.'),
+    (false, '"a.txt" could not be read. Import stopped: the page changed.'),
+  ]) {
+    testWidgets('a file that can\'t be read, the page changed meanwhile, ${last ? 'nothing left to import' : 'another file waiting'}: one notice', (t) async {
+      final w = await open(t);
+      final gate = Completer<void>();
+      var reading = false;
+      importPicker = () async => [
+        ImportSource('a.txt', length: () async => 1, read: () async {
+          reading = true;
+          await gate.future;
+          throw const FileSystemException('gone');
+        }),
+        if (!last) ImportSource('b.png', length: () async => _png.length, read: () async => _png),
+      ];
+      final run = w.canvas(t).commands.invoke('app.import');
+      await choose(t, 'asText');
+      await until(t, () => reading);
+      await w.openPage(t, w.second);
+      gate.complete();
+      await t.runAsync(() => run);
+      await t.pump();
+      expect(notices, [said]);
+      expect(boxes(w), isEmpty);
+      await w.close(t);
+    });
+  }
+
   testWidgets('Cancel after the page changed says nothing', (t) async {
     final w = await open(t);
     final f = await t.runAsync(() => write(w, 'doc.md', utf8.encode('# x')));

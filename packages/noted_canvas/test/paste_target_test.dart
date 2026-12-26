@@ -84,6 +84,23 @@ void main() {
     expect(boxes(w.c), 0);
   });
 
+  testWidgets('a page closed while its file is stored, its canvas still on screen: no box, and the user told', (t) async {
+    w = World(t)..disableAnimations = true;
+    await w.pump(withStore: true);
+    fileGate.wait = true;
+    final left = CanvasController(tpage(const [], id: 'q'), w.modules);
+    await w.rebuild(controller: left);
+    final paste = w.state.insertFiles([file('a.txt')], at: const Offset(900, 600));
+    await t.pump();
+    expect(fileGate.waiting, hasLength(1));
+    left.dispose();
+    fileGate.waiting.single.complete();
+    await paste;
+    expect(boxes(left), 0);
+    expect(w.store!.notices, [_stopNotice]);
+    await w.rebuild();
+  });
+
   int count(CanvasController c, String type) =>
       c.page.nodes.whereType<BoxRecord>().where((b) => b.typeId == type).length;
 

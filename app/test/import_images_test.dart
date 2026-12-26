@@ -110,9 +110,10 @@ void main() {
     return w;
   }
 
-  Future<void> until(WidgetTester t, bool Function() done) async {
+  // Without [frames] only timers and real time go on: nothing is drawn.
+  Future<void> until(WidgetTester t, bool Function() done, {bool frames = true}) async {
     for (var i = 0; i < 400 && !done(); i++) {
-      await t.pump(const Duration(milliseconds: 50));
+      await (frames ? t.pump(const Duration(milliseconds: 50)) : t.idle());
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }
     expect(done(), isTrue, reason: 'waited too long');
@@ -529,6 +530,58 @@ void main() {
     expect(first.page.nodes.whereType<BoxRecord>(), isEmpty);
     await w.close(t);
   });
+
+  test('the layout itself gives up at its first yield once the target is gone', () async {
+    final sheet = SheetData(null, [for (var r = 0; r < 60; r++) [for (var c = 0; c < 50; c++) 'r$r c$c']]);
+    var asked = 0;
+    expect(await planSheet(sheet, holds: () => ++asked > 1), isNull);
+    expect(asked, 1);
+  });
+
+  // A page that is left is closed at once, but its canvas stays until the next
+  // frame (a hidden window draws none): an import that ends in that time finds
+  // the closed page still there.
+  for (final (choice, name) in [('asImage', 'big.csv'), ('asText', 'doc.txt'), ('asFile', 'doc.txt')]) {
+    testWidgets('an import ($choice) that ends after the page was closed and before the next frame stops, and says so', (t) async {
+      final w = await open(t);
+      final first = w.nb.current!;
+      final gate = Completer<void>();
+      var waiting = false;
+      Future<void> hold() {
+        waiting = true;
+        return gate.future;
+      }
+
+      importRunner = <R>(R Function() work) async {
+        await hold();
+        return work();
+      };
+      importPicker = () async => [
+        ImportSource(name, length: () async => 3, read: () async {
+          if (choice == 'asFile') await hold();
+          return Uint8List.fromList(utf8.encode('a,b'));
+        }),
+      ];
+      final run = w.canvas(t).commands.invoke('app.import');
+      await choose(t, choice);
+      await until(t, () => waiting);
+      var opened = false;
+      unawaited(w.nb.open(w.second).then((_) => opened = true));
+      await t.idle();
+      expect(identical(w.nb.current, first), isFalse, reason: 'the page is closed');
+      gate.complete();
+      await until(t, () => importsRunning.value == 0, frames: false);
+      expect(identical(w.canvas(t).controller, first), isTrue, reason: 'the closed page is still on screen');
+      expect(notices, ['Import stopped: the page changed.']);
+      expect(first.page.nodes.whereType<BoxRecord>(), isEmpty, reason: 'a box on a closed page is never saved');
+      await until(t, () => opened);
+      await t.runAsync(() => run);
+      await w.settle(t);
+      expect(boxes(w), isEmpty);
+      expect(Directory('${w.dir.path}/pages/${w.first}.assets').existsSync(), isFalse);
+      await w.close(t);
+    });
+  }
 
   testWidgets('a cell too long to show in full gives the notice', (t) async {
     final w = await open(t);
