@@ -362,7 +362,7 @@ void main() {
     await keep(nb, b2, page.insertNode(words('of the copy')), page);
     w.storeFor(b1).failWith = accessDenied();
     await nb.open(id);
-    await realIoUntil(() => nb.trouble.canDiscardKept, 'Discard kept changes');
+    await realIoUntil(() => nb.trouble.canDiscardKept && !nb.isBusy(id), 'Discard kept changes');
     await nb.discardKept();
     expect(keptFor(b1), isEmpty);
     expect(keptFor(b2).single, contains('of the copy'));
