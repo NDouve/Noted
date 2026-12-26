@@ -438,6 +438,13 @@ const int _steps = 10;
 /// Seeds that are tried in the long run (`--dart-define=RELOAD_SEEDS=200`).
 const int _extraSeeds = int.fromEnvironment('RELOAD_SEEDS', defaultValue: 0);
 
+/// The first of them (`--dart-define=RELOAD_FROM=5000`).
+const int _extraFrom = int.fromEnvironment('RELOAD_FROM', defaultValue: 1000);
+
+/// What they run (`--dart-define=RELOAD_VARIANT=ai`): `plain`, `ai`, `aiEdits`,
+/// `aiRetry`, `aiAndroid`, `android` or `mcp`.
+const String _extraVariant = String.fromEnvironment('RELOAD_VARIANT', defaultValue: 'plain');
+
 /// One trouble variant for every trouble step (`--dart-define=RELOAD_TROUBLE=edit:busyPersistent`).
 const String _troubleOnly = String.fromEnvironment('RELOAD_TROUBLE');
 
@@ -508,6 +515,20 @@ String _norm(String p) => p.replaceAll(r'\', '/').toLowerCase();
 /// A page store that can be made to fail or to be raced at exact moments.
 class _Chaos extends PageStore {
   _Chaos(super.directory);
+
+  final Set<String> _chosenIds = {};
+
+  @override
+  void adopt(String pageId, String path) {
+    _chosenIds.add(pageId);
+    super.adopt(pageId, path);
+  }
+
+  /// A launch makes its stores anew, so none of them holds a choice of file.
+  void forgetChoices() {
+    _chosenIds.forEach(unadopt);
+    _chosenIds.clear();
+  }
 
   /// Runs once, before the next write (the compare-and-swap replace or a plain
   /// save): a sync client landing a file at that moment.
@@ -1066,6 +1087,9 @@ class _Run {
   final Set<String> _keptPages = {};
 
   Notebook _make() {
+    for (final s in _stores.values) {
+      s.forgetChoices();
+    }
     final n = Notebook(
     storeOf('pages'),
     modules,
@@ -5513,7 +5537,23 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     }
   }
 
+  /// The order in which a launch reads the places (`_loadInner`): of two files of
+  /// one page in two places it lists the first, and the other has a row.
+  static const _launchOrder = ['pages', 'a', 'b', 'x'];
+
+  /// Where a launch lists page [id]: its own place, or that of a second file of it
+  /// ([_dups]) that is read earlier.
+  String _launchLoc(String id) => ([
+    model[id]!.loc,
+    for (final d in _dups)
+      if (d.id == id) d.loc,
+  ]..sort((a, b) => _launchOrder.indexOf(a).compareTo(_launchOrder.indexOf(b)))).first;
+
   Future<void> _verifyFresh(String where) async {
+    // The page a launch makes when it lists no standalone page: every one of the
+    // model is in a binder, or its second file there is listed instead of it.
+    String? firstPage;
+    final makesPage = !model.keys.any((id) => const {'pages', 'x'}.contains(_launchLoc(id)));
     final other = Notebook(
       PageStore(dirs['pages']!),
       modules,
@@ -5534,10 +5574,17 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
           isNotNull,
           reason: '$where: a fresh notebook does not list ${_short(e.key)}',
         );
-        final want = e.value.loc == 'a' ? pathA : (e.value.loc == 'b' ? pathB : null);
-        // A page kept in both places is the one of them a scan lists first.
-        if (!_dups.any((d) => d.id == e.key)) {
-          expect(other.binderOfPage(e.key), want, reason: '$where: fresh binder of ${_short(e.key)}');
+        // A page kept in both places is the one of them a launch lists first; the
+        // other file has a row that says so.
+        final at = _launchLoc(e.key);
+        expect(other.binderOfPage(e.key), at == 'a' ? pathA : (at == 'b' ? pathB : null), reason: '$where: fresh binder of ${_short(e.key)}');
+        for (final d in _dups.where((d) => d.id == e.key && d.loc != e.value.loc)) {
+          expect(_norm(other.folderOfPage(e.key)!), _norm(dirs[at]!.path), reason: '$where: fresh folder of ${_short(e.key)}');
+          final loc = at == d.loc ? e.value.loc : d.loc;
+          final row = [...other.unreadable, for (final b in other.binders) ...b.unreadable].where((u) => u.duplicateOf == e.key).toList();
+          expect(row, hasLength(1), reason: '$where: the row of the other file of ${_short(e.key)}');
+          expect(_norm(File(row.single.path).parent.path), _norm(dirs[loc]!.path), reason: '$where: the place of that row');
+          expect(other.otherVersion(row.single), isNotNull, reason: '$where: that row says where both are');
         }
         await other.open(e.key);
         // A page kept in both places is the one of the two files a scan lists first:
@@ -5565,7 +5612,14 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         for (final b in other.binders)
           ...b.tree.roots.expand((r) => [r.id, ...b.tree.descendantsOf(r.id)]),
       };
-      expect(listed, model.keys.toSet(), reason: '$where: the pages a fresh notebook lists');
+      if (makesPage) {
+        final made = listed.difference(model.keys.toSet());
+        expect(made, hasLength(1), reason: '$where: a launch with no standalone page makes one, and only one: $listed');
+        firstPage = made.single;
+        expect(_norm(other.folderOfPage(firstPage)!), _norm(dirs['pages']!.path), reason: '$where: the place of the page a launch makes');
+        expect(_disk(firstPage, 'pages').nodes, isEmpty, reason: '$where: the page a launch makes is empty');
+      }
+      expect(listed, {...model.keys, ?firstPage}, reason: '$where: the pages a fresh notebook lists');
       // A merged conflict copy's entry stays until its re-check (0183) and is
       // no edit waiting: the fresh notebook adopts the mark the entry carries,
       // so what it has left is the same set of generations the live one has
@@ -5584,6 +5638,14 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
       );
     } finally {
       other.dispose();
+    }
+    // The walk goes on in the live notebook, which was not restarted: the page the
+    // other one made for itself goes with it.
+    if (firstPage != null) {
+      final made = File(_pathOf(firstPage, 'pages'));
+      await _busyRetry(() async => made.deleteSync());
+      await nb.checkFile(made.path);
+      await nb.checkFolders();
     }
   }
 }
@@ -6532,6 +6594,11 @@ extension _XSteps on _Run {
         t = t.add(every);
       }
     }
+
+    // A page that took in another device's change with nothing to save leaves its
+    // file unstamped, and may then be the page until it is read again (0186, known
+    // limits). The watcher's look reads it.
+    await _xCheckLoc(from);
 
     bool strayThere() => Directory(_assetsPath(id, from)).existsSync();
     bool movedIn() => Directory(_assetsPath(id, to)).existsSync();
@@ -7776,6 +7843,8 @@ void main() {
       for (var i = 1; i <= _steps; i++) {
         await run.step(i);
       }
+      // The scripted step is drawn beside the others: a walk without it makes it now.
+      if (ai && !run.kinds.contains(aiKind)) await run._xStep(_steps + 1);
       await run.nb.flush();
       await run.verify('end', fresh: true);
       if (ai) expect(run.kinds, contains(aiKind), reason: 'the AI kind never ran');
@@ -7900,10 +7969,19 @@ void main() {
     );
   }
   for (var i = 0; i < _extraSeeds; i++) {
-    final seed = 1000 + i;
+    if (_extraVariant == 'mcp') break; // the group `mcp:startDuringClosedWrite` below
+    final seed = _extraFrom + i;
     test(
-      'long run, seed $seed',
-      () => sequence(seed),
+      'long run${_extraVariant == 'plain' ? '' : ' ($_extraVariant)'}, seed $seed',
+      () => switch (_extraVariant) {
+        'plain' => sequence(seed),
+        'ai' => sequence(seed, ai: true),
+        'aiEdits' => sequence(seed, ai: true, aiKind: _aiEditsKind),
+        'aiRetry' => sequence(seed, ai: true, aiKind: _aiRetryKind),
+        'aiAndroid' => sequence(seed, ai: true, android: true),
+        'android' => sequence(seed, android: true),
+        _ => throw ArgumentError('RELOAD_VARIANT: $_extraVariant'),
+      },
       timeout: const Timeout(Duration(minutes: 3)),
     );
   }
@@ -10069,7 +10147,9 @@ void main() {
   // real `NotedToolbox` (packages/noted_mcp/test/support/closed_write_child.dart),
   // the app side through `openWhenOwned`; after each part the model must match the
   // files and a fresh notebook, with no conflict copy and no conflicted box.
-  group('mcp:startDuringClosedWrite', () {
+  final mcpSeeds = [901, if (_extraVariant == 'mcp') for (var i = 0; i < _extraSeeds; i++) _extraFrom + i];
+  for (final mcpSeed in mcpSeeds) {
+  group('mcp:startDuringClosedWrite${mcpSeed == 901 ? '' : ', seed $mcpSeed'}', () {
     late _Run run;
     late Directory appDir;
     late AiAccessService service;
@@ -10079,7 +10159,7 @@ void main() {
     final cleanups = <Future<void> Function()>[];
 
     setUp(() async {
-      run = _Run(901);
+      run = _Run(mcpSeed);
       await run.start();
       appDir = run.settings.parent;
       // A model page in binder a, with an AI box that allows closed writes.
@@ -10244,6 +10324,7 @@ void main() {
       });
     }
   });
+  }
 
   // encrypted:cutDuringSync (run 2026-12-18-01, task 2, R1): a Cut of an
   // unlocked encrypted box waits for its copy while a sync applies another
