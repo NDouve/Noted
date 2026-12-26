@@ -1048,6 +1048,7 @@ class _HomeState extends State<Home> {
               canvas.context,
               canvas,
               roots: () => exportRefusedRoots(notebook, settings: widget.settings),
+              commitTyped: notebook.commitTyped,
             ),
       header: desktopShell ? _canvasHeader(current, NotedMetrics.of(context)) : null,
       notices: desktopShell ? _pageBands() : const [],
