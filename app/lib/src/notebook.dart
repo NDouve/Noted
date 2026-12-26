@@ -1214,6 +1214,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     icloud?.onChanged = _cloudChanged;
     icloud?.onLanded = _cloudLanded;
     icloud?.onIssuesChanged = _notifyLoad;
+    settings?.onUnsaved = (message) {
+      if (!_notices.isClosed) _notices.add(message);
+    };
     // Held AI writes are checked again whenever the codes file changes.
     aiAccess?.addListener(_aiCodesChanged);
     // AI boxes keep their codes and Writer settings in their own records (0239).
@@ -3189,6 +3192,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<DeletedPages, Future<void>> _undoing = {};
   String? _coverPath;
   RawObject _settings = RawObject.empty;
+  // The list as it was last read or written: what a restart finds.
+  RawObject _listOnDisk = RawObject.empty;
+  // The last write of the list failed; it is tried again by [_listBackoff].
+  bool _listUnsaved = false;
+  late final SaveBackoff _listBackoff = SaveBackoff(
+    first: backoffFirst,
+    max: backoffMax,
+    onTick: () => _spawnOutside(() => unawaited(_inFlight('writing the binder list again', _saveSettings))),
+  );
+  // What the user was told a restart loses while the list can't be written.
+  final Set<String> _listTold = {};
   // Why binder list changes are refused now (null: they are accepted). It starts
   // as pending and is settled by load once the listed binders and folders are
   // open.
@@ -4031,7 +4045,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _binders.clear();
     _binderIds.clear();
     _removedBinders.clear();
-    _settings = f;
+    _settings = _listOnDisk = f;
     _settingsKind = f.containsKey('binderIds') ? _SettingsKind.current : _SettingsKind.upgrade;
     final removed = f['removedBinders']?.decode();
     for (final id in removed is List ? removed : const []) {
@@ -13159,9 +13173,51 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         ]),
         () => tmp.rename(f.path),
       );
+      _listOnDisk = _settings;
+      _listUnsaved = false;
+      _listTold.clear();
+      _listBackoff.reset();
     }, what: 'settings file write').catchError((Object e) {
       debugPrint('Saving ${f.path} failed: $e');
+      if (_disposed) return;
+      _listUnsaved = true;
+      _sayListUnsaved(e);
+      _listBackoff.schedule();
     });
+  }
+
+  // What a restart would find otherwise than it is now, while the list can't be
+  // written: the folders (and binders) that are missing from it, and those that
+  // are still in it.
+  ({List<String> missing, List<String> back}) _listLost() {
+    final now = {for (final p in [..._binders.keys, ..._folders.keys]) _key(p): p};
+    final then = {
+      for (final field in const ['binders', 'standaloneFolders'])
+        if (_listOnDisk[field]?.decode() case final List<Object?> list)
+          for (final p in list.whereType<String>()) _key(_normalizePath(resolveStoredPath(p))): resolveStoredPath(p),
+    };
+    return (
+      missing: [for (final e in now.entries) if (!then.containsKey(e.key)) e.value],
+      back: [for (final e in then.entries) if (!now.containsKey(e.key)) e.value],
+    );
+  }
+
+  // Says once what of the user's own doing a restart loses; a retry that fails
+  // again says nothing, a later change of the user is said too.
+  void _sayListUnsaved(Object e) {
+    final lost = _listLost();
+    final missing = [for (final p in lost.missing) if (_listTold.add('+${_key(p)}')) p];
+    final back = [for (final p in lost.back) if (_listTold.add('-${_key(p)}')) p];
+    if (missing.isEmpty && back.isEmpty || _notices.isClosed) return;
+    _notices.add("Noted can't save its list of binders and page folders: ${describeError(e)}. ${_listLostText(missing, back)} Noted keeps trying.");
+  }
+
+  String _listLostText(List<String> missing, List<String> back) {
+    String names(List<String> paths) => paths.map((p) => '"${_folderName(p)}"').join(', ');
+    return [
+      if (missing.isNotEmpty) 'After a restart ${names(missing)} will be missing from the sidebar; the files stay where they are.',
+      if (back.isNotEmpty) 'After a restart ${names(back)} will be in the sidebar again.',
+    ].join(' ');
   }
 
   // AI requests (invariant 4) --------------------------------------------------
@@ -29637,6 +29693,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var stuck = false;
     await _chain.idle.timeout(bound, onTimeout: () => stuck = true);
     if (stuck) _chain.detach();
+    // The binder list, if its last write failed: one more try, then asked.
+    settings?.retryUnsaved();
+    if (_listUnsaved) {
+      await _saveSettings().timeout(left(), onTimeout: () {});
+      final lost = _listLost();
+      if (_listUnsaved && (lost.missing.isNotEmpty || lost.back.isNotEmpty)) {
+        if (!await _ask(UserQuestion.leaveListUnsaved, _listLostText(lost.missing, lost.back))) return false;
+      }
+    }
     // The merged-copy marks being written are waited for too (0183): a quit
     // then leaves the user's own changes in the entries.
     await _settleMarkWrites(left());
@@ -29790,6 +29855,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void dispose() {
     aiAttention?.dispose();
     _disposed = true;
+    _listBackoff.reset();
+    settings?.onUnsaved = null;
     for (final t in _slowSaveTimers) {
       t.cancel();
     }

@@ -1077,6 +1077,27 @@ void main() {
     await tester.pumpAndSettle();
     await finish(tester);
   });
+
+  testWidgets('another version of a listed page has a row that says where both are, and shows it', (tester) async {
+    await start(tester);
+    late File other;
+    await tester.runAsync(() async {
+      await nb.flush();
+      final folder = await Directory('${dir.path}/Elsewhere').create();
+      other = File('${folder.path}/$a.canvas');
+      final page = readPage(File('${dir.path}/$a.canvas').readAsStringSync());
+      other.writeAsStringSync(writePage(page.withMeta(page.meta.withTitle('Alpha, changed there'))));
+      await nb.addStandaloneFolder(folder.path);
+    });
+    await tester.pumpAndSettle();
+    final row = find.textContaining('Another version of this page, in Elsewhere');
+    expect(row, findsOneWidget);
+    expect(find.text('Alpha, changed there'), findsNothing);
+    await tester.tap(row);
+    await until(tester, () => nb.pageTitleOf(a) == 'Alpha, changed there' && nb.currentId == a, what: 'the other version');
+    expect(find.textContaining('The one in Elsewhere is shown'), findsOneWidget);
+    await finish(tester);
+  });
 }
 
 /// A notebook whose page creation fails with a [NotebookException].
