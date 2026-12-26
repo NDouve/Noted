@@ -625,6 +625,29 @@ void main() {
       expect(find.textContaining('theirs', findRichText: true), findsOneWidget);
       expect(savedData('e'), everyElement(changed.data!.text), reason: 'shown, never sealed again');
     });
+
+    testWidgets('typing before the frame that shows an outside change keeps both, sealed', (t) async {
+      final (data, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('mine'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      final editor = await edit(t);
+      final changed = encryptedRecord('e', data.withBody(sealBodyFor(dataKey, data, 'theirs')));
+      saved.clear();
+      c.applyExternal(c.page.replaceNode(changed), save: false);
+      await editor.insertTextAtCurrentSelection('TYPED');
+      final live = c.page.node('e')! as BoxRecord;
+      expect(live.conflicts, hasLength(1), reason: 'the replacement is kept');
+      expect((readNode(live.conflicts.single.node!, fallbackId: 'e') as BoxRecord).data!.text, changed.data!.text);
+      expect(live.data!.text, isNot(changed.data!.text));
+      await frames(t);
+      expect(identical(editorOf(t), editor), isTrue);
+      expect(find.textContaining('mineTYPED', findRichText: true), findsOneWidget);
+      expect((c.page.node('e')! as BoxRecord).conflicts, hasLength(1));
+      for (final page in saved) {
+        expect(writePage(page), isNot(anyOf(contains('TYPED'), contains('theirs'))));
+      }
+      expect(t.takeException(), isNull);
+    });
   });
 
   group('lock all during an unlock or create (review B1)', () {

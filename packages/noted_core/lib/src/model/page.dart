@@ -30,7 +30,7 @@ enum PageBackground {
 /// Anything on a page: a Noted box, or a node Noted doesn't own.
 sealed class CanvasNode {
   /// The node's id. A [ForeignNode] without a usable id gets a synthetic one
-  /// that is never written to the file.
+  /// that is never written to the file and is no other node's id on the page.
   String get id;
 
   /// Where the node sits on the page, or null if it has no usable geometry.
@@ -775,11 +775,11 @@ CanvasNode readNode(RawJson raw, {required String fallbackId}) {
 ///
 /// It is shown read-only and written back exactly as it was read.
 final class ForeignNode extends CanvasNode {
-  ForeignNode._(this.raw, this.id, this.bounds, this.text, this.nodeType);
+  ForeignNode._(this.raw, this.id, this._storedId, this.bounds, this.text, this.nodeType);
 
   factory ForeignNode.read(RawJson raw, {required String fallbackId}) {
     if (!raw.isObject) {
-      return ForeignNode._(raw, fallbackId, null, null, null);
+      return ForeignNode._(raw, fallbackId, null, null, null, null);
     }
     final f = RawObject.parse(raw.text);
     final x = f.number('x');
@@ -789,9 +789,11 @@ final class ForeignNode extends CanvasNode {
     final bounds = (x == null || y == null || w == null || h == null)
         ? null
         : Bounds(x.toDouble(), y.toDouble(), w.toDouble(), h.toDouble());
+    final storedId = f.string('id');
     return ForeignNode._(
       raw,
-      f.string('id') ?? fallbackId,
+      storedId ?? fallbackId,
+      storedId,
       bounds,
       f.string('text'),
       f.string('type'),
@@ -804,6 +806,10 @@ final class ForeignNode extends CanvasNode {
   @override
   final String id;
 
+  // The id in the node's own `id` field, or null. [id] is made up when it isn't
+  // this one.
+  final String? _storedId;
+
   @override
   final Bounds? bounds;
 
@@ -814,7 +820,7 @@ final class ForeignNode extends CanvasNode {
   final String? nodeType;
 
   ForeignNode _withId(String newId) =>
-      ForeignNode._(raw, newId, bounds, text, nodeType);
+      ForeignNode._(raw, newId, _storedId, bounds, text, nodeType);
 
   /// Returns a copy with another id, written into the node's `id` field.
   /// Null if the node isn't a JSON object.
@@ -979,19 +985,36 @@ final class NotedPage {
   /// Builds a page from parsed parts. Used by the page format reader.
   ///
   /// Nodes with duplicate ids are kept, but as [ForeignNode]s with synthetic
-  /// ids so the canvas never confuses two nodes.
-  factory NotedPage.fromParts(RawObject top, PageMeta meta, List<CanvasNode> nodes) {
+  /// ids so the canvas never confuses two nodes. A synthetic id is never one a
+  /// node of [nodes] has or stores: a node with an id of its own keeps it, and
+  /// the one whose id was made up gets another.
+  factory NotedPage.fromParts(RawObject top, PageMeta meta, List<CanvasNode> nodes) =>
+      NotedPage._(top, meta, _withDistinctIds(nodes));
+
+  static List<CanvasNode> _withDistinctIds(List<CanvasNode> nodes) {
+    String? stored(CanvasNode n) => n is ForeignNode ? n._storedId : n.id;
+    final storedIds = {for (final n in nodes) ?stored(n)};
+    final taken = {...storedIds, for (final n in nodes) n.id};
     final seen = <String>{};
     final unique = <CanvasNode>[];
+    var next = nodes.length;
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
-      if (!seen.add(n.id)) {
+      final madeUp = n.id != stored(n);
+      if ((madeUp && storedIds.contains(n.id)) || !seen.add(n.id)) {
+        // From the position, or the first free number after every position, so
+        // the same file always gives the same ids.
+        var id = '#dup$i';
+        while (!taken.add(id)) {
+          id = '#dup${next++}';
+        }
+        seen.add(id);
         final f = n is ForeignNode ? n : ForeignNode.read(n.toRaw(), fallbackId: '');
-        n = f._withId('#dup$i');
+        n = f._withId(id);
       }
       unique.add(n);
     }
-    return NotedPage._(top, meta, unique);
+    return unique;
   }
 
   /// Top-level fields of the file, in file order. The `nodes` and `noted`
@@ -1013,6 +1036,7 @@ final class NotedPage {
 
   NotedPage withMeta(PageMeta value) => NotedPage._(top, value, nodes);
 
+  /// Puts [node] in the place of the node with its id, so no id changes.
   NotedPage replaceNode(CanvasNode node) {
     final i = indexOf(node.id);
     if (i < 0) return this;
@@ -1021,11 +1045,12 @@ final class NotedPage {
     return NotedPage._(top, meta, next);
   }
 
-  /// Inserts [node] at [index] (clamped), or on top if [index] is null.
+  /// Inserts [node] at [index] (clamped), or on top if [index] is null. If its
+  /// id is taken, the ids are told apart as in [NotedPage.fromParts].
   NotedPage insertNode(CanvasNode node, [int? index]) {
     final next = [...nodes];
     next.insert((index ?? next.length).clamp(0, next.length), node);
-    return NotedPage._(top, meta, next);
+    return NotedPage._(top, meta, indexOf(node.id) < 0 ? next : _withDistinctIds(next));
   }
 
   NotedPage removeNode(String id) =>

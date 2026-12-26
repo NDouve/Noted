@@ -6,7 +6,7 @@ import 'dart:async' show scheduleMicrotask;
 import 'dart:collection' show UnmodifiableListView;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/scheduler.dart' show SchedulerBinding;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:noted_core/noted_core.dart';
 
 import 'editor_focus_hold.dart';
@@ -1082,6 +1082,31 @@ class CanvasController extends ChangeNotifier {
 
   void _tellChanged() {
     if (!_holdChanged) onChanged?.call(_page);
+  }
+
+  /// Takes [page], the current page with a box's own edit merged into a box
+  /// replaced since its module was built (host only: the box host calls it
+  /// where [commit] would write over the replacement). Like [commit] it changes
+  /// the page and calls [onChanged] at once, during a build and on a disposed
+  /// controller too; history is marked as [applyExternal] marks it. Listeners
+  /// are told now, or after the frame when it is called during a build.
+  void commitMerged(NotedPage page) {
+    if (_readOnly) return;
+    _history.changedElsewhere(_page, page);
+    // The boxes whose content this changed, or placed, may shrink at their next
+    // measurement; another box's permission still waits for its own.
+    for (final n in page.nodes) {
+      if (n is! BoxRecord) continue;
+      final was = _page.node(n.id);
+      if (was is! BoxRecord || was.rev != n.rev || was.data != n.data) _mayShrink.add(n.id);
+    }
+    _page = _reflowed(page);
+    _tellChanged();
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => _notify());
+    } else {
+      _notify();
+    }
   }
 
   /// The boxes that have another version waiting to be resolved (0020).

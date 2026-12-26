@@ -770,6 +770,31 @@ void main() {
       expect(nb.pendingReconcileForTest, isEmpty, reason: 'merged: nothing pending');
     });
 
+    test('a merge the page reader could not read back writes nothing, and is not tried again until a file changes', () async {
+      await start();
+      File(copyPath()).writeAsStringSync(writePage(read(copyPath()).insertNode(nestedBox('deep', 'r-1', depth: 1))));
+      await nb.checkFile(copyPath()).timeout(within);
+      final original = writePage(read(copyPath()).replaceNode(nestedBox('deep', 'r-2')));
+      File(originalPath()).writeAsStringSync(original);
+      var merges = 0;
+      nb.conflictMergeHook = (p) {
+        merges++;
+        return p;
+      };
+      for (var i = 0; i < 3; i++) {
+        await nb.checkFile(copyPath()).timeout(within);
+        await nb.folderTickForTest().timeout(within);
+      }
+      nb.conflictMergeHook = null;
+      final p = nb.pendingReconcileForTest.single;
+      expect(p.own, isTrue);
+      expect(p.cause, PendingCause.dropsData);
+      expect(p.reason, contains('could not be read back'));
+      expect(merges, 1);
+      expect(File(originalPath()).readAsStringSync(), original);
+      expect(nb.pageFileForTest(id), copyPath());
+    });
+
     test('A1: an own-file refusal is dropped when the page is no longer the open one, and never shadows a listed row', () async {
       await start();
       final a = originalArrives();

@@ -104,15 +104,59 @@ const Duration linkMenuDelay = Duration(milliseconds: 200);
 /// What the clicks on one editor's links share. The text spans are rebuilt
 /// after every click (the selection changes), so the first click's timer and
 /// the open menu must live with the editor, not in a span.
+///
+/// The timer and the frame callback after it reach only this object, and it
+/// reaches the editor only through [_step], which [cancel] drops: a box that
+/// locks during the wait is let go at once (invariant 3).
 class _LinkClicks {
-  Timer? timer;
+  Timer? _timer;
+
+  /// What the click still waits to do; holds the editor, its node and text.
+  VoidCallback? _step;
+  int _turn = 0;
 
   /// The link the timer belongs to: a click on another link is a first click.
   String? link;
   bool menuOpen = false;
+
+  bool get waiting => _timer?.isActive ?? false;
+
+  void afterDelay(VoidCallback step) {
+    cancel();
+    _step = step;
+    _timer = Timer(linkMenuDelay, _run);
+  }
+
+  void afterFrame(VoidCallback step) {
+    _step = step;
+    final turn = ++_turn;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // Another click or [cancel] since: that step is not this frame's.
+      if (turn == _turn) _run();
+    });
+    // A selection that was the link already draws no frame by itself.
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  void _run() {
+    final step = _step;
+    _step = null;
+    step?.call();
+  }
+
+  void cancel() {
+    _turn++;
+    _timer?.cancel();
+    _timer = null;
+    _step = null;
+  }
 }
 
 final Expando<_LinkClicks> _linkClicks = Expando<_LinkClicks>('link clicks');
+
+/// Drops the click on a link of [editor] that still waits to open the link
+/// menu: its box locked or the editor is going.
+void cancelLinkClick(EditorState editor) => _linkClicks[editor]?.cancel();
 
 /// Noted's handling of clicks on linked text, in place of appflowy's
 /// `defaultTextSpanDecoratorForAttribute`, whose link menu lives in the root
@@ -130,27 +174,29 @@ TextSpanDecoratorForAttribute linkTextSpanDecorator(
   if (href is! String) return before;
   final clicks = _linkClicks[editor] ??= _LinkClicks();
   final recognizer = TapGestureRecognizer()
-    ..onTap = () async {
+    ..onTap = () {
       if (editor.isDisposed || clicks.menuOpen) return;
       final link = '${node.path}:$index';
-      final second = (clicks.timer?.isActive ?? false) && clicks.link == link;
+      final second = clicks.waiting && clicks.link == link;
       clicks.link = link;
-      clicks.timer?.cancel();
+      clicks.cancel();
       if (HardwareKeyboard.instance.isShiftPressed) return;
       if (second ||
           !editor.editable ||
           HardwareKeyboard.instance.isControlPressed ||
           HardwareKeyboard.instance.isMetaPressed) {
-        await editorLaunchUrl(href);
+        // Not awaited: a wait here would hold the editor until the system has
+        // opened the link.
+        unawaited(editorLaunchUrl(href));
         return;
       }
-      clicks.timer = Timer(linkMenuDelay, () {
+      clicks.afterDelay(() {
         if (editor.isDisposed) return;
         editor.updateSelectionWithReason(
           Selection.single(path: node.path, startOffset: index, endOffset: index + text.text.length),
           reason: SelectionUpdateReason.uiEvent,
         );
-        WidgetsBinding.instance.addPostFrameCallback((_) async {
+        clicks.afterFrame(() async {
           if (editor.isDisposed || !context.mounted || clicks.menuOpen) return;
           clicks.menuOpen = true;
           try {
@@ -159,8 +205,6 @@ TextSpanDecoratorForAttribute linkTextSpanDecorator(
             clicks.menuOpen = false;
           }
         });
-        // A selection that was the link already draws no frame by itself.
-        WidgetsBinding.instance.scheduleFrame();
       });
     };
   return TextSpan(

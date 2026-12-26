@@ -124,6 +124,10 @@ const Map<String, (int, String)> _callers = {
     2,
     'a new box from a pasted or dropped file (createBox): never sealed',
   ),
+  'packages/noted_canvas/lib/src/box_host.dart|commitBox': (
+    1,
+    '_commitOver: returns before it when the record the module was given is sealed; a box sealed by the replacement is merged by mergePage, which keeps the certified side',
+  ),
   'packages/noted_canvas/lib/src/box_host.dart|commit': (
     1,
     'CanvasController.commit refuses a sealed record',
