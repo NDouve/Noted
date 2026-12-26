@@ -8,7 +8,6 @@
 
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -18,7 +17,6 @@ import 'package:noted/src/home.dart';
 import 'package:noted/src/kept_page_view.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
-import 'package:noted/src/save_trouble.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
@@ -85,6 +83,15 @@ BoxRecord encryptedBox(String id) => boxOf(
 );
 
 void main() {
+  // The app's own font: the test font's letters are twice as wide.
+  setUpAll(() async {
+    final inter = FontLoader('Inter');
+    for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+      inter.addFont(rootBundle.load('assets/fonts/Inter/Inter-$weight.ttf'));
+    }
+    await inter.load();
+  });
+
   late TroubleWorld w;
   late Notebook nb;
   late List<String> pages;
@@ -310,7 +317,7 @@ void main() {
 
   testWidgets('5 text is selected with a finger and copied with the button, or all of it', (t) async {
     await restartWithout(t, {
-      'Trip': [noteBox('n1', 'tent'), noteBox('n2', 'rice', at: const Bounds(40, 200, 320, 60))],
+      'Trip': [noteBox('n1', 'pack the tent and the rope'), noteBox('n2', 'rice', at: const Bounds(40, 200, 320, 60))],
     });
     await show(t);
     final got = clipboard(t);
@@ -318,11 +325,11 @@ void main() {
     final copy = find.byKey(const ValueKey('kept-page-copy'));
     await t.tap(copy);
     await settle(t, 2);
-    expect(got, ['Trip\ntent\nrice'], reason: 'nothing selected: the whole page');
-    await dragOver(t, 'tent', PointerDeviceKind.touch);
+    expect(got, ['Trip\npack the tent and the rope\nrice'], reason: 'nothing selected: the whole page');
+    await dragOver(t, 'pack the tent and the rope', PointerDeviceKind.touch);
     await t.tap(copy, kind: PointerDeviceKind.touch);
     await settle(t, 2);
-    expect(got.last, 'tent');
+    expect(got.last, 'pack the tent and the rope');
     await close(t);
     await end(t);
   });
@@ -379,6 +386,7 @@ void main() {
       if (!off) {
         final m = t.widget<PageCanvas>(inView(find.byType(PageCanvas))).controller.modules.moduleFor(aiBoxTypeId);
         expect((m! as AiModule).access, isA<NoAiBoxAccess>());
+        expect(m, isNot(same(nb.modules.moduleFor(aiBoxTypeId))), reason: 'not the one with the connections');
       }
       await close(t);
     }
@@ -413,10 +421,22 @@ void main() {
           ),
           const Bounds(40, 300, 400, 200),
         ),
+        boxOf<ImageData?>(
+          images,
+          'i3',
+          ImageData(
+            ref: AttachmentRef(name: 'bad.png', size: 4, hash: '1' * 64, file: attachmentFileName('1' * 64, 'png')),
+            width: 40,
+            height: 20,
+          ),
+          const Bounds(500, 300, 400, 200),
+        ),
       ],
     }, between: () async {
       final d = await Directory('${w.rec.path}/${assetsFolderName(pages.single)}').create(recursive: true);
       await File('${d.path}/$name').writeAsBytes(png);
+      // Damaged: another page's canvas would set it aside.
+      await File('${d.path}/${attachmentFileName('1' * 64, 'png')}').writeAsBytes([1, 2, 3, 4]);
     });
     await show(t);
     await t.runAsync(() => realIoUntil(() => nb.inFlightForTest == null, 'the notebook to be idle'));
@@ -465,8 +485,7 @@ void main() {
     expect(view, findsOneWidget);
     expect(nb.currentId, isNot(pages.single));
     await t.runAsync(() => Directory(away()).rename(w.other.path));
-    final checked = t.runAsync(() => nb.checkFolders());
-    await checked;
+    await t.runAsync(() => nb.checkFolders());
     await settle(t, 12);
     expect(view, findsNothing);
     expect(nb.currentId, pages.single);
@@ -568,6 +587,44 @@ void main() {
     expect(nb.currentId, open);
     await close(t);
     expect(KeptPageView.refusesLinks(), isFalse);
+    await end(t);
+  });
+
+  testWidgets('16 a held binder with its page on screen: the line opens the text, and the page takes its place again', (t) async {
+    late String path;
+    late String good;
+    await t.runAsync(() async {
+      w = TroubleWorld();
+      await w.init();
+      nb = w.make();
+      await nb.load();
+      path = (await nb.addBinder(w.other.path)).path;
+      pages = [await nb.createPage(binderPath: path)];
+      await nb.flush();
+      nb.current!.insertBox(noteBox('n1', 'pack the tent'));
+      final file = File('${w.other.path}/noted-binder.json');
+      good = await file.readAsString();
+      await file.writeAsString('{broken');
+      await nb.checkBinderFile(file.path);
+      await nb.flush();
+    });
+    rec = nb.recoveryStoreForTest!;
+    expect(nb.binders.single.hold, BinderHold.damaged);
+    await show(t);
+    await openLine(t);
+    await settle(t);
+    expect(view, findsOneWidget, reason: 'the page is listed, but its binder is held');
+    expect(shows('pack the tent'), findsWidgets);
+    await t.runAsync(() async {
+      final file = File('${w.other.path}/noted-binder.json');
+      await file.writeAsString(good);
+      await nb.checkBinderFile(file.path);
+      await realIoUntil(() => rec.indexEntries.isEmpty, 'the kept text to land');
+    });
+    await settle(t, 12);
+    expect(view, findsNothing);
+    expect(nb.currentId, pages.single);
+    expect(boxCount(readPage(w.pageFile(pages.single, w.other).readAsStringSync())), 1);
     await end(t);
   });
 
