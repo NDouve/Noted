@@ -282,6 +282,7 @@ const ToolbarLayout _insertTools = [
     'noted.sheet.insert',
     'noted.plan.insert',
     'noted.map.insert',
+    'noted.model.insert',
     'noted.visual.insert',
     // Acts on the selected chart.
     'noted.visual.setup',
@@ -413,6 +414,14 @@ const ToolbarLayout mapTools = [
   ['noted.map.showOnPage', 'noted.map.fitOnPage', 'noted.map.units', 'noted.map.panel'],
 ];
 
+/// The commands of the Model box that is in Focus view: in the toolbar while
+/// there is one.
+const ToolbarLayout modelTools = [
+  ['noted.model.zoomOut', 'noted.model.zoomIn', 'noted.model.fit', 'noted.model.views'],
+  ['noted.model.keepView', 'noted.model.fitOnPage', 'noted.model.showAll', 'noted.model.measure'],
+  ['noted.model.addFile', 'noted.model.units', 'noted.model.panel'],
+];
+
 /// The command that acts on the selected Visual box, for its context menu.
 const ToolbarLayout visualTools = [
   ['noted.visual.setup'],
@@ -507,9 +516,9 @@ const List<String> _layeringTools = [
 ];
 
 /// Tabs (OneNote-style): Home, Insert, Draw and View, Sheet while a Sheet box
-/// is active, Plan, Map or Photos while such a box is edited, and Collection
-/// while a Collection box is active, with Undo and Redo left of the tabs and
-/// Search all pages at the right, always visible.
+/// is active, Plan, Map, Model or Photos while such a box is edited, and
+/// Collection while a Collection box is active, with Undo and Redo left of the
+/// tabs and Search all pages at the right, always visible.
 const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
   leading: [_undoRedo],
   tabs: [
@@ -536,6 +545,7 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
     ToolbarTab(id: 'sheet', label: 'Sheet', whileEnabled: true, groups: sheetTools),
     ToolbarTab(id: 'plan', label: 'Plan', whileEnabled: true, groups: planTools),
     ToolbarTab(id: 'map', label: 'Map', whileEnabled: true, groups: mapTools),
+    ToolbarTab(id: 'model', label: '3D model', whileEnabled: true, groups: modelTools),
     ToolbarTab(id: 'collection', label: 'Collection', whileEnabled: true, groups: collectionTools),
     ToolbarTab(id: 'photos', label: 'Photos', whileEnabled: true, groups: photosTools),
   ],
@@ -586,6 +596,7 @@ const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
     ContextualSection(id: 'sheet', whileEnabled: true, groups: sheetTools),
     ContextualSection(id: 'plan', whileEnabled: true, groups: planTools),
     ContextualSection(id: 'map', whileEnabled: true, groups: mapTools),
+    ContextualSection(id: 'model', whileEnabled: true, groups: modelTools),
     ContextualSection(id: 'collection', whileEnabled: true, groups: collectionTools),
     ContextualSection(id: 'photos', whileEnabled: true, groups: photosTools),
     ContextualSection(id: 'insert', groups: [..._insertTools, _layeringTools]),

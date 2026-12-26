@@ -130,6 +130,7 @@ The box's `noted` object:
 | `rev` | string | The content revision (a fresh id on every content write). |
 | `baseRev` | string | The `rev` this content was edited from. Absent on a new box. |
 | `data` | any JSON | The box type's own data. The core never reads inside it; it is kept as raw text. |
+| `picture` | string | The picture snapshot: a PNG as base64 (section 4.2). Absent: none. |
 | `device` | string | Computer name that last wrote the content. |
 | `at` | integer | When the content was last written. |
 | `fixedHeight` | `true` | The user set the box height; a box that normally grows with content scrolls instead. Absent means false. |
@@ -163,14 +164,14 @@ seal.
 
 Writing a box's content sets `v`, `rev`, `data` and the `text` snapshot, sets
 `baseRev` to the previous `rev` (removing it when there was none), and sets
-`device` and `at`; a stamp that is not known is removed, so the header never
-describes older content. Moving or resizing a box changes `x`, `y`, `width`
+`picture`, `device` and `at`; a picture the content doesn't have and a stamp
+that is not known are removed, so the header never describes older content. Moving or resizing a box changes `x`, `y`, `width`
 or `height` only; `rev` is unchanged.
 
 Fields Noted does not know, at either the node level or inside `noted`, are
 kept in place. The order of keys is not significant; a new box is written in
-the order `type`, `v`, `rev`, `data`, `device`, `at`, and a `baseRev` added
-later is appended.
+the order `type`, `v`, `rev`, `data`, `picture`, `device`, `at`, and a
+`baseRev` or `picture` added later is appended.
 
 ```json
 {"id":"e19b7a40c5d83f62","type":"text","x":420,"y":60,"width":300,"height":200,
@@ -320,12 +321,22 @@ other JSON Canvas apps, and so Noted can show a box it cannot run. A
 drawing's snapshot is the empty string. Editing `text` outside Noted has no effect on the box's
 data and is overwritten at the next content write.
 
+`noted.picture` holds a picture of the content as well, for a box type that
+has one: a PNG of at most 64 KiB and 1 to 1,024 pixels on each side, as
+base64 (in JSON with no escape but `\/`). An animated PNG (an `acTL` chunk
+before the first `IDAT`) is not a picture snapshot. It is written with
+`data`, under the same `rev`. A value that is anything else is not shown and
+is kept as written until the next content write. An encrypted box never has
+one, and one in its header is never shown.
+
 ### 4.3 Unsupported boxes
 
 If a box's type has no installed module, the module is switched off, the
 type is not allowed on the page (`boxTypes`), `v` is newer than the module
-understands, or the module's decoder throws on `data`, the box is shown from
-`text` read-only. Its `data` and `text` are written back byte for byte. Other
+understands, or the module's decoder throws on `data`, the box is shown
+read-only from its `picture`, with `text` as the description, or from `text`
+when it has none that can be shown. Its `data`, `text` and `picture` are
+written back byte for byte. Other
 parts of the node can still change while it is unsupported: geometry,
 `fixedHeight`, `conflicts`, `landed` and `label`.
 
@@ -639,8 +650,8 @@ if either side has it.
   header or a binder file that the app changes is rewritten compactly (no
   spaces between the keys and values it writes; values kept verbatim keep
   their own layout).
-- **Unsupported boxes** are shown read-only from their `text` snapshot, and
-  their `data` and `text` are written back byte for byte (4.3). A box type
+- **Unsupported boxes** are shown read-only from their snapshot, and their
+  `data`, `text` and `picture` are written back byte for byte (4.3). A box type
   being switched off, not allowed on the page, or newer than the app is not
   an error and deletes nothing.
 - **Foreign nodes** are kept and written back exactly (4.4).
@@ -648,6 +659,8 @@ if either side has it.
   stays 1. Older builds keep them on every save, move and content write but
   don't enforce a seal; a content write they make leaves `rev` other than
   `seal.rev`, which a newer build shows as changed after sealing.
+- **The picture snapshot** (4.2) is an optional `noted` field, so the page
+  format stays 1. Older builds keep it as an unknown field and show `text`.
 - **Missing optional header values** read as their defaults: no parent, empty
   title, order `0`, plain background, freeform layout, attachments follow the
   parent. Unknown

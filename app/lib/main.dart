@@ -19,6 +19,8 @@ import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_box_map/noted_box_map.dart' show ImageryPermission, MapModule;
+import 'package:noted_box_model/model_model.dart' show ModelUnits;
+import 'package:noted_box_model/noted_box_model.dart' show ModelModule;
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_photos/noted_box_photos.dart' show PhotosModule, PhotosUnit;
 import 'package:noted_box_plan/noted_box_plan.dart' show PlanModule, PlanUnits;
@@ -66,6 +68,9 @@ import 'src/working_copies.dart';
 /// What a map imports: KML, KMZ, a zip of shapefiles, or a shapefile's parts.
 const List<String> mapFileExtensions = ['kml', 'kmz', 'zip', 'shp', 'shx', 'dbf', 'prj', 'cpg'];
 
+/// What a Model box reads.
+const List<String> modelFileExtensions = ['stl', '3mf'];
+
 /// The box modules compiled into this build (0034, stage 1).
 ///
 /// [aiAccess] is what an AI box uses to manage its codes (per-box codes, the
@@ -76,8 +81,8 @@ const List<String> mapFileExtensions = ['kml', 'kmz', 'zip', 'shp', 'shx', 'dbf'
 /// what the flow box's tracker proposals come from and are decided through
 /// ([flowProposalsOf]); without it the box shows none.
 ///
-/// [newBoxUnits] gives the units a new Plan box, and the unit a new Photo
-/// comparison box, starts with; metric without it.
+/// [newBoxUnits] gives the units a new Plan or Model box, and the unit a new
+/// Photo comparison box, starts with; metric without it.
 /// [imagery] is which maps this device may fetch imagery for; without it the
 /// Map box has none.
 ///
@@ -116,6 +121,17 @@ ModuleRegistry buildModules({
           imagery: imagery,
           pickFiles: () => pickOfferedFiles(extensions: mapFileExtensions),
           pickPage: pickPage,
+        ),
+      )
+      ..register(
+        ModelModule(
+          pickFile: () async => (await pickOfferedFiles(extensions: modelFileExtensions)).firstOrNull,
+          pickPage: pickPage,
+          openLink: openLink,
+          newUnits: () => switch (newBoxUnits?.call()) {
+            UnitSystem.imperial => ModelUnits.inch,
+            UnitSystem.metric || null => ModelUnits.mm,
+          },
         ),
       )
       ..register(VisualModule())

@@ -8,6 +8,14 @@ version.
 
 Versions are listed newest first.
 
+## 0.36 — 2026-12-26
+- `BoxCodec.snapshotPicture(D data)` (lane model, default null): the picture snapshot 0035 allows, PNG bytes shown where the box can't run, with `snapshotText` as its description. `createBox` and `commitBox` ask for it on every content write and store it as `noted.picture`, base64, beside `noted.data` under the same `rev`; a write without one removes the key. More than 64 KiB (`boxPictureMaxBytes`), a side over 1,024 px (`boxPictureMaxSide`), an animated PNG, bytes that aren't a PNG (`isBoxPicture`) or a throw count as null.
+- `BoxRecord.picture` (the stored base64 text) and `rawPicture`, `boxPictureText`, `decodeBoxPicture` and `encodeBoxPicture`; `BoxRecord.create` and `withContent` gain the optional `picture`, the value as stored.
+- `UnsupportedBoxView.picture` in noted_canvas (optional, the value as stored): shown in place of the text when it can be, decoded near the size it is drawn at.
+- `SetAsideAttachmentStore` in noted_canvas, an optional `AttachmentStore` with `Future<String?> damagedCopy(String fileName)`: the name a damaged folder file was kept under (0132), so that a module can still call a missing file damaged after a restart.
+- Saved format: `noted.picture` is an optional header key, so the page format stays 1 and older builds keep it (file-format 4.1 to 4.3).
+- Additive: a member with a default and optional parameters, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.35 module must be rebuilt for 0.36. Decided by the PM under delegated authority.
+
 ## 0.35 — 2026-12-25
 - `CanvasController.recordContentStep` in noted_canvas gains the optional `undone`: the step is recorded as one already undone, for what an editor's own undo took away before its session ended, and Redo applies it.
 - `CanvasController.editorHistory`, an `EditorHistorySlot`: the undo history of the editor the user is in (`EditorHistory`: `canUndo`, `canRedo`, `undo`, `redo`). While it has a step, the Undo and Redo commands (toolbar, Edit menu) use it instead of the page's, as Ctrl+Z and Ctrl+Y do there. An editor with a history of its own calls `attach(this)` when it takes the focus, `changed()` when its history changes, and `detach(this)` when it is left, locked or disposed: the slot holds the history until then. A module that attaches nothing works as before.

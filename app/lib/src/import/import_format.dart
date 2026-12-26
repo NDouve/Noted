@@ -12,6 +12,7 @@ enum ImportFormat {
   pdf('PDF', {'pdf'}),
   slides('PowerPoint', {'pptx'}),
   image('Image', {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'}),
+  model('3D model', {'stl', '3mf'}),
 
   /// A flow file (`.noted-flow.json`); another `.json` is no import format.
   flow('Flow', {'json'});
@@ -52,6 +53,7 @@ enum ImportChoice {
   pagesAsImages('Pages as images', _image),
   slidesAsImages('Slides as images', _image),
   asFlow('As a flow', _flow),
+  asModel('3D model', _model),
   asFile('As a file', _file);
 
   const ImportChoice(this.label, this.typeId);
@@ -68,6 +70,7 @@ const String _file = 'noted.file';
 const String _flow = 'noted.flow';
 const String _sheet = 'noted.sheet';
 const String _collection = 'noted.collection';
+const String _model = 'noted.model';
 
 /// What this device can render as images.
 final class ImportCapabilities {
@@ -107,7 +110,8 @@ final class ImportOption {
 /// is offered "As a flow" only when [flowHeader] says its header, read before
 /// the dialog, has a name or title and a start or end column. [sheetBox]
 /// adds "As a sheet" to a spreadsheet and a CSV, and [collectionBox] "As a
-/// collection" to a CSV.
+/// collection" to a CSV. [modelProblem] is why a model file can't be read as
+/// one.
 List<ImportOption> importOptions(
   ImportFormat format,
   ImportCapabilities caps, {
@@ -116,6 +120,7 @@ List<ImportOption> importOptions(
   bool flowHeader = false,
   bool sheetBox = false,
   bool collectionBox = false,
+  String? modelProblem,
 }) {
   ImportOption opt(ImportChoice c, [String? unavailable]) {
     if (unavailable != null) return ImportOption(c, off: unavailable);
@@ -157,6 +162,7 @@ List<ImportOption> importOptions(
       opt(ImportChoice.asFile),
     ],
     ImportFormat.image => const [],
+    ImportFormat.model => [opt(ImportChoice.asModel, modelProblem), opt(ImportChoice.asFile)],
   };
 }
 

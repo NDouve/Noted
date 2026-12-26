@@ -2,12 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io' show FileSystemException, Platform;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart' show imageExtensions, imageSize, unreadablePictureNotice;
+import 'package:noted_box_model/model_model.dart' show ModelFileUnit;
+import 'package:noted_box_model/noted_box_model.dart' show ModelImportRefused, ModelModule;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart'
     show AttachmentStorage, FlowFileRefused, decodeFlowFile, embedLimitBytes, normalizedExtension;
@@ -70,6 +73,9 @@ Future<List<ImportSource>> pickImportSources() async {
           'org.openxmlformats.spreadsheetml.sheet',
           'org.openxmlformats.presentationml.presentation',
           'public.image',
+          // STL and 3MF, both declared in the iOS Info.plist.
+          'public.standard-tesselated-geometry-format',
+          'io.github.ndouve.noted.3mf',
         ],
       ),
     ],
@@ -120,6 +126,7 @@ Future<void> _runImport(
       ImportChoice.asFlow.typeId,
       ImportChoice.asSheet.typeId,
       ImportChoice.asCollection.typeId,
+      ImportChoice.asModel.typeId,
     ])
       if (canvas.controller.modules.moduleFor(t) == null) t,
   };
@@ -140,22 +147,41 @@ Future<void> _runImport(
     fits[i] = csvFitsFlow(sources[i].name, bytes, limits);
     delimiters[i] = csvDelimiters(sources[i].name, bytes);
   }
+  final models = canvas.controller.modules.moduleFor(ImportChoice.asModel.typeId);
   final choice = <int, ImportChoice>{};
   final delimiter = <int, CsvDelimiter>{};
   final sticky = <ImportFormat, ImportChoice>{};
+  final unit = <int, ModelFileUnit>{};
+  ModelFileUnit? stickyUnit;
   for (var i = 0; i < sources.length; i++) {
     final f = formats[i];
     final flowHeader = fits[i] ?? false;
     if (f == null || !importAsks(f, caps, off, switchedOff, flowHeader, true, true)) continue;
+    // A model file's length, and an STL's header, are looked at before the
+    // dialog; the rest isn't read until the user has chosen.
+    String? modelProblem;
+    final isStl = f == ImportFormat.model && sources[i].name.toLowerCase().endsWith('.stl');
+    if (f == ImportFormat.model && models is ModelModule) {
+      try {
+        final length = await sources[i].length();
+        final head = isStl ? await sources[i].start?.call(84) : null;
+        modelProblem = models.importRefusal(sources[i].name, length, head);
+      } on FileSystemException catch (e) {
+        debugPrint('Reading ${sources[i].name} failed: $e');
+        modelProblem = 'The file can’t be read.';
+      }
+    }
     final fitting = delimiters[i] ?? const <CsvDelimiter>[];
     final decided = sticky[f];
     // A sticky "As a flow" meeting a CSV without the columns asks again, and so
     // do "As a sheet" and "As a collection" when more than one delimiter fits.
-    final asksAgain = f == ImportFormat.csv &&
-        ((decided == ImportChoice.asFlow && !flowHeader) ||
-            ((decided == ImportChoice.asSheet || decided == ImportChoice.asCollection) && fitting.length > 1));
+    final asksAgain = (f == ImportFormat.csv &&
+            ((decided == ImportChoice.asFlow && !flowHeader) ||
+                ((decided == ImportChoice.asSheet || decided == ImportChoice.asCollection) && fitting.length > 1))) ||
+        (decided == ImportChoice.asModel && (modelProblem != null || (isStl && stickyUnit == null)));
     if (decided != null && !asksAgain) {
       choice[i] = decided;
+      if (decided == ImportChoice.asModel && isStl) unit[i] = stickyUnit!;
       continue;
     }
     if (!context.mounted) return;
@@ -171,9 +197,13 @@ Future<void> _runImport(
         flowHeader: flowHeader,
         sheetBox: true,
         collectionBox: true,
+        modelProblem: modelProblem,
       ),
       more: more,
       delimiters: fitting,
+      asksUnit: isStl && modelProblem == null,
+      // One answer for all the models, unless the user wants each asked.
+      allByDefault: f == ImportFormat.model && modelProblem == null,
     );
     if (d == null) return;
     if (!target.holds) {
@@ -182,7 +212,11 @@ Future<void> _runImport(
     }
     choice[i] = d.choice;
     if (d.delimiter case final chosen?) delimiter[i] = chosen;
-    if (d.useForAll) sticky[f] = d.choice;
+    if (d.unit case final chosen?) unit[i] = chosen;
+    if (d.useForAll) {
+      sticky[f] = d.choice;
+      stickyUnit = d.unit ?? stickyUnit;
+    }
   }
 
   final notices = <String>[];
@@ -210,6 +244,8 @@ Future<void> _runImport(
         stopped = await _importFlowFile(canvas, target, s, limits, notices, stopText);
       case ImportChoice.asFlow:
         stopped = await _importCsvFlow(canvas, target, s, early[i], limits, notices, stopText);
+      case ImportChoice.asModel:
+        stopped = await _importModel(context, canvas, target, s, models! as ModelModule, unit[i], notices, stopText);
       case ImportChoice.asSheet || ImportChoice.asCollection:
         stopped = await _importTable(
           canvas, target, s, formats[i]!, choice[i]!, early[i], delimiter[i], limits, notices, reports, stopText, //
@@ -257,6 +293,80 @@ Future<void> offerAndImport(
     if (sources.isEmpty || !context.mounted) return;
   }
   await runImport(context, canvas, target, sources);
+}
+
+const Duration _readingTick = Duration(milliseconds: 100);
+// The first after half a second, then before the last is gone.
+const int _ticksBeforeNotice = 5;
+const int _ticksPerNotice = 35;
+
+/// Reads one model and adds its box. One that can't be read as a model is
+/// offered as a file, with the reason. True if the import stopped.
+Future<bool> _importModel(
+  BuildContext context,
+  PageCanvasState canvas,
+  ImportTarget target,
+  ImportSource s,
+  ModelModule models,
+  ModelFileUnit? unit,
+  List<String> notices,
+  String Function() stopText,
+) async {
+  bool stop() {
+    target.store.notify(stopText());
+    return true;
+  }
+
+  final IncomingFile file;
+  // Reading a model can take long: the notice bar says so after a moment, and a
+  // page that is left ends it at once.
+  final left = Completer<void>();
+  var ticks = 0;
+  final watch = Timer.periodic(_readingTick, (_) {
+    if (!target.holds) {
+      if (!left.isCompleted) left.complete();
+    } else if (++ticks % _ticksPerNotice == _ticksBeforeNotice) {
+      target.store.notify('Reading "${s.name}"…');
+    }
+  });
+  try {
+    // The length again, before any byte.
+    final refusal = models.importRefusal(s.name, await s.length());
+    if (refusal != null) throw ModelImportRefused(refusal);
+    final bytes = await s.read();
+    if (!target.holds) return stop();
+    file = await models.prepareImport(s.name, bytes, unit, left: left.future);
+  } on FileSystemException catch (e) {
+    debugPrint('Reading ${s.name} failed: $e');
+    notices.add('"${s.name}" could not be read.');
+    return false;
+  } on ModelImportRefused catch (e) {
+    if (!context.mounted || !target.holds) return stop();
+    watch.cancel();
+    final instead = await showImportDialog(
+      context,
+      fileName: s.name,
+      options: importOptions(
+        ImportFormat.model,
+        importCapabilities,
+        disallowed: target.disallowed,
+        switchedOff: {
+          if (canvas.controller.modules.moduleFor(ImportChoice.asFile.typeId) == null) ImportChoice.asFile.typeId,
+        },
+        modelProblem: e.message,
+      ),
+    );
+    if (instead == null) return false;
+    if (!target.holds) return stop();
+    return _importFile(canvas, target, s, ImportChoice.asFile.typeId, notices, stopText);
+  } finally {
+    watch.cancel();
+  }
+  if (!target.holds) return stop();
+  final r = await canvas.insertImportInto(target, [file], module: ImportChoice.asModel.typeId, stopNotice: stopText());
+  if (r.stopped) return true;
+  _noteFailures(r, s.name, notices);
+  return false;
 }
 
 /// Adds one file as it is, with the module chosen by file (or [module]).

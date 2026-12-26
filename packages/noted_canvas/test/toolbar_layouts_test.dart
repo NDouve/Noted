@@ -15,6 +15,7 @@ void main() {
   late ValueNotifier<bool> sheet;
   late ValueNotifier<bool> plan;
   late ValueNotifier<bool> map;
+  late ValueNotifier<bool> model;
   late ValueNotifier<bool> collection;
   late ValueNotifier<bool> photos;
 
@@ -40,6 +41,7 @@ void main() {
     sheet = ValueNotifier(false);
     plan = ValueNotifier(false);
     map = ValueNotifier(false);
+    model = ValueNotifier(false);
     collection = ValueNotifier(false);
     photos = ValueNotifier(false);
     const view = {
@@ -80,6 +82,8 @@ void main() {
                 ? plan
                 : id.startsWith('noted.map.') && id != 'noted.map.insert'
                 ? map
+                : id.startsWith('noted.model.') && id != 'noted.model.insert'
+                ? model
                 : id.startsWith('noted.collection.') && id != 'noted.collection.insert'
                 ? collection
                 : id.startsWith('noted.photos.') && id != 'noted.photos.insert'
@@ -98,6 +102,7 @@ void main() {
     sheet.dispose();
     plan.dispose();
     map.dispose();
+    model.dispose();
     collection.dispose();
     photos.dispose();
   });
@@ -284,6 +289,31 @@ void main() {
       await t.pump();
       expect(section, findsNothing);
       expect(shown('noted.map.insert'), isTrue);
+    });
+
+    testWidgets('the Model tab and section come with a model that is in Focus view, and go with it', (t) async {
+      await pump(t, tabbedToolbarLayout);
+      final tab = find.byKey(CommandToolbar.tabKey('model'));
+      expect(tab, findsNothing);
+      model.value = true;
+      await t.pump();
+      expect(tab, findsOneWidget);
+      expect(shown('noted.model.fit'), isTrue);
+      model.value = false;
+      await t.pump();
+      expect(tab, findsNothing);
+
+      await pump(t, contextualToolbarLayout);
+      final section = find.byKey(CommandToolbar.sectionKey('model'));
+      expect(section, findsNothing);
+      model.value = true;
+      await t.pump();
+      expect(section, findsOneWidget);
+      expect((shown('noted.model.fit'), shown('noted.model.insert')), (true, false));
+      model.value = false;
+      await t.pump();
+      expect(section, findsNothing);
+      expect(shown('noted.model.insert'), isTrue);
     });
 
     testWidgets('the Collection tab and section come with a collection that is worked in, and go with it', (t) async {

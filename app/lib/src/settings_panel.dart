@@ -59,6 +59,7 @@ String boxTypeName(String typeId) => switch (typeId) {
   'noted.sheet' => 'Sheet',
   'noted.plan' => 'Floor plans',
   'noted.map' => 'Maps',
+  'noted.model' => '3D models',
   'noted.visual' => 'Charts',
   'noted.slicer' => 'Chart filters',
   'noted.collection' => 'Collections',
@@ -77,6 +78,8 @@ String? boxTypeNote(String typeId) => switch (typeId) {
   'noted.plan' => 'Search finds the names and labels of a floor plan, of a very large one only the first.',
   // What its snapshot leaves out (map_snapshot.dart).
   'noted.map' => 'Search doesn\'t find the feature names or field values of a map.',
+  // Its snapshot names the first parts only (model_snapshot.dart).
+  'noted.model' => 'Search finds only the first 50 part names of a model.',
   // Its snapshot has no more (visual_snapshot.dart).
   'noted.visual' => 'Search finds the title of a chart, the name of its source and its first 20 rows.',
   // Its snapshot's words (slicer_data.dart).
@@ -102,6 +105,7 @@ String? boxTypeSingularName(String typeId) => switch (typeId) {
   'noted.sheet' => 'Sheet',
   'noted.plan' => 'Floor plan',
   'noted.map' => 'Map',
+  'noted.model' => '3D model',
   'noted.visual' => 'Chart',
   'noted.slicer' => 'Chart filter',
   'noted.collection' => 'Collection',

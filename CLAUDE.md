@@ -87,7 +87,7 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 - the browser version (a static web build, no server)
 - the flow box (`noted.flow`): one model of items, statuses and links, shown as Timeline, Flowchart, Org chart and Roadmap, and written by the steward, with CSV and JSON import and PNG, CSV, JSON and text export (built on its own branch; merged after the steward and encrypted boxes, 0240, 0245)
 - code aliases for the MCP connector (0272)
-- the workspace modules (0269, 0275): the Sheet box (narrow, no charts), Visual and Slicer boxes, the Map box (2D first, 0270), the Plan box, the code block and File box, linked Office files, Focus view, the pane workspace and sidecar payloads, and slide frames
+- the workspace modules (0269, 0275): the Sheet box (narrow, no charts), Visual and Slicer boxes, the Map box (2D first, 0270), the Plan box, the Model box (a viewer for STL and 3MF files), the code block and File box, linked Office files, Focus view, the pane workspace and sidecar payloads, and slide frames
 - the Collection box, real-world capture and read-only windows onto data, on a shared data-source interface (0271)
 - curator stage 2 (0274), after the development tracker and the catalog import
 - the binder inbox (`Inbox.md`, one per binder, any tool with access to the binder's folder can append; the maintainer, 2026-12-14)

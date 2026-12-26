@@ -5,7 +5,7 @@
 import 'foreign_limits.dart';
 
 /// What [parseXml] reports. Names and attribute names are the local part
-/// (`w:p` is `p`, `r:id` is `id`).
+/// (`w:p` is `p`, `r:id` is `id`), unless it was asked to keep the prefixes.
 abstract interface class XmlHandler {
   void start(String name, Map<String, String> attributes);
   void end(String name);
@@ -20,7 +20,12 @@ abstract interface class XmlHandler {
 /// resolved, and a numeric reference that isn't a Unicode scalar value (0, a
 /// surrogate, above 0x10FFFF) refuses the file; nesting deeper than
 /// [maxDepth] refuses it. Throws an [ImportException].
-void parseXml(String xml, XmlHandler handler, {int maxDepth = 256}) {
+///
+/// With [keepPrefixes] names are reported as written, for a reader that
+/// resolves them through `xmlns`, and an element that has one attribute twice
+/// refuses the file (without it the last one counts). An element with more than
+/// [maxAttributes] refuses the file before the next one is read.
+void parseXml(String xml, XmlHandler handler, {int maxDepth = 256, bool keepPrefixes = false, int? maxAttributes}) {
   const malformed = ImportException('has XML that can’t be read');
   final stack = <String>[];
   final n = xml.length;
@@ -53,12 +58,13 @@ void parseXml(String xml, XmlHandler handler, {int maxDepth = 256}) {
     } else if (xml.startsWith('</', i)) {
       final e = xml.indexOf('>', i + 2);
       if (e < 0 || stack.isEmpty) throw malformed;
-      final name = _local(xml.substring(i + 2, e).trim());
+      final written = xml.substring(i + 2, e).trim();
+      final name = keepPrefixes ? written : _local(written);
       if (stack.removeLast() != name) throw malformed;
       handler.end(name);
       i = e + 1;
     } else {
-      i = _startTag(xml, i + 1, stack, handler, maxDepth);
+      i = _startTag(xml, i + 1, stack, handler, maxDepth, keepPrefixes, maxAttributes);
     }
   }
   if (stack.isNotEmpty) throw malformed;
@@ -76,16 +82,26 @@ String _local(String name) {
 
 bool _space(int c) => c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D;
 
-int _startTag(String xml, int from, List<String> stack, XmlHandler h, int maxDepth) {
+int _startTag(
+  String xml,
+  int from,
+  List<String> stack,
+  XmlHandler h,
+  int maxDepth,
+  bool keepPrefixes,
+  int? maxAttributes,
+) {
   const malformed = ImportException('has XML that can’t be read');
   final n = xml.length;
   var i = from;
   while (i < n && !_space(xml.codeUnitAt(i)) && xml[i] != '>' && xml[i] != '/') {
     i++;
   }
-  final name = _local(xml.substring(from, i));
+  final written = xml.substring(from, i);
+  final name = keepPrefixes ? written : _local(written);
   if (name.isEmpty) throw malformed;
   final attrs = <String, String>{};
+  var count = 0;
   var selfClosing = false;
   while (true) {
     while (i < n && _space(xml.codeUnitAt(i))) {
@@ -103,11 +119,16 @@ int _startTag(String xml, int from, List<String> stack, XmlHandler h, int maxDep
       i += 2;
       break;
     }
+    if (maxAttributes != null && count >= maxAttributes) {
+      throw const ImportException('has an XML element with too many attributes to import');
+    }
+    count++;
     final s = i;
     while (i < n && !_space(xml.codeUnitAt(i)) && xml[i] != '=' && xml[i] != '>' && xml[i] != '/') {
       i++;
     }
-    final key = _local(xml.substring(s, i));
+    final writtenKey = xml.substring(s, i);
+    final key = keepPrefixes ? writtenKey : _local(writtenKey);
     while (i < n && _space(xml.codeUnitAt(i))) {
       i++;
     }
@@ -121,6 +142,7 @@ int _startTag(String xml, int from, List<String> stack, XmlHandler h, int maxDep
     final e = xml.indexOf(q, i + 1);
     if (e < 0) throw malformed;
     attrs[key] = _resolve(xml.substring(i + 1, e));
+    if (keepPrefixes && attrs.length < count) throw malformed;
     i = e + 1;
   }
   if (stack.length >= maxDepth) throw const ImportException('is nested too deeply to import');
