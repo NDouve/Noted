@@ -144,19 +144,32 @@ void main() {
     }
   });
 
-  test('a file that isn\'t UTF-8 comes in, and says how many values have odd characters', () {
+  // Read as the other CSV imports read it (0191): accents are kept, and said.
+  test('a file that isn\'t UTF-8 is read as Western European, and says so', () {
     final made = convertToCollectionNow(
       'a.csv',
       Uint8List.fromList([...ascii.encode('Name,Place\nCaf'), 0xE9, ...ascii.encode(',Li'), 0xE8, ...ascii.encode('ge\n')]),
     );
     expect(_values(_data(made)), [
-      ['Caf\ufffd', 'Li\ufffdge'],
+      ['Caf\u00e9', 'Li\u00e8ge'],
     ]);
-    expect(made.report, ["2 values have characters that aren't UTF-8, shown as \ufffd."]);
+    expect(made.report, isEmpty);
+    expect(made.notice, '"a.csv" isn\'t UTF-8: read as Western European. Check the accents.');
     final binary = convertToCollectionNow('a.csv', Uint8List.fromList([for (var i = 0; i < 5000; i++) (i * 7919) % 256]));
     expect((binary.file == null) != (binary.error == null), isTrue);
   });
 
+  test('a UTF-16 file is read as that', () {
+    const text = 'Name,Place\nCaf\u00e9,Li\u00e8ge\n';
+    final made = convertToCollectionNow(
+      'a.csv',
+      Uint8List.fromList([0xFF, 0xFE, for (final c in text.codeUnits) ...[c & 0xFF, c >> 8]]),
+    );
+    expect(_values(_data(made)), [
+      ['Caf\u00e9', 'Li\u00e8ge'],
+    ]);
+    expect(made.notice, isNull);
+  });
   test('a file over a cap makes no file, and names the limit', () {
     const caps = CollectionLimits(records: 2, fields: 3, textLength: 10, encodedBytes: 1000);
     for (final (text, error) in [

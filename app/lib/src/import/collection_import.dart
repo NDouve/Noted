@@ -2,7 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:noted_box_collection/collection_model.dart';
@@ -12,6 +11,8 @@ import 'convert.dart' show ImportRunner, runInIsolate;
 import 'converted_box.dart';
 import 'csv.dart';
 import 'csv_delimiter.dart';
+import 'import_limits.dart';
+import 'import_text.dart';
 
 /// Converts the `.csv` or `.tsv` [bytes] of a file called [name] to a
 /// collection's `<stem>.noted-collection.json` in an isolate. Nothing is
@@ -32,7 +33,8 @@ ConvertedBox convertToCollectionNow(
   CollectionLimits caps = const CollectionLimits(),
 }) {
   try {
-    final (build, unread, openQuote) = _csvToCollection(bytes, delimiter ?? csvDelimiters(name, bytes).first, caps);
+    final (:text, :notice) = decodeImportText(name, bytes);
+    final (build, openQuote) = _csvToCollection(text, delimiter ?? csvDelimiters(name, bytes).first, caps);
     switch (build) {
       case null || CollectionBuilt(data: CollectionData(fields: [])):
         return const ConvertedBox(error: 'has nothing to import');
@@ -48,37 +50,28 @@ ConvertedBox convertToCollectionNow(
             if (openQuote != null)
               'A quote on line $openQuote is never closed, so everything after it is in one value.',
             ...notes,
-            if (unread > 0)
-              '${unread == 1 ? '1 value has' : '$unread values have'} characters that aren\'t UTF-8, shown as \ufffd.',
           ],
+          notice: notice,
         );
     }
+  } on ImportException catch (e) {
+    return ConvertedBox(error: e.reason);
   } on Object {
     return const ConvertedBox(error: 'can’t be read');
   }
 }
 
 /// The first line that isn't empty has the names, the others are records. Null
-/// when no field has a text. With how many values weren't all UTF-8, and the
-/// line of a quote that is never closed.
-(CollectionBuild?, int, int?) _csvToCollection(Uint8List bytes, CsvDelimiter delimiter, CollectionLimits caps) {
+/// when no field has a text. With the line of a quote that is never closed.
+(CollectionBuild?, int?) _csvToCollection(String text, CsvDelimiter delimiter, CollectionLimits caps) {
   final builder = CollectionBuilder(limits: caps);
-  String text;
-  var isUtf8 = true;
-  try {
-    text = utf8.decode(bytes);
-  } on FormatException {
-    text = utf8.decode(bytes, allowMalformed: true);
-    isUtf8 = false;
-  }
-  var hasNames = false, isBlank = true, unread = 0;
+  var hasNames = false, isBlank = true;
   var row = <String>[];
   final openQuote = scanCsv(
     text,
     delimiter.character,
     field: (value, quoted) {
       if (value.isNotEmpty) isBlank = false;
-      if (!isUtf8 && value.contains('\ufffd')) unread++;
       // One field over the cap says it all. More blank ones are not kept, so
       // that a line of delimiters can't fill the memory.
       if (row.length <= caps.fields) {
@@ -96,5 +89,5 @@ ConvertedBox convertToCollectionNow(
       return builder.addRow(done);
     },
   );
-  return (isBlank ? null : builder.finish(), unread, openQuote);
+  return (isBlank ? null : builder.finish(), openQuote);
 }
