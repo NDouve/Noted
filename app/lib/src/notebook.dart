@@ -1893,7 +1893,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, ({String out, NotedPage? theirs, String? copyPath})> _landedText = {};
 
   // The page a replay of an entry (by its generation) published without an
-  // answer: the next replay merges with it as [mergeBaseInDoubt] says.
+  // answer, or a save of the open page from the entry's base ([_sentInDoubt]):
+  // the next replay merges with it as [mergeBaseInDoubt] says.
   final Map<String, NotedPage> _replaySent = {};
 
   // Conflict copies a merge consumed, kept as recovery entries until a later
@@ -2363,9 +2364,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // A re-keyed entry keeps what is known of it: the refusal replay recorded and
   // the user's approval.
   void _carryAi(String from, String to) {
+    _carrySent(from, to);
     final held = _aiHeld[from];
     if (held != null) _aiHeld[to] = held;
     if (_aiApproved.contains(from)) _aiApproved.add(to);
+  }
+
+  // A re-keyed entry is still the one whose save is in doubt.
+  void _carrySent(String from, String? to) {
+    final sent = _replaySent[from];
+    if (sent != null && to != null) _replaySent[to] = sent;
   }
 
   // The AI state of [gen] goes with its entry.
@@ -2860,7 +2868,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The open page's last save that gave no answer, and the base it was made
   // from: while that is still the base, [mergeBaseInDoubt] stands in for it.
+  // An entry its edits are kept in from that base takes it over ([_replaySent]).
   ({NotedPage base, NotedPage sent})? _sentInDoubt;
+
   // Whether the file [_base] was read from or written to starts with a byte order
   // mark, for a base kept once that file's text is forgotten ([_baseTextIfOpen]).
   bool _baseMarked = false;
@@ -5717,9 +5727,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
 
     final out = <String>[];
+    // What is at the aside's name is not the file that was moved there, or
+    // could not be read back.
+    for (final k in c.damagedKept.where((k) => k.unsure)) {
+      out.add(
+        'A damaged copy of "${k.name}" in $targetPlace may have been kept as "${k.aside}", but the file there now may be another one. Check it. '
+        '${k.replaced ? 'The good copy was used.' : "The good copy wasn't put in its place and stays in $sourcePlace."}',
+      );
+    }
     for (final incomplete in [false, true]) {
       for (final replaced in [true, false]) {
-        final of = c.damagedKept.where((k) => k.incomplete == incomplete && k.replaced == replaced).toList();
+        final of = c.damagedKept.where((k) => !k.unsure && k.incomplete == incomplete && k.replaced == replaced).toList();
         if (of.isEmpty) continue;
         final one = of.length == 1;
         final what = '${one ? 'A' : '${of.length}'} ${incomplete ? 'incomplete' : 'damaged'} '
@@ -6891,6 +6909,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             if (!out.safe || out.gen == null) {
               refuse(out.why ?? (out.cause == null ? 'it could not be written' : describeError(out.cause!)));
             }
+            _carrySent(e.gen, out.gen);
             mine.add(_Rekey(p, e, out.gen!, true));
           } else {
             // Its own fresh slot, so the pair is the generation and its copy.
@@ -18008,6 +18027,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (session != null && savedSeq >= session.touched) session.touched = 0;
       if (_current?.page.id == toSave.id && (session == null || identical(session, _session))) {
         _base = toSave;
+        _sentInDoubt = null; // this one landed
         _baseMarked = _isMarked(_known[_key(st.pathFor(toSave.id))]);
         _showRepaired(repair);
       }
@@ -18414,7 +18434,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           return KeepOutcome(KeepKind.kept, gen: written.gen);
         }
         _wakeGiveBack(page.id);
-        if (session != null) return _keepAsSession(rec, tx, folder, page, baseText, session, seq, entries);
+        if (session != null) {
+          final doubt = _sentInDoubt;
+          final kept = await _keepAsSession(rec, tx, folder, page, baseText, session, seq, entries);
+          // A save from this base may have landed before the folder went.
+          if (doubt != null && kept.gen != null && doubt.base.id == page.id && baseText != null) {
+            final from = _tryRead(baseText);
+            if (from != null && writePage(from) == writePage(doubt.base)) _replaySent[kept.gen!] = doubt.sent;
+          }
+          return kept;
+        }
         return _keepAsClosed(rec, tx, folder, page, baseText, base, entries);
       });
     } on RecoveryRefused catch (e) {
@@ -20526,6 +20555,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       exactBase: true,
     );
     if (!out.safe) return _waits();
+    _carrySent(e.gen, out.gen);
     await _deleteEntry(rec, e);
     return true;
   }
@@ -20616,7 +20646,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final landed = _landedText[e.gen];
     if (landed != null) {
       final merged = _readForReplay(landed.out, 'the page kept for $label');
-      return _settleLanded(rec, e, loc, st, path, base, mine, landed.theirs, merged, landed.out, label);
+      return _settleLanded(rec, e, loc, st, path, _baseInDoubt(e, base, landed.theirs), mine, landed.theirs, merged, landed.out, label);
     }
     // An AI write kept in recovery (0229, amended): the code part of the check
     // runs before anything is read or merged. Refused: held, nothing is written.
@@ -20682,8 +20712,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // is taken as it is, so a repeat replay over it changes nothing.
       final noBase = e.baseText == null;
       // An earlier replay may have landed before this file replaced it.
-      final sent = _replaySent[e.gen];
-      final from = theirs == null || noBase || sent == null ? base : mergeBaseInDoubt(base, sent, theirs);
+      final from = _baseInDoubt(e, base, theirs);
       final settled = theirs == null || noBase ? null : settledInFile(from, mine, theirs);
       var merged = theirs == null
           ? mine
@@ -20712,7 +20741,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           : noBase
           ? _copyMergeProblem(merged, out, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
           : mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: merged) ??
-                verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: readPage(out));
+                verifyRecoveredPage(base: from, mine: mine, theirs: theirs, result: readPage(out));
       if (dropped != null) throw _ReplayFailure(_notAllKept(label), detail: dropped);
       // The target part again, on the merged page; allowed here, a refusal
       // recorded earlier is lifted.
@@ -20748,9 +20777,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // merged against). Kept in memory from here, before anything is read
         // back, so a retry settles instead of merging again.
         _landedText[e.gen] = (out: out, theirs: theirs, copyPath: null);
+        if (!identical(from, base)) _tellGaveWay(base, mine, theirs!, merged);
         await _persistLanded(rec, e.gen);
         await syncHook?.call('recover-published', path);
-        return _settleLanded(rec, e, loc, st, path, base, mine, theirs, merged, out, label, repaired: repaired);
+        return _settleLanded(rec, e, loc, st, path, from, mine, theirs, merged, out, label, repaired: repaired);
       }
       // Nothing of ours was written: the merge changed nothing. Read back; the
       // file must still be what was merged.
@@ -20778,7 +20808,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final result = _readForReplay(back, 'the saved file of $label');
       final why = theirs != null && noBase
           ? verifyConflictCopyMerge(result, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
-          : verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: result);
+          : verifyRecoveredPage(base: from, mine: mine, theirs: theirs, result: result);
       if (why != null) throw _ReplayFailure(_notAllKept(label), detail: why);
       if (_deleteHolds(id)) return false;
       await _applyClosed(readPage(back), loc, _key(path), path);
@@ -20787,6 +20817,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // settled from this (not merged again, which could bring back a box
       // another writer deleted meanwhile).
       _landedText[e.gen] = (out: back, theirs: theirs, copyPath: null);
+      if (!identical(from, base)) _tellGaveWay(base, mine, theirs!, result);
       await _persistLanded(rec, e.gen);
       if (!await _deleteEntry(rec, e, _pageHolds(path, back))) _retireKept(label);
       return true;
@@ -20795,6 +20826,47 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     throw _ReplayFailure(
       'the saved file of $label keeps changing',
       detail: 'the page file changed on every attempt to merge into it',
+    );
+  }
+
+  // The base [e] is merged into [theirs] with: [base], or what stands in for it
+  // while a write of the entry's edits is in doubt ([_replaySent]).
+  NotedPage _baseInDoubt(RecoveryEntry e, NotedPage base, NotedPage? theirs) {
+    final sent = _replaySent[e.gen];
+    return theirs == null || e.baseText == null || sent == null ? base : mergeBaseInDoubt(base, sent, theirs);
+  }
+
+  // Tells the user which values of [mine] the newer version replaced in
+  // [merged], after a save in doubt: [mergeBaseInDoubt] lets it, and there is no
+  // undo of it. The title is named, so that it can be typed again. Nothing
+  // of a box is.
+  void _tellGaveWay(NotedPage base, NotedPage mine, NotedPage theirs, NotedPage merged) {
+    if (_notices.isClosed) return;
+    // Both changed it, each to another value, and theirs is the one that is left.
+    bool gaveWay<T>(T? Function(NotedPage p) of) {
+      final b = of(base), m = of(mine), t = of(theirs);
+      return m != b && t != b && m != t && of(merged) == t;
+    }
+
+    final title = gaveWay((p) => p.meta.title);
+    BoxRecord? box(NotedPage p, String id) => switch (p.node(id)) {
+      final BoxRecord x => x,
+      _ => null,
+    };
+    final places = base.nodes.any(
+      (n) =>
+          n is BoxRecord &&
+          [mine, theirs, merged].every((p) => box(p, n.id) != null) &&
+          (gaveWay((p) => (box(p, n.id)!.bounds, box(p, n.id)!.rawLayout?.text)) || gaveWay((p) => (box(p, n.id)!.fixedHeight,))),
+    );
+    if (!title && !places) return;
+    final now = _titleOrUntitled(merged.meta.title);
+    _notices.add(
+      [
+        '${title ? 'This page' : '"$now"'} was changed elsewhere while it was being saved.',
+        if (title) 'Its title is now "$now"; yours was "${_titleOrUntitled(mine.meta.title)}".',
+        if (places) 'Boxes that you moved or resized are where the newer version has them.',
+      ].join(' '),
     );
   }
 
@@ -22260,6 +22332,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // the write waits.
     final ticket = _pageWriteTicket();
     await ticket.beforeLock();
+    var tried = false;
+    // The open page as it was sent, for the merge with what is there next.
+    void noteDoubt() {
+      final base = _base;
+      if (base != null && _current?.page.id == page.id) _sentInDoubt = (base: base, sent: page);
+    }
+
     final result = await _underFolderLock(st, () async {
       // The coordination this write rests on, taken in the step the job starts (t2c).
       final check = captureCoordinationCheck([st.directory.path]);
@@ -22297,7 +22376,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check)
           : again
           ? await _newAsReplace(() => st.saveNewText(page, text(), onPublishStamp: (s) => pubStamp = s, expect: check))
-          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check);
+          : await st.saveIfUnchanged(page, expectedText, beforePublish: () => tried = true, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check);
       // The publication may have landed (discovery R-3..R-6), but nothing read
       // later can confirm it (verification R-3): it stays unconfirmed, with no
       // stamp, and the aside the store kept is never reconsidered.
@@ -22309,7 +22388,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _emitPublished(path, published, text);
       }
       return r;
-    }).whenComplete(ticket.done);
+    }).whenComplete(ticket.done).onError<FileSystemException>((e, s) {
+      // The folder may have gone right after the publish: not known to have
+      // failed, so the edits that are kept now are in doubt too.
+      if (tried && e is! PublishNotInstalled && e is! StorageBusy) noteDoubt();
+      Error.throwWithStackTrace(e, s);
+    });
     final mayBeInstalled =
         result != null && (result.mayBeInstalled || result.keptPath != null && !result.replaced && result.outcome != ReplaceOutcome.publishedUnconfirmed);
     // It may have landed before the file that is there now: never applied again
@@ -22323,8 +22407,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Kept copies are merged as below; the page's cached stamp is no longer
       // the file's, and the file is checked like any changed file.
       final path = atPath ?? st.pathFor(page.id);
-      final base = _base;
-      if (base != null && _current?.page.id == page.id) _sentInDoubt = (base: base, sent: page);
+      noteDoubt();
       _recordStamp(_key(path), null);
       if (!_disposed) {
         for (final kept in [if (result.keptPath != null) result.keptPath!, ...result.alsoKept]) {
@@ -25747,7 +25830,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     assert(_base != null || _preview != null, 'an editable page has a base');
     final doubt = _sentInDoubt;
     // A save from this base may have landed before [theirs] replaced it.
-    final base = doubt != null && identical(doubt.base, _base) ? mergeBaseInDoubt(doubt.base, doubt.sent, theirs) : _base;
+    final inDoubt = doubt != null && identical(doubt.base, _base);
+    final base = inDoubt ? mergeBaseInDoubt(doubt.base, doubt.sent, theirs) : _base;
     final p = _preview;
     if (base == null) noBaseMergesForTest++;
     if (base == null && p != null) {
@@ -25797,9 +25881,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Merging the changed file of page ${c.page.id} failed: $e');
       return false;
     }
-    final save = pageFileText(merged, text) != text || _pendingSave?.id == merged.id;
+    if (inDoubt) _tellGaveWay(doubt.base, c.page, theirs, merged);
+    // Edits kept from the save in doubt go with the next landed save: without
+    // one, a replay after a restart, which knows of no doubt, would write them
+    // over [theirs].
+    final kept = inDoubt && (_session?.own.isNotEmpty ?? false);
+    final save = pageFileText(merged, text) != text || _pendingSave?.id == merged.id || kept;
     _dropStaleSuperseded(merged.id, text);
     _base = theirs;
+    _sentInDoubt = null;
     _baseMarked = _isMarked(text);
     _metas[merged.id] = merged.meta;
     _applyOutside(c, merged.meta, () => c.applyExternal(merged, save: save));
@@ -27815,6 +27905,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // was: opening it keeps its stamp (it is read once, not again after closing).
     if (stamped != null && hadText == null && fileStamp(st.pathFor(id)) == stamped) _recordStamp(fileKey, stamped);
     _base = page;
+    _sentInDoubt = null;
     _baseMarked = _isMarked(text);
     _metas[id] = page.meta;
     _setConflict(id, hasConflicts(page));
@@ -27957,6 +28048,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _known[_key(st.pathFor(id))] = text;
     }
     _base = page;
+    _sentInDoubt = null;
     _baseMarked = _isMarked(text);
     _metas[id] = built.shown.meta;
     final problem = _replayProblems.entries
