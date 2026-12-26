@@ -17,4 +17,4 @@ real_reboot|deploy/options.sh test/deploy/deploy_container.sh|s/unless-stopped/n
 real_cloudflared|deploy/options.sh test/deploy_client.dart|s/--metrics/--metricz/
 real_secrets|deploy/options.sh|s/--read-only $LIMITS $LOGS \\$/-e T=$TOKEN &/
 real_remove|deploy/noted|/^  drop_volume "$TUNNEL_VOLUME"/d
-real_port|deploy/noted|s/'port is already allocated'/x/;s/'address already in use'/x/;s/'failed to bind host port'/x/
+real_port|deploy/noted|s/'port is already allocated'/nomatchhere/;s/'address already in use'/nomatchhere/;s/'failed to bind host port'/nomatchhere/
