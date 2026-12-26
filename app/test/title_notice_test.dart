@@ -337,15 +337,17 @@ void main() {
         await nb.rename(a, 'Third');
         await nb.flush();
       });
-      await give(tester, TitleNotice(pageId: a, theirs: 'Theirs', ours: 'Mine'));
-      await useMine(tester);
-      expect(titleOf(a), 'Third');
-      expect(find.textContaining('The title was changed again since'), findsOneWidget);
-      await pass(tester, 60);
-      expect(find.text('The page has the title "Third" now. You had also typed "Mine".'), findsOneWidget);
-      await useMine(tester);
-      expect(titleOf(a), 'Mine');
-      expect(find.byType(SnackBar), findsNothing);
+      for (final cause in [TitleCause.elsewhere, TitleCause.keptEdits]) {
+        final n = TitleNotice(pageId: a, theirs: 'Theirs', ours: 'Mine', cause: cause);
+        await give(tester, n);
+        await tester.tap(find.text(n.action));
+        await filesDone(tester);
+        expect(titleOf(a), 'Third');
+        // The user's newest: the older one is not offered again.
+        expect(find.text('You have since given the page the title "Third", so it was left as it is.'), findsOneWidget);
+        await pass(tester, 60);
+        expect(find.byType(SnackBar), findsNothing);
+      }
       await close(tester);
     });
   }
@@ -495,6 +497,52 @@ void main() {
       await close(tester);
     }
   });
+
+  // [seen]: Noted has noticed that the folder is away. [binder]: a binder's folder,
+  // whose pages stay listed meanwhile.
+  for (final (open, seen, binder) in [(false, false, false), (false, true, false), (true, true, false), (false, true, true), (false, false, true)]) {
+    testWidgets('the folder of the ${open ? 'open' : 'closed'} page is away${seen ? ', noticed' : ''}${binder ? ', a binder' : ''}: said, and the title is still offered', (tester) async {
+      var [a, _] = await home(tester, 2);
+      var dir = Directory('${root.path}${sep}pages');
+      if (binder) {
+        dir = Directory('${root.path}${sep}binder')..createSync();
+        await shown(tester, () async {
+          await nb.addBinder(dir.path);
+          a = await nb.createPage(binderPath: dir.path);
+          await nb.flush();
+          await nb.createPage(binderPath: null);
+          await nb.flush();
+        });
+      }
+      String title() => readPage(File('${dir.path}$sep$a.canvas').readAsStringSync()).meta.title;
+      final theirs = title();
+      final away = '${root.path}${sep}away';
+      await shown(tester, () async {
+        if (open) await nb.open(a);
+        dir.renameSync(away);
+        if (seen) await nb.checkFolders();
+      });
+      await give(tester, TitleNotice(pageId: a, theirs: theirs, ours: 'Mine'));
+      for (var tries = 0; tries < 2; tries++) {
+        await tester.tap(find.text('Use mine'));
+        await filesDone(tester);
+        expect(find.text("The page's folder can't be reached now, so its title was left as it is."), findsOneWidget);
+        expect(find.textContaining('not there any more'), findsNothing);
+        await pass(tester, 60);
+        expect(yours('Mine'), findsOneWidget);
+      }
+      expect(dir.existsSync(), isFalse);
+      await shown(tester, () async {
+        Directory(away).renameSync(dir.path);
+        await nb.checkFolders();
+      });
+      await useMine(tester);
+      expect(title(), 'Mine');
+      await pass(tester, 20);
+      expect(find.byType(SnackBar), findsNothing);
+      await close(tester);
+    });
+  }
 
   testWidgets('Use mine: a rename that fails says so, and can be tried again', (tester) async {
     final [a] = await home(tester, 1);
