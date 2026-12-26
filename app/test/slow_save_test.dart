@@ -126,8 +126,9 @@ void main() {
   // The file work has ended, up to where a save stops, or waits for the clock. That
   // is seen, not timed, so a slow machine changes nothing.
   Future<void> Function() ioOf(Notebook nb) => () async {
-    for (var i = 0; i < 100; i++) {
-      await realIoPause(8);
+    // A poll: a slow machine gets more of them, not longer ones.
+    for (var i = 0; i < 100 * realIoScale; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 8));
       await nb.recoveryStoreForTest!.transaction((tx) async {});
       final unsaved = nb.unsavedDescription; // its autosave waits for the clock
       final busy = nb.inFlightForTest;

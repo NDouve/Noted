@@ -682,6 +682,9 @@ void main() {
         isTrue,
         reason: 'nothing was retired',
       );
+      // The leave did not wait for its save. While that runs the page is busy, and a
+      // check only lists the original; the next one after it merges.
+      await realIoUntil(() => nb.unsavedDescription == null, "the leave's save to end");
       // The page is closed and shown from the copy, which gives way to its
       // original (design 2026-12-02-01): the copy's own check merges nothing and
       // looks at the original, which gives the page back to it; the copy is then
