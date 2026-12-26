@@ -53,6 +53,18 @@ Future<_World> _open(WidgetTester t, {bool note = true}) async {
   return world;
 }
 
+// Gives [paste] real time and frames until it has ended. Awaiting it alone hangs when the disk
+// takes longer than the frames pumped before: nothing pumps any more.
+Future<void> _ended(WidgetTester t, Future<void> paste) async {
+  var ended = false;
+  unawaited(paste.whenComplete(() => ended = true));
+  for (var i = 0; !ended && i < 100; i++) {
+    await pumpFrames(t);
+  }
+  expect(ended, isTrue, reason: 'the paste ends');
+  await pumpFrames(t);
+}
+
 final Finder _title = find.byKey(const ValueKey('page-title-field'));
 
 String _fieldText(WidgetTester t, Finder field) =>
@@ -71,8 +83,7 @@ void main() {
     await typeText(t, 'Gro');
     final typed = _fieldText(t, _title);
     expect(s.ids, before);
-    await pumpFrames(t);
-    await paste;
+    await _ended(t, paste);
     expect(s.ids.difference(before), hasLength(1));
     await typeText(t, 'e');
     expect(_fieldText(t, _title).length, typed.length + 1);
@@ -89,8 +100,7 @@ void main() {
     final paste = s.w.canvas(t).insertFiles([_file('a.txt')]);
     await typeText(t, 'ab');
     expect(s.ids, before);
-    await pumpFrames(t);
-    await paste;
+    await _ended(t, paste);
     expect(s.ids.difference(before), hasLength(1));
     await typeText(t, 'c');
     expect(_fieldText(t, field), 'abc');
