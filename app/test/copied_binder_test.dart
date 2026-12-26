@@ -377,6 +377,7 @@ void main() {
   Future<(Notebook, String row)> firstAway(NotedPage page, {bool closed = false}) async {
     var nb = await both(page, backoff: const Duration(hours: 1));
     await keep(nb, b1, page.insertNode(words('of the first')).withMeta(page.meta.withTitle('Its other title')), page);
+    nb.questioner = (q, t) async => q == UserQuestion.removeWithKeptChanges;
     if (closed) await nb.removeBinder(b1.path);
     expect(await nb.prepareToExit(), isTrue);
     w.crash(nb);

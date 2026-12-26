@@ -815,22 +815,23 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   // A row of the "Can't open" list. An iCloud version row (R5.8) says its own
   // words; an attachment's other version has one action, "Keep it in iCloud".
   // Edits kept for a page that is not listed open as a preview; their row says
-  // the page and what they wait for.
+  // the page and what they wait for. So does another version of a listed page.
   Widget _cantOpenRow(BuildContext context, UnreadablePage u) {
     final issue = _nb.cloudVersionIssues.where((i) => i.path == u.path && i.text == u.reason).firstOrNull;
     final keptTitle = issue == null ? _nb.keptTitle(u.path) : null;
-    final kept = keptTitle != null;
+    final other = issue == null && keptTitle == null ? _nb.otherVersion(u) : null;
+    final kept = keptTitle != null || other != null;
     final row = Tooltip(
-      message: u.reason,
+      message: other?.text ?? u.reason,
       excludeFromSemantics: kept, // the row says it
       child: SidebarRow(
         key: issue == null ? null : ValueKey('cloud-version-${u.path}'),
-        title: keptTitle ?? issue?.text ?? u.path.split(RegExp(r'[\\/]')).last,
+        title: keptTitle ?? other?.title ?? issue?.text ?? u.path.split(RegExp(r'[\\/]')).last,
         titleLines: issue == null && !kept ? null : 2,
-        status: kept ? u.reason : null,
+        status: kept ? other?.text ?? u.reason : null,
         wholeStatus: true,
         disabled: !kept,
-        onTap: kept ? () => _guard(() => _nb.openKept(u.path)) : null,
+        onTap: kept ? () => _guard(() => other != null ? _nb.openOtherVersion(u) : _nb.openKept(u.path)) : null,
         leading: Icon(
           Icons.block_rounded,
           size: NotedMetrics.of(context).icon,

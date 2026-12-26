@@ -3516,6 +3516,56 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }.length;
   }
 
+  // How many pages of binder [path] have changes that are not in its folder:
+  // kept in recovery, or on screen while the folder can't be written. (The open
+  // page of a folder that can be is saved when it is left, which asks by itself.)
+  int _unsavedPagesIn(String path) {
+    final rec = _recovery, open = _loc[currentId] == path ? currentId : null, key = _key(path);
+    final locked = _isLocked(path);
+    return {
+      if (rec != null)
+        for (final e in rec.indexEntries)
+          if (_key(e.folder) == key && (locked || e.pageId != open) && _waitingEntry(rec, e)) e.pageId,
+      if (open != null && locked && _pendingSave != null) open,
+    }.length;
+  }
+
+  // Where the binders were that were taken out of the list while their folder was
+  // missing, by binder id: one of them opened from another folder was renamed or
+  // moved outside Noted.
+  final Map<String, String> _goneBinders = {};
+
+  // The kept changes of binder folder [from], which is gone, go to [to], where
+  // that binder is now (told by its id): they are saved there once it is opened.
+  // What can't follow stays kept for [from]. The folder above [from] must be
+  // there: on a drive that is taken out, [from] may still hold the binder, and
+  // [to] is then a copy.
+  Future<void> _keptFollow(String from, String to) async {
+    final rec = _recovery;
+    if (rec == null || _lockProblem() != null || _key(from) == _key(to)) return;
+    final key = _key(from), above = File(from).parent.path;
+    if (!rec.indexEntries.any((e) => _key(e.folder) == key)) return;
+    final gone = await rec.transaction(
+      (tx) => tx.looks.soon(
+        above,
+        leaveSaveLimit ~/ 2,
+        () async =>
+            await FileSystemEntity.type(above) == FileSystemEntityType.directory &&
+            await FileSystemEntity.type(from, followLinks: false) == FileSystemEntityType.notFound,
+      ),
+    );
+    if (gone != true) return;
+    final ids = {for (final e in rec.indexEntries) if (_key(e.folder) == key) e.pageId};
+    for (final id in ids) {
+      try {
+        final keys = await _rekeyBegin([id], storeFactory(Directory(from)), storeFactory(Directory(to)), from, to);
+        await _settleRekeys(keys, {id});
+      } on Object catch (e) {
+        debugPrint('Taking the kept changes of page $id to $to failed: $e');
+      }
+    }
+  }
+
   // The open page's banner in held folder [s].
   String _heldBanner(BinderSection s, String pageId, BinderHold h) {
     final kept = _recovery?.entriesFor(_normalizePath(s.path), pageId).any(isKeptEdit) ?? false;
@@ -10717,6 +10767,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (now != null && now.available && !_isLocked(path)) {
         await _mergePendingCopies(inQueue: true);
         if (!_disposed && _binders[path] == now && now.available) _usableAgain(path);
+        if (_goneBinders.remove(now.binder?.id) case final was?) await _keptFollow(was, path);
         if (!_disposed && _binders[path] == now && now.available) await _recoverPending(onlyLoc: path);
       }
       return (section: _binders[path] ?? section, added: true, wasRemoved: wasRemoved, refused: null);
@@ -11998,12 +12049,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (_disposed || !identical(_binders[path], section)) return;
     }
-    // A held folder's kept changes stay in recovery; the user is told first.
-    final keptPages = section._hold != null ? heldPagesFor(path) : 0;
+    // Changes that are not in the folder stay in recovery; the user is told first.
+    final keptPages = section._hold != null
+        ? heldPagesFor(path)
+        : recordRemoved
+        ? _unsavedPagesIn(path)
+        : 0;
     if (keptPages > 0) {
       if (!await _ask(UserQuestion.removeWithKeptChanges, '$keptPages')) throw const LeaveCancelled();
       if (_disposed || !identical(_binders[path], section)) return;
     }
+    // The one folder the binder is in now, if its own is gone: read before
+    // anything is dropped.
+    final movedTo = section.missing ? binderMovedTo(path).singleOrNull : null;
     // Past every question the user could answer with Cancel.
     final waiting = _supersedeOpenIn(path);
     // Before the first await, so a pass that runs meanwhile sees it. A binder
@@ -12055,6 +12113,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _dropLastDeletedIn(path);
     _rebuildTree();
     _syncWatchers();
+    if (section.missing && goneId != null) _goneBinders[goneId] = path;
+    if (movedTo != null) await _keptFollow(path, movedTo);
     await _saveSettings();
     _cloudReleased(path);
     for (final id in released) {
@@ -19902,6 +19962,30 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return null;
   }
 
+  /// What the row of [u] says when it is a file of a listed page in another place
+  /// (a copy, or an old version that sync put back): the page's title and where
+  /// both are. Null for any other row. Which of the two is right isn't known, so
+  /// neither is hidden.
+  ({String title, String text})? otherVersion(UnreadablePage u) {
+    final id = u.duplicateOf, at = _locationOf(u.path);
+    final listed = _loc[id];
+    if (id == null || at == null || listed == null || at == listed || _isLocked(at) || _deleteHolds(id)) return null;
+    return (
+      title: _titleOrUntitled(_metas[id]?.title ?? ''),
+      text: 'Another version of this page, in ${_otherPlace(at, listed)}. The one in ${_placeTitle(listed)} is shown. Select to show this one',
+    );
+  }
+
+  /// Shows the file of [otherVersion]'s row in place of the one that is listed,
+  /// until Noted is closed (0137). Nothing is written, renamed or deleted.
+  Future<void> openOtherVersion(UnreadablePage u) async {
+    final id = u.duplicateOf;
+    if (id == null) return;
+    await adoptUnlistedPageFile(u.path, id);
+    if (_pathId[_key(u.path)] != id) throw const NotebookException("That file can't be opened now.");
+    await open(id);
+  }
+
   /// Whether [openKept] can show the edits that the "Can't open" row of [path] is
   /// about.
   bool canOpenKept(String path) => _keptApart(path) != null;
@@ -20055,7 +20139,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final id = e.pageId;
         if (_isBusy(id) || _deleteHolds(id)) continue; // a held page replays after the hold (B10)
         final loc = _locOfFolder(e.folder);
-        if (onlyLoc != null && loc != onlyLoc) continue;
+        if (onlyLoc != null && loc != onlyLoc) {
+          if (loc == null) _sayWaitsApart(e, loc);
+          continue;
+        }
         if (loc == null || _isLocked(loc)) {
           _sayWaitsApart(e, loc);
           continue;
