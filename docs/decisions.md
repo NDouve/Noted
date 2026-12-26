@@ -4099,6 +4099,52 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** encrypted content must be unreachable whatever its bytes look like (invariant 5), and an error text is an answer like any other.
 - **Alternatives considered:** none recorded.
 
+## 0314 — The saved forms of the Model, chart and photo comparison boxes
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). Not on `main` yet: each box gets its own entry when its lane is merged. Extends 0035.
+- **Decision:** these forms are kept as their lanes built them.
+  - **Model box** (`lane/model`): the file reference, title, units, hidden parts, kept view, background, measurements, source link, a short description and a small picture. The model stays in its own file, unchanged.
+  - **A picture in the page file:** the optional key `noted.picture` holds a small picture of a box, shown where its module is off or missing. It is the image snapshot that 0035 allows.
+  - **Chart and chart filter** (`lane/reports`): the title, the source, and the columns and settings or the picks. A chart's saved text holds up to 20 rows of shown values.
+  - **Photo comparison** (`lane/photos`): for each photo its file, size, date, caption, scale and line-up points; the marks in the photo's own pixels; the names of followed marks; one unit. The photos are never changed.
+- **Rationale:** once a release has written such boxes, changing their form needs a converter.
+- **Alternatives considered:** changing a form before its merge; leaving out the picture (a device without the module would show the description in words).
+
+## 0315 — Older versions of page content are kept on each device for 30 days
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). The 30-day store is not built: a task of its own, which starts from `lane/bug-pass`'s design for S-2. Protection for the open page is built on that lane, not on `main`. The design proposes to amend 0120 and 0204 (a new revision when a conflict is settled or a box is undone).
+- **Decision:** each device keeps older versions of page content for up to 30 days, so that an older file put back by sync doesn't replace newer text, also on a closed page or after a restart. They stay on the device. The design sets the limits.
+- **Rationale:** a sync client can put an older file back, and the newer text is then in no other place.
+- **Alternatives considered:** protecting only the page that is open, for as long as Noted runs (`lane/bug-pass`).
+
+## 0316 — A drive is asked before a save
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). Not built: a task of its own, which starts from `lane/bug-pass`'s design for C-4.
+- **Decision:** Noted asks a folder whether it answers before it saves there. After 3 seconds without an answer the text is kept in recovery. By the lane's design typing then goes on; a drive that stops after it has answered can still block the window.
+- **Rationale:** a save makes file calls that block the window, and a drive that hangs blocks them for as long as it hangs.
+- **Alternatives considered:** only a message (it can't be drawn while the window is blocked).
+
+## 0317 — Kept text can be read while its folder is away
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). Not built: a small task of its own (C-6 of `lane/bug-pass`). The line that says edits are kept is built on that lane, not on `main`.
+- **Decision:** while a page's folder is missing, the edits kept in recovery can be opened to read.
+- **Rationale:** after a restart without the folder, the text is on the device and can't be seen.
+- **Alternatives considered:** only a line that says edits are kept.
+
+## 0318 — After a page is named with Enter, typing starts a note
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). Not built. Extends 0084.
+- **Decision:** after Enter in a page's title field, typing starts a note on the page.
+- **Rationale:** the words typed there now go nowhere.
+- **Alternatives considered:** leaving it as it is.
+
+## 0319 — In a read-only folder, "Discard kept changes" appears by itself
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). Not on `main` yet: built on `lane/bug-pass`. Extends 0137.
+- **Decision:** after a minute of failed saves in a read-only folder, *Discard kept changes* is offered without pressing Retry first. It still asks before it discards anything. As the lane built it, any write of the page's kept edits that keeps failing counts, not only one in a read-only folder.
+- **Rationale:** edits can't land in such a folder, and the way out was shown only after a Retry.
+- **Alternatives considered:** offering it only after Retry.
+
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
 - **Equation block sourcing:** resolved (0048).
