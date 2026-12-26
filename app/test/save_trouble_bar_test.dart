@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -13,6 +14,23 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted/src/save_trouble_bar.dart';
 
 import 'support/trouble_world.dart';
+
+// A notebook with a bar and nothing else.
+class _Troubled extends ChangeNotifier implements Notebook {
+  _Troubled(this.trouble);
+  @override
+  TroubleState trouble;
+  final List<Completer<void>> retries = [];
+
+  @override
+  Future<void> retrySave() {
+    retries.add(Completer<void>());
+    return retries.last.future;
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   late TroubleWorld w;
@@ -172,6 +190,41 @@ void main() {
       textOf(const KeptNotice(pageId: 'p', title: 'T', reason: 'it is locked')),
       'Couldn\'t save "T" (it is locked). Your changes are kept in local recovery and will be saved when it works again.',
     );
+  });
+
+  const failing = TroubleState(TroubleKind.failing, pageId: 'p', title: 'T', reason: "the drive isn't responding");
+
+  testWidgets('the bar says that the changes are kept, and Retry that it is trying and what came of it', (tester) async {
+    final nb = _Troubled(failing);
+    await tester.pumpWidget(host(ListenableBuilder(listenable: nb, builder: (_, _) => SaveTroubleBar(notebook: nb))));
+    expect(
+      find.text("Couldn't save this page: the drive isn't responding. Your changes are kept on this device, and Noted keeps trying to save them."),
+      findsOneWidget,
+    );
+    final retry = find.byKey(const ValueKey('save-trouble-retry'));
+    String label() => tester.widget<Text>(find.descendant(of: retry, matching: find.byType(Text))).data!;
+    expect(label(), 'Retry');
+    await tester.tap(retry);
+    await tester.pump(const Duration(minutes: 1));
+    expect(label(), 'Trying…', reason: 'for as long as the drive takes');
+    await tester.tap(retry);
+    expect(nb.retries, hasLength(1), reason: 'one at a time');
+    nb.retries.single.complete();
+    await tester.pumpAndSettle();
+    expect(label(), 'Retry');
+    expect(find.text('Still not saved. Noted keeps trying.'), findsOneWidget);
+    ScaffoldMessenger.of(tester.element(retry)).removeCurrentSnackBar();
+    await tester.pump();
+    // One that works says nothing: the bar goes.
+    await tester.tap(retry);
+    nb.trouble = TroubleState.saved;
+    nb.retries.last.complete();
+    nb.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('save-trouble-bar')), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    nb.dispose();
   });
 
   testWidgets('"Noted is already open." has Quit', (tester) async {

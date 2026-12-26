@@ -13,8 +13,8 @@ import 'save_trouble.dart';
 
 /// The bar above the open page when its saves are in trouble (R-1 v5):
 ///
-/// - the page couldn't be saved but its edits are kept in recovery (a bar with
-///   Retry, Save a copy elsewhere… and Discard changes);
+/// - the page couldn't be saved but its edits are kept in recovery (a bar that
+///   says so, with Retry, Save a copy elsewhere… and Discard changes);
 /// - the save and recovery both failed (a warning that doesn't fade or close,
 ///   with the checked cause; clicking it shows the advice);
 /// - a read-only preview of kept changes that haven't landed yet.
@@ -29,6 +29,8 @@ class SaveTroubleBar extends StatefulWidget {
 
 class _SaveTroubleBarState extends State<SaveTroubleBar> {
   bool _expanded = false;
+  // The page that Retry is trying to save.
+  String? _trying;
   final ScrollController _scroll = ScrollController();
 
   @override
@@ -62,7 +64,22 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
     }
   }
 
-  Widget _button(String key, String label, VoidCallback onPressed) =>
+  // Retry says that it is trying, for as long as the drive takes, and what came
+  // of it when the page is still not saved.
+  Future<void> _retry(String? pageId) async {
+    setState(() => _trying = pageId);
+    try {
+      await _run(() async {
+        await _nb.retrySave();
+        final t = _nb.trouble;
+        return t.isTrouble && t.pageId == pageId ? 'Still not saved. Noted keeps trying.' : null;
+      });
+    } finally {
+      if (mounted && _trying == pageId) setState(() => _trying = null);
+    }
+  }
+
+  Widget _button(String key, String label, VoidCallback? onPressed) =>
       TextButton(key: ValueKey(key), onPressed: onPressed, child: Text(label));
 
   @override
@@ -82,7 +99,7 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
     // One stop after the reason, whatever the reason itself ends with.
     final why = t.reason.replaceAll(RegExp(r'[.\s]+$'), '');
     final text = switch (t.kind) {
-      TroubleKind.failing => "Couldn't save this page: $why.",
+      TroubleKind.failing => "Couldn't save this page: $why. Your changes are kept on this device, and Noted keeps trying to save them.",
       TroubleKind.recoveryFailing =>
         "Noted can't save anything on this computer. Your changes to \"${t.title}\" exist only on screen.",
       TroubleKind.preview when t.apart =>
@@ -91,16 +108,12 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
         "Changes kept in local recovery haven't been saved to this page yet: $why.",
       TroubleKind.saved => '',
     };
+    final trying = t.pageId != null && _trying == t.pageId;
     final actions = <Widget>[
       _button(
         'save-trouble-retry',
-        'Retry',
-        () => unawaited(
-          _run(() async {
-            await _nb.retrySave();
-            return null;
-          }),
-        ),
+        trying ? 'Trying…' : 'Retry',
+        trying ? null : () => unawaited(_retry(t.pageId)),
       ),
       if (t.canSaveCopy)
         _button(
