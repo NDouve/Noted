@@ -208,6 +208,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.descendant(of: toggle, matching: find.textContaining('Saving…')), findsOneWidget);
       final box = t.getRect(find.byType(SingleChildScrollView));
+      expect(t.getRect(toggle).bottom, lessThanOrEqualTo(box.bottom));
       final mark = find.byKey(const ValueKey('steward-closed-unsaved'));
       for (final said in ['Not saved yet, so not in force.', 'In force here, not saved yet.']) {
         actions

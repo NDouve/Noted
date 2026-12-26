@@ -238,6 +238,8 @@ class _StewardBoxState extends State<_StewardBox> {
   /// changed only the settings.
   late String _arrived;
 
+  static const String _saving = 'Saving…';
+
   // The closed-writes switch, and what was last said there of its save.
   final GlobalKey _switch = GlobalKey();
   String? _said;
@@ -379,7 +381,8 @@ class _StewardBoxState extends State<_StewardBox> {
               listenable: actions.changes,
               builder: (context, _) {
                 final unsaved = actions.closedWritesUnsaved(widget.box.boxId);
-                _sayUnsaved(unsaved);
+                final saving = actions.closedWritesSaving(widget.box.boxId);
+                _sayUnsaved(saving ? _saving : unsaved);
                 return KeyedSubtree(
                   key: _switch,
                   child: SwitchListTile(
@@ -390,8 +393,8 @@ class _StewardBoxState extends State<_StewardBox> {
                       TextSpan(
                         text: 'Allow writes while Noted is closed',
                         children: [
-                          if (actions.closedWritesSaving(widget.box.boxId))
-                            TextSpan(text: '  Saving…', style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                          if (saving)
+                            TextSpan(text: '  $_saving', style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
                         ],
                       ),
                     ),
