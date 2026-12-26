@@ -9,7 +9,24 @@
 /// `settings.json`, the recovery folder, app-wide templates, binder and
 /// standalone folders) is inside one per-test temp directory ([Env]). The
 /// maintainer's real data (`%APPDATA%\Noted`) is never opened:
-/// [Env.assertIsolated] checks that at the start of every test.
+/// [Env.assertIsolated] checks that at the start of every test, and
+/// [requireScratchProfile] refuses a run with the real `APPDATA`.
+///
+/// What the app writes elsewhere, and why a test doesn't reach it:
+///
+/// * MCP alias store (under `%LOCALAPPDATA%`): the session's
+///   [AiAccessService] keeps it in the sandbox (checked).
+/// * Link log (`%LOCALAPPDATA%\Noted\logs`): only `installLinkLog` writes a
+///   file, and only `main()` calls it without one.
+/// * Install id (`%LOCALAPPDATA%\Noted\cache`): only `main()` loads it
+///   (checked), and no text file box gets an owner.
+/// * Cache, deleted attachments, recovery, templates: beside `binders.json`.
+/// * Working copies (`%LOCALAPPDATA%\Noted\open`): none is given (checked).
+/// * Credential Manager, Microsoft and WebDAV sign-in, the running lock: wired
+///   by `main()` and `buildAppNotebook` only (checked). `ai-link.json` is made
+///   only by the AI suite's `startAiLink`, in the sandbox.
+/// * The system clipboard is the user's own: copying or cutting in a test would
+///   replace what is on it.
 library;
 
 import 'dart:io';
@@ -21,8 +38,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/encrypted_access_service.dart' show appEncryptedAccess;
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+
+import 'real_profile.dart';
 
 final String _sep = Platform.pathSeparator;
 
@@ -45,6 +65,7 @@ class Env {
   final Directory templates;
 
   static Future<Env> create(String name) async {
+    requireScratchProfile();
     final tmp = await Directory.systemTemp.createTemp('noted_it_${name}_');
     final env = Env._(Directory(await tmp.resolveSymbolicLinks()));
     await env.pages.create(recursive: true);
@@ -67,9 +88,13 @@ class Env {
     return p == r || p.startsWith('$r\\');
   }
 
-  /// Fails unless every data location of [nb] and [settings] is inside the
-  /// sandbox and none is under the real `%APPDATA%\Noted`.
-  void assertIsolated(Notebook nb, AppSettings settings) {
+  /// Fails unless every data location of [nb], [settings] and [aiAccess] is
+  /// inside the sandbox and none is under the real `%APPDATA%\Noted`, and
+  /// nothing that only `main()` sets up is there.
+  void assertIsolated(Notebook nb, AppSettings settings, AiAccessService aiAccess) {
+    expect(appInstallId.value, isNull, reason: 'the install id of the real profile was loaded');
+    expect(appEncryptedAccess, isNull, reason: 'the app\'s secure storage is wired');
+    expect(appRunningLock, isNull, reason: 'the running lock was taken');
     final paths = <String, String?>{
       'pages': nb.store.directory.path,
       'binders.json': nb.bindersFile?.path,
@@ -78,6 +103,13 @@ class Env {
       'templates': nb.appTemplatesDirectory?.path,
       'default binder folder': nb.builtinBinderFolderPath,
       'new page folder': nb.newPageFolderPath,
+      'MCP alias store': aiAccess.aliases?.dir.path,
+      'AI codes': aiAccess.store.file.path,
+      'AI activity log': aiAccess.log.file.path,
+      'MCP log': aiAccess.mcpLog.path,
+      // Null unless given: the cache is then beside binders.json.
+      'cache': nb.cacheDirectory?.path ?? appDir.path,
+      'working copies': nb.workingCopies?.root.path ?? appDir.path,
     };
     final appData = Platform.environment['APPDATA'];
     for (final e in paths.entries) {
@@ -159,7 +191,7 @@ class Session {
       settings: settings,
       aiAccess: aiAccess,
     );
-    env.assertIsolated(nb, settings);
+    env.assertIsolated(nb, settings, aiAccess);
     await nb.loadChecked();
     expect(nb.loadError, isNull, reason: 'the start-up load failed');
     expect(nb.firstLoadSucceeded, isTrue, reason: 'the start-up load did not succeed');
