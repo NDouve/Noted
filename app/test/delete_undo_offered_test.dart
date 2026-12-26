@@ -16,6 +16,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/same_path.dart';
 import 'support/trouble_world.dart';
 
 // A page folder whose drive stops answering whether it is there.
@@ -81,7 +82,7 @@ void main() {
   void at(String point, FutureOr<void> Function() then, {String part = ''}) {
     var ran = false;
     nb.syncHook = (p, path) async {
-      if (ran || p != point || !path.contains(part)) return;
+      if (ran || p != point || !pathKey(path).contains(pathKey(part))) return;
       ran = true;
       await then();
     };
@@ -293,7 +294,7 @@ void main() {
     final d = await nb.delete(page);
     var refuse = true;
     nb.syncHook = (p, path) async {
-      if (refuse && p == 'move-dir-before-lock' && path.contains(child)) throw accessDenied(path);
+      if (refuse && p == 'move-dir-before-lock' && pathKey(path).contains(pathKey(child))) throw accessDenied(path);
     };
     await expectLater(nb.undoDelete(d), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('still saved in'))));
     expect((w.pageFile(page, binder).existsSync(), w.pageFile(child, binder).existsSync()), (true, true));
@@ -308,16 +309,16 @@ void main() {
       nb.syncHook = null;
       w.crash(nb);
       final store = w.stores[w.pages.path] = _HungStore(w.pages);
-      nb = w.make();
+      // Long enough for a busy machine to answer in, once the drive does.
+      nb = w.make(leaveLimit: const Duration(seconds: 4));
       await nb.load();
       final id = await nb.createPage();
       await nb.flush();
       final was = read(id, w.pages);
       final d = await nb.delete(id);
       final gate = store.hang = Completer<void>();
-      final clock = Stopwatch()..start();
-      await refused(d, why: "isn't responding");
-      expect(clock.elapsed, lessThan(const Duration(seconds: 2)));
+      await refused(d, why: "isn't responding"); // while the drive still hangs
+      expect(gate.isCompleted, isFalse);
       if (quit) {
         nb.questioner = (q, title) async => fail('asked $q');
         expect(await saveBeforeExit(nb), isTrue);
@@ -330,7 +331,7 @@ void main() {
         await nb.load();
         await until(() => w.pageFile(id).existsSync(), what: 'the page to be written back');
       } else {
-        await pumpEventQueue();
+        await until(() => nb.inFlightForTest == null, what: 'the late answer');
         await nb.undoDelete(d);
       }
       expect(read(id, w.pages), was);
@@ -458,7 +459,7 @@ void main() {
         nb.removeStandaloneFolder(w.other.path),
         throwsA(isA<NotebookException>().having((e) => e.message, 'message', startsWith('The folder was removed from Noted, but'))),
       );
-      expect(nb.standaloneFolders.map((f) => f.path), isNot(contains(w.other.path)));
+      expect(nb.standaloneFolders.map((f) => f.path), isNot(contains(isPath(w.other.path))));
     });
   });
 

@@ -377,7 +377,9 @@ void main() {
   });
 
   const from = int.fromEnvironment('HUNG_FROM', defaultValue: 1), to = int.fromEnvironment('HUNG_TO', defaultValue: 41);
-  for (var seed = from; seed < to; seed++) {
+  // Always: a delete that is refused behind a hung save brought a removed box back.
+  const always = [1516, 1639, 1743];
+  for (final seed in {...always, for (var s = from; s < to; s++) s}) {
     test('seed $seed', () => clock.run(() async {
       final r = await play(null, Random(seed));
       if (const bool.fromEnvironment('HUNG_TABLE') && r.bad.isNotEmpty && !r.cutOff) {
