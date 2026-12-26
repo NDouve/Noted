@@ -876,6 +876,13 @@ class _HomeState extends State<Home> {
     required bool overlay,
     bool desktopShell = false,
   }) {
+    // A page shown from a binder cover, where the window had the focus: the
+    // canvas takes it, as its autofocus can't.
+    if (_keys.hasPrimaryFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _keys.hasPrimaryFocus) _canvasKey?.currentState?.focusCanvas();
+      });
+    }
     final canvas = PageCanvas(
       key: _keyFor(current.page.id),
       attachments: notebook.attachments,

@@ -376,8 +376,10 @@ void main() {
       await press(t, LogicalKeyboardKey.escape);
       expect(inUse(t, 'noted.drawing.pen'), isFalse);
 
-      // From a note: Esc, then P or E; Esc puts the tool away.
+      // From a note: Esc twice (a letter at a selected box picks no tool), then
+      // P or E; Esc puts the tool away.
       await typeIn(t, 'Draw: press');
+      await press(t, LogicalKeyboardKey.escape);
       await press(t, LogicalKeyboardKey.escape);
       await press(t, LogicalKeyboardKey.keyP);
       expect(inUse(t, 'noted.drawing.pen'), isTrue);

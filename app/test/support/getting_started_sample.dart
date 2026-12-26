@@ -71,7 +71,7 @@ Map<String, List<int>> gettingStartedSample() {
     _page(drawPageId, 'Draw and add pictures', 1, [
       _note('b000000000000201', const Bounds(40, 24, 600, 134), [
         _bullet('Draw: press the Pen button in the toolbar (on the Draw tab, if it has tabs).'),
-        _bullet('Or press Esc to leave a note, then P for the pen or E for the eraser. Esc puts the tool away.'),
+        _bullet('Or press Esc twice to leave a note, then P for the pen or E for the eraser. Esc puts the tool away.'),
         _bullet(
           'Add a picture: press Esc, then Image in the toolbar (on the Insert tab, if it has tabs). '
           'Or drag a picture file onto the page.',
