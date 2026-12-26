@@ -813,17 +813,19 @@ extension NotebookFolders on Notebook {
   }
 
   /// Keeps [title], typed for the page [page] while it was called [was], when it can't be
-  /// given to it because its folder is away: [_giveHeldTitles] does once it is back. False
-  /// when the folder isn't away, and nothing is kept. With [awayIn] ([titleAwayIn] while the
+  /// given to it because its folder is away, or the page can't be written ([isReadOnlyPage],
+  /// as while its binder is held): [_giveHeldTitles] does once it can. False
+  /// when neither is so, and nothing is kept. With [awayIn] ([titleAwayIn] while the
   /// title was typed) it is kept either way, and given or dropped by a folder check now: a
   /// binder that was just found has no pages for a moment. Not for a binder that was removed.
   bool holdTitle(String page, String title, String was, {String? awayIn}) {
     final away = titleAwayIn(page);
-    final at = away ?? awayIn;
+    final locked = away == null && isReadOnlyPage(page) ? binderKeyOf(_loc[page]!) : null;
+    final at = away ?? locked ?? awayIn;
     if (at == null || (away == null && _placeOf(at) == null)) return false;
     final key = (at, page);
     _heldTitles[key] = (title: title, was: _heldTitles[key]?.was ?? was);
-    if (away == null) _spawnOutside(() => unawaited(checkFolders()));
+    if (away == null && locked == null) _spawnOutside(() => unawaited(checkFolders()));
     return true;
   }
 
