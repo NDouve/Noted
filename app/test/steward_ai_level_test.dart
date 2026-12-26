@@ -326,6 +326,29 @@ void main() {
       });
     }
 
+    test('Read set while the question about Organize is open at startup: Allow does not confirm Organize', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = await makeAi(code);
+      final hit = (await nb.aiFindStewardCode(id))!;
+      await nb.setStewardLevel(box, id, StewardLevel.organize);
+      await confirmHere(id, box, StewardLevel.read);
+      // The code itself is approved, so only the level is asked about.
+      service.store.approveSteward(id, binder: hit.binderId, box: hit.boundId, closedWrites: false);
+      decide = (_) async {
+        await nb.setStewardLevel(box, id, StewardLevel.read);
+        return true;
+      };
+      service.mcpLog.writeAsStringSync(
+        '${AiMcpLogEntry(time: DateTime.now().toUtc().add(const Duration(seconds: 1)), code: id, app: 'Test', op: 'steward_edit_box', target: AiCodeTarget.box(box, page: p1), result: 'pending_approval').encode()}\n',
+      );
+      await nb.askPendingAiApprovals();
+      expect(asked.single.autoCommitName, isNotNull);
+      final ref = StewardRef(id: hit.boundId, held: {id}, live: {id});
+      expect(service.store.confirmedStewardLevel(ref, binderId: hit.binderId, page: p1, box: box), StewardLevel.read);
+    });
+
     test('an unanswered level confirm is timeout, changes no page file and leaves one missed record', () async {
       await boot(timings: const AiLinkTimings(approval: Duration(milliseconds: 300)));
       final code = await connected();
