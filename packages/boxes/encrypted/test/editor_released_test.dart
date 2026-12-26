@@ -70,6 +70,34 @@ Future<void> showImageMenuOf(WidgetTester t) async {
   expect(find.byType(UploadImageMenu), findsOneWidget);
 }
 
+// Not async, as [_holdAndCollect].
+List<WeakReference<Object>> _textsOf(WidgetTester t) {
+  final document = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState.document;
+  final note = t.widget<NoteEditorView>(find.byType(NoteEditorView)).box.data;
+  Iterable<Node> nodes(Node node) => [node, for (final child in node.children) ...nodes(child)];
+  return [
+    WeakReference(document),
+    for (final node in nodes(document.root)) WeakReference(node),
+    WeakReference(note),
+    WeakReference(note.document),
+  ];
+}
+
+// Whether [weak] is still there when only [hold] has it, which takes it from
+// [pinned]. Not async: an async function's own frame could keep it.
+@pragma('vm:never-inline')
+bool _holdAndCollect(WeakReference<EditorState> weak, void Function(EditorState editor) hold) {
+  _hold(hold);
+  collectGarbage([weak]);
+  return weak.target != null;
+}
+
+@pragma('vm:never-inline')
+void _hold(void Function(EditorState editor) hold) {
+  hold(pinned! as EditorState);
+  pinned = null;
+}
+
 void main() {
   late FakeEncryptedAccess access;
   late ModuleRegistry modules;
@@ -77,6 +105,9 @@ void main() {
   Completer<void>? clipGate;
   var clipReads = 0; // Clipboard.getData calls the mock has seen
   var imageReads = 0; // FileClipboard.read calls of a gated image paste
+  // What holds the box's text without its editor: the document, its nodes and the
+  // decoded note. (Strings and Deltas: text_released_test.dart.)
+  var texts = <WeakReference<Object>>[];
 
   setUp(() {
     debugAllowWeakKdf = true;
@@ -89,7 +120,11 @@ void main() {
     clipReads = 0;
     imageReads = 0;
     pinned = null;
+    texts = [];
   });
+
+  void expectTextReleased() =>
+      expect(texts.where((w) => w.target != null), isEmpty, reason: 'something still holds the text');
 
   Finder k(String id) => find.byKey(ValueKey(id));
   Future<void> frames(WidgetTester t, [int n = 8]) async {
@@ -147,6 +182,7 @@ void main() {
     await t.tapAt(t.getTopLeft(find.textContaining('SECRETLINK', findRichText: true)) + const Offset(150, 8));
     await frames(t);
     expect(find.byType(AppFlowyEditor), findsOneWidget);
+    texts = _textsOf(t);
     return c;
   }
 
@@ -289,7 +325,8 @@ void main() {
     expect(AppFlowyClipboard.lastText, isNull);
     // The test binding's own frame records go with a few more frames.
     await t.pump(const Duration(seconds: 2));
-    await collectGarbage(t, [weak]);
+    collectGarbage([weak, ...texts]);
+    if (!held) expectTextReleased();
     final reachable = weak.target != null;
     if (reachable && !held && const bool.fromEnvironment('paths')) {
       HttpOverrides.global = null;
@@ -380,7 +417,8 @@ void main() {
         await end(t, c);
         await t.pumpAndSettle();
         await t.pump(const Duration(seconds: 2));
-        await collectGarbage(t, [weak]);
+        collectGarbage([weak, ...texts]);
+        expectTextReleased();
         expect(weak.target, isNull, reason: 'the pending $name paste still holds the editor state');
         gate.complete();
         await frames(t);
@@ -409,11 +447,12 @@ void main() {
         await end(t, c);
         await t.pumpAndSettle();
         await t.pump(const Duration(seconds: 2));
-        await collectGarbage(t, [weak]);
+        collectGarbage([weak, ...texts]);
         if (weak.target != null && const bool.fromEnvironment('paths')) {
           HttpOverrides.global = null;
           debugPrint('Retaining path [$what, $endName]: ${await t.runAsync(() => formattedRetainingPath(weak))}');
         }
+        expectTextReleased();
         expect(weak.target, isNull, reason: 'the pending secure $what still holds the editor state');
         if (!gate.isCompleted) gate.complete();
         await frames(t);
@@ -473,43 +512,57 @@ void main() {
     });
   });
 
-  // What could keep the editor for a while: each is found while it does, and only then.
-  final holders = <String, void Function() Function(EditorState editor)>{
-    'a timer': (editor) => Timer(const Duration(hours: 1), () => editor.hashCode).cancel,
-    'a post-frame callback': (editor) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => editor.hashCode);
-      return WidgetsBinding.instance.scheduleFrame;
-    },
-    'a listener': (editor) {
-      void listener() => editor.hashCode;
-      FocusManager.instance.addListener(listener);
-      return () => FocusManager.instance.removeListener(listener);
-    },
-    'an async function still waiting': (editor) {
-      final gate = Completer<void>();
-      Future<void> wait(EditorState editor) async {
+  // What could keep the editor after the lock, and what lets it go. Each is found
+  // however briefly it holds: nothing can let go before the collection is over. (The
+  // tests keep no strong reference of their own.)
+  final gate = Completer<void>();
+  final notifier = ChangeNotifier();
+  Future<void> real(WidgetTester t, int ms) => t.runAsync(() => Future<void>.delayed(Duration(milliseconds: ms)));
+  final holders = <String, (void Function(EditorState editor), Future<void> Function(WidgetTester t))>{
+    'nothing': ((_) {}, (t) async {}),
+    for (final ms in [50, 300, 5000])
+      'a timer of $ms ms on the test\'s clock': (
+        (editor) => Timer(Duration(milliseconds: ms), () => editor.hashCode),
+        (t) => t.pump(Duration(milliseconds: ms)),
+      ),
+    for (final ms in [50, 300])
+      'a timer of $ms ms on the real clock': (
+        (editor) => Zone.root.run(() => Timer(Duration(milliseconds: ms), () => editor.hashCode)),
+        (t) => real(t, ms + 50),
+      ),
+    'a microtask': ((editor) => scheduleMicrotask(() => editor.hashCode), (t) => t.pump()),
+    'a post-frame callback': (
+      (editor) => WidgetsBinding.instance.addPostFrameCallback((_) => editor.hashCode),
+      (t) {
+        WidgetsBinding.instance.scheduleFrame();
+        return t.pump();
+      },
+    ),
+    'a listener': ((editor) => notifier.addListener(() => editor.hashCode), (t) async => notifier.dispose()),
+    'an async function still waiting': (
+      (editor) => unawaited(() async {
         await gate.future;
         editor.hashCode;
-      }
-
-      unawaited(wait(editor));
-      return gate.complete;
-    },
+      }()),
+      (t) {
+        gate.complete();
+        return real(t, 1); // the gate is outside the test's clock
+      },
+    ),
   };
-  holders.forEach((name, hold) {
-    testWidgets('control: an editor state held by $name after the lock is found, and gone once it lets go', (t) async {
+  holders.forEach((name, holder) {
+    testWidgets('control: an editor state held by $name after the lock is found until it lets go', (t) async {
+      final (hold, letGo) = holder;
       await open(t);
       final weak = WeakReference<EditorState>(ed(t));
+      pinned = ed(t);
       access.lockAllNow();
       await t.pumpAndSettle();
       await t.pump(const Duration(seconds: 2));
-      void Function()? letGo = hold(weak.target!);
-      await collectGarbage(t, [weak]);
-      expect(weak.target, isNotNull);
-      letGo();
-      letGo = null; // it reaches the editor too
+      expect(_holdAndCollect(weak, hold), name != 'nothing');
+      await letGo(t);
       await frames(t);
-      await collectGarbage(t, [weak]);
+      collectGarbage([weak]);
       expect(weak.target, isNull);
     });
   });
@@ -630,11 +683,12 @@ void main() {
       await t.pump(const Duration(milliseconds: 10));
     }
     expect(find.byType(AppFlowyEditor), findsNothing);
-    await collectGarbage(t, [weak]);
+    collectGarbage([weak, ...texts]);
     if (weak.target != null && const bool.fromEnvironment('paths')) {
       HttpOverrides.global = null;
       debugPrint('Retaining path [click wait]: ${await t.runAsync(() => formattedRetainingPath(weak))}');
     }
+    expectTextReleased();
     expect(t.binding.clock.now().difference(clicked), lessThan(linkMenuDelay));
     expect(weak.target, isNull, reason: 'something still holds the editor state during the click wait');
   }

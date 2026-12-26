@@ -150,13 +150,13 @@ void main() {
 
   testWidgets('a service closed is no longer reachable (Flutter keeps its last connection)', (t) async {
     final weak = _attachedThenClosed(close: true);
-    await collectGarbage(t, [weak]);
+    collectGarbage([weak]);
     expect(weak.target, isNull);
   });
 
   testWidgets('control: a service still attached stays reachable, so the check can fail', (t) async {
     final weak = _attachedThenClosed(close: false);
-    await collectGarbage(t, [weak]);
+    collectGarbage([weak]);
     expect(weak.target, isNotNull);
     weak.target!.close();
   });
@@ -222,7 +222,7 @@ void main() {
       await t.pump(const Duration(seconds: 2));
       expect(find.byType(AppFlowyEditor), findsNothing);
       expect(t.testTextInput.hasAnyClients, isFalse);
-      await collectGarbage(t, weaks);
+      collectGarbage(weaks);
     }
 
     for (final (how, end) in <(String, void Function(WidgetTester))>[
