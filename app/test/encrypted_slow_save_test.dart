@@ -171,14 +171,13 @@ void main() {
       return ((box.data!.decode()! as Map)['body'] as Map?)?['c'] as String?;
     }
 
-    Future<void> expectOnlyEncrypted(String when) async {
+    Future<void> expectOnlyEncrypted(String when, {int entries = 1}) async {
       // Each step of the file work takes one of the test's: many are needed.
       for (var i = 0; i < 400 && !kept().any((f) => f.readAsStringSync().contains(body()!)); i++) {
         await pass(1);
       }
-      expect(kept(), hasLength(1), reason: when);
-      final entry = kept().single.readAsStringSync();
-      expect(entry, contains(body()!), reason: '$when: what was typed last is kept');
+      expect(kept(), hasLength(entries), reason: when);
+      expect(kept().where((f) => f.readAsStringSync().contains(body()!)), isNotEmpty, reason: '$when: what was typed last is kept');
       for (final f in dir.listSync(recursive: true).whereType<File>()) {
         for (final text in [_first, _second]) {
           expect(_formsIn(f.readAsBytesSync(), text), isEmpty, reason: '$when: ${f.path}');
@@ -203,12 +202,13 @@ void main() {
     t.testTextInput.enterText('$_first $_second');
     await pass(20);
     expect(body(), isNot(before), reason: 'set-up');
-    await expectOnlyEncrypted('typed on');
+    // What the save that hangs may have put in place, and the edits since.
+    await expectOnlyEncrypted('typed on', entries: 2);
     // Locked while the save still hangs.
     access.lockAllNow();
     await pass(50);
     expect(find.textContaining(_second, findRichText: true), findsNothing);
-    await expectOnlyEncrypted('locked');
+    await expectOnlyEncrypted('locked', entries: 2);
 
     // The drive answers: the page takes the edits, and nothing stays kept.
     final last = body();

@@ -18003,9 +18003,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           return await _saveFailed(loc, st, toSave, savedSeq, session, reason: e.message, baseText: snapshotBase);
         }
         // From here until the save returns the file holds [known] or this.
-        if (session != null && known != null) {
-          session.published = (seq: savedSeq, page: toSave, over: known, text: pageFileText(toSave, known));
+        final earlier = session?.published;
+        final writing = known == null ? null : (seq: savedSeq, page: toSave, over: known, text: pageFileText(toSave, known));
+        if (writing != null) session?.published = writing;
+        // It returned, and surely wrote nothing.
+        void notWritten() {
+          if (writing != null && identical(session?.published, writing)) session?.published = earlier;
         }
+
         try {
           // Over exactly the file last seen, checked at the moment of replacing
           // (0128): a version that landed since is not overwritten.
@@ -18025,8 +18030,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           identity = w.identity;
           toSave = w.written ?? toSave;
           repair = w.repair;
+          if (!landed && !w.mayBeInstalled && !w.unconfirmed) notWritten();
         } on FolderUnavailableException {
+          notWritten(); // looked at before anything is written
           return await _saveFailed(loc, st, toSave, savedSeq, session, folderGone: true, baseText: snapshotBase);
+        } on NotebookException {
+          notWritten(); // as is this
+          rethrow;
         } on FileSystemException catch (e) {
           if (e is StorageBusy && e.reason == StorageBusyReason.dataless) {
             // The page file is not downloaded (R5.5): ask for it and keep the
