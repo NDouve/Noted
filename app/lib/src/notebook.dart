@@ -29618,6 +29618,44 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  bool Function()? _titleTyping;
+
+  /// The open page's title field: [commit] sets the title that is typed in it, and
+  /// is false when it couldn't. [unregisterTitleTyping] with the same one ends it.
+  void registerTitleTyping(bool Function() commit) => _titleTyping = commit;
+
+  void unregisterTitleTyping(bool Function() commit) {
+    if (_titleTyping == commit) _titleTyping = null;
+  }
+
+  /// Puts what is typed in the open page's title and in the editors of its boxes
+  /// in the page. For everything that takes the page or a box of it out of Noted:
+  /// called right before the page is read. False when something typed isn't in the
+  /// page, because an editor kept it or closed with a notice that has it: the user
+  /// is told before anything goes out.
+  bool commitTyped() {
+    final c = _current;
+    if (c == null) return true;
+    final hasTitle = _titleTyping?.call() ?? true;
+    final lost = typedTextNoticeCount;
+    c.commitOpenEditors();
+    return !c.hasOpenEditorCommits && typedTextNoticeCount == lost && hasTitle;
+  }
+
+  /// Why an export stops when [commitTyped] is false.
+  static const String typedRefusedMessage =
+      "What you typed couldn't be put in the page, so nothing was exported. Check it, then export again.";
+
+  /// What a copy of the page is without, when [commitTyped] is false.
+  static const String typedNotInCopyMessage = "What you typed couldn't be put in the page, so it isn't in the copy.";
+
+  // A copy from the bar of a page that can't be saved goes on without the text
+  // that was refused: it may be the only way to keep the rest. Said first.
+  void _commitForCopy() {
+    if (commitTyped() || _notices.isClosed) return;
+    _notices.add(typedNotInCopyMessage);
+  }
+
   /// The title and the text of the boxes of the page on screen, in reading
   /// order. For unsupported boxes it is their saved snapshot; nothing is
   /// decoded.
@@ -29638,7 +29676,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   /// Copy page text (bar button).
-  Future<void> copyPageText() => Clipboard.setData(ClipboardData(text: pageText()));
+  Future<void> copyPageText() {
+    _commitForCopy();
+    return Clipboard.setData(ClipboardData(text: pageText()));
+  }
 
   /// "Save a copy elsewhere…": asks for a folder and writes the page on screen
   /// there as a new page, with its attachments. Nothing is replaced or deleted.
@@ -29648,6 +29689,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (pick == null) throw const NotebookException('Saving a copy elsewhere is not available on this device.');
     final c = _current;
     if (c == null) return '';
+    _commitForCopy();
     final page = c.page;
     final oldId = _preview?.id ?? page.id;
     final loc = (_apartOnScreen(page.id) ?? _preview)?.loc ?? _loc[oldId] ?? _orphanLoc;
