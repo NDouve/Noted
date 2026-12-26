@@ -3,13 +3,17 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:io';
 
+import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'trouble_world.dart';
 
-/// Where a save stops.
-enum Stop { read, write, publish, check }
+/// Where a save stops: behind another job ([StopStore.stopAt]), at its look at the
+/// page file, before its write, with the page's old file aside, with the new one in
+/// place, or at the look at the folder after a write that failed.
+enum Stop { queue, read, write, publish, check, folder }
 
 /// A page folder in which a save stops at [at], until [returns] completes.
 class StopStore extends FailStore {
@@ -38,6 +42,17 @@ class StopStore extends FailStore {
   /// How long each save takes.
   Duration slow = Duration.zero;
 
+  /// The saves of [nb] stop at [s] from now on.
+  void stopAt(Notebook nb, Stop? s) {
+    at = s;
+    if (s == Stop.queue) nb.runOnChainForTest(() => pause(Stop.queue)).ignore();
+  }
+
+  bool _failed = false;
+
+  @override
+  Directory get directory => _failed ? _StoppedFolder(super.directory, this) : super.directory;
+
   Future<void> pause(Stop s) async {
     if (at != s) return;
     stopped++;
@@ -61,6 +76,10 @@ class StopStore extends FailStore {
     CoordinationCheck? expect,
   }) async {
     await pause(Stop.write);
+    if (at == Stop.folder) {
+      _failed = true;
+      throw const FileSystemException('The drive went away');
+    }
     if (slow > Duration.zero) await _wait(Future<void>.delayed(slow));
     final r = await super.saveIfUnchanged(
       page,
@@ -84,4 +103,33 @@ class StopStore extends FailStore {
     unconfirmed = false;
     return const ReplaceResult(ReplaceOutcome.publishedUnconfirmed);
   }
+}
+
+// The folder of a store right after a write to it failed: the next question
+// whether it is there stops.
+class _StoppedFolder implements Directory {
+  _StoppedFolder(this._real, this._store);
+  final Directory _real;
+  final StopStore _store;
+
+  @override
+  String get path => _real.path;
+  @override
+  Directory get parent => _real.parent;
+  @override
+  bool existsSync() => _real.existsSync();
+  @override
+  Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) => _real.list(recursive: recursive, followLinks: followLinks);
+  @override
+  List<FileSystemEntity> listSync({bool recursive = false, bool followLinks = true}) => _real.listSync(recursive: recursive, followLinks: followLinks);
+
+  @override
+  Future<bool> exists() async {
+    _store._failed = false;
+    await _store.pause(Stop.folder);
+    return _real.exists();
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => throw UnsupportedError('${invocation.memberName}');
 }

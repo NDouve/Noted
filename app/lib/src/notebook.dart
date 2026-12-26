@@ -6341,6 +6341,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // The user chose to delete the changes with the page: the session
           // is dropped without a last save; its entries go once the page is.
           // Not one that was saved, or another page's, since the question.
+          // If the delete is refused, a save that has not returned writes the
+          // page as it is now, not an older one with an edit undone since.
+          _leftAsItIs(_session!, _current!.page);
           _disposeCurrent();
         }
       }
@@ -15156,10 +15159,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _ => false,
   };
 
+  // The page files with a read that did not answer in time and has not returned.
+  final Set<String> _lateReads = {};
+
+  // [read] of the file at [path] for a job on the save chain, or null when it does
+  // not answer in time: a drive that has stopped answering must not hold up the
+  // saves behind the job. What it says later is not used: the backoff tries again,
+  // with a new read, but none starts before that one has returned.
+  Future<T?> _readInTime<T extends Object>(String path, Future<T> Function() read) async {
+    final key = _key(path);
+    if (_lateReads.contains(key)) return null;
+    final reading = _inFlight('a read for the save chain', read);
+    return reading.then<T?>((r) => r).timeout(leaveSaveLimit ~/ 2, onTimeout: () {
+      _lateReads.add(key);
+      unawaited(reading.then<void>((_) {}, onError: (Object _) {}).whenComplete(() => _lateReads.remove(key)));
+      return null;
+    });
+  }
+
   // The text of the page file at [path] as it is now, for a settlement. No text:
-  // [retry] when the file is there and could not be read; not when it is missing,
-  // not downloaded or not text, which only an event changes.
-  Future<({String? text, bool retry})> _readForSettle(String path) async {
+  // [retry] when the file is there and could not be read, or did not answer in time;
+  // not when it is missing, not downloaded or not text, which only an event changes.
+  Future<({String? text, bool retry})> _readForSettle(String path) async =>
+      await _readInTime(path, () => _readForSettleNow(path)) ?? (text: null, retry: true);
+
+  Future<({String? text, bool retry})> _readForSettleNow(String path) async {
     var turn = _ReadTurn();
     try {
       return await _whileBusy(
@@ -15178,9 +15202,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The text of [pageId]'s file as it is now, read the way the notebook reads
-  // page files; null when it is missing, not downloaded or unreadable.
+  // page files; null when it is missing, not downloaded or unreadable, or did not
+  // answer in time: a save of the page takes it in then, tried by the backoff.
   Future<String?> _readForIssue(String loc, String pageId) async {
     final path = _storeOf(loc).pathFor(pageId);
+    return (await _readInTime(path, () async => (text: await _readForIssueNow(path))))?.text;
+  }
+
+  Future<String?> _readForIssueNow(String path) async {
     try {
       return await _whileBusy(
         () => _readLatest(File(path), () async {
@@ -16103,6 +16132,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         canSaveCopy: pickFolder != null,
       ),
     );
+    if (_lateReads.contains(key)) _backoff.schedule();
   }
 
   /// A test seam: called at the steps of a running `rollover_box` (`copied`,
@@ -17930,10 +17960,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   static const Duration _slowSave = Duration(seconds: 3);
   final Set<Timer> _slowSaveTimers = {};
 
-  // A save that does not return (a drive that has stopped answering) neither lands
-  // nor fails. After [_slowSave] the page is kept for recovery as after a failed
-  // save, and then again with each save queued behind it, until it returns. One
-  // that is only slow makes no recovery file: a later snapshot landed meanwhile.
+  // A save that does not return (it waits behind a job that hangs, or its own look
+  // at the file does) neither lands nor fails. After [_slowSave] the page is kept
+  // for recovery and the bar says so, as after a failed save, and then again with
+  // each save queued behind it, until it returns. One that is only slow makes no
+  // recovery file: a later snapshot landed meanwhile.
   void _watchSave(SaveSession session, int seq, Future<SaveResult> save) {
     var slow = false;
     final timer = _spawnOutside(() => Timer(_slowSave, () {
@@ -17947,6 +17978,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       timer.cancel();
       _slowSaveTimers.remove(timer);
       if (slow) session.slowSaves--;
+      // Those behind it that are late too: what they hold is still not in the file.
+      if (session.slowSaves > 0) _keepWhileSaving(session);
     }));
     if (session.slowSaves > 0) _keepWhileSaving(session);
   }
@@ -17958,7 +17991,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return;
     }
     session.keepAgain = false;
-    session.keeping = _inFlight('keep while saving', () => _keepWhileSavingNow(session)).whenComplete(() {
+    session.keeping = _inFlight('keep while saving', () => _spawnOutside(() => _keepWhileSavingNow(session))).whenComplete(() {
       session.keeping = null;
       if (session.keepAgain) _keepWhileSaving(session);
     });
@@ -17967,7 +18000,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _keepWhileSavingNow(SaveSession session) async {
     final c = _current;
     bool open() => !_disposed && !session.ended && identical(session, _session) && identical(c, _current) && _preview == null;
-    if (c == null || !open() || session.slowSaves == 0 || session.seq <= session.landed) return;
+    bool waits() => open() && session.slowSaves > 0 && session.seq > session.landed;
+    if (c == null || !waits()) return;
     final page = c.page;
     final loc = _loc[page.id] ?? _orphanLoc ?? _standalone;
     if (_pullOnly(loc)) return;
@@ -17976,11 +18010,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final ({String? text}) base = (text: _knownWithPage(_key(st.pathFor(page.id)), session, page.id) ?? _baseTextIfOpen(session));
     try {
       final keep = await _keepForRecovery(loc, st, page, session: session, seq: session.seq, snapshotBase: base);
-      // Safe nowhere: the user has to know.
-      if (!keep.safe && open() && session.slowSaves > 0) {
+      // Not in the page's file: the bar says so, as after a failed save (0137). A
+      // held folder has its own notice, from the save when its turn comes.
+      if (waits() && !keep.discardedSnapshot && !(keep.safe && _binders[loc]?._hold != null)) {
         _troubleFrom(session, page, keep, reason: "the drive isn't responding", folderGone: false);
-      } else if (keep.safe && open() && _trouble.pageId == page.id && _trouble.kind == TroubleKind.recoveryFailing) {
-        _setTrouble(TroubleState.saved); // as if it had been kept at once
       }
     } on Object catch (e) {
       debugPrint('Keeping page ${page.id} while it is saved failed: $e');
@@ -18112,6 +18145,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         void notWritten() {
           if (writing == null || !identical(session?.published?.page, writing.page)) return;
           session?.published = earlier;
+          // An earlier try of the same page can still be in doubt.
+          if (identical(earlier?.page, writing.page)) return;
           _replaySent.removeWhere((_, sent) => identical(sent, writing.page));
         }
 
@@ -19839,7 +19874,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           continue;
         }
         if (_isEditableOpen(id)) continue;
-        if (_noteUnadoptable(e) || _waitsForOlder(rec, e)) continue;
+        if (_noteUnadoptable(e) || _waitsItsTurn(rec, e)) continue;
         await _inReplayTime(loc, () async {
           if (_superseded.containsKey(e.gen)) return _retireSuperseded(rec, e);
           final key = _entryKey(e), before = _replayProblems[key];
@@ -19914,17 +19949,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         await _retireSuperseded(rec, e);
         continue;
       }
-      if (_waitsForOlder(rec, e) || !await _replayEntry(rec, e, loc)) all = false;
+      if (_waitsItsTurn(rec, e) || !await _replayEntry(rec, e, loc)) all = false;
     }
     return all;
   }
 
-  // Whether [e] was made over the page of an older entry that is still there and
-  // not marked on the disk ([_keepPublished]). If [e] went first, the older one,
-  // merged alone after a restart, would bring back what [e] undid.
-  bool _waitsForOlder(RecoveryStore rec, RecoveryEntry e) {
-    if (e.baseText == null || e.baseText == e.pageText || _superseded.containsKey(e.gen)) return false;
-    final waits = rec.indexEntries.any(
+  // Whether [e] waits for another: for the save that has not returned and holds the
+  // same edits (or the two would write the page at once), or because it was made over
+  // the page of an older entry that is still there and not marked on the disk
+  // ([_keepPublished]). If [e] went first, the older one, merged alone after a
+  // restart, would bring back what [e] undid.
+  bool _waitsItsTurn(RecoveryStore rec, RecoveryEntry e) {
+    if (_superseded.containsKey(e.gen)) return false;
+    final saving = _savingSessions.any((s) => s.own.containsKey(e.gen));
+    if (!saving && (e.baseText == null || e.baseText == e.pageText)) return false;
+    final waits = saving || rec.indexEntries.any(
       (x) =>
           x.pageId == e.pageId &&
           x.folder == e.folder &&
@@ -21122,7 +21161,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final landed = _landedText[e.gen];
     if (landed != null) {
       final merged = _readForReplay(landed.out, 'the page kept for $label');
-      return _settleLanded(rec, e, loc, st, path, base, mine, landed.theirs, merged, landed.out, label);
+      return _settleLanded(rec, e, loc, st, path, _baseInDoubt(e, base, landed.theirs), mine, landed.theirs, merged, landed.out, label);
     }
     // An AI write kept in recovery (0229, amended): the code part of the check
     // runs before anything is read or merged. Refused: held, nothing is written.
@@ -21188,8 +21227,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // is taken as it is, so a repeat replay over it changes nothing.
       final noBase = e.baseText == null;
       // An earlier replay may have landed before this file replaced it.
-      final sent = _replaySent[e.gen];
-      final from = theirs == null || noBase || sent == null ? base : mergeBaseInDoubt(base, sent, theirs);
+      final from = _baseInDoubt(e, base, theirs);
       final settled = theirs == null || noBase ? null : settledInFile(from, mine, theirs);
       var merged = theirs == null
           ? mine
@@ -21218,7 +21256,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           : noBase
           ? _copyMergeProblem(merged, out, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
           : mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: merged) ??
-                verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: readPage(out));
+                verifyRecoveredPage(base: from, mine: mine, theirs: theirs, result: readPage(out));
       if (dropped != null) throw _ReplayFailure(_notAllKept(label), detail: dropped);
       // The target part again, on the merged page; allowed here, a refusal
       // recorded earlier is lifted.
@@ -21256,7 +21294,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _landedText[e.gen] = (out: out, theirs: theirs, copyPath: null);
         await _persistLanded(rec, e.gen);
         await syncHook?.call('recover-published', path);
-        return _settleLanded(rec, e, loc, st, path, base, mine, theirs, merged, out, label, repaired: repaired);
+        return _settleLanded(rec, e, loc, st, path, from, mine, theirs, merged, out, label, repaired: repaired);
       }
       // Nothing of ours was written: the merge changed nothing. Read back; the
       // file must still be what was merged.
@@ -21284,7 +21322,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final result = _readForReplay(back, 'the saved file of $label');
       final why = theirs != null && noBase
           ? verifyConflictCopyMerge(result, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
-          : verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: result);
+          : verifyRecoveredPage(base: from, mine: mine, theirs: theirs, result: result);
       if (why != null) throw _ReplayFailure(_notAllKept(label), detail: why);
       if (_deleteHolds(id)) return false;
       await _applyClosed(readPage(back), loc, _key(path), path);
@@ -21302,6 +21340,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       'the saved file of $label keeps changing',
       detail: 'the page file changed on every attempt to merge into it',
     );
+  }
+
+  // The base [e] is merged into [theirs] with: [base], or what stands in for it
+  // while a write of the entry's edits is in doubt ([_replaySent]).
+  NotedPage _baseInDoubt(RecoveryEntry e, NotedPage base, NotedPage? theirs) {
+    final sent = _replaySent[e.gen];
+    return theirs == null || e.baseText == null || sent == null ? base : mergeBaseInDoubt(base, sent, theirs);
   }
 
   // After a replay's write has landed: reads the file back and puts right what
@@ -27849,8 +27894,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final st = _storeOrFolder(loc);
     // The file text known with `page`: a sync merge may move [_known] while the
     // save is waited for, and the entry of a timed out save pairs this base.
-    final ({String? text}) snapshotBase = (text: _knownWithPage(_key(st.pathFor(page.id)), session, page.id) ?? _baseTextIfOpen(session));
-    session.last = (seq: seq, page: page, over: snapshotBase.text);
+    final snapshotBase = _leftAsItIs(session, page);
     final SaveResult? res = await _enqueueSave(page, seq).then<SaveResult?>((r) => r).timeout(
       leaveSaveLimit,
       onTimeout: () => null,
@@ -27879,6 +27923,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final lose = await _ask(UserQuestion.leaveAndLose, _titleOrUntitled(page.meta.title));
     if (!lose) throw const LeaveCancelled();
     return true;
+  }
+
+  // The open page is left as [page]: what a save of [session] writes from now on
+  // ([SaveSession.last]). Returns the file text known with it.
+  ({String? text}) _leftAsItIs(SaveSession session, NotedPage page) {
+    final loc = _loc[page.id] ?? _orphanLoc ?? _standalone;
+    final ({String? text}) over = (text: _knownWithPage(_key(_storeOrFolder(loc).pathFor(page.id)), session, page.id) ?? _baseTextIfOpen(session));
+    session.last = (seq: session.seq, page: page, over: over.text);
+    return over;
   }
 
   // Tells the user, once per failure streak, that [page]'s edits are in
@@ -29340,6 +29393,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       t.cancel();
     }
     _waitTimers.clear();
+    for (final t in _slowSaveTimers) {
+      t.cancel();
+    }
+    _slowSaveTimers.clear();
     _holdRequests.clear();
     _folderWaiters = 0;
     _waitingForFolder.value = false;

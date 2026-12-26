@@ -670,6 +670,31 @@ void main() {
         expect(pagesIn(pages).where((n) => n.startsWith(id)), ['$id.canvas']);
       });
 
+      // What was sent never was on screen: the older title there is no edit.
+      test('a page opened while its header changes: the open page does not undo it', () async {
+        final nb = await started();
+        final id = await nb.createPage();
+        final other = await nb.createPage();
+        await nb.rename(id, 'Old');
+        await nb.open(other);
+        await nb.flush();
+        final path = '${pages.path}$sep$id.canvas';
+        nb.syncHook = (point, at) async {
+          if (point != 'closed-update-read' || at != path) return;
+          nb.syncHook = null;
+          await nb.open(id);
+        };
+        final sent = loseNextPublish((to) => to == path, lost, saysTaken: taken, newer: theirPage);
+        await nb.rename(id, 'Mine').onError<Exception>((_, _) {});
+        expect(nb.currentId, id, reason: 'set-up');
+        expect(sent, isNotEmpty);
+        keepAnswers();
+        await nb.checkFile(path);
+        await nb.flush();
+        expect(titleIn(path), replaced ? 'Mine theirs' : 'Mine');
+        expect(nb.current!.page.meta.title, replaced ? 'Mine theirs' : 'Mine');
+      });
+
       test('a kept edit replayed: written once, or at a later try', () async {
         for (final gone in [false, true]) {
           final nb = await started(recovery: true);

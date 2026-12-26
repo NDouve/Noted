@@ -129,7 +129,7 @@ void main() {
     final note = box('note 0.', -100);
     nb.current!.insertBox(note);
     await over(nb.flush());
-    store.at = stop;
+    store.stopAt(nb, stop);
     debugAfterMoveAside = (_) => store.pause(Stop.publish);
     nb.syncHook = (point, path) => point == 'check-start' && path == page.path ? store.pause(Stop.read) : Future.value();
 
@@ -316,6 +316,8 @@ void main() {
     '1192': (stop: Stop.read, end: End.fails, steps: ['delete word 99.', '+600', 'note', '+1500', 'word', '+1500', 'note', '+100', 'move', '+6000', 'switch', '+6000', 'move', '+6600', 'recovery hangs', '+100']),
     '1194': (stop: Stop.publish, end: End.changedElsewhere, steps: ['note', '+1500', 'word', '+3500', 'note', '+3500', 'switch', '+3600', 'switch', '+1500', 'switch', '+3500', 'switch', '+600']),
   };
+  scripts['with an undone delete, the folder away and a refused delete'] = (stop: Stop.read, end: End.changedElsewhere, steps: ['delete word 99.', '+6000', 'undo', '+3500', 'folder away', '+6000', 'delete page', '+100', '+600', '+3500', '+6000']);
+  scripts['1109'] = (stop: Stop.publish, end: End.fails, steps: ['delete word 99.', '+3500', 'undo', '+6000', 'note', '+1500', 'delete page', '+3500', '+100', '+1500', '+100', '+6000', '+3500', 'folder away', '+3500', '+100']);
   // A saved box is deleted, and that is undone: the page is as its file was, and
   // still not as the save that hangs has it.
   for (final stop in Stop.values) {
