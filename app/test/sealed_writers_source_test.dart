@@ -253,8 +253,8 @@ const Map<String, (int, String)> _callers = {
     'orphan reassign skips a sealed box (_stewardOrphanSkip, sealedBoxText) and _stewardPublishBox returns null for one',
   ),
   'app/lib/src/notebook.dart|commitBox': (
-    7,
-    'closed steward writes, the revoke of an issued code whose alias could not be saved (_stewardLive) and the AI writes (the closed page\'s, and the open page\'s replace with expect_revision, made from the file\'s box): _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it',
+    8,
+    'closed steward writes, the revoke of an issued code whose alias could not be saved (_stewardLive) and the AI writes (the closed page\'s, and the open page\'s replace with expect_revision, made from the file\'s box): _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it; _keepWithoutGrants passes a sealed box over',
   ),
   'app/lib/src/notebook.dart|putBoxRecord': (
     1,
@@ -273,7 +273,7 @@ const Map<String, (int, String)> _callers = {
     'set_box_label: labelRefusal answers sealRefusal first, open and closed; setLabel\'s false is notWritable',
   ),
   'app/lib/src/notebook.dart|commitBoxSettings': (
-    3,
+    4,
     'CanvasController.commitBoxSettings returns null for a sealed record',
   ),
 };

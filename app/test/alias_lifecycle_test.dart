@@ -738,7 +738,11 @@ class _FlakyHost implements AiBoxSettingsHost {
     String boxId,
     Object? Function(Object? current) change, {
     required bool withdrawal,
-  }) => inner.aiChangeBoxSettings(boxId, change, withdrawal: withdrawal);
+    void Function()? inForce,
+  }) => inner.aiChangeBoxSettings(boxId, change, withdrawal: withdrawal, inForce: inForce);
+
+  @override
+  Object? aiSettledBoxSettings(String boxId) => inner.aiSettledBoxSettings(boxId);
 
   @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);
@@ -798,7 +802,11 @@ class _HoldHost implements AiBoxSettingsHost {
     String boxId,
     Object? Function(Object? current) change, {
     required bool withdrawal,
-  }) => inner.aiChangeBoxSettings(boxId, change, withdrawal: withdrawal);
+    void Function()? inForce,
+  }) => inner.aiChangeBoxSettings(boxId, change, withdrawal: withdrawal, inForce: inForce);
+
+  @override
+  Object? aiSettledBoxSettings(String boxId) => inner.aiSettledBoxSettings(boxId);
 
   @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);

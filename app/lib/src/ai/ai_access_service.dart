@@ -47,7 +47,13 @@ enum BoxSettingsSave {
 
   /// A save gave no answer, or the change could not be taken back.
   unknown,
+
+  /// A withdrawal made after it took all of it away before it was made.
+  overtaken,
 }
+
+/// What a change that a later withdrawal overtook tells the user.
+const String settingsOvertakenText = 'This was withdrawn again before it was saved, so nothing was changed.';
 
 /// What a change that is in force and not saved tells the user.
 const String settingsNotYetText =
@@ -83,11 +89,21 @@ abstract interface class AiBoxSettingsHost {
   /// ended. A [withdrawal] (a code revoked, a permission narrowed) is made even
   /// while the page can't be saved, and stays; any other change is taken back
   /// when the save fails, and what changed elsewhere meanwhile stays.
+  ///
+  /// Those other changes to a box run one after the other, take-back included. A
+  /// withdrawal never waits for them: it is made before this returns, runs
+  /// [inForce] then, and holds over all that were asked for before it. [change]
+  /// may be applied more than once.
   Future<BoxSettingsSave> aiChangeBoxSettings(
     String boxId,
     Object? Function(Object? current) change, {
     required bool withdrawal,
+    void Function()? inForce,
   });
+
+  /// The settings of box [boxId] on the open page without a change that isn't
+  /// saved yet and is taken back if it can't be: what a withdrawal is judged by.
+  Object? aiSettledBoxSettings(String boxId);
 
   /// Whether the app is issuing a Writer code for a box with this id at a
   /// steward's request (on any page): every change to it answers busy meanwhile.
@@ -1072,18 +1088,25 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     if (host != null && boxId != null) {
       final BoxSettingsSave save;
       try {
-        save = await host.aiChangeBoxSettings(boxId, withdrawal: true, (current) => boxSettingsRevoke(current, [codeId]));
+        save = await host.aiChangeBoxSettings(
+          boxId,
+          withdrawal: true,
+          inForce: () {
+            try {
+              store.dropLocal(codeId);
+            } on Object {
+              // The tombstone refuses it already.
+            }
+            changed();
+          },
+          (current) => boxSettingsRevoke(current, [codeId]),
+        );
       } on StateError {
         throw _newerSettings;
       }
       if (save == BoxSettingsSave.unchanged) throw _notSaved;
       // An alias goes once the revoke is saved (0272).
       if (save == BoxSettingsSave.saved) removeAliasesOf([codeId]);
-      try {
-        store.dropLocal(codeId);
-      } on Object {
-        // The tombstone refuses it already.
-      }
       changed();
       if (save == BoxSettingsSave.notYet) throw _notYet;
       if (save == BoxSettingsSave.unknown) throw _unsure;
@@ -1113,16 +1136,9 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     final open = _open(boxId);
     if (host == null || open == null) return false;
     if (open.settings != null && !isKnownBoxSettings(open.settings)) throw _newerSettings;
-    final BoxSettingsSave save;
-    try {
-      save = await host.aiChangeBoxSettings(boxId, withdrawal: withdrawal, (current) => boxSettingsSetAccess(current, key, value));
-    } on StateError {
-      throw _newerSettings;
-    }
-    if (save == BoxSettingsSave.unchanged) throw _notSaved;
-    if (save == BoxSettingsSave.unknown && !withdrawal) throw _unsure;
-    final now = _open(boxId)?.access;
-    if (now != null) {
+    void approve() {
+      final now = _open(boxId)?.access;
+      if (now == null) return;
       try {
         final doc = store.read();
         for (final c in now.codes) {
@@ -1134,10 +1150,35 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
         // The next write asks again: the safe side.
       }
     }
-    changed();
-    if (save == BoxSettingsSave.notYet) throw _notYet;
-    if (save == BoxSettingsSave.unknown) throw _unsure;
-    return true;
+
+    final BoxSettingsSave save;
+    try {
+      save = await host.aiChangeBoxSettings(
+        boxId,
+        withdrawal: withdrawal,
+        inForce: () {
+          approve();
+          changed();
+        },
+        (current) => boxSettingsSetAccess(current, key, value),
+      );
+    } on StateError {
+      throw _newerSettings;
+    }
+    switch (save) {
+      case BoxSettingsSave.saved:
+        if (!withdrawal) approve();
+        changed();
+        return true;
+      case BoxSettingsSave.unchanged:
+        throw _notSaved;
+      case BoxSettingsSave.notYet:
+        throw _notYet;
+      case BoxSettingsSave.unknown:
+        throw _unsure;
+      case BoxSettingsSave.overtaken:
+        throw const AiAccessException(settingsOvertakenText);
+    }
   }
 
   @override
@@ -1180,13 +1221,19 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
 
   @override
   Future<void> setWriterPermission(String boxId, AiWriterPermission value) async {
-    if (await _setInDocument(
+    Future<bool> set(AiWriterPermission value, {required bool withdrawal}) => _setInDocument(
       boxId,
       'writerPermission',
       value.wire,
       (g, now) => AiGrantedUnder(writerPermission: value, closedWrites: g.closedWrites, askBeforeWrite: g.askBeforeWrite),
-      withdrawal: value.index <= writerPermission(boxId).index,
-    )) {
+      withdrawal: withdrawal,
+    );
+    final settled = BoxSettings.read(boxSettingsHost?.aiSettledBoxSettings(boxId))?.access?.writerPermission ?? AiWriterPermission.append;
+    final narrows = value.index <= settled.index;
+    // Between the settled value and a wider one that isn't saved yet: the wider
+    // one goes now, and [value] is a change like any other.
+    if (!narrows && value.index < writerPermission(boxId).index) set(settled, withdrawal: true).ignore();
+    if (await set(value, withdrawal: narrows)) {
       return;
     }
     try {

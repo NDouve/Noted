@@ -203,13 +203,9 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
             onChanged: (v) => _run(() async {
               // Turning Ask on also turns closed-app writes off, so turning
               // Ask off later doesn't silently bring them back.
-              if (v) {
-                try {
-                  await access.setClosedWrites(boxId, false);
-                } catch (_) {
-                  // Ask is turned on all the same, and says whether it was saved.
-                }
-              }
+              // Both at once: a save that hangs holds up neither, and Ask says
+              // whether the page was saved.
+              if (v) access.setClosedWrites(boxId, false).ignore();
               await access.setAskBeforeWrite(boxId, v);
             }),
           ),
