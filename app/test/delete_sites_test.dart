@@ -65,7 +65,7 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/attachment_copy.dart',
     'if (await tmp.exists()) await tmp.delete();',
-    2,
+    3,
     _unique,
   ),
   (
@@ -554,6 +554,7 @@ const List<Site> writeSites = [
     "$_tempMark: the hard-link probe's temp (a staging name), linked by publishExclusive and removed by deleteFileIfMatches",
   ),
   ('app/lib/src/attachment_copy.dart', 'final out = await dst.open(mode: FileMode.write);', 1, _freshTemp),
+  ('app/lib/src/attachment_copy.dart', 'final o = await step(tmp.open(mode: FileMode.write).then((f) => out = f));', 1, _freshTemp),
   (
     'app/lib/src/attachment_copy.dart',
     'await f.create(exclusive: true);',

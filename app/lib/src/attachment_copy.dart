@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -929,6 +930,114 @@ Future<void> copyAttachmentFile(
     settleOnce: settleOnce,
     expect: expect,
   );
+}
+
+/// Writes the attachment [bytes], or what the file [from] holds, to a new
+/// temporary file beside [target], and reads it back: it holds [hash], or this
+/// throws a [FileSystemException] and leaves no file. No single step may take
+/// longer than [stall] (a [TimeoutException]; the file goes once that step
+/// ends), and [stop] ends it between two parts. After a failure [onOver] is
+/// called once nothing of it runs any more. No folder lock is needed.
+Future<File> writeAttachmentTemp(
+  String target,
+  String hash, {
+  File? from,
+  Uint8List? bytes,
+  required Duration stall,
+  required bool Function() stop,
+  void Function()? onOver,
+}) async {
+  final tmp = File('$target.${DateTime.now().microsecondsSinceEpoch}-${_counter++}.tmp');
+  Future<void> last = Future<void>.value(); // the step that may still run
+  Future<T> step<T>(Future<T> f) {
+    last = f.then<void>((_) {}, onError: (Object _) {});
+    return f.timeout(stall);
+  }
+
+  RandomAccessFile? out;
+  StreamIterator<List<int>>? parts;
+  try {
+    parts = StreamIterator(bytes != null ? Stream.value(bytes) : await step(_readStream(from!.path)));
+    attachmentBeforeCreateHook?.call(tmp.path);
+    final o = await step(tmp.open(mode: FileMode.write).then((f) => out = f));
+    while (await step(parts.moveNext())) {
+      if (stop()) throw FileSystemException('The copy was stopped', target);
+      await step(o.writeFrom(parts.current));
+    }
+    await step(o.flush());
+    await step(o.close());
+    out = null;
+    parts = StreamIterator(tmp.openRead().map((p) => p));
+    final read = StreamController<List<int>>();
+    final found = contentHashOfStream(read.stream);
+    try {
+      while (await step(parts.moveNext())) {
+        read.add(parts.current);
+      }
+    } finally {
+      unawaited(read.close());
+    }
+    if (await found != hash) throw FileSystemException('The file does not hold what its name says', from?.path ?? target);
+    return tmp;
+  } on Object {
+    final p = parts;
+    unawaited(last.then<void>((_) async {
+      try {
+        await p?.cancel();
+        await out?.close();
+      } on Object {
+        // Closed already, or gone with its drive.
+      }
+      await dropAttachmentTemp(tmp);
+      onOver?.call();
+    }));
+    rethrow;
+  }
+}
+
+/// Removes [tmp], a file of [writeAttachmentTemp] that was not published.
+Future<void> dropAttachmentTemp(File tmp) async {
+  try {
+    if (await tmp.exists()) await tmp.delete();
+  } on FileSystemException {
+    // Left: a later sweep of the folder finds it.
+  }
+}
+
+/// Publishes [tmp], a file of [writeAttachmentTemp], as [target], never over
+/// anything, and removes it. [wrong] is what a stable file at [target] was found
+/// to hold instead of what its name says: that is kept aside first (see
+/// [setAsideDamaged]). To be run as one turn at the folder. Whether it landed,
+/// and what was kept aside.
+Future<({bool landed, DamagedKept? kept})> publishAttachmentTemp(
+  File tmp,
+  String target, {
+  ContentIdentity? wrong,
+  required CoordinationCheck? expect,
+}) async {
+  try {
+    if (attachmentBeforePublishHook != null) await attachmentBeforePublishHook!(target);
+    DamagedKept? kept;
+    if (wrong != null) {
+      if (expect != null && !expect.holds()) return (landed: false, kept: null);
+      final base = _baseName(target);
+      final res = await setAsideDamaged(File(target), wrong, expect: expect);
+      final aside = res.name ?? (res.leftAt != base ? res.leftAt : null);
+      if (aside == null) return (landed: false, kept: null);
+      kept = DamagedKept(
+        folder: tmp.parent.path,
+        name: base,
+        aside: aside,
+        incomplete: wrong.length < await tmp.length(),
+        unsure: res.name == null,
+      );
+    }
+    final landed = await publishAttachment(tmp, target, expect: expect);
+    kept?.replaced = landed;
+    return (landed: landed, kept: kept);
+  } finally {
+    await dropAttachmentTemp(tmp);
+  }
 }
 
 /// Settles a file already at [target]. Nothing there is ever replaced: bytes
