@@ -12,6 +12,7 @@ import 'package:noted_auth/noted_auth.dart';
 import 'package:noted_connector/src/data_folder.dart' show DataFolderProblem;
 import 'package:noted_connector/src/journal.dart' show StoreUnavailable;
 import 'package:noted_connector/src/microsoft.dart';
+import 'package:noted_connector/src/onedrive.dart' show OneDriveStorage;
 import 'package:noted_connector/src/storage.dart' show OneDriveAccount;
 import 'package:noted_core/noted_core.dart' show contentHash, inboxFileName, inboxNewFileBytes;
 import 'package:noted_sync/noted_sync.dart';
@@ -23,7 +24,7 @@ import 'store.dart' show readAccount;
 // and it isn't in the container's image.
 
 const String probeUsage = '''
-dart run tool/graph_probe.dart [--data-dir DIR] FOLDER
+dart run tool/graph_probe.dart [--data-dir DIR | --account MARK] FOLDER
 
 Checks how OneDrive answers the writes of --onedrive-filing. FOLDER is a scratch
 folder of a personal OneDrive, such as "Noted probe", without an Inbox.md. It writes
@@ -31,24 +32,30 @@ only that Inbox.md, and only over what it wrote there itself. It can't delete or
 rename a file: near the end it asks you to do that. It stops at the first check that
 fails. Nothing is kept on this computer. NOTED_MS_CLIENT_ID is the id of your app
 registration at Microsoft. With --data-dir it goes on only with the account the
-connector of that data folder is signed in to; nothing there is changed.
+connector of that data folder is signed in to; nothing there is changed. With --account
+it goes on only with the account and drive of MARK, as "store account" prints it.
 ''';
 
 Future<void> main(List<String> arguments) async {
   final http = MicrosoftHttp(MicrosoftAddresses());
-  final (dir, rest) = switch (arguments) {
-    ['--data-dir', final dir, ...final rest] => (dir, rest),
-    _ => (null, arguments),
-  };
+  final (rest, acceptAccount) = probeAccount(arguments);
   exitCode = await runProbe(
     rest,
     http,
     clientId: Platform.environment['NOTED_MS_CLIENT_ID'],
     out: stdout,
-    acceptAccount: dir == null ? null : (a) => a == readAccount(dir),
+    acceptAccount: acceptAccount,
   );
   http.close();
 }
+
+/// The arguments without the option that says which account the probe is for, and what
+/// takes that account only: null without one.
+(List<String>, bool Function(OneDriveAccount account)?) probeAccount(List<String> arguments) => switch (arguments) {
+  ['--data-dir', final dir, ...final rest] => (rest, (a) => a == readAccount(dir)),
+  ['--account', final mark, ...final rest] => (rest, (a) => OneDriveStorage.markOf(a) == mark),
+  _ => (arguments, null),
+};
 
 /// Signs in and does every check. Returns 0 when all of them passed. Nothing is written
 /// for an account [acceptAccount] doesn't take.
