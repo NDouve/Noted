@@ -100,7 +100,7 @@ void main() {
     for (final d in ['a/test', 'b/lib', 'boxes/c/test']) {
       Directory('$root/$d').createSync(recursive: true);
     }
-    check(packageDirs(root).join(' ') == '$root/a $root/boxes/c',
+    check(packageDirs(root).map((d) => d.substring(root.length)).join(' ') == '/a /boxes/c',
         'the dirs with a test/ are listed: ${packageDirs(root)}');
   } finally {
     temp.deleteSync(recursive: true);
