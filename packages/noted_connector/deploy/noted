@@ -55,8 +55,8 @@ RESUME=
 
 ending() {
   [ -z "$ECHO_OFF" ] || stty echo 2> /dev/null
-  [ -z "$PART" ] || rm -f -- "$PART"
-  [ -z "$RESUME" ] || docker start "$SERVER" > /dev/null 2>&1
+  [ -z "$PART" ] || drop_part
+  [ -z "$RESUME" ] || docker start "$SERVER" > /dev/null 2>&1 || warn 'The connector is still stopped. Run: deploy/noted install'
 }
 interrupted() {
   warn 'Stopped. Run the same command again, or "deploy/noted install" to put the connector right.'
@@ -96,7 +96,8 @@ preflight() {
     '' | *[!0-9]*) fail "Docker's version can't be read: $_version" ;;
   esac
   [ "${_version%%.*}" -ge 28 ] || fail "This Docker is version $_version. Version 28 or later is needed: before it, others in your network can reach a port that is only for this computer."
-  _info=$(docker info -f '{{.OperatingSystem}}|{{.MemoryLimit}}' 2> /dev/null)
+  _info=$(docker info -f '{{.OperatingSystem}}|{{.MemoryLimit}}' 2> /dev/null) \
+    || fail 'Docker doesn'\''t answer. Start it (sudo systemctl start docker), then run this again.'
   case $_info in
     'Docker Desktop'*) fail 'This is Docker Desktop. Use Docker Engine on Linux.' ;;
     *'|true') ;;
@@ -105,6 +106,9 @@ preflight() {
 }
 
 random() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
+
+# Asked before anything is made, by the commands that build.
+can_build() { try docker buildx version || fail "$(explain 'Docker can'\''t build here. Install its plugin buildx (docker-buildx-plugin, docker-buildx or docker-cli-buildx).')"; }
 
 # Whether $1 has the type $2 (d or -), is this user's and can be opened by no other.
 is_private() {
@@ -240,18 +244,34 @@ save() {
 
 # --- what is there in Docker ---
 
+# An inspection has three answers: there, not there, and none. "Not there" is only what
+# Docker says itself. Without an answer the command ends here, and what runs goes on.
+unsure() { fail "Docker doesn't say $1. Nothing more was done. Run this again."; }
+
+# Every name of the $1 (container, volume, network), a line each.
+all_names() {
+  case $1 in
+    container) _names=$(docker container ls -a --format '{{.Names}}' 2> /dev/null) ;;
+    volume) _names=$(docker volume ls -q 2> /dev/null) ;;
+    network) _names=$(docker network ls --format '{{.Name}}' 2> /dev/null) ;;
+  esac || return 1
+  printf '%s\n' "$_names" | tr , '\n'
+}
+
 # Sets WHOSE to none, ours or foreign for the $1 (container, volume, network) named $2.
 whose() {
   case $1 in
     container) _at='.Config.Labels' ;;
     *) _at='.Labels' ;;
   esac
-  if ! _label=$(docker "$1" inspect -f "{{index $_at \"$LABEL\"}}" "$2" 2> /dev/null); then
-    WHOSE=none
-  elif [ "$_label" = "$ID" ]; then
-    WHOSE=ours
-  else
+  WHOSE=
+  if _label=$(docker "$1" inspect -f "{{index $_at \"$LABEL\"}}" "$2" 2> /dev/null); then
     WHOSE=foreign
+    [ "$_label" != "$ID" ] || WHOSE=ours
+  elif _all=$(all_names "$1") && ! printf '%s\n' "$_all" | grep -qxF -e "$2"; then
+    WHOSE=none
+  else
+    unsure "whether there is a $1 \"$2\""
   fi
 }
 
@@ -264,7 +284,7 @@ claim() {
 drop_container() {
   claim container "$1"
   [ "$WHOSE" = ours ] || return 0
-  docker stop -t 30 "$1" > /dev/null 2>&1
+  try docker stop -t 30 "$1" || fail "$(explain "The container \"$1\" can't be stopped.")"
   try docker rm -f "$1" || fail "$(explain "The container \"$1\" can't be removed.")"
 }
 
@@ -279,13 +299,37 @@ make_volume() {
   if [ "$WHOSE" = none ]; then
     try docker volume create --driver local --label "$LABEL=$ID" "$1" || fail "$(explain 'A volume can'\''t be made.')"
   fi
-  [ "$(docker volume inspect -f '{{.Driver}} {{len .Options}}' "$1" 2> /dev/null)" = 'local 0' ] \
-    || fail "The volume \"$1\" isn't on a plain disk of this computer. It was left as it is."
+  _kind=$(docker volume inspect -f '{{.Driver}} {{len .Options}}' "$1" 2> /dev/null) || unsure "where the volume \"$1\" is"
+  [ "$_kind" = 'local 0' ] || fail "The volume \"$1\" isn't on a plain disk of this computer. It was left as it is."
 }
 
-is_running() { [ "$(docker container inspect -f '{{.State.Running}}' "$1" 2> /dev/null)" = true ]; }
-made_with() { docker container inspect -f "{{index .Config.Labels \"$MADE\"}}" "$1" 2> /dev/null; }
-is_image() { [ -n "$1" ] && docker image inspect -f '{{.Id}}' "$1" > /dev/null 2>&1; }
+# Whether the container $1, which is there, runs.
+is_running() {
+  case $(docker container inspect -f '{{.State.Running}}' "$1" 2> /dev/null) in
+    true) return 0 ;;
+    false) return 1 ;;
+  esac
+  unsure "whether the container \"$1\" runs"
+}
+# Whether the container $1, which is there, was made with $2.
+made_with() {
+  _made=$(docker container inspect -f "{{index .Config.Labels \"$MADE\"}}" "$1" 2> /dev/null) || unsure "how the container \"$1\" was made"
+  [ "$_made" = "$2" ]
+}
+is_image() {
+  [ -n "$1" ] || return 1
+  try docker image inspect -f '{{.Id}}' "$1" && return 0
+  case $ERROR in *'o such image'*) return 1 ;; esac
+  unsure 'whether the connector'\''s image is there'
+}
+
+# Returns 1 when the image $1 may still be there, and says so.
+drop_image() {
+  try docker image rm "$1" && return
+  case $ERROR in *'o such image'*) return 0 ;; esac
+  warn "$(explain "The image $1 can't be removed.")"
+  return 1
+}
 
 # Whether the server in the container $1 answers within a minute.
 answers() {
@@ -366,6 +410,10 @@ ask_token() {
 
 keep_token() {
   make_volume "$TUNNEL_VOLUME"
+  # Saved before the file is another one: after a stop in between, the tunnel's container
+  # would go on with the token before.
+  TOKEN='' PENDING=${PENDING:-change}
+  save
   # The one step with a right more: to give the file to the tunnel's user.
   printf '%s' "$SECRET" | run_tool "-i --network none --user 0 --cap-add CHOWN -v $TUNNEL_VOLUME:/token" \
     sh -c "umask 077 && cat > /token/new && chmod 0400 /token/new && chown $TUNNEL_USER /token/new && mv -f /token/new /token/token" \
@@ -418,9 +466,9 @@ put_key() {
 # Returns 1 with ERROR when it doesn't run.
 put_server() {
   is_image "$IMAGE" || fail 'The connector'\''s image is gone from Docker. Run: deploy/noted update'
-  _with="$IMAGE $VOLUME $ORIGIN $CLIENT_ID $PORT $FILING $(cksum < "$HERE/options.sh")"
+  _with="$IMAGE $VOLUME $ORIGIN $CLIENT_ID $PORT $FILING:$PASSED $(cksum < "$HERE/options.sh")"
   claim container "$SERVER"
-  if [ "$WHOSE" = ours ] && [ "$(made_with "$SERVER")" != "$_with" ]; then
+  if [ "$WHOSE" = ours ] && ! made_with "$SERVER" "$_with"; then
     drop_container "$SERVER"
     WHOSE=none
   fi
@@ -456,7 +504,7 @@ put_tunnel() {
   fi
   _with="$TUNNEL_IMAGE $TOKEN $(cksum < "$HERE/options.sh")"
   claim container "$TUNNEL"
-  if [ "$WHOSE" = ours ] && [ "$(made_with "$TUNNEL")" != "$_with" ]; then
+  if [ "$WHOSE" = ours ] && ! made_with "$TUNNEL" "$_with"; then
     drop_container "$TUNNEL"
     WHOSE=none
   fi
@@ -496,7 +544,7 @@ clear_away() {
     NEXT_VOLUME=
     save
   fi
-  rm -f -- "$BACKUPS/noted-$ID.part"
+  clear_parts
 }
 
 # For every command that changes something.
@@ -541,6 +589,7 @@ install() {
   [ -z "$_proxy" ] || check_proxy "$_proxy"
   [ -z "$_port" ] || is_port "$_port" || fail "$_port isn't a port. Give a number from 1 to 65535."
   preflight
+  can_build
   open_state
 
   _new=
@@ -607,6 +656,7 @@ install() {
   if [ -n "$_changed" ]; then
     # A port that is taken leaves the connector where it was.
     if [ "$PORT" != "$_before" ] && [ "$KEY" = shown ] && [ -z "$PENDING" ]; then
+      RESUME=yes
       put_network
       put_volume
       if ! put_server; then
@@ -658,11 +708,14 @@ differs() {
 }
 
 # Sets ACCOUNT to a mark of the account the connector is signed in to, or empty.
+# ENDED is set when the connector keeps no sign-in for it any more.
 read_account() {
+  ENDED=
   ACCOUNT=$(run_tool "--network none -v $VOLUME:/work/data:ro" /tools/store account /work/data)
   case $? in
     0) ;;
     3) ACCOUNT= ;;
+    4) ENDED=yes ;;
     *) return 1 ;;
   esac
 }
@@ -672,6 +725,29 @@ look() {
   _net=$1
   shift
   run_tool "--network $_net" /tools/look "$@"
+}
+
+# What tool/look.dart says when all is well.
+PORT_IS_GOOD='The connector answers on this computer'
+TUNNEL_IS_GOOD='The tunnel is connected to Cloudflare'
+PUBLIC_IS_GOOD='The public address leads to the connector'
+
+# As [look], and good only when it ended well and said $1. What to say of it is in SAID.
+looks_good() {
+  _right=$1
+  shift
+  if SAID=$(look "$@" 2>&1); then
+    case $SAID in *"$_right"*) return 0 ;; esac
+  fi
+  if [ -z "$SAID" ]; then
+    case $2 in
+      local) SAID='the connector'\''s port' ;;
+      tunnel) SAID='the tunnel' ;;
+      *) SAID='the public address' ;;
+    esac
+    SAID="The look at $SAID failed and says nothing. Run this again."
+  fi
+  return 1
 }
 
 check() {
@@ -686,6 +762,12 @@ check() {
     say "The last $PENDING was stopped. Run: deploy/noted install"
     _bad=1
   fi
+  if [ -f "$PARTS" ]; then
+    while IFS= read -r _disk && IFS= read -r _dir; do
+      say "A part of a backup is left in $_dir. It holds your OneDrive sign-in. Run: deploy/noted install"
+    done < "$PARTS"
+    _bad=1
+  fi
   whose container "$SERVER"
   if [ "$WHOSE" != ours ]; then
     say 'The connector isn'\''t there. Run: deploy/noted install'
@@ -698,19 +780,23 @@ check() {
     _bad=1
   else
     say 'The connector runs.'
-    look host local "$PORT" "$ORIGIN" || _bad=1
+    looks_good "$PORT_IS_GOOD" host local "$PORT" "$ORIGIN" || _bad=1
+    say "$SAID"
   fi
   say "The Microsoft app id is set: $CLIENT_ID. Only a sign-in shows whether it is right."
   whose volume "$VOLUME"
-  ACCOUNT=
+  ACCOUNT='' ENDED=''
   if [ "$WHOSE" != ours ]; then
     say "The volume with the connector's data is gone: $VOLUME. Put a backup back: deploy/noted restore FILE"
     _bad=1
   elif ! read_account; then
     say 'The connector'\''s data can'\''t be read.'
     _bad=1
+  elif [ -n "$ENDED" ]; then
+    say "Microsoft doesn't take the connector's sign-in any more. Sign in again: $ORIGIN/setup"
+    _bad=1
   elif [ -n "$ACCOUNT" ]; then
-    say 'The connector is signed in to Microsoft.'
+    say 'The connector keeps a sign-in to Microsoft. Only its next use shows whether Microsoft still takes it.'
   else
     say "The connector isn't signed in to Microsoft: $ORIGIN/setup"
   fi
@@ -721,7 +807,8 @@ check() {
   else
     whose container "$TUNNEL"
     if [ "$WHOSE" = ours ] && is_running "$TUNNEL"; then
-      look "$NETWORK" tunnel "$TUNNEL:$TUNNEL_READY" || _bad=1
+      looks_good "$TUNNEL_IS_GOOD" "$NETWORK" tunnel "$TUNNEL:$TUNNEL_READY" || _bad=1
+      say "$SAID"
     else
       say 'The tunnel is down. Run: deploy/noted install'
       _bad=1
@@ -729,11 +816,12 @@ check() {
     whose network "$NETWORK"
     [ "$WHOSE" != ours ] || _net=$NETWORK
   fi
-  look "$_net" public "$ORIGIN" || _bad=1
+  looks_good "$PUBLIC_IS_GOOD" "$_net" public "$ORIGIN" || _bad=1
+  say "$SAID"
   if [ "$FILING" = off ]; then
     say 'Filing is off.'
-  elif [ -n "$ACCOUNT" ] && [ "$ACCOUNT" != "$PASSED" ]; then
-    say 'Filing is on, but the probe hasn'\''t passed for this Microsoft account. Switch it off: deploy/noted filing-off'
+  elif [ -z "$PASSED" ] || { [ -n "$ACCOUNT" ] && [ "$ACCOUNT" != "$PASSED" ]; }; then
+    say 'Filing is on, but the probe hasn'\''t passed for this Microsoft account, so nothing is filed. Run the probe again, or: deploy/noted filing-off'
     _bad=1
   else
     say 'Filing is on.'
@@ -755,6 +843,14 @@ probe() {
   if run_tool "--network $NETWORK -v $VOLUME:/work/data:ro -e NOTED_MS_CLIENT_ID=$CLIENT_ID" /tools/graph_probe --data-dir /work/data "$1" \
     && read_account && [ "$ACCOUNT" = "$_first" ]; then
     PASSED=$_first
+    if [ "$FILING" = on ]; then
+      # The server that runs files for the account it was made with.
+      PENDING=filing-on
+      save
+      finish
+      say 'The probe passed. Filing is on.'
+      return
+    fi
     save
     say 'The probe passed. To let AIs you allow it file to inboxes: deploy/noted filing-on'
     return
@@ -811,19 +907,69 @@ unpack() {
     sha256sum -c --quiet --strict ../manifest'
 }
 
-# Makes the file BACKUP in the folder $1. The server must be stopped.
-make_backup() {
-  BACKUP=$1/noted-$(date -u +%Y%m%dT%H%M%SZ).tar
+# Where a part of a backup may be, two lines each: the disk (where it is mounted) and the
+# folder. A part holds the sign-in too, so it is known until it is gone.
+PARTS=$STATE/parts
+
+disk_of() { df -P -- "$1" 2> /dev/null | sed -n '2s/^.*[0-9-]%\{0,1\} \{1,\}\(\/.*\)$/\1/p'; }
+
+# Deletes the parts. One on a disk that isn't there stays known; with $1 that isn't said.
+clear_parts() {
+  [ -f "$PARTS" ] || return 0
+  _stay=
+  while IFS= read -r _disk && IFS= read -r _dir; do
+    [ -n "$_disk" ] && [ -n "$_dir" ] || continue
+    if [ "$(disk_of "$_disk")" = "$_disk" ] \
+      && rm -f -- "$_dir/noted-$ID.part" "$_dir/noted-$ID.link" 2> /dev/null; then
+      continue
+    fi
+    [ -n "${1:-}" ] || warn "A part of a backup is left in $_dir, and that disk isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install"
+    _stay="$_stay$_disk
+$_dir
+"
+  done < "$PARTS"
+  if [ -n "$_stay" ]; then
+    printf '%s' "$_stay" > "$PARTS.new" && mv -f -- "$PARTS.new" "$PARTS"
+  else
+    rm -f -- "$PARTS"
+  fi
+}
+
+# Makes the file PART for a backup in the folder $1, or ends. Called while the server
+# still runs: what is wrong with the folder is known before it is stopped.
+open_part() {
+  case $1 in *'
+'*) fail 'The name of this folder has a line break. Choose another folder.' ;; esac
+  _disk=$(disk_of "$1")
+  [ -n "$_disk" ] || fail "The disk of $1 can't be told. Choose another folder."
+  { { [ ! -f "$PARTS" ] || cat -- "$PARTS"; printf '%s\n' "$_disk" "$1"; } > "$PARTS.new"; } 2> /dev/null && mv -f -- "$PARTS.new" "$PARTS" && sync \
+    || fail "The settings can't be written to $STATE. Is the disk full? Free some space, then run this again."
   # Nobody else has this name while the lock is held.
   PART=$1/noted-$ID.part
+  rm -f -- "$PART" "$1/noted-$ID.link"
+  (set -C && : > "$PART") 2> /dev/null || fail "This folder can't be written: $1"
+  is_private "$PART" - || fail "Others could open a backup in $1, and it holds your OneDrive sign-in. Choose a folder that keeps rights."
+  ln -- "$PART" "$1/noted-$ID.link" 2> /dev/null || fail "The disk of $1 keeps no links, which a backup needs. Choose a folder on another disk."
+  rm -f -- "$1/noted-$ID.link"
+}
+
+drop_part() {
+  rm -f -- "$PART" "${PART%.part}.link"
+  PART=
+  clear_parts quietly
+}
+
+# Makes the file BACKUP in the folder $1. The server must be stopped.
+make_backup() {
+  [ -n "$PART" ] || open_part "$1"
+  BACKUP=$1/noted-$(date -u +%Y%m%dT%H%M%SZ).tar
   rm -f -- "$PART"
   _whole=
   if (set -C && pack > "$PART") 2> /dev/null && sync && pack 2> /dev/null | cmp -s - "$PART"; then
     # Never over a file: a link fails where there is one.
     if ln -- "$PART" "$BACKUP" 2> /dev/null; then _whole=yes; fi
   fi
-  rm -f -- "$PART"
-  PART=
+  drop_part
   sync
   [ -n "$_whole" ]
 }
@@ -849,27 +995,28 @@ backup() {
   fi
   begin backup
   has_data
-  PART=$_to/noted-$ID.part
-  rm -f -- "$PART"
-  (set -C && : > "$PART") 2> /dev/null || fail "This folder can't be written: $_to"
-  is_private "$PART" - || fail "Others could open a backup in $_to, and it holds your OneDrive sign-in. Choose a folder that keeps rights."
-  _ran=
-  if is_running "$SERVER"; then
+  open_part "$_to"
+  claim container "$SERVER"
+  _ran='' _bad=0
+  if [ "$WHOSE" = ours ] && is_running "$SERVER"; then
     _ran=yes PENDING=backup
     save
   fi
   stop_server
-  _made=yes
-  make_backup "$_to" || _made=
+  if make_backup "$_to"; then
+    say "Backup verified. $BACKUP"
+    say 'It holds your OneDrive sign-in: whoever has it can read, change and delete all your files there. Keep it private.'
+  else
+    warn 'The backup can'\''t be written. Is the disk full? Nothing is left of it.'
+    _bad=1
+  fi
   # One that was stopped before stays stopped.
   if [ -n "$_ran" ]; then
-    put_server || warn "$ERROR"
+    put_server || fail "$ERROR"
     PENDING=
     save
   fi
-  [ -n "$_made" ] || fail 'The backup can'\''t be written. Is the disk full? Nothing is left of it.'
-  say "Backup verified. $BACKUP"
-  say 'It holds your OneDrive sign-in: whoever has it can read, change and delete all your files there. Keep it private.'
+  return $_bad
 }
 
 # Whether the server of IMAGE answers on the volume VOLUME, with no way in or out.
@@ -881,8 +1028,8 @@ is_good() {
     WHY=$(explain 'It can'\''t be started.')
   elif ! answers "$NEXT"; then
     WHY="It doesn't answer. It says: $(last_words "$NEXT")"
-  else
-    WHY=$(look "container:$NEXT" local 8787 "$ORIGIN") && WHY=
+  elif ! looks_good "$PORT_IS_GOOD" "container:$NEXT" local 8787 "$ORIGIN"; then
+    WHY=$SAID
   fi
   drop_container "$NEXT"
   [ -z "$WHY" ]
@@ -891,10 +1038,14 @@ is_good() {
 update() {
   [ $# = 0 ] || misused
   begin update
+  can_build
   has_data
   # A build takes the tag, and Docker may drop an image without one, also one in use.
-  docker image tag "$IMAGE" "noted_connector:$ID-before" > /dev/null 2>&1
-  docker image tag "$TOOLS" "noted_connector_tools:$ID-before" > /dev/null 2>&1
+  for _name in "$IMAGE noted_connector" "$TOOLS noted_connector_tools"; do
+    if is_image "${_name% *}"; then
+      try docker image tag "${_name% *}" "${_name#* }:$ID-before" || fail "$(explain 'The image that is used can'\''t be kept.')"
+    fi
+  done
   say 'Building the connector. This takes a few minutes.'
   build_server
   _image=$BUILT
@@ -909,6 +1060,7 @@ update() {
   fi
   _old_image=$IMAGE _old_tools=$TOOLS _old=$VOLUME
   NEXT_VOLUME=noted-data-$(random)
+  open_part "$BACKUPS"
   PENDING=update
   save
   stop_server
@@ -919,6 +1071,7 @@ update() {
   unpack "$NEXT_VOLUME" < "$BACKUP" || go_back 'The data can'\''t be copied. Is the disk full?'
   IMAGE=$_image VOLUME=$NEXT_VOLUME
   is_good || go_back "$WHY"
+  say "The data as it was before is kept in the volume $_old. When all is well: deploy/noted remove --volume $_old"
   # From here on it goes forward only.
   RESUME=
   NEXT_VOLUME=
@@ -926,12 +1079,12 @@ update() {
   finish
   drop_images_before
   say 'Updated.'
-  say "The data as it was before is kept in the volume $_old. When all is well: deploy/noted remove --volume $_old"
 }
 
+# What stays of them goes with the next update or `remove`.
 drop_images_before() {
-  docker image rm "noted_connector:$ID-before" > /dev/null 2>&1
-  docker image rm "noted_connector_tools:$ID-before" > /dev/null 2>&1
+  drop_image "noted_connector:$ID-before"
+  drop_image "noted_connector_tools:$ID-before"
 }
 
 # Ends an update that failed, on what ran before it.
@@ -969,6 +1122,7 @@ restore() {
     save
     fail "Nothing was restored, and what was there is as it was. $_why"
   fi
+  say "The data used until now is kept in the volume $_old, if it was there. To delete it: deploy/noted remove --volume $_old"
   # The old server ends before its data is left behind.
   drop_container "$SERVER"
   VOLUME=$NEXT_VOLUME NEXT_VOLUME='' KEY=again FILING=off PASSED=''
@@ -978,7 +1132,6 @@ restore() {
   say "1. Sign in with the new owner key and to Microsoft, and set the permissions: $ORIGIN/setup"
   say "2. Connect Claude again: $ORIGIN/mcp"
   say '3. Filing is off. To have it again: deploy/noted probe "Noted probe", then deploy/noted filing-on'
-  say "The data used until now is kept in the volume $_old, if it was there. To delete it: deploy/noted remove --volume $_old"
 }
 
 replace_owner() {
@@ -993,7 +1146,9 @@ replace_owner() {
 
 list_what_stays() {
   say 'What stays, and how to delete it:'
-  for _volume in $(docker volume ls -q --filter "label=$LABEL=$ID"); do
+  _known=yes
+  _volumes=$(docker volume ls -q --filter "label=$LABEL=$ID" 2> /dev/null) || _known=
+  for _volume in $_volumes; do
     say "  the data:      deploy/noted remove --volume $_volume"
   done
   for _file in "$BACKUPS"/*.tar; do
@@ -1001,6 +1156,7 @@ list_what_stays() {
   done
   say "  the settings:  rm '$SETTINGS' (last of all)"
   say 'At Microsoft, take the app'\''s access away: https://account.live.com/consent/Manage. At Cloudflare, delete the tunnel.'
+  [ -n "$_known" ] || fail 'Docker doesn'\''t say which volumes stay. Run this again.'
 }
 
 remove() {
@@ -1019,6 +1175,10 @@ remove() {
     [ "$WHOSE" = none ] || _there=yes
   done
   claim network "$NETWORK"
+  claim volume "$TUNNEL_VOLUME"
+  # Until it is through, the data can't be deleted.
+  PENDING=remove
+  save
   for _name in "$SERVER" "$NEXT" "$TUNNEL"; do drop_container "$_name"; done
   clear_away
   drop_volume "$TUNNEL_VOLUME"
@@ -1031,14 +1191,15 @@ remove() {
   _images="$IMAGE $TOOLS"
   IMAGE='' TOOLS='' TOKEN='' PENDING=''
   save
-  drop_images_before
-  # By their tags too, for what a stop left.
+  _bad=0
+  # By their tags first: an image goes with its last one.
   # shellcheck disable=SC2086
-  for _name in $_images "noted_connector:$ID" "noted_connector_tools:$ID"; do
-    docker image rm "$_name" > /dev/null 2>&1
+  for _name in "noted_connector:$ID-before" "noted_connector_tools:$ID-before" "noted_connector:$ID" "noted_connector_tools:$ID" $_images; do
+    drop_image "$_name" || _bad=1
   done
   if [ -n "$_there" ]; then say 'Removed.'; else say 'Already removed.'; fi
   list_what_stays
+  return $_bad
 }
 
 remove_volume() {
@@ -1048,20 +1209,23 @@ remove_volume() {
   is_value volume "$1" || fail "This isn't a volume with the connector's data: $1"
   claim volume "$1"
   _was=$WHOSE
-  if [ "$1" = "$VOLUME" ]; then
-    if [ "$_was" = ours ]; then
-      whose container "$SERVER"
-      [ "$WHOSE" != ours ] || fail 'The connector uses this volume. To delete all its data, run first: deploy/noted remove'
-    fi
-    drop_container "$SERVER"
-    drop_volume "$1"
-    # A later install starts anew.
-    KEY='' FILING=off PASSED=''
-    save
-  else
+  if [ "$1" != "$VOLUME" ]; then
     [ "$_was" = ours ] || fail "There is no such volume: $1"
     drop_volume "$1"
+    say "Deleted: $1"
+    return
   fi
+  if [ "$_was" = ours ]; then
+    # Only a finished `remove` leaves it like this.
+    claim container "$SERVER"
+    [ -z "$IMAGE$PENDING" ] && [ "$WHOSE" = none ] || fail 'The connector uses this volume. To delete all its data, run first: deploy/noted remove'
+    drop_volume "$1"
+  else
+    drop_container "$SERVER"
+  fi
+  # A later install starts anew.
+  KEY='' FILING=off PASSED=''
+  save
   say "Deleted: $1"
 }
 

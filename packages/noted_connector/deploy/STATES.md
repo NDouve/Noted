@@ -4,6 +4,8 @@
 
 "The settings" are the file `deployment` in `~/.local/state/noted-connector`. Every step that must outlive a stop is saved there first, under `pending`; `install` carries on from it, and so does every other command that changes something.
 
+A look at Docker has three answers: there, not there, and none. "Not there" is only what Docker says itself; without an answer the command ends, and what runs goes on.
+
 ## Every command
 
 | State | Outcome | What is left | Message | Test |
@@ -14,9 +16,11 @@
 | No `flock` | Refused | Nothing was made | `The program flock is missing. Install the package util-linux (on Alpine: apk add flock).` | programs_are_missing |
 | No rights to Docker | Refused | All as it was | `You may not use Docker. Run this with sudo, now and every time.` | no_rights_to_docker, real_no_rights |
 | Docker is down | Refused | All as it was | `Docker doesn't answer. Start it (sudo systemctl start docker), then run this again.` | no_rights_to_docker |
+| Docker gives no answer about a container, a volume, a network or an image | The command ends there | What runs goes on; the data and every volume stay. `install` goes on from it | `Docker doesn't say …. Nothing more was done. Run this again.` | docker_does_not_say, failed_change, failed_backup, failed_update, failed_restore, failed_remove, failed_remove_data |
 | Docker before 28 | Refused | All as it was | `This Docker is version …. Version 28 or later is needed: before it, others in your network can reach a port that is only for this computer.` | computer_is_refused |
 | Docker Desktop | Refused | Nothing was made | `This is Docker Desktop. Use Docker Engine on Linux.` | computer_is_refused |
 | No memory limits | Refused | Nothing was made | `Docker can't limit a container's memory here (docker info says so).` | computer_is_refused |
+| No buildx (`install`, `update`) | Refused | All as it was | `Docker can't build here. Install its plugin buildx (docker-buildx-plugin, docker-buildx or docker-cli-buildx).` | no_buildx |
 | Another `deploy/noted` runs | Refused | The other goes on | `Another deploy/noted is running. Wait until it has ended.` | one_at_a_time |
 | Locks hold nobody back | Refused | All as it was | `The file system of … keeps no locks. Use a disk of this computer.` | locks_that_hold_nobody |
 | Others can open the settings | Refused | All as it was | `Others can open …, or it isn't yours. Run this as the same user every time.` | rights_of_the_state |
@@ -26,6 +30,8 @@
 | A volume that isn't on a plain local disk | Refused | The volume, untouched | `The volume "…" isn't on a plain disk of this computer. It was left as it is.` | volume_elsewhere |
 | The disk is full while Docker makes something | Refused | What was done so far; the same command goes on | `The disk is full. Free some space, then run this again.` | disk_is_full |
 | Ctrl+C | Stops; a server stopped for a copy starts again | As stopped at that step, below | `Stopped. Run the same command again, or "deploy/noted install" to put the connector right.` | real_interrupted |
+| A reboot or a power cut while the server is stopped for a backup or an update | Docker leaves the server stopped | The data, and the backup if it was made | `check` says it: `The connector is stopped. Run: deploy/noted install` | checks_each_part, stopped_backup, stopped_update |
+| A server that was stopped for a copy can't be started again | Ends with 1 | The data; `install` goes on | `The connector is still stopped. Run: deploy/noted install` | server_that_does_not_start_again |
 | Not installed (all but `install`) | Refused | Nothing | `Nothing is installed.` | nothing_is_installed |
 
 ## install
@@ -44,6 +50,7 @@
 | Container, no volume | Refused, never an empty volume | The container | `The volume with the connector's data is gone: …. Put a backup back: deploy/noted restore FILE. Without one, start anew: deploy/noted remove --volume …, then deploy/noted install.` | container_without_volume |
 | Again, another value | Refused | The settings and containers before | `It is installed with another …. Nothing was changed. To change it: deploy/noted install --change …` | other_values_are_refused |
 | `--change` | Makes the server or the tunnel anew | The same data | `Changed.` | changes_a_value, a_new_token |
+| Another token for the tunnel, stopped while it is written | The next `install` asks for the token again and makes the tunnel anew | The token file before or the new one | `The last … was stopped. Putting the connector right.` | token_changed_before_a_stop |
 | `--change`, not installed | Refused | Nothing | `Nothing is installed. Run: deploy/noted install` | a_new_token |
 | Port taken, first time | Refused | The volume and the key; `--change --port` goes on | `Port … is used by another program. Choose another: deploy/noted install --change --port PORT` | port_is_taken, real_port |
 | Port taken, `--change --port` | Refused | The server on its old port | `Port … is used by another program. Choose another: deploy/noted install --change --port PORT` | port_is_taken |
@@ -59,12 +66,16 @@ It changes nothing, so a stop leaves nothing and a full disk doesn't matter.
 | State | Outcome | What is left | Message | Test |
 |---|---|---|---|---|
 | All well | Ends with 0 | | `The connector runs.` `Filing is off.` | checks, real_install |
+| A sign-in to Microsoft is kept | Says no more than that | | `The connector keeps a sign-in to Microsoft. Only its next use shows whether Microsoft still takes it.` | checks, sign_in_that_ended |
+| Microsoft refused the sign-in | Ends with 1 | | `Microsoft doesn't take the connector's sign-in any more. Sign in again: …` | sign_in_that_ended |
+| A look fails and says nothing, or ends well with another answer | Ends with 1 | | `The look at … failed and says nothing. Run this again.` | a_look_that_says_nothing |
+| A part of a backup is left somewhere | Ends with 1 | | `A part of a backup is left in …. It holds your OneDrive sign-in. Run: deploy/noted install` | backup_part_on_another_disk |
 | Server stopped | Ends with 1 | | `The connector is stopped. Run: deploy/noted install` | checks_each_part |
 | Volume, no container | Ends with 1 | | `The connector isn't there. Run: deploy/noted install` | checks_each_part |
 | Container, no volume | Ends with 1 | | `The volume with the connector's data is gone: …. Put a backup back: deploy/noted restore FILE` | container_without_volume |
 | Tunnel stopped | Ends with 1 | | `The tunnel is down. Run: deploy/noted install` | checks_each_part, real_tunnel_down |
 | A command was stopped | Ends with 1 | | `The last … was stopped. Run: deploy/noted install` | check_after_a_stop |
-| Filing on, another Microsoft account | Ends with 1 | | `Filing is on, but the probe hasn't passed for this Microsoft account. Switch it off: deploy/noted filing-off` | account_changes |
+| Filing on, another Microsoft account, or no pass | Ends with 1; the server itself files for the account of the pass only | | `Filing is on, but the probe hasn't passed for this Microsoft account, so nothing is filed. Run the probe again, or: deploy/noted filing-off` | account_changes, files_for_one_account |
 
 What the looks at the port, the tunnel and the public address say is in `tool/look.dart`; its tests are in `test/deploy_tools_test.dart`, and against real containers in real_install, real_tunnel_down, real_wrong_host and real_wrong_certificate.
 
@@ -74,8 +85,9 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 |---|---|---|---|---|
 | `probe`, not signed in | Refused | No pass | `Sign in to Microsoft first: …` | probe_fails |
 | `probe` passes | The pass is saved, for this account | The scratch folder without an inbox | `The probe passed. To let AIs you allow it file to inboxes: deploy/noted filing-on` | filing_needs_the_pass, real_filing |
+| `probe` passes, filing on | The server is made anew for this account | Filing on | `The probe passed. Filing is on.` | files_for_one_account |
 | `probe` fails | The pass before is gone | The probe says what is in the folder | `The probe didn't pass. Filing stays off.` | probe_fails, real_probe_other_account |
-| `probe` fails, filing on | The pass before is gone; the server isn't touched | Filing on | `The probe didn't pass, and filing is on. Switch it off: deploy/noted filing-off` | probe_fails |
+| `probe` fails, filing on | The pass before is gone; the server that runs isn't touched, and the next one is made without filing | Filing on | `The probe didn't pass, and filing is on. Switch it off: deploy/noted filing-off` | probe_fails, files_for_one_account |
 | `probe` stopped | The pass before is gone | As the probe left the folder | | probe_is_stopped |
 | The account changes during `probe` | No pass | | `The probe didn't pass. Filing stays off.` | probe_of_another_account |
 | `filing-on` without the pass, or with another account | Refused | Filing off | `Filing can't be switched on: the probe hasn't passed for the Microsoft account the connector uses. Run: deploy/noted probe "Noted probe"` | filing_needs_the_pass, account_changes, real_filing_refused |
@@ -92,10 +104,13 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 | Server stopped | The same; it stays stopped | One new file | `Backup verified. …` | backup_of_a_stopped_server |
 | Again | Another file; never over one | Both | `The backup can't be written. Is the disk full? Nothing is left of it.` (only when a file has its name) | backup_never_over_a_file |
 | `--to`, no such folder | Refused | All as it was | `There is no such folder: …` | backup_goes_elsewhere |
-| `--to`, a folder without rights of its own | Refused before the server is stopped | Nothing there | `Others could open a backup in …, and it holds your OneDrive sign-in. Choose a folder that keeps rights.` | backup_that_others_could_open |
+| A folder without rights of its own | Refused before the server is stopped | Nothing there | `Others could open a backup in …, and it holds your OneDrive sign-in. Choose a folder that keeps rights.` | backup_that_others_could_open, update_with_open_backups |
+| A disk without links | Refused before the server is stopped | Nothing there | `The disk of … keeps no links, which a backup needs. Choose a folder on another disk.` | backup_without_links |
 | Full disk, or it reads back wrong | Refused | No part of it; the server runs | `The backup can't be written. Is the disk full? Nothing is left of it.` | backup_with_a_full_disk, backup_that_reads_back_wrong |
+| The server doesn't run again after it | Ends with 1 | The backup, whole; `install` goes on | `Backup verified. …` | server_that_does_not_start_again |
 | No volume | Refused | | `The volume with the connector's data is gone: …. Put a backup back: deploy/noted restore FILE` | commands_without_a_volume |
 | Stopped at any step | `install` starts the server and deletes the part | The backups before | `The last … was stopped. Putting the connector right.` | stopped_backup |
+| Stopped, and the disk of `--to` isn't there | The next command that changes something says so, and deletes the part once the disk is back | The part, with the sign-in in it | `A part of a backup is left in …, and that disk isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install` | backup_part_on_another_disk |
 
 ## restore
 
@@ -113,7 +128,8 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 |---|---|---|---|---|
 | Nothing new | Nothing changes | The same | `Already current. It runs.` | updates |
 | A new version | A backup, a copy in a new volume, the new version tried on it, then used | The volume before, kept and named | `Updated.` | updates, real_update |
-| The new one doesn't answer | The one before runs again | Its container and data, untouched | `The update failed, and the version before runs with its data. …` | update_goes_back, real_update_fails |
+| The new one doesn't answer | The one before runs again | Its container and data, untouched | `The update failed, and the version before runs with its data. …` | update_goes_back, a_look_that_says_nothing, real_update_fails |
+| The new one answered, but the server can't be made | Ends with 1 | The new version's data; `install` goes on; the volume before is named | `The data as it was before is kept in the volume ….` | names_the_volume_before_it_fails |
 | It can't be built | Refused; the server isn't stopped | All as it was | `… can't be built.` | update_cannot_be_built |
 | Full disk while copying | The one before runs again | The backup, if it was made | `The backup before it can't be written. Is the disk full?` `The data can't be copied. Is the disk full?` | update_with_a_full_disk |
 | No container, or no image | Updates | The same data | `Updated.` | image_is_gone |
@@ -134,7 +150,8 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 |---|---|---|---|---|
 | Installed, server running or stopped | Takes the containers, the network, the token's volume and the images | The data, the backups and the settings, each with its command | `Removed.` | removes, real_remove |
 | Again | The list once more | The same | `Already removed.` | removes |
-| Stopped at any step | `remove` goes on; `install` puts all back | The data | | stopped_remove |
+| Stopped at any step | `remove` goes on; `install` puts all back | The data | `The connector uses this volume. To delete all its data, run first: deploy/noted remove` (`--volume`, until `remove` is through) | stopped_remove, data_after_a_stopped_remove |
+| An image can't be removed, or Docker doesn't say which volumes stay | The rest is done; ends with 1 | The image | `The image … can't be removed.` `Docker doesn't say which volumes stay. Run this again.` | what_stays_is_said_or_not |
 | `--volume` of the data in use | Refused | All as it was | `The connector uses this volume. To delete all its data, run first: deploy/noted remove` | removes_data_by_name |
 | `--volume`, not there or not ours | Refused | All as it was | `There is no such volume: …` `This isn't a volume with the connector's data: …` | removes_data_by_name |
 | `--volume` of ours | Deletes it | The rest | `Deleted: …` | removes_data_by_name |

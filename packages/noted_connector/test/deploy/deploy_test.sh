@@ -475,10 +475,10 @@ checks() {
   installed check
   noted check
   ends 0
-  for text in 'Docker works.' 'The connector runs.' 'The look local is good.' "The Microsoft app id is set: $APP." "isn't signed in to Microsoft: $ORIGIN/setup" 'The look tunnel is good.' 'The look public is good.' 'Filing is off.'; do says "$text"; done
+  for text in 'Docker works.' 'The connector runs.' 'The connector answers on this computer, at 127.0.0.1:8787.' "The Microsoft app id is set: $APP." "isn't signed in to Microsoft: $ORIGIN/setup" 'The tunnel is connected to Cloudflare.' 'The public address leads to the connector' 'Filing is off.'; do says "$text"; done
   sign_in
   noted check
-  says 'The connector is signed in to Microsoft.'
+  says 'The connector keeps a sign-in to Microsoft.'
 }
 checks_each_part() {
   installed check-parts
@@ -957,6 +957,319 @@ update_with_a_full_disk() {
   done
 }
 
+# --- Docker that doesn't say ---
+
+# Fails each call of Docker of the command $2... once, in turn, from the state $1 on.
+# No data may be lost and none copied while a server writes to it, and $AFTER goes on.
+failed_at_every_step() {
+  from=$1
+  shift
+  at=$FIRST
+  while :; do
+    installed "fail-$COUNT" "$from"
+    COUNT=$((COUNT + 1))
+    [ -z "$SETUP" ] || $SETUP
+    old=$(setting volume)
+    echo $at > "$FAKE/fail-at"
+    IN="$TOKEN
+" && noted "$@"
+    read -r last < "$FAKE/count"
+    rm "$FAKE/fail-at"
+    [ "$last" -ge $at ] || break
+    must 'the data is there' grep -q a-connection "$FAKE/volumes/$old/state.v1.jsonl"
+    must 'no copy was made while a server wrote' is_gone "$FAKE/live-copy"
+    # A server is down only while something says so.
+    [ "$CODE" = 0 ] || [ "$1" = remove ] || runs noted || [ -n "$(setting pending)" ] || says 'Run: deploy/noted install'
+    [ "$AFTER" != update ] || /bin/sleep 1.1
+    IN="$TOKEN
+"
+    # shellcheck disable=SC2086
+    noted $AFTER
+    [ "$CODE" = 0 ] || not_ok "after call $at failed ($(sed -n "${at}p" "$FAKE/calls" | cut -c 1-80)) it can't go on" "$OUT"
+    is_whole
+    must 'the connection is there' has_connection
+    [ $FAILED = 0 ] || { echo "    call $at failed of: $*: $(sed -n "${at}p" "$FAKE/calls" | cut -c 1-120)"; return; }
+    at=$((at + STEP))
+    rm -rf "${T:?}"
+  done
+  echo "  each of its $last calls failed once: $*"
+}
+failed_change() {
+  SETUP='' AFTER=install
+  failed_at_every_step installed install --change --port 9000 --proxy tunnel
+}
+failed_backup() {
+  SETUP='' AFTER=install
+  failed_at_every_step installed backup
+}
+failed_update() {
+  SETUP=newer AFTER=install
+  failed_at_every_step installed update
+}
+failed_restore() {
+  installed with-backup-2
+  noted backup
+  cp "$(a_backup)" "$ALL/the-other.tar"
+  SETUP='' AFTER=install
+  failed_at_every_step installed restore "$ALL/the-other.tar"
+}
+failed_remove() {
+  SETUP='' AFTER=install
+  failed_at_every_step installed remove
+  failed_at_every_step installed remove --volume "$(sed -n 's/^volume=//p' "$ALL/installed/home/.local/state/noted-connector/deployment")"
+}
+# After a finished `remove` the data goes, or stays and is still named.
+failed_remove_data() {
+  installed removed
+  noted remove
+  at=1
+  while :; do
+    installed "fail-$COUNT" removed
+    COUNT=$((COUNT + 1))
+    old=$(setting volume)
+    echo $at > "$FAKE/fail-at"
+    noted remove --volume "$old"
+    read -r last < "$FAKE/count"
+    rm "$FAKE/fail-at"
+    [ "$last" -ge $at ] || break
+    if [ "$CODE" = 0 ]; then
+      # Settled by asking in another way: then it is done.
+      must "the data went (call $at)" is_gone "$FAKE/volumes/$old"
+    else
+      must "the data is there (call $at)" has_connection
+      is_set key shown
+    fi
+    at=$((at + 1))
+  done
+  ends 0
+  must 'the data went' is_gone "$FAKE/volumes/$old"
+}
+# A `remove` that was stopped leaves the data to the next one.
+data_after_a_stopped_remove() {
+  installed remove-half
+  echo 'rm -f noted-tunnel|Error response from daemon: context deadline exceeded' > "$FAKE/fail"
+  noted remove
+  ends 1
+  must 'the server went' is_gone "$FAKE/containers/noted"
+  rm "$FAKE/fail"
+  noted remove --volume "$(setting volume)"
+  refuses 'The connector uses this volume. To delete all its data, run first: deploy/noted remove'
+  must 'the data is there' has_connection
+}
+docker_does_not_say() {
+  installed not-said
+  noted backup
+  file=$(a_backup)
+  volume=$(setting volume)
+  echo 2 > "$FAKE/version-server"
+  cp -Rp "$T" "$ALL/not-said-0"
+  for pattern in 'container inspect*' 'volume inspect*' 'image inspect*' '* inspect*'; do
+    for command in "remove" "remove --volume $volume" update "restore $file" 'install --change --port 9000' backup install replace-owner; do
+      rm -rf "${T:?}"
+      cp -Rp "$ALL/not-said-0" "$T"
+      echo "$pattern|Error response from daemon: context deadline exceeded" > "$FAKE/fail"
+      # shellcheck disable=SC2086
+      noted $command
+      ends 1
+      says 'Docker doesn'\''t say'
+      must "the server runs ($pattern, $command)" runs noted
+      must 'the data is there' has_connection
+      must 'no other volume was left' is_equal "$(setting volume)" "$volume"
+      must 'no copy was made while a server wrote' is_gone "$FAKE/live-copy"
+    done
+  done
+  rm -rf "${T:?}"
+  cp -Rp "$ALL/not-said-0" "$T"
+  echo 'info *|Error response from daemon: context deadline exceeded' > "$FAKE/fail"
+  noted check
+  refuses "Docker doesn't answer. Start it"
+}
+what_stays_is_said_or_not() {
+  installed stays
+  printf '%s\n' 'volume ls -q --filter*|gone away' 'image rm*|image is being used' > "$FAKE/fail"
+  noted remove
+  ends 1
+  says "Docker doesn't say which volumes stay."
+  says "can't be removed. Docker says: image is being used"
+  must 'the data is there' has_connection
+}
+server_that_does_not_start_again() {
+  installed not-again
+  echo 'start noted|a fault of Docker' > "$FAKE/fail"
+  noted backup
+  ends 1
+  says 'Backup verified.'
+  says "The connector can't be started. Docker says: a fault of Docker"
+  says 'The connector is still stopped. Run: deploy/noted install'
+  is_set pending backup
+  rm "$FAKE/fail"
+  noted install
+  ends 0
+  is_whole
+}
+a_look_that_says_nothing() {
+  installed silent-look
+  : > "$FAKE/look-silent"
+  noted check
+  ends 1
+  says "The look at the connector's port failed and says nothing."
+  old=$(setting volume)
+  echo 2 > "$FAKE/version-server"
+  noted update
+  refuses 'The update failed, and the version before runs with its data.'
+  is_set volume "$old"
+  rm "$FAKE/look-silent"
+  is_whole
+  # Another answer than the one that is right.
+  : > "$FAKE/look-other"
+  noted update
+  refuses 'The update failed, and the version before runs with its data.'
+}
+backup_part_on_another_disk() {
+  installed part-elsewhere
+  mkdir "$T/disk"
+  # The disk is $T/disk while $FAKE/no-disk isn't there.
+  mkdir "$T/bin2"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho Filesystem 1024-blocks Used Available Capacity Mounted on\ncase $3 in */disk*) [ -f "$FAKE/no-disk" ] || { echo "/dev/x 9 1 8 10%% ${3%%%%/disk*}/disk"; exit; } ;; esac\necho "/dev/y 9 1 8 10%% /"\n' > "$T/bin2/df"
+  chmod 755 "$T/bin2/df"
+  REAL_PATH=$T/bin2:$REAL_PATH
+  noted backup --to "$T/disk"
+  ends 0
+  must 'nothing is kept of it' is_gone "$STATE/parts"
+  rm "$T/disk"/*
+  at=$(grep -n 'work/manifest' "$FAKE/calls" | tail -n 1 | cut -d: -f1)
+  echo "$at" > "$FAKE/kill"
+  : > "$FAKE/calls"
+  noted backup --to "$T/disk"
+  rm "$FAKE/kill"
+  part=$T/disk/noted-$(setting id).part
+  must 'a part is left' [ -s "$part" ]
+  noted check
+  ends 1
+  says "A part of a backup is left in $T/disk."
+  : > "$FAKE/no-disk"
+  noted install
+  ends 0
+  says "A part of a backup is left in $T/disk, and that disk isn't there"
+  must 'the part is still known' [ -s "$STATE/parts" ]
+  rm "$FAKE/no-disk"
+  noted install
+  ends 0
+  must 'the part went' is_gone "$part"
+  must 'nothing is kept of it' is_gone "$STATE/parts"
+  REAL_PATH=${REAL_PATH#*:}
+}
+token_changed_before_a_stop() {
+  installed token-stop
+  IN="${TOKEN}2
+" && noted install --change --proxy tunnel
+  at=$(grep -n '/token/new' "$FAKE/calls" | cut -d: -f1)
+  installed token-stop-2
+  : > "$FAKE/calls"
+  echo "$at" > "$FAKE/kill-after"
+  IN="${TOKEN}2
+" && noted install --change --proxy tunnel
+  rm "$FAKE/kill-after"
+  must 'the new token is there' is_equal "$(cat "$FAKE"/volumes/noted-tunnel-*/token)" "${TOKEN}2"
+  must 'the tunnel is still the old one' is_equal "$(count 'run -d --name noted-tunnel')" 0
+  IN="${TOKEN}2
+" && noted install
+  ends 0
+  must 'the tunnel is a new one' is_equal "$(count 'run -d --name noted-tunnel')" 1
+  is_whole
+}
+no_buildx() {
+  fresh no-buildx
+  echo "buildx*|docker: 'buildx' is not a docker command." > "$FAKE/fail"
+  install_all
+  refuses "Docker can't build here. Install its plugin buildx"
+  must 'nothing was saved' is_gone "$STATE/deployment"
+}
+backup_without_links() {
+  installed no-links
+  mkdir "$T/disk" "$T/bin2"
+  printf '#!/bin/sh\nexit 1\n' > "$T/bin2/ln"
+  chmod 755 "$T/bin2/ln"
+  REAL_PATH=$T/bin2:$REAL_PATH
+  noted backup --to "$T/disk"
+  refuses "The disk of $T/disk keeps no links, which a backup needs."
+  must 'the server was not stopped' is_equal "$(count 'stop ')" 0
+  echo 2 > "$FAKE/version-server"
+  noted update
+  refuses "keeps no links"
+  must 'the server was not stopped' is_equal "$(count 'stop ')" 0
+  REAL_PATH=${REAL_PATH#*:}
+  must 'nothing is left there' is_equal "$(find "$T/disk" "$STATE/backups" -type f | wc -l | tr -d ' ')" 0
+}
+update_with_open_backups() {
+  installed open-backups
+  echo 2 > "$FAKE/version-server"
+  mkdir "$T/bin2"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\ncase $3 in *.part) echo "-rwxrwxrwx 1 $(id -u) 0" ;; *) PATH="%s"; exec ls "$@" ;; esac\n' "$ALL/bin:$REAL_PATH" > "$T/bin2/ls"
+  chmod 755 "$T/bin2/ls"
+  # Before the other `ls`, where there is one.
+  mv "$ALL/bin" "$ALL/bin-kept"
+  cp -Rp "$ALL/bin-kept" "$ALL/bin"
+  sed "s|$ALL/bin:|$ALL/bin-kept:|" "$T/bin2/ls" > "$T/ls"
+  cp "$T/ls" "$ALL/bin/ls" && chmod 755 "$ALL/bin/ls"
+  noted update
+  first="$CODE $OUT"
+  installed open-backups-2
+  noted remove
+  /bin/sleep 1.1
+  IN="$TOKEN
+" && noted install
+  second="$CODE $OUT"
+  rm -rf "${ALL:?}/bin"
+  mv "$ALL/bin-kept" "$ALL/bin"
+  for OUT in "$first" "$second"; do
+    CODE=${OUT%% *}
+    refuses 'Others could open a backup in'
+  done
+}
+names_the_volume_before_it_fails() {
+  installed update-named
+  old=$(setting volume)
+  echo 2 > "$FAKE/version-server"
+  echo 'run -d --name noted *|a fault of Docker' > "$FAKE/fail"
+  noted update
+  ends 1
+  says "deploy/noted remove --volume $old"
+  must 'another volume is used' [ "$(setting volume)" != "$old" ]
+}
+sign_in_that_ended() {
+  installed ended
+  sign_in
+  : > "$(data)/ended"
+  noted check
+  ends 1
+  says "Microsoft doesn't take the connector's sign-in any more. Sign in again: $ORIGIN/setup"
+  rm "$(data)/ended"
+  noted check
+  ends 0
+  says "The connector keeps a sign-in to Microsoft. Only its next use shows whether Microsoft still takes it."
+}
+files_for_one_account() {
+  installed one-account
+  filing_on
+  must 'the server has the account' asked '--onedrive-filing --onedrive-filing-account aaaaaaaaaaaaaaaaaaaaaaaa'
+  # Another account passes: the server that runs is for the first.
+  sign_in bbbbbbbbbbbbbbbbbbbbbbbb
+  noted probe x
+  ends 0
+  must 'the server has the new one' asked '--onedrive-filing-account bbbbbbbbbbbbbbbbbbbbbbbb'
+  # Without a pass there is no account, and the server isn't made to file for any.
+  rm "$FAKE/probe"
+  noted probe x
+  ends 1
+  : > "$FAKE/calls"
+  noted install --change --port 9000
+  ends 0
+  must 'it files for nobody' is_equal "$(count --onedrive-filing)" 0
+}
+
 # --- stopped at every step ---
 
 # Kills the command $2... before each of its calls of Docker in turn, from the state
@@ -964,7 +1277,7 @@ update_with_a_full_disk() {
 stopped_at_every_step() {
   from=$1
   shift
-  at=1
+  at=$FIRST
   while :; do
     installed "stop-$COUNT" "$from"
     COUNT=$((COUNT + 1))
@@ -991,7 +1304,8 @@ stopped_at_every_step() {
   done
   echo "  stopped before each of its $last calls: $*"
 }
-STEP=${STEP:-1}
+# Every STEP-th call from the FIRST on: the parts of a run side by side.
+STEP=${STEP:-1} FIRST=${FIRST:-1}
 still_connected() { must 'the connection is there' has_connection; }
 still_filing() { still_connected && is_set filing on; }
 newer() { echo 2 > "$FAKE/version-server"; }
@@ -1048,6 +1362,10 @@ backup_that_others_could_open backup_of_a_stopped_server backup_with_a_full_disk
 backup_never_over_a_file restores restore_of_no_backup restore_without_a_volume replaces_the_owner_key updates
 update_goes_back update_cannot_be_built update_with_a_full_disk image_is_gone removes removes_data_by_name
 check_after_a_stop filing_starts_the_server commands_without_a_volume docs_have_the_options states_are_as_the_script
+docker_does_not_say what_stays_is_said_or_not data_after_a_stopped_remove server_that_does_not_start_again
+a_look_that_says_nothing backup_part_on_another_disk token_changed_before_a_stop no_buildx backup_without_links
+update_with_open_backups names_the_volume_before_it_fails sign_in_that_ended files_for_one_account
+failed_change failed_backup failed_update failed_restore failed_remove failed_remove_data
 stopped_install stopped_change
 stopped_update stopped_backup stopped_restore stopped_replace_owner stopped_filing stopped_remove'
 

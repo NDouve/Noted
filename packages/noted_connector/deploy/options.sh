@@ -32,7 +32,8 @@ run_server() {
   set -- --name "$_name" "$@" --stop-timeout 30 --read-only $LIMITS $LOGS \
     -v "$VOLUME:/data" -e "NOTED_MS_CLIENT_ID=$CLIENT_ID" \
     "$IMAGE" --data-dir /data --storage onedrive --public-origin "$ORIGIN" --listen 0.0.0.0
-  [ "$FILING" != on ] || set -- "$@" --onedrive-filing
+  # For the account the probe passed for, and for none without a pass.
+  { [ "$FILING" = on ] && [ -n "$PASSED" ]; } && set -- "$@" --onedrive-filing --onedrive-filing-account "$PASSED"
   docker run -d "$@"
 }
 
