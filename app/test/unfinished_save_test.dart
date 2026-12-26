@@ -57,6 +57,12 @@ final _since = _page([
   _note('00000000000000c1', 'only in the page'),
 ]);
 
+// A comparable form of [path], whatever its spelling.
+String _same(String path) {
+  final p = File(path).absolute.uri.normalizePath().toFilePath();
+  return Platform.isWindows ? p.toLowerCase() : p;
+}
+
 // A recovery lock another Noted holds.
 class _HeldElsewhere extends RecoveryLock {
   _HeldElsewhere(super.file);
@@ -76,7 +82,10 @@ void main() {
   });
   tearDown(() => w.dispose());
 
-  File page([String id = _id, Directory? dir]) => w.pageFile(id, dir);
+  // Spelled otherwise than the folder listing does, as `pages/x` is on Windows,
+  // where it gives `pages\x`: expectations compare with [_same].
+  File page([String id = _id, Directory? dir]) =>
+      w.pageFile(id, Directory('${(dir ?? w.pages).path}/.'));
   File temp({int at = _begun, String id = _id, Directory? dir}) =>
       File('${page(id, dir).path}.$at-0.tmp');
 
@@ -104,8 +113,8 @@ void main() {
       final nb = await start();
       final u = nb.unfinishedSaves.single;
       expect(
-        (u.path, u.pageId, u.title, u.canAct),
-        (temp().path, _id, 'Plan', true),
+        (_same(u.path), u.pageId, u.title, u.canAct),
+        (_same(temp().path), _id, 'Plan', true),
       );
       expect(u.time.toUtc(), DateTime.utc(2023, 11, 14, 22, 13, 20));
       expect(page().readAsStringSync(), _old);
@@ -171,7 +180,7 @@ void main() {
       temp().writeAsStringSync(_more);
       temp(at: _begun + 1).writeAsStringSync('');
       final nb = await start();
-      expect(nb.unfinishedSaves.single.path, temp().path);
+      expect(_same(nb.unfinishedSaves.single.path), _same(temp().path));
     });
 
     test('a whole save whose page is damaged; Keep both makes a page of it beside the damaged file', () async {
@@ -202,7 +211,10 @@ void main() {
         expect(nb.currentId, _id);
         expect(nb.current!.page.node('00000000000000b1'), isNotNull);
         expect(nb.unfinishedSaves, isEmpty);
-        expect(nb.unreadable.map((u) => u.path), contains(page().path));
+        expect(
+          nb.unreadable.map((u) => _same(u.path)),
+          contains(_same(page().path)),
+        );
       }
     });
 
@@ -254,7 +266,7 @@ void main() {
       File('${temp().path}.4242-aaaaaaaa-bbbbbbbb.cas-verified')
           .writeAsStringSync(_more);
       final nb = await start();
-      expect(nb.unfinishedSaves.single.path, temp().path);
+      expect(_same(nb.unfinishedSaves.single.path), _same(temp().path));
       expect(nb.unreadable, isEmpty);
     });
   });
@@ -413,7 +425,7 @@ void main() {
       await nb.unfinishedIdleForTest; // the first look finds the file
       await nb.checkFolders();
       await nb.unfinishedIdleForTest;
-      expect(nb.unfinishedSaves.map((u) => u.path), [file.path]);
+      expect(nb.unfinishedSaves.map((u) => _same(u.path)), [_same(file.path)]);
       await nb.keepUnfinishedSave(file.path);
       expect(boxes('00000000000000b1'), 1);
       expect(file.existsSync(), isFalse);
@@ -443,7 +455,9 @@ void main() {
       expect(nb.unfinishedSaves, isEmpty);
       await nb.checkFolders();
       await nb.unfinishedIdleForTest;
-      expect(nb.unfinishedSaves.map((u) => u.path), [files[0].path]);
+      expect(nb.unfinishedSaves.map((u) => _same(u.path)), [
+        _same(files[0].path),
+      ]);
       expect(files[2].existsSync(), isTrue);
     });
   });
@@ -641,7 +655,9 @@ void main() {
         var nb = w.make();
         var held = true;
         nb.syncHook = (p, path) async {
-          if (held && p == 'unfinished-read' && path == temp().path) {
+          if (held &&
+              p == 'unfinished-read' &&
+              _same(path) == _same(temp().path)) {
             throw accessDenied(path);
           }
         };
@@ -703,7 +719,7 @@ void main() {
           final reads = <String>[];
           final nb = w.make();
           nb.syncHook = (p, path) async {
-            if (p == 'unfinished-read') reads.add(path);
+            if (p == 'unfinished-read') reads.add(_same(path));
           };
           await nb.load();
           await nb.unfinishedIdleForTest;
@@ -732,7 +748,7 @@ void main() {
           await nb.unfinishedIdleForTest;
           expect(
             reads.where((p) => p.endsWith('.tmp')),
-            stamps ? [one.path] : isEmpty,
+            stamps ? [_same(one.path)] : isEmpty,
           );
           // An action always reads: what was listed is not there any more.
           reads.clear();
@@ -742,7 +758,7 @@ void main() {
               nb.deleteUnfinishedSave(one.path),
               throwsA(isA<NotebookException>()),
             );
-            expect(reads, contains(one.path));
+            expect(reads, contains(_same(one.path)));
             expect(one.existsSync(), isTrue);
           }
         },
@@ -790,7 +806,8 @@ void main() {
       final nb = w.make();
       final gate = Completer<void>();
       nb.syncHook = (p, path) async {
-        if (p == 'unfinished-read' && path == slow.path) await gate.future;
+        if (p != 'unfinished-read' || _same(path) != _same(slow.path)) return;
+        await gate.future;
       };
       await nb.load().timeout(const Duration(seconds: 20));
       expect(nb.currentId, _id);
@@ -802,8 +819,24 @@ void main() {
       expect(boxes('00000000000000b1'), 1);
       gate.complete();
       await nb.unfinishedIdleForTest;
-      expect(nb.unfinishedSaves.single.path, slow.path);
+      expect(_same(nb.unfinishedSaves.single.path), _same(slow.path));
     });
+  });
+
+  test('Keep both and Delete take the path in another spelling', () async {
+    page().writeAsStringSync(_old);
+    temp().writeAsStringSync(_more);
+    temp(at: _begun + 1).writeAsStringSync(_since);
+    final nb = await start();
+    nb.questioner = (_, _) async => true;
+    final listed = [for (final u in nb.unfinishedSaves) u.path];
+    expect(listed, hasLength(2));
+    expect(listed, isNot(contains(temp().path)));
+    expect(await nb.deleteUnfinishedSave(temp(at: _begun + 1).path), isTrue);
+    await nb.keepUnfinishedSave(temp().path);
+    expect(nb.unfinishedSaves, isEmpty);
+    expect(listed.map((p) => File(p).existsSync()), everyElement(isFalse));
+    expect(boxes('00000000000000b1'), 1);
   });
 
   test('Delete asks first, and deletes only that save', () async {
@@ -830,8 +863,8 @@ void main() {
 
   group('no actions, and nothing is removed,', () {
     Future<void> refused(Notebook nb, File file) async {
-      expect(nb.unfinishedSaves.map((u) => (u.path, u.canAct)), [
-        (file.path, false),
+      expect(nb.unfinishedSaves.map((u) => (_same(u.path), u.canAct)), [
+        (_same(file.path), false),
       ]);
       nb.questioner = (_, _) async => true;
       await expectLater(
@@ -955,9 +988,9 @@ void main() {
         root = await Directory.systemTemp.createTemp('noted_unfinished');
         final pages = await Directory('${root.path}/pages').create();
         File('${pages.path}/$_id.canvas').writeAsStringSync(_old);
-        kept = File('${pages.path}/$_id.canvas.${_begun + 60000000}-0.tmp')
+        kept = File('${pages.path}/./$_id.canvas.${_begun + 60000000}-0.tmp')
           ..writeAsStringSync(_since);
-        file = File('${pages.path}/$_id.canvas.$_begun-0.tmp')
+        file = File('${pages.path}/./$_id.canvas.$_begun-0.tmp')
           ..writeAsStringSync(_more);
         nb = Notebook(
           PageStore(pages),
@@ -983,14 +1016,18 @@ void main() {
       expect(find.text('"Plan"'), findsNWidgets(2));
       expect(find.textContaining('2023-11-1'), findsNWidgets(2));
       final when = nb.unfinishedSaves
-          .firstWhere((u) => u.path == file.path)
+          .firstWhere((u) => _same(u.path) == _same(file.path))
           .when;
+      // The path as it is listed, which the row's keys have.
+      String of(File f) => nb.unfinishedSaves
+          .firstWhere((u) => _same(u.path) == _same(f.path))
+          .path;
       expect(find.textContaining('only in the save'), findsNothing);
       expect(
-        find.byKey(ValueKey('unfinished-save-keep-${file.path}')),
+        find.byKey(ValueKey('unfinished-save-keep-${of(file)}')),
         findsOneWidget,
       );
-      await t.tap(find.byKey(ValueKey('unfinished-save-delete-${file.path}')));
+      await t.tap(find.byKey(ValueKey('unfinished-save-delete-${of(file)}')));
       await settle();
       expect(
         find.byKey(const ValueKey('trouble-question-deleteUnfinishedSave')),
@@ -1000,7 +1037,7 @@ void main() {
       await t.tap(find.byKey(const ValueKey('trouble-question-cancel')));
       await settle();
       expect(file.existsSync(), isTrue);
-      await t.tap(find.byKey(ValueKey('unfinished-save-delete-${file.path}')));
+      await t.tap(find.byKey(ValueKey('unfinished-save-delete-${of(file)}')));
       await settle();
       await t.tap(find.byKey(const ValueKey('trouble-question-yes')));
       await settle();
@@ -1010,7 +1047,7 @@ void main() {
       await settle();
       expect(file.existsSync(), isFalse);
       expect(find.textContaining('Unfinished save'), findsOneWidget);
-      await t.tap(find.byKey(ValueKey('unfinished-save-keep-${kept.path}')));
+      await t.tap(find.byKey(ValueKey('unfinished-save-keep-${of(kept)}')));
       for (var i = 0; i < 20 && nb.unfinishedSaves.isNotEmpty; i++) {
         await settle();
       }

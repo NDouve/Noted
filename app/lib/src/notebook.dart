@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
-import 'dart:collection' show MapBase;
+import 'dart:collection' show LinkedHashMap, LinkedHashSet, MapBase;
 import 'dart:convert' show jsonDecode, jsonEncode, utf8;
 import 'dart:io';
 import 'dart:math' show Random;
@@ -18383,16 +18383,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   });
 
   // Page temps found by the scans, and those listed (notebook_unfinished.dart).
-  final Set<String> _pageTemps = {};
-  final Set<String> _pageTempAsides = {};
-  final Set<String> _pageCopies = {};
-  final Map<String, _AheadTemp> _aheadTemps = {};
+  // By path; two spellings of one path are the same entry.
+  final Set<String> _pageTemps = _pathSet();
+  final Set<String> _pageTempAsides = _pathSet();
+  final Set<String> _pageCopies = _pathSet();
+  final Map<String, _AheadTemp> _aheadTemps = _pathMap();
 
   /// How long a page temp dated ahead of the clock stays as it is before it is
   /// taken for an unfinished save, and not for one another computer is making.
   @visibleForTesting
   Duration unfinishedAheadWait = const Duration(minutes: 1);
-  final Map<String, _SeenPage> _seenPages = {};
+  final Map<String, _SeenPage> _seenPages = _pathMap();
   List<_Unfinished> _unfinishedSaves = const [];
   final Map<String, Future<void>> _unfinishedRuns = {}, _unfinishedWaiting = {};
   final Set<Future<void>> _unfinishedLooks = {};
