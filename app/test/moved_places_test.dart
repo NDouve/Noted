@@ -326,11 +326,14 @@ void main() {
     final row = nb.unreadable.firstWhere((u) => samePath(u.path, moved.path) || samePath(u.path, first.path));
     final other = nb.otherVersion(row);
     expect(other?.text, anyOf('In Elsewhere. The one in Pages is shown.', 'In Pages. The one in Elsewhere is shown.'));
+    // A file with a conflict copy's name isn't shown before the page's own file.
+    final copy = suffix.isNotEmpty;
+    expect(nb.pageTitleOf(a), copy ? 'typed after the move' : 'old title');
     await nb.openOtherVersion(row);
     await nb.flush();
-    expect(nb.pageTitleOf(a), 'typed after the move');
+    expect(nb.pageTitleOf(a), copy ? 'old title' : 'typed after the move');
     // The other one is offered in turn, and neither file changed.
-    expect(nb.unreadable.where((u) => samePath(u.path, first.path)).map(nb.otherVersion), contains(isNotNull));
+    expect(nb.unreadable.where((u) => samePath(u.path, copy ? moved.path : first.path)).map(nb.otherVersion), contains(isNotNull));
     expect(moved.readAsStringSync(), text);
     expect(first.readAsStringSync(), contains('old title'));
     nb.dispose();

@@ -133,6 +133,7 @@ class TroubleWorld {
     Future<String?> Function()? pick,
     AppSettings? appSettings,
     Duration? settingsRetryFirst,
+    List<String> readOnlyRoots = const [],
   }) {
     final nb = Notebook(
       storeFor(pages),
@@ -149,6 +150,7 @@ class TroubleWorld {
       backoffFirst: backoffFirst,
       backoffMax: backoffMax,
       settings: appSettings,
+      readOnlyRoots: readOnlyRoots,
       settingsRetryFirst: settingsRetryFirst ?? const Duration(hours: 1),
     );
     opened.add(nb);
