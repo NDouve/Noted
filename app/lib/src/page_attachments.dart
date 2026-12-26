@@ -130,6 +130,8 @@ class PageAttachments extends ChangeNotifier
     bool Function()? readOnlyNow,
     this.mutate,
     this.requestDownload,
+    this.findElsewhere,
+    this.onStored,
     DateTime Function()? clock,
   }) : _storage = storage,
        _watch = watch,
@@ -181,6 +183,14 @@ class PageAttachments extends ChangeNotifier
       throw _Refused(_messageOf(e) ?? 'This page is read-only', pageFolder.path);
     }
   }
+
+  /// Looks for the file of this name, missing from [folder], where another file
+  /// of the page may have it, and copies it into [folder]. Whether it did.
+  final Future<bool> Function(String fileName)? findElsewhere;
+
+  /// Hears each file that was stored for a box, with its bytes: the page that
+  /// names it is not saved yet.
+  final void Function(String fileName, Uint8List bytes)? onStored;
 
   /// The folder that holds the page file.
   final Directory pageFolder;
@@ -626,6 +636,7 @@ class PageAttachments extends ChangeNotifier
       debugPrint('Keeping $name for recovery: $e');
       await into(r);
     }
+    onStored?.call(name, bytes);
     filesChanged();
   }
 
@@ -649,6 +660,11 @@ class PageAttachments extends ChangeNotifier
   }) async {
     _checks++;
     try {
+      final v = await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
+      final find = findElsewhere;
+      if (find == null || v.state == AttachmentState.ok || _disposed || _ro || !isAttachmentFileName(fileName)) return v;
+      if (_somethingAt(fileName) || !await find(fileName)) return v;
+      filesChanged();
       return await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
     } finally {
       _checks--;
@@ -745,6 +761,12 @@ class PageAttachments extends ChangeNotifier
       first ??= out;
     }
     return first ?? const VerifiedAttachment(AttachmentState.syncing);
+  }
+
+  // Whether anything is under [fileName] in the assets folder, downloaded or not.
+  bool _somethingAt(String fileName) {
+    final path = _in(folder, fileName).path;
+    return notDownloaded(path) || FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound;
   }
 
   // Where a folder file is looked for, in order.
