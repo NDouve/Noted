@@ -61,8 +61,11 @@ void main() {
     onChanged: (p) => saved.add(p),
   );
 
+  var window = const Size(1400, 900);
+  setUp(() => window = const Size(1400, 900));
+
   Future<void> show(WidgetTester t, Widget body) async {
-    t.view.physicalSize = const Size(1400, 900);
+    t.view.physicalSize = window;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(MaterialApp(localizationsDelegates: noteLocalizationsDelegates, home: Scaffold(body: body)));
@@ -144,6 +147,33 @@ void main() {
       await t.pump();
       expect(notice(), findsOneWidget);
     });
+  }
+
+  for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.mouse]) {
+    for (final (width, size) in const [('phone', Size(400, 800)), ('desktop', Size(1400, 900))]) {
+      for (final pen in [false, true]) {
+        testWidgets('as the notice says: Lock by ${kind.name}, $width, ${pen ? 'Select picked after the pen' : 'Select picked'}, then ink', (t) async {
+          window = size;
+          await open(t);
+          await click(t, const Offset(130, 140));
+          if (pen) canvas(t).tools.select(drawing.pen);
+          await t.pumpAndSettle();
+          await refuses(t, () => stroke(t, from: const Offset(150, 140)));
+          expect(find.textContaining('lock it first'), findsOneWidget);
+          // A picked tool takes every press on the page, one on Lock too.
+          canvas(t).tools.select(null);
+          await t.pumpAndSettle();
+          expect((Offset.zero & size).contains(t.getCenter(k('enc-lock'))), isTrue);
+          final before = bytes();
+          await t.tap(k('enc-lock'), kind: kind);
+          await t.pumpAndSettle();
+          expect((k('enc-unlock').evaluate().length, bytes()), (1, before));
+          await stroke(t, from: const Offset(150, 140));
+          expect(drawings(), hasLength(1));
+          await t.pumpAndSettle();
+        });
+      }
+    }
   }
 
   testWidgets('what was typed is in the box when the pen ends editing, and nothing of it in the notice', (t) async {
