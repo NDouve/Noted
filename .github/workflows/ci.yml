@@ -395,34 +395,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash packages/noted_connector/test/deploy/deploy_container.sh
 
-  connector-deploy-red:
-    name: red ${{ matrix.n }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [20]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - name: Red
-        run: |
-          cd packages/noted_connector
-          IFS='|' read -r step files change < <(sed -n '${{ matrix.n }}p' test/deploy/red.txt)
-          sed -i "$change" $files
-          git diff --stat
-          git -c user.name=ci -c user.email=ci@localhost commit -qam red
-          cd ../..
-          bash packages/noted_connector/test/deploy/deploy_container.sh > /tmp/out 2>&1 || true
-          echo "RED $step: $(grep -o '##\[error\].*\|::error.*\|NOTED_DEPLOY_CONTAINER_OK' /tmp/out | head -n 1)"
-          tail -n 40 /tmp/out | grep -v '^::'
-
   macos-build:
     name: macOS release build
     # Apple Silicon. When GitHub has no machine free it gives up after about
