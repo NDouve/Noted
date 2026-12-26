@@ -4,7 +4,6 @@
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -194,45 +193,56 @@ void main() {
   }
 
   for (final scale in [1.0, 2.0]) {
-    testWidgets('text at ${scale}x: what the closed-writes switch says of its save is whole, and in the box', (t) async {
-      t.platformDispatcher.textScaleFactorTestValue = scale;
-      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
-      final actions = await show(t);
-      final toggle = find.byKey(const ValueKey('steward-closed-switch'));
-      await t.ensureVisible(toggle);
-      await t.pumpAndSettle();
-      await t.tap(find.byType(Switch));
-      actions
-        ..saving = true
-        ..unsaved.notifyListeners();
-      await t.pumpAndSettle();
-      expect(find.descendant(of: toggle, matching: find.textContaining('Saving…')), findsOneWidget);
-      final box = t.getRect(find.byType(SingleChildScrollView));
-      expect(t.getRect(toggle).bottom, lessThanOrEqualTo(box.bottom));
-      final mark = find.byKey(const ValueKey('steward-closed-unsaved'));
-      for (final said in ['Not saved yet, so not in force.', 'In force here, not saved yet.']) {
-        actions
-          ..saving = false
-          ..unsaved.value = said;
+    for (final typing in [false, true]) {
+      testWidgets('text at ${scale}x, ${typing ? 'typing in the rules' : 'reading'}: what the closed-writes switch says of its save is beside it, and scrolls nothing', (t) async {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        final actions = await show(t);
+        final toggle = find.byKey(const ValueKey('steward-closed-switch'));
+        final rules = find.byKey(const ValueKey('steward-rules'));
+        double offset() => t.state<ScrollableState>(find.byType(Scrollable).first).position.pixels;
+        void say({bool saving = false, String? unsaved}) => actions
+          ..saving = saving
+          ..unsaved.value = unsaved
+          ..unsaved.notifyListeners();
+        if (typing) {
+          await t.tap(rules);
+          await t.enterText(rules, 'Keep');
+        } else {
+          await t.ensureVisible(toggle);
+        }
         await t.pumpAndSettle();
-        final r = t.getRect(mark);
-        expect(r.top >= box.top && r.bottom <= box.bottom, isTrue, reason: '$r in $box');
-        expect(t.renderObject<RenderParagraph>(find.descendant(of: mark, matching: find.byType(RichText))).didExceedMaxLines, isFalse);
-        expect(find.textContaining('Saving…'), findsNothing);
-      }
-      expect(t.takeException(), isNull);
-    });
-  }
+        final at = offset();
+        final knob = t.getRect(find.byType(Switch));
+        final field = t.getRect(rules);
 
-  testWidgets('the switch does not take the box away from the rules being typed', (t) async {
-    final actions = await show(t);
-    await t.tap(find.byKey(const ValueKey('steward-rules')));
-    await t.pumpAndSettle();
-    final at = t.getRect(find.byKey(const ValueKey('steward-rules')));
-    actions.unsaved.value = 'Not saved yet, so not in force.';
-    await t.pumpAndSettle();
-    expect(t.getRect(find.byKey(const ValueKey('steward-rules'))), at);
-  });
+        void beside(Finder mark) {
+          final r = t.getRect(mark);
+          expect(r.right, lessThanOrEqualTo(knob.left));
+          expect(r.top < knob.center.dy && r.bottom > knob.top, isTrue, reason: '$r beside $knob');
+          expect(offset(), at);
+          expect(t.getRect(find.byType(Switch)), knob);
+          expect(t.getRect(rules), field);
+        }
+
+        say(saving: true);
+        await t.pumpAndSettle();
+        beside(find.descendant(of: toggle, matching: find.text('Saving…')));
+        for (final said in ['Not saved yet, so not in force.', 'In force here, not saved yet.']) {
+          say(unsaved: said);
+          await t.pumpAndSettle();
+          beside(find.descendant(of: toggle, matching: find.text(said)));
+          expect(find.text('Saving…'), findsNothing);
+        }
+        if (typing) {
+          await t.enterText(rules, 'Keep it');
+          await t.pumpAndSettle();
+          expect(offset(), at);
+        }
+        expect(t.takeException(), isNull);
+      });
+    }
+  }
 
   testWidgets('a box whose settings moved to Binder settings shows only that', (t) async {
     await show(t, moved: 'Moved to Binder settings');

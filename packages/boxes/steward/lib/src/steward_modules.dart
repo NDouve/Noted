@@ -238,28 +238,6 @@ class _StewardBoxState extends State<_StewardBox> {
   /// changed only the settings.
   late String _arrived;
 
-  static const String _saving = 'Saving…';
-
-  // The closed-writes switch, and what was last said there of its save.
-  final GlobalKey _switch = GlobalKey();
-  String? _said;
-  bool _switched = false;
-  bool _inRules = false;
-
-  // Brings what the switch says of its save into sight when that changes, unless
-  // the user is in the rules by then.
-  void _sayUnsaved(String? unsaved) {
-    if (unsaved == _said) return;
-    _said = unsaved;
-    if (unsaved == null || (_inRules && !_switched)) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final at = _switch.currentContext;
-      final tile = at?.findRenderObject();
-      if (at == null || tile == null || !mounted) return;
-      Scrollable.maybeOf(at)?.position.ensureVisible(tile, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
-    });
-  }
-
   @override
   void initState() {
     super.initState();
@@ -338,8 +316,6 @@ class _StewardBoxState extends State<_StewardBox> {
           if (widget.editable && !widget.box.readOnly)
             Focus(
               onFocusChange: (has) {
-                _inRules = has;
-                if (has) _switched = false;
                 if (!has) _commitRules();
               },
               child: _history.wrap(
@@ -382,25 +358,21 @@ class _StewardBoxState extends State<_StewardBox> {
               builder: (context, _) {
                 final unsaved = actions.closedWritesUnsaved(widget.box.boxId);
                 final saving = actions.closedWritesSaving(widget.box.boxId);
-                _sayUnsaved(saving ? _saving : unsaved);
-                return KeyedSubtree(
-                  key: _switch,
+                // How it stands comes first, level with the switch: whoever sees
+                // the switch sees it, and nothing moves or scrolls when it appears.
+                return ListTileTheme.merge(
+                  titleAlignment: ListTileTitleAlignment.top,
                   child: SwitchListTile(
                     key: const ValueKey('steward-closed-switch'),
                     contentPadding: EdgeInsets.zero,
                     dense: true,
-                    title: Text.rich(
-                      TextSpan(
-                        text: 'Allow writes while Noted is closed',
-                        children: [
-                          if (saving)
-                            TextSpan(text: '  $_saving', style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
-                        ],
-                      ),
-                    ),
-                    subtitle: unsaved == null
-                        ? null
-                        : Semantics(
+                    title: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (saving)
+                          Text('Saving…', style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant))
+                        else if (unsaved != null)
+                          Semantics(
                             liveRegion: true,
                             child: Text(
                               unsaved,
@@ -408,11 +380,11 @@ class _StewardBoxState extends State<_StewardBox> {
                               style: text.bodySmall?.copyWith(fontWeight: FontWeight.w600),
                             ),
                           ),
+                        const Text('Allow writes while Noted is closed'),
+                      ],
+                    ),
                     value: d.closedWrites,
-                    onChanged: (v) {
-                      _switched = true;
-                      _run(context, () => actions.setClosedWrites(widget.box.boxId, v));
-                    },
+                    onChanged: (v) => _run(context, () => actions.setClosedWrites(widget.box.boxId, v)),
                   ),
                 );
               },
