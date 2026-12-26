@@ -7503,7 +7503,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (folded.isNotEmpty) {
           final last = folded.last.freshGen;
           for (var i = 0; i < mine.length; i++) {
-            if (mine[i].preexisting) mine[i] = _Rekey(p, mine[i].old, last, true);
+            // One that stayed apart from it has a generation of its own.
+            if (mine[i].preexisting && !rec.indexEntries.any((x) => x.gen == mine[i].freshGen)) mine[i] = _Rekey(p, mine[i].old, last, true);
           }
         }
         // Each copy is read back before anything is deleted.
@@ -18098,7 +18099,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final rec = _recovery;
       final carried = rec == null
           ? const <String>[]
-          : [for (final e in rec.indexEntries) if (e.pageId == pageId && _superseded.containsKey(e.gen)) e.gen];
+          : [for (final e in rec.indexEntries) if (e.pageId == pageId && _superseded.containsKey(e.gen) && !_ofOtherPage(e, loc)) e.gen];
       for (final g in carried) {
         _superseded[g] = out; // the published text moved on by this write alone
       }
@@ -19362,7 +19363,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         _wakeGiveBack(page.id);
         if (session != null) return _keepAsSession(rec, tx, folder, page, baseText, session, seq, entries);
-        return _keepAsClosed(rec, tx, folder, page, baseText, base, entries);
+        return _keepAsClosed(rec, tx, folder, page, baseText, base, entries, rekeyed: exactBase);
       });
     } on RecoveryRefused catch (e) {
       return KeepOutcome(KeepKind.refused, why: e.why);
@@ -20090,8 +20091,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     NotedPage page,
     String? baseText,
     NotedPage? basePage,
-    List<RecoveryEntry> entries,
-  ) async {
+    List<RecoveryEntry> entries, {
+    bool rekeyed = false,
+  }) async {
     final nb = basePage ?? (baseText == null ? null : _tryRead(baseText));
     var np = page;
     final sorted = [...entries]..sort((a, b) => a.time.compareTo(b.time));
@@ -20117,6 +20119,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           );
         }
         eb = r;
+      }
+      // The base of an entry that is re-keyed may be the page of the one before it, and in
+      // no file yet. Over that base, a page of both would lose what the other one added: two
+      // of different bases stay apart and are replayed in turn, as where they came from.
+      if (rekeyed && e.baseText != baseText) {
+        final apart = await tx.write(folder: folder, page: page, baseText: baseText, time: DateTime.now().toUtc(), freshSlot: true);
+        return KeepOutcome(KeepKind.kept, gen: apart.gen);
       }
       // Already in the writer's base: nothing to merge.
       if (nb != null && _editsIn(eb, e.page, nb)) continue;
@@ -20285,7 +20294,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Entries of this page that an earlier save (perhaps in an earlier opening of
     // the page) superseded and whose delete was kept: tracked by the page, not by
     // the session, so a later landed save refreshes their published text too.
-    final carried = rec == null ? const <String>[] : [for (final e in rec.indexEntries) if (e.pageId == saved.id && _superseded.containsKey(e.gen)) e.gen];
+    final loc = _locOfFolder(st.directory.path);
+    final carried = rec == null || loc == null
+        ? const <String>[]
+        : [for (final e in rec.indexEntries) if (e.pageId == saved.id && _superseded.containsKey(e.gen) && !_ofOtherPage(e, loc)) e.gen];
     if (rec != null && (carried.isNotEmpty || session.own.values.any((s) => s <= upTo))) {
       try {
         final back = await st.readText(saved.id);
@@ -20760,7 +20772,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // same edits (or the two would write the page at once), or whose landed entries are
   // still being let go (merged again, one would bring back what was removed after it).
   // Or because it was made over the page of an older entry that is still there and not
-  // marked on the disk, or not settled yet
+  // marked on the disk
   // ([_keepPublished]). If [e] went first, the older one, merged alone after a
   // restart, would bring back what [e] undid.
   bool _waitsItsTurn(RecoveryStore rec, RecoveryEntry e) {
@@ -20772,7 +20784,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           x.pageId == e.pageId &&
           x.folder == e.folder &&
           x.gen != e.gen &&
-          (x.landed == null || _landedText.containsKey(x.gen)) &&
+          x.landed == null &&
           x.consumed == null &&
           x.ai == null &&
           x.time.isBefore(e.time) &&
@@ -20853,7 +20865,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _retireSuperseded(RecoveryStore rec, RecoveryEntry e) async {
     try {
       final published = _superseded[e.gen];
-      if (published == null) return;
+      // Another binder's page can hold the same text: it is not the one that has the edits (0184).
+      if (published == null || _otherBinderOf(e) != null) return;
       // In the entry's folder, or where the page is listed now (a move doesn't
       // strand it). Tried again and again, so a folder that has stopped answering
       // is asked first: the read would block on it.
@@ -21821,7 +21834,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A non-matching entry in the target: nothing is merged into it unmarked.
       // The source waits where it is and is tried again by the backoff; once
       // that entry lands or goes, the page is re-keyed as an exact marked copy.
-      final there = rec.entriesFor(toFolder, id);
+      // A copy kept for its files alone holds no edit, and may stay for good.
+      final there = rec.entriesFor(toFolder, id).where((o) => !_isKeptCopy(o)).toList();
       if (there.isNotEmpty) {
         // Entries that are all held don't change by waiting: no backoff for them.
         if (!_disposed && !there.every(_isHeldAi)) _backoff.schedule();
@@ -21985,10 +21999,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final file = File(path);
     // Landed before and not settled yet (a read that kept failing, a write that
     // threw): not merged again, only settled.
-    final landed = _landedText[e.gen];
+    var landed = _landedText[e.gen];
     if (landed != null) {
-      final out = _movedOnBy(rec, e, landed.out);
-      final theirs = identical(out, landed.out) ? landed.theirs : null;
+      // Its turn comes once the newer one has landed, or is gone. Noted may have ended
+      // between the two marks.
+      while (true) {
+        final was = landed!.out;
+        final newer = _madeOver(rec, e, was, loc);
+        if (newer == null) break;
+        if (!_hasLanded(newer)) return _waits();
+        await _moveOlderOn(rec, newer, loc);
+        landed = _landedText[e.gen] ?? landed;
+        if (landed.out == was) break;
+      }
+      final (:out, :theirs, copyPath: _) = landed;
       final merged = _readForReplay(out, 'the page kept for $label');
       final left = theirs == null && pageFileText(mine, out) != out ? _editsLeft(base, mine, merged) : mine;
       return _settleLanded(rec, e, loc, st, path, _baseInDoubt(e, base, theirs), left, theirs, merged, out, label);
@@ -22127,6 +22151,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _landedText[e.gen] = (out: out, theirs: theirs, copyPath: null);
         _tellMerged(e, from, base, mine, theirs, merged);
         await _persistLanded(rec, e.gen);
+        await _moveOlderOn(rec, e, loc);
         await syncHook?.call('recover-published', path);
         return _settleLanded(rec, e, loc, st, path, from, mine, theirs, merged, out, label, repaired: repaired);
       }
@@ -22167,6 +22192,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _landedText[e.gen] = (out: back, theirs: theirs, copyPath: null);
       _tellMerged(e, from, base, mine, theirs, result);
       await _persistLanded(rec, e.gen);
+      await _moveOlderOn(rec, e, loc);
       if (!await _deleteEntry(rec, e, _pageHolds(path, back))) _retireKept(label);
       return true;
     }
@@ -22186,19 +22212,48 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await _persistLanded(rec, e.gen);
   }
 
-  // The text [out] that [e] landed in, or the page of the newer entries that were made
-  // over it: their edits come after those of [e], also when no write of them is known
-  // (after a restart).
-  String _movedOnBy(RecoveryStore rec, RecoveryEntry e, String out) {
-    if (e.ai != null || e.baseText == null) return out;
-    final later = [
-      for (final x in rec.entriesOfPage(e.pageId))
-        if (x.folder == e.folder && x.gen != e.gen && x.time.isAfter(e.time) && x.ai == null && x.consumed == null && !x.isDone && !_isKeptCopy(x)) x,
-    ]..sort((a, b) => a.time.compareTo(b.time));
-    for (final x in later) {
-      if (x.baseText == out && x.pageText != out) out = x.pageText;
+  // The newer entry that was made over the page text [out] that [e] landed in, or null.
+  RecoveryEntry? _madeOver(RecoveryStore rec, RecoveryEntry e, String out, String loc) => rec
+      .entriesOfPage(e.pageId)
+      .where(
+        (x) =>
+            x.gen != e.gen &&
+            x.time.isAfter(e.time) &&
+            x.baseText == out &&
+            x.pageText != out &&
+            x.ai == null &&
+            x.consumed == null &&
+            !x.isDone &&
+            !_unadoptable.contains(x.gen) &&
+            !_isKeptCopy(x) &&
+            !_ofOtherPage(x, loc),
+      )
+      .firstOrNull;
+
+  // Whether the edits of [e] have been in the page's file, as far as this session or the
+  // mark in the entry says.
+  bool _hasLanded(RecoveryEntry e) => e.landed != null || _landedText.containsKey(e.gen) || _superseded.containsKey(e.gen) || _savedAs.containsKey(e.gen);
+
+  // The edits of [e] are in the page: the older entries that it was made over are settled
+  // from its page from now on, or they would bring back what it removed. Only now, and
+  // written before [e] can go: while [e] is only kept, it may still be lost, and then the
+  // older one is all there is of what [e] removed.
+  Future<void> _moveOlderOn(RecoveryStore rec, RecoveryEntry e, String loc) async {
+    final over = e.baseText;
+    if (over == null || over == e.pageText || e.ai != null || _ofOtherPage(e, loc)) return;
+    for (final x in rec.entriesOfPage(e.pageId)) {
+      if (x.gen == e.gen || !x.time.isBefore(e.time) || x.ai != null || x.baseText == null || _ofOtherPage(x, loc)) continue;
+      final landed = _landedText[x.gen];
+      if (landed != null) {
+        if (landed.out != over || !_holdsAll(x, landed.theirs, over)) continue;
+      } else if (_superseded[x.gen] == over) {
+        _superseded.remove(x.gen);
+      } else {
+        continue;
+      }
+      _landedText[x.gen] = (out: e.pageText, theirs: null, copyPath: null);
+      await _persistLanded(rec, x.gen);
     }
-    return out;
   }
 
   // What is left of the edits [mine] made to [base] in [later], this device's page after
