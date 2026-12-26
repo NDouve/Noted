@@ -24,7 +24,8 @@ class DriveGate {
   /// How long a question may take before its folder is silent.
   Duration limit;
 
-  static Future<Object?> _typeOf(String folder) => FileSystemEntity.type(folder);
+  static Future<Object?> _typeOf(String folder) =>
+      FileSystemEntity.type(folder);
 
   final Map<String, _Question> _out = {};
   final Set<String> _heard = {};
@@ -34,7 +35,9 @@ class DriveGate {
   // The same folder under any spelling of its separators (and case, on Windows).
   static String _keyOf(String folder) {
     if (!Platform.isWindows) {
-      return folder.length > 1 && folder.endsWith('/') ? folder.substring(0, folder.length - 1) : folder;
+      return folder.length > 1 && folder.endsWith('/')
+          ? folder.substring(0, folder.length - 1)
+          : folder;
     }
     final p = folder.replaceAll(r'\', '/').toLowerCase();
     return p.length > 3 && p.endsWith('/') ? p.substring(0, p.length - 1) : p;
@@ -42,22 +45,31 @@ class DriveGate {
 
   /// True when [folder] answers within [limit]. False after that, at once while
   /// it is silent, and when the gate is disposed.
-  Future<bool> answers(String folder) => _disposed ? Future.value(false) : _ask(folder).inTime.future;
+  Future<bool> answers(String folder) =>
+      _disposed ? Future.value(false) : _ask(folder).inTime.future;
 
   /// Completes with true when [folder] answers, however late; with false when
   /// the gate is disposed first.
-  Future<bool> whenAnswered(String folder) => _disposed ? Future.value(false) : _ask(folder).answered.future;
+  Future<bool> whenAnswered(String folder) =>
+      _disposed ? Future.value(false) : _ask(folder).answered.future;
 
   /// Whether [folder] has a question that went unanswered for [limit].
   bool isSilent(String folder) => _out[_keyOf(folder)]?.silent ?? false;
 
   /// Whether [folder] has answered before and isn't silent now.
-  bool heardFrom(String folder) => _heard.contains(_keyOf(folder)) && !isSilent(folder);
+  bool heardFrom(String folder) =>
+      _heard.contains(_keyOf(folder)) && !isSilent(folder);
 
   /// Runs [look] once, when [folder] answers. A look already kept under [key]
   /// stays if its [rank] is higher; otherwise [look] takes its place. With
   /// [untilLeft] it also runs when the folder leaves the list (see [listed]).
-  void keep(String folder, String key, void Function() look, {int rank = 0, bool untilLeft = false}) {
+  void keep(
+    String folder,
+    String key,
+    void Function() look, {
+    int rank = 0,
+    bool untilLeft = false,
+  }) {
     if (_disposed || (_kept[key]?.rank ?? rank) > rank) return;
     _kept[key] = _Kept(_keyOf(folder), rank, untilLeft, look);
     _ask(folder);
@@ -96,12 +108,17 @@ class DriveGate {
       _run((k) => k.folder == key);
     }
 
-    unawaited(Future.sync(() => question(folder)).then(answered, onError: answered));
+    unawaited(
+      Future.sync(() => question(folder)).then(answered, onError: answered),
+    );
     return q;
   }
 
   void _run(bool Function(_Kept k) which) {
-    final looks = [for (final e in _kept.entries) if (which(e.value)) e];
+    final looks = [
+      for (final e in _kept.entries)
+        if (which(e.value)) e,
+    ];
     for (final e in looks) {
       _kept.remove(e.key);
     }
@@ -109,7 +126,9 @@ class DriveGate {
       try {
         e.value.look();
       } on Object catch (error) {
-        debugPrint('A look that waited for a folder failed: $error'); // the others still run
+        debugPrint(
+          'A look that waited for a folder failed: $error',
+        ); // the others still run
       }
     }
   }
