@@ -14,10 +14,12 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/export/export_dialogs.dart';
 import 'package:noted/src/export/export_flow.dart';
 import 'package:noted/src/import/convert.dart' show runInIsolate;
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
+import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -153,6 +155,21 @@ void main() {
   }
 
   File exported(String name) => File('${out.path}${Platform.pathSeparator}$name');
+
+  // 0245: the flow's CSV label is long, and a phone is narrow and short.
+  testWidgets('the format dialog shows a flow\'s formats whole on a narrow screen', (t) async {
+    t.view.physicalSize = const Size(320, 480);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final formats = FlowModule().exportFormats(FlowData.empty());
+    await t.pumpWidget(MaterialApp(home: ExportFormatDialog(boxLabel: 'Flow', formats: formats)));
+    expect(t.takeException(), isNull);
+    await t.ensureVisible(find.byKey(const ValueKey('export-format-text')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('export-format-text')));
+    await t.pump();
+    expect(t.takeException(), isNull);
+  });
 
   group('the File menu', () {
     testWidgets('has Export…, on only with exactly one box selected', (t) async {

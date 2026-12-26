@@ -34,6 +34,8 @@ class _ExportFormatDialogState extends State<ExportFormatDialog> {
     return AlertDialog(
       key: const ValueKey('export-dialog'),
       title: const Text('Export'),
+      // A format's label can run to several lines (a flow's CSV).
+      scrollable: true,
       content: SizedBox(
         width: 380,
         child: Column(
@@ -47,6 +49,7 @@ class _ExportFormatDialogState extends State<ExportFormatDialog> {
               ListTile(
                 key: ValueKey('export-format-${f.id}'),
                 dense: true,
+                contentPadding: EdgeInsets.zero,
                 leading: Icon(
                   _format == f ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
                 ),
