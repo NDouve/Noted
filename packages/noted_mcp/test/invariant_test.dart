@@ -497,7 +497,7 @@ void main() {
     expect(assign.hasMatch('x.nonLinkPublisher=f;'), isTrue);
     expect(assign.hasMatch('if (nonLinkPublisher == null) {}'), isFalse);
     final roots = [
-      for (final d in ['../noted_core/lib', '../noted_mcp/lib', '../noted_sync/lib', '../../app/lib'])
+      for (final d in ['../noted_core/lib', '../noted_mcp/lib', '../noted_connector/lib', '../noted_sync/lib', '../../app/lib'])
         if (Directory(d).existsSync()) Directory(d),
       if (Directory('../boxes').existsSync())
         for (final e in Directory('../boxes').listSync())

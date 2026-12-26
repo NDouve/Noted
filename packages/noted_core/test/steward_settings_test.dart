@@ -91,6 +91,36 @@ BoxRecord _recorded(BoxRecord b, String field) {
   return BoxRecord.tryRead(fields, fields.toRaw())!;
 }
 
+/// Counts what it decodes.
+class _CountingCodec extends BoxCodec<Object?> {
+  _CountingCodec([this.typeId = stewardBoxTypeId]);
+
+  var decoded = 0;
+
+  @override
+  final String typeId;
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  Object? create() => null;
+  @override
+  Object? decode(Object? json, int storedVersion) {
+    decoded++;
+    return json;
+  }
+
+  @override
+  Object? encode(Object? data) => data;
+  @override
+  String snapshotText(Object? data) => '';
+  @override
+  AiExposure aiExposure(Object? data) => const AiText('');
+}
+
 void main() {
   group('a recorded version with a field twice', () {
     final d = _boxData();
@@ -150,6 +180,74 @@ void main() {
       final foreign = _recorded(_stewardBox(d, id: 'f'), repeats.values.first);
       expect(of(_stewardBox(d), more: [foreign]), isA<StewardInBinder>());
       expect(of(_recorded(_stewardBox(d), '[{"at":5,"variant":{"text":"only here"}}]')), isA<StewardInBinder>());
+    });
+  });
+
+  // Invariants 2026-12-23, R-2.
+  group('a steward box marked encrypted, its data readable-looking', () {
+    final d = _boxData();
+    BoxRecord marked(BoxRecord b, String mark) {
+      final fields = b.fields.set('noted', b.noted.set(mark, const RawJson.trusted('true')).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    String entry(BoxRecord b, [String more = '']) => '{"node":${b.toRaw().text},"at":1$more}';
+    final other = _stewardBox(d.withRevoked([_k1]), rev: 'r2');
+    final boxes = {
+      for (final mark in ['encrypted', 'cipher']) ...{
+        'the box ($mark)': marked(_stewardBox(d), mark),
+        'a recorded version ($mark)': _recorded(_stewardBox(d), '[${entry(marked(other, mark))}]'),
+        'a version inside a recorded one ($mark)': _recorded(
+          _stewardBox(d),
+          '[${entry(_recorded(other, '[${entry(marked(other, mark))}]'))}]',
+        ),
+        'a recorded version with a field twice ($mark)': _recorded(_stewardBox(d), '[${entry(marked(other, mark), ',"at":1')}]'),
+      },
+      'a recorded version of an encrypted type': _recorded(
+        _stewardBox(d),
+        '[${entry(other).replaceFirst('"$stewardBoxTypeId"', '"noted.encrypted"')}]',
+      ),
+    };
+
+    for (final MapEntry(key: name, value: box) in boxes.entries) {
+      test('$name: none of it is decoded, and nothing is authorized', () {
+        final r = stewardBoxVersionsOf(box);
+        expect(r.versions, isEmpty);
+        expect(r.unreadable, isTrue);
+        final codec = _CountingCodec();
+        final codecs = CodecRegistry()..register(codec);
+        expect(codecs.resolve(_stewardBox(d)), isA<LiveBox>(), reason: 'the control');
+        expect(codec.decoded, 1);
+        final resolved = codecs.resolve(box);
+        expect(codec.decoded, 1, reason: 'never decoded');
+        expect((resolved as UnsupportedBox).reason, UnsupportedReason.unreadable);
+        for (final binder in [_migrated(d), _binder()]) {
+          for (final files in [
+            [_file(_page([box]))],
+            [_file(_page([_stewardBox(d)])), _file(_page([box]), path: 'p1-HOST.canvas')],
+          ]) {
+            final e = effectiveSteward(binder: binder, copies: const [], files: files);
+            expect(e, isA<StewardBlocked>(), reason: 'member: ${binder.hasStewardMember}');
+            expect((e as StewardBlocked).reason, stewardVersionRefusedText);
+          }
+        }
+      });
+    }
+
+    test('one whose type is off, or that is foreign, blocks nothing; other box types are resolved as before', () {
+      final box = boxes.values.first;
+      expect(
+        effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([box]), allowed: false)]),
+        isA<StewardInBinder>(),
+      );
+      final foreign = marked(_stewardBox(d, id: 'f'), 'encrypted');
+      expect(
+        effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([_stewardBox(d), foreign]))]),
+        isA<StewardInBinder>(),
+      );
+      final codec = _CountingCodec('noted.x');
+      final x = RawJson.trusted(box.toRaw().text.replaceFirst('"$stewardBoxTypeId"', '"noted.x"'));
+      expect((CodecRegistry()..register(codec)).resolve(readNode(x, fallbackId: 'stw') as BoxRecord), isA<LiveBox>());
     });
   });
 

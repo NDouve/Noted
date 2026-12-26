@@ -100,7 +100,7 @@ abstract interface class GrantStore {
 
 /// One binder folder's files as saved, read at one moment.
 final class BinderFolder {
-  BinderFolder(this.binderId, this.folderId, this.state, Map<String, List<int>?> files, {this.granted = true})
+  BinderFolder(this.binderId, this.folderId, this.state, Map<String, List<int>?> files, {this.granted = true, this.isElsewhere = false})
     : files = Map.unmodifiable(files);
 
   final String binderId;
@@ -110,6 +110,10 @@ final class BinderFolder {
   /// The files directly in the folder, by name; null for one that is there but
   /// can't be read (or isn't downloaded).
   final Map<String, List<int>?> files;
+
+  /// Whether [files] come from another folder than the one [folderId] names, since
+  /// the binder is there now. It is read, and nothing is filed to it.
+  final bool isElsewhere;
 
   /// False for another binder the connector serves: its files count when page
   /// ids with two copies are found, and nothing else of it is used.
@@ -121,10 +125,33 @@ abstract interface class FolderSource {
   /// The folder of each of [grants] (one that is gone as [FolderState.absent]),
   /// and every other binder the connector serves, not [BinderFolder.granted].
   /// A link in a folder is given as a file that can't be read.
+  ///
+  /// Throws a [StorageUnavailable] when the storage can't be reached and there is
+  /// nothing whole to answer from.
   Future<List<BinderFolder>> read(List<Grant> grants);
+}
+
+/// A [FolderSource] that may answer from an earlier copy of the storage.
+abstract interface class CopiedFolderSource implements FolderSource {
+  /// As [read], and what a reader has to know about the copy's age: null when
+  /// the folders were read now.
+  Future<({List<BinderFolder> folders, String? warning})> readCopy(List<Grant> grants);
+}
+
+/// Why there are no folders to answer from: [message] is a fixed sentence, told
+/// to the AI.
+final class StorageUnavailable implements Exception {
+  const StorageUnavailable(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'StorageUnavailable: $message';
 }
 
 /// Where a connector logs its calls, in the format of the local server's log.
 abstract interface class AuditSink {
-  Future<void> record(AiMcpLogEntry entry);
+  /// [binderId] is the binder that [entry]'s target was read from or is, or null
+  /// when nothing was reached.
+  Future<void> record(AiMcpLogEntry entry, {String? binderId});
 }

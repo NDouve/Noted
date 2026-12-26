@@ -969,10 +969,10 @@ class AiLinkAuthority {
   // The request's cutoff: its answer goes out this long before its deadline
   // (the link's `timings.deadline`, below the client's own limit), so the client
   // is still there to take it.
-  static const Duration _cutoffMargin = Duration(seconds: 5);
+  static const Duration cutoffMargin = Duration(seconds: 5);
 
   // A queued question is not shown with less than this left to its request's cutoff.
-  static const Duration _minShown = Duration(seconds: 1);
+  static const Duration minShown = Duration(seconds: 1);
 
   // A steward's request for Writer codes (0108, 0115): the boxes are checked,
   // the user is asked once for all of them, and on Allow each box is issued in
@@ -1010,7 +1010,7 @@ class AiLinkAuthority {
       if (!cut.isCompleted) cut.complete();
     }
 
-    final until = deadline.subtract(_cutoffMargin).difference(DateTime.now());
+    final until = deadline.subtract(cutoffMargin).difference(DateTime.now());
     Timer? timer;
     if (until <= Duration.zero) {
       giveUp();
@@ -1075,7 +1075,7 @@ class AiLinkAuthority {
           autoCommitName: _cleanField(p.boxName).isEmpty ? 'empty' : _cleanField(p.boxName, ellipsis: true),
           autoCommitLevel: StewardLevel.organize,
           cut: cut.future,
-          cutoffAt: deadline.subtract(_cutoffMargin),
+          cutoffAt: deadline.subtract(cutoffMargin),
           shown: shown,
         );
         if (confirmed == _Answer.cut || abandoned) return;
@@ -1123,7 +1123,7 @@ class AiLinkAuthority {
         stewardBinder: hit.binderTitle,
         writerCodes: rows,
         cut: cut.future,
-        cutoffAt: deadline.subtract(_cutoffMargin),
+        cutoffAt: deadline.subtract(cutoffMargin),
         shown: shown,
       );
       if (answer == _Answer.cut) return; // abandoned: no cooldown, nothing decided
@@ -1969,7 +1969,7 @@ class AiLinkAuthority {
       return isCut ? _Answer.cut : _Answer.noTime;
     }
     // A request cut off in under a second: a question would only flash up.
-    bool tooLate() => cutoffAt != null && cutoffAt.difference(DateTime.now()) < _minShown;
+    bool tooLate() => cutoffAt != null && cutoffAt.difference(DateTime.now()) < minShown;
     if (isCut || tooLate()) {
       gate.complete();
       return _Answer.cut;

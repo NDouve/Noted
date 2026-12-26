@@ -424,7 +424,7 @@ void main() {
       nb.current!.insertBox(_box('extra', _doc([_para('unsaved')])).withBounds(const Bounds(400, 400, 100, 50)));
       Object? error;
       unawaited(nb.aiMerge!.ask(pageId, 'n1').then((_) {}, onError: (Object e) => error = e));
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await until(() => error != null, what: 'the ask to fail');
       expect(error, isA<AiMergeException>());
       expect(await link(list(pageCode)), isA<AiLinkMerges>().having((m) => m.items, 'items', isEmpty));
     });
@@ -436,7 +436,7 @@ void main() {
       await nb.flush(); // the failure happens here, before any request
       Object? error;
       unawaited(nb.aiMerge!.ask(pageId, 'n1').then((_) {}, onError: (Object e) => error = e));
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await until(() => error != null, what: 'the ask to fail');
       expect(error, isA<AiMergeException>());
       expect(await link(list(pageCode)), isA<AiLinkMerges>().having((m) => m.items, 'items', isEmpty));
       // The disk comes back: the bar's Retry saves the screen, and a request goes through.

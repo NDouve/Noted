@@ -235,6 +235,8 @@ void main() {
     test('open page: a user title edit lands first, the write is refused and the user\'s title stays', () async {
       final r = await queued({'page_id': page, 'box_id': box, 'ops': rename}, () => userRenames('User title'));
       expect(r.ok, isFalse, reason: '$r');
+      // The title isn't saved yet: the answer doesn't tell it (review 2026-12-25, steward R-1).
+      expect((r as AiLinkError).message, 'Item expectation failed.');
       expect(flowIn(nb, page, box).itemsById['s1']!.title, 'User title');
     });
 

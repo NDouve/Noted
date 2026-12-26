@@ -352,6 +352,28 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  connector-container:
+    name: Container of the remote connector
+    # Builds the image of packages/noted_connector and runs a client against it with
+    # no network and a fake Microsoft. The image isn't published.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Get dependencies (workspace root)
+        shell: bash
+        run: bash .github/scripts/retry.sh flutter pub get
+
+      - name: Build the image and run the client
+        run: bash .github/scripts/connector_container.sh
+
   android-build:
     name: Android release build
     # Debug-signed: no release key is configured, so Flutter's template signs

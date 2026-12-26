@@ -247,7 +247,7 @@ dart compile exe packages\noted_mcp\bin\noted_mcp.dart -o noted_mcp.exe
 
 ## Steward tools (server 0.9.0)
 
-A binder's steward (0239) uses its Organize code, issued from the binder's steward box. Every tool needs it as `code`.
+A binder's steward (0239) uses its Organize code, issued from the binder's steward box. Every tool needs it as `code`. A steward box marked encrypted, or one with a recorded version so marked, is never decoded: while Noted is closed its own codes answer `bad_code`, and a code in the binder file it was moved to answers `busy` (`steward_info` says why).
 
 Each box gives each steward a level, set in the box's menu ("Steward: Read / Write / Organize"): Read by default, Organize in a box the steward made. Write adds and changes content; Organize also reorders and restructures inside the box and moves or resizes the box. No level deletes anything. A level loosened on another computer is asked about on this one before it is used (`pending_approval` while Noted is closed).
 
@@ -273,7 +273,7 @@ A flow box is laid out by Noted: send items, links, lanes (groups) and an option
 
 In a tracker (a flow box with a `tracker` member) `edit_box` also takes `propose {reason, ops}`: the ops are not applied but filed as a proposal in the binder file (Write; one `propose` per call; at most 50 open ones per binder, 64 KiB each; no removal and no exit confirmation). The answer holds the proposal's `proposal` id, and the same ops filed again answer the same id. The user approves or rejects it in Noted. With Noted closed `propose` is refused: "Open Noted to file a proposal, or add an inbox entry (add_inbox_entry)." Reading a tracker (`read_box`, `read_page`) lists its open proposals and those decided in the last 30 days with their state (open, out of date, applied, rejected) and, for out of date, why; `steward_info` counts them (`proposals`). Both read the binder file and its copies, work with Noted running or closed, and show nothing for a box the reader may not read; proposal text goes through the same link filter as the box text.
 
-Flow ops are at most 1 MiB. A malformed list, an id in use or an `expect` that no longer holds is `bad_request`; a level too low is `not_permitted`, naming the level needed. A retry that answers "id in use" means the earlier call landed. While Noted runs, flow writes go over the link as `create_flow_box` and `edit_flow_box`; an app without them answers that it doesn't know the op, and the server says Noted is older.
+Flow ops are at most 1 MiB. A malformed list, an id in use or an `expect` that no longer holds is `bad_request`; a level too low is `not_permitted`, naming the level needed. Neither says what the box holds: "Item expectation failed.", "Status expectation failed." and "Flow expectation failed." name no value (read the box again). A retry that answers "id in use" means the earlier call landed. While Noted runs, flow writes go over the link as `create_flow_box` and `edit_flow_box`; an app without them answers that it doesn't know the op, and the server says Noted is older.
 
 While Noted runs, the app decides and saves. While Noted is closed, the server checks the code against the steward box and the local approval and writes only when the steward box allows closed writes and the code was approved under that setting; otherwise the answer is `pending_approval`.
 
@@ -288,3 +288,97 @@ A user saves a code in Noted under a name (an alias); the AI passes the name as 
 - **The server only reads.** It resolves `code_alias` in one place, before the tool runs, retrying sharing violations for up to 1 s. Given both `code` and `code_alias`, the call is `bad_request`. A wrong-typed `code`, `code_alias` or `alias` is refused with a fixed text. An alias that resolves to nothing is replaced by a fresh well-formed code nobody holds, so the answer looks like a revoked code, and a name is never echoed or logged. When the call used an alias, an `expired` answer reads as `bad_code`. `bad_code` says: "The code or alias is not valid: it may be mistyped, revoked or expired. Ask the user to check it in Noted. Don't ask for a code in the chat."
 - **Saving and removing** are in Noted: "Save for a local AI as..." beside each new code, and Remove beside each saved name in the connections lists. Revoking or retiring a code removes its aliases.
 - **`request_writer_code`** names an `alias` for each box (required). The code never crosses the link: Noted saves it under the alias and the answer holds `alias`, to be passed as `code_alias`. The app lists `alias1` in its handshake `features`. A new server with an older app refuses the request and sends nothing ("Update Noted"); an older server with this app sends no alias and is refused ("Update the AI server"). If the alias can't be saved, Noted revokes the new code with a page write of its own and says so; if that fails too, the answer says a code nobody holds is left, to revoke in Noted.
+
+## The remote connector (`noted_connector`)
+
+`packages/noted_connector` is a second executable, for an AI that isn't on this computer, such as Claude on the web. It serves `list_pages`, `read_page`, `read_box`, `search` and `file_to_inbox` over HTTP (Streamable HTTP, 2025-11-25) behind OAuth, from binder folders in one folder of its computer or on OneDrive. It takes no codes and has no steward tools. `noted_mcp` is unchanged by it and never reaches it.
+
+**What an AI sees.** Pages that are Open or Privileged in effect, in the binders its connection was given; no code is asked for. Guarded pages and locked binders are never served.
+
+**Copies and folders that can't be read.** A page that more than one folder holds is given to no AI, and a folder counts for this even when its binder file is missing, not downloaded or not readable for now. Such a folder serves nothing itself. A folder that can't be listed may hold a copy of any page, so meanwhile no page is given: `list_pages` answers `ok` with none. An answer comes from one state of all the folders: they are read until two passes over all of them in a row are the same. Folders that never hold still answer `unavailable`. Two folders or two files with one name, and a page file with a backslash in its name, answer `storage_unavailable`. Meanwhile no binder can be allowed. A file that isn't downloaded is never fetched.
+
+When two folders hold one binder, each connection keeps the one it was allowed in. A permission whose folder is gone gives nothing while several others hold the binder, and that connection then gets no page of any binder. While setup can't tell which of several folders a new permission is for, it names them and where each connection has the binder, and no other connection can be allowed it until one folder is left. The consent page allows no connection while such a permission is among those that new connections get. A permission for a folder whose binder file can't be read gives nothing until it can. A project phrase can be set as long as one of the folders can be read.
+
+**Filing** works for binders on a personal OneDrive, when the server is started with `--onedrive-filing`: see [Filing on OneDrive](#filing-on-onedrive). Otherwise no binder file is written, and `file_to_inbox` answers `not_filed` with the reason: for a binder folder of this computer, a work or school account, and without that option. The one exception is an `entry_id` that was filed to OneDrive before filing was switched off: it still answers `already_filed`, or `unknown` while it isn't known whether it landed. The AI's instructions, setup and the consent page say what this server can do now, apart from what you allowed.
+
+### Starting it
+
+```powershell
+dart compile exe packages\noted_connector\bin\noted_connector.dart -o noted_connector.exe
+noted_connector init --data-dir DIR
+noted_connector --data-dir DIR --binder-root DIR --public-origin https://noted.example.com [--listen 127.0.0.1] [--port 8787]
+noted_connector --data-dir DIR --storage onedrive --public-origin https://noted.example.com [--onedrive-filing]   # NOTED_MS_CLIENT_ID is set
+noted_connector health [--port 8787]
+```
+
+- `init` makes the data folder and prints the owner key once. The connector keeps only its hash. `replace-owner` prints a new one and ends the owner's sessions; connections stay. Both need the server stopped. `init` takes a new or empty folder.
+- It speaks plain HTTP and listens on this computer only unless told otherwise. A tunnel or a proxy with a certificate gives it its public address and must pass the `Host` header on: another `Host` gets 421.
+- The data folder holds the connections, the hashes and the access log. It must be outside the binder folder and can't be a binder's folder or in one; a folder that isn't right is refused before anything is made in it, the lock included. On macOS and Linux the connector makes it for its owner only (0700, files 0600) and refuses to start when others can open it. On Windows the rights of the folder above apply, so keep it in your user profile. The start says which folder it uses.
+- One server at a time uses a data folder. A start stops when the disk doesn't keep a second one out, as some network disks don't. `health` ends with 0 when a server on this computer answers.
+- A stop takes no new request and saves no further change, gives the running ones a moment to end, then lets the data folder go. A filing it cuts off is settled when the AI calls again with the same `entry_id`.
+
+### Setting it up
+
+At `/setup`, signed in with the owner key (30 minutes): choose the storage, what each binder gives new connections (nothing, read, or read and file), and optionally a project phrase per binder, with what a chat without it gets. Each connection can be given more or less, renamed or revoked. What takes access away is confirmed in a second step that says what stops. A change holds from the connection's next call; an answer or a filing that was under way when access was taken back is not given or written. Setup says when all pages of a binder are Guarded.
+
+In Claude, add a custom connector with the address `https://noted.example.com/mcp`. The consent page shows who asks, who confirmed the name, where the answer goes, when it was asked and what the AI gets. Allow only what you started yourself, just now: someone could send you a link that began in their own Claude account. That such an answer isn't accepted there is up to Claude, which checks the `state` it gave out.
+
+Claude's own callback and callbacks on this computer (Claude Code) are allowed; another app's callback address is added in setup.
+
+### Binders on OneDrive
+
+The server needs an app registration of your own at Microsoft, for personal and work accounts, with public client flows allowed. Its id goes in `NOTED_MS_CLIENT_ID`; there is no app secret.
+
+In setup, choose OneDrive as the storage, sign in, then choose the binder folders. The sign-in shows a code to enter at Microsoft's page, on any device. The refresh token is stored in the data folder, each new one on disk before the old one is dropped. A work or school account can be read, but nothing will be filed there.
+
+**Keep the data folder and its backups private.** Anyone who can open it can read the copies. With the sign-in in it they can also read, change and delete everything in this OneDrive, whether filing is on or off.
+
+- **The copy.** The chosen folders are copied to `cache` in the data folder: the binder files and pages, never attachments. All of them are copied, whatever connections were given, because a page that is in two folders must be known. A copy of a page in a folder that isn't chosen isn't seen: a restriction set only there doesn't hold here. The server's copy takes twice the size of the binder's page files on the disk. Nothing in it is written back to OneDrive.
+- **A call** first asks OneDrive for changes and waits at most three minutes. A page that got a restriction on OneDrive is read no more from then on.
+- **Out of reach.** The answer comes from the copy, however old, and says when it was made and that later changes, new restrictions included, aren't in it. A copy whose last round didn't finish is never served: the call answers `storage_unavailable`. So does every call while Microsoft takes no sign-in, until the owner signs in again.
+- **Refused.** When Microsoft refuses to list a chosen folder, or the sign-in for it, every call answers `storage_unavailable`, also offline and after a restart, until a later listing of that folder for its copy: the others may hold a copy of a page that is restricted in it. A refusal met while filing counts too, and ends the calls that run. Too many requests, a fault at Microsoft and no network aren't refusals. The refusal is written beside the folder's copy as soon as Microsoft's answer is here; when that can't be done (a full disk), the copy is deleted instead. When neither can be done, nothing is served while the server runs, and each refresh tries both again. The refusal is then known only until a restart: a server doesn't start in a data folder it can't write, but one that starts and still can't reach OneDrive serves the old copy, with its age.
+- **Several folders** are read as they were at one moment. A folder counts as unchanged between two looks only when OneDrive names no item in it, not even a removed one. A page that passes through a folder in between without OneDrive ever naming it isn't noticed.
+- **Removed on OneDrive, removed here**, however many at once: the server has nobody to ask.
+- **Sign-out**, another account, or a folder that isn't chosen any more ends what is served from it at once, then deletes its copy. Only files the server made are deleted; anything else stays and is named in setup. Another account starts with no folders, permissions or project phrases, and so does another storage; the same account signed in again goes on with its own.
+
+### Filing on OneDrive
+
+`--onedrive-filing` is off by default, because Microsoft doesn't document every answer it relies on. Check them on your account first, from `packages/noted_connector`, with a scratch folder that has no `Inbox.md`: `dart run tool/graph_probe.dart "FOLDER"`. It asks you to sign in and writes only that folder's `Inbox.md`, over nothing but its own. It can't delete a file, so near the end it asks you to delete and rename that one by hand. It stops at the first check that fails: leave filing off then.
+
+- **What is written.** Only the `Inbox.md` directly in the folder of a binder the connection may file to. Each filing reads it from OneDrive, adds one entry and replaces it only if it is still the version that was read, up to five times. A missing one is made first. Copies of it are never touched, and don't stop a filing.
+- **What is left alone**, with `not_filed`: an `Inbox.md` that isn't the binder's inbox (no header, and not chosen in Noted), of a newer Noted, not UTF-8, full (16 MB), not a file, or named in other case.
+- **The answers.** `filed` and `already_filed` are given only after the entry was seen in the file or its receipt says so. `not_filed` means nothing of it was or will be written. `unknown` means it may have been: the AI calls again with the same `entry_id`, which adds nothing twice. An entry that isn't in a file others have changed since stays `unknown`, and the user looks.
+- **Access that is taken back** (a revoked connection, a removed binder, sign-out, another account) holds until the last request, the one that changes the inbox, is sent.
+- **A binder that moved.** Each permission, and each default for new connections, is for the folder the binder was in when the owner gave it. A connection files only there. Where the binder is read from another chosen folder, that connection only reads, until the owner allows filing for it there. A new default changes no connection. Setup and the consent page name both folders.
+- **Right before the commit** the server reads the folder's binder file on OneDrive once more. Unless it is the one the call was decided by, byte for byte, nothing is written. No condition can span two files: a change to the binder file in the moment between that look and the commit isn't noticed.
+- **Out of reach**, nothing is filed: restrictions made meanwhile can't be known.
+- **Receipts.** The data folder keeps one per filing until its connection is revoked. A receipt has the entry's text only while the outcome is open, but the text stays on the disk longer, with no fixed end. The first start after the filing moves the journal's old rows to `state.v1.previous.jsonl`; that file is replaced only by a start that follows another change, so without one it stays. A damaged journal that was kept (`state.v1.damaged-1.jsonl` and so on) is never deleted. Revoking the connection removes the receipt, not these.
+
+### In a container
+
+For Linux x64. No image is published; build it from the root of the repository:
+
+```sh
+docker build --platform linux/amd64 -f packages/noted_connector/Dockerfile -t noted_connector .
+docker volume create noted-data
+docker run --rm -v noted-data:/data noted_connector init --data-dir /data
+docker run -d --name noted --restart unless-stopped --stop-timeout 30 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m \
+  -v noted-data:/data -p 127.0.0.1:8787:8787 -e NOTED_MS_CLIENT_ID=ID \
+  noted_connector --data-dir /data --storage onedrive --public-origin https://noted.example.com --listen 0.0.0.0
+```
+
+`--onedrive-filing` goes at the end.
+
+It runs as user 10001, who owns the volume, and has no shell. The volume holds the connections, the refresh token and the copies in the clear. Whoever has it or a backup of it can read, change and delete everything in this OneDrive: keep it on a disk of the computer, and don't share it. For `replace-owner`, stop the container and run it as `init` above.
+
+### How it protects itself
+- **Tokens.** An access token lasts an hour, a code five minutes and one use. PKCE (S256) and the `resource` are required. A refresh gives a new pair; repeating the last refresh gives the same pair, and using an older one ends the connection's tokens. Only hashes are stored.
+- **The journal.** Every change is a row in a hash chain, flushed before it counts. A start repairs only what was never confirmed (one torn last line) and keeps the damaged file; anything else that doesn't fit stops the start and changes nothing, not even that line. A store of the older format, whose permissions named no folder of their own, is refused and left as it is: start with a new data folder.
+- **Microsoft.** With OneDrive it contacts `login.microsoftonline.com` and `graph.microsoft.com`, and without a token the addresses Graph gives for a file's content. Only the first gets the refresh token, and only the second the access token. The sign-in allows writing any file; the server sends no other write than those of an `Inbox.md`, and never repeats one by itself.
+- **The other address it contacts** is a client's metadata address: HTTPS, public addresses only, all checked and then connected to in turn without asking the name again, no redirects, 64 KiB, 5 seconds.
+- **The access log** (`access-log.jsonl`) has the time, connection, tool, binder and outcome of each tool call, refused ones too, never what was sent, a page's text, a phrase or a token. The binder is the one that was read. A call that can't be logged gives nothing.
+- **Project phrases** are worked out two at a time, connections taking turns; nothing is refused for coming often.
+- **A long answer** is cut to what Claude takes and names the boxes that are cut or missing, to be read with `read_box`. The rest of a single box that is too long can't be read here.
+
+Tests, in `packages/noted_connector/test`: `client_test.dart` runs a client from its first 401 to a filing and through a restart, `security_test.dart` the races and the search for secrets in every output, `invariant_test.dart` pins which library may open a socket or write a file, and `onedrive_test.dart` and `filing_test.dart` run against a fake Microsoft. `.github/scripts/connector_container.sh`, a CI job, runs `container_client.dart` against the container without a network.

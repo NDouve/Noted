@@ -43,8 +43,8 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0004 — One text editor component: appflowy_editor
 - **Date:** 2026-10-24
-- **Status:** Active
-- **Decision:** `appflowy_editor` is the editor inside every box that holds text.
+- **Status:** Active, amended by 0269 and 0282 (code and text file boxes)
+- **Decision:** `appflowy_editor` is the editor inside every box that holds text, except code and text file boxes, which use `re_editor` (`code_block_test.dart` and `text_file_test.dart` find its `CodeEditor`).
 - **Rationale:**
   - Supports multiple independent instances, focus switching, auto-expanding and fixed-height modes, and tables.
   - Dual-licensed AGPL-3.0 / MPL-2.0, and the MPL option fits 0021.
@@ -1530,7 +1530,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0108 — Per-box AI codes and their safeguards
 - **Date:** 2026-11-01
-- **Status:** Active, amended by 0115 (approval per code, not per session) and 0117 (Writer permissions, closed-app writes) and 0123 (revoked codes keep their history) (approved by the maintainer; supersedes 0105 and the owner and *Connected AI* parts of 0104); approval wording amended by 0225. Extended by 0264.
+- **Status:** Active, amended by 0115 (approval per code, not per session) and 0117 (Writer permissions, closed-app writes) and 0123 (revoked codes keep their history) (approved by the maintainer; supersedes 0105 and the owner and *Connected AI* parts of 0104); approval wording amended by 0225. Extended by 0264. "Storage" amended by 0239 and 0249: a box's codes and Writer settings are kept in its record in the page file and sync with it; `ai-access.json` keeps this computer's approvals and last use, and an older build's codes and Writer settings until they are moved (`box_settings_in_document_test.dart`, "a code is issued into the box record, shown once saved, and survives a reload", "migration: an older build's codes move into the box on open; an approved code needs no new question" and "an approval on machine A does not approve the code on machine B"). "Migration": keeping `aiConnections` as written is superseded by 0119, which removes it at the next save (`settings_ai_connections_kept_test.dart`)
 - **Decision:**
   - **Rules live in the AI box.** Page and binder settings never govern what happens inside an AI box. An AI box is reachable through its own codes whatever its page's AI access (0109).
   - **Connecting:** in an AI box, *Connect a chat* → *Writer* or *Reader* → a label the user types (for example "Feedback – work chat") and an optional expiry (none, 1, 7 or 30 days). Noted shows the code once, titled "Code for <label>", with *Copy*; the dialog can't be dismissed by accident while the code shows, nor while it is being issued.
@@ -1658,7 +1658,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0117 — Writer permissions and writes while Noted is closed
 - **Date:** 2026-11-01
-- **Status:** Active (approved by the maintainer; amends 0104 and 0108; Box API 0.10 approved by the maintainer); write eligibility amended by 0128; how it writes amended by 0131; Noted starting during a write amended by 0144; authorization at publish amended by 0229; which boxes refuse a write amended by 0307
+- **Status:** Active (approved by the maintainer; amends 0104 and 0108; Box API 0.10 approved by the maintainer); write eligibility amended by 0128; how it writes amended by 0131; Noted starting during a write amended by 0144; authorization at publish amended by 0229; which boxes refuse a write amended by 0307; isolates that work out a project phrase allowed by 0309; where the Writer permission and the closed-writes setting are stored amended by 0239 and 0249: in the box's record in the page file; `ai-access.json` holds them only for a box whose older entries have not been moved (`box_settings_in_document_test.dart`, "reload equivalence: issue, revoke and a settings change read back the same in a fresh notebook")
 - **Decision:**
   - **Writer permission** per AI box, chosen in its connections panel: **Append only** (default), **Edit** (append, and change its own AI-written text), **Full** (also replace the whole box, and replacing with nothing empties it). Stored locally as `"writerPermission"` per box in `ai-access.json`; absent or unknown reads as Append only. The app enforces it on link writes, before any question and again just before applying; `noted_mcp` enforces it on closed-app writes. A mode it doesn't allow answers `not_permitted`.
   - **Modes** on the wire and in `write_box`: `append`, `replace_ai`, `replace`. **Box API 0.10:** `AiWriteMode.replaceAiText` removes every block whose AI mark still matches it (0104) and puts the new blocks where the first such run was (or at the end), keeping every user-written block in place byte for byte. Because the mark survives bold, a to-do tick or a level change, Edit can replace such a block; once the user changes a block's words or type it is theirs. The panel says so.
@@ -2673,7 +2673,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0190 — iCloud Drive: files not downloaded yet, folder access on Apple devices, and iCloud versions
 - **Date:** 2026-11-23
-- **Status:** Active (the build team (PM), run 2026-11-23-01, steps 3, 5, 6 and 7 of the reviewed note `2026-11-15-01-cloud-parity` revision 5.5, under 0182 and 0185; the `@Native` wording of the server's dataless check is the maintainer's answer of 2026-11-23); amends 0129; reading a file that may not be downloaded, iCloud versions and conflict-copy retries amended by 0194; attachments and Apple moves amended by 0196
+- **Status:** Active (the build team (PM), run 2026-11-23-01, steps 3, 5, 6 and 7 of the reviewed note `2026-11-15-01-cloud-parity` revision 5.5, under 0182 and 0185; the `@Native` wording of the server's dataless check is the maintainer's answer of 2026-11-23); amends 0129; reading a file that may not be downloaded, iCloud versions and conflict-copy retries amended by 0194; attachments and Apple moves amended by 0196; `dart:ffi` in the connector added by 0310
 - **Decision:**
   - **Not downloaded (dataless).** On Apple devices a file the system has evicted (`SF_DATALESS`), or a name with only its `.<name>.icloud` stub, is never read, parsed, taken for absent or deleted. It is listed "Still downloading" and its download is requested at open and on each change. A save over it keeps the edit as the page's recovery generation and saves again when the file changes; a kept edit replayed at launch waits the same way. A page whose own file is only a stub is still the page: conflict and recovered copies beside it, and copies of those, wait for it and merge when it arrives. The checked primitives answer busy for it, and also for a present file with a stub beside it, before anything moves. A stubbed name counts as taken.
   - **The MCP server** applies the same rule with no iCloud case: a not-downloaded page counts by the ids in its name, or as unknown, so the server refuses more, never less, and writes nothing new. Its storage files are exactly the exclusive publisher, the checked drop, the coordination hook and the dataless check; `dart:ffi` is imported only by the publisher and the dataless check, whose native calls are exactly the `@Native` leaf functions `lstat` and `lstat$INODE64`, with no allocator.
@@ -2725,7 +2725,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0194 — Reading a stored file that may not be downloaded; iCloud version temps; new iCloud versions; conflict-copy retries
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-25-01, from the reviewed notes `2026-11-25-01-t3a-evicted-reads`, `2026-11-25-01-t3c-resolve-keep` and `2026-11-24-01-t2b-icloud-new-versions`); amends 0190; an open page's own conflict-copy file amended by 0200; conflict-copy retries amended by 0208 and 0228; a preview's reopen on a busy file amended by 0231
+- **Status:** Active (the build team (PM), run 2026-11-25-01, from the reviewed notes `2026-11-25-01-t3a-evicted-reads`, `2026-11-25-01-t3c-resolve-keep` and `2026-11-24-01-t2b-icloud-new-versions`); amends 0190; an open page's own conflict-copy file amended by 0200; conflict-copy retries amended by 0208 and 0228; a preview's reopen on a busy file amended by 0231; the connector's reads added by 0310
 - **Decision:**
   - **One guarded read (amends 0190's "never read").** The app and the core read a page, binder, template, recovery or attachment file only through `readStored` / `openStoredRead` / `openStoredFile` (`noted_core/lib/src/storage/stored_read.dart`). Each checks first, with metadata only, that the file is downloaded. The answer is the bytes, *not downloaded* (the file's download is asked for, and nothing is read), *missing* (no file and no stub), or a failure. No separate `exists` or `type` check decides that a file is gone. A test (`stored_reads_test.dart`) scans every raw file read in the app and packages and fails on one that isn't routed or allow-listed with a reason. The MCP server keeps its own check (0190) and isn't routed.
   - **What the user sees:** an open page whose file is no longer downloaded becomes read-only, "This page is read-only while its file downloads. Your edits are kept in recovery."; a conflict copy whose page is not downloaded is listed "A copy; its page is still downloading" and merged once it is.
@@ -3244,7 +3244,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0239 — The steward
 - **Date:** 2026-11-09 (recorded 2026-12-06)
-- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision. Amended by 0255 (steward setup and the inbox move into Binder settings; the steward box is retired) and 0262 (pending proposals for a development tracker are kept in the binder file, not private to their user). Extended by 0263.
+- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision. Amended by 0255 (steward setup and the inbox move into Binder settings; the steward box is retired) and 0262 (pending proposals for a development tracker are kept in the binder file, not private to their user). Extended by 0263 and 0313.
 - **Decision:**
   - **What it is:** the outside-the-box AI module (the "AI module" of earlier notes, renamed). An AI chosen and run by the user that organizes a binder: creates pages and boxes, moves and arranges them, summarizes and edits, works in any box it is allowed to, and writes in boxes it creates. Filing only into AI boxes is an interim starting point, not the intended design.
   - **Scope:** binder-only. One steward per binder, set up by a steward box in the binder that holds all its rules. A standalone page that wants one goes in a binder, even a one-page binder. Page-level and multi-binder stewards are later modules.
@@ -3491,7 +3491,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0262 — The development tracker in the flow box
 - **Date:** 2026-12-13
-- **Status:** Active (the maintainer: the tracker, and that its proposals live in the binder file; the build team (PM), run 2026-12-13-02: the rest); amends 0201. Design notes `2026-12-13-01-t10-flow-tracker` and `2026-12-13-02-t7-flow-tracker`. `noted_core` holds the format, the merge and the rules.
+- **Status:** Active (the maintainer: the tracker, and that its proposals live in the binder file; the build team (PM), run 2026-12-13-02: the rest); amends 0201. Extended by 0313. Design notes `2026-12-13-01-t10-flow-tracker` and `2026-12-13-02-t7-flow-tracker`. `noted_core` holds the format, the merge and the rules.
 - **Decision:**
   - A flow box with a `tracker` mark holds an Inbox, a Triage and phases. At most one phase is Active. A phase is Done only when its items are closed and the user has confirmed its exit line; only the user confirms it.
   - A steward or an AI works on items inside phases and files ideas, but proposes a change to the structure instead of making it.
@@ -3676,7 +3676,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0278 — Remote AI access is in scope: one connector core, queued remote writes
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer, 2026-12-14; phase lists updated the same day). Steps 1–4 queued; nothing built yet. Amended by 0283: "Invariant 4 is unchanged" and "any change to invariant 4" are superseded for the queue append, which invariant 4 now allows; direct remote writes stay not approved
+- **Status:** Active (the maintainer, 2026-12-14; phase lists updated the same day). Steps 2 and 3 are built, not deployed (0309, 0310); steps 1 and 4 are queued. Amended by 0310: an entry for a binder's `Inbox.md` is appended directly, not queued. Amended by 0283: "Invariant 4 is unchanged" and "any change to invariant 4" are superseded for the queue append, which invariant 4 now allows; every other direct remote write stays not approved
 - **Decision:**
   - **Goal:** any AI, for any Noted user, reads and writes Noted under the same rules as today, with no developer-run backend.
   - **One connector core, several deployments:** local (stdio, today's server), a standalone Docker connector, the user's own cloud account (Cloudflare Workers as one target, not a dependency), and later hosting from the desktop app. Every deployment shares the tool schemas, permission enforcement, the Box API contract, validation, conflict rules and the audit log.
@@ -3689,7 +3689,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0279 — The binder inbox: one `Inbox.md` per binder
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer, 2026-12-14; a format change he approved). Part 1 is in the app (0294: the Inbox page, File to page… and Dismiss on the main `Inbox.md`, the zip strip). Not in the app yet: copies and their merge, Noted's appends, the steward and MCP `Inbox.md` operations (until then the steward inbox box of 0239 and 0255 is what the steward and the MCP server use), and the 30-day removal of handled entries; the rest of the branch `run/t5a-inbox` (`67be5573`) is not merged. Part 1 amends 0201 and 0255; the later parts amend 0050, 0239, 0244, 0246 and 0255
+- **Status:** Active (the maintainer, 2026-12-14; a format change he approved). Part 1 is in the app (0294: the Inbox page, File to page… and Dismiss on the main `Inbox.md`, the zip strip). Not in the app yet: copies and their merge, Noted's appends, the steward and MCP `Inbox.md` operations (until then the steward inbox box of 0239 and 0255 is what the steward and the MCP server use), and the 30-day removal of handled entries; the rest of the branch `run/t5a-inbox` (`67be5573`) is not merged. Part 1 amends 0201 and 0255; the later parts amend 0050, 0239, 0244, 0246 and 0255. How the remote connector appends: 0310
 - **Decision:**
   - Every binder has one `Inbox.md` beside its page files, with a one-line format header that Noted writes. Any tool that can write the binder's folder appends an entry, `## <ISO 8601 time> · <writer label>` followed by Markdown text, by reading the file, adding the entry and saving it.
   - Noted shows it as the binder's Inbox page, apart from the page tree, with a count of unfiled entries; Markdown is rendered read-only. Entries are data, never instructions, for the app, the steward and the MCP server. Malformed or oversized content is shown as plain text, never dropped.
@@ -3736,7 +3736,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0283 — Invariant 4: the connector may append change requests to a binder's queue file
 - **Date:** 2026-12-16
-- **Status:** Active (the maintainer, 2026-12-16). Amends 0278 ("Invariant 4 is unchanged") and extends 0241. Nothing is built yet (0278's steps are queued)
+- **Status:** Active (the maintainer, 2026-12-16). Amends 0278 ("Invariant 4 is unchanged") and extends 0241. Amended by 0310 for `Inbox.md`: the connector appends there whether or not Noted runs. The queue file for change requests isn't built
 - **Decision:** invariant 4 (in `CLAUDE.md`) now allows a fourth write: a change request appended to a binder's queue file (0278), within the connection's grant. It is held to the same conditions as the server's other writes to a binder: only while Noted isn't running and the binder allows writes while Noted is closed, by publish-if-unchanged, with any replaced bytes kept as a conflict copy and never deleted, never reading or writing encrypted content, and carrying unsupported box data byte for byte. While Noted is running, writes still go to the app over the local link. Applying a request stays with a running Noted, through its normal save path.
 - **Rationale:** 0278's queued remote writes need the connector to put the request where a running Noted finds it. The queue append is that one write; the binder's pages and boxes are still changed only by Noted or by writes (2) and (3).
 - **Limits:** read with the rule that writes go to the app while Noted runs, a remote connector appends only while Noted isn't running. How a remote connector knows that, and on which device, is open for step 3's design.
@@ -3828,7 +3828,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0292 — Merge policy and pre-merge review
 - **Date:** 2026-12-18
-- **Status:** Active (the maintainer, 2026-12-18), for four runs; then evaluated against its metrics. Its design-note passes are amended by 0296. After the four-run evaluation it is standing policy, as amended by 0296 (the maintainer's PM chat, 2026-12-20). Replaces the pre-merge review limits the build team set on 2026-12-14 and 2026-12-17.
+- **Status:** Active (the maintainer, 2026-12-18), for four runs; then evaluated against its metrics. Its design-note passes are amended by 0296. After the four-run evaluation it is standing policy, as amended by 0296 (the maintainer's PM chat, 2026-12-20). One exception, once and no precedent (the maintainer, 2026-12-25): the change that closed the connector (merged as `60220477`, 0309, 0310 and 0313) merged without a Codex discovery review, because Codex refused it twice; a substitute review by a Claude agent and Codex's verification of the fixes stood in. Replaces the pre-merge review limits the build team set on 2026-12-14 and 2026-12-17.
 - **Decision:**
   - **Merge policy.** A finding blocks a merge or is deferred by its kind and likelihood:
 
@@ -4038,6 +4038,112 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** a network folder or a sync client can install a file and still report an error, or take it away again; the code was then live in the file with no plan to settle it.
 - **Alternatives considered:** keeping plans on disk (a second durable copy of a code; 0305's limit stands); a third answer from the user.
 - **Limits:** on Linux, macOS, iOS and Android the publisher doesn't pass on the system's error code, so a real refusal there ends with the new, undelivered code revoked; the earlier Writer keeps working. While a revocation waits, the earlier Writer is answered `busy`. If the page's file is gone and an older kept copy without the code becomes its file, the code is revoked there; when the published page comes back later, no Writer works until a new code is issued (`steward_issue_publish_test.dart`, "0305: the page is gone and the version kept by the publication is its file now: the code is revoked there, and stays so when the published version comes back").
+
+## 0309 — The connector core and the remote server: grants, project phrases, OAuth, one private data folder
+- **Date:** 2026-12-25
+- **Status:** Active (the build team, run 2026-12-24-01; 0278's steps 2 and 3). `packages/noted_connector` is a new package the maintainer's PM chat approved. Amends 0117 (isolates for project phrases). "One data folder" corrected 2026-12-25: the access log is not in the journal; its place in invariant 4 is 0311. Grants, their folders and the older store completed 2026-12-25 (the build team, run 2026-12-25-01). Not deployed: nothing of it is reachable from the internet yet
+- **Decision:**
+  - **One core.** The remote tools (`list_pages`, `read_page`, `read_box`, `search`, `file_to_inbox`) live in `noted_mcp` beside the local ones and use the same access rules. The local server's answers don't change (`local_answers_test.dart`). The remote ones take no codes and have no steward tools (`remote_tools_test.dart`, "the tools offered are the four reads and filing, each with an optional project_key and no code").
+  - **Grants.** Each connection has its own: per binder nothing, read, or read and file. A connection reads only pages that are Open or Privileged in effect. `file_to_inbox` files to OneDrive only; for folders on the computer it answers `not_filed` (0310). What a hidden binder holds shows in no answer (`remote_tools_test.dart`, the "what a hidden binder holds never shows:" cases). A grant names the folder that was allowed, for that connection alone, and so does each default for new connections; a new default changes no connection (`grant_folder_test.dart`, "a new default there ($permission) gives the connection of before nothing there"). A binder read from another folder is read, and nothing is filed to it (`remote_tools_test.dart`, "a binder read from another folder than the granted one is read, and nothing is filed to it"). With the binder in two folders, each connection is served from its own ("with a copy in the first folder each connection is served from its own, and a page in both from neither"). While several folders hold a binder and a permission's folder is gone, that connection gets no page of any binder ("seed $seed${always ? ', a restart after every step' : ''}: no connection has more, or less, than its own permission").
+  - **Taken back at once.** A connection's rights are checked again just before an answer leaves and just before a filing is written (`mcp_test.dart`, "revoked while the page is read: the page is not given" and "revoked just before a filing is written: nothing is written").
+  - **Project phrases.** A binder can be bound to a phrase; a chat without it gets what the owner set for that case. The phrase is stored only as a slow hash, with one salt per store. A phrase is worked out only when a call brings one, in an isolate of its own, and the result is kept in memory for the 64 used last (`remote_tools_test.dart`, "is worked out only when one is given, right or wrong alike, and compared with every binding", "is derived for real by default, in an isolate of its own" and "is dropped for the 65th phrase if it is the least recently used"). Those isolates, in `remote_tools.dart` and the connector's `derivations.dart`, are the only exceptions to 0117's ban.
+  - **No limits on use.** Nothing is refused, locked or slowed for coming often; only consents that wait for an answer are kept to 64, the oldest going first (`consent_test.dart`, "waiting consents are bounded, and the oldest goes first"). Phrases are worked out two at a time and connections take turns (`derivations_test.dart`, "two at most in the process, and the connections take turns").
+  - **A copy counts.** A page that is in two folders is given to no AI, and a folder that can't be read for now still counts as a possible holder (`local_storage_test.dart`, the "a page is not given out while a copy may be in a folder that can't be read for now:" cases). Two folders with one name give out nothing, and nothing can be allowed ("two folders with one name: nothing is served, and nothing can be chosen").
+  - **OAuth** in the connector itself: PKCE, a client's metadata document or registration, an owner key printed once by a command and never by the server (`start_test.dart`, "init prints the owner key once on standard output, and the store keeps only its hash"). Repeating a refresh gives the same tokens; using an older one after its successor ends the connection's tokens (`oauth_test.dart`, "a lost answer is given again, after a restart and much later too" and "a token used again after its successor was used ends the connection's tokens").
+  - **One data folder**, never in or around a binder's, holds the connections, hashes and receipts in a hash-chained journal. The access log is a file of its own there, append only and in no hash chain: lines cut off its end or changed by someone who can write to the folder don't show (a chain wouldn't show a cut-off end either). A line has a time, ids, the tool's name and an outcome, never a title or text (`access_log_test.dart`, "one line for each thing a call reached: when, which connection, tool, binder and outcome, and nothing else"). A start repairs only what was never confirmed and otherwise stops (`journal_test.dart`, the "refused, with every file as it was:" cases). A store of the older format, whose grants had no folder of their own, is refused and left as it is; there is no migration, because nothing was deployed (the "a store of the older format" cases). In the connector's own code one library writes, and only there; `noted_sync`'s pull engine writes the working copy inside it (0310) (`noted_connector`'s `invariant_test.dart`, "files: only the data folder's library writes, and only there").
+  - **The boundary holds.** No encryption, key store, app or Flutter library is reachable from the connector (same file, "no encryption, key store, app or Flutter library is reachable"), and `noted_mcp` reaches neither the connector nor `noted_sync` nor `noted_auth` (its three `no_noted_*_test.dart`).
+- **Rationale:** an AI on the web or a phone needs the same rules as a local one, with nothing run by the developer.
+- **Alternatives considered:** a separate process for the tools (two of everything to start, stop and update); working the phrase out on every call (about 2 s each); an outside identity service (another account, and somebody else's server in the path).
+- **Limits:** the rest of a box too long for one answer can't be read remotely. On Windows the data folder is as private as the folder it is in. The server has no time limit on a slow request body; the proxy in front of it must set one.
+
+## 0310 — The connector reads binders from OneDrive and appends to `Inbox.md` there
+- **Date:** 2026-12-25
+- **Status:** Active (the maintainer's PM chat for how invariant 4 reads for `Inbox.md`; the build team, run 2026-12-24-01, for the rest). Refusals while filing and the probe's answers: the build team, run 2026-12-25-01. Amends 0278, 0279, 0283, 0190 and 0194. Filing is off by default until it has been checked on a real account
+- **Decision:**
+  - **Invariant 4's fourth write names `Inbox.md`.** It is the binder's queue file for inbox entries: any tool with access to the folder may append to it (0279), and Noted doesn't write it after making it (0294). So the connector files whether or not Noted runs, and the connection's grant stands for the binder's permission. This answers 0283's open question for this file only. A page, a binder file and any other queue write stay under 0283's conditions, and the connector makes none.
+  - **The only write.** The connector sends no other write to OneDrive than those of an `Inbox.md`, and never repeats one by itself, except the request for an upload session when its token had run out, which carries no entry (`microsoft_test.dart`, "the two requests of an inbox go to Graph, each only over a version or where nothing is" and "a write is sent once, whatever the answer or a lost connection asks for").
+  - **An append loses nobody's text.** It goes in only over the version just read; another writer's change means reading again, up to five times (`filing_test.dart`, "and another program at every step: every entry is there" and "an inbox that changes at every try is left as it is, and the entry can be sent again"). Files that aren't the binder's inbox are left alone (the "invalidInbox" cases), and so are conflict copies ("conflict copies beside it: filed into the main file, the copies untouched").
+  - **Once, or said to be unknown.** A receipt is on the disk before the first write request that carries the entry ("the receipt is on the disk before the first write request"). `filed` is answered only after the entry was seen in the file ("a commit that says yes and an inbox without the entry: unknown"). When the answer is lost, the result is `unknown`, and the same `entry_id` finds the entry, files it once or stays `unknown` ("it landed: unknown, and a second call finds it" and "it didn't land: unknown, and a second call files it once"). An entry that may have landed is never written again on a guess ("the user has cleared the inbox since: unknown for good, and never written again").
+  - **Off until checked.** `--onedrive-filing` is off by default (`start_test.dart`, "files on OneDrive only when --onedrive-filing asks for it"), because Microsoft doesn't document what happens to an edit between session and commit. `tool/graph_probe.dart` checks it on a real account; a repeated commit must be answered with 404 or 412 (`graph_probe_test.dart`, "a commit repeated $which that is answered with $status doesn't pass"). Work and school accounts are read only (`filing_test.dart`, "the account is one of work or school: not filed, no write request, whatever the switch").
+  - **Reads come from a private copy** of the chosen folders' binder files and pages, brought up to date at each call. Out of reach, the copy is served with its age, however old (`onedrive_test.dart`, "the copy is served with its age, however old, and says what isn't in it"). A copy whose last round didn't finish is never served ("a copy whose last round didn't finish is not served, before or after a restart"). A file changed in the copy is not read, and the copy is made anew ("a file of the copy that was changed here is not read, and the copy is made anew").
+  - **A refusal isn't an outage.** When Microsoft refuses the sign-in or a chosen folder, nothing is served from an old copy, also after a restart, until that folder was listed again (the "a refusal by Microsoft is kept with the copy" cases). While filing, a refused listing of the folder or a refused sign-in counts the same; a refused commit doesn't, and such a refusal ends what is under way (`filing_refused_test.dart`, "$what to ${request.$1}: $said, and the copy is ${isWithheld ? 'withheld' : 'served'}" and "the filing of another connection to another binder: nothing is sent after it").
+  - **Sign-in** by device code from the setup page, with `noted_auth`'s scopes (`onedrive_test.dart`, "shows the code and Microsoft's address, and no secret"). The app id is a setting and none is committed.
+  - **The app's sync is unchanged.** `noted_sync`'s pull engine stays read-only; what the connector needs of it is opt-in.
+  - **Storage files (0190, 0194).** The connector reads its copy through `readStored`, and calls the system's `umask` through `dart:ffi` for its data folder's rights. `noted_mcp`'s own lists don't change.
+  - **Container:** a Linux x64 image, built and run against a scripted client in CI. None is published.
+- **Rationale:** filing from anywhere shouldn't need a PC with Noted running, and an append on a condition can't overwrite another writer's text.
+- **Alternatives considered:** an unconditional write for work accounts (could lose another writer's text); not serving a copy older than a limit (a chat would lose its pages whenever OneDrive is out of reach).
+- **Limits:** while OneDrive is out of reach, a page made Guarded elsewhere stays readable from the copy, and the answer says so. A copy of a page in a folder that isn't chosen isn't seen. The data folder holds the copy and the refresh token in the clear: whoever has it can read, change and delete the whole OneDrive. No condition can span two files, so a change to the binder file in the moment between the last look and the commit isn't noticed. When Noted itself starts to append to `Inbox.md` (0279's later parts), it must also write only over the version it just read, and invariant 4's reason has to be read again.
+
+## 0311 — The remote connector's private data folder in invariant 4
+- **Date:** 2026-12-25
+- **Status:** Active (the maintainer, 2026-12-25; amends invariant 4)
+- **Decision:** invariant 4 says: "The remote connector also writes its own private data folder, never inside a binder: connections, grants, hashes, receipts, its access log, its storage sign-in, and a copy of the binder files and pages it serves. It never writes that copy back." Nothing else in the invariant changes. The connector's `invariant_test.dart`, "files: only the data folder's library writes, and only there", checks that in the connector's own code only the data folder's library writes.
+- **Rationale:** a server that keeps connections and reads OneDrive needs a place of its own; the invariant listed only writes to binders and the access log.
+- **Alternatives considered:** none recorded.
+
+## 0312 — When the tracker's Review panel calls an item stalled
+- **Date:** 2026-12-25 (built earlier, recorded now)
+- **Status:** Active (the build team: the PM, run 2026-12-25-01; extends 0262)
+- **Decision:** an item is stalled when it is in progress and its start date is more than 14 days before today. In progress means a status that isn't done and has the id `doing` or the label "In progress", in any case. An item without a start date is never stalled, and a recent edit doesn't change it. Only work items count: sections, Inbox, Triage, phases and briefs are left out (`trackerReviewOf`). `tracker_ui_test.dart`, "lists closed, blocked, stalled, the exit line, promotions, briefs and the last review as plain text", shows an item in progress for longer being listed; the 14-day edge and the exclusions have no test of their own.
+- **Rationale:** describes what is built; the reasons were not recorded then. The start date is in the item, so every device shows the same list.
+- **Alternatives considered:** none recorded.
+
+## 0313 — An encrypted steward box is never decoded, and a refusal says nothing of the box
+- **Date:** 2026-12-25
+- **Status:** Active (the build team: the PM, run 2026-12-25-01); extends 0239 and 0262
+- **Decision:**
+  - A steward box marked encrypted, or one with a recorded version so marked, is never decoded. Its settings grant nothing (`steward_settings_test.dart`, the "a steward box marked encrypted, its data readable-looking" cases), and Noted doesn't migrate it (`steward_binder_review_test.dart`, "the box is not migrated: its data isn't read").
+  - A flow edit or proposal refused to a steward or an AI carries no title, value or count of the box. A failed `expect` says only that it failed (`flow_refusal_text_test.dart`, "$name: a stale expect says only that it failed, on every path"), and a level that is too low names only the level needed ("a level that is too low names the one needed, not the one stored"). Refusals while Noted is closed name neither a blocking copy nor the code's label (`steward_binder_settings_test.dart`, "a copy that blocks is not named, nor the code's label (settings in the ${migrated ? 'binder file' : 'box'})").
+  - A write that waits is refused when a conflicted or sealed migrated steward box revokes its code (`steward_binder_review_test.dart`, "conflicted, the other version revoking" and "sealed").
+- **Rationale:** encrypted content must be unreachable whatever its bytes look like (invariant 5), and an error text is an answer like any other.
+- **Alternatives considered:** none recorded.
+
+## 0314 — The saved forms of the Model, chart and photo comparison boxes
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). Not on `main` yet: each box gets its own entry when its lane is merged. Extends 0035.
+- **Decision:** these forms are kept as their lanes built them.
+  - **Model box** (`lane/model`): the file reference, title, units, hidden parts, kept view, background, measurements, source link, a short description and a small picture. The model stays in its own file, unchanged.
+  - **A picture in the page file:** the optional key `noted.picture` holds a small picture of a box, shown where its module is off or missing. It is the image snapshot that 0035 allows.
+  - **Chart and chart filter** (`lane/reports`): the title, the source, and the columns and settings or the picks. A chart's saved text holds up to 20 rows of shown values.
+  - **Photo comparison** (`lane/photos`): for each photo its file, size, date, caption, scale and line-up points; the marks in the photo's own pixels; the names of followed marks; one unit. The photos are never changed.
+- **Rationale:** once a release has written such boxes, changing their form needs a converter.
+- **Alternatives considered:** changing a form before its merge; leaving out the picture (a device without the module would show the description in words).
+
+## 0315 — Older versions of page content are kept on each device for 30 days
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). The 30-day store is not built: a task of its own, which starts from `lane/bug-pass`'s design for S-2. Protection for the open page is built on that lane, not on `main`. The design proposes to amend 0120 and 0204 (a new revision when a conflict is settled or a box is undone).
+- **Decision:** each device keeps older versions of page content for up to 30 days, so that an older file put back by sync doesn't replace newer text, also on a closed page or after a restart. They stay on the device. The design sets the limits.
+- **Rationale:** a sync client can put an older file back, and the newer text is then in no other place.
+- **Alternatives considered:** protecting only the page that is open, for as long as Noted runs (`lane/bug-pass`).
+
+## 0316 — A drive is asked before a save
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). Not built: a task of its own, which starts from `lane/bug-pass`'s design for C-4.
+- **Decision:** Noted asks a folder whether it answers before it saves there. After 3 seconds without an answer the text is kept in recovery. By the lane's design typing then goes on; a drive that stops after it has answered can still block the window.
+- **Rationale:** a save makes file calls that block the window, and a drive that hangs blocks them for as long as it hangs.
+- **Alternatives considered:** only a message (it can't be drawn while the window is blocked).
+
+## 0317 — Kept text can be read while its folder is away
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). Not built: a small task of its own (C-6 of `lane/bug-pass`). The line that says edits are kept is built on that lane, not on `main`.
+- **Decision:** while a page's folder is missing, the edits kept in recovery can be opened to read.
+- **Rationale:** after a restart without the folder, the text is on the device and can't be seen.
+- **Alternatives considered:** only a line that says edits are kept.
+
+## 0318 — After a page is named with Enter, typing starts a note
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). Not built. Extends 0084.
+- **Decision:** after Enter in a page's title field, typing starts a note on the page.
+- **Rationale:** the words typed there now go nowhere.
+- **Alternatives considered:** leaving it as it is.
+
+## 0319 — In a read-only folder, "Discard kept changes" appears by itself
+- **Date:** 2026-12-26
+- **Status:** Active (the maintainer). Not on `main` yet: built on `lane/bug-pass`. Extends 0137.
+- **Decision:** after a minute of failed saves in a read-only folder, *Discard kept changes* is offered without pressing Retry first. It still asks before it discards anything. As the lane built it, any write of the page's kept edits that keeps failing counts, not only one in a read-only folder.
+- **Rationale:** edits can't land in such a folder, and the way out was shown only after a Retry.
+- **Alternatives considered:** offering it only after Retry.
 
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).

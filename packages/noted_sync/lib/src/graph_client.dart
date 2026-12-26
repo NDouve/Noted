@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -74,7 +75,7 @@ class GraphThrottled extends GraphException implements RemoteThrottled {
   GraphThrottled(super.message) : super(statusCode: 429);
 }
 
-/// Microsoft Graph, the few calls the pull needs.
+/// Microsoft Graph, the few calls the pull needs. It only reads.
 ///
 /// - The access token goes only to [origin] (Graph itself; the fake server in
 ///   tests). Next links, delta links and a 410's `Location` on another origin
@@ -123,10 +124,39 @@ class GraphClient {
   List<String> _drive(String? driveId) =>
       driveId == null ? ['me', 'drive'] : ['drives', driveId];
 
+  /// The signed-in account's own drive: its id, and Graph's name for its type
+  /// (`personal`, `business`).
+  Future<({String id, String type})> myDrive() async {
+    final json = await _getJson(_api(_drive(null)));
+    final id = json['id'];
+    if (id is! String || id.isEmpty) {
+      throw GraphException('OneDrive sent an answer without a drive');
+    }
+    return (id: id, type: '${json['driveType'] ?? ''}');
+  }
+
   Future<RemoteItem> getItem(String driveId, String itemId) async =>
       RemoteItem.fromJson(
         await _getJson(_api([..._drive(driveId), 'items', itemId])),
       );
+
+  /// The item [name] directly in the folder [parentId], or null: one request,
+  /// however much the folder holds.
+  Future<RemoteItem?> childNamed(
+    String driveId,
+    String parentId,
+    String name,
+  ) async {
+    try {
+      return RemoteItem.fromJson(
+        await _getJson(
+          _api([..._drive(driveId), 'items', '$parentId:', name]),
+        ),
+      );
+    } on GraphNotFound {
+      return null;
+    }
+  }
 
   /// First page of a delta listing of [itemId]'s folder, or of the whole drive
   /// when [itemId] is null. Throws [GraphNotSupported] when the folder form
@@ -268,7 +298,38 @@ class GraphClient {
 
   /// Downloads the content of [itemId] into [dest] (written fresh). The
   /// redirect to the storage host is followed by hand, without the token.
-  Future<void> download(String driveId, String itemId, File dest) async {
+  Future<void> download(String driveId, String itemId, File dest) =>
+      _content(driveId, itemId, (r) async {
+        final sink = dest.openWrite();
+        try {
+          await sink.addStream(r.stream.timeout(timeout));
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+      });
+
+  /// The content of [itemId], of [limit] bytes at most.
+  Future<Uint8List> downloadBytes(
+    String driveId,
+    String itemId, {
+    required int limit,
+  }) async {
+    final out = BytesBuilder(copy: false);
+    await _content(driveId, itemId, (r) async {
+      await for (final part in r.stream.timeout(timeout)) {
+        out.add(part);
+        if (out.length > limit) throw GraphException('The file is too large');
+      }
+    });
+    return out.takeBytes();
+  }
+
+  Future<void> _content(
+    String driveId,
+    String itemId,
+    Future<void> Function(http.StreamedResponse r) onBody,
+  ) async {
     var uri = _api([..._drive(driveId), 'items', itemId, 'content']);
     var auth = true;
     for (var hop = 0; hop <= maxRedirects; hop++) {
@@ -290,15 +351,9 @@ class GraphClient {
             }
           }
           if (r.statusCode != 200) {
-            throw _error(r.statusCode, await _bytes(r), r.headers);
+            throw _error(r.statusCode, await _errorBody(r), r.headers);
           }
-          final sink = dest.openWrite();
-          try {
-            await sink.addStream(r.stream.timeout(timeout));
-            await sink.flush();
-          } finally {
-            await sink.close();
-          }
+          await onBody(r);
           return null;
         },
       );
@@ -317,11 +372,10 @@ class GraphClient {
   Future<Map<String, dynamic>> _getJson(Uri uri) => _call<Map<String, dynamic>>(
     uri,
     onResponse: (r) async {
-      final body = await _bytes(r);
       if (r.statusCode != 200) {
-        throw _error(r.statusCode, body, r.headers);
+        throw _error(r.statusCode, await _errorBody(r), r.headers);
       }
-      final j = jsonDecode(utf8.decode(body));
+      final j = jsonDecode(utf8.decode(await _bytes(r)));
       if (j is! Map<String, dynamic>) {
         throw GraphException('Unexpected reply');
       }
@@ -335,6 +389,18 @@ class GraphClient {
       b.addAll(c);
     }
     return b;
+  }
+
+  /// The body of an answer whose status says that it failed: empty when it
+  /// breaks off, since the status was said. Not so for a 410: only its body says
+  /// whether what is missing on OneDrive is to be kept, so it is asked again.
+  Future<List<int>> _errorBody(http.StreamedResponse r) async {
+    try {
+      return await _bytes(r);
+    } on Exception {
+      if (r.statusCode == 410) rethrow;
+      return const [];
+    }
   }
 
   Future<void> _drain(http.StreamedResponse r) async {

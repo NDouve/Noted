@@ -290,6 +290,50 @@ const List<Site> deleteSites = [
     1,
     'the connection file in the app-private state folder; Disconnect forgets it',
   ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'if (isReached && _isFolder(path) && Directory(path).listSync(followLinks: false).isEmpty) Directory(path).deleteSync();',
+    1,
+    'the remote server\'s folder of a copy it ended, below cache in its own locked data folder: $_emptyDir',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'Directory(\'\${_at(key, number)}/\$_beside\').deleteSync();',
+    1,
+    'the remote server\'s mark, an empty folder it made itself, that a new copy isn\'t used yet, below cache in its own locked data folder: $_emptyDir',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'Directory(mark).deleteSync();',
+    1,
+    'the remote server\'s mark, an empty folder it made itself, that Microsoft refuses the folder a copy is of, gone once that is listed again; below cache in its own locked data folder: $_emptyDir',
+  ),
+  ('packages/noted_connector/lib/src/microsoft.dart', 'await _store.delete(AuthSession.refreshKey(key));', 1, _call),
+  (
+    'packages/noted_sync/lib/src/retire.dart',
+    'await File(path).delete();',
+    2,
+    'a file of an ended copy that its journal lists, in place and with the recorded content, or one of the pull\'s own in its state folder (a numbered download, a kept copy that holds the content it is named by); anything else stays and is reported',
+  ),
+  (
+    'packages/noted_sync/lib/src/retire.dart',
+    'await File(beside).delete();',
+    1,
+    'the journal\'s own temporary file beside it, of an ended copy',
+  ),
+  (
+    'packages/noted_sync/lib/src/retire.dart',
+    'if (!inUse) await store.file.delete();',
+    1,
+    'the journal of an ended copy, once none of the files it lists is left; before them where the copy is given up because a refusal can\'t be written with it, so that no restart takes it for a whole one',
+  ),
+  ('packages/noted_sync/lib/src/retire.dart', 'await Directory(path).delete();', 1, _emptyDir),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'if (exists(name)) folder.file(name).deleteSync();',
+    1,
+    'dropTemporary: a `.new` file the journal left in the connector\'s own locked data folder when it was stopped before its rename; any other name is refused just before, and it never took a file\'s place, so what it was to replace is still there',
+  ),
 ];
 
 const String _ownTemp =
@@ -425,6 +469,12 @@ final List<Site> renameSites = [
     'await tmp.rename(cache.path);',
     1,
     'app-private: the display-copy cache entry, its own fixed-name temp renamed over it',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'folder.file(from).renameSync(folder.file(to).path);',
+    1,
+    'the journal\'s own `.new` file, read back and compared just before, over its state, heads or previous file in the connector\'s own data folder, whose lock one process holds; a repair or a compaction first keeps the state and heads it replaces under another name (a compaction in place of the ones kept before)',
   ),
 ];
 
@@ -633,6 +683,32 @@ const List<Site> writeSites = [
     '$_coordinatedMark: TemplateStore.save\'s folder create, write: the folder (C2)',
   ),
   ('packages/noted_core/lib/src/template/template.dart', 'await tmp.writeAsString(template.write(), flush: true);', 1, _freshTemp),
+  ('packages/noted_connector/lib/src/data_folder.dart', 'folder.createSync(recursive: true);', 1, '$_outsideMark: init makes the connector\'s own data folder, only when nothing is at the path'),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    "file = File('\$real/\$lockName').openSync(mode: FileMode.append);",
+    1,
+    '$_outsideMark: the lock file in the connector\'s own data folder; nothing is written to it',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    "file = File('\$path/\$lockName').openSync(mode: FileMode.append);",
+    1,
+    '$_outsideMark: isLockRefused tries the lock file in the connector\'s own data folder; nothing is written to it',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) Directory(path).createSync();',
+    1,
+    '$_outsideMark: the empty folders of a new copy, and the one that says Microsoft refuses the folder it is of, below cache in the connector\'s own data folder',
+  ),
+  ('packages/noted_connector/lib/src/data_folder.dart', 'folder.file(name).createSync(exclusive: true);', 1, '$_outsideMark: a new file of the journal in the connector\'s own data folder; fails when the name is there'),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'final f = folder.file(name).openSync(mode: FileMode.append);',
+    1,
+    '$_outsideMark: the journal and the access log in the connector\'s own data folder, only added to',
+  ),
   ('packages/noted_mcp/lib/src/closed_writer.dart', 'final raf = await _log.open(mode: FileMode.append);', 1, '$_outsideMark: the server\'s own access log'),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',

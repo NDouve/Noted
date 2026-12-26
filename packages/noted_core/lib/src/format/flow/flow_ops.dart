@@ -2,8 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:convert';
-
 import '../../model/ids.dart';
 import 'flow_data.dart';
 import 'flow_dates.dart';
@@ -530,7 +528,7 @@ void _applyWire(_Work w, FlowWireOp o) {
       final id = _idOf(op, a, items, 'item');
       final fields = _fieldsArg(op, a, _itemFields);
       final f = items[id]!;
-      _checkExpect(op, id, f, a);
+      _checkExpect(op, f, a);
       for (final e in fields.entries) {
         _setField(f, e.key, _itemValue(w, op, id, e.key, e.value));
       }
@@ -559,7 +557,7 @@ void _applyWire(_Work w, FlowWireOp o) {
           final want = expect is Map ? expect[id] : expect;
           if (want == null) throw FlowOpError('setStatus: "expect" has no value for item "$id"');
           if (f['status'] != want) {
-            throw FlowOpError('setStatus: item "$id" has status ${jsonEncode(f['status'])}, not the expected ${jsonEncode(want)}');
+            throw const FlowOpError('Status expectation failed.');
           }
         }
         f['status'] = status;
@@ -567,7 +565,7 @@ void _applyWire(_Work w, FlowWireOp o) {
     case 'setDates':
       final id = _idOf(op, a, items, 'item');
       final f = items[id]!;
-      _checkExpect(op, id, f, a);
+      _checkExpect(op, f, a);
       for (final k in const ['start', 'end']) {
         if (a.containsKey(k)) _setField(f, k, _itemValue(w, op, id, k, a[k]));
       }
@@ -575,7 +573,7 @@ void _applyWire(_Work w, FlowWireOp o) {
     case 'move':
       final id = _idOf(op, a, items, 'item');
       final f = items[id]!;
-      _checkExpect(op, id, f, a);
+      _checkExpect(op, f, a);
       if (a.containsKey('parent')) _setField(f, 'parent', _itemValue(w, op, id, 'parent', a['parent']));
       if (a.containsKey('group')) _setField(f, 'group', _itemValue(w, op, id, 'group', a['group']));
       if (a.containsKey('after')) {
@@ -658,14 +656,14 @@ void _applyWire(_Work w, FlowWireOp o) {
       if (d is! String || !FlowDirection.values.any((v) => v.value == d)) {
         throw FlowOpError('setDirection: "direction" is "auto", "lr" or "tb"');
       }
-      _checkTopExpect(op, w, a, 'direction', FlowDirection.auto.value);
+      _checkTopExpect(w, a, 'direction', FlowDirection.auto.value);
       w.top['direction'] = d;
     case 'setLayout':
       final m = a['layout'];
       if (m is! String || !FlowLayoutMode.values.any((v) => v.value == m)) {
         throw FlowOpError('setLayout: "layout" is "auto" or "manual"');
       }
-      _checkTopExpect(op, w, a, 'layout', FlowLayoutMode.manual.value);
+      _checkTopExpect(w, a, 'layout', FlowLayoutMode.manual.value);
       w.top['layout'] = m;
     case 'setTracker':
       _setTracker(w, a);
@@ -673,7 +671,7 @@ void _applyWire(_Work w, FlowWireOp o) {
       if (w.top[flowTrackerKey] is! Map) throw const FlowOpError('setBrief: this flow box is not a tracker');
       final id = _idOf(op, a, items, 'item');
       final f = items[id]!;
-      _checkExpect(op, id, f, a);
+      _checkExpect(op, f, a);
       final brief = <String, Object?>{if (f['brief'] is Map) ...(f['brief']! as Map).cast<String, Object?>()};
       for (final k in const ['goal', 'outcome', 'exit', 'size', 'decision']) {
         if (!a.containsKey(k)) continue;
@@ -763,22 +761,22 @@ void _setTracker(_Work w, Map<String, Object?> a) {
   }
 }
 
-// Refuses [op] when its `expect` isn't the value of top-level [key] now
+// Refuses an op whose `expect` isn't the value of top-level [key] now
 // ([absent] when none is stored).
-void _checkTopExpect(String op, _Work w, Map<String, Object?> a, String key, String absent) {
+void _checkTopExpect(_Work w, Map<String, Object?> a, String key, String absent) {
   if (!a.containsKey('expect')) return;
   final now = w.top[key] is String ? w.top[key] : absent;
   if (a['expect'] != now) {
-    throw FlowOpError('$op: $key is ${jsonEncode(now)}, not the expected ${jsonEncode(a['expect'])}');
+    throw const FlowOpError('Flow expectation failed.');
   }
 }
 
 /// The item fields an `expect` may name.
 const Set<String> flowExpectFields = {..._itemFields, 'order', 'brief'};
 
-// Refuses [op] on item [id] (fields [f]) when its `expect` names a value the
+// Refuses [op] on an item (fields [f]) when its `expect` names a value the
 // item doesn't hold now.
-void _checkExpect(String op, String id, Map<String, Object?> f, Map<String, Object?> a) {
+void _checkExpect(String op, Map<String, Object?> f, Map<String, Object?> a) {
   if (!a.containsKey('expect')) return;
   final expect = a['expect'];
   if (expect is! Map) throw FlowOpError('$op: "expect" is not an object');
@@ -786,7 +784,7 @@ void _checkExpect(String op, String id, Map<String, Object?> f, Map<String, Obje
     final k = '${e.key}';
     if (!flowExpectFields.contains(k)) throw FlowOpError('$op: "expect" can\'t hold "$k"');
     if (!flowJsonEquals(f[k], e.value)) {
-      throw FlowOpError('$op: item "$id" has $k ${jsonEncode(f[k])}, not the expected ${jsonEncode(e.value)}');
+      throw const FlowOpError('Item expectation failed.');
     }
   }
 }

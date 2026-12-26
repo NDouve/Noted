@@ -1389,13 +1389,37 @@ void main() {
           asked.add(q);
           return answer;
         };
-        await nb.discardKept();
+        // While a retry holds the page, Discard refuses and asks nothing.
+        final store = w.storeFor(w.pages);
+        final gate = store.stall = Completer<void>();
+        final held = store.attempts;
+        await until(() => store.attempts > held, what: 'a retry to hold the page');
+        await expectLater(nb.discardKept(), throwsA(isA<NotebookException>()));
+        expect(asked, isEmpty);
+        store.stall = null;
+        gate.complete();
+        // The write keeps failing, so retries go on: press until one is not running.
+        Future<void> discardBetweenRetries() async {
+          final end = DateTime.now().add(const Duration(seconds: 10));
+          for (;;) {
+            asked.clear();
+            try {
+              return await nb.discardKept();
+            } on NotebookException catch (e) {
+              if (!e.message.startsWith('Noted is still trying') || DateTime.now().isAfter(end)) rethrow;
+              await Future<void>.delayed(const Duration(milliseconds: 5));
+            }
+          }
+        }
+
+        await discardBetweenRetries();
         expect(asked, [UserQuestion.discardKept]);
         expect(w.recFiles(), hasLength(1), reason: 'Cancel changes nothing');
         answer = true;
-        w.storeFor(w.pages).failWith = null;
-        await nb.discardKept();
+        await discardBetweenRetries();
         expect(w.recFiles(), isEmpty);
+        // Only now: a retry that lands before the discard would keep the box.
+        store.failWith = null;
         await until(
           () => nb.trouble.kind == TroubleKind.saved,
           what: 'the page to open editable',

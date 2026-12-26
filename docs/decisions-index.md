@@ -310,3 +310,14 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0306 Active: A page is read exactly as written: byte order mark, repeated fields, unreadable recorded versions, mutual ancestry
 - 0307 Active: AI writes and recovery hold what they can't read
 - 0308 Active: A Writer code that may be in the file is settled from the file, not from the error
+- 0309 Active: The connector core and the remote server: grants, project phrases, OAuth, one private data folder
+- 0310 Active: The connector reads binders from OneDrive and appends to `Inbox.md` there
+- 0311 Active: The remote connector's private data folder in invariant 4
+- 0312 Active: When the tracker's Review panel calls an item stalled
+- 0313 Active: An encrypted steward box is never decoded, and a refusal says nothing of the box
+- 0314 Active: The saved forms of the Model, chart and photo comparison boxes
+- 0315 Active: Older versions of page content are kept on each device for 30 days
+- 0316 Active: A drive is asked before a save
+- 0317 Active: Kept text can be read while its folder is away
+- 0318 Active: After a page is named with Enter, typing starts a note
+- 0319 Active: In a read-only folder, "Discard kept changes" appears by itself
