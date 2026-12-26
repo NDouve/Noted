@@ -99,6 +99,16 @@ Future<bool> _showSlashMenu(
     return false;
   }
 
+  // Noted patch: a "/" in an address ("http://a.b/c") or in the target of a
+  // typed link ("[a](b/c") is text.
+  final before = node.delta?.toPlainText().substring(
+        0,
+        afterSelection.start.offset,
+      );
+  if (before != null && RegExp(r'(:|:/\S*|\]\(\S*)$').hasMatch(before)) {
+    return false;
+  }
+
   // insert the slash character
   if (shouldInsertSlash) {
     keepEditorFocusNotifier.increase();

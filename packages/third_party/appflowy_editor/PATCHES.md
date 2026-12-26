@@ -398,3 +398,16 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: list `a`, and `b` with `c` and `d` nested; from the middle of `a` to the
   middle of `c`, Delete took `d` too, which nobody selected.
 - Tests: `note_delete_selection_test.dart` in `packages/boxes/note/test/`.
+
+## 30. A `/` in an address is text
+
+- File: `lib/src/editor/editor_component/service/shortcuts/character/slash_command.dart`.
+- What: the `/` menu doesn't open in an address (after `:`, or later in it) or in
+  the target of a typed link (after `](`). Everywhere else it does, as before.
+- Why: `http://` opened it. The open menu types the keys that come next into the
+  note itself: before letters still on their way through the platform's text
+  input ("link qicuk brown"), and without the shortcuts, so a typed
+  `[text](url)` wasn't made a link.
+- Left: typed very fast, what follows a `/` that does open the menu (also in
+  "and/or") can still be swapped.
+- Test: `note_slash_in_text_test.dart` in `packages/boxes/note/test/`.
