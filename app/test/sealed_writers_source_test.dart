@@ -71,8 +71,8 @@ const Map<String, (int, String)> _callers = {
     'the declaration, and withLayoutChange, which keeps a sealed record\'s rev (the layout is geometry, the seal certifies the rev)',
   ),
   'packages/noted_core/lib/src/merge/page_merge.dart|withLayoutRestored': (
-    1,
-    '_mergeBox: only when the result isn\'t sealed',
+    2,
+    '_mergeBox: only when the result isn\'t sealed, and it calls _mergeFrame only then',
   ),
   'packages/noted_mcp/lib/src/closed_access.dart|spliceBoxRecord': (
     3,
@@ -104,8 +104,8 @@ const Map<String, (int, String)> _callers = {
     '_withSettled returns a sealed kept record unchanged; placeBoth commits to an unsealedCopy; acceptMerged returns a sealed box unchanged',
   ),
   'packages/noted_core/lib/src/merge/page_merge.dart|commitBox': (
-    1,
-    '_mergeBox never codec-merges when either side is sealed',
+    2,
+    '_mergeBox never codec-merges, nor calls _mergeFrame, when either side is sealed',
   ),
   'packages/noted_core/lib/src/template/template.dart|commitBox': (
     1,

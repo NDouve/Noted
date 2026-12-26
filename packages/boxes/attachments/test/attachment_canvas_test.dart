@@ -595,7 +595,7 @@ void main() {
     expect(c.page.node('img'), isNotNull);
   });
 
-  testWidgets('each keystroke in the alt text is in the page at once, and Redo stays on, in Focus view too', (t) async {
+  testWidgets('each keystroke in the alt text is in the page at once, and Redo waits for the typing to end, in Focus view too', (t) async {
     await pump(
       t,
       nodes: [
@@ -627,7 +627,7 @@ void main() {
         await t.enterText(field, text);
         expect(alt(), text, reason: 'no frame and no blur is needed');
       }
-      expect(c.hasOpenEditorCommits, isFalse, reason: 'an open editor turns Undo and Redo of the page off');
+      expect(c.hasOpenEditorCommits, isTrue, reason: 'the typing is one undo step, recorded when it ends');
     }
     expect(c.focusViewId, 'img');
   });
