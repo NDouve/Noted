@@ -326,6 +326,15 @@ void main() {
   scripts['with an undone delete, the folder away and a refused delete'] = (stop: Stop.read, end: End.changedElsewhere, steps: ['delete word 99.', '+6000', 'undo', '+3500', 'folder away', '+6000', 'delete page', '+100', '+600', '+3500', '+6000']);
   scripts['1109'] = (stop: Stop.publish, end: End.fails, steps: ['delete word 99.', '+3500', 'undo', '+6000', 'note', '+1500', 'delete page', '+3500', '+100', '+1500', '+100', '+6000', '+3500', 'folder away', '+3500', '+100']);
   scripts['1516'] = (stop: Stop.write, end: End.fails, steps: ['word', '+3500', 'folder away', '+1500', 'delete word 0.', '+100', 'delete page', '+1500']);
+  // What was typed last is still being kept when the page goes.
+  scripts['1957'] = (stop: Stop.queue, end: End.changedElsewhere, steps: ['delete word 99.', '+1500', 'undo', '+600', 'note', '+6000', 'note', '+100', 'delete page', '+1500']);
+  scripts['1783'] = (stop: Stop.queue, end: End.fails, steps: ['recovery hangs', '+600', 'word', '+3500', 'word', '+100', 'delete page', '+3500', 'recovery answers', '+6000']);
+  scripts['1639'] = (stop: Stop.publish, end: End.changedElsewhere, steps: ['note', '+3500', 'undo', '+100', 'delete page', '+3500', '+1500']);
+  // The delete is refused: the box that was removed before it stays removed.
+  for (final gap in ['+100', '+1500']) {
+    scripts['with a refused delete, folder away $gap'] = (stop: Stop.write, end: End.returns, steps: ['word', '+3500', 'folder away', '+1500', 'delete word 0.', gap, 'delete page', '+1500']);
+    scripts['with a refused delete, publish $gap'] = (stop: Stop.publish, end: End.returns, steps: ['word', '+3500', 'delete word 0.', gap, 'delete page', '+1500']);
+  }
   // The page is deleted while the save hangs: at once, and once the edit is queued.
   for (final end in [End.returns, End.fails]) {
     for (final edit in ['word', 'delete word 0.', 'nothing']) {
@@ -349,22 +358,6 @@ void main() {
       expect(r.bad, isEmpty, reason: r.told);
     }));
   });
-
-  // The delete is refused, and the save that hung puts the removed box in the file.
-  const refused = '0128: a box deleted during a hung save can come back: parked with the maintainer';
-  for (final (stop, steps) in [
-    (Stop.write, ['word', '+3500', 'folder away', '+1500', 'delete word 0.', '+100', 'delete page', '+1500']),
-    (Stop.publish, ['word', '+3500', 'delete word 0.', '+1500', 'delete page', '+1500']),
-  ]) {
-    test('run with a refused delete, ${stop.name}: nothing is lost', () => clock.run(() async {
-      final r = await play((stop: stop, end: End.returns, steps: steps));
-      expect(r.missing, isEmpty, reason: r.told);
-    }));
-    test('run with a refused delete, ${stop.name}: nothing comes back', () => clock.run(() async {
-      final r = await play((stop: stop, end: End.returns, steps: steps));
-      expect(r.bad, isEmpty, reason: r.told);
-    }), skip: refused);
-  }
 
   // The weaker group.
   final comesBack = <String, Script>{

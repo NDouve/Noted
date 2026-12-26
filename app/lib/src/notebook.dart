@@ -7044,7 +7044,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // What the user chose to delete with the pages goes once they are gone,
     // by exact generation. A page kept because it changed keeps its entries.
     // The files are gone: from here on nothing may throw, or the user has no Undo.
-    final own = {for (final s in saving) if (asLeft.contains(s.pageId) || identical(_goingWith[s.pageId], s)) ...s.own.keys};
+    final going = [for (final s in saving) if (!keptIds.contains(s.pageId) && (asLeft.contains(s.pageId) || identical(_goingWith[s.pageId], s))) s];
+    // A keep that began before the file went ends first, or its entry would bring the page
+    // back. One that takes long is not waited for: what it wrote goes when it is done.
+    final wait = Stopwatch()..start();
+    for (final s in going) {
+      final keeping = s.keeping?.then<void>((_) {}, onError: (Object _) {});
+      if (keeping == null) continue;
+      final left = _slowSave - wait.elapsed;
+      await keeping.timeout(left.isNegative ? Duration.zero : left, onTimeout: () {
+        _spawnOutside(() => unawaited(keeping.then((_) async {
+          if (_recovery case final rec? when s.own.isNotEmpty) await _deleteGens(rec, {...s.own.keys}, null, byUser: (_) => true);
+        })));
+      });
+    }
+    final own = {for (final s in going) ...s.own.keys};
     agreed = {...agreed, ...own};
     asked.addAll(own);
     for (final s in {...stores}) {
@@ -19879,6 +19893,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // How long a landed save waits for recovery to let its entries go.
   static const Duration _retireWait = Duration(milliseconds: 500);
 
+  // The sessions whose landed entries are being let go.
+  final Set<SaveSession> _retiringSessions = {};
+
   // [_retireOwn], after what is being kept of this very save is there. The save
   // waits a moment for it, and not at all while an earlier one is still at it:
   // recovery never holds up the saves of a page folder that answers.
@@ -19886,6 +19903,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     session.retireDue = (store: st, saved: saved, upTo: upTo);
     if (session.retiring) return;
     session.retiring = true;
+    _retiringSessions.add(session);
     final run = _spawnOutside(() => _inFlight('retire', () async {
       try {
         while (true) {
@@ -19899,6 +19917,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       } finally {
         session.retiring = false;
+        _retiringSessions.remove(session);
       }
     }));
     final waited = Completer<void>();
@@ -20330,13 +20349,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Whether [e] waits for another: for the save that has not returned and holds the
-  // same edits (or the two would write the page at once), or because it was made over
-  // the page of an older entry that is still there and not marked on the disk
+  // same edits (or the two would write the page at once), or whose landed entries are
+  // still being let go (merged again, one would bring back what was removed after it).
+  // Or because it was made over the page of an older entry that is still there and not
+  // marked on the disk
   // ([_keepPublished]). If [e] went first, the older one, merged alone after a
   // restart, would bring back what [e] undid.
   bool _waitsItsTurn(RecoveryStore rec, RecoveryEntry e) {
     if (_superseded.containsKey(e.gen)) return false;
-    final saving = _savingSessions.any((s) => s.own.containsKey(e.gen));
+    final saving = _savingSessions.followedBy(_retiringSessions).any((s) => s.own.containsKey(e.gen));
     if (!saving && (e.baseText == null || e.baseText == e.pageText)) return false;
     final waits = saving || rec.indexEntries.any(
       (x) =>

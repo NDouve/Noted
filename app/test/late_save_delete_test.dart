@@ -23,6 +23,47 @@ class _Store extends StopStore {
   void Function()? afterDelete, beforeSecondDelete;
   int _deletes = 0;
 
+  /// Runs once, right after the save that put a page of this many boxes in its file.
+  (int, void Function())? afterSaveOf;
+
+  @override
+  Future<ReplaceResult> saveIfUnchanged(
+    NotedPage page,
+    String? expectedText, {
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    void Function()? beforePublish,
+    void Function()? beforeRestore,
+    void Function(FileStamp?)? onPublishStamp,
+    Future<void> Function(String path)? beforeAsideDelete,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
+    bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
+    CoordinationCheck? expect,
+  }) async {
+    final r = await super.saveIfUnchanged(
+      page,
+      expectedText,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: beforePublish,
+      beforeRestore: beforeRestore,
+      onPublishStamp: onPublishStamp,
+      beforeAsideDelete: beforeAsideDelete,
+      beforeFinalCheck: beforeFinalCheck,
+      afterFinalRead: afterFinalRead,
+      stillAllowed: stillAllowed,
+      stillRedundant: stillRedundant,
+      expect: expect,
+    );
+    if (afterSaveOf case (final n, final run) when r.replaced && page.nodes.length == n) {
+      afterSaveOf = null;
+      run();
+    }
+    return r;
+  }
+
   @override
   Future<DeleteResult> deleteIfUnchanged(
     String pageId,
@@ -157,6 +198,49 @@ void main() {
       final d = await deleteDuring((_) {});
       expect(d.pages, isEmpty);
       expect(file().readAsStringSync(), theirs);
+    });
+  }
+
+  // The page's old file is aside while its save hangs, so the delete is refused.
+  for (final others in ['nothing', 'another box', 'the removed box']) {
+    test('the delete is refused, and another device changes $others: the box removed before it ${others == 'the removed box' ? 'is kept' : 'stays removed'}', () async {
+      add(10);
+      add(20);
+      await nb.flush();
+      debugAfterMoveAside = (_) => store.pause(Stop.publish);
+      addTearDown(() => debugAfterMoveAside = null);
+      store.at = Stop.publish;
+      final box = add(100);
+      final saving = nb.flush().then<void>((_) {}, onError: (Object _) {});
+      await until(() => store.waiting > 0, what: 'the save to hang');
+      await until(() => nb.recoveryStoreForTest!.entriesOfPage(page).isNotEmpty, what: 'the edits to be kept');
+      nb.current!.delete(box);
+      final refused = expectLater(nb.delete(page), throwsA(isA<NotebookException>()));
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      if (others != 'nothing') {
+        // Right after the last save, before anything looks at the file again.
+        store.afterSaveOf = (others == 'another box' ? 2 : 3, () {
+          final p = readPage(file().readAsStringSync());
+          final b = p.nodes.whereType<BoxRecord>().firstWhere((b) => b.bounds.y == (others == 'another box' ? 20 : 100));
+          file().writeAsStringSync(writePage(p.replaceNode(b.withBounds(Bounds(300, b.bounds.y + 5, b.bounds.width, b.bounds.height)))));
+        });
+      }
+      store.at = null;
+      store.returns.complete();
+      await saving;
+      await refused;
+      for (var n = 0; n < 2; n++) {
+        await until(() => nb.inFlightForTest == null, what: 'the work to end');
+        await nb.checkFolders();
+        await nb.open(page).then<void>((_) {}, onError: (Object _) {});
+        await until(() => nb.recoveryStoreForTest!.entriesOfPage(page).where(nb.isKeptEdit).isEmpty, what: 'nothing to wait in recovery');
+        expect(boxes(), switch (others) { 'nothing' => {10, 20}, 'another box' => {10, 25}, _ => {10, 20, 105} });
+        // Changed there and removed here: the box stays, with both versions.
+        expect(file().readAsStringSync().contains('"conflicts"'), others == 'the removed box');
+        w.crash(nb);
+        nb = w.make();
+        await nb.load();
+      }
     });
   }
 }
