@@ -314,7 +314,7 @@ void main() {  group('the derived state, as the dry run gives it, equals approva
       final moved = userOps(box, [FlowWireOp.move('s1', {'parent': 'p2'})]);
       final s = deriveTrackerProposalState(move, box: moved);
       expect(s.status, TrackerProposalStatus.outOfDate);
-      expect(s.why, contains('s1'));
+      expect(s.why, 'Item expectation failed.');
       expect(deriveTrackerProposalState(move, box: userOps(moved, [FlowWireOp.move('s1', {'parent': 'p1'})])).status, TrackerProposalStatus.pending);
       // A change that would now break a rule.
       final activate = filed(file(tracker(level: 'write', p1Active: false), [
@@ -385,7 +385,7 @@ void main() {  group('the derived state, as the dry run gives it, equals approva
 
     test('data that moved on changes nothing; applied twice is refused', () {
       final moved = userOps(box, [FlowWireOp.setStatus(['s1'], 'blocked')]);
-      expect((approveTrackerProposal(moved, p, at: 1) as FlowOpError).message, contains('s1'));
+      expect((approveTrackerProposal(moved, p, at: 1) as FlowOpError).message, 'Status expectation failed.');
       expect((approveTrackerProposal(approved(box, p), p, at: 1) as FlowOpError).message, contains('applied already'));
       expect((approveTrackerProposal(box, p.tombstone, at: 1) as FlowOpError).message, contains('no longer kept'));
     });
@@ -395,7 +395,7 @@ void main() {  group('the derived state, as the dry run gives it, equals approva
       final act = filed(file(tracker(level: 'write', p1Active: false), [
         {'op': 'updateItem', 'id': 'p2', 'fields': {'state': 'active'}, 'expect': {'state': 'later'}},
       ]));
-      expect((approveTrackerProposal(box, act, at: 1) as FlowOpError).message, 'Finish or move M1 first.');
+      expect((approveTrackerProposal(box, act, at: 1) as FlowOpError).message, 'Finish or move the other active phase first.');
     });
 
     test('Done needs the tick: the exit line is confirmed in the same step, and every item closed', () {
@@ -404,7 +404,7 @@ void main() {  group('the derived state, as the dry run gives it, equals approva
         {'op': 'updateItem', 'id': 'p1', 'fields': {'state': 'done'}, 'expect': {'state': 'active'}},
       ]));
       expect(trackerPhasesBecomingDone(box, done).map((i) => i.id), ['p1']);
-      expect((approveTrackerProposal(box, done, at: 1) as FlowOpError).message, contains('Confirm M1'));
+      expect((approveTrackerProposal(box, done, at: 1) as FlowOpError).message, contains('Confirm the phase'));
       final d = approved(box, done, confirm: {'p1'});
       expect(d.itemsById['p1']!.exitConfirmed, isTrue);
       expect(d.itemsById['p1']!.trackerState, 'done');
@@ -412,7 +412,7 @@ void main() {  group('the derived state, as the dry run gives it, equals approva
       final open = filed(file(userOps(box, [FlowWireOp.setStatus(['s1'], 'done')]), [
         {'op': 'updateItem', 'id': 'p1', 'fields': {'state': 'done'}, 'expect': {'state': 'active'}},
       ]));
-      expect((approveTrackerProposal(box, open, at: 1, confirmedExits: {'p1': flowExitHash('Ship it')}) as FlowOpError).message, contains('Close or move 1 item first'));
+      expect((approveTrackerProposal(box, open, at: 1, confirmedExits: {'p1': flowExitHash('Ship it')}) as FlowOpError).message, contains('Close or move its open items first.'));
     });
 
     test('the migration: one proposal makes the tracker, and its id is in applied', () {

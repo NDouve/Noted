@@ -78,7 +78,7 @@ void main() {
       await done('default', {'binder': 'b1', 'permission': 'readAndFile'});
       await done('callback', {'uri': 'https://app.example.com/callback'});
       await done('callback_removed', {'uri': 'https://app.example.com/callback'});
-      expect(bench.store.state.connections[id]!.grants, {'b1': Permission.read});
+      expect(bench.store.state.connections[id]!.grants, {'b1': (permission: Permission.read, folderId: 'b1/Trips')});
       expect(await trips(c), 'ok');
       expect((await c.call('read_page', {'page_id': form})).$1, 'no_such_page');
       expect((await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'})).$1, 'no_filing_access');
@@ -276,7 +276,7 @@ void main() {
       expect(body, allOf(contains('<h3>Trips</h3>'), isNot(contains('<h3>A copy</h3>'))));
       expect(body, contains('Another folder holds a copy of this binder: A copy. Pages that are in both are given to no AI.'));
       await done('default', {'binder': 'b1', 'permission': 'readAndFile'});
-      expect(bench.store.state.folders['b1'], 'b1/Trips');
+      expect(bench.store.state.defaults['b1']!.folderId, 'b1/Trips');
     });
 
     test('doesn\'t take a copy for a chosen folder whose binder file can\'t be read for now', () async {
@@ -301,7 +301,7 @@ void main() {
       expect({...bench.store.state.defaults.keys, ...bench.store.state.bindings.keys}, isNot(contains('b2')));
     });
 
-    test('shows two folders of one binder as a problem and offers neither; a binder that is gone can be removed', () async {
+    test('shows two folders of one binder as a problem and offers neither, only a phrase; a binder that is gone can be removed', () async {
       await done('default', {'binder': 'b1', 'permission': 'read'});
       await done('default', {'binder': 'b2', 'permission': 'read'});
       bench.binderFolder('Trips').renameSync('${bench.root}/Trips old');
@@ -316,7 +316,7 @@ void main() {
         ),
       );
       expect(body, contains('<h3>Taxes (can&#39;t be read now)</h3>'));
-      expect(body, isNot(anyOf(contains('value="default"'), contains('value="bind"'))));
+      expect(body, allOf(isNot(contains('value="default"')), contains('value="bind"')));
       expect((await owner.act('default', {'binder': 'b1', 'permission': 'readAndFile'})).status, 400);
       await done('remove', {'binder': 'b2'});
       await done('remove', {'binder': 'b1'});

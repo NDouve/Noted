@@ -81,6 +81,8 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/recovery_store.dart::RecoveryStore.indexReadOnly::readAsBytes': (count: 1, reason: _appState),
 
   // The remote server's own data folder (its journal and access log), held by its lock.
+  // Its store, looked at before its lock file is made.
+  'packages/noted_connector/lib/src/data_folder.dart::DataFolder.DataFolder.open::readAsBytesSync': (count: 1, reason: _appState),
   'packages/noted_connector/lib/src/data_folder.dart::StoreFiles.read::readAsBytesSync': (count: 1, reason: _appState),
   'packages/noted_connector/lib/src/data_folder.dart::StoreFiles.tail::openSync': (count: 1, reason: _appState),
 
@@ -203,7 +205,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_connector/lib/src/consent.dart::ConsentPages.answer::open': (count: 1, reason: _notFile),
   'packages/noted_connector/lib/src/setup.dart::SetupPages.answer::open': (count: 1, reason: _notFile),
   // The field this.open of a page's constructor, under the declaration before it.
-  'packages/noted_connector/lib/src/setup.dart::SetupPages._settings::open': (count: 1, reason: _notFile),
+  'packages/noted_connector/lib/src/setup.dart::_holding::open': (count: 1, reason: _notFile),
   // The field of a record: which copy of a folder an answer comes from.
   'packages/noted_connector/lib/src/onedrive.dart::OneDriveStorage._read::copy': (count: 5, reason: _notFile),
 

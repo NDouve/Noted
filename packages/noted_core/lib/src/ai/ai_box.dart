@@ -226,7 +226,7 @@ Map<String, Object?> applyAiWrite(Map<String, Object?> boxJson, AiWrite write) {
       children.addAll(written);
     case AiWriteMode.append:
       children.addAll(existing);
-      if (children.isNotEmpty && _isEmptyParagraph(children.last)) children.removeLast();
+      if (children.isNotEmpty && isEmptyParagraph(children.last)) children.removeLast();
       children.addAll(written);
     case AiWriteMode.replaceAiText:
       var inserted = false;
@@ -241,7 +241,7 @@ Map<String, Object?> applyAiWrite(Map<String, Object?> boxJson, AiWrite write) {
         }
       }
       if (!inserted) {
-        if (children.isNotEmpty && _isEmptyParagraph(children.last)) children.removeLast();
+        if (children.isNotEmpty && isEmptyParagraph(children.last)) children.removeLast();
         children.addAll(written);
       }
   }
@@ -268,17 +268,31 @@ bool _hasCurrentAiMark(Map<Object?, Object?> node) {
   return tag is String && tag == aiBlockFingerprint(node);
 }
 
-/// Whether [block] is a paragraph known to hold nothing: every part is read as
-/// expected and is empty. A part of another shape may be text this version
-/// can't read, so the paragraph is kept.
-bool _isEmptyParagraph(Object? block) {
-  if (block is! Map || block['type'] != 'paragraph') return false;
-  final data = block['data'];
-  final delta = data is Map ? data['delta'] : null;
-  if (delta is! List || !delta.every(_isEmptyInsert)) return false;
-  final children = block['children'];
-  return children is List ? children.isEmpty : !block.containsKey('children');
+/// Whether [block] and its whole subtree are paragraphs known to hold nothing:
+/// every part is read as expected and is empty. A part of another shape, or one
+/// this version doesn't know, may be content, so the paragraph is kept (0244).
+/// Shared by every append that drops the blank last line.
+bool isEmptyParagraph(Object? block) {
+  final todo = <Object?>[block];
+  while (todo.isNotEmpty) {
+    final node = todo.removeLast();
+    if (node is! Map || node['type'] != 'paragraph' || !node.keys.every(_paragraphKeys.contains)) return false;
+    final data = node['data'];
+    if (data is! Map || !data.keys.every(_paragraphDataKeys.contains)) return false;
+    final delta = data['delta'];
+    if (delta is! List || !delta.every(_isEmptyInsert)) return false;
+    if (!node.containsKey('children')) continue;
+    final children = node['children'];
+    if (children is! List) return false;
+    todo.addAll(children);
+  }
+  return true;
 }
+
+const _paragraphKeys = {'type', 'data', 'children'};
+
+/// What a paragraph's data holds besides its text only formats it or marks it.
+const _paragraphDataKeys = {'delta', 'align', 'bgColor', 'textDirection', aiWrittenKey};
 
 /// The text attributes that only format text, so on an empty insert they are
 /// nothing. A formula or a link holds content of its own, and an attribute that

@@ -83,6 +83,10 @@ const int aiWriteVersion = 1;
 
 final Random _random = Random.secure();
 
+/// Why [e] blocks, without the name of a copy that does: an AI isn't told what
+/// else is in the binder's folder.
+String _blockedText(StewardBlocked e) => e.copies.isEmpty ? e.reason : "A copy of the binder file can't be read.";
+
 // A fresh revision id: 16 lowercase hex digits, as the app makes them.
 String _newRev() {
   final b = StringBuffer();
@@ -1277,7 +1281,8 @@ final class ClosedAccess {
 
   // A steward box found in the library, with its decoded data when this build
   // reads its version and the page and binder allow its type: a box of a type
-  // that isn't allowed is never decoded (0111, 0166), so its data is null.
+  // that isn't allowed is never decoded (0111, 0166), nor one marked encrypted
+  // (stewardBoxIsEncrypted), so its data is null.
   List<({LibraryPage page, BoxRecord box, StewardBoxData? data})> _stewardBoxes(NotedLibrary library) {
     final out = <({LibraryPage page, BoxRecord box, StewardBoxData? data})>[];
     for (final p in library.pages) {
@@ -1286,7 +1291,7 @@ final class ClosedAccess {
       for (final n in p.page.nodes) {
         if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
         StewardBoxData? data;
-        final json = (allowed ??= _typeAllowed(library, p, stewardBoxTypeId)) ? _boxJson(n, stewardBoxTypeId, stewardBoxVersion) : null;
+        final json = (allowed ??= _typeAllowed(library, p, stewardBoxTypeId)) && !stewardBoxIsEncrypted(n) ? _boxJson(n, stewardBoxTypeId, stewardBoxVersion) : null;
         if (json != null) {
           try {
             data = StewardBoxData.decode(json);
@@ -1389,14 +1394,14 @@ final class ClosedAccess {
       final ai = stored.toAiCode(local: approval?.asLocalRow, revoked: b.steward!.data.revoked.contains(parsed.id));
       if (!verifyAiCode(token, [ai], _clock()).ok) return _error(AiLinkCode.badCode);
       final why = switch (effective) {
-        StewardBlocked(:final reason) => AiLinkError(AiLinkCode.busy, reason),
+        final StewardBlocked e => AiLinkError(AiLinkCode.busy, _blockedText(e)),
         StewardSwitchedOff() => AiLinkError(AiLinkCode.notWritable, stewardTypeOffText),
         // The settings are in a later folder of this binder, not its first.
         _ => AiLinkError(AiLinkCode.busy, stewardOtherFolderText),
       };
       await _log(writer, ai, AiCodeTarget.binder(b.id), 'steward_$op', why.wireCode);
       if (op == 'steward_info' && approval != null && approval.isApproved) {
-        return AiLinkStewardDone({'label': stored.label, 'problem': why.message, 'boxes': const <Object?>[]});
+        return AiLinkStewardDone({'problem': why.message, 'boxes': const <Object?>[]});
       }
       return why;
     }
@@ -1436,7 +1441,7 @@ final class ClosedAccess {
       if (verdict.failure == AiCodeFailure.expired) return refuse(_error(AiLinkCode.expired));
       return _error(AiLinkCode.badCode);
     }
-    if (effective is StewardBlocked) return refuse(AiLinkError(AiLinkCode.busy, effective.reason));
+    if (effective is StewardBlocked) return refuse(AiLinkError(AiLinkCode.busy, _blockedText(effective)));
     if (approval == null || !approval.isApproved) {
       return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst), aiMcpResultPendingApproval);
     }

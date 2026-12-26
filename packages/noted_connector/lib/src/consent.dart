@@ -150,14 +150,15 @@ final class ConsentPages {
   // What a new connection gets, as list items, and whether all of it can be given.
   ({String list, bool canAllow}) _gets(ConnectorState state, FoundBinders found) {
     var canAllow = true;
-    String binder(String id, Permission allowed) {
-      final waits = allowed == Permission.readAndFile && !_canFile();
-      final permission = waits ? Permission.read : allowed;
-      final place = found.placeOf(id, state.folders[id]);
+    String binder(String id, BinderGrant allowed) {
+      final place = found.placeOf(id, allowed.folderId);
       if (place.isAmbiguous) {
         canAllow = false;
         return '<li>${shownName(place.holding.first.name)}: ${twoFolders(place)}</li>';
       }
+      final moved = movedText(found, allowed, place);
+      final waits = moved == null && allowed.permission == Permission.readAndFile && !_canFile();
+      final permission = waits || moved != null ? Permission.read : allowed.permission;
       final without = switch (state.bindings[id]?.fallback) {
         null => '',
         Fallback.nothing => ', only in chats with your project phrase',
@@ -165,6 +166,7 @@ final class ConsentPages {
         Fallback.readOnly => ', without your project phrase only read',
       };
       return '<li>${escaped(binderName(state, id, place.at?.name))}: ${permissionText(permission)}$without'
+          '${moved == null ? '' : '. $moved'}'
           '${waits ? '. Filing to its inbox is allowed too, but this server can&#39;t do that now.' : ''}</li>';
     }
 
@@ -209,13 +211,22 @@ String binderName(ConnectorState state, String id, String? found, {bool status =
   return status ? '$name (can\'t be read now)' : name;
 }
 
-/// That [place]'s binder can't be given, which folders hold it, and what to do. As
-/// HTML.
-String twoFolders(BinderPlace place) {
+/// That several folders hold [place]'s binder, which, and what to do. It can't be given,
+/// or with [isRead] only to no other connection than those that have it. As HTML.
+String twoFolders(BinderPlace place, {bool isRead = false}) {
   final two = place.holding.length == 2;
-  return '${two ? 'Two' : '${place.holding.length}'} folders hold this binder, so it can&#39;t be given: ${foldersOf(place.holding)}. '
+  return '${two ? 'Two' : '${place.holding.length}'} folders hold this binder${isRead ? '' : ', so it can&#39;t be given'}: ${foldersOf(place.holding)}. '
+      '${isRead ? 'Each connection keeps the folder it was allowed in, and no other can be allowed the binder now. For that: ' : ''}'
       '${place.areChosen ? 'Keep one of them and remove the other${two ? '' : 's'} from the chosen folders' : 'Keep one of them in the storage folder, move the other${two ? '' : 's'} out of it'}, and load this page again.';
 }
+
+/// That the binder [allowed] is for is at [place] and not in the folder it was allowed
+/// in, so that it is only read. Null when it is there, or nowhere. As HTML.
+String? movedText(FoundBinders found, BinderGrant allowed, BinderPlace place) => switch (place.at) {
+  final at? when at.folderId != allowed.folderId =>
+    'Allowed in ${shownName(found.labelOf(allowed.folderId))}. Now in ${shownName(at.folder)}. Reading only here.',
+  _ => null,
+};
 
 /// The names of the folders of [binders], as HTML.
 String foldersOf(Iterable<FoundBinder> binders) => (binders.map((b) => shownName(b.folder)).toList()..sort()).join(', ');

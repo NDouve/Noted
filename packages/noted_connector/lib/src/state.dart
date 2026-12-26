@@ -9,6 +9,10 @@ import 'package:noted_mcp/noted_mcp.dart' show Binding, Fallback, InboxProgress,
 
 import 'storage.dart' show OneDriveAccount, OneDriveChoice;
 
+/// What is allowed in a binder, and the one folder it is allowed in:
+/// `<binder id>/<the folder's key>`.
+typedef BinderGrant = ({Permission permission, String folderId});
+
 /// An authorization code that was given out: its hash and all it is bound to.
 final class IssuedCode {
   const IssuedCode({required this.hash, required this.challenge, required this.redirectUri, required this.expires});
@@ -67,7 +71,7 @@ final class ConnectionRecord {
   final int revision;
 
   /// What it may do in each binder, by binder id.
-  final Map<String, Permission> grants;
+  final Map<String, BinderGrant> grants;
 
   final IssuedCode? code;
   final bool codeUsed;
@@ -87,7 +91,7 @@ final class ConnectionRecord {
   ConnectionRecord _with({
     String? label,
     int? revision,
-    Map<String, Permission>? grants,
+    Map<String, BinderGrant>? grants,
     bool? codeUsed,
     ({String? refresh, String? previous, List<String> spent, Map<String, int> access})? tokens,
   }) => ConnectionRecord(
@@ -121,7 +125,7 @@ final class ConnectionRecord {
     'scope': scope,
     'created': created,
     'revision': revision,
-    'grants': {for (final g in grants.entries) g.key: g.value.name},
+    'grants': _grantsJson(grants),
     if (code case final c?) 'code': {'hash': c.hash, 'challenge': c.challenge, 'redirectUri': c.redirectUri, 'expires': c.expires},
     'codeUsed': codeUsed,
     'refresh': refresh,
@@ -130,7 +134,7 @@ final class ConnectionRecord {
     'access': access,
   };
 
-  static ConnectionRecord fromJson(Map<String, Object?> j, {int? revision, Map<String, Permission>? grants}) {
+  static ConnectionRecord fromJson(Map<String, Object?> j, {int? revision, Map<String, BinderGrant>? grants}) {
     final code = j['code'];
     return ConnectionRecord(
       id: j['id']! as String,
@@ -143,7 +147,7 @@ final class ConnectionRecord {
       scope: j['scope']! as String,
       created: j['created']! as int,
       revision: revision ?? j['revision']! as int,
-      grants: grants ?? _permissions(j['grants']),
+      grants: grants ?? _grants(j['grants']),
       code: code is Map<String, Object?>
           ? IssuedCode(
               hash: code['hash']! as String,
@@ -172,7 +176,6 @@ final class ConnectorState {
     this.storage,
     this.oneDrive,
     this.revision = 0,
-    this.folders = const {},
     this.names = const {},
     this.defaults = const {},
     this.bindings = const {},
@@ -199,15 +202,12 @@ final class ConnectorState {
   /// The number of the last change the setup page shows. Tokens don't count.
   final int revision;
 
-  /// Each binder's folder in the storage, by binder id.
-  final Map<String, String> folders;
-
   /// Each binder's name when the owner last set something for it, by binder id:
   /// what a page calls one that can't be read.
   final Map<String, String> names;
 
   /// What a new connection may do, by binder id.
-  final Map<String, Permission> defaults;
+  final Map<String, BinderGrant> defaults;
   final Map<String, Binding> bindings;
 
   /// The redirect addresses the owner allowed beside Claude's.
@@ -281,16 +281,9 @@ final class ConnectorState {
         );
       case 'default':
         final binder = d['binder']! as String;
-        // Nothing for new connections; the others keep what they have.
+        // For new connections; the others keep what they have.
         if (d['permission'] == null) return s._with(defaults: {...s.defaults}..remove(binder), revision: seq);
-        final folder = d['folder']! as String;
-        return s._with(
-          folders: {...s.folders, binder: folder},
-          names: named(binder),
-          defaults: {...s.defaults, binder: _permission(d['permission'])},
-          revision: seq,
-          touched: s.folders[binder] == folder ? null : (seq, binder),
-        );
+        return s._with(names: named(binder), defaults: {...s.defaults, binder: _grant(binder, d)}, revision: seq);
       case 'callback':
         final uri = d['uri']! as String;
         return s._with(callbacks: {...s.callbacks, uri}.toList(), revision: seq);
@@ -328,20 +321,12 @@ final class ConnectorState {
         return put(connection()._with(label: d['label']! as String, revision: seq), settings: true);
       case 'grant':
         final c = connection();
-        final binder = d['binder']! as String, permission = d['permission'];
-        final folder = d['folder'] as String?;
+        final binder = d['binder']! as String;
         final next = c._with(
           revision: seq,
-          grants: permission == null ? ({...c.grants}..remove(binder)) : {...c.grants, binder: _permission(permission)},
+          grants: d['permission'] == null ? ({...c.grants}..remove(binder)) : {...c.grants, binder: _grant(binder, d)},
         );
-        if (permission != null && folder == null) throw const FormatException('No folder.');
-        return s._with(
-          folders: folder == null ? null : {...s.folders, binder: folder},
-          names: named(binder),
-          connections: {...s.connections, c.id: next},
-          revision: seq,
-          touched: folder == null || s.folders[binder] == folder ? null : (seq, binder),
-        );
+        return s._with(names: named(binder), connections: {...s.connections, c.id: next}, revision: seq);
       case 'revoke':
         final id = connection().id;
         return s._with(connections: {...s.connections}..remove(id), filings: {...s.filings}..remove(id), revision: seq);
@@ -399,7 +384,6 @@ final class ConnectorState {
   // before, and a binder there can have the id of one here. The [filings] stay: each
   // is of one folder of one account, and says when that comes back what was filed.
   ConnectorState get _withoutBinders => _with(
-    folders: const {},
     names: const {},
     defaults: const {},
     bindings: const {},
@@ -413,9 +397,8 @@ final class ConnectorState {
     String? storage,
     OneDriveChoice? oneDrive,
     int? revision,
-    Map<String, String>? folders,
     Map<String, String>? names,
-    Map<String, Permission>? defaults,
+    Map<String, BinderGrant>? defaults,
     Map<String, Binding>? bindings,
     List<String>? callbacks,
     Map<String, ConnectionRecord>? connections,
@@ -430,7 +413,6 @@ final class ConnectorState {
       storage: storage ?? this.storage,
       oneDrive: oneDrive ?? this.oneDrive,
       revision: revision ?? this.revision,
-      folders: folders ?? this.folders,
       names: names ?? this.names,
       defaults: defaults ?? this.defaults,
       bindings: bindings ?? this.bindings,
@@ -456,9 +438,8 @@ final class ConnectorState {
         'folders': o.folders,
       },
     'revision': revision,
-    'folders': folders,
     if (names.isNotEmpty) 'names': names,
-    'defaults': {for (final d in defaults.entries) d.key: d.value.name},
+    'defaults': _grantsJson(defaults),
     'bindings': {for (final b in bindings.entries) b.key: bindingJson(b.value)},
     'callbacks': callbacks,
     'connections': [for (final c in connections.values) c.toJson()],
@@ -479,9 +460,8 @@ final class ConnectorState {
       final o => _choice(o as Map<String, Object?>),
     },
     revision: d['revision']! as int,
-    folders: {for (final e in (d['folders']! as Map<String, Object?>).entries) e.key: e.value! as String},
     names: {for (final e in (d['names'] as Map<String, Object?>? ?? const {}).entries) e.key: e.value! as String},
-    defaults: _permissions(d['defaults']),
+    defaults: _grants(d['defaults']),
     bindings: {for (final e in (d['bindings']! as Map<String, Object?>).entries) e.key: _binding(e.value! as Map<String, Object?>)},
     callbacks: [for (final c in d['callbacks']! as List<Object?>) c! as String],
     connections: {
@@ -539,8 +519,19 @@ OneDriveChoice _choice(Map<String, Object?> d) => OneDriveChoice(
 Permission _permission(Object? name) =>
     Permission.values.where((p) => p.name == name).firstOrNull ?? (throw const FormatException('Not a permission.'));
 
-Map<String, Permission> _permissions(Object? json) => {
-  for (final e in (json! as Map<String, Object?>).entries) e.key: _permission(e.value),
+// What [d] allows in [binder]: only in a folder of that binder.
+BinderGrant _grant(String binder, Map<String, Object?> d) {
+  final folder = d['folder']! as String, end = folder.lastIndexOf('/');
+  if (end <= 0 || folder.substring(0, end) != binder || end == folder.length - 1) throw const FormatException('Not a folder of the binder.');
+  return (permission: _permission(d['permission']), folderId: folder);
+}
+
+Map<String, BinderGrant> _grants(Object? json) => {
+  for (final e in (json! as Map<String, Object?>).entries) e.key: _grant(e.key, e.value! as Map<String, Object?>),
+};
+
+Map<String, Object?> _grantsJson(Map<String, BinderGrant> grants) => {
+  for (final g in grants.entries) g.key: {'permission': g.value.permission.name, 'folder': g.value.folderId},
 };
 
 Binding _binding(Map<String, Object?> d) => Binding(

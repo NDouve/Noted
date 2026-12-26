@@ -19,6 +19,7 @@ import 'data_folder.dart';
 final class Copies {
   Copies(this._cache, this._isStopping) {
     for (final MapEntry(:key, value: all) in _cache.copies().entries) {
+      if (_cache.isRefused(key)) _refusedAt[key] = 0;
       if (all.isEmpty) continue;
       _last[key] = all.last;
       for (final n in all) {
@@ -51,11 +52,48 @@ final class Copies {
 
   ({Directory work, Directory state}) folders(String key, int number) => _cache.folders(key, number);
 
-  /// Whether Microsoft refused to list the folder of the copy [number], and hasn't
-  /// listed it since.
-  bool isRefused(String key, int number) => _cache.isRefused(key, number);
+  // When a folder was last refused, in the order these answers came in: 0 before this
+  // run of the server.
+  final Map<String, int> _refusedAt = {};
+  int _observed = 0;
 
-  void setRefused(String key, int number, bool isRefused) => _cache.setRefused(key, number, isRefused);
+  /// Whether Microsoft refused to list the folder of [key], and hasn't listed it for a
+  /// copy since. It holds for every copy of it, also one made later.
+  bool isRefused(String key) => _refusedAt.containsKey(key);
+
+  /// How often a folder that was let in was refused.
+  int get refusals => _refusals;
+  int _refusals = 0;
+
+  /// Records that the folder of [key] was refused just now: here in any case, and on
+  /// the disk for a restart. Whether it is on the disk.
+  bool refuse(String key) {
+    if (!isRefused(key)) _refusals++;
+    _refusedAt[key] = ++_observed;
+    return keepRefusal(key);
+  }
+
+  /// Tries again to put what [refuse] recorded on the disk.
+  bool keepRefusal(String key) {
+    try {
+      _cache.setRefused(key, true);
+      return true;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  /// The place in that order of a listing that came in just now.
+  int observe() => ++_observed;
+
+  /// Ends the refusal of [key] when the listing [at] came after it. It goes on when its
+  /// mark can't be removed.
+  void listed(String key, int at) {
+    if (_refusedAt[key] case final refused? when refused < at) {
+      _cache.setRefused(key, false);
+      _refusedAt.remove(key);
+    }
+  }
 
   /// Starts a new copy of [key], and ends those there were.
   int make(String key) {
@@ -160,10 +198,7 @@ final class Copies {
 /// The copy of one binder folder on OneDrive, kept by a [PullEngine] of its own.
 final class FolderMirror {
   FolderMirror({required this.item, required this.key, required this._label, required this._driveId, required this._graph, required this._copies, required this._clock}) {
-    if (_copies.of(key) case final number?) {
-      _use(number);
-      _isRefused = _copies.isRefused(key, number);
-    }
+    if (_copies.of(key) case final number?) _use(number);
   }
 
   // Whether the copy is made anew; until the new one, [_next], is whole, the old one
@@ -189,9 +224,13 @@ final class FolderMirror {
   // From the read that found damage to the end of the first try to make the copy
   // anew: no reader takes the first one's find for damage that stayed after a try.
   bool _isDamaged = false;
-  // Whether the last round got its listing, and whether a 403 ended it.
+  // Whether the last round got its listing and when, and whether a 403 ended it.
   bool _listed = false, _isForbidden = false;
+  int _listedAt = 0;
   Future<void> _running = Future.value();
+
+  // While a copy is ended for a refusal that [refuse] couldn't put on the disk.
+  Future<void>? _keeping;
 
   // The versions a copy was made anew for, so that a disk that never keeps one
   // doesn't start it again and again.
@@ -210,9 +249,8 @@ final class FolderMirror {
   int freshAt = 0;
 
   /// Whether Microsoft refused to list the folder, and hasn't listed it since. Being
-  /// out of reach is no refusal, and doesn't end one. Kept with the copy.
-  bool get isRefused => _isRefused;
-  bool _isRefused = false;
+  /// out of reach is no refusal, and doesn't end one. Kept beside the copies.
+  bool get isRefused => _copies.isRefused(key);
 
   /// Whether the last refresh was refused for the sign-in.
   bool isSignInRefused = false;
@@ -239,6 +277,8 @@ final class FolderMirror {
   Future<void> _refresh(int number) async {
     _rounds++;
     isSignInRefused = false;
+    if (_keeping case final keeping?) await keeping;
+    if (_stopped) return;
     try {
       final asked = _clock.now();
       if (_engine == null || _copies.of(key) != _number) _renew();
@@ -267,15 +307,16 @@ final class FolderMirror {
           _use(number, engine);
         }
       }
-      if (_listed) _refuse(false);
-      switch (engine.status.state) {
+      final state = engine.status.state;
+      isSignInRefused = state == SyncState.signedOut;
+      if (!_stopped) {
+        if (isSignInRefused || state == SyncState.paused && !_listed && _isForbidden) _copies.refuse(key);
+        if (_listed) _copies.listed(key, _listedAt);
+      }
+      switch (state) {
         case SyncState.signedOut:
-          isSignInRefused = true;
-          _refuse(true);
-        case SyncState.paused when !_listed && _isForbidden:
-          _refuse(true);
+          break;
         case SyncState.rootGone when !_stopped:
-          _refuse(false);
           _gone = (since: _gone?.since ?? _clock.now(), until: asked);
           freshAt = number;
           // What was in it isn't served any more, now or after a restart.
@@ -289,7 +330,7 @@ final class FolderMirror {
     } on FileSystemException {
       // The disk: the copy stays as it is, or isn't there.
     } finally {
-      if (_isRefused && !_stopped) await _keepRefusal();
+      await _keepRefusal();
       _isChanging = false;
       if (_isRenewing) _isDamaged = false;
       triedAt = number;
@@ -297,26 +338,30 @@ final class FolderMirror {
     }
   }
 
-  void _refuse(bool isRefused) {
-    if (_stopped) return;
-    if (!isRefused) _copies.setRefused(key, _number, false);
-    _isRefused = isRefused;
+  /// Takes up that Microsoft refused to list the folder just now, to somebody else than
+  /// a refresh; [isSignIn] when it refused the sign-in.
+  void refuse({bool isSignIn = false}) {
+    if (isSignIn) isSignInRefused = true;
+    if (_copies.refuse(key) || _stopped) return;
+    _keeping = _running.then((_) async {
+      _rounds++;
+      _isChanging = true;
+      await _keepRefusal();
+      _isChanging = false;
+      _rounds++;
+    });
   }
 
-  // Has a refusal outlast a restart: by the mark at the copy, or where that can't be
-  // written by ending the copy, for which a full disk has room. When neither can be
+  // Has a refusal outlast a restart: by the mark beside the copies, or where that can't
+  // be written by ending them, for which a full disk has room. When neither can be
   // done, nothing is served as long as the server runs, and each refresh tries again.
   Future<void> _keepRefusal() async {
-    if (_engine == null) return;
-    try {
-      _copies.setRefused(key, _number, true);
-    } on FileSystemException {
-      if (!await _copies.giveUp(key)) return;
-      _engine?.dispose();
-      _next?.engine.dispose();
-      _engine = null;
-      _next = null;
-    }
+    if (_stopped || !isRefused || _copies.keepRefusal(key) || _engine == null) return;
+    if (!await _copies.giveUp(key)) return;
+    _engine?.dispose();
+    _next?.engine.dispose();
+    _engine = null;
+    _next = null;
   }
 
   // One round, and with it the answer to what the engine asks before it removes
@@ -366,7 +411,10 @@ final class FolderMirror {
         // Not between a file's place in the copy and its line in the journal: what
         // isn't listed there stays behind.
         if (_stopped && (step == 'deltaFetched' || step == 'downloaded')) throw const FileSystemException('The copy is ended.');
-        if (step == 'deltaFetched') _listed = true;
+        if (step == 'deltaFetched') {
+          _listed = true;
+          _listedAt = _copies.observe();
+        }
       },
     );
   }
@@ -414,6 +462,7 @@ final class FolderMirror {
     _stopped = true;
     _rounds++;
     await _running;
+    await _keeping;
     _engine?.dispose();
     _next?.engine.dispose();
   }

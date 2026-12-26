@@ -304,7 +304,7 @@ const List<Site> deleteSites = [
   ),
   (
     'packages/noted_connector/lib/src/data_folder.dart',
-    'mark.deleteSync();',
+    'Directory(mark).deleteSync();',
     1,
     'the remote server\'s mark, an empty folder it made itself, that Microsoft refuses the folder a copy is of, gone once that is listed again; below cache in its own locked data folder: $_emptyDir',
   ),
@@ -683,12 +683,6 @@ const List<Site> writeSites = [
     '$_coordinatedMark: TemplateStore.save\'s folder create, write: the folder (C2)',
   ),
   ('packages/noted_core/lib/src/template/template.dart', 'await tmp.writeAsString(template.write(), flush: true);', 1, _freshTemp),
-  (
-    'packages/noted_connector/lib/src/data_folder.dart',
-    'mark.createSync();',
-    1,
-    '$_outsideMark: the empty folder in a copy\'s that says Microsoft refuses what it is of, below cache in the connector\'s own data folder',
-  ),
   ('packages/noted_connector/lib/src/data_folder.dart', 'folder.createSync(recursive: true);', 1, '$_outsideMark: init makes the connector\'s own data folder, only when nothing is at the path'),
   (
     'packages/noted_connector/lib/src/data_folder.dart',
@@ -706,7 +700,7 @@ const List<Site> writeSites = [
     'packages/noted_connector/lib/src/data_folder.dart',
     'if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) Directory(path).createSync();',
     1,
-    '$_outsideMark: the empty folders of a new copy, below cache in the connector\'s own data folder',
+    '$_outsideMark: the empty folders of a new copy, and the one that says Microsoft refuses the folder it is of, below cache in the connector\'s own data folder',
   ),
   ('packages/noted_connector/lib/src/data_folder.dart', 'folder.file(name).createSync(exclusive: true);', 1, '$_outsideMark: a new file of the journal in the connector\'s own data folder; fails when the name is there'),
   (

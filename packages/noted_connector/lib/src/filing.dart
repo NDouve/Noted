@@ -36,8 +36,8 @@ final class RemoteFiling implements ExplainedInboxStore {
     required this._now,
   });
 
-  // The inboxes of the account that is signed in.
-  final RemoteInbox Function() _inbox;
+  // The inboxes of the account that is signed in, for a filing to one folder.
+  final RemoteInbox Function(String folder) _inbox;
   final InboxReceipts _receipts;
 
   // The folder's id on the store while it is one of the owner's choices there.
@@ -126,7 +126,7 @@ final class RemoteFiling implements ExplainedInboxStore {
     for (var i = 0; i < tries; i++) {
       final folder = _folderOf(r);
       if (folder == null) return _unsent(r, withdrawn);
-      final inbox = _inbox();
+      final inbox = _inbox(folder);
       bool mayGo() => _stillGranted(r) && _folderOf(r) == folder;
 
       final RemoteInboxState found;

@@ -24,16 +24,16 @@ void main() {
   }
 
   group('the user commit path runs the tracker rules', () {
-    testWidgets('a second Active phase is refused with the other phase named', (t) async {
+    testWidgets('a second Active phase is refused', (t) async {
       final p = await pumpTracker(t, trackerFlow());
-      await expectRefused(t, p, [FlowWireOp.updateItem('p2', {'state': 'active'})], 'Finish or move Phase one first.');
+      await expectRefused(t, p, [FlowWireOp.updateItem('p2', {'state': 'active'})], 'Finish or move the other active phase first.');
     });
 
     testWidgets('Done needs the exit line confirmed, then every item closed', (t) async {
       var p = await pumpTracker(t, trackerFlow(p1Closed: true));
-      await expectRefused(t, p, [FlowWireOp.updateItem('p1', {'state': 'done'})], 'Confirm Phase one\'s exit line before marking it Done.');
+      await expectRefused(t, p, [FlowWireOp.updateItem('p1', {'state': 'done'})], 'Confirm the phase\'s exit line before marking it Done.');
       p = await pumpTracker(t, trackerFlow(p1Confirmed: true));
-      await expectRefused(t, p, [FlowWireOp.updateItem('p1', {'state': 'done'})], 'Close or move 2 items first.');
+      await expectRefused(t, p, [FlowWireOp.updateItem('p1', {'state': 'done'})], 'Close or move its open items first.');
     });
 
     testWidgets('a confirmed phase with closed items goes Done: one undo step, undo and redo are not checked', (t) async {

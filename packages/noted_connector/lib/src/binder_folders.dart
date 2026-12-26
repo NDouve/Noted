@@ -49,7 +49,8 @@ FoundBinders foundBinders(List<HeldFolder> folders, {required bool settled, Stri
     ));
   }
   out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-  return FoundBinders(out, unreadable: _unreadable(folders), settled: settled, note: note, areChosen: areChosen);
+  final labels = {for (final f in folders) f.key: f.label};
+  return FoundBinders(out, unreadable: _unreadable(folders), settled: settled, note: note, areChosen: areChosen, labels: labels);
 }
 
 /// What a connection with [grants] is answered from: a folder for each grant, and

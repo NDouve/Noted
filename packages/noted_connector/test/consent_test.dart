@@ -56,8 +56,8 @@ void main() {
   });
 
   test('shows the owner exactly what the AI gets, and gives that', () async {
-    bench.store.change('default', {'binder': 'b1', 'folder': 'Trips', 'permission': 'readAndFile'});
-    bench.store.change('default', {'binder': 'b2', 'folder': 'Taxes', 'permission': 'read'});
+    bench.store.change('default', {'binder': 'b1', 'folder': 'b1/Trips', 'permission': 'readAndFile'});
+    bench.store.change('default', {'binder': 'b2', 'folder': 'b2/Taxes', 'permission': 'read'});
     bench.store.change('bind', {'binder': 'b2', 'salt': 's', 'hash': 'h', 'fallback': 'nothing'});
     final page = await browser.post('/authorize', signIn(await browser.get(Client(bench).target())));
     expect(page.body, contains('<li>Trips: read and file to its inbox</li>'));
@@ -108,7 +108,7 @@ void main() {
     test('the second comes while the page is shown: nothing is allowed until it was shown again', () async {
       bench.binderFolder('Trips').renameSync('${bench.root}/Trips A');
       final page = await asked();
-      expect(page.body, contains('<li>Trips: read</li>'));
+      expect(page.body, contains('<li>Trips: read. Allowed in Trips. Now in Trips A. Reading only here.</li>'));
       bench.putBinder('b1', 'Zeta', folder: 'Trips B');
       final again = await browser.post('/authorize', press(page, 'allow'));
       expect((again.status, connections()), (409, 0));
@@ -131,7 +131,7 @@ void main() {
 
   test('settings changed since the page was shown: nothing is given, and the page is shown again', () async {
     final page = await browser.post('/authorize', signIn(await browser.get(Client(bench).target())));
-    bench.store.change('default', {'binder': 'b2', 'folder': 'Taxes', 'permission': 'read'});
+    bench.store.change('default', {'binder': 'b2', 'folder': 'b2/Taxes', 'permission': 'read'});
     final again = await browser.post('/authorize', press(page, 'allow'));
     expect((again.status, connections()), (409, 0));
     expect(again.body, contains('Taxes'));
@@ -240,7 +240,7 @@ void main() {
       'redirect_uris': [claudeCallback],
     };
     bench.putBinder('b1', '<img src=x>', folder: 'Trips');
-    bench.store.change('default', {'binder': 'b1', 'folder': 'Trips', 'permission': 'read'});
+    bench.store.change('default', {'binder': 'b1', 'folder': 'b1/Trips', 'permission': 'read'});
     final page = await browser.post('/authorize', signIn(await browser.get(Client(bench).target())));
     expect(page.body, isNot(anyOf(contains('<script'), contains('<b>'), contains('<img'), contains('\u202e'), contains('\u0000'))));
     expect(page.body, contains('&lt;script&gt;'));

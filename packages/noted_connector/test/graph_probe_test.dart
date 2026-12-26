@@ -126,6 +126,22 @@ void main() {
     }
   }
 
+  // The inbox stays as it was in all of these, which alone says nothing.
+  for (final (which, session) in [('at once', 8), ('after a later edit', 9)]) {
+    for (final status in [200, 201, 202, 401, 403, 409, 429, 500, 503]) {
+      test('a commit repeated $which that is answered with $status doesn\'t pass', () async {
+        graph.onWrite = (_, _) async {
+          final [..., before, now] = [null, ...graph.writes().map((w) => w.step)];
+          if (graph.writes(WriteStep.session).length != session || before != WriteStep.commit || now != WriteStep.commit) return;
+          graph.refuse[WriteStep.commit] = [(status, 'other')];
+        };
+        final (code, lines) = await probe();
+        expect(code, 1);
+        expect(failed(lines).single, allOf(contains('repeated'), contains('HTTP $status')));
+      });
+    }
+  }
+
   test('a commit that finds no file passes after it was deleted', () async {
     graph.onWrite = (_, _) async {
       if (graph.writes(WriteStep.session).length == 10) graph.refuse[WriteStep.commit] = [(404, 'itemNotFound')];

@@ -10,7 +10,9 @@ import 'connector.dart';
 import 'data_folder.dart';
 import 'journal.dart' show StoreUnavailable;
 import 'local_storage.dart';
+import 'microsoft.dart' show MicrosoftAddresses;
 import 'onedrive.dart';
+import 'outgoing.dart' show Dial;
 import 'storage.dart';
 import 'store.dart';
 
@@ -38,6 +40,7 @@ noted_connector health [--port PORT]
 ///
 /// [isLockHeld] says whether a second process is refused the lock of a data folder. It
 /// has no default: the program's own is [isLockHeldByProgram].
+/// [addresses] and [dial] are Microsoft's and how it is reached, for a test.
 Future<int> runConnector(
   List<String> arguments, {
   required StringSink out,
@@ -45,6 +48,8 @@ Future<int> runConnector(
   Future<void>? stop,
   Map<String, String>? environment,
   required Future<bool> Function(String dataPath) isLockHeld,
+  MicrosoftAddresses? addresses,
+  Dial? dial,
 }) async {
   try {
     final first = arguments.firstOrNull;
@@ -67,7 +72,7 @@ Future<int> runConnector(
         if (path == null || options.isNotEmpty) throw const _Usage();
         return DataFolder.isLockRefused(path) ? 0 : 1;
       case null:
-        return await _serve(options, isFilingOn, err, stop, environment ?? Platform.environment, isLockHeld);
+        return await _serve(options, isFilingOn, err, stop, environment ?? Platform.environment, isLockHeld, addresses, dial);
       default:
         throw const _Usage();
     }
@@ -131,6 +136,8 @@ Future<int> _serve(
   Future<void>? stop,
   Map<String, String> environment,
   Future<bool> Function(String dataPath) isLockHeld,
+  MicrosoftAddresses? addresses,
+  Dial? dial,
 ) async {
   final data = options.remove('data-dir') ?? '', root = options.remove('binder-root');
   final kind = options.remove('storage');
@@ -146,7 +153,7 @@ Future<int> _serve(
     return 1;
   }
   final binders = root == null ? null : Directory(root).resolveSymbolicLinksSync();
-  final folder = DataFolder.open(data, binders: binders);
+  final folder = DataFolder.open(data, binders: binders, checkStore: ConnectorStore.check);
   final signals = stop == null ? _Signals() : null;
   Connector? connector;
   ConnectorStorage? storage;
@@ -166,6 +173,8 @@ Future<int> _serve(
         receipts: StoredReceipts(store),
         isFilingOn: isFilingOn,
         clientId: id.isEmpty ? null : id,
+        addresses: addresses,
+        dial: dial,
       );
       storage = drive;
       await drive.start();
@@ -227,7 +236,7 @@ final class _Signals {
 }
 
 int _ownerCommand(String command, String path, StringSink out, StringSink err) {
-  final folder = DataFolder.open(path, create: command == 'init');
+  final folder = DataFolder.open(path, create: command == 'init', checkStore: ConnectorStore.check);
   try {
     final files = StoreFiles(folder);
     err.writeln('Data folder: ${folder.path}');

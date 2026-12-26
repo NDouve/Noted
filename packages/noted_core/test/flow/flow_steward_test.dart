@@ -111,7 +111,7 @@ void main() {
         [reparent],
       ]) {
         expect(refusal(users(null), ops), contains('needs '), reason: '${ops.single['op']}');
-        expect(refusal(users('read'), ops), contains('gives this steward Read'));
+        expect(refusal(users('read'), ops), allOf(contains('needs '), isNot(contains('Read'))));
       }
     });
 
@@ -221,11 +221,11 @@ void main() {
   group('compare-and-set', () {
     test('a stale expect is a bad request and nothing applies', () {
       final d = apply(users('write'), [FlowWireOp.setStatus(['s1'], 'done')]).data;
-      expect(stewardFlowOpsError(d, [tick]), contains('not the expected'));
-      expect(stewardFlowOpsError(d, [addStep, tick]), contains('not the expected'), reason: 'all or nothing');
+      expect(stewardFlowOpsError(d, [tick]), contains('expectation failed'));
+      expect(stewardFlowOpsError(d, [addStep, tick]), contains('expectation failed'), reason: 'all or nothing');
       expect(stewardFlowOpsError(users('write'), [tick]), isNull);
       final moved = apply(users('organize'), [FlowWireOp.move('s1', {'after': null})]).data;
-      expect(stewardFlowOpsError(moved, [reparent]), contains('order'), reason: 'the user reordered it since the read');
+      expect(stewardFlowOpsError(moved, [reparent]), contains('expectation failed'), reason: 'the user reordered it since the read');
     });
 
     test('expect on setDates and move is checked against the item', () {
@@ -240,7 +240,7 @@ void main() {
             'expect': {'start': '2026-01-01', 'end': null},
           },
         ]),
-        contains('not the expected'),
+        contains('expectation failed'),
       );
       expect(
         stewardFlowOpsError(d, [
@@ -251,7 +251,7 @@ void main() {
             'expect': {'parent': 'p2'},
           },
         ]),
-        contains('not the expected'),
+        contains('expectation failed'),
       );
     });
   });
