@@ -21,6 +21,7 @@ import 'plan_details_state.dart';
 import 'plan_frame.dart';
 import 'plan_hits.dart';
 import 'plan_image_loader.dart';
+import 'plan_keys.dart';
 import 'plan_look.dart';
 import 'plan_machine.dart';
 import 'plan_navigation.dart';
@@ -1452,11 +1453,22 @@ final class ActivePlan extends ChangeNotifier {
     _tell();
   }
 
-  /// Whether the field for the scale was asked for since the last call.
-  bool takeScaleRequest() {
-    final asks = _asksScale;
+  // Pressed since the scale was asked for: its field may not be there yet.
+  final List<PlanFieldKey> _scaleKeys = [];
+
+  /// Whether the field for the scale is asked for and didn't answer yet.
+  bool get asksScale => _asksScale;
+
+  /// Keeps [key] for the field for the scale.
+  void keepScaleKey(PlanFieldKey key) => _scaleKeys.add(key);
+
+  /// The keys that were kept for the field for the scale if it was asked for
+  /// since the last call; else null.
+  List<PlanFieldKey>? takeScaleRequest() {
+    final keys = _asksScale ? _scaleKeys.toList() : null;
     _asksScale = false;
-    return asks;
+    _scaleKeys.clear();
+    return keys;
   }
 
   bool _asksPin = false;
