@@ -3539,15 +3539,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return {
       if (rec != null)
         for (final e in rec.indexEntries)
-          if (_key(e.folder) == key && (locked || e.pageId != open) && _waitingEntry(rec, e)) e.pageId,
+          if (_key(e.folder) == key && (locked || e.pageId != open) && _waitingEntry(rec, e) && _otherBinderOf(e) == null) e.pageId,
       if (open != null && locked && _pendingSave != null) open,
     }.length;
   }
 
-  // Where the binders were that were taken out of the list while their folder was
-  // missing, by binder id: one of them opened from another folder was renamed or
-  // moved outside Noted.
+  // Where the binders were that were taken out of the list, by binder id: one of
+  // them opened from another folder was renamed or moved outside Noted.
   final Map<String, String> _goneBinders = {};
+
+  // The binder that an entry was kept for, by generation, noted when that binder
+  // is taken out of the list. An entry itself names only its folder, so after a
+  // restart this isn't known.
+  final Map<String, ({String id, String title})> _keptForBinder = {};
+
+  // The binder that [e] was kept for, when its folder now holds another one: the
+  // edits never go into that.
+  ({String id, String title})? _otherBinderOf(RecoveryEntry e) {
+    final of = _keptForBinder[e.gen], now = _binderIds[_key(e.folder)];
+    return of == null || now == null || now == of.id ? null : of;
+  }
 
   // The kept changes of binder folder [from], which is gone, go to [to], where
   // that binder is now (told by its id): they are saved there once it is opened.
@@ -3568,8 +3579,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             await FileSystemEntity.type(from, followLinks: false) == FileSystemEntityType.notFound,
       ),
     );
-    if (gone != true) return;
-    final ids = {for (final e in rec.indexEntries) if (_key(e.folder) == key) e.pageId};
+    final here = [for (final e in rec.indexEntries) if (_key(e.folder) == key) e];
+    // Another binder is in the old folder now: only the edits kept for this one go.
+    final id = _binderIds[_key(to)];
+    final others = {for (final e in here) if (_otherBinderOf(e) == null || _otherBinderOf(e)?.id != id) e.pageId};
+    final ids = {for (final e in here) if (gone == true || !others.contains(e.pageId)) e.pageId};
     for (final id in ids) {
       try {
         final keys = await _rekeyBegin([id], storeFactory(Directory(from)), storeFactory(Directory(to)), from, to);
@@ -3682,7 +3696,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// The place that the edits on screen belong to, when that is not where the
   /// page with their id is listed ([openKept]); else null.
   String? get keptPlace => switch (_preview) {
-    final p? when p.apart => _placeLabel(p.loc),
+    final p? when p.apart => p.entries.map(_otherBinderOf).nonNulls.firstOrNull?.title ?? _placeLabel(p.loc),
     _ => null,
   };
 
@@ -3706,7 +3720,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// The folder of the binder holding [id]; null for a standalone page.
   String? binderOfPage(String id) {
-    if (_apartOnScreen(id) case final p?) return _binders.containsKey(p.loc) ? p.loc : null;
+    if (_apartOnScreen(id) case final p?) {
+      return _binders.containsKey(p.loc) && !p.entries.any((e) => _otherBinderOf(e) != null) ? p.loc : null;
+    }
     final l = _loc[id];
     return l == null || _isStandaloneLoc(l) ? null : l;
   }
@@ -12127,7 +12143,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _dropLastDeletedIn(path);
     _rebuildTree();
     _syncWatchers();
-    if (section.missing && goneId != null) _goneBinders[goneId] = path;
+    if (goneId != null) {
+      _goneBinders[goneId] = path;
+      // Not when the folder was seen to hold another binder already: the user was
+      // told that the edits are saved there if the folder is added again (0184).
+      if (section._hold != BinderHold.otherBinder) {
+        for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[]) {
+          if (_key(e.folder) == _key(path)) _keptForBinder.putIfAbsent(e.gen, () => (id: goneId, title: section.title));
+        }
+      }
+    }
     if (movedTo != null) await _keptFollow(path, movedTo);
     await _saveSettings();
     _cloudReleased(path);
@@ -19106,6 +19131,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // lists say: its own folder lists such a page too, or is not there to say.
   // [_homeOf] asks the drive.
   bool _ofOtherPage(RecoveryEntry e, String loc) {
+    if (_otherBinderOf(e) != null) return true;
     final own = _locOfFolder(e.folder);
     if (own == null || own == loc) return false;
     return _isLocked(own) || _duplicatesAt(own, e.pageId).isNotEmpty;
@@ -20033,6 +20059,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final e in rec.indexEntries) {
       if (_entryPath(e) != path || !_replayProblems.containsKey(_entryKey(e)) || !_waitingEntry(rec, e)) continue;
       final listed = _loc[e.pageId];
+      if (_otherBinderOf(e) != null) return e;
       return listed == null || listed == _locOfFolder(e.folder) ? null : e;
     }
     return null;
@@ -20335,6 +20362,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> _replayEntry(RecoveryStore rec, RecoveryEntry e, String loc) async {
     final key = _entryKey(e);
     final path = _entryPath(e);
+    if (_otherBinderOf(e) case final of?) {
+      _replayProblems[key] = (
+        path: path,
+        why:
+            'the edits are for the binder ${of.title}, and its folder now holds another binder. '
+            'Open the binder ${of.title} from where it is now to save them there',
+        line: null,
+        transient: true,
+      );
+      return false;
+    }
     try {
       if (await _recoverEntry(rec, e, loc)) {
         _replayProblems.remove(key);

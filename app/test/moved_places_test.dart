@@ -181,6 +181,49 @@ void main() {
     });
   });
 
+  test('another binder put in the folder of a removed one gets none of its kept edits; the first one does, where it is now', () async {
+    final work = '${root.path}/Work', far = '${root.path}/Far';
+    final nb = await start();
+    Directory(work).createSync();
+    await nb.addBinder(work);
+    final p = await nb.createPage(binderPath: nb.binders.single.path);
+    await nb.flush();
+    await nb.open(nb.tree.roots.first.id);
+    final page = readPage(File('$work/$p.canvas').readAsStringSync());
+    await nb.recoveryStoreForTest!.write(
+      folder: nb.binders.single.path,
+      page: page.withMeta(page.meta.withTitle('Typed in Work')),
+      baseText: writePage(page),
+      time: DateTime.utc(2026),
+    );
+    await nb.removeBinder(nb.binders.single.path);
+    Directory(work).renameSync(far);
+    Directory(work).createSync();
+    await nb.addBinder(work);
+    await nb.updateBinder(nb.binders.single.path, title: 'New one');
+    await nb.recoverNowForTest();
+    expect(File('$work/$p.canvas').existsSync(), isFalse, reason: 'the other binder got the page');
+    expect(kept(), 1);
+    final row = nb.recoveryDamaged.single;
+    expect(row.reason, contains('the edits are for the binder Work, and its folder now holds another binder. Open the binder Work'));
+    // They can be read, and stay so.
+    await nb.openKept(row.path);
+    await nb.recoverNowForTest();
+    expect(nb.current!.page.meta.title, 'Typed in Work');
+    expect(nb.current!.readOnly, isTrue);
+    expect(nb.keptPlace, 'Work');
+    expect(File('$work/$p.canvas').existsSync(), isFalse);
+    // The first binder, opened where it is now, takes them.
+    await nb.addBinder(far);
+    await nb.recoverNowForTest();
+    await nb.flush();
+    expect(File('$far/$p.canvas').readAsStringSync(), contains('Typed in Work'));
+    expect(File('$work/$p.canvas').existsSync(), isFalse);
+    expect(kept(), 0);
+    expect(nb.recoveryDamaged, isEmpty);
+    nb.dispose();
+  });
+
   // Places that hold a file of one page, listed in this order. What each row says,
   // the first place being shown, then the next.
   Future<void> named(List<(bool binder, String path)> places, List<List<String>> said) async {
