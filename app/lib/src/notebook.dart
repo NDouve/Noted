@@ -6442,70 +6442,71 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final stash = <String, Directory>{};
     final records = <String, _AsideRecord>{};
     final trash = Directory('${_deletedAssetsDir.path}${Platform.pathSeparator}${newId()}');
-    for (var i = 0; i < ids.length; i++) {
-      final p = ids[i];
-      final pLoc = locs[i];
-      final dir = _assetsDir(pLoc, p);
-      if (!await dir.exists()) continue;
-      final title = pages[i].meta.title;
-      final seen = _asideIdentities(dir);
-      _AsideRecord record(Directory at, {required bool inPlace}) =>
-          records[p] = _AsideRecord(pageId: p, title: title, loc: pLoc, dir: at, inPlace: inPlace, identities: seen.identities);
-      // Not renamed: the folder stays as `<id>.assets`, with no record, so
-      // nothing ever removes files from it.
-      void notSetAside() {
-        if (_notices.isClosed) return;
-        _notices.add(
-          'The images and files of "${_titleOrUntitled(title)}" could not be set aside, so they stay in the page\'s folder.',
-        );
-      }
-
-      var inPlace = seen.placeholders; // not downloaded files: never moved out, never read
-      if (!inPlace) {
-        final to = Directory('${trash.path}${Platform.pathSeparator}${assetsFolderName(p)}');
-        try {
-          await _gateMove(pLoc);
-          // The delete's decision, taken with its gate before the loop (t2c).
-          _postCopyNotices(await _moveDir(dir, to, fromTrash: false, expect: check), 'the folder of deleted pages', 'the page');
-          stash[p] = to;
-          record(to, inPlace: false);
-        } on _CannotRename {
-          inPlace = true; // another drive or cloud: renamed beside the page instead
-        } on FileSystemException catch (e) {
-          debugPrint('Setting aside ${dir.path} failed: $e');
-          if (e is _IncompleteAttachments) _postIncomplete(e, 'the folder of deleted pages', 'the page');
-          // Whatever was moved is what Undo restores; files that stayed in the
-          // page folder stay there.
-          if (await to.exists()) {
-            stash[p] = to;
-            record(to, inPlace: false);
-          } else if (e is! _IncompleteAttachments) {
-            notSetAside(); // refused (the gate, a busy folder): nothing moved
-          }
-        }
-      }
-      if (inPlace) {
-        try {
-          await _gateMove(pLoc);
-          final aside = await _setAsideInPlace(dir, check);
-          if (aside == null) {
-            notSetAside();
-          } else {
-            stash[p] = aside;
-            record(aside, inPlace: true);
-          }
-        } on FileSystemException catch (e) {
-          debugPrint('Setting aside ${dir.path} in place failed: $e');
-          notSetAside(); // the gate refused, or the folder was busy: nothing moved
-        }
-      }
-    }
     final keptIds = <String>{}; // changed since they were read: not deleted
     // Set-aside folders that could not be put back (or handed to recovery) whole:
     // never removed, nor the trash folder that holds them.
     final keepTrash = <String>{};
     final deletedNow = <int>[]; // deleted by this call, for putting back on a failure
+    // From the first folder set aside, a step that throws puts everything back.
     try {
+      for (var i = 0; i < ids.length; i++) {
+        final p = ids[i];
+        final pLoc = locs[i];
+        final dir = _assetsDir(pLoc, p);
+        if (!await dir.exists()) continue;
+        final title = pages[i].meta.title;
+        final seen = _asideIdentities(dir);
+        _AsideRecord record(Directory at, {required bool inPlace}) =>
+            records[p] = _AsideRecord(pageId: p, title: title, loc: pLoc, dir: at, inPlace: inPlace, identities: seen.identities);
+        // Not renamed: the folder stays as `<id>.assets`, with no record, so
+        // nothing ever removes files from it.
+        void notSetAside() {
+          if (_notices.isClosed) return;
+          _notices.add(
+            'The images and files of "${_titleOrUntitled(title)}" could not be set aside, so they stay in the page\'s folder.',
+          );
+        }
+
+        var inPlace = seen.placeholders; // not downloaded files: never moved out, never read
+        if (!inPlace) {
+          final to = Directory('${trash.path}${Platform.pathSeparator}${assetsFolderName(p)}');
+          try {
+            await _gateMove(pLoc);
+            // The delete's decision, taken with its gate before the loop (t2c).
+            _postCopyNotices(await _moveDir(dir, to, fromTrash: false, expect: check), 'the folder of deleted pages', 'the page');
+            stash[p] = to;
+            record(to, inPlace: false);
+          } on _CannotRename {
+            inPlace = true; // another drive or cloud: renamed beside the page instead
+          } on FileSystemException catch (e) {
+            debugPrint('Setting aside ${dir.path} failed: $e');
+            if (e is _IncompleteAttachments) _postIncomplete(e, 'the folder of deleted pages', 'the page');
+            // Whatever was moved is what Undo restores; files that stayed in the
+            // page folder stay there.
+            if (await to.exists()) {
+              stash[p] = to;
+              record(to, inPlace: false);
+            } else if (e is! _IncompleteAttachments) {
+              notSetAside(); // refused (the gate, a busy folder): nothing moved
+            }
+          }
+        }
+        if (inPlace) {
+          try {
+            await _gateMove(pLoc);
+            final aside = await _setAsideInPlace(dir, check);
+            if (aside == null) {
+              notSetAside();
+            } else {
+              stash[p] = aside;
+              record(aside, inPlace: true);
+            }
+          } on FileSystemException catch (e) {
+            debugPrint('Setting aside ${dir.path} in place failed: $e');
+            notSetAside(); // the gate refused, or the folder was busy: nothing moved
+          }
+        }
+      }
       for (var i = 0; i < ids.length; i++) {
         final p = ids[i];
         await syncHook?.call('delete-before-unlink', stores[i].directory.path);
@@ -6813,13 +6814,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _free(openId, _busyDeleting); // reopened for editing, not as a preview
         try {
           if (!_loc.containsKey(openId)) throw StateError('page $openId is not in the folder');
-          await open(openId);
+          await _openAtMost(open(openId), limit: _rollbackOpen);
         } on Object catch (e) {
           debugPrint('Reopening page $openId after a failed delete failed: $e');
           if (_current == null && _openingId == null) {
             try {
               await syncHook?.call('delete-rollback-fallback', loc);
-              await _openFallback(loc);
+              await _openAtMost(_openFallback(loc), limit: _rollbackOpen);
             } on Object catch (e2) {
               debugPrint('Opening a page after a failed delete failed: $e2');
               noPage = describeError(_causeOf(e2));
@@ -6841,8 +6842,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final keptDirs = <String, Directory>{for (final p in keptIds) if (stash.containsKey(p)) p: stash.remove(p)!};
     // What the user chose to delete with the pages goes once they are gone,
     // by exact generation. A page kept because it changed keeps its entries.
+    // The files are gone: from here on nothing may throw, or the user has no Undo.
     for (final s in {...stores}) {
-      await _dropKeptEntries([for (var i = 0; i < ids.length; i++) if (identical(stores[i], s) && !keptIds.contains(ids[i])) ids[i]], s, agreed, asked);
+      await _afterDelete('Dropping the kept changes', () async {
+        await _dropKeptEntries([for (var i = 0; i < ids.length; i++) if (identical(stores[i], s) && !keptIds.contains(ids[i])) ids[i]], s, agreed, asked);
+      });
     }
     final deleted = DeletedPages._(
       [for (var i = 0; i < ids.length; i++) if (!keptIds.contains(ids[i])) pages[i]],
@@ -6889,17 +6893,40 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     _oweFolders(loc, refusedBack, keepTrash, records);
-    _touch(loc);
-    _rebuildTree();
+    await _afterDelete('Refreshing the tree', () async {
+      _touch(loc);
+      _rebuildTree();
+    });
     // A page kept because it changed is opened for editing, not as a preview
     // of nothing: freed before the open, as the rollback path does.
     _endHold(keptIds);
     for (final p in keptIds) {
       _free(p, _busyDeleting);
     }
-    if (_current == null) await _openFallback(loc);
+    // No page to show (its folder is away too) leaves the screen empty: the delete stands.
+    if (_current == null) await _afterDelete('Opening another page', () => _openAtMost(_openFallback(loc)));
     return deleted;
   }
+
+  // A step after the files of a delete are gone: a failure is only logged, so the
+  // caller always gets the [DeletedPages] that Undo needs.
+  Future<void> _afterDelete(String what, Future<void> Function() step) async {
+    try {
+      await step();
+    } on Object catch (e) {
+      debugPrint('$what after a delete failed: $e');
+    }
+  }
+
+  // Waits for [opening] for at most [limit]: what the user must be told (an Undo, the
+  // originals of a move) never waits for a drive that doesn't answer. The open goes
+  // on, and the screen says so ([slowOpening]).
+  Future<void> _openAtMost(Future<void> opening, {Duration limit = _slowSave}) =>
+      opening.timeout(limit, onTimeout: () => debugPrint('Opening a page takes long; not waited for.'));
+
+  // A failed delete says why no page could be opened, which its tries take a few
+  // seconds to find out when the folder is away.
+  static const Duration _rollbackOpen = Duration(seconds: 10);
 
   // The first half of a move of kept edits (3.7): each non-landed entry of the
   // moved pages is written again under the target's folder, and read back,
@@ -7476,7 +7503,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       _rebuildTree();
       final reopen = deleted.openId;
-      if (reopen != null && _loc.containsKey(reopen)) await open(reopen);
+      if (reopen != null && _loc.containsKey(reopen)) await _openAtMost(open(reopen));
     } on Object catch (e) {
       debugPrint('Reopening after Undo failed: $e');
       reopenFailed.add(describeError(_causeOf(e)));
@@ -9969,7 +9996,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     Object? pending; // what the move is failing with, for the reopen below
     NotebookException? notice; // the move worked; there is something to tell
-    String? attachmentsNote;
     var movedFully = false; // the pages are at the target; only placing is left
     try {
       if (FolderLocks.keyOf(fromStore.directory) == FolderLocks.keyOf(toStore.directory)) {
@@ -10101,8 +10127,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           ? notice!
           : movedFully
           ? NotebookException(
-              'The page was moved, but it could not be put at that position.'
-              '${notice == null ? '' : ' Also, $attachmentsNote'}',
+              notice == null
+                  ? 'The page was moved, but it could not be put at that position.'
+                  : '${notice.message} It could not be put at that position.',
               needsAction: notice != null,
             )
           : e is NotebookException
@@ -10158,18 +10185,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _movePublish.clear();
       if (reopen != null && _current == null && _openingId == null && _loc.containsKey(reopen)) {
         try {
-          await open(reopen);
+          await _openAtMost(open(reopen));
         } on Object catch (e) {
           // A failure to reopen never hides what happened to the move, and
           // nothing but a NotebookException leaves here.
           debugPrint('Reopening page $reopen after the move failed: $e');
           final p = pending;
           if (p is NotebookException) {
+            final text = '${p.message} The page could not be reopened.${_osReason(_causeOf(e))}';
+            // The way to delete the originals stays.
             // ignore: control_flow_in_finally
-            throw NotebookException(
-              '${p.message} The page could not be reopened.${_osReason(_causeOf(e))}',
-              needsAction: p.needsAction,
-            );
+            throw p is OriginalsKeptException
+                ? OriginalsKeptException(text, p.move)
+                : NotebookException(text, needsAction: p.needsAction);
           } else if (p == null) {
             // ignore: control_flow_in_finally
             throw NotebookException('The page was moved, but it could not be reopened.${_osReason(_causeOf(e))}');
@@ -22106,6 +22134,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (r.deleted) _emitDeleted(path);
       return r;
     }).whenComplete(ticket.done);
+    if (r.outcome == DeleteOutcome.absent && !st.directory.existsSync()) {
+      // The folder went away: the file is not gone, it is out of reach.
+      throw FileSystemException('The folder is not available', st.directory.path);
+    }
     if (r.deleted || r.outcome == DeleteOutcome.absent) {
       _known.remove(key);
       _pathId.remove(key);
