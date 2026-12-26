@@ -18,7 +18,7 @@ import 'dart:io';
 /// The test files that take 40 s or more of a shard's time on Windows, in
 /// seconds (the mean of three CI runs, 2026-12-26). A rough figure is enough.
 /// Add a file that has become slow; a renamed or removed one fails
-/// test/shard_tests_test.dart.
+/// .github/scripts/test/shard_tests_test.dart.
 const Map<String, int> slowFiles = {
   'test/reload_equivalence_test.dart': 440,
   'test/icloud_reload_equivalence_test.dart': 250,
