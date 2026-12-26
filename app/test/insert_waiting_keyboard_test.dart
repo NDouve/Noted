@@ -245,6 +245,26 @@ void main() {
     });
   }
 
+  testWidgets('a box gone on from, selected again from the page list, gets Delete', (t) async {
+    final s = await _open(t);
+    final before = s.ids;
+    await s.start(t, 'noted.image.insert');
+    final row = Focus.of(t.element(find.text('Beta').first));
+    row.requestFocus();
+    await pumpFrames(t);
+    await s.answer(t, [_file('a.png', _png)]);
+    final id = s.ids.difference(before).single!;
+    expect(FocusManager.instance.primaryFocus, row);
+    s.c.select(null);
+    await pumpFrames(t);
+    s.c.select(id);
+    await pumpFrames(t);
+    await t.sendKeyEvent(LogicalKeyboardKey.delete);
+    await pumpFrames(t);
+    expect(s.ids, before);
+    await s.w.close(t);
+  });
+
   testWidgets('in Focus view an insert ends it and the new editor gets the keyboard', (t) async {
     final s = await _open(t);
     expect(s.c.enterFocusView('n'), isTrue);

@@ -367,7 +367,7 @@ class PageCanvasState extends State<PageCanvas>
   String? _lastSelected;
 
   // The inserted box a user who went on while it was made keeps the keyboard
-  // from.
+  // from, until the selection moves on.
   String? _wentOnFrom;
 
   // A box selected while the keyboard is outside the page (a picture just added
@@ -378,6 +378,7 @@ class PageCanvasState extends State<PageCanvas>
     final id = _c.selectedId;
     if (id == _lastSelected) return;
     _lastSelected = id;
+    if (id != _wentOnFrom) _wentOnFrom = null;
     if (id == null || _onPage(FocusManager.instance.primaryFocus)) return;
     final c = _c;
     // Asked for before the new box is built, so an editor that asks too wins.
