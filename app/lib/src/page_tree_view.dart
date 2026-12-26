@@ -828,7 +828,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         title: keptTitle ?? issue?.text ?? u.path.split(RegExp(r'[\\/]')).last,
         titleLines: issue == null && !kept ? null : 2,
         status: kept ? u.reason : null,
-        statusLines: 10,
+        wholeStatus: true,
         disabled: !kept,
         onTap: kept ? () => _guard(() => _nb.openKept(u.path)) : null,
         leading: Icon(

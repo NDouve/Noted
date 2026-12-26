@@ -31,11 +31,12 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
   bool _expanded = false;
   // The page that Retry is trying to save.
   String? _trying;
-  final ScrollController _scroll = ScrollController();
+  final ScrollController _scroll = ScrollController(), _actionScroll = ScrollController();
 
   @override
   void dispose() {
     _scroll.dispose();
+    _actionScroll.dispose();
     super.dispose();
   }
 
@@ -89,7 +90,7 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
     final m = NotedMetrics.of(context);
     final colors = NotedColors.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final media = MediaQuery.sizeOf(context), insets = MediaQuery.viewInsetsOf(context);
+    final room = (MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom) * 2 / 5;
     // State 4 is the danger role (the error container); state 2 and the preview
     // are the warm bar.
     final loud = t.kind == TroubleKind.recoveryFailing;
@@ -164,21 +165,17 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
           color: loud ? scheme.errorContainer : colors.conflictSoft,
         ),
         // At most two fifths of the window: large text on a phone leaves room for the page.
+        // The buttons stay in sight below the text, which scrolls.
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: (media.height - insets.bottom) * 2 / 5),
-          child: Scrollbar(
-            controller: _scroll,
-            thumbVisibility: true,
-            child: SingleChildScrollView(
-              controller: _scroll,
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: m.space6,
-                  vertical: m.space2,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+          constraints: BoxConstraints(maxHeight: room),
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: m.space2),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(
+                  child: _scrolled(_scroll, m, [
                     InkWell(
                       key: const ValueKey('save-trouble-expand'),
                       onTap: loud
@@ -229,16 +226,32 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
                           style: small,
                         ),
                       ),
-                    Wrap(spacing: m.space2, children: actions),
-                  ],
+                  ]),
                 ),
-              ),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: room * 2 / 3),
+                  child: _scrolled(_actionScroll, m, [Wrap(spacing: m.space2, children: actions)]),
+                ),
+              ],
             ),
           ),
         ),
       ),
     );
   }
+
+  // [children] below each other, with a bar beside them when they don't fit.
+  Widget _scrolled(ScrollController controller, NotedMetrics m, List<Widget> children) => Scrollbar(
+    controller: controller,
+    thumbVisibility: true,
+    child: SingleChildScrollView(
+      controller: controller,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: m.space6),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+      ),
+    ),
+  );
 }
 
 /// Asks [q] in a dialog on the window of [navigator]. Cancel is the default
@@ -331,6 +344,7 @@ Future<bool> showTroubleQuestion(
     context: context,
     builder: (context) => AlertDialog(
       key: ValueKey('trouble-question-${q.name}'),
+      scrollable: true, // large text on a phone
       title: Text(heading),
       content: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 440), child: Text(body)),
       actions: [
@@ -352,15 +366,24 @@ Future<bool> showTroubleQuestion(
 }
 
 /// The notice shown for about 30 seconds after leaving a page whose edits went
-/// to recovery.
-SnackBar keptNoticeBar(KeptNotice n, VoidCallback show, {VoidCallback? onVisible}) => SnackBar(
+/// to recovery. With [largeText] Show goes below the text. Text that takes more than
+/// two fifths of the window scrolls.
+SnackBar keptNoticeBar(KeptNotice n, VoidCallback show, {VoidCallback? onVisible, bool largeText = false}) => SnackBar(
   onVisible: onVisible,
   key: const ValueKey('kept-notice'),
   duration: const Duration(seconds: 30),
   showCloseIcon: true,
-  content: Text(
-    "Couldn't save \"${n.title}\" (${n.reason}). "
-    '${n.promise ?? 'Your changes are kept in local recovery and will be saved when it works again.'}',
+  actionOverflowThreshold: largeText ? 0 : null,
+  content: Builder(
+    builder: (context) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 2 / 5),
+      child: SingleChildScrollView(
+        child: Text(
+          "Couldn't save \"${n.title}\" (${n.reason}). "
+          '${n.promise ?? 'Your changes are kept in local recovery and will be saved when it works again.'}',
+        ),
+      ),
+    ),
   ),
   action: SnackBarAction(label: 'Show', onPressed: show),
 );

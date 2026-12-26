@@ -214,6 +214,7 @@ class _HomeState extends State<Home> {
       keptNoticeBar(
         n,
         () => unawaited(_showKeptPage(n.pageId)),
+        largeText: MediaQuery.textScalerOf(context).scale(10) > 13,
         onVisible: () {
           kept.visible = true;
           // The edit landed while it was still sliding in or queued.

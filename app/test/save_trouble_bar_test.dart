@@ -6,12 +6,15 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart' show ByteData, FontLoader;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_theme.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted/src/save_trouble_bar.dart';
+import 'package:noted/src/sidebar_row.dart';
 
 import 'support/trouble_world.dart';
 
@@ -31,6 +34,8 @@ class _Troubled extends ChangeNotifier implements Notebook {
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
+
+const String _place = 'Quarterly planning and field research notes 2026';
 
 void main() {
   late TroubleWorld w;
@@ -173,9 +178,13 @@ void main() {
   });
 
   testWidgets('the kept notice of a held folder uses the banner\'s promise', (tester) async {
-    String textOf(KeptNotice n) => (keptNoticeBar(n, () {}).content as Text).data!;
+    Future<String> textOf(KeptNotice n) async {
+      await tester.pumpWidget(host(keptNoticeBar(n, () {}).content));
+      return tester.widget<Text>(find.byType(Text)).data!;
+    }
+
     expect(
-      textOf(
+      await textOf(
         const KeptNotice(
           pageId: 'p',
           title: 'T',
@@ -187,7 +196,7 @@ void main() {
       'Your changes are kept and are saved in this folder if you choose Use this binder.',
     );
     expect(
-      textOf(const KeptNotice(pageId: 'p', title: 'T', reason: 'it is locked')),
+      await textOf(const KeptNotice(pageId: 'p', title: 'T', reason: 'it is locked')),
       'Couldn\'t save "T" (it is locked). Your changes are kept in local recovery and will be saved when it works again.',
     );
   });
@@ -225,6 +234,130 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
     await tester.pumpWidget(const SizedBox());
     nb.dispose();
+  });
+
+  // The app's own font: the one that tests use is much wider.
+  Future<void> loadInter() async {
+    final font = FontLoader('Inter');
+    for (final w in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+      font.addFont(Future.value(ByteData.sublistView(File('assets/fonts/Inter/Inter-$w.ttf').readAsBytesSync())));
+    }
+    await font.load();
+  }
+
+  group('text twice as large on', () {
+    for (final (name, size) in [('a phone', const Size(390, 844)), ('a small phone', const Size(360, 640)), ('a phone on its side', const Size(844, 390))]) {
+      Future<void> show(WidgetTester tester, Widget body, {GlobalKey<NavigatorState>? navigator}) async {
+        await tester.runAsync(loadInter);
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorKey: navigator,
+            theme: buildNotedTheme(Brightness.light, touch: true),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2)),
+              child: child!,
+            ),
+            home: Scaffold(body: body),
+          ),
+        );
+      }
+
+      // The last line of [text] can be brought on screen, inside what scrolls it.
+      Future<void> expectAllReadable(WidgetTester tester, Finder text) async {
+        final view = find.ancestor(of: text, matching: find.byType(Scrollable)).first;
+        await tester.drag(view, const Offset(0, -5000));
+        await tester.pumpAndSettle();
+        final end = tester.getRect(text).bottom;
+        expect(end, lessThanOrEqualTo(tester.getRect(view).bottom + 0.5));
+        expect(end, lessThanOrEqualTo(size.height));
+        expect(tester.takeException(), isNull);
+      }
+
+      testWidgets('$name: the buttons of the preview are in sight below its text', (tester) async {
+        final nb = _Troubled(
+          const TroubleState(
+            TroubleKind.preview,
+            pageId: 'p',
+            title: 'T',
+            reason: "the edits wait for $_place (laptop copy), which isn't available. A copy of this page is in $_place",
+            apart: true,
+            canDiscardKept: true,
+          ),
+        );
+        await show(tester, Column(children: [SaveTroubleBar(notebook: nb), const Expanded(child: SizedBox())]));
+        expect(tester.takeException(), isNull);
+        final bar = tester.getRect(find.byKey(const ValueKey('save-trouble-bar')));
+        expect(bar.height, lessThanOrEqualTo(size.height * 2 / 5 + 0.5));
+        expect(find.byKey(const ValueKey('save-trouble-retry')).hitTestable(), findsOneWidget, reason: 'with nothing scrolled');
+        final keys = ['retry', 'copy', 'text', 'discard-kept'];
+        for (final k in keys) {
+          final button = find.byKey(ValueKey('save-trouble-$k'));
+          if (size.height > 800) expect(button.hitTestable(), findsOneWidget, reason: k);
+          await tester.ensureVisible(button);
+          await tester.pumpAndSettle();
+          expect(button.hitTestable(), findsOneWidget, reason: k);
+        }
+        final text = find.textContaining('Changes kept in local recovery');
+        expect(text.hitTestable(at: Alignment.topLeft), findsOneWidget);
+        await expectAllReadable(tester, text);
+        await tester.pumpWidget(const SizedBox());
+        nb.dispose();
+      });
+
+      testWidgets('$name: all of the Discard question can be read', (tester) async {
+        final key = GlobalKey<NavigatorState>();
+        await show(tester, const SizedBox(), navigator: key);
+        final answer = showTroubleQuestion(key, UserQuestion.discardWaiting, '"Its other title" in $_place (laptop copy)');
+        await tester.pumpAndSettle();
+        await expectAllReadable(tester, find.textContaining('The changes are for the page'));
+        final yes = find.byKey(const ValueKey('trouble-question-yes'));
+        expect(yes.hitTestable(), findsOneWidget);
+        await tester.tap(yes);
+        await tester.pumpAndSettle();
+        expect(await answer, isTrue);
+      });
+
+      testWidgets('$name: all of the notice about a page that was left can be read', (tester) async {
+        var shown = false;
+        await show(tester, const SizedBox());
+        tester.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger)).showSnackBar(
+          keptNoticeBar(const KeptNotice(pageId: 'p', title: 'Field notes', reason: "the drive isn't responding"), () => shown = true, largeText: true),
+        );
+        await tester.pumpAndSettle();
+        final text = find.textContaining('Field notes');
+        expect(tester.getRect(find.byType(SnackBar)).top, greaterThanOrEqualTo(0));
+        expect(text.hitTestable(at: Alignment.topLeft), findsOneWidget, reason: 'its start is in sight');
+        await expectAllReadable(tester, text);
+        await tester.tap(find.text('Show').hitTestable());
+        expect(shown, isTrue);
+        await tester.pumpAndSettle();
+      });
+    }
+
+    testWidgets('a phone: the row of kept edits says all of its reason', (tester) async {
+      const reason = "Recovery is waiting: the edits wait for $_place (laptop copy), which isn't available. A copy of this page is in $_place.";
+      await tester.runAsync(loadInter);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildNotedTheme(Brightness.light, touch: true),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: const Scaffold(
+            body: SingleChildScrollView(
+              child: SizedBox(width: 264, child: SidebarRow(title: 'Its other title', status: reason, wholeStatus: true)),
+            ),
+          ),
+        ),
+      );
+      final line = tester.renderObject<RenderParagraph>(find.descendant(of: find.text(reason), matching: find.byType(RichText)));
+      expect(line.didExceedMaxLines, isFalse);
+      expect(line.size.height, greaterThan(10 * 32), reason: 'set-up: more than ten lines');
+    });
   });
 
   testWidgets('"Noted is already open." has Quit', (tester) async {
