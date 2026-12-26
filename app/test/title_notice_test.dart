@@ -342,7 +342,7 @@ void main() {
       expect(titleOf(a), 'Third');
       expect(find.textContaining('The title was changed again since'), findsOneWidget);
       await pass(tester, 60);
-      expect(find.text('The title of "Third" was changed elsewhere. Yours was "Mine".'), findsOneWidget);
+      expect(find.text('The page has the title "Third" now. You had also typed "Mine".'), findsOneWidget);
       await useMine(tester);
       expect(titleOf(a), 'Mine');
       expect(find.byType(SnackBar), findsNothing);
@@ -466,6 +466,18 @@ void main() {
       await closeBar(tester);
       await pass(tester, 10);
     }
+    expect(find.byType(SnackBar), findsNothing);
+    await close(tester);
+  });
+
+  testWidgets('kept edits put their title over another one: the button gives that one back', (tester) async {
+    final [a, _] = await home(tester, 2);
+    await give(tester, TitleNotice(pageId: a, theirs: titleOf(a), ours: 'Theirs', cause: TitleCause.keptEdits));
+    expect(find.textContaining('Before kept edits were saved, it was "Theirs".'), findsOneWidget);
+    expect(find.text('Use mine'), findsNothing);
+    await tester.tap(find.text('Change back'));
+    await filesDone(tester);
+    expect(titleOf(a), 'Theirs');
     expect(find.byType(SnackBar), findsNothing);
     await close(tester);
   });

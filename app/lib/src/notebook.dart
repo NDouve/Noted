@@ -274,25 +274,49 @@ class PendingReconcile {
   String toString() => '$kind${cause == PendingCause.none ? '' : '/${cause.name}'} $ownedCopy ($reason) on ${triggers.map((t) => t.name).join('+')}, retries $retries, last $lastError';
 }
 
-/// A title the user typed that gave way to a newer version of the page
-/// ([Notebook.titleNotices]).
+/// How the page of a [TitleNotice] got the title it has.
+enum TitleCause {
+  /// From a newer version of the page.
+  elsewhere,
+
+  /// On this device: the user, or the AI, set it here.
+  here,
+
+  /// From edits that recovery had kept, over another title in the page's file.
+  /// Whose that one was is not known: the edits can be from before a restart.
+  keptEdits,
+}
+
+/// A title that gave way to another one ([Notebook.titleNotices]).
 class TitleNotice {
-  const TitleNotice({required this.pageId, required this.theirs, required this.ours, this.more});
+  const TitleNotice({required this.pageId, required this.theirs, required this.ours, this.more, this.cause = TitleCause.elsewhere});
 
   final String pageId;
 
-  /// The title the page has now, and the one the user typed, both whole.
+  /// The title the page has now, and the one that gave way (typed by the user, or
+  /// with [TitleCause.keptEdits] the one the page had), both whole.
   final String theirs;
   final String ours;
+  final TitleCause cause;
 
   /// What else gave way, as a sentence.
   final String? more;
 
   /// Both titles cut to a line or two.
-  String get message => [
-    'The title of "${Notebook._shortTitle(theirs, 40)}" was changed elsewhere. Yours was "${Notebook._shortTitle(ours, 80)}".',
-    ?more,
-  ].join(' ');
+  String get message {
+    final now = Notebook._shortTitle(theirs, 40), was = Notebook._shortTitle(ours, 80);
+    return [
+      switch (cause) {
+        TitleCause.elsewhere => 'The title of "$now" was changed elsewhere. Yours was "$was".',
+        TitleCause.here => 'The page has the title "$now" now. You had also typed "$was".',
+        TitleCause.keptEdits => 'The title is "$now" now. Before kept edits were saved, it was "$was".',
+      },
+      ?more,
+    ].join(' ');
+  }
+
+  /// The button that gives the page [ours].
+  String get action => cause == TitleCause.keptEdits ? 'Change back' : 'Use mine';
 }
 
 // How a compare-and-swap page write ended: whether it landed, the identity
@@ -1876,7 +1900,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   final StreamController<TitleNotice> _titleNotices = StreamController<TitleNotice>.broadcast();
 
-  /// Titles the user typed that gave way to a newer version ([_tellGaveWay]).
+  /// Titles that gave way to another one ([_tellGaveWay], [_tellReplaced]).
   /// The notice holds the only copy: no other notice hides it.
   Stream<TitleNotice> get titleNotices => _titleNotices.stream;
 
@@ -1906,7 +1930,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return null;
     } on _TitleChanged catch (e) {
       if (e.title == n.ours) return null;
-      return (said: e.message, again: TitleNotice(pageId: n.pageId, theirs: e.title, ours: n.ours, more: n.more));
+      final cause = n.cause == TitleCause.keptEdits
+          ? n.cause
+          : _setHere(n.pageId, e.title)
+          ? TitleCause.here
+          : TitleCause.elsewhere;
+      return (said: e.message, again: TitleNotice(pageId: n.pageId, theirs: e.title, ours: n.ours, more: n.more, cause: cause));
     } on PathNotFoundException {
       return _titlePageGone;
     } on FileSystemException catch (e) {
@@ -2035,10 +2064,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // again. Memory only; cleared with the entry.
   final Map<String, ({String out, NotedPage? theirs, String? copyPath})> _landedText = {};
 
-  // The page that a replay of an entry (by its generation), or the save whose edits
-  // the entry holds ([SaveSession.published]), published without an answer: the next
-  // replay merges with it as [mergeBaseInDoubt] says.
+  // What an entry (by its generation) had in a write without an answer: its own page
+  // after a replay, or the page of the save whose edits it holds
+  // ([SaveSession.published]). The next replay merges with it as
+  // [mergeBaseInDoubt] says.
   final Map<String, NotedPage> _replaySent = {};
+
+  // The file an entry's edits were written over when that had no answer and nothing
+  // was in doubt before: what they replaced in it is told once they are there
+  // ([_tellReplaced]).
+  final Map<String, NotedPage> _replayOver = {};
+
+  // The titles set on this device since the start, by page id, the newest last:
+  // in a page's file such a title is no other device's.
+  final Map<String, List<({String title, bool typed})>> _titlesHere = {};
 
   // Conflict copies a merge consumed, kept as recovery entries until a later
   // read of the page file holds them (_recheckConsumedCopy), by generation.
@@ -2517,6 +2556,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void _carrySent(String from, String? to) {
     final sent = _replaySent[from];
     if (sent != null && to != null) _replaySent[to] = sent;
+    final over = _replayOver[from];
+    if (over != null && to != null) _replayOver[to] = over;
   }
 
   // The AI state of [gen] goes with its entry.
@@ -6425,16 +6466,39 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c != null && c.page.id == id) {
       check(c.page);
       c.updateMeta(c.page.meta.withTitle(title));
+      _noteTitleHere(id, title);
     } else {
       final loc = _loc[id] ?? _standalone;
-      final next = await _updateClosedPage(loc, id, (page) {
+      final next = await _writeTitle(id, () => _updateClosedPage(loc, id, (page) {
         check(page);
+        _noteTitleHere(id, title);
         return page.withMeta(page.meta.withTitle(title));
-      });
+      }));
       _touch(loc);
       _metas[id] = next!.meta;
     }
     _rebuildTree();
+  }
+
+  void _noteTitleHere(String id, String title, {bool typed = true}) => (_titlesHere[id] ??= [])
+    ..removeWhere((t) => t.title == title)
+    ..add((title: title, typed: typed));
+
+  bool _setHere(String id, String title) => _titlesHere[id]?.any((t) => t.title == title) ?? false;
+
+  // Runs [write], which notes the title ([_noteTitleHere]) before it writes it, so
+  // that no reader of the file is ahead of that. A write that surely failed has
+  // set no title.
+  Future<T> _writeTitle<T>(String id, Future<T> Function() write) async {
+    final before = [...?_titlesHere[id]];
+    try {
+      return await write();
+    } on _UnconfirmedSave {
+      rethrow;
+    } on Object {
+      _titlesHere[id] = before;
+      rethrow;
+    }
   }
 
   /// The background of page [id] (the open page's live one), or null for an
@@ -16031,9 +16095,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           authorize,
           open: (c) {
             c.updateMeta(c.page.meta.withTitle(title));
+            _noteTitleHere(pageId, title, typed: false);
             return null;
           },
-          closed: (p) => p.withMeta(p.meta.withTitle(title)),
+          closed: (p) {
+            _noteTitleHere(pageId, title, typed: false);
+            return p.withMeta(p.meta.withTitle(title));
+          },
         );
         return r ?? AiLinkStewardDone({'page': pageId});
       case 'move_page':
@@ -20222,6 +20290,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final liveGens = {for (final e in rec.indexEntries) e.gen};
       _landedText.removeWhere((g, _) => !liveGens.contains(g));
       _replaySent.removeWhere((g, _) => !liveGens.contains(g));
+      _replayOver.removeWhere((g, _) => !liveGens.contains(g));
       _aiHeld.removeWhere((g, _) => !liveGens.contains(g));
       _aiApproved.removeWhere((g) => !liveGens.contains(g));
       _aiCodeCache.removeWhere((g, _) => !liveGens.contains(g));
@@ -21696,9 +21765,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (_deleteHolds(id)) return false;
         // An AI write is published only through the guard that runs the whole
         // check again, over exactly the file that was merged against.
-        final asked = merged;
         Never inDoubt() {
-          _replaySent[e.gen] = asked;
+          // The entry's page, not [merged]: that one has values and boxes of
+          // [theirs], and as the base they would read as undone by the user when
+          // this is not the last write without an answer.
+          _replaySent[e.gen] = mine;
+          if (theirs != null && identical(from, base)) _replayOver[e.gen] ??= theirs;
           throw _unconfirmedReplay(label);
         }
 
@@ -21717,7 +21789,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // merged against). Kept in memory from here, before anything is read
         // back, so a retry settles instead of merging again.
         _landedText[e.gen] = (out: out, theirs: theirs, copyPath: null);
-        if (!identical(from, base)) _tellGaveWay(base, mine, theirs!, merged);
+        _tellMerged(e, from, base, mine, theirs, merged);
         await _persistLanded(rec, e.gen);
         await syncHook?.call('recover-published', path);
         return _settleLanded(rec, e, loc, st, path, from, mine, theirs, merged, out, label, repaired: repaired);
@@ -21757,7 +21829,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // settled from this (not merged again, which could bring back a box
       // another writer deleted meanwhile).
       _landedText[e.gen] = (out: back, theirs: theirs, copyPath: null);
-      if (!identical(from, base)) _tellGaveWay(base, mine, theirs!, result);
+      _tellMerged(e, from, base, mine, theirs, result);
       await _persistLanded(rec, e.gen);
       if (!await _deleteEntry(rec, e, _pageHolds(path, back))) _retireKept(label);
       return true;
@@ -21776,6 +21848,57 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return theirs == null || e.baseText == null || sent == null ? base : mergeBaseInDoubt(base, sent, theirs);
   }
 
+  // The edits of [e], [mine], are in the page: [merged], made from [theirs] over
+  // [from] ([_baseInDoubt] of [base]). Tells which values gave way, on either side.
+  void _tellMerged(RecoveryEntry e, NotedPage from, NotedPage base, NotedPage mine, NotedPage? theirs, NotedPage merged) {
+    final over = _replayOver.remove(e.gen);
+    final doubt = !identical(from, base);
+    if (doubt) _tellGaveWay(base, mine, theirs!, merged);
+    final replaced = over ?? (doubt ? null : theirs);
+    if (replaced != null) _tellReplaced(base, mine, replaced, merged);
+  }
+
+  // Whether the title of [merged] is [left]'s, of two that [lost] and [left] each
+  // changed from [base], and whether that holds for a box's place.
+  ({bool title, bool places}) _gaveWay(NotedPage base, NotedPage lost, NotedPage left, NotedPage merged) {
+    bool gaveWay<T>(T? Function(NotedPage p) of) {
+      final b = of(base), m = of(lost), t = of(left);
+      return m != b && t != b && m != t && of(merged) == t;
+    }
+
+    BoxRecord? box(NotedPage p, String id) => switch (p.node(id)) {
+      final BoxRecord x => x,
+      _ => null,
+    };
+    return (
+      title: gaveWay((p) => p.meta.title),
+      places: base.nodes.any(
+        (n) =>
+            n is BoxRecord &&
+            [lost, left, merged].every((p) => box(p, n.id) != null) &&
+            (gaveWay((p) => (box(p, n.id)!.bounds, box(p, n.id)!.rawLayout?.text)) || gaveWay((p) => (box(p, n.id)!.fixedHeight,))),
+      ),
+    );
+  }
+
+  // Tells the user which values of [over], the page's file, the kept edits [mine]
+  // replaced in [merged] (0051: this device's are the later write). The file may
+  // hold another device's title: a save without an answer from before a restart
+  // left nothing that says so.
+  void _tellReplaced(NotedPage base, NotedPage mine, NotedPage over, NotedPage merged) {
+    if (_notices.isClosed) return;
+    final (:title, :places) = _gaveWay(base, over, mine, merged);
+    if (!title && !places) return;
+    const moved = 'Boxes that had been moved or resized in the page as well are where the kept edits have them.';
+    if (title) {
+      _titleNotices.add(
+        TitleNotice(pageId: merged.id, theirs: merged.meta.title, ours: over.meta.title, more: places ? moved : null, cause: TitleCause.keptEdits),
+      );
+      return;
+    }
+    _notices.add('Kept edits were saved in "${_shortTitle(merged.meta.title, 40)}". $moved');
+  }
+
   // Tells the user which values of [mine] the newer version replaced in
   // [merged], after a save in doubt: [mergeBaseInDoubt] lets it, and there is no
   // undo of it. The title is named, so that it can be typed again. Nothing
@@ -21783,27 +21906,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void _tellGaveWay(NotedPage base, NotedPage mine, NotedPage theirs, NotedPage merged) {
     if (_notices.isClosed) return;
     // Both changed it, each to another value, and theirs is the one that is left.
-    bool gaveWay<T>(T? Function(NotedPage p) of) {
-      final b = of(base), m = of(mine), t = of(theirs);
-      return m != b && t != b && m != t && of(merged) == t;
-    }
-
-    final title = gaveWay((p) => p.meta.title);
-    BoxRecord? box(NotedPage p, String id) => switch (p.node(id)) {
-      final BoxRecord x => x,
-      _ => null,
-    };
-    final places = base.nodes.any(
-      (n) =>
-          n is BoxRecord &&
-          [mine, theirs, merged].every((p) => box(p, n.id) != null) &&
-          (gaveWay((p) => (box(p, n.id)!.bounds, box(p, n.id)!.rawLayout?.text)) || gaveWay((p) => (box(p, n.id)!.fixedHeight,))),
-    );
+    var (:title, :places) = _gaveWay(base, mine, theirs, merged);
+    // A title set here after the edits were made is the one that gave way, not
+    // the older one of the edits. When it is the one that is left, none did.
+    // One set before [base] is older than the edits.
+    final all = _titlesHere[merged.id] ?? const [];
+    final here = all.sublist(all.lastIndexWhere((t) => t.title == base.meta.title) + 1);
+    if (title && here.lastOrNull == (title: merged.meta.title, typed: true)) title = false;
     if (!title && !places) return;
     const moved = 'Boxes that you moved or resized are where the newer version has them.';
     if (title) {
       _titleNotices.add(
-        TitleNotice(pageId: merged.id, theirs: merged.meta.title, ours: mine.meta.title, more: places ? moved : null),
+        TitleNotice(
+          pageId: merged.id,
+          theirs: merged.meta.title,
+          ours: here.where((t) => t.typed).lastOrNull?.title ?? mine.meta.title,
+          more: places ? moved : null,
+          cause: _setHere(merged.id, merged.meta.title) ? TitleCause.here : TitleCause.elsewhere,
+        ),
       );
       return;
     }
