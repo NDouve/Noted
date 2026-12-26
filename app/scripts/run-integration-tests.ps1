@@ -329,7 +329,7 @@ function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
     foreach ($f in $files) {
       $n++
       $log = Join-Path $logDir ('{0:d2}-{1}.log' -f $n, ($f -split '[\\/]')[-1])
-      $results += Invoke-TestFile $f @($options) $log
+      $results += Invoke-TestFile $f $options.ToArray() $log
     }
   } finally {
     foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $old[$n]) }
