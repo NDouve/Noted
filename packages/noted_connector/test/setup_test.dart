@@ -301,7 +301,7 @@ void main() {
       expect({...bench.store.state.defaults.keys, ...bench.store.state.bindings.keys}, isNot(contains('b2')));
     });
 
-    test('shows two folders of one binder as a problem and offers neither; a binder that is gone can be removed', () async {
+    test('shows two folders of one binder as a problem and offers neither, only a phrase; a binder that is gone can be removed', () async {
       await done('default', {'binder': 'b1', 'permission': 'read'});
       await done('default', {'binder': 'b2', 'permission': 'read'});
       bench.binderFolder('Trips').renameSync('${bench.root}/Trips old');
@@ -316,7 +316,7 @@ void main() {
         ),
       );
       expect(body, contains('<h3>Taxes (can&#39;t be read now)</h3>'));
-      expect(body, isNot(anyOf(contains('value="default"'), contains('value="bind"'))));
+      expect(body, allOf(isNot(contains('value="default"')), contains('value="bind"')));
       expect((await owner.act('default', {'binder': 'b1', 'permission': 'readAndFile'})).status, 400);
       await done('remove', {'binder': 'b2'});
       await done('remove', {'binder': 'b1'});
