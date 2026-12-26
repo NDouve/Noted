@@ -10,6 +10,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
@@ -140,7 +142,7 @@ void main() {
         await stroke(t, kind: kind, by: const Offset(500, 250)); // and leaves the box
       });
       await t.pumpAndSettle(); // shown whole: its time starts
-      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(seconds: 10));
       await t.pumpAndSettle();
       expect(notice(), findsNothing, reason: 'one notice, not a queue');
       await stroke(t, kind: kind);
@@ -175,6 +177,179 @@ void main() {
       }
     }
   }
+
+  final noticeLock = find.widgetWithText(SnackBarAction, 'Lock');
+
+  // The box clicked into, a refused stroke with the pen picked, and its notice.
+  Future<void> refused(WidgetTester t) async {
+    await click(t, const Offset(130, 140));
+    canvas(t).tools.select(drawing.pen);
+    await t.pumpAndSettle();
+    await refuses(t, () => stroke(t, from: const Offset(150, 140)));
+    await t.pumpAndSettle();
+  }
+
+  Future<void> tabTo(WidgetTester t, Finder button) async {
+    for (var i = 0; i < 30; i++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.pump();
+      final at = FocusManager.instance.primaryFocus?.context;
+      if (at != null && find.descendant(of: button, matching: find.byWidget(at.widget)).evaluate().isNotEmpty) return;
+    }
+    fail('Tab never reached Lock');
+  }
+
+  final presses = <String, Future<void> Function(WidgetTester)>{
+    for (final kind in [PointerDeviceKind.stylus, PointerDeviceKind.touch, PointerDeviceKind.mouse])
+      kind.name: (t) => t.tap(noticeLock, kind: kind),
+    'the keyboard': (t) async {
+      await tabTo(t, noticeLock);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    },
+    'a screen reader': (t) async {
+      final semantics = t.ensureSemantics();
+      final node = t.getSemantics(find.descendant(of: noticeLock, matching: find.text('Lock')));
+      expect(node, isSemantics(label: 'Lock', isButton: true, hasTapAction: true));
+      node.owner!.performAction(node.id, SemanticsAction.tap);
+      semantics.dispose();
+    },
+  };
+  presses.forEach((name, press) {
+    for (final size in const [Size(400, 800), Size(1400, 900)]) {
+      testWidgets('Lock in the notice by $name at ${size.width.round()}, the pen still picked: the next stroke draws', (t) async {
+        window = size;
+        await open(t);
+        await refused(t);
+        final before = bytes();
+        await press(t);
+        await t.pumpAndSettle();
+        expect((k('enc-unlock').evaluate().length, c.openedPrivateBox, bytes()), (1, null, before));
+        expect(canvas(t).tools.active, drawing.pen);
+        expect(notice(), findsNothing);
+        await stroke(t, from: const Offset(150, 140));
+        expect((drawings().length, notice().evaluate().length), (1, 0));
+      });
+    }
+  });
+
+  // Each does the same as the box's own button.
+  final buttons = {'the box': k('enc-lock'), 'the notice': noticeLock};
+  buttons.forEach((where, button) {
+    for (final composing in [false, true]) {
+      testWidgets('Lock in $where keeps ${composing ? 'a word being composed' : 'text just typed'}, sealed', (t) async {
+        await open(t);
+        await click(t, const Offset(130, 140));
+        await stroke(t, from: const Offset(150, 140)); // Select stays picked, the caret in the box
+        await t.pumpAndSettle();
+        expect(c.editingId, 'e');
+        final was = storedData(c.page, 'e').body;
+        t.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: ' $marker',
+            selection: const TextSelection.collapsed(offset: marker.length + 1),
+            composing: composing ? const TextRange(start: 1, end: marker.length + 1) : TextRange.empty,
+          ),
+        );
+        await t.tap(button, kind: PointerDeviceKind.mouse);
+        await t.pumpAndSettle();
+        expect(k('enc-unlock'), findsOneWidget);
+        expect('${access.clearBoxIds} ${access.clearPageIds}', '[e] [${c.page.id}]');
+        expect(storedData(c.page, 'e').body, isNot(was));
+        expect(bytes(), isNot(contains(marker)));
+        await t.tap(k('enc-unlock'), kind: PointerDeviceKind.mouse);
+        await t.pumpAndSettle();
+        expect(find.textContaining(marker, findRichText: true), findsOneWidget);
+      });
+    }
+  });
+
+  final gone = <String, Future<void> Function(WidgetTester)>{
+    'the box is locked': (t) async => access.pulse.fire(),
+    'the box is deleted by a sync': (t) async => c.applyExternal(c.page.removeNode('e'), save: false),
+    'the box is replaced by a sync': (t) async {
+      final (data, _) = await sealedData(passphrase: 'another phrase', inner: noteInner('theirs'));
+      c.applyExternal(c.page.removeNode('e').insertNode(encryptedRecord('e', data)), save: false);
+    },
+    'the page is switched': (t) => show(t, PageCanvas(controller: controllerOf(pageOf([], id: 'q')))),
+    'the binder is closed': (t) async {
+      await show(t, const SizedBox.expand());
+      c.dispose();
+    },
+    'the app was in the background': (t) async {
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      access.pulse.fire(); // as the app does
+      for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+    },
+  };
+  gone.forEach((name, happen) {
+    testWidgets('Lock in the notice after $name does nothing', (t) async {
+      await open(t);
+      await refused(t);
+      await happen(t);
+      for (final settled in [false, true]) {
+        if (settled) await t.pumpAndSettle();
+        final before = bytes(), clears = access.secureCopyClears, saves = saved.length;
+        t.widget<SnackBarAction>(noticeLock).onPressed();
+        // In the frame of a deletion the box is still there: it locks.
+        if (settled) expect(access.secureCopyClears, clears);
+        expect((bytes(), saved.length, t.takeException()), (before, saves, null));
+      }
+      await t.tap(noticeLock);
+      await t.pumpAndSettle();
+      expect((notice().evaluate().length, t.takeException()), (0, null));
+    });
+  });
+
+  testWidgets('a refusal in another box: its notice takes over at once, and locks that box only', (t) async {
+    final (data, _) = await sealedData(passphrase: _passphrase, inner: noteInner('second'));
+    await open(t, above: [encryptedRecord('f', data, x: 600)]);
+    if (k('enc-unlock').evaluate().isNotEmpty) {
+      await t.tap(k('enc-unlock').first, kind: PointerDeviceKind.mouse);
+      await t.pumpAndSettle();
+      if (k('enc-passphrase').evaluate().isNotEmpty) {
+        await t.enterText(k('enc-passphrase'), _passphrase);
+        await t.tap(k('enc-ok'), kind: PointerDeviceKind.mouse);
+        await t.pumpAndSettle();
+      }
+    }
+    expect(k('enc-lock'), findsNWidgets(2));
+    await click(t, const Offset(130, 140));
+    await stroke(t, from: const Offset(150, 140));
+    await t.pumpAndSettle();
+    final first = t.widget<SnackBarAction>(noticeLock);
+    await click(t, const Offset(630, 140));
+    expect(c.openedPrivateBox, 'f');
+    await stroke(t, from: const Offset(650, 140));
+    await t.pumpAndSettle();
+    expect(noticeLock, findsOneWidget);
+    await t.tap(noticeLock, kind: PointerDeviceKind.stylus);
+    await t.pumpAndSettle();
+    expect(('${access.clearBoxIds}', k('enc-lock').evaluate().length), ('[f]', 1));
+    first.onPressed();
+    await t.pumpAndSettle();
+    expect(('${access.clearBoxIds}', k('enc-lock').evaluate().length), ('[f, e]', 0));
+  });
+
+  testWidgets('the notice stays ten seconds, and with a screen reader until it is closed', (t) async {
+    addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    for (final reader in [false, true]) {
+      t.platformDispatcher.accessibilityFeaturesTestValue = FakeAccessibilityFeatures(accessibleNavigation: reader);
+      await open(t);
+      await refused(t);
+      await t.pump(const Duration(seconds: 9));
+      expect(noticeLock, findsOneWidget);
+      await t.pump(const Duration(seconds: 60));
+      await t.pumpAndSettle();
+      expect(noticeLock, reader ? findsOneWidget : findsNothing);
+    }
+    await t.tap(find.byIcon(Icons.close));
+    await t.pumpAndSettle();
+    expect((notice().evaluate().length, k('enc-lock').evaluate().length), (0, 1));
+  });
 
   testWidgets('what was typed is in the box when the pen ends editing, and nothing of it in the notice', (t) async {
     await open(t);

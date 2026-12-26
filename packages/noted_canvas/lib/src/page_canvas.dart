@@ -1187,7 +1187,7 @@ class PageCanvasState extends State<PageCanvas>
     if (!usable) return;
     if (tool.stylusRole != StylusRole.eraser && _isInPrivateBox(_toolPointer(e).position, tool)) {
       if (e.kind != PointerDeviceKind.touch) _refusedPen = e.pointer;
-      _sayInkRefused();
+      _sayInkRefused(_c.openedPrivateBox!);
       return;
     }
     // The mark comes first: a tool's start can already change the page (the
@@ -1230,13 +1230,36 @@ class PageCanvasState extends State<PageCanvas>
     return false;
   }
 
-  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _inkNotice;
+  // The notice of the last refusal: the page and box it is about, and whether it
+  // has come on screen.
+  ({CanvasController canvas, String box})? _inkNotice;
+  bool _inkNoticeSeen = false;
 
-  void _sayInkRefused() {
-    if (_inkNotice != null) return;
-    final bar = _inkNotice = ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text(inkInPrivateBoxNotice)));
-    bar?.closed.then((_) {
-      if (identical(_inkNotice, bar)) _inkNotice = null;
+  void _sayInkRefused(String box) {
+    final notice = (canvas: _c, box: box);
+    if (_inkNotice == notice) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    // Its Lock is for one box: the notice about another box goes first.
+    if (_inkNotice != null && _inkNoticeSeen) messenger.removeCurrentSnackBar();
+    _inkNotice = notice;
+    _inkNoticeSeen = false;
+    final bar = messenger.showSnackBar(
+      SnackBar(
+        // Its own: the next notice would take over the state of a pressed Lock.
+        key: UniqueKey(),
+        duration: const Duration(seconds: 10),
+        persist: MediaQuery.accessibleNavigationOf(context),
+        showCloseIcon: true,
+        onVisible: () {
+          if (_inkNotice == notice) _inkNoticeSeen = true;
+        },
+        content: const Text(inkInPrivateBoxNotice),
+        action: SnackBarAction(label: 'Lock', onPressed: () => notice.canvas.lockPrivateBox(box)),
+      ),
+    );
+    bar.closed.then((_) {
+      if (_inkNotice == notice) _inkNotice = null;
     });
   }
 

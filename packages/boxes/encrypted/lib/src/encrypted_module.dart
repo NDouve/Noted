@@ -910,8 +910,10 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   // be stored readable (0024).
   void _tellCanvas() {
     final id = widget.box.boxId, canvas = _canvas;
-    final isPrivate = _unlocked || (_live[id] ?? const []).any((s) => s._unlocked && identical(s._canvas, canvas));
-    canvas?.setPrivateBox(id, isPrivate: isPrivate);
+    final open = _unlocked
+        ? this
+        : (_live[id] ?? const []).where((s) => s._unlocked && identical(s._canvas, canvas)).firstOrNull;
+    canvas?.setPrivateBox(id, isPrivate: open != null, lock: open?._lockByUser);
   }
 
   /// Locks this box only: the inner editor (and its undo) goes away, and the
