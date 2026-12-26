@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'io_trace.dart';
+import 'same_path.dart';
 
 /// Holds reads of chosen files, as a slow drive does, or one that stopped
 /// answering: the bytes are read at once and handed over only when the hold
@@ -40,13 +41,8 @@ base class HeldReads extends IOOverrides {
     if (!h._over.isCompleted) h._over.complete();
   }
 
-  static String _key(String path) {
-    final p = path.replaceAll(r'\', '/');
-    return Platform.isWindows ? p.toLowerCase() : p;
-  }
-
   /// Holds one read of the file at [path]: the next, or the one after [skip] more.
-  HeldRead hold(String path, {int skip = 0}) => _held[_key(path)] = HeldRead._(this, _key(path), skip);
+  HeldRead hold(String path, {int skip = 0}) => _held[pathKey(path)] = HeldRead._(this, pathKey(path), skip);
 
   @override
   File createFile(String path) {
@@ -79,7 +75,7 @@ class _HeldFile extends TracingFile {
 
   @override
   Future<Uint8List> readAsBytes() async {
-    final key = HeldReads._key(path);
+    final key = pathKey(path);
     final hold = _of._held[key];
     if (hold == null || !FolderLocks.isHeld(File(path).parent) || hold._skip-- > 0) return super.readAsBytes();
     _of._held.remove(key);

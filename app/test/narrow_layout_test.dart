@@ -105,7 +105,7 @@ void main() {
     await t.tap(find.byKey(const ValueKey('sidebar-menu')));
     await t.pumpAndSettle();
     await t.tap(find.text('Beta'));
-    await settleIo(t);
+    await until(t, () => nb.currentId == second);
     expect(nb.currentId, second);
     expect(find.byType(PageTreeView), findsNothing);
     await close(t);

@@ -30,13 +30,15 @@ void putTheirs(String path, String text) => File('$path.theirs')
 /// answer: it throws, or with [saysTaken] says that a file is at the name.
 /// [newer] makes the version that replaces it. Returns what was published
 /// there, by path, this one and any later one, until the test ends. With
-/// [keepsSource] the source stays under its name too.
+/// [keepsSource] the source stays under its name too. [then] runs right after
+/// it, before anything can look.
 List<String> loseNextPublish(
   bool Function(String to) at,
   Lost how, {
   bool saysTaken = false,
   bool keepsSource = false,
   String Function(String mine)? newer,
+  void Function()? then,
 }) {
   final sent = <String>[];
   var done = false;
@@ -55,6 +57,7 @@ List<String> loseNextPublish(
       keepsSource ? File(from).copySync(to) : File(from).renameSync(to);
       if (how == Lost.replaced) putTheirs(to, newer == null ? 'theirs' : newer(File(to).readAsStringSync()));
     }
+    then?.call();
     if (saysTaken && how != Lost.notLanded) return false;
     throw FileSystemException('lost', to, const OSError('lost', 64));
   };

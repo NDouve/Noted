@@ -21,6 +21,7 @@ import 'support/counting_io.dart';
 import 'support/io_trace.dart' show IoTrace, TracingFile;
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied;
 
 // The bytes of an embedded image or file after "Move attachments to folder":
@@ -117,18 +118,15 @@ void main() {
     return page.replaceNode(commitBox(box, codec, FileData(ref: ref.inFolder('${ref.hash}.txt'))));
   }
 
-  // As the app joins it or a listing gives it: on Windows with either separator.
-  String slashes(String path) => path.replaceAll('\\', '/');
-
-  // The files that hold [b], raw or as base64 (a page, a conflict or recovered
+  // The files, by [pathKey], that hold [b], raw or as base64 (a page, a conflict or recovered
   // copy, a recovery entry); the display cache doesn't count.
   List<String> holders(Uint8List b) {
     final coded = base64Encode(b);
     final hash = contentHash(b);
     return [
       for (final f in root.listSync(recursive: true).whereType<File>())
-        if (!slashes(f.path).contains('/cache/'))
-          if (f.readAsBytesSync() case final x when contentHash(x) == hash || utf8.decode(x, allowMalformed: true).contains(coded)) slashes(f.path),
+        if (!pathKey(f.path).contains('/cache/'))
+          if (f.readAsBytesSync() case final x when contentHash(x) == hash || utf8.decode(x, allowMalformed: true).contains(coded)) pathKey(f.path),
     ];
   }
 
@@ -154,7 +152,7 @@ void main() {
       final (nb, a) = await embeddedPage();
       final id = await attach(nb, bytes);
       await nb.flush();
-      expect(holders(bytes), [slashes(pageFile(a).path)], reason: 'set-up');
+      expect(holders(bytes), [isPath(pageFile(a).path)], reason: 'set-up');
       await toFolder(nb, a);
       asset(a, bytes).deleteSync();
       await survivesRestart(nb, a, {id: bytes});
@@ -286,7 +284,7 @@ void main() {
       expect((await nb.convertAttachments(a, AttachmentStorage.embedded)).changed, 1);
       await nb.flush();
       asset(a, bytes).deleteSync();
-      expect(holders(bytes), [slashes(pageFile(a).path)], reason: 'set-up');
+      expect(holders(bytes), [isPath(pageFile(a).path)], reason: 'set-up');
       nb.current!.undo();
       await survivesRestart(nb, a, {id: bytes});
     });
@@ -340,7 +338,7 @@ void main() {
               redo ? c.redo() : c.undo();
               expect(refs(nb)[id]!.isEmbedded, isFalse, reason: 'set-up: the step brought the reference back');
               if (!before) lose(asset(a, bytes));
-              expect(holders(bytes), [pageFile(a).path], reason: 'set-up: the last copy');
+              expect(holders(bytes), [isPath(pageFile(a).path)], reason: 'set-up: the last copy');
               switch (end) {
                 case 'a page switch':
                   await nb.createPage();
@@ -369,11 +367,11 @@ void main() {
       await nb.flush();
       nb.current!.redo();
       await nb.flush();
-      expect(holders(bytes), [asset(a, bytes).path], reason: 'set-up');
+      expect(holders(bytes), [isPath(asset(a, bytes).path)], reason: 'set-up');
       asset(a, bytes).deleteSync();
       nb.current!.undo();
       await nb.createPage();
-      expect(holders(bytes), [pageFile(a).path]);
+      expect(holders(bytes), [isPath(pageFile(a).path)]);
       await survivesRestart(nb, a, {id: bytes});
     });
 
@@ -526,7 +524,7 @@ void main() {
       final before = store.attempts;
       await toFolder(nb, a);
       expect(store.attempts, before + 1, reason: 'the embedded page was saved');
-      expect(holders(bytes), containsAll([slashes(pageFile(a).path), slashes(asset(a, bytes).path)]));
+      expect(holders(bytes), containsAll([isPath(pageFile(a).path), isPath(asset(a, bytes).path)]));
       await nb.flush();
       await attach(nb, second, name: 'b.txt');
       await nb.flush();
@@ -1040,7 +1038,7 @@ void main() {
     // The two files of an entry in the old layout.
     void oldPair(String id, NotedPage page, NotedPage base) {
       var h = 0xcbf29ce484222325;
-      for (final u in utf8.encode('${slashes(pages.path).toLowerCase()}|$id')) {
+      for (final u in utf8.encode('${pages.path.replaceAll('\\', '/').toLowerCase()}|$id')) {
         h = ((h ^ u) * 0x100000001b3) & 0x7fffffffffffffff;
       }
       rec.createSync();
@@ -1067,7 +1065,7 @@ void main() {
       await realIoUntil(() => refs(nb)[id]?.bytes != null, 'the page to embed it again');
       expect(refs(nb)[id]?.bytes, bytes, reason: 'the page embeds it again');
       await nb.flush();
-      expect(holders(bytes), contains(slashes(pageFile(a).path)));
+      expect(holders(bytes), contains(isPath(pageFile(a).path)));
       await survivesRestart(nb, a, {id: bytes});
     }
 
@@ -1224,7 +1222,7 @@ void main() {
           expect(holders(bytes), everyElement(contains('/rec/')), reason: 'start $i');
         }
         await start(x, allow: true);
-        expect(holders(bytes), [slashes(pageFile(x.page).path)]);
+        expect(holders(bytes), [isPath(pageFile(x.page).path)]);
       }
 
       for (final what in ['a kept copy', 'an entry whose base holds it', 'an entry of the old layout']) {
@@ -1364,9 +1362,6 @@ void main() {
   });
 }
 
-/// Whether [a] and [b] are one path, with either separator (Windows).
-bool _samePath(String a, String b) => a.replaceAll('\\', '/') == b.replaceAll('\\', '/');
-
 /// Unlinks the file at [path] right after it is opened for reading, once
 /// [armed]: the open handle still reads its bytes (POSIX).
 base class _UnlinkOnOpen extends IOOverrides {
@@ -1380,7 +1375,7 @@ base class _UnlinkOnOpen extends IOOverrides {
   @override
   File createFile(String p) {
     final f = IOOverrides.runWithIOOverrides(() => File(p), _plain);
-    return armed && !unlinked && _samePath(p, path) ? _UnlinkedFile(f, this) : f;
+    return armed && !unlinked && samePath(p, path) ? _UnlinkedFile(f, this) : f;
   }
 }
 
@@ -1398,7 +1393,7 @@ base class _StuckFile extends IOOverrides {
   @override
   File createFile(String p) {
     final f = IOOverrides.runWithIOOverrides(() => File(p), _UnlinkOnOpen._plain);
-    return _samePath(p, path) ? _Stuck(f, this) : f;
+    return samePath(p, path) ? _Stuck(f, this) : f;
   }
 }
 

@@ -22,7 +22,8 @@ import 'package:noted/src/export/export_write.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/page_attachments.dart';
 import 'package:noted/src/recovery_store.dart';
-import 'package:noted_canvas/noted_canvas.dart' show AttachmentState;
+import 'package:noted_box_attachments/noted_box_attachments.dart' show AttachmentRef, verifyAttachment;
+import 'package:noted_canvas/noted_canvas.dart' show AttachmentState, CopySource;
 import 'package:noted_core/noted_core.dart';
 
 // ignore: implementation_imports
@@ -30,6 +31,7 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show nonLinkPubli
 
 import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 import 'support/working_copies.dart';
 
 void main() {
@@ -114,7 +116,7 @@ void main() {
           await nb.createPage();
           await nb.flush();
           final path = '${pages.path}$sep$id.canvas';
-          final sent = loseNextPublish((to) => to == path, lost, saysTaken: taken, newer: theirPage);
+          final sent = loseNextPublish(isAt(path), lost, saysTaken: taken, newer: theirPage);
           final said = await told(() => nb.rename(id, 'Mine'));
           keepAnswers();
           await nb.flush();
@@ -226,7 +228,7 @@ void main() {
           file.renameSync(copy.path);
           await nb.checkBinderFile(file.path);
           final row = nb.binderCopyRows(nb.binders.firstWhere((b) => b.path == section.path)).single;
-          final sent = loseNextPublish((to) => to == file.path, lost, saysTaken: taken, newer: (m) => Binder.parse(m).withTitle('Theirs').write());
+          final sent = loseNextPublish(isAt(file.path), lost, saysTaken: taken, newer: (m) => Binder.parse(m).withTitle('Theirs').write());
           final said = await told(() => nb.putBackBinderCopy(section.path, row.path));
           expect(sent, hasLength(1));
           expect(said, lost == Lost.landed ? '' : contains('may have been put back'));
@@ -273,7 +275,7 @@ void main() {
             time: DateTime.now().toUtc(),
           );
           if (gone) File(path).deleteSync();
-          final sent = loseNextPublish((to) => to == path, Lost.replaced, saysTaken: taken, newer: theirPage);
+          final sent = loseNextPublish(isAt(path), Lost.replaced, saysTaken: taken, newer: theirPage);
           await nb.recoverNowForTest();
           expect(sent, hasLength(1), reason: 'gone: $gone');
           expect(titleIn(path), 'Mine theirs');
@@ -287,7 +289,7 @@ void main() {
             final dir = sub('out $old ${lost.name}');
             final target = '${dir.path}${sep}out.txt';
             if (old) File(target).writeAsStringSync('old');
-            final sent = loseNextPublish((to) => to == target, lost, saysTaken: taken);
+            final sent = loseNextPublish(isAt(target), lost, saysTaken: taken);
             final w = ExportWriter(askReplace: (_) async => true, askPutBack: (_, _) async => true);
             final r = await w.write(target, () async => Uint8List.fromList(utf8.encode('mine')));
             expect(r.message, startsWith(lost == Lost.landed ? 'Exported out.txt.' : 'out.txt may have been exported'));
@@ -304,7 +306,7 @@ void main() {
           final from = sub('from ${lost.name}'), to = sub('to ${lost.name}');
           final src = File('${from.path}$sep$hash.bin')..writeAsBytesSync(bytes);
           final target = '${to.path}$sep$hash.bin';
-          final sent = loseNextPublish((p) => p == target, lost, saysTaken: taken);
+          final sent = loseNextPublish(isAt(target), lost, saysTaken: taken);
           final r = AttachmentCopy();
           Object? error;
           try {
@@ -355,7 +357,7 @@ void main() {
 
     test('an export says that nothing was exported', () async {
       final target = '${sub('out').path}${sep}out.txt';
-      loseNextPublish((to) => to == target, Lost.notLanded);
+      loseNextPublish(isAt(target), Lost.notLanded);
       final w = ExportWriter(askReplace: (_) async => true, askPutBack: (_, _) async => true);
       final r = await w.write(target, () async => Uint8List.fromList(utf8.encode('mine')));
       expect(r.kind, ExportWriteKind.failed);
@@ -376,7 +378,7 @@ void main() {
         await nb.flush();
         File('${(Directory('${pages.path}$sep$id.assets')..createSync()).path}${sep}one.bin').writeAsBytesSync([1]);
         final to = '${extra.path}$sep$id.canvas';
-        final moves = loseNextMove((p) => p == to, replaced ? Lost.replaced : Lost.landed, replace: (p) => putTheirs(p, theirPage(File(p).readAsStringSync())));
+        final moves = loseNextMove(isAt(to), replaced ? Lost.replaced : Lost.landed, replace: (p) => putTheirs(p, theirPage(File(p).readAsStringSync())));
         expect(await nb.move(id, parentId: x), isTrue);
         await nb.checkFile(to);
         await nb.flush();
@@ -461,7 +463,7 @@ void main() {
         expect(await nb.retrySettings(), isFalse);
         t = t.add(const Duration(seconds: 31));
         const newer = '{"format":1,"binders":[],"binderIds":{},"x":"theirs"}';
-        final sent = loseNextPublish((to) => to == settings.path, lost, saysTaken: taken, newer: (_) => newer);
+        final sent = loseNextPublish(isAt(settings.path), lost, saysTaken: taken, newer: (_) => newer);
         expect(await nb.retrySettings(), lost == Lost.landed);
         expect(settings.existsSync(), !not);
         if (replaced) {
@@ -505,7 +507,7 @@ void main() {
           final dir = sub('att');
           final left = File('${dir.path}$sep$hashName.77-3.tmp')..writeAsBytesSync(bytes);
           final target = '${dir.path}$sep$hashName';
-          final sent = loseNextPublish((to) => to == target, lost, saysTaken: taken, keepsSource: keepsSource);
+          final sent = loseNextPublish(isAt(target), lost, saysTaken: taken, keepsSource: keepsSource);
           final r = AttachmentCopy();
           await sweepAttachmentLeftovers(dir, r);
           expect(sent, hasLength(1));
@@ -531,7 +533,7 @@ void main() {
         final section = await nb.addBinder(sub('Work').path);
         await nb.flush();
         final file = File('${section.path}$sep$binderFileName');
-        final sent = loseNextPublish((to) => to == file.path, lost, saysTaken: taken, newer: (m) => Binder.parse(m).withTitle('Theirs').write());
+        final sent = loseNextPublish(isAt(file.path), lost, saysTaken: taken, newer: (m) => Binder.parse(m).withTitle('Theirs').write());
         await told(() => nb.updateBinder(section.path, title: 'Mine'));
         expect(sent, hasLength(not ? 2 : 1));
         keepAnswers();
@@ -554,15 +556,23 @@ void main() {
         );
         addTearDown(store.dispose);
         final dir = Directory('${pages.path}${sep}p.assets');
-        loseNextPublish((to) => to == '${dir.path}$sep$hashName', lost, saysTaken: taken);
+        loseNextPublish(isAt('${dir.path}$sep$hashName'), lost, saysTaken: taken);
         Object? error;
         try {
           await store.put(bytes, extension: 'bin');
         } on Exception catch (e) {
           error = e;
         }
-        // Not landed: made exclusively and filled instead.
-        expect(error, isNull);
+        // Not landed: made exclusively and filled instead, for a volume without hard
+        // links. A move on Windows needs none: there the caller is told, nothing is
+        // left behind, and a second try works.
+        if (not && Platform.isWindows) {
+          expect(error, isA<FileSystemException>());
+          expect(names(dir), isEmpty);
+          await store.put(bytes, extension: 'bin');
+        } else {
+          expect(error, isNull);
+        }
         expect(holds(dir, bytes), isTrue);
         if (replaced) {
           expect(holds(dir, theirBytes), isTrue);
@@ -571,6 +581,27 @@ void main() {
           expect(names(dir), [hashName]);
         }
       });
+
+      if (not) {
+        test('a new attachment, with a recovery folder: the bytes are kept in one of the two folders, and can be read', () async {
+          final store = PageAttachments(
+            pageFolder: pages,
+            pageId: 'p',
+            storage: () => AttachmentStorage.folder,
+            cacheDirectory: Directory('${root.path}${sep}cache'),
+            recoveryDirectory: sub('rec'),
+            onNotice: (_) {},
+            opener: (_) async => true,
+            workingCopies: testCopies(root),
+            watch: false,
+          );
+          addTearDown(store.dispose);
+          loseNextPublish(isAt('${pages.path}${sep}p.assets$sep$hashName'), lost);
+          final stored = await store.put(bytes, extension: 'bin');
+          expect(holds(Platform.isWindows ? Directory('${root.path}${sep}rec') : pages, bytes), isTrue);
+          expect((await store.readVerified(stored.fileName, size: bytes.length)).bytes, bytes);
+        });
+      }
 
       test('a kept copy put back by a read of the attachment: no bytes gone', () async {
         final dir = sub('pages${sep}p.assets');
@@ -588,7 +619,7 @@ void main() {
         );
         addTearDown(store.dispose);
         final target = File('${dir.path}$sep$hashName');
-        final sent = loseNextPublish((to) => to == target.path, lost, saysTaken: taken);
+        final sent = loseNextPublish(isAt(target.path), lost, saysTaken: taken);
         final r = await store.readVerified(hashName, size: bytes.length);
         expect(sent, isNotEmpty);
         if (r.state == AttachmentState.ok) expect(r.bytes, bytes, reason: 'never theirs as ours');
@@ -616,7 +647,7 @@ void main() {
           File('${kept.path}$sep$name').writeAsBytesSync(bytes);
           final assets = Directory('${pages.path}$sep$id.assets');
           final at = '${assets.path}$sep$target';
-          final sent = loseNextPublish((to) => to == at, lost, saysTaken: taken);
+          final sent = loseNextPublish(isAt(at), lost, saysTaken: taken);
           final nb = await started(recovery: true);
           expect(sent, isNotEmpty);
           expect(holds(kept, bytes) || holds(assets, bytes), isTrue);
@@ -659,7 +690,7 @@ void main() {
         final id = await nb.createPage();
         await nb.flush();
         final path = '${pages.path}$sep$id.canvas';
-        final sent = loseNextPublish((to) => to == path, lost, saysTaken: taken, newer: theirPage);
+        final sent = loseNextPublish(isAt(path), lost, saysTaken: taken, newer: theirPage);
         await nb.rename(id, 'Mine').onError<Exception>((_, _) {});
         await nb.flush();
         expect(sent, isNotEmpty);
@@ -680,11 +711,11 @@ void main() {
         await nb.flush();
         final path = '${pages.path}$sep$id.canvas';
         nb.syncHook = (point, at) async {
-          if (point != 'closed-update-read' || at != path) return;
+          if (point != 'closed-update-read' || !samePath(at, path)) return;
           nb.syncHook = null;
           await nb.open(id);
         };
-        final sent = loseNextPublish((to) => to == path, lost, saysTaken: taken, newer: theirPage);
+        final sent = loseNextPublish(isAt(path), lost, saysTaken: taken, newer: theirPage);
         await nb.rename(id, 'Mine').onError<Exception>((_, _) {});
         expect(nb.currentId, id, reason: 'set-up');
         expect(sent, isNotEmpty);
@@ -712,7 +743,7 @@ void main() {
             time: DateTime.now().toUtc(),
           );
           if (gone) File(path).deleteSync();
-          final sent = loseNextPublish((to) => to == path, lost, saysTaken: taken, newer: theirPage);
+          final sent = loseNextPublish(isAt(path), lost, saysTaken: taken, newer: theirPage);
           await nb.recoverNowForTest();
           if (!not) expect(sent, hasLength(1), reason: 'gone: $gone');
           keepAnswers();
@@ -754,7 +785,7 @@ void main() {
         keepAnswers();
       }
       final folder = sub('new');
-      loseNextPublish((to) => to == '${folder.path}$sep$binderFileName', Lost.notLanded);
+      loseNextPublish(isAt('${folder.path}$sep$binderFileName'), Lost.notLanded);
       final section = await nb.addBinder(folder.path);
       expect(section.status, isNot(BinderStatus.available), reason: 'listed, and told why it has no binder file');
       expect(section.reason, allOf(isNotEmpty, isNot(contains('may have been'))));
@@ -773,7 +804,7 @@ void main() {
         await nb.flush();
         final t = await nb.saveBinderAsTemplate(src.path, name: 'Tpl');
         final target = sub('ok $taken');
-        final sent = loseNextPublish((to) => to == '${target.path}$sep$binderFileName', Lost.landed, saysTaken: taken);
+        final sent = loseNextPublish(isAt('${target.path}$sep$binderFileName'), Lost.landed, saysTaken: taken);
         expect(await told(() => nb.createBinderFromTemplate(t, target.path, openCover: false)), '');
         expect(sent, hasLength(1));
         keepAnswers();
@@ -791,7 +822,7 @@ void main() {
       file.renameSync(copy.path);
       await nb.checkBinderFile(file.path);
       final row = nb.binderCopyRows(nb.binders.firstWhere((b) => b.path == section.path)).single;
-      loseNextPublish((to) => to == file.path, Lost.notLanded);
+      loseNextPublish(isAt(file.path), Lost.notLanded);
       Object? error;
       try {
         await nb.putBackBinderCopy(section.path, row.path);
@@ -821,12 +852,12 @@ void main() {
         final dir = sub('out ${back?.name}');
         final target = '${dir.path}${sep}out.txt';
         File(target).writeAsStringSync('old');
-        final sent = loseNextPublish((to) => to == target, Lost.notLanded);
+        final sent = loseNextPublish(isAt(target), Lost.notLanded);
         final first = nonLinkPublisher!;
         // Every publish of the export fails; the first one of the old file loses its answer.
         var lostBack = false;
         nonLinkPublisher = (from, to, hook, {retainLink = false}) {
-          if (to != target) return first(from, to, hook, retainLink: retainLink);
+          if (!samePath(to, target)) return first(from, to, hook, retainLink: retainLink);
           final old = File(from).readAsStringSync() == 'old';
           hook?.call();
           if (File(to).existsSync()) return false;
@@ -850,7 +881,7 @@ void main() {
       final from = sub('from'), to = sub('to');
       final src = File('${from.path}$sep$hashName')..writeAsBytesSync(bytes);
       final target = File('${to.path}$sep$hashName');
-      loseNextPublish((p) => p == target.path, Lost.notLanded);
+      loseNextPublish(isAt(target.path), Lost.notLanded);
       final r = AttachmentCopy();
       try {
         await copyAttachmentFile(src, target.path, hashName, r);
@@ -890,7 +921,7 @@ void main() {
           final (nb, id, x, extra, _) = await two();
           final src = Directory('${pages.path}$sep$id.assets')..createSync();
           File('${src.path}${sep}one.bin').writeAsBytesSync([1]);
-          loseNextMove((p) => p == '${extra.path}$sep$id$what', lost, saysTaken: taken);
+          loseNextMove(isAt('${extra.path}$sep$id$what'), lost, saysTaken: taken);
           expect(await nb.move(id, parentId: x), isTrue);
           await nb.flush();
           expect(titleIn('${extra.path}$sep$id.canvas'), 'Mine');
@@ -968,7 +999,7 @@ void main() {
         final id = page.meta.id;
         expect(nb.tree[id], isNotNull);
         final own = '${extra.path}$sep$id.canvas';
-        final moves = loseNextMove((p) => p == own, lost, saysTaken: taken, replace: (p) => putTheirs(p, theirPage(File(p).readAsStringSync())));
+        final moves = loseNextMove(isAt(own), lost, saysTaken: taken, replace: (p) => putTheirs(p, theirPage(File(p).readAsStringSync())));
         expect(await nb.move(id, parentId: x), isTrue);
         await nb.checkFile(own);
         await nb.flush();
@@ -980,6 +1011,320 @@ void main() {
       });
     });
   }
+
+  // After a save in doubt the newer version's title and places stay (the group
+  // above): the user hears of each value of theirs that gave way, once.
+  group('a value that gives way after a save in doubt:', () {
+    BoxRecord box(String id, {double x = 40, String type = 'noted.note', String text = 'text'}) => BoxRecord.create(
+      id: id,
+      typeId: type,
+      dataVersion: 1,
+      bounds: Bounds(x, 40, 300, 100),
+      data: RawJson.encode({'secret': 'inside $id'}),
+      snapshotText: text,
+      rev: 'r-$id',
+    );
+    NotedPage at(NotedPage p, String id, double x) => p.replaceNode((p.node(id)! as BoxRecord).withBounds(Bounds(x, 40, 300, 100)));
+    NotedPage titled(NotedPage p, String title) => p.withMeta(p.meta.withTitle(title));
+    String Function(String) version(NotedPage Function(NotedPage p) change) => (mine) => writePage(change(readPage(mine)));
+
+    // A page of a folder that can go away, titled 'Old', with an ordinary and an
+    // encrypted box at 40, open.
+    Future<({Notebook nb, String id, String path, Directory extra, List<String> notices})> open({List<BoxRecord>? boxes}) async {
+      final extra = sub('extra${opened.length}');
+      final nb = await started(recovery: true);
+      await nb.addStandaloneFolder(extra.path);
+      final id = await nb.createPage(folderPath: extra.path);
+      await nb.rename(id, 'Old');
+      nb.current!.insertBoxes(boxes ?? [box('a'), box('enc', type: 'noted.encrypted', text: 'Bank')]);
+      await nb.flush();
+      final notices = <String>[];
+      final feeds = [nb.attachmentNotices.listen(notices.add), nb.titleNotices.listen((n) => notices.add(n.message))];
+      addTearDown(() => [for (final f in feeds) f.cancel()].wait);
+      final path = '${extra.path}$sep$id.canvas';
+      expect(titleIn(path), 'Old');
+      return (nb: nb, id: id, path: path, extra: extra, notices: notices);
+    }
+
+    Future<void> settle(Notebook nb, String path) async {
+      keepAnswers();
+      await nb.checkFile(path);
+      await nb.flush();
+      await nb.checkFile(path);
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    test('the title: the notice names the one that was typed, once', () async {
+      final o = await open();
+      loseNextPublish(isAt(o.path), Lost.replaced, newer: version((p) => titled(p, 'Theirs')));
+      await o.nb.rename(o.id, 'Typed by hand');
+      await o.nb.flush();
+      await settle(o.nb, o.path);
+      expect(titleIn(o.path), 'Theirs');
+      expect(o.notices, ['The title of "Theirs" was changed elsewhere. Yours was "Typed by hand".']);
+    });
+
+    test('a place: one short line, also for an encrypted box, with nothing of it', () async {
+      final o = await open();
+      loseNextPublish(isAt(o.path), Lost.replaced, newer: version((p) => at(at(p, 'a', 700), 'enc', 700)));
+      final c = o.nb.current!;
+      c.applyExternal(at(at(c.page, 'a', 400), 'enc', 400), save: true);
+      await o.nb.flush();
+      await settle(o.nb, o.path);
+      expect((readPage(File(o.path).readAsStringSync()).node('enc')! as BoxRecord).bounds.x, 700);
+      expect(o.notices, ['This page was changed elsewhere while it was being saved. Boxes that you moved or resized are where the newer version has them.']);
+    });
+
+    test('the title and a place: one notice', () async {
+      final o = await open();
+      loseNextPublish(isAt(o.path), Lost.replaced, newer: version((p) => titled(at(p, 'a', 700), 'Theirs')));
+      final c = o.nb.current!;
+      c.applyExternal(titled(at(c.page, 'a', 400), 'Mine'), save: true);
+      await o.nb.flush();
+      await settle(o.nb, o.path);
+      expect(o.notices, hasLength(1));
+      expect(o.notices.single, allOf(contains('Yours was "Mine"'), contains('Boxes that you moved')));
+    });
+
+    test('nothing gives way: no notice', () async {
+      for (final (what, lost, newer) in <(String, Lost, NotedPage Function(NotedPage)?)>[
+        ('it landed', Lost.landed, null),
+        ('it did not land', Lost.notLanded, null),
+        ('theirs has the same title and places', Lost.replaced, (p) => p.replaceNode(box('b'))),
+        ('theirs changed what the user did not', Lost.replaced, (p) => at(p, 'enc', 700)),
+        ('theirs has the old title back', Lost.replaced, (p) => titled(p, 'Old')),
+      ]) {
+        final o = await open();
+        loseNextPublish(isAt(o.path), lost, newer: newer == null ? null : version(newer));
+        final c = o.nb.current!;
+        c.applyExternal(titled(at(c.page, 'a', 400), 'Mine'), save: true);
+        await o.nb.flush();
+        await settle(o.nb, o.path);
+        expect(titleIn(o.path), 'Mine', reason: what);
+        expect(o.notices, isEmpty, reason: what);
+      }
+    });
+
+    test('a kept edit replayed: the same notice, once', () async {
+      final o = await open();
+      final nb = o.nb;
+      await nb.createPage();
+      await nb.flush();
+      final text = File(o.path).readAsStringSync();
+      await nb.recoveryStoreForTest!.write(
+        folder: o.extra.path,
+        page: titled(at(readPage(text), 'a', 400), 'Mine'),
+        baseText: text,
+        time: DateTime.now().toUtc(),
+      );
+      loseNextPublish(isAt(o.path), Lost.replaced, newer: version((p) => titled(at(p, 'a', 700), 'Theirs')));
+      await nb.recoverNowForTest();
+      expect(o.notices, isEmpty, reason: 'not settled yet');
+      keepAnswers();
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      await settle(nb, o.path);
+      expect(titleIn(o.path), 'Theirs');
+      expect(o.notices, hasLength(1));
+      expect(o.notices.single, allOf(contains('Yours was "Mine"'), contains('Boxes that you moved')));
+      expect((await nb.pendingRecovery()).entries, isEmpty);
+    });
+
+    test('the page goes to another folder before the kept edit is replayed again: the same, once', () async {
+      for (final byApp in [false, true]) {
+        final o = await open();
+        final nb = o.nb;
+        final other = sub('other$byApp');
+        final x = await nb.createPage(folderPath: other.path);
+        await nb.flush();
+        final text = File(o.path).readAsStringSync();
+        await nb.recoveryStoreForTest!.write(
+          folder: o.extra.path,
+          page: titled(readPage(text), 'Mine'),
+          baseText: text,
+          time: DateTime.now().toUtc(),
+        );
+        loseNextPublish(isAt(o.path), Lost.replaced, newer: version((p) => titled(p, 'Theirs')));
+        await nb.recoverNowForTest();
+        keepAnswers();
+        final now = '${other.path}$sep${o.id}.canvas';
+        if (byApp) {
+          expect(await told(() => nb.move(o.id, parentId: x)), '');
+        } else {
+          File(o.path).renameSync(now);
+          await nb.checkFile(o.path);
+          await nb.checkFile(now);
+          await nb.checkFolders();
+        }
+        await nb.recoverNowForTest();
+        await nb.recoverNowForTest();
+        await Future<void>.delayed(Duration.zero);
+        expect(titleIn(now), 'Theirs', reason: 'by the app: $byApp');
+        expect(o.notices.where((n) => n.contains('Yours was "Mine"')), hasLength(1), reason: 'by the app: $byApp');
+        expect((await nb.pendingRecovery()).entries, isEmpty);
+      }
+    });
+
+    // The folder goes before the save has an answer, or right after it.
+    for (final (closed, answered) in [(false, false), (true, false), (false, true), (true, true)]) {
+      test('the folder goes ${answered ? 'after' : 'during'} the save and comes back${closed ? ', the page closed meanwhile' : ''}: theirs stays, told once', () async {
+        final o = await open();
+        final nb = o.nb;
+        final away = '${root.path}${sep}away';
+        final newer = version((p) => titled(at(p, 'a', 700), 'Theirs'));
+        if (answered) {
+          nb.asideFinalReadHookForTest = (_) async {
+            nb.asideFinalReadHookForTest = null;
+            putTheirs(o.path, newer(File(o.path).readAsStringSync()));
+            o.extra.renameSync(away);
+          };
+        } else {
+          loseNextPublish(isAt(o.path), Lost.replaced, newer: newer, then: () => o.extra.renameSync(away));
+        }
+        final c = nb.current!;
+        c.applyExternal(titled(at(c.page, 'a', 400), 'Mine'), save: true);
+        await nb.flush();
+        keepAnswers();
+        await nb.checkFolders();
+        expect((await nb.pendingRecovery()).entries.single.page.meta.title, 'Mine');
+        if (closed) await nb.createPage();
+        Directory(away).renameSync(o.extra.path);
+        await nb.checkFolders();
+        await nb.recoverNowForTest();
+        await settle(nb, o.path);
+        final now = readPage(File(o.path).readAsStringSync());
+        expect(now.meta.title, 'Theirs');
+        expect((now.node('a')! as BoxRecord).bounds.x, 700);
+        expect((await nb.pendingRecovery()).entries, isEmpty);
+        expect(o.notices.where((n) => n.contains('changed elsewhere')), hasLength(1));
+        expect(o.notices.join(), allOf(contains('Yours was "Mine"'), isNot(contains('Bank'))));
+      });
+    }
+
+    test('a later save landed: the doubt is over, and an edit kept from the same page as before is merged as any', () async {
+      final o = await open();
+      final nb = o.nb;
+      final first = nb.current!.page;
+      loseNextPublish(isAt(o.path), Lost.replaced, newer: version((p) => p.replaceNode(box('b'))));
+      nb.current!.applyExternal(titled(first, 'Mine'), save: true);
+      await nb.flush();
+      await settle(nb, o.path);
+      nb.current!.applyExternal(first, save: true); // all as it was before
+      await nb.flush();
+      expect(titleIn(o.path), 'Old');
+      final away = '${root.path}${sep}away';
+      o.extra.renameSync(away);
+      nb.current!.applyExternal(at(first, 'a', 400), save: true);
+      await nb.flush();
+      await nb.checkFolders();
+      expect((await nb.pendingRecovery()).entries, hasLength(1));
+      await nb.createPage();
+      final there = File('$away$sep${o.id}.canvas');
+      there.writeAsStringSync(writePage(titled(readPage(there.readAsStringSync()), 'Theirs')));
+      Directory(away).renameSync(o.extra.path);
+      await nb.checkFolders();
+      await nb.recoverNowForTest();
+      await settle(nb, o.path);
+      expect(titleIn(o.path), 'Theirs', reason: 'the user did not change it since');
+      expect((await nb.pendingRecovery()).entries, isEmpty);
+      expect(o.notices.where((n) => n.contains('changed elsewhere')), isEmpty);
+    });
+
+    test('typed again after the save in doubt: ours is written, and nothing is said', () async {
+      final o = await open();
+      final nb = o.nb;
+      final away = '${root.path}${sep}away';
+      loseNextPublish(isAt(o.path), Lost.replaced, newer: version((p) => titled(p, 'Theirs')), then: () => o.extra.renameSync(away));
+      final c = nb.current!;
+      c.applyExternal(titled(c.page, 'Mine'), save: true);
+      final saving = nb.flush();
+      await saving;
+      if (!c.readOnly) c.applyExternal(titled(c.page, 'Later'), save: true);
+      await nb.flush();
+      keepAnswers();
+      await nb.checkFolders();
+      final kept = [for (final e in (await nb.pendingRecovery()).entries) e.page.meta.title];
+      Directory(away).renameSync(o.extra.path);
+      await nb.checkFolders();
+      await settle(nb, o.path);
+      expect(kept, contains('Later'));
+      expect(titleIn(o.path), 'Later');
+      expect(o.notices.where((n) => n.contains('changed elsewhere')), isEmpty);
+    });
+  });
+
+  // The damaged file has left its name, and another writer's file is where it
+  // was to be kept: only that is said.
+  group('a damaged file whose place was taken after a lost answer:', () {
+    PageAttachments attachments(List<String> notices) {
+      final store = PageAttachments(
+        pageFolder: pages,
+        pageId: 'p',
+        storage: () => AttachmentStorage.folder,
+        cacheDirectory: Directory('${root.path}${sep}cache'),
+        onNotice: notices.add,
+        opener: (_) async => true,
+        workingCopies: testCopies(root),
+        watch: false,
+      );
+      addTearDown(store.dispose);
+      return store;
+    }
+
+    final claims = anyOf(contains('was kept as'), contains('were kept as'), contains('It was kept'), contains('it is at'));
+
+    test('a kept file landed in its page folder', () async {
+      final nb = await started(recovery: true);
+      final id = await nb.createPage();
+      await nb.createPage();
+      await nb.flush();
+      final notices = <String>[];
+      final feed = nb.attachmentNotices.listen(notices.add);
+      addTearDown(feed.cancel);
+      File('${sub('rec$sep$id.assets').path}$sep$hashName').writeAsBytesSync(bytes);
+      final to = sub('pages$sep$id.assets');
+      File('${to.path}$sep$hashName').writeAsBytesSync([9, 9]);
+      final moves = loseNextMove((p) => p.contains(damagedMarker), Lost.replaced);
+      await nb.recoverNowForTest();
+      await Future<void>.delayed(Duration.zero);
+      expect(moves, hasLength(1));
+      expect(File('${to.path}$sep$hashName').readAsBytesSync(), bytes);
+      expect(notices.single, allOf(contains('may have been kept as'), contains('The good copy was used'), isNot(claims)));
+    });
+
+    test('a new attachment', () async {
+      final notices = <String>[];
+      final store = attachments(notices);
+      final dir = sub('pages${sep}p.assets');
+      File('${dir.path}$sep$hashName').writeAsBytesSync(List.filled(bytes.length, 9));
+      loseNextMove((p) => p.contains(damagedMarker), Lost.replaced);
+      await store.put(bytes, extension: 'bin');
+      expect(holds(dir, bytes), isTrue);
+      expect(notices.single, allOf(contains('may have been kept as'), isNot(contains('it is at'))));
+    });
+
+    test('a read, and Open after it: no place is claimed', () async {
+      final notices = <String>[];
+      final store = attachments(notices);
+      final dir = sub('pages${sep}p.assets');
+      final bad = List.filled(bytes.length, 9);
+      final file = File('${dir.path}$sep$hashName')..writeAsBytesSync(bad);
+      loseNextMove((p) => p.contains(damagedMarker), Lost.replaced);
+      final ref = AttachmentRef(name: 'photo.bin', size: bytes.length, hash: hash, file: hashName);
+      expect(await verifyAttachment(ref, store), AttachmentState.damaged);
+      expect(notices.single, allOf(contains('photo.bin'), contains('may have been kept as'), isNot(claims)));
+      keepAnswers();
+      notices.clear();
+      for (final back in [false, true]) {
+        // The damaged bytes come back under the file's own name, and the page is
+        // opened again: the name of theirs is the one these would be kept under.
+        if (back) file.writeAsBytesSync(bad);
+        await (back ? attachments(notices) : store).openCopy(CopySource(boxId: 'b', name: 'photo.bin', hash: hash, size: bytes.length, fileName: hashName));
+        expect(notices.single, allOf(contains('damaged'), isNot(claims)), reason: 'back: $back');
+        notices.clear();
+      }
+    });
+  });
 }
 
 // An entry in the layout used before the single file (a `.canvas` and a `.json`

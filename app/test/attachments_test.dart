@@ -16,6 +16,7 @@ import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/same_path.dart';
 import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied;
@@ -275,7 +276,7 @@ void main() {
 
     void rejectNew({required bool recoveryToo}) {
       attachmentBeforeCreateHook = (path) {
-        final inRec = path.replaceAll('\\', '/').contains('/rec/');
+        final inRec = pathKey(path).contains(pathKey('/rec/'));
         if (path.contains('.assets') && (recoveryToo || !inRec)) throw const FileSystemException('injected');
       };
       addTearDown(() => attachmentBeforeCreateHook = null);
@@ -842,7 +843,7 @@ void main() {
     final shortBytes = Uint8List.fromList([1]);
 
     String nameOf(String path) => path.split(RegExp(r'[\\/]')).last;
-    bool under(File f, String folder) => f.path.replaceAll('\\', '/').contains('/$folder/');
+    bool under(File f, String folder) => pathKey(f.path).contains(pathKey('/$folder/'));
 
     List<File> damagedFiles(Directory d) => [
       for (final e in d.listSync())
@@ -1808,7 +1809,7 @@ void main() {
       final nb = await pageWithDamagedFirst(damaged);
       var calls = 0;
       attachmentBeforePublishHook = (target) async {
-        if (!target.endsWith('$hash.txt') || !target.replaceAll(r'\', '/').contains('/Copies/')) return;
+        if (!target.endsWith('$hash.txt') || !pathKey(target).contains(pathKey('/Copies/'))) return;
         // The first call is the page folder's own (damaged) file; the second is the good copy.
         if (++calls == 2) File(target).writeAsBytesSync([9, 9]);
       };
@@ -1829,7 +1830,7 @@ void main() {
       final nb = await pageWithDamagedFirst(damaged);
       var fired = false;
       attachmentAfterHashHook = (f) async {
-        if (!f.path.endsWith('$hash.txt') || !f.path.replaceAll('\\', '/').contains('/Copies/')) return;
+        if (!f.path.endsWith('$hash.txt') || !pathKey(f.path).contains(pathKey('/Copies/'))) return;
         fired = true;
         f.writeAsBytesSync([...damaged, 1]); // a sync client is still writing
       };

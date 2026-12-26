@@ -57,6 +57,46 @@ SnackBar attachmentNoticeBar(String message) {
   );
 }
 
+/// The snack bar of a title that gave way: it stays until it is closed, and
+/// [useMine] gives the page the user's title. On a narrow screen, or with large
+/// text, the action is below the text, which then has the whole width; text that
+/// is still too high scrolls, so the action stays in reach.
+SnackBar titleNoticeBar(BuildContext context, TitleNotice n, VoidCallback useMine) {
+  final action = SnackBarAction(label: 'Use mine', onPressed: useMine);
+  final wide = MediaQuery.sizeOf(context).width >= MediaQuery.textScalerOf(context).scale(560);
+  Widget text(BuildContext context) => ConstrainedBox(
+    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.65),
+    child: SingleChildScrollView(child: Text(n.message)),
+  );
+  if (wide) return SnackBar(content: Builder(builder: text), persist: true, showCloseIcon: true, action: action);
+  return SnackBar(
+    persist: true,
+    content: Builder(
+      builder: (context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          text(context),
+          Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              action,
+              IconButton(
+                icon: const Icon(Icons.close),
+                iconSize: 24,
+                color: Theme.of(context).snackBarTheme.closeIconColor ?? Theme.of(context).colorScheme.onInverseSurface,
+                tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+                onPressed: () => ScaffoldMessenger.of(context).hideCurrentSnackBar(reason: SnackBarClosedReason.dismiss),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 /// Sidebar with the page tree, and the open page's canvas.
 class Home extends StatefulWidget {
   const Home({super.key, required this.notebook, this.settings, this.search, this.microsoft, this.window});
@@ -170,6 +210,15 @@ class _HomeState extends State<Home> {
   String? _canvasKeyFor;
 
   StreamSubscription<String>? _notices;
+  StreamSubscription<TitleNotice>? _titles;
+
+  // The notice handed to the messenger ([_showNotice]), and those that wait.
+  // They wait here, not there: `clearSnackBars` drops what waits in the
+  // messenger, and never says so.
+  _Notice? _notice;
+  final List<_Notice> _nextNotices = [];
+  Timer? _noticeTimer;
+  bool _noticeCheck = false;
   StreamSubscription<KeptNotice>? _kept;
   StreamSubscription<String>? _keptCleared;
   String? _keptShownFor;
@@ -185,6 +234,7 @@ class _HomeState extends State<Home> {
     widget.window?.onNcPointerDown = _ncPointerDown;
     _search.addListener(_searchChanged);
     _notices = notebook.attachmentNotices.listen(_showNotice);
+    _titles = notebook.titleNotices.listen((n) => _showNotice(n.message, title: n));
     _kept = notebook.keptNotices.listen(_showKept);
     _keptCleared = notebook.keptNoticesCleared.listen(_hideKept);
     final settings = widget.settings;
@@ -255,12 +305,107 @@ class _HomeState extends State<Home> {
     }
   }
 
-  // A one-line notice about attachments (a file too large to embed).
-  void _showNotice(String message) {
+  // A one-line notice about attachments (a file too large to embed). With
+  // [title] it holds the only copy of a title the user typed: it stays until it
+  // is closed, hides nothing, and no later notice hides it.
+  void _showNotice(String message, {TitleNotice? title}) {
     if (!mounted) return;
+    final titles = title != null || _notice?.title != null || _nextNotices.any((n) => n.title != null);
+    if (!titles) ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    _nextNotices.add(_Notice(message, title: title));
+    _checkNotices();
+  }
+
+  // Puts up the next notice once no message is on screen. Asked after a frame,
+  // when the tree holds the bar of whatever was shown before it, and again until
+  // nothing waits: nothing says when another feature's bar ends.
+  void _checkNotices() {
+    if (!mounted || _noticeCheck) return;
+    _noticeCheck = true;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        _noticeCheck = false;
+        if (!mounted) return;
+        final free = !_barOnScreen();
+        final up = _notice;
+        // Dropped by the messenger without a word.
+        if (up != null && free) _noticeEnded(up, SnackBarClosedReason.remove);
+        if (_notice == null && free && _nextNotices.isNotEmpty) _putUp(_nextNotices.removeAt(0));
+        _noticeTimer?.cancel();
+        final wait = _nextNotices.isNotEmpty || _notice?.title != null;
+        _noticeTimer = wait ? Timer(const Duration(milliseconds: 250), _checkNotices) : null;
+      })
+      ..ensureVisualUpdate();
+  }
+
+  void _putUp(_Notice notice) {
+    final bar = ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      switch (notice.title) {
+        null => attachmentNoticeBar(notice.message),
+        final title => titleNoticeBar(context, title, () => unawaited(_useTitle(title))),
+      },
+    );
+    if (bar == null) return;
+    _notice = notice;
+    unawaited(bar.closed.then((why) => _noticeEnded(notice, why)));
+  }
+
+  Future<void> _useTitle(TitleNotice n) async {
     final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(attachmentNoticeBar(message));
+    // Answered: a message that comes while its bar slides out does not bring it
+    // back.
+    if (identical(_notice?.title, n)) _notice = null;
+    if (_nextNotices.isNotEmpty) _checkNotices();
+    void say(String message, {bool persist = false}) => messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message), persist: persist, showCloseIcon: persist));
+    // Still the only copy: it comes back after the message.
+    void again(TitleNotice n) {
+      if (!mounted) return;
+      _nextNotices.insert(0, _Notice(n.message, title: n));
+      _checkNotices();
+    }
+
+    try {
+      final not = await notebook.useTitle(n);
+      if (not == null) return;
+      say(not.said);
+      if (not.again case final now?) again(now);
+    } on NotebookException catch (e) {
+      say(e.message, persist: e.needsAction);
+      again(n);
+    }
+  }
+
+  void _noticeEnded(_Notice notice, SnackBarClosedReason why) {
+    if (!mounted || !identical(_notice, notice)) return;
+    _notice = null;
+    // Another message took its place, not the user or its time: a title comes
+    // back after that one.
+    if (notice.title != null && (why == SnackBarClosedReason.hide || why == SnackBarClosedReason.remove)) {
+      _nextNotices.insert(0, notice);
+    }
+    if (_nextNotices.isNotEmpty) _checkNotices();
+  }
+
+  // Whether the messenger shows a bar, anyone's: it is a child of the
+  // Scaffold, beside the body and the drawer (which are not searched).
+  bool _barOnScreen() {
+    final scaffold = _scaffold.currentContext;
+    if (scaffold == null) return false;
+    final Scaffold(:body, :drawer) = scaffold.widget as Scaffold;
+    var found = false;
+    void look(Element e) {
+      if (found || identical(e.widget, body) || drawer != null && identical(e.widget, drawer)) return;
+      if (e.widget is SnackBar) {
+        found = true;
+      } else {
+        e.visitChildren(look);
+      }
+    }
+
+    scaffold.visitChildElements(look);
+    return found;
   }
 
   // A new canvas (and key) for each page, as the page id key gave before.
@@ -443,6 +588,8 @@ class _HomeState extends State<Home> {
     _search.removeListener(_searchChanged);
     _titleHighlight.dispose();
     unawaited(_notices?.cancel());
+    unawaited(_titles?.cancel());
+    _noticeTimer?.cancel();
     unawaited(_kept?.cancel());
     unawaited(_keptCleared?.cancel());
     _searchCommands.dispose();
@@ -1073,6 +1220,13 @@ class _GuardState {
   Object? source;
   GuardQuestion? answered;
   GuardPrompt? prompt;
+}
+
+// A notice of the notebook. [title]: see [Notebook.titleNotices].
+class _Notice {
+  const _Notice(this.message, {required this.title});
+  final String message;
+  final TitleNotice? title;
 }
 
 // The kept-edits snackbar on screen (or queued), and what became of it.

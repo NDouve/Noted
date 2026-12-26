@@ -33,6 +33,7 @@ import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode, de
 
 import 'support/crafted_zip.dart' show binderJson;
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 import 'support/zip_builder.dart' show buildZip;
 import 'support/trouble_world.dart';
 
@@ -396,7 +397,7 @@ void main() {
       final w = await world();
       for (final state in [PlaceholderState.placeholder, PlaceholderState.unknown]) {
         final target = assetOf(w.folder.path, w.page);
-        debugZipPlaceholderState = (p) => p == target ? state : PlaceholderState.notPlaceholder;
+        debugZipPlaceholderState = (p) => samePath(p, target) ? state : PlaceholderState.notPlaceholder;
         await expectLater(
           share(w.nb, w.b).run(),
           throwsA(isA<BinderZipException>().having((e) => e.message, 'm', binderZipDownloadingMessage)),

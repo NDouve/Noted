@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/page_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
+import 'support/same_path.dart';
 import 'support/working_copies.dart';
 import 'package:noted/src/attachment_copy.dart' show attachmentBeforeCreateHook;
 import 'package:noted_core/src/storage/dataless.dart'
@@ -378,7 +379,7 @@ void main() {
       final target = folderPath(name);
       for (final present in [false, true]) {
         attachmentBeforeCreateHook = (path) {
-          if (path != target) return;
+          if (!samePath(path, target)) return;
           attachmentBeforeCreateHook = null;
           if (present) {
             File(target).writeAsBytesSync(good);

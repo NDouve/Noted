@@ -18,6 +18,7 @@ import 'support/binder_seams.dart';
 import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 
 // The binder inbox through the running app (design 2026-12-17-01-t4-inbox-part1):
 // Create Inbox.md, Use Inbox.md as the inbox, File to page… and Dismiss, what
@@ -472,7 +473,7 @@ void main() {
       try {
         final d = await refresh();
         expect(d.items, isEmpty, reason: 'held: an unreadable page says nothing about the box');
-        expect(asked, contains(path));
+        expect(asked, contains(isPath(path)));
       } finally {
         debugUnmarkDataless(path);
         nb.askDownload = null;
@@ -962,7 +963,7 @@ void main() {
       storedReadObserver = seen.add;
       await refresh();
       await nb.inboxTickForTest();
-      expect(seen.where((p) => p == copy.path), isEmpty);
+      expect(seen.where(isAt(copy.path)), isEmpty);
     });
 
     test('Inbox.md changes only by Create: Dismiss, File and Adopt leave its bytes', () async {
@@ -1031,7 +1032,7 @@ void main() {
       debugMarkDataless(inboxFile().path);
       try {
         final d = await refresh();
-        expect(asked, contains(inboxFile().path));
+        expect(asked, contains(isPath(inboxFile().path)));
         expect(d.canCreate, isFalse);
         expect(d.notice, contains('downloading'));
       } finally {
@@ -1298,7 +1299,7 @@ void main() {
       expect(d.items, isEmpty);
       expect(d.notice, "Inbox.md isn't a regular file, so Noted doesn't read it.");
       expect(d.canCreate, isFalse);
-      expect(seen.where((p) => p == inboxFile().path || p == target.path), isEmpty);
+      expect(seen.where((p) => samePath(p, inboxFile().path) || samePath(p, target.path)), isEmpty);
     });
 
     test('an oversized Inbox.md is not read and not offered for Create', () async {
@@ -1312,7 +1313,7 @@ void main() {
       expect(d.items, isEmpty);
       expect(d.notice, inboxTooLargeText(17));
       expect(d.canCreate, isFalse);
-      expect(seen.where((p) => p == inboxFile().path), isEmpty);
+      expect(seen.where(isAt(inboxFile().path)), isEmpty);
     });
 
     test('a pull-only folder with no Inbox.md: "isn\'t synced to this device yet.", no Create', () async {
@@ -2601,7 +2602,7 @@ void main() {
       expect(await ending(s.n.inboxCreateFile(s.path)), isA<NotebookException>());
       expect(inboxFile(s.path).readAsBytesSync(), inboxNewFileBytes(), reason: 'Create published the file before the state write, and never removes it');
       // The original is not put back while the coordination is gone: it is kept under its aside.
-      final aside = Directory(s.path).listSync().whereType<File>().where((f) => f.readAsBytesSync().length == before.length && _sameList(f.readAsBytesSync(), before) && f.path != binderFile(s.path).path).toList();
+      final aside = Directory(s.path).listSync().whereType<File>().where((f) => f.readAsBytesSync().length == before.length && _sameList(f.readAsBytesSync(), before) && !samePath(f.path, binderFile(s.path).path)).toList();
       expect(aside, isNotEmpty, reason: 'the original bytes are kept beside the binder file');
       s.n.dispose();
       registerCoordinator(real, _PassThrough());
@@ -2661,7 +2662,7 @@ void main() {
         unregisterCoordinator(real);
       };
       expect(await ending(s.n.inboxCreateFile(s.path)), isA<NotebookException>());
-      final aside = Directory(s.path).listSync().whereType<File>().where((f) => f.path != binderFile(s.path).path && _sameList(f.readAsBytesSync(), before)).toList();
+      final aside = Directory(s.path).listSync().whereType<File>().where((f) => !samePath(f.path, binderFile(s.path).path) && _sameList(f.readAsBytesSync(), before)).toList();
       expect(aside, isNotEmpty, reason: 'the original bytes are kept beside the binder file');
       registerCoordinator(real, _PassThrough());
       final fresh = await make(await Directory('${root.path}/data_r1b2').create());

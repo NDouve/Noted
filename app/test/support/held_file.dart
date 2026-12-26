@@ -7,13 +7,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'same_path.dart';
+
 /// Runs [op] with every read of the file at [path] failing while [fails] says so,
 /// as when another program holds it on Windows (error 32).
 Future<T> withHeldFile<T>(String path, bool Function() fails, Future<T> Function() op) => IOOverrides.runZoned(
   op,
   createFile: (p) {
     final real = Zone.root.run(() => File(p));
-    return p == path ? _HeldFile(real, fails) : real;
+    return samePath(p, path) ? _HeldFile(real, fails) : real;
   },
 );
 

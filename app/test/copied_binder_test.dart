@@ -26,6 +26,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/trouble_world.dart';
 
 // Page files that were copied in the file manager, with both folders open: two
@@ -84,7 +85,7 @@ void main() {
     if (w.rec.existsSync())
       for (final f in w.rec.listSync().whereType<File>())
         if (f.path.endsWith('.entry'))
-          if (f.readAsStringSync() case final t when (jsonDecode(t) as Map)['folder'] == d.path) t,
+          if (f.readAsStringSync() case final t when samePath((jsonDecode(t) as Map)['folder'] as String, d.path)) t,
   ];
 
   Future<Notebook> start({Duration backoff = soon}) async {
