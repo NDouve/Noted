@@ -121,11 +121,21 @@ void main() {
   late Notebook nb;
   late String page;
 
+  // What waits is tried again after the app's own first wait.
+  Notebook make() => w.make(backoffFirst: const Duration(seconds: 2), backoffMax: const Duration(seconds: 2));
+
+  // Nothing asks for it: the app lets go of what it kept by itself.
+  Future<void> letGo() => until(
+    () => nb.recoveryStoreForTest!.entriesOfPage(page).where(nb.isKeptEdit).isEmpty,
+    what: 'the kept edits to go by themselves',
+    within: const Duration(seconds: 30),
+  );
+
   setUp(() async {
     w = TroubleWorld();
     await w.init();
     w.stores[w.pages.path] = store = _Store(w.pages);
-    nb = w.make();
+    nb = make();
     nb.questioner = (q, title) async => true;
     await nb.load();
     await nb.createPage();
@@ -340,8 +350,6 @@ void main() {
           gate.complete();
           await until(() => over, what: 'the delete to be refused');
           await refused;
-          await until(() => nb.inFlightForTest == null, what: 'the work to end');
-          await nb.recoverNowForTest();
           for (var n = ends ? 1 : 0; n < 2; n++) {
             if (n == 1) {
               w.crash(nb);
@@ -352,14 +360,11 @@ void main() {
                 }
                 disk.forEach((path, bytes) => File(path).writeAsBytesSync(bytes));
               }
-              nb = w.make();
+              nb = make();
               await nb.load();
-              await nb.checkFolders();
-// One pass finds that the page has moved on, the next ones settle.
-              for (var pass = 0; pass < 3; pass++) {
-                await nb.recoverNowForTest();
-              }
             }
+            if (n == 1 || !ends) await letGo();
+            await until(() => nb.inFlightForTest == null, what: 'the work to end');
             final now = readPage(file().readAsStringSync());
             // Nothing on the disk said that the first save had landed: its place wins (0226, 0051).
             final merged = theirs && ends && slow == 'read';
@@ -368,7 +373,6 @@ void main() {
             // Changed there and removed here: the box stays as it is there, flagged.
             expect(file().readAsStringSync().contains('"conflicts"'), theirs);
             expect(file().readAsStringSync().contains('from there'), others != 'nothing');
-            expect(nb.recoveryStoreForTest!.entriesOfPage(page).where(nb.isKeptEdit), isEmpty);
           }
         });
       }
