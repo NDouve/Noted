@@ -1085,6 +1085,10 @@ base class _HungFolder extends IOOverrides {
     throw FileSystemException('never answers', p);
   }
 
+  // A save asks the drive first and goes no further without an answer
+  // (slow_save_test). Here the drive hangs after that, and the save fails.
+  static bool _first() => '${StackTrace.current}'.contains('Notebook._driveAnswers');
+
   @override
   File createFile(String path) {
     final f = _past(() => File(path));
@@ -1095,7 +1099,7 @@ base class _HungFolder extends IOOverrides {
 
   @override
   Future<FileSystemEntityType> fseGetType(String path, bool followLinks) =>
-      _stuck(path) ? never() : _past(() => FileSystemEntity.type(path, followLinks: followLinks));
+      _stuck(path) && !_first() ? never() : _past(() => FileSystemEntity.type(path, followLinks: followLinks));
 
   @override
   FileSystemEntityType fseGetTypeSync(String path, bool followLinks) =>

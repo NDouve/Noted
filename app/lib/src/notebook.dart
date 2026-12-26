@@ -18093,6 +18093,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ContentIdentity? identity;
       _AttachmentRepair? repair;
       for (var attempt = 0; !landed; attempt++) {
+        await _driveAnswers(path);
         if (attempt >= _maxWriteTries) {
           // The file changed under every attempt: the edits are kept.
           final r = await _saveFailed(loc, st, toSave, savedSeq, session, reason: 'the page file keeps changing', baseText: snapshotBase);
@@ -28419,6 +28420,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<({String? text, _FileUnreadable? readError, NotedPage? page})> _readForOpen(PageStore st, String id, [String? path]) => _inFlight('readForOpen', () => _readForOpenInner(st, id, path));
 
   Future<({String? text, _FileUnreadable? readError, NotedPage? page})> _readForOpenInner(PageStore st, String id, String? path) async {
+    await _driveAnswers(path ?? st.pathFor(id));
     try {
       // The store reads its own page (a store may be wrapped); the original path
       // only when the store was pointed elsewhere meanwhile.
@@ -28439,6 +28441,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return (text: null, readError: _FileUnreadable(e, "the page file can't be read"), page: null);
     } on FormatException catch (e) {
       return (text: null, readError: _FileUnreadable(e, "the page file isn't a valid page file"), page: null);
+    }
+  }
+
+  // Ends when the drive of [path] answers. A save and an open wait here first: the
+  // file calls after it that don't return a future would freeze the window on a
+  // drive that hangs. (One that stops answering in between still can.)
+  static Future<void> _driveAnswers(String path) async {
+    try {
+      await FileSystemEntity.type(path, followLinks: false);
+    } on FileSystemException {
+      // It answered; what follows meets the same error.
     }
   }
 

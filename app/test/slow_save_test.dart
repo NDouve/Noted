@@ -18,6 +18,33 @@ import 'support/trouble_world.dart';
 
 // The user types while the save of the open page does not return, or is slow.
 // Recovery holds the edits before long, and a killed app loses only the last ones.
+// The drive of the file at [path] does not answer until [answer]: a question that
+// returns a future waits, any other would freeze the window and is noted.
+base class _HungFile extends IOOverrides {
+  _HungFile(this.path);
+  final String path;
+  final Completer<void> _back = Completer<void>();
+  final List<String> froze = [];
+  int asked = 0;
+
+  void answer() => _back.complete();
+
+  @override
+  Future<FileSystemEntityType> fseGetType(String path, bool followLinks) async {
+    if (path == this.path) {
+      asked++;
+      await _back.future;
+    }
+    return super.fseGetType(path, followLinks);
+  }
+
+  @override
+  FileSystemEntityType fseGetTypeSync(String path, bool followLinks) {
+    if (path == this.path && !_back.isCompleted) froze.add('${StackTrace.current}');
+    return super.fseGetTypeSync(path, followLinks);
+  }
+}
+
 void main() {
   late TroubleWorld w;
   late TestClock clock;
@@ -996,6 +1023,41 @@ void main() {
     }
   }
 
+  // The clock goes on, in steps, until [done], for 20 seconds at most.
+  Future<void> timeUntil(bool Function() done) async {
+    for (final end = clock.now + const Duration(seconds: 20); !done() && clock.now < end;) {
+      await clock.forward(const Duration(milliseconds: 250), () => realIoPause(20));
+    }
+  }
+
+  test('a drive that does not answer is not asked in a way that freezes the window, by a save or by an open', () => clock.run(() async {
+    final nb = await begin(null);
+    final drive = _HungFile(w.pageFile(id).path);
+    IOOverrides.global = drive;
+    addTearDown(() => IOOverrides.global = null);
+    nb.current!.insertBox(word(0));
+    await timeUntil(() => nb.trouble.isTrouble || drive.froze.isNotEmpty);
+    expect(drive.froze, isEmpty);
+    expect(drive.asked, greaterThan(0), reason: 'set-up: the save has got there');
+    await realIoUntil(() => nb.trouble.kept == true, 'the bar to say that the edits are kept');
+    expect(nb.trouble.kind, TroubleKind.failing);
+    drive.answer();
+    await clock.forward(const Duration(minutes: 1), ioOf(nb));
+    await expectLandedOnce(nb, 1);
+
+    await nb.open(await nb.createPage());
+    final again = _HungFile(w.pageFile(id).path);
+    IOOverrides.global = again;
+    final opening = nb.open(id);
+    await realIoUntil(() => again.asked > 0 || again.froze.isNotEmpty, 'the open to get there');
+    await timeUntil(() => nb.slowOpening != null || again.froze.isNotEmpty);
+    expect(again.froze, isEmpty);
+    expect(nb.slowOpening, isNotNull);
+    again.answer();
+    expect(await ended(nb, opening), isNull);
+    expect(nb.currentId, id);
+  }));
+
   // Recovery's folder hangs too, from its next write until the completer ends.
   Completer<void> recoveryHangs(Notebook nb) {
     final back = Completer<void>();
@@ -1010,9 +1072,7 @@ void main() {
     final back = recoveryHangs(nb);
     nb.current!.insertBox(word(0));
     final typed = clock.now;
-    while (!nb.trouble.isTrouble && clock.now - typed < const Duration(seconds: 20)) {
-      await clock.forward(const Duration(milliseconds: 250), () => realIoPause(20));
-    }
+    await timeUntil(() => nb.trouble.isTrouble);
     expect(clock.now - typed, lessThanOrEqualTo(const Duration(seconds: 4)));
     expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, false));
     expect(kept(0), isFalse, reason: 'set-up: it is nowhere');
@@ -1031,7 +1091,9 @@ void main() {
     expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, true), reason: 'set-up');
     final back = recoveryHangs(nb);
     nb.current!.insertBox(word(5));
-    await clock.forward(const Duration(milliseconds: 2500), () => realIoPause(20));
+    final typed = clock.now;
+    await timeUntil(() => nb.trouble.kept == false);
+    expect(clock.now - typed, lessThanOrEqualTo(const Duration(milliseconds: 2500)));
     expect(kept(5), isFalse, reason: 'set-up');
     expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, false));
     back.complete();
@@ -1046,7 +1108,7 @@ void main() {
     final nb = await begin(Stop.write);
     final back = recoveryHangs(nb);
     nb.current!.insertBox(word(0));
-    await clock.forward(const Duration(seconds: 5), () => realIoPause(20));
+    await timeUntil(() => nb.trouble.kept == false);
     expect(nb.trouble.kept, isFalse, reason: 'set-up');
     goOn();
     await realIoUntil(() => pageNow().contains('word 0.') && !nb.trouble.isTrouble, 'the page to land and the bar to go');
@@ -1067,8 +1129,10 @@ void main() {
     expect(nb.slowOpening, isNull);
     var told = 0;
     nb.addListener(() => told++);
-    await clock.forward(const Duration(seconds: 4), () => realIoPause(20));
+    final asked = clock.now;
+    await timeUntil(() => nb.slowOpening != null);
     expect(nb.slowOpening, isNotNull);
+    expect(clock.now - asked, lessThanOrEqualTo(const Duration(seconds: 4)));
     expect(told, greaterThan(0));
     expect(nb.current, isNull);
     back.complete();
