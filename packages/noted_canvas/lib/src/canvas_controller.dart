@@ -1235,6 +1235,19 @@ class CanvasController extends ChangeNotifier {
     return next;
   }
 
+  /// The settings of box [id], which was deleted here, become [change] of what
+  /// they are when an undo brings it back. Not an undo step, and the page stays
+  /// as it is. Host only (see [commitBoxSettings]).
+  void changeRemovedBoxSettings(String id, Object? Function(Object? settings) change) {
+    _history.changeRemoved(id, (box) {
+      if (box.isSealed) return null;
+      final live = modules.codecs.resolve(box);
+      if (live is! LiveBox) return null;
+      final data = live.codec.withBoxSettings(live.data, change(live.codec.boxSettings(live.data)));
+      return data == null ? null : commitBox(box, live.codec, data, device: deviceName, at: _stampTime);
+    });
+  }
+
   /// The decoded settings of box [id] as stored (null: none), or null when the
   /// box isn't decoded here (see [commitBoxSettings]).
   Object? boxSettingsOf(String id) {

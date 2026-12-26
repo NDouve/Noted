@@ -23,6 +23,32 @@ BoxRecord edited(BoxRecord b, List<String> data) =>
 
 /// What every step type expects, and an outside change that alters it.
 void main() {
+  test('changeRemoved: a deleted box comes back changed, alone or in a group, by the same step', () {
+    final start = empty.insertNode(box('a'), 0).insertNode(box('b'), 1);
+    for (final change in [
+      PageChange.removed(box('a'), 0),
+      PageChange.group([PageChange.removed(box('a'), 0), PageChange.removed(box('b'), 1)]),
+      PageChange.group([
+        PageChange.group([PageChange.removed(box('b'), 1), PageChange.removed(box('a'), 0)]),
+      ]),
+    ]) {
+      final h = PageHistory()..record(change);
+      h.changeRemoved('a', (b) => edited(b, ['changed']));
+      h.changeRemoved('b', (_) => null);
+      h.changeRemoved('c', (_) => fail('not in the history'));
+      final gone = [for (final id in ['a', 'b']) if (change.expects.contains('node:$id')) id];
+      final page = gone.fold<NotedPage>(start, (p, id) => p.removeNode(id));
+      final back = h.undo(page, registry).page!;
+      expect((back.node('a')! as BoxRecord).data!.decode(), ['changed']);
+      expect((back.node('b')! as BoxRecord).data!.decode(), ['a']);
+      expect(h.canUndo, isFalse);
+      // Undone and redone: the version that Undo brings back then is the one deleted.
+      h.redo(back, registry);
+      h.changeRemoved('a', (b) => edited(b, ['again']));
+      expect((h.undo(page, registry).page!.node('a')! as BoxRecord).data!.decode(), ['again']);
+    }
+  });
+
   group('expects names the keys of every step type', () {
     test('keys per step', () {
       Set<String> keys(PageChange c) => c.expects;

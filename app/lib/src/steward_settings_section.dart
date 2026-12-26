@@ -1333,11 +1333,11 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
                       ),
                       if (_error != null) ...[
                         SizedBox(height: m.space2),
-                        Text(
+                        Semantics(container: true, liveRegion: true, child: Text(
                           _error!,
                           key: const ValueKey('steward-code-error'),
                           style: TextStyle(color: scheme.error),
-                        ),
+                        )),
                       ],
                     ],
                   ),

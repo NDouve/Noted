@@ -248,11 +248,11 @@ class _SettingsPanelState extends State<SettingsPanel> {
           SizedBox(height: m.space3),
         ],
         if (_error != null) ...[
-          Text(
+          Semantics(container: true, liveRegion: true, child: Text(
             _error!,
             key: const ValueKey('settings-error'),
             style: text.bodySmall?.copyWith(color: scheme.error),
-          ),
+          )),
           SizedBox(height: m.space3),
         ],
         if (widget.isPage) ...[
@@ -1007,11 +1007,11 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                       ),
                       if (_error != null) ...[
                         SizedBox(height: m.space2),
-                        Text(
+                        Semantics(container: true, liveRegion: true, child: Text(
                           _error!,
                           key: const ValueKey('settings-code-error'),
                           style: TextStyle(color: scheme.error),
-                        ),
+                        )),
                       ],
                     ],
                   ),

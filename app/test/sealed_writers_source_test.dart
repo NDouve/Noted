@@ -113,8 +113,8 @@ const Map<String, (int, String)> _callers = {
   ),
   // --- noted_canvas --------------------------------------------------------
   'packages/noted_canvas/lib/src/canvas_controller.dart|commitBox': (
-    9,
-    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record; so does _commitRemoved (two calls), for a box an outside change removed; _editOver makes the edit from the version before the seal, which commitOver only records in the sealed box; _madeFrom makes that version, which is put on no page, from a record that isn\'t sealed; _shownAs keeps a sealed record as it is',
+    10,
+    'commit, editBox, replaceBoxData, commitBoxSettings and changeRemovedBoxSettings return before it for a sealed record; so does _commitRemoved (two calls), for a box an outside change removed; _editOver makes the edit from the version before the seal, which commitOver only records in the sealed box; _madeFrom makes that version, which is put on no page, from a record that isn\'t sealed; _shownAs keeps a sealed record as it is',
   ),
   'packages/noted_canvas/lib/src/canvas_controller.dart|withLabel': (
     1,
@@ -253,8 +253,8 @@ const Map<String, (int, String)> _callers = {
     'orphan reassign skips a sealed box (_stewardOrphanSkip, sealedBoxText) and _stewardPublishBox returns null for one',
   ),
   'app/lib/src/notebook.dart|commitBox': (
-    7,
-    'closed steward writes, the revoke of an issued code whose alias could not be saved (_stewardLive) and the AI writes (the closed page\'s, and the open page\'s replace with expect_revision, made from the file\'s box): _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it',
+    8,
+    'closed steward writes, the revoke of an issued code whose alias could not be saved (_stewardLive) and the AI writes (the closed page\'s, and the open page\'s replace with expect_revision, made from the file\'s box): _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it; _keepWithoutGrants passes a sealed box over',
   ),
   'app/lib/src/notebook.dart|putBoxRecord': (
     1,
@@ -273,7 +273,7 @@ const Map<String, (int, String)> _callers = {
     'set_box_label: labelRefusal answers sealRefusal first, open and closed; setLabel\'s false is notWritable',
   ),
   'app/lib/src/notebook.dart|commitBoxSettings': (
-    2,
+    4,
     'CanvasController.commitBoxSettings returns null for a sealed record',
   ),
 };

@@ -736,6 +736,23 @@ void main() {
       expect(r.ok, isFalse, reason: 'codes in a migrated box are not used (rule 3)');
     });
 
+    test('the consent to closed writes goes at once when they are turned off, and stays so over an On that is being saved', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      bool allowed() => service.store.read().stewardApproval(parseAiToken(code)!.id)!.grantedClosedWrites;
+      await nb.setBinderStewardClosedWrites(binderPath, true);
+      expect(allowed(), isTrue);
+      final off = nb.setBinderStewardClosedWrites(binderPath, false);
+      expect(allowed(), isFalse, reason: 'before it is saved');
+      await off;
+      final on = nb.setBinderStewardClosedWrites(binderPath, true);
+      final offAgain = nb.setBinderStewardClosedWrites(binderPath, false);
+      await on;
+      expect(allowed(), isFalse);
+      await offAgain;
+      expect(allowed(), isFalse);
+    });
+
     test('4: a mirror that can\'t land runs a bounded number of times, and step (c) waits for (b)', () async {
       final (box, _) = await olderBox();
       await nb.prepareStewardSettings(binderPath);

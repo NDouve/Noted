@@ -353,13 +353,41 @@ class _StewardBoxState extends State<_StewardBox> {
                 ],
               ),
           if (actions != null)
-            SwitchListTile(
-              key: const ValueKey('steward-closed-switch'),
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              title: const Text('Allow writes while Noted is closed'),
-              value: d.closedWrites,
-              onChanged: (v) => _run(context, () => actions.setClosedWrites(widget.box.boxId, v)),
+            ListenableBuilder(
+              listenable: actions.changes,
+              builder: (context, _) {
+                final unsaved = actions.closedWritesUnsaved(widget.box.boxId);
+                final saving = actions.closedWritesSaving(widget.box.boxId);
+                // How it stands comes first, level with the switch: whoever sees
+                // the switch sees it, and nothing moves or scrolls when it appears.
+                return ListTileTheme.merge(
+                  titleAlignment: ListTileTitleAlignment.top,
+                  child: SwitchListTile(
+                    key: const ValueKey('steward-closed-switch'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (saving)
+                          Text('Saving…', style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant))
+                        else if (unsaved != null)
+                          Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              unsaved,
+                              key: const ValueKey('steward-closed-unsaved'),
+                              style: text.bodySmall?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        const Text('Allow writes while Noted is closed'),
+                      ],
+                    ),
+                    value: d.closedWrites,
+                    onChanged: (v) => _run(context, () => actions.setClosedWrites(widget.box.boxId, v)),
+                  ),
+                );
+              },
             )
           else
             Text(

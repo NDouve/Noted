@@ -32,6 +32,7 @@ void main() {
   late Notebook nb;
   late AiAccessService service;
   late String binderPath;
+  late GateStore binderStore;
   late String p1;
   var booted = false;
   final asked = <AiApprovalRequest>[];
@@ -46,7 +47,7 @@ void main() {
       PageStore(await Directory('${data.path}/pages').create()),
       buildModules(aiAccess: service),
       saveDelay: Duration.zero,
-      storeFactory: GateStore.new,
+      storeFactory: (folder) => binderStore = GateStore(folder),
       bindersFile: File('${data.path}/binders.json'),
       aiAccess: service,
       aiTimings: timings,
@@ -276,6 +277,135 @@ void main() {
       asked.clear();
       expect((await move(code, box)).ok, isTrue);
       expect(asked, isEmpty, reason: 'confirmed now');
+    });
+
+    test('Read set while the question about Organize is open: Allow does not confirm Organize', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = await makeAi(code);
+      final hit = (await nb.aiFindStewardCode(id))!;
+      for (final use in [move, ask]) {
+        await nb.setStewardLevel(box, id, StewardLevel.organize);
+        await confirmHere(id, box, StewardLevel.read);
+        // The first question only: an issue asks a second one.
+        var questions = 0;
+        decide = (_) async {
+          if (questions++ == 0) await nb.setStewardLevel(box, id, StewardLevel.read);
+          return true;
+        };
+        final r = await use(code, box);
+        if (use == move) expect(r.ok, isFalse);
+        expect(settingsOf(box).access?.codes ?? const [], isEmpty, reason: 'no code was issued');
+        final ref = StewardRef(id: hit.boundId, held: {id}, live: {id});
+        expect(service.store.confirmedStewardLevel(ref, binderId: hit.binderId, page: p1, box: box), StewardLevel.read);
+      }
+    });
+
+    for (final offBefore in [false, true]) {
+      test('closed writes turned ${offBefore ? 'off, on and off' : 'on and off'} again while saves wait: off from the last click on', () async {
+        await boot();
+        final id = parseAiToken(await connected())!.id;
+        final binder = nb.binders.firstWhere((b) => b.path == binderPath).binder!.id;
+        Future<bool> on() async => (await nb.aiFindStewardCode(id))!.data.closedWrites;
+        await nb.setBinderStewardClosedWrites(binderPath, offBefore);
+        final before = [for (final v in [if (offBefore) false, true]) nb.setBinderStewardClosedWrites(binderPath, v)];
+        // A page save that hangs between the On and the last Off.
+        final gate = Completer<void>();
+        addTearDown(() => gate.isCompleted ? null : gate.complete());
+        binderStore.beforeReplaceOnce = () => gate.future;
+        insertAi('userAi', null);
+        final saved = nb.flush();
+        final off = nb.setBinderStewardClosedWrites(binderPath, false);
+        await Future.wait(before);
+        expect(nb.stewardClosingOff(binder), isTrue);
+        expect(await on(), isFalse, reason: 'the On is saved and the Off is not');
+        gate.complete();
+        await Future.wait([saved, off]);
+        expect(nb.stewardClosingOff(binder), isFalse);
+        expect(await on(), isFalse);
+        await nb.setBinderStewardClosedWrites(binderPath, true);
+        expect(await on(), isTrue);
+      });
+    }
+
+    for (final startup in [false, true]) {
+      test('closed writes turned off while the question about a steward code is open${startup ? ' at startup' : ''}: Allow does not record them', () async {
+        await boot();
+        await nb.insertSteward();
+        final box = nb.current!.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardBoxTypeId).id;
+        final code = await nb.connectSteward(box, 'Mine');
+        final id = parseAiToken(code)!.id;
+        await nb.setBinderStewardClosedWrites(binderPath, true);
+        decide = (_) async {
+          await nb.setBinderStewardClosedWrites(binderPath, false);
+          return true;
+        };
+        if (startup) {
+          service.mcpLog.writeAsStringSync(
+            '${AiMcpLogEntry(time: DateTime.now().toUtc().add(const Duration(seconds: 1)), code: id, app: 'Test', op: 'steward_edit_box', target: AiCodeTarget.box(box, page: p1), result: 'pending_approval').encode()}\n',
+          );
+          await nb.askPendingAiApprovals();
+        } else {
+          expect((await nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readPage, target: p1))).ok, isTrue);
+        }
+        expect(asked, isNotEmpty);
+        final approval = service.store.read().stewardApproval(id)!;
+        expect(approval.isApproved, isTrue);
+        expect(approval.grantedClosedWrites, isFalse);
+      });
+    }
+
+    for (final saved in [true, false]) {
+      test('a steward code revoked while the question about it is open at startup, ${saved ? 'saved' : 'not saved yet'}: Allow does not confirm it', () async {
+        await boot();
+        await nb.insertSteward();
+        final box = nb.current!.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardBoxTypeId).id;
+        final code = await nb.connectSteward(box, 'Mine');
+        final id = parseAiToken(code)!.id;
+        late Future<void> revoke;
+        final approvals = <bool>[];
+        void look() => approvals.add(service.store.read().stewardApproval(id)?.isApproved ?? false);
+        decide = (_) async {
+          service.addListener(look);
+          revoke = nb.revokeBinderSteward(binderPath, id);
+          if (saved) await revoke;
+          return true;
+        };
+        service.mcpLog.writeAsStringSync(
+          '${AiMcpLogEntry(time: DateTime.now().toUtc().add(const Duration(seconds: 1)), code: id, app: 'Test', op: 'steward_info', target: AiCodeTarget.box(box, page: p1), result: 'pending_approval').encode()}\n',
+        );
+        await nb.askPendingAiApprovals();
+        expect(asked, hasLength(1));
+        look();
+        await revoke;
+        look();
+        service.removeListener(look);
+        expect(approvals, everyElement(isFalse));
+      });
+    }
+
+    test('Read set while the question about Organize is open at startup: Allow does not confirm Organize', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = await makeAi(code);
+      final hit = (await nb.aiFindStewardCode(id))!;
+      await nb.setStewardLevel(box, id, StewardLevel.organize);
+      await confirmHere(id, box, StewardLevel.read);
+      // The code itself is approved, so only the level is asked about.
+      service.store.approveSteward(id, binder: hit.binderId, box: hit.boundId, closedWrites: false);
+      decide = (_) async {
+        await nb.setStewardLevel(box, id, StewardLevel.read);
+        return true;
+      };
+      service.mcpLog.writeAsStringSync(
+        '${AiMcpLogEntry(time: DateTime.now().toUtc().add(const Duration(seconds: 1)), code: id, app: 'Test', op: 'steward_edit_box', target: AiCodeTarget.box(box, page: p1), result: 'pending_approval').encode()}\n',
+      );
+      await nb.askPendingAiApprovals();
+      expect(asked.single.autoCommitName, isNotNull);
+      final ref = StewardRef(id: hit.boundId, held: {id}, live: {id});
+      expect(service.store.confirmedStewardLevel(ref, binderId: hit.binderId, page: p1, box: box), StewardLevel.read);
     });
 
     test('an unanswered level confirm is timeout, changes no page file and leaves one missed record', () async {

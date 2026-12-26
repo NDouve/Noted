@@ -145,6 +145,21 @@ void main() {
       c.dispose();
     });
 
+    for (final sealed in [true, false]) {
+      test('settings taken back from a deleted ${sealed ? 'sealed box: it comes back as sealed' : 'box: it comes back without them'}', () {
+        final c = controller([sealed ? _sealed() : _plain()]);
+        final before = c.page.node(_id)!.toRaw().text;
+        c.delete(_id);
+        c.changeRemovedBoxSettings(_id, (_) => null);
+        c.undo();
+        final back = c.page.node(_id)! as BoxRecord;
+        expect(back.data!.decode(), sealed ? 'sealed text' : 'plain text+settings');
+        if (sealed) expect(back.toRaw().text, before);
+        expect(c.canUndo, isFalse);
+        expect(c.canRedo, isTrue);
+      });
+    }
+
     test('merged content is refused, also at acceptance after a synced change sealed the box', () {
       final other = _read('"type":"test.note","v":1,"rev":"o1","data":"other"').toRaw();
       final open = _read('"type":"test.note","v":1,"rev":"s1","data":"sealed text"')

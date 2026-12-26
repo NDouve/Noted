@@ -41,7 +41,8 @@ enum PageReplace {
   /// to hold exactly it when the aside was about to be dropped (R-2; discovery
   /// R-1, R-7): replaced again, unreadable, its identity changed or in
   /// doubt. The aside stays for Noted. The write may have landed: it is
-  /// neither counted as landed nor retried.
+  /// neither counted as landed nor retried. Also when the page could not be put
+  /// back and nothing is at its path: only the aside holds it.
   unconfirmed,
 }
 
@@ -205,7 +206,9 @@ final class ClosedWriter {
   /// fails, the aside is put back the same exclusive way (kept as a conflict
   /// copy if that is not possible) and the answer is [PageReplace.refused],
   /// unless the new text is at the page's path all the same, or what is there
-  /// can't be read: then it goes on as after a publish.
+  /// can't be read: then it goes on as after a publish. An aside that can't be
+  /// read before the publish is put back too. One that can't be put back, with no
+  /// file at the page's path, answers [PageReplace.unconfirmed].
   ///
   /// [stillRedundant] (rollover, task 8) is asked synchronously right before the
   /// verified aside is unlinked; false or a throw keeps it as a conflict copy,
@@ -295,14 +298,20 @@ final class ClosedWriter {
       // only after the new text is published, and otherwise put back or kept.
       // An aside that is not downloaded is not read: put it back, then busy.
       if (isDataless(aside.path)) {
-        await _putBack(aside, file);
-        return PageReplace.busy;
+        return await _putBack(aside, file) ? PageReplace.busy : _notPutBack(path);
       }
-      if (!_same(await aside.readAsBytes(), expected)) {
+      final bool same;
+      try {
+        same = _same(await aside.readAsBytes(), expected);
+        if (same && beforePublish != null) await beforePublish!();
+      } on Object {
+        // Nothing was published: the page goes back under its name.
+        return await _putBack(aside, file) ? PageReplace.refused : _notPutBack(path);
+      }
+      if (!same) {
         // The page changed after the first look: put it back, as it was.
-        return await _putBack(aside, file) ? PageReplace.changed : PageReplace.busy;
+        return await _putBack(aside, file) ? PageReplace.changed : _notPutBack(path);
       }
-      if (beforePublish != null) await beforePublish!();
       final sent = tmp;
       bool published;
       try {
@@ -312,8 +321,9 @@ final class ClosedWriter {
         published = false;
         // The new text may be there all the same (a network folder that lost
         // the answer): refused only when it is seen not to be.
-        if (!_unanswered(sent, path) && _landed(path, text) == false && await _putBack(aside, file)) {
-          return PageReplace.refused;
+        if (!_unanswered(sent, path) && _landed(path, text) == false) {
+          if (await _putBack(aside, file)) return PageReplace.refused;
+          if (_notPutBack(path) == PageReplace.unconfirmed) return PageReplace.unconfirmed;
         }
       }
       if (!published) {
@@ -454,6 +464,18 @@ final class ClosedWriter {
       return await publish(aside, file.path);
     } on Object {
       return false;
+    }
+  }
+
+  // The answer when the aside could not be put back at [path]. With another file
+  // there, that is the page now: busy. With none, the page is only in the aside,
+  // so "nothing was changed" would be untrue.
+  PageReplace _notPutBack(String path) {
+    try {
+      final there = FileSystemEntity.typeSync(path, followLinks: false);
+      return there == FileSystemEntityType.notFound ? PageReplace.unconfirmed : PageReplace.busy;
+    } on Object {
+      return PageReplace.unconfirmed;
     }
   }
 
