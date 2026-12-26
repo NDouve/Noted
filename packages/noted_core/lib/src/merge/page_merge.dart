@@ -429,9 +429,9 @@ BoxRecord _mergeFrame(
 }
 
 /// [m] with the merged [data]. When a side already stores exactly that, its
-/// saved text and stamps are kept: the device that wrote it may have built the
-/// text with what isn't in the data (a chart's rows), which [commitBox] here
-/// would lose.
+/// saved text, picture and stamps are kept: the device that wrote it may have
+/// built the text with what isn't in the data (a chart's rows), which
+/// [commitBox] here would lose.
 BoxRecord _committed(BoxRecord m, BoxRecord t, BoxCodec<Object?> codec, Object? data) {
   final raw = RawJson.encode(codec.encode(data));
   final same = [
@@ -444,6 +444,7 @@ BoxRecord _committed(BoxRecord m, BoxRecord t, BoxCodec<Object?> codec, Object? 
     data: raw,
     dataVersion: codec.dataVersion,
     snapshotText: side.snapshotText,
+    picture: side.rawPicture,
     newRev: newId(),
     device: side.device,
     at: side.editedAt,
