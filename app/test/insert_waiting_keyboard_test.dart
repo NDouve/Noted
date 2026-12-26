@@ -113,6 +113,19 @@ void main() {
       await s.w.close(t);
     });
 
+    testWidgets('$command: the page list gone to while it waits keeps the keyboard', (t) async {
+      final s = await _open(t);
+      final before = s.ids;
+      await s.start(t, command);
+      final row = Focus.of(t.element(find.text('Beta').first));
+      row.requestFocus();
+      await pumpFrames(t);
+      await s.answer(t, [_file(name, bytes)]);
+      expect(s.ids.difference(before), hasLength(1));
+      expect(FocusManager.instance.primaryFocus, row);
+      await s.w.close(t);
+    });
+
     testWidgets('$command: another note typed in while it waits keeps the keyboard', (t) async {
       final s = await _open(t);
       await s.w.addNote(t, 'm', 'OTHER', at: const Bounds(100, 300, 300, 40));

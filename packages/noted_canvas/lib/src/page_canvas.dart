@@ -362,6 +362,10 @@ class PageCanvasState extends State<PageCanvas>
   // The box selected at the last change.
   String? _lastSelected;
 
+  // The inserted box a user who went on while it was made keeps the keyboard
+  // from.
+  String? _wentOnFrom;
+
   // A box selected while the keyboard is outside the page (a picture just added
   // from the toolbar, with the page list focused) gets the keys: Delete, Escape
   // and Ctrl+Z are meant for it. A box that opens takes them itself, and a field
@@ -374,7 +378,7 @@ class PageCanvasState extends State<PageCanvas>
     final c = _c;
     // Asked for before the new box is built, so an editor that asks too wins.
     SchedulerBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !identical(c, _c) || c.selectedId != id) return;
+      if (!mounted || !identical(c, _c) || c.selectedId != id || _wentOnFrom == id) return;
       if (_onPage(FocusManager.instance.primaryFocus) || _fieldOwnsKey()) return;
       if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
       _focus.requestFocus();
@@ -1876,6 +1880,7 @@ class PageCanvasState extends State<PageCanvas>
       // the user asked for this box just now (a click on empty canvas while the
       // title has the keyboard): its editor takes it.
       if (start?.waited ?? false) {
+        _wentOnFrom = _c.selectedId;
         if (_c.selectedId case final id?) _c.takeAutofocus(id);
       }
       return;
