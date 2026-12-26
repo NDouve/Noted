@@ -1554,6 +1554,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         mark.active = false;
         check.active = false;
         if (identical(_holdRuns[key], run)) _holdRuns.remove(key);
+        // Titles typed while it was held can be given now (see [holdTitle]).
+        if (_heldTitles.isNotEmpty) _spawnOutside(() => unawaited(_giveHeldTitles()));
       }),
     );
   }

@@ -204,6 +204,109 @@ void main() {
     await end(t);
   });
 
+  // A held binder's page can't be written: a title typed for it is kept as one of
+  // a folder that is away is, not refused and dropped.
+  group('a title typed when its binder is held', () {
+    late String id, was;
+    late File binderFile;
+
+    Future<void> typed(WidgetTester t) async {
+      await start(t, binder: true);
+      await run(t, () => nb.createPage(binderPath: nb.binders.single.path));
+      await run(t, nb.flush);
+      await t.pump();
+      id = nb.currentId!;
+      await t.tap(find.byKey(titleKey));
+      await t.pump();
+      await typeIn(t, titleKey, 'Alpha');
+      binderFile = File('${work.path}$sep$binderFileName');
+      was = (await t.runAsync(binderFile.readAsString))!;
+    }
+
+    // With no [check], only the binder file is read, as when its watcher reports it.
+    Future<void> readBinder(WidgetTester t, String text, {bool check = true}) async {
+      await t.runAsync(() => binderFile.writeAsString(text));
+      await run(t, () => nb.checkBinderFile(binderFile.path));
+      if (check) await run(t, nb.checkFolders);
+      await t.pump();
+    }
+
+    String saved() => File('${work.path}$sep$id.canvas').readAsStringSync();
+
+    // Until the title kept for the page is in its file.
+    Future<void> given(WidgetTester t) async {
+      for (var i = 0; i < 400 && nb.heldTitleOf(id) != null; i++) {
+        await t.pump(const Duration(milliseconds: 10));
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      }
+      await run(t, nb.flush);
+    }
+
+    testWidgets('stays in the field and lands when the hold is lifted', (t) async {
+      await typed(t);
+      await readBinder(t, '{ damaged');
+      expect(nb.readOnlyReason, isNotNull);
+      expect(shown(t, titleKey), 'Alpha');
+      await readBinder(t, was);
+      expect(nb.readOnlyReason, isNull);
+      expect(shown(t, titleKey), 'Alpha');
+      await given(t);
+      expect(saved(), contains('Alpha'));
+      await end(t);
+    });
+
+    testWidgets('lands after its field and its page were left', (t) async {
+      await typed(t);
+      await readBinder(t, '{ damaged');
+      await run(t, () => nb.createPage());
+      await t.pump();
+      await readBinder(t, was, check: false);
+      await given(t);
+      expect(saved(), contains('Alpha'));
+      await end(t);
+    });
+
+    testWidgets('does not go over a title given in the file meanwhile', (t) async {
+      await typed(t);
+      await readBinder(t, '{ damaged');
+      final f = File('${work.path}$sep$id.canvas');
+      await t.runAsync(() async => f.writeAsString((await f.readAsString()).replaceFirst('Untitled page', 'Theirs')));
+      await readBinder(t, was);
+      await given(t);
+      expect(saved(), contains('Theirs'));
+      expect(saved(), isNot(contains('Alpha')));
+      expect(nb.current!.page.meta.title, 'Theirs');
+      await end(t);
+    });
+
+    testWidgets('does not go over a title given in the file of a page left', (t) async {
+      await typed(t);
+      await readBinder(t, '{ damaged');
+      await run(t, () => nb.createPage());
+      await t.pump();
+      final f = File('${work.path}$sep$id.canvas');
+      await t.runAsync(() async => f.writeAsString((await f.readAsString()).replaceFirst('Untitled page', 'Theirs')));
+      await readBinder(t, was, check: false);
+      await given(t);
+      expect(saved(), contains('Theirs'));
+      expect(saved(), isNot(contains('Alpha')));
+      await end(t);
+    });
+
+    testWidgets('is asked about when the app closes while it is held', (t) async {
+      await typed(t);
+      await readBinder(t, '{ damaged');
+      final asked = <String>[];
+      nb.questioner = (_, what) async {
+        asked.add(what);
+        return false;
+      };
+      expect(await run(t, nb.prepareToExit), isFalse);
+      expect(asked, ['Alpha']);
+      await end(t);
+    });
+  });
+
   testWidgets('after a quit that was cancelled, what is typed next is taken too', (t) async {
     await start(t);
     final id = nb.currentId!;
