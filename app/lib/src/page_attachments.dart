@@ -184,8 +184,9 @@ class PageAttachments extends ChangeNotifier
     }
   }
 
-  /// Looks for the file of this name, missing from [folder], where another file
-  /// of the page may have it, and copies it into [folder]. Whether it did.
+  /// Looks for the file of this name, missing from [folder] or not whole there,
+  /// where another file of the page may have it, and copies it into [folder].
+  /// Whether it did.
   final Future<bool> Function(String fileName)? findElsewhere;
 
   /// Hears each file that was stored for a box, with its bytes: the page that
@@ -663,9 +664,10 @@ class PageAttachments extends ChangeNotifier
       final v = await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
       final find = findElsewhere;
       if (find == null || v.state == AttachmentState.ok || _disposed || _ro || !isAttachmentFileName(fileName)) return v;
-      if (_somethingAt(fileName) || !await find(fileName)) return v;
+      if (notDownloaded(_in(folder, fileName).path) || !await find(fileName)) return v;
       filesChanged();
-      return await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
+      final now = await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
+      return VerifiedAttachment(now.state, bytes: now.bytes, keptAs: now.keptAs ?? v.keptAs, leftAt: now.leftAt ?? v.leftAt);
     } finally {
       _checks--;
     }
@@ -761,12 +763,6 @@ class PageAttachments extends ChangeNotifier
       first ??= out;
     }
     return first ?? const VerifiedAttachment(AttachmentState.syncing);
-  }
-
-  // Whether anything is under [fileName] in the assets folder, downloaded or not.
-  bool _somethingAt(String fileName) {
-    final path = _in(folder, fileName).path;
-    return notDownloaded(path) || FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound;
   }
 
   // Where a folder file is looked for, in order.

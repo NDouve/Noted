@@ -20,12 +20,41 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 
+import 'support/io_trace.dart';
 import 'support/same_path.dart';
+import 'support/scripted_coordinator.dart';
 import 'support/trouble_world.dart';
 
 const codec = FileCodec();
 Uint8List bytesOf(String s) => Uint8List.fromList(utf8.encode(s));
 final picture = bytesOf('the picture');
+
+// Reads of the files at [paths] don't come back before [gate].
+base class _StuckReads extends IOOverrides {
+  _StuckReads(this.paths);
+  final Set<String> paths;
+  final gate = Completer<void>();
+  int begun = 0;
+
+  @override
+  File createFile(String path) {
+    final f = super.createFile(path);
+    return paths.any((p) => samePath(p, path)) ? _StuckRead(f, this) : f;
+  }
+}
+
+class _StuckRead extends TracingFile {
+  _StuckRead(this._real, this._of) : super(_real, IoTrace());
+  final File _real;
+  final _StuckReads _of;
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    _of.begun++;
+    await _of.gate.future;
+    return _real.open(mode: mode);
+  }
+}
 
 void main() {
   late TroubleWorld w;
@@ -45,6 +74,8 @@ void main() {
     Notebook.forceCopyMoveForTest = false;
     debugDatalessPaths = null;
     attachmentBeforePublishHook = null;
+    attachmentBeforeCreateHook = null;
+    IOOverrides.global = null;
     Notebook.heldFilesLimit = 64 * 1024 * 1024;
     for (final n in made) {
       if (!n.disposedForTest) n.dispose();
@@ -238,6 +269,212 @@ void main() {
     expect(await shown(a, picture), AttachmentState.ok);
     beside(id, picture, pages: [w.pages]);
     expect(File('${w.pages.path}/$id.deleted-0123456789ab.assets/${nameOf(picture)}').existsSync(), isTrue);
+  });
+
+  test('a page that another device writes again while its delete can be undone gets its files at the next check', () async {
+    final (a, id) = await pageOnA();
+    await a.open(id);
+    await attach(a, picture);
+    await a.flush();
+    final b = await start('b', id);
+    b.current!.updateMeta(b.current!.page.meta.withTitle('Typed on B'));
+    final d = await a.delete(id);
+    await b.flush();
+    expect(fileIn(w.pages, id, picture).existsSync(), isFalse, reason: 'set-up: only A has it');
+    await a.checkFolders();
+    beside(id, picture, pages: [w.pages]);
+    a.discardDeleted(d);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    beside(id, picture, pages: [w.pages]);
+  });
+
+  List<String> leftovers() => [
+    for (final e in w.root.listSync(recursive: true))
+      if (e.path.endsWith('.tmp')) e.path,
+  ];
+
+  // The binder's page names the file, which only the old folder has; and a second
+  // page of the binder is open.
+  Future<(Notebook, String)> missingInBinder() async {
+    final id = await apart();
+    fileIn(w.pages, id, picture)
+      ..parent.createSync()
+      ..writeAsBytesSync(picture);
+    fileIn(binder, id, picture).deleteSync();
+    final other = pageIn(binder, 'other');
+    other.writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: 'other', title: 'Other', order: 9))));
+    final a = await start('a', 'other');
+    if (fileIn(binder, id, picture).existsSync()) fileIn(binder, id, picture).deleteSync();
+    return (a, id);
+  }
+
+  Future<void> savesInBinder(Notebook a) async {
+    final page = pageIn(binder, 'other');
+    a.current!.updateMeta(a.current!.page.meta.withTitle('Saved meanwhile'));
+    await a.flush().timeout(const Duration(seconds: 4));
+    expect(page.readAsStringSync(), contains('Saved meanwhile'));
+  }
+
+  test('a source that stops being read holds up no save and no folder check, and another place is tried', () async {
+    final (a, id) = await missingInBinder();
+    final stuck = _StuckReads({fileIn(w.pages, id, picture).path});
+    IOOverrides.global = stuck;
+    final check = a.checkFolders();
+    await until(() => stuck.begun > 0, what: 'the read');
+    await savesInBinder(a);
+    await check.timeout(const Duration(seconds: 6));
+    expect(fileIn(binder, id, picture).existsSync(), isFalse, reason: 'set-up: it was the only place');
+    final aside = File('${w.pages.path}/$id.deleted-0123456789ab.assets/${nameOf(picture)}')
+      ..parent.createSync()
+      ..writeAsBytesSync(picture);
+    expect(aside.existsSync(), isTrue);
+    await a.checkFolders().timeout(const Duration(seconds: 6));
+    await until(() => fileIn(binder, id, picture).existsSync(), what: 'the copy from the other place');
+    expect(stuck.begun, 1, reason: 'not read again while it hangs');
+    stuck.gate.complete();
+    await until(() => leftovers().isEmpty, what: 'the temporary files to go');
+    expect(fileIn(binder, id, picture).readAsBytesSync(), picture);
+  });
+
+  test('many files that stop being read hold up a folder check only once', () async {
+    final (a, id) = await missingInBinder();
+    final more = [for (var i = 0; i < 8; i++) bytesOf('more $i')];
+    final page = pageIn(binder, id);
+    var text = page.readAsStringSync();
+    for (final b in more) {
+      text = text.replaceFirst('"nodes":', '"zz${nameOf(b)}":"${nameOf(b)}","nodes":');
+      fileIn(w.pages, id, b).writeAsBytesSync(b);
+    }
+    page.writeAsStringSync(text);
+    final stuck = _StuckReads({for (final b in [picture, ...more]) fileIn(w.pages, id, b).path});
+    IOOverrides.global = stuck;
+    final time = Stopwatch()..start();
+    await a.checkFolders();
+    expect(time.elapsed, lessThan(const Duration(milliseconds: 2500)));
+    stuck.gate.complete();
+    await until(() => a.inFlightForTest == null, what: 'the check to end');
+    await a.checkFolders();
+    expect(more.every((b) => fileIn(binder, id, b).existsSync()), isTrue, reason: 'once they are read');
+  });
+
+  test('a publish that does not return holds up no save and no folder check, and may land late', () async {
+    final (a, id) = await missingInBinder();
+    final gate = Completer<void>();
+    var tries = 0;
+    attachmentBeforePublishHook = (_) {
+      tries++;
+      return gate.future;
+    };
+    final check = a.checkFolders();
+    await until(() => tries > 0, what: 'the publish');
+    await savesInBinder(a);
+    await check.timeout(const Duration(seconds: 6));
+    await a.checkFolders().timeout(const Duration(seconds: 6));
+    expect(tries, 1, reason: 'not begun again while it runs');
+    expect(fileIn(binder, id, picture).existsSync(), isFalse);
+    gate.complete();
+    await until(() => fileIn(binder, id, picture).existsSync(), what: 'the late publish');
+    await until(() => leftovers().isEmpty, what: 'the temporary file to go');
+    expect(fileIn(binder, id, picture).readAsBytesSync(), picture);
+  });
+
+  test('a file that is not whole beside its page is kept aside, and the good one takes its place', () async {
+    final id = await apart();
+    final half = fileIn(w.pages, id, picture)
+      ..parent.createSync()
+      ..writeAsBytesSync(picture.sublist(0, 5));
+    final a = await start('a');
+    beside(id, picture, pages: [w.pages, binder]);
+    final kept = half.parent.listSync().whereType<File>().where((f) => isDamagedCopyName(f.uri.pathSegments.last));
+    expect(kept.single.readAsBytesSync(), picture.sublist(0, 5));
+    // One that is right is never touched.
+    final was = (half.statSync().modified, fileStamp(half.path));
+    await a.checkFolders();
+    expect((half.statSync().modified, fileStamp(half.path)), was);
+    expect(half.parent.listSync(), hasLength(2));
+  });
+
+  test('a box that reads a file that is not whole gets the good one', () async {
+    final id = await apart();
+    pageIn(binder, id).deleteSync();
+    final half = fileIn(w.pages, id, picture)
+      ..parent.createSync()
+      ..writeAsBytesSync(picture.sublist(0, 5));
+    final a = await start('a', id);
+    expect(await shown(a, picture), AttachmentState.ok);
+    expect(half.readAsBytesSync(), picture);
+  });
+
+  // B took a file while A deleted the page for good, and the first try to store it
+  // again fails for want of space.
+  Future<(Notebook, String)> diskFull() async {
+    final (a, id) = await pageOnA();
+    final b = await start('b', id);
+    await attach(b, picture);
+    a.discardDeleted(await a.delete(id));
+    await until(() => !w.root.listSync(recursive: true).any((e) => e.path.endsWith(nameOf(picture))), what: 'the clean-up');
+    attachmentBeforeCreateHook = (p) => throw FileSystemException('disk full', p);
+    await b.flush();
+    expect(pageIn(w.pages, id).readAsStringSync(), contains(nameOf(picture)), reason: 'set-up: the page was saved');
+    expect(fileIn(w.pages, id, picture).existsSync(), isFalse, reason: 'set-up');
+    expect(b.heldFileBytesForTest, picture.length);
+    return (b, id);
+  }
+
+  test('a file that could not be stored for want of space is stored at the next folder check', () async {
+    final (b, id) = await diskFull();
+    await b.checkFolders();
+    expect(b.heldFileBytesForTest, picture.length, reason: 'still full');
+    attachmentBeforeCreateHook = null;
+    await b.checkFolders();
+    beside(id, picture, pages: [w.pages]);
+    expect(b.heldFileBytesForTest, 0);
+  });
+
+  test("a file that could not be stored for want of space is stored with the page's next save", () async {
+    final (b, id) = await diskFull();
+    attachmentBeforeCreateHook = null;
+    b.current!.updateMeta(b.current!.page.meta.withTitle('Again'));
+    await b.flush();
+    beside(id, picture, pages: [w.pages]);
+    expect(b.heldFileBytesForTest, 0);
+  });
+
+  test('the bytes of a file go once it is there, once no page names it, and with a page it got into no box of', () async {
+    final (b, id) = await diskFull();
+    b.current!.delete(b.current!.page.nodes.whereType<BoxRecord>().firstWhere((n) => n.typeId == codec.typeId).id);
+    await b.flush();
+    expect(b.heldFileBytesForTest, 0, reason: 'the page no longer names it');
+    attachmentBeforeCreateHook = null;
+    await attach(b, picture);
+    expect(b.heldFileBytesForTest, picture.length);
+    await b.flush();
+    expect(b.heldFileBytesForTest, 0, reason: 'it is beside the saved page');
+    await b.attachments!.put(bytesOf('in no box'), extension: 'bin', storage: AttachmentStorage.folder);
+    b.current!.updateMeta(b.current!.page.meta.withTitle('Again'));
+    await b.flush();
+    expect(b.heldFileBytesForTest, isPositive, reason: 'its box may still come');
+    await b.open(await b.createPage());
+    expect(b.heldFileBytesForTest, 0, reason: 'the page is left');
+    expect(pageIn(w.pages, id).existsSync(), isTrue);
+  });
+
+  test("nothing is stored once the folder's coordination has changed", () async {
+    final (a, id) = await pageOnA();
+    final b = await start('b', id);
+    await attach(b, picture);
+    a.discardDeleted(await a.delete(id));
+    await until(() => !w.root.listSync(recursive: true).any((e) => e.path.endsWith(nameOf(picture))), what: 'the clean-up');
+    registerScripted(w.pages, ScriptedCoordinator());
+    attachmentBeforeCreateHook = (p) {
+      attachmentBeforeCreateHook = null;
+      unregisterCoordinator(w.pages.resolveSymbolicLinksSync());
+    };
+    await b.flush();
+    expect(pageIn(w.pages, id).readAsStringSync(), contains(nameOf(picture)), reason: 'set-up');
+    expect(fileIn(w.pages, id, picture).existsSync(), isFalse);
+    await b.checkFolders();
+    beside(id, picture, pages: [w.pages]);
   });
 
   test('a page written again while its delete can be undone finds its file in the set-aside', () async {

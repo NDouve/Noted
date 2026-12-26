@@ -118,6 +118,18 @@ const List<Site> writeSites = [
   ),
   (
     'app/lib/src/attachment_copy.dart',
+    'final o = await step(tmp.open(mode: FileMode.write).then((f) => out = f));',
+    1,
+    _ownTemp,
+  ),
+  (
+    'app/lib/src/attachment_copy.dart',
+    'await step(o.writeFrom(parts.current));',
+    1,
+    _ownTemp,
+  ),
+  (
+    'app/lib/src/attachment_copy.dart',
     'await out.writeFrom(chunk);',
     1,
     _ownTemp,
