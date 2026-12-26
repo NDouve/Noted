@@ -552,19 +552,23 @@ void main() {
         ..stallId = id;
       nb.current!.createBoxAt(const Bounds(90, 90, 0, 0));
       var asked = 0;
+      final answer = Completer<void>();
       nb.questioner = (q, t) async {
-        asked++;
+        // The second question stays open until the page was looked at, so the
+        // second leave is still waiting then, however late its timer fires.
+        if (++asked > 1) await answer.future;
         return false; // every leave is cancelled
       };
       final old = nb.current!;
       final first = nb.createPage();
       await Future<void>.delayed(const Duration(milliseconds: 150));
       final second = nb.createPage(folderPath: w.other.path);
-      // The first leave gives up at ~400 ms (Cancel), the second at ~550 ms.
+      // The first leave gives up at ~400 ms (Cancel), the second after it.
       await first;
       expect(asked, greaterThan(0));
       expect(old.readOnly, isTrue, reason: 'the second leave is still waiting');
       expect(() => old.createBoxAt(const Bounds(5, 5, 0, 0)), throwsStateError);
+      answer.complete();
       await second;
       await until(() => !old.readOnly, what: 'the page to thaw');
       w.storeFor(w.pages).stall!.complete();
