@@ -3914,6 +3914,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       await _load();
       await _strayCheck(); // O: a folder left behind by a move that stopped
+      await _fillCheck(); // F: files that lie beside another file of their page
       await _scanAside(); // kept attachments of pages that are listed again
       _stewardAfterLoad(); // pending mirrors, `retired` cleared, the badge
       _trackerAfterLoad(); // the binders' proposals, read once
@@ -4949,6 +4950,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     readOnlyNow: () => _isLocked(loc),
     mutate: _sectionAt(loc) == null ? null : <T>(Future<T> Function() job) => _lockRun(Directory(loc), job),
     requestDownload: askDownload,
+    findElsewhere: (name) => _fillFiles(loc, id, [name]),
+    onStored: (name, bytes) => _holdStored(loc, id, name, bytes),
     clock: () => now(),
   );
 
@@ -8340,6 +8343,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (id == null || id == p) return no(key: key);
         }
       }
+      // A file of [p] in any other place may name them too, also one that can't
+      // be read. A place that is away can't be asked, so it counts.
+      final here = _key(locDir.path);
+      for (final s in _strayLocs) {
+        final Directory dir;
+        try {
+          dir = _storeOf(s).directory;
+        } on NotebookException {
+          return false;
+        }
+        if (_key(dir.path) == here) continue;
+        for (final e in dir.listSync(followLinks: false)) {
+          if (e is! Directory && _baseName(e.path).toLowerCase().contains(pl)) return no(key: _key(e.path));
+        }
+      }
     } on FileSystemException {
       return false;
     }
@@ -9547,6 +9565,377 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _attachments?.filesChanged();
   }
 
+  // F. Files that lie beside another file of their page --------------------------
+  //
+  // Another device can move a page with its files while a box here takes a new
+  // one: the file goes along, and the page written here again names a file that
+  // its own folder doesn't hold. Such a file is copied back, never moved: the
+  // page beside it may name it too.
+
+  // The names in a page's text that can be files of its folder. By the text, so
+  // boxes that can't be decoded and recorded versions count.
+  static final RegExp _fileNameInText = RegExp(r'"([0-9a-f]{64}(?:\.[a-z0-9]{1,10})?)"');
+  static Set<String> _namesIn(String text) => {for (final m in _fileNameInText.allMatches(text)) m[1]!};
+
+  /// How many bytes of stored files are kept in memory, over all pages, until
+  /// each is seen beside a saved page that names it. The oldest go first, and a
+  /// file larger than this is never kept.
+  @visibleForTesting
+  static int heldFilesLimit = 64 * 1024 * 1024;
+
+  /// Test seam: how many bytes are kept so now.
+  @visibleForTesting
+  int get heldFileBytesForTest => _heldFiles.values.expand((f) => f.values).fold(0, (n, f) => n + f.bytes.length);
+
+  // Files stored for a page here and not yet seen beside a saved page that names
+  // them, by page id and name: whoever moves or deletes the page takes them away.
+  final Map<String, Map<String, _HeldFile>> _heldFiles = {};
+
+  // The stamp of each file that was found to hold what its name says, by path.
+  final Map<String, FileStamp> _rightFiles = {};
+
+  void _holdStored(String loc, String id, String name, Uint8List bytes) {
+    if (_disposed) return;
+    final path = '${_assetsPath(loc, id)}${Platform.pathSeparator}$name';
+    if (fileStamp(path) case final s?) _rightFiles[_key(path)] = s;
+    if (bytes.length > heldFilesLimit) return;
+    final files = _heldFiles.remove(id) ?? {};
+    _heldFiles[id] = files; // the last page to store one goes last
+    files.remove(name);
+    files[name] = _HeldFile(bytes);
+    var size = 0;
+    for (final f in _heldFiles.values) {
+      for (final h in f.values) {
+        size += h.bytes.length;
+      }
+    }
+    while (size > heldFilesLimit) {
+      final first = _heldFiles.entries.first;
+      final name = first.value.keys.first;
+      size -= first.value[name]!.bytes.length;
+      _letGoStored(first.key, name);
+    }
+  }
+
+  void _letGoStored(String id, String name) {
+    final files = _heldFiles[id];
+    files?.remove(name);
+    if (files != null && files.isEmpty) _heldFiles.remove(id);
+  }
+
+  // The open page [page] is left: what was stored for it and got into no box goes.
+  void _letGoUnnamed(NotedPage page) {
+    final files = _heldFiles[page.id];
+    if (files == null || files.values.every((h) => h.named)) return;
+    final names = _namesIn(writePage(page));
+    for (final n in [for (final e in files.entries) if (!e.value.named && !names.contains(e.key)) e.key]) {
+      _letGoStored(page.id, n);
+    }
+  }
+
+  // How long one step at a folder may take before the work goes on without it.
+  Duration get _fillLimit => leaveSaveLimit ~/ 2;
+
+  // After page [id] landed in [loc] as [text] in place of [before]: the files it
+  // names now and didn't before, or that are held here, are put beside it where
+  // they are missing. The bytes held here are for a page that was gone from its
+  // place (no [before]): a file missing beside a page that stayed was taken away on
+  // its own, and is told as missing. Never throws, and a drive that
+  // doesn't answer holds the save up only so long.
+  Future<void> _filesAfterWrite(String loc, String id, String text, String? before) async {
+    final all = _namesIn(text);
+    final had = before == null ? const <String>{} : _namesIn(before);
+    for (final MapEntry(key: n, value: h) in <MapEntry<String, _HeldFile>>[...?_heldFiles[id]?.entries]) {
+      if (all.contains(n)) {
+        h.named = true;
+        if (before == null) h.owed = true;
+      } else if (h.named) {
+        _letGoStored(id, n);
+      }
+    }
+    final held = _heldFiles[id];
+    final names = [
+      for (final n in all)
+        if (held != null && held.containsKey(n) || !had.contains(n)) n,
+    ];
+    if (names.isEmpty) return;
+    await _fillFiles(loc, id, names).timeout(_fillLimit, onTimeout: () => false);
+  }
+
+  // Copies each of [names] that is missing from the folder of page [id] in [loc],
+  // or not whole there, into it: from the bytes held here, or from beside another
+  // file of the page. Only a file that holds what its name says is taken, and one
+  // that does is never touched. Whether one was put there. Never throws.
+  Future<bool> _fillFiles(String loc, String id, Iterable<String> names) => _inFlight('putting files beside a page', () async {
+    var any = false;
+    try {
+      for (final n in names) {
+        final key = _key('${_assetsPath(loc, id)}${Platform.pathSeparator}$n');
+        // Whoever comes while it is looked for hears the same answer.
+        final put = _filling[key] ??= _fillOne(loc, id, n).whenComplete(() {
+          _filling.remove(key); // not returned: it would wait for itself
+        });
+        if (await put) any = true;
+      }
+    } on Object catch (e) {
+      debugPrint('Looking for the files of page $id failed: $e');
+    }
+    final shown = _attachments;
+    if (any && shown != null && shown.pageId == id) shown.filesChanged();
+    return any;
+  });
+
+  final Map<String, Future<bool>> _filling = {};
+
+  // The files whose publish was not over within its time: left alone until it is.
+  final Set<String> _publishing = {};
+
+  // The files whose copying failed and may still run, as on a drive that doesn't
+  // answer: not read again until that is over.
+  final Set<String> _stuckSources = {};
+
+  // The file [n] of page [id] in [loc] (see [_fillFiles]). The reading and writing
+  // is done outside the folder's lock; its turn is only for the publish.
+  Future<bool> _fillOne(String loc, String id, String n) async {
+    bool off() => _disposed || _isLocked(loc);
+    if (off()) return false;
+    final dir = _assetsDir(loc, id);
+    final target = '${dir.path}${Platform.pathSeparator}$n', key = _key(target);
+    if (_publishing.contains(key)) return false;
+    // What this rests on, taken before anything is awaited (t2c).
+    final check = captureCoordinationCheck([dir.path]);
+    try {
+      if (!await dir.parent.exists().timeout(_fillLimit)) return false;
+      final held = _heldFiles[id]?[n];
+      final at = await _lookAtFile(target).timeout(_fillLimit);
+      if (at.right) {
+        _letGoStored(id, n);
+        return false;
+      }
+      if (!at.missing && at.wrong == null) return false; // changing, not downloaded, no file
+      Future<bool> from({File? file, Uint8List? bytes}) async {
+        if (off()) return false;
+        if (!await dir.exists().timeout(_fillLimit) &&
+            await _shortTurn(loc, () async {
+                  await createFolderCoordinated(dir, expect: check);
+                  return true;
+                }) !=
+                true) {
+          return false;
+        }
+        final source = file == null ? null : _key(file.path);
+        if (source != null) _stuckSources.add(source);
+        final tmp = await writeAttachmentTemp(
+          target,
+          attachmentNameHash(n)!,
+          from: file,
+          bytes: bytes,
+          stall: _fillLimit,
+          stop: off,
+          onOver: () => _stuckSources.remove(source),
+        );
+        _stuckSources.remove(source);
+        var began = false;
+        final r = await _shortTurn(loc, () async {
+          began = true;
+          _publishing.add(key);
+          try {
+            return await publishAttachmentTemp(tmp, target, wrong: at.wrong, expect: check);
+          } finally {
+            _publishing.remove(key);
+          }
+        });
+        if (!began) unawaited(dropAttachmentTemp(tmp));
+        if (r?.kept case final k?) {
+          _postCopyNotices(AttachmentCopy()..damagedKept.add(k), "the page's folder", 'another folder of the page');
+        }
+        if (r == null || !r.landed) return false;
+        if (held != null && (await _lookAtFile(target, again: true).timeout(_fillLimit)).right) _letGoStored(id, n);
+        return true;
+      }
+
+      if (held != null && held.owed) {
+        try {
+          if (await from(bytes: held.bytes)) return true;
+        } on Object catch (e) {
+          debugPrint('Storing $n of page $id again failed: $e');
+        }
+      }
+      for (final places in [() async => _besideOthers(loc, id), () => _asideFor(id)]) {
+        for (final d in await places()) {
+          final f = File('${d.path}${Platform.pathSeparator}$n');
+          try {
+            if (notDownloaded(f.path)) {
+              askSafely(f.path, askDownload);
+              continue;
+            }
+            if (_stuckSources.contains(_key(f.path))) continue;
+            if (await FileSystemEntity.type(f.path, followLinks: false).timeout(_fillLimit) != FileSystemEntityType.file) continue;
+            if (await from(file: f)) return true;
+          } on Object catch (e) {
+            debugPrint('Copying $n beside page $id failed: $e');
+          }
+        }
+      }
+    } on Object catch (e) {
+      debugPrint('Looking for $n of page $id failed: $e');
+    }
+    return false;
+  }
+
+  // [job], one change of the folder [loc]: in a binder folder as its own turn,
+  // where the binder's file is checked first. A job that takes too long goes on
+  // without the lock, and one whose turn doesn't come is not begun; null for both.
+  Future<T?> _shortTurn<T>(String loc, Future<T> Function() job) {
+    var missed = false;
+    Future<T?> turn() async {
+      if (missed || _disposed || _isLocked(loc)) return null;
+      return Future.sync(job).then<T?>((v) => v).timeout(_fillLimit, onTimeout: () => null);
+    }
+
+    final run = _sectionAt(loc) == null ? turn() : _lockRun(Directory(loc), turn);
+    return run.timeout(_fillLimit * 2, onTimeout: () {
+      missed = true;
+      return null;
+    });
+  }
+
+  // What is at [path], a file named by its hash. One that is known to be right is
+  // read again only with [again], or once its stamp has changed.
+  Future<({bool right, bool missing, ContentIdentity? wrong})> _lookAtFile(String path, {bool again = false}) async {
+    const other = (right: false, missing: false, wrong: null);
+    if (notDownloaded(path)) return other;
+    final type = await FileSystemEntity.type(path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return (right: false, missing: true, wrong: null);
+    if (type != FileSystemEntityType.file) return other;
+    final key = _key(path), stamp = fileStamp(path);
+    if (!again && stamp != null && _rightFiles[key] == stamp) return (right: true, missing: false, wrong: null);
+    final c = await checkAttachmentFile(File(path), attachmentNameHash(_baseName(path))!, 0);
+    if (c.state == AttachmentState.ok) {
+      if (stamp != null) _rightFiles[key] = stamp;
+      return (right: true, missing: false, wrong: null);
+    }
+    return c.state == AttachmentState.damaged ? (right: false, missing: false, wrong: c.found) : other;
+  }
+
+  // The folders beside the other files of page [id], one of which is in [loc].
+  List<Directory> _besideOthers(String loc, String id) => [
+    for (final d in _placesToRead(except: loc)) Directory('${d.path}${Platform.pathSeparator}${assetsFolderName(id)}'),
+  ];
+
+  // What deletes of page [id] set aside, here and in the listed places.
+  Future<List<Directory>> _asideFor(String id) async {
+    final out = [
+      if (_deletedAssetsDir.existsSync())
+        for (final d in _asideFolders() ?? const <Directory>[])
+          if (_baseName(d.path) == assetsFolderName(id)) d,
+    ];
+    for (final d in _placesToRead()) {
+      try {
+        for (final e in await d.list(followLinks: false).toList().timeout(_fillLimit)) {
+          final n = _baseName(e.path);
+          if (e is Directory && n.startsWith('$id.deleted-') && n.endsWith('.assets')) out.add(e);
+        }
+      } on Object {
+        continue; // away, or not answering
+      }
+    }
+    return out;
+  }
+
+  List<Directory> _placesToRead({String? except}) {
+    final out = <Directory>[];
+    for (final s in _strayLocs.toList()) {
+      if (s == except || !_mayTouch(s)) continue;
+      try {
+        out.add(_storeOf(s).directory);
+      } on NotebookException {
+        continue; // away
+      }
+    }
+    return out;
+  }
+
+  // The names in each page file read by [_fillCheck], with the stamp they are of.
+  Map<String, (FileStamp?, Set<String>)> _namesOfFiles = {};
+
+  bool _fillChecking = false;
+
+  // Runs F for every page with more than one file, whichever of them is shown,
+  // and for files held here that could not be put beside their page: at load and
+  // in each folder check. What takes long goes on without the check, and the
+  // next one doesn't begin again while it does. Never throws.
+  Future<void> _fillCheck() async {
+    if (_fillChecking) return;
+    _fillChecking = true;
+    await _inFlight('looking for files of pages', () => _fillCheckNow().whenComplete(() => _fillChecking = false))
+        .timeout(leaveSaveLimit, onTimeout: () {});
+  }
+
+  Future<void> _fillCheckNow() async {
+    final was = _namesOfFiles;
+    final now = <String, (FileStamp?, Set<String>)>{};
+    try {
+      final files = <String, String>{}; // path -> page id
+      for (final u in [
+        ..._unreadable,
+        for (final f in _folders.values) ...f.unreadable,
+        for (final b in _binders.values) ...b.unreadable,
+      ]) {
+        final id = u.duplicateOf;
+        if (id != null) files[u.path] = id;
+      }
+      final ids = files.values.toSet();
+      // A page that another device wrote again while its delete here can be undone
+      // isn't listed yet.
+      if (_deletedAssetsDir.existsSync()) {
+        final places = _placesToRead();
+        for (final aside in _asideFolders() ?? const <Directory>[]) {
+          final name = _baseName(aside.path), id = name.substring(0, name.length - '.assets'.length);
+          for (final d in places) {
+            final path = '${d.path}${Platform.pathSeparator}$id${PageStore.extension}';
+            if (File(path).existsSync()) files[path] = id;
+          }
+        }
+      }
+      for (final e in _pathId.entries) {
+        if (ids.contains(e.value)) files[e.key] = e.value;
+      }
+      for (final MapEntry(key: path, value: id) in files.entries) {
+        if (_disposed) return;
+        final loc = _locationOf(path);
+        if (loc == null) continue; // away
+        final stamp = fileStamp(path);
+        var known = was[_key(path)];
+        if (known == null || stamp == null || known.$1 != stamp) {
+          final StoredRead r;
+          try {
+            r = await _readUnderFolderLock(File(path).parent, () => _read(path)).timeout(_fillLimit);
+          } on TimeoutException {
+            continue; // the next check looks again
+          }
+          if (r is! StoredBytes) continue;
+          known = (stamp, _namesIn(r.pageText));
+        }
+        now[_key(path)] = known;
+        await _fillFiles(loc, id, known.$2);
+      }
+      for (final id in _heldFiles.keys.toList()) {
+        final loc = _loc[id], text = _known[_registeredKeyOf(id)];
+        if (_disposed || loc == null || text == null) continue;
+        final names = _namesIn(text);
+        await _fillFiles(loc, id, [
+          for (final MapEntry(key: n, value: h) in <MapEntry<String, _HeldFile>>[...?_heldFiles[id]?.entries])
+            if (h.owed && names.contains(n)) n,
+        ]);
+      }
+    } on Object catch (e) {
+      debugPrint('Checking the files of pages with more than one file failed: $e');
+    } finally {
+      _namesOfFiles = now;
+    }
+  }
+
   // Gives page [p]'s file in [st] the path [to] (a rename that never replaces),
   // and the store its new path. False when that name is taken or won't move. A
   // lost answer counts as renamed: the file has left its old name, and the one
@@ -10258,7 +10647,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           identity: f.identity,
           expect: fileCheck,
           beforeFinalCheck: (path) async => syncHook?.call('originals-file-before-final-check', path),
-          stillRedundant: () => copyHolds(f.target, f.identity),
+          stillRedundant: () {
+            // A page written there again since may name the file.
+            if (FileSystemEntity.typeSync(pg.sourcePath, followLinks: false) != FileSystemEntityType.notFound) {
+              copyProblem = 'The page is in $from again';
+              return false;
+            }
+            return copyHolds(f.target, f.identity);
+          },
         );
         if (r.deleted || r.outcome == DeleteOutcome.absent) {
           f.gone = true;
@@ -23912,6 +24308,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _spawnOutside(() => unawaited(checkFile(kept, nested: true)));
       }
     }
+    await _filesAfterWrite(loc, page.id, text(), expectedText);
     assert(repair != null || identical(page, asked));
     return _WriteOutcome(landed: true, identity: published, stamp: pubStamp, written: page, repair: repair);
   }
@@ -28596,6 +28993,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!_disposed) notifyListeners();
     }
     if (!_disposed) await _strayCheck(); // O
+    if (!_disposed) await _fillCheck(); // F
     if (!_disposed) await _retryOwed(); // what an Undo could not put back (in this session)
     if (!_disposed) await _scanAside(); // kept attachments of listed pages
   }
@@ -29198,6 +29596,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _blockKeep = null;
     _setTrouble(TroubleState.saved);
     final closing = _current?.page.id;
+    if (_current case final c?) _letGoUnnamed(c.page);
     _current?.dispose();
     _current = null;
     _shownPage = null;
@@ -30947,6 +31346,19 @@ class _SettingsGrant {
 // What is known of a page's own file, `<id>.canvas`, that isn't shown; [copyAway]:
 // nothing, but a copy of it was shown from a place that is away.
 enum _OwnFile { away, copyAway, unread, notDownloaded, none }
+
+// The bytes of a file stored for a page (see Notebook._heldFiles).
+class _HeldFile {
+  _HeldFile(this.bytes);
+  final Uint8List bytes;
+
+  // A saved page named it.
+  bool named = false;
+
+  // That page was gone from its place before, maybe with its files: this is put
+  // beside it, also after a try that failed.
+  bool owed = false;
+}
 
 // One leave's freeze of the page on screen: the controller it froze and the
 // page as it was then (see Notebook._leaveOpenPage).
