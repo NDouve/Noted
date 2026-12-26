@@ -344,6 +344,7 @@ class PageCanvasState extends State<PageCanvas>
     final now = FocusManager.instance.primaryFocus;
     // The window is behind another one: the focus comes back where it was.
     if (now == _focusSeen || now == FocusManager.instance.rootScope) return;
+    if (_handingOver && now == _focus.enclosingScope) return;
     final was = _pageHadFocus;
     _focusSeen = now;
     _pageHadFocus = _onPage(now);
@@ -358,6 +359,10 @@ class PageCanvasState extends State<PageCanvas>
   }
 
   bool _pageHadFocus = false;
+
+  // True while an insert passes the keyboard through the scope: it hasn't left
+  // the page then.
+  bool _handingOver = false;
 
   // The box selected at the last change.
   String? _lastSelected;
@@ -1895,12 +1900,14 @@ class PageCanvasState extends State<PageCanvas>
     _placeNode = _focus;
     // To the scope, not to the canvas: an editor's autofocus is ignored while
     // another node of the scope has the focus.
+    _handingOver = true;
     _focus.requestFocus();
     _focus.unfocus();
     final binding = SchedulerBinding.instance;
     binding.addPostFrameCallback((_) {
       binding.addPostFrameCallback((_) {
         if (!mounted) return;
+        _handingOver = false;
         final now = FocusManager.instance.primaryFocus;
         if (now == null || now == _focus.enclosingScope) _focus.requestFocus();
       });
