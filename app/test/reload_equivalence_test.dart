@@ -425,6 +425,7 @@ import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
 import 'support/preservation.dart' show recoveryEntryIsFor;
+import 'support/trouble_log.dart';
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -1066,6 +1067,8 @@ class _Run {
   /// that made it, until the notebook's backoff retires it.
   final Set<String> _keptPages = {};
 
+  final TroubleLog _troubles = TroubleLog();
+
   Notebook _make() {
     final n = Notebook(
     storeOf('pages'),
@@ -1090,6 +1093,7 @@ class _Run {
     readOnlyRoots: pullOnly ? [root.path] : const [],
     );
     n.keptNotices.listen((k) => _keptPages.add(k.pageId));
+    _troubles.watch(n);
     return n;
   }
 
@@ -1182,12 +1186,12 @@ class _Run {
   }
 
   /// What an error that is not a failed expectation leaves for the reader: the
-  /// trace and where the model has each page.
+  /// trace, where the model has each page and what the saves said.
   String _failureNote() {
     final pages = [
       for (final e in model.entries) '${_short(e.key)} ${e.value.loc} parent ${e.value.parent == null ? '-' : _short(e.value.parent!)}',
     ];
-    return '--- trace of seed $seed ---\n${trace.join('\n')}\n--- model ---\n${pages.join('\n')}';
+    return '--- trace of seed $seed ---\n${trace.join('\n')}\n--- model ---\n${pages.join('\n')}\n${_troubles.describe()}';
   }
 
   Future<void> _step(int n) async {
@@ -5368,7 +5372,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     final where = 'seed $seed, $when';
     await nb.discoveryIdle; // the pass at launch, and the binders it found
     await nb.flush(); // a merged-in change is saved once more, harmlessly
-    String describe() => '\n--- trace of seed $seed ---\n${trace.join('\n')}\n';
+    String describe() => '\n--- trace of seed $seed ---\n${trace.join('\n')}\n${_troubles.describe()}\n';
     try {
       await _awaitRecoverySettled(where);
       await _verifyDisk(where);
@@ -7835,6 +7839,27 @@ void main() {
       );
     }
     expect(found.length, greaterThanOrEqualTo(registered.length + allowed.length), reason: 'an allowlisted name was not found; remove it');
+  });
+
+  test('a check that fails says why the edits were not kept', () async {
+    final run = _Run(917);
+    try {
+      await run.start();
+      final id = run.model.keys.first;
+      await run._openEdit(id);
+      if (run.rec.existsSync()) run.rec.deleteSync(recursive: true);
+      File(run.rec.path).writeAsStringSync('in the way');
+      run.storeOf(run.model[id]!.loc).publishFailures = 5000;
+      await expectLater(
+        run.verify('with nowhere to save'),
+        throwsA(isA<TestFailure>().having((e) => e.message, 'message', allOf(contains('--- save trouble ---'), contains('recoveryFailing, page $id, ')))),
+      );
+      File(run.rec.path).deleteSync();
+      run.storeOf(run.model[id]!.loc).publishFailures = 0;
+      await run.nb.retrySave();
+    } finally {
+      await run.stop();
+    }
   });
 
   test('_resetTried clears every registered counter', () {
