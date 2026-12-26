@@ -565,34 +565,59 @@ void main() {
     }
   });
 
-  for (final keyBack in [false, true]) {
-    testWidgets('deleted, everything locked, undone, ${keyBack ? 'its key held again before' : 'then Unlock'}: ink, until a click into it', (t) async {
+  Future<void> unlockAgain(WidgetTester t) async {
+    await t.tap(k('enc-unlock').first, kind: PointerDeviceKind.mouse);
+    await t.pumpAndSettle();
+    await t.enterText(k('enc-passphrase'), _passphrase);
+    await t.tap(k('enc-ok'), kind: PointerDeviceKind.mouse);
+    await t.pumpAndSettle();
+    expect(k('enc-lock'), findsOneWidget);
+  }
+
+  for (final byLock in [false, true]) {
+    testWidgets('deleted, everything locked, undone, Unlock: refused until ${byLock ? 'a lock with the box on the page' : 'a click outside'}', (t) async {
       await open(t);
-      final kdf = storedData(c.page, 'e').kdf, scope = storedData(c.page, 'e').scope;
-      final kek = encrypted.session.kek(scope, kdf)!.copy();
       await click(t, _inside);
       c.delete('e');
       await t.pumpAndSettle();
       access.lockAllNow();
       await t.pumpAndSettle();
-      if (keyBack) encrypted.session.put(scope, kdf, kek);
       c.undo();
       await t.pumpAndSettle();
-      if (!keyBack) {
-        await t.tap(k('enc-unlock').first, kind: PointerDeviceKind.mouse);
+      await unlockAgain(t);
+      await refuses(t, () => stroke(t));
+      await t.pumpAndSettle();
+      if (byLock) {
+        access.lockAllNow();
         await t.pumpAndSettle();
-        await t.enterText(k('enc-passphrase'), _passphrase);
-        await t.tap(k('enc-ok'), kind: PointerDeviceKind.mouse);
-        await t.pumpAndSettle();
+        await unlockAgain(t);
+      } else {
+        await click(t, const Offset(900, 600));
       }
-      expect((k('enc-lock').evaluate().length, c.openedPrivateBox), (1, null));
+      expect(c.openedPrivateBox, isNull);
       await stroke(t);
       expect((drawings().length, notice().evaluate().length), (1, 0));
-      await click(t, const Offset(130, 140));
-      expect(c.openedPrivateBox, 'e');
-      final before = bytes();
-      await stroke(t, from: const Offset(130, 140), by: const Offset(20, 5));
-      expect((bytes(), notice().evaluate().length), (before, 1));
+    });
+  }
+
+  for (final gap in [false, true]) {
+    testWidgets('the canvas remounted, ${gap ? 'the old one gone first' : 'the new one mounted first'}: a lock before it never ends a later refusal', (t) async {
+      await open(t);
+      Future<void> remount() async {
+        if (gap) await show(t, const SizedBox());
+        await show(t, PageCanvas(key: UniqueKey(), controller: c));
+      }
+
+      await click(t, _inside);
+      await remount();
+      await refuses(t, () => stroke(t));
+      access.lockAllNow();
+      await t.pumpAndSettle();
+      await unlockAgain(t);
+      await click(t, _inside);
+      await remount();
+      expect((k('enc-lock').evaluate().length, c.openedPrivateBox), (1, 'e'));
+      await refuses(t, () => stroke(t));
       await t.pumpAndSettle();
     });
   }

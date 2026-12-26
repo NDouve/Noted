@@ -67,15 +67,20 @@ void main() {
         ..register(drawing)
         ..register(encrypted),
     );
-    await t.pumpWidget(
-      MaterialApp(
-        key: UniqueKey(),
-        localizationsDelegates: noteLocalizationsDelegates,
-        home: Scaffold(body: PageCanvas(controller: c)),
-      ),
-    );
-    await t.pumpAndSettle();
-    final canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
+    final app = UniqueKey();
+    Future<void> show(Widget body) async {
+      await t.pumpWidget(
+        MaterialApp(
+          key: app,
+          localizationsDelegates: noteLocalizationsDelegates,
+          home: Scaffold(body: body),
+        ),
+      );
+      await t.pumpAndSettle();
+    }
+
+    await show(PageCanvas(key: UniqueKey(), controller: c));
+    var canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
     final opened = <String>{};
     final did = <String>[];
 
@@ -159,7 +164,7 @@ void main() {
     }
 
     for (var i = 0; i < _steps; i++) {
-      switch (random.nextInt(20)) {
+      switch (random.nextInt(24)) {
         case < 6:
           await click(random.nextInt(3) == 0 ? PointerDeviceKind.touch : PointerDeviceKind.mouse);
         case < 11:
@@ -225,6 +230,27 @@ void main() {
             (b.widget as TextButton).onPressed?.call();
           }
           await t.pumpAndSettle();
+        case < 23:
+          // The old canvas goes first, or the new one is mounted first.
+          final gap = random.nextBool();
+          did.add('remount${gap ? ' after a gap' : ''}');
+          if (gap) await show(const SizedBox());
+          await show(PageCanvas(key: UniqueKey(), controller: c));
+          canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
+        case 23:
+          // Everything locked and unlocked, a click into a box, a new canvas.
+          did.add('lock all, unlock, click, remount');
+          access.lockAllNow();
+          await t.pumpAndSettle();
+          opened.removeWhere((id) => c.page.node(id) != null && !unlocked(id));
+          holdKeys();
+          for (final b in find.byKey(const ValueKey('enc-unlock')).evaluate().toList()) {
+            (b.widget as TextButton).onPressed?.call();
+          }
+          await t.pumpAndSettle();
+          await click(PointerDeviceKind.mouse);
+          await show(PageCanvas(key: UniqueKey(), controller: c));
+          canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
       }
       opened.removeWhere((id) => c.page.node(id) != null && !unlocked(id));
       expect(t.takeException(), isNull, reason: 'seed $seed:\n${did.join('\n')}');

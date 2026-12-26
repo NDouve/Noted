@@ -74,9 +74,6 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
 
   final Set<Object> _unlocked = {};
 
-  // Per canvas, the boxes that went away unlocked, and the session's generation then.
-  final Expando<Map<String, int>> _wentUnlocked = Expando();
-
   @override
   BoxCodec<EncryptedBoxData> get codec => const EncryptedCodec();
 
@@ -799,27 +796,6 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       final kek = _m.session.kek(_current.scope, _current.kdf);
       if (kek != null) _openWith(kek);
     }
-    _endOpenedIfLocked();
-  }
-
-  void _noteWentUnlocked(CanvasController? canvas) {
-    if (canvas != null && _unlocked) (_m._wentUnlocked[canvas] ??= {})[widget.box.boxId] = _m.session.generation;
-  }
-
-  // The box was away when everything locked, or it comes back locked: the canvas is
-  // told now, as there was no box to tell it then. Back without a lock, it is still
-  // opened.
-  void _endOpenedIfLocked() {
-    final canvas = _canvas;
-    final id = widget.box.boxId;
-    // Still unlocked in another place of this canvas: that one is what counts.
-    if (canvas == null || widget.box.offscreen || (!_unlocked && _openHere != null)) return;
-    final went = _m._wentUnlocked[canvas]?[id];
-    final lockedAway = went != null && went != _m.session.generation;
-    // A view is always locked at first: the page was turned read-only, no more.
-    if (!widget.editable && !lockedAway) return;
-    _m._wentUnlocked[canvas]?.remove(id);
-    if (lockedAway || !_unlocked) canvas.privateBoxLocked(id);
   }
 
   @override
@@ -833,7 +809,6 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _access.lockAll.removeListener(_onLockAll);
     final live = _live[widget.box.boxId];
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);
-    _noteWentUnlocked(_canvas);
     _drop();
     _auxiliaryLock.dispose();
     for (final node in _retiredAreas) {
@@ -968,14 +943,12 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   // Ink that starts in an unlocked box the user is working in is refused: it would
   // be stored readable (0024).
   void _tellCanvas() {
-    final open = _openHere;
-    _canvas?.setPrivateBox(widget.box.boxId, isPrivate: open != null, lock: open?._lockByUser);
+    final id = widget.box.boxId, canvas = _canvas;
+    final open = _unlocked
+        ? this
+        : (_live[id] ?? const []).where((s) => s._unlocked && identical(s._canvas, canvas)).firstOrNull;
+    canvas?.setPrivateBox(id, isPrivate: open != null, lock: open?._lockByUser);
   }
-
-  // This box unlocked on this canvas, here or in another place of it.
-  _EncryptedBoxState? get _openHere => _unlocked
-      ? this
-      : (_live[widget.box.boxId] ?? const []).where((s) => s._unlocked && identical(s._canvas, _canvas)).firstOrNull;
 
   /// Locks this box only: the inner editor (and its undo) goes away, and the
   /// plaintext and the data key are dropped. Nothing is written.
@@ -1026,10 +999,8 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final old = _canvas;
     _canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     if (!identical(old, _canvas)) {
-      _noteWentUnlocked(old);
       old?.setPrivateBox(widget.box.boxId, isPrivate: false);
       _tellCanvas();
-      _endOpenedIfLocked();
     }
     final d = widget.box.data;
     if (identical(d, oldWidget.box.data) || identical(d, _current)) {
