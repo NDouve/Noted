@@ -1230,6 +1230,139 @@ void main() {
       expect(o.notices.where((n) => n.contains('changed elsewhere')), isEmpty);
     });
 
+    // One "unknown" after the other. The other device never saw ours: its version is
+    // made from the page as it was, so there is something to write each time.
+    for (final kept in [false, true]) {
+      final where = kept ? 'a kept edit' : 'the open page';
+      for (final more in [
+        [Lost.landed],
+        [Lost.notLanded],
+        [Lost.replaced],
+        [Lost.notLanded, Lost.landed],
+        [Lost.replaced, Lost.notLanded],
+        [Lost.replaced, Lost.replaced, Lost.replaced],
+        [Lost.notLanded, Lost.replaced, Lost.landed, Lost.notLanded],
+      ]) {
+        // Runs [mine] into saves that end as [answers], the first over [theirs] when
+        // [before], and lets the last one answer.
+        Future<({NotedPage page, List<String> notices, String text})> run(
+          NotedPage Function(NotedPage) mine,
+          NotedPage Function(NotedPage) theirs,
+          List<Lost> answers, {
+          bool before = false,
+        }) async {
+          final o = await open(boxes: [box('a'), box('enc', type: 'noted.encrypted', text: 'Bank'), box('d')]);
+          final nb = o.nb;
+          final text = File(o.path).readAsStringSync();
+          final their = writePage(theirs(readPage(text)).insertNode(box('theirs')));
+          final ours = mine(readPage(text)).insertNode(box('ours'));
+          if (kept) {
+            await nb.createPage();
+            await nb.flush();
+            await nb.recoveryStoreForTest!.write(folder: o.extra.path, page: ours, baseText: text, time: DateTime.now().toUtc());
+          }
+          if (before) putTheirs(o.path, their);
+          for (final (i, how) in answers.indexed) {
+            var n = 0;
+            loseNextPublish(isAt(o.path), how, newer: (_) => i == 0 ? their : their.replaceFirst('"text"', '"text $i ${n++}"'));
+            if (kept) {
+              await nb.recoverNowForTest();
+            } else if (i == 0) {
+              nb.current!.applyExternal(ours, save: true);
+              await nb.flush();
+            } else {
+              await nb.checkFile(o.path);
+              await nb.flush();
+            }
+          }
+          keepAnswers();
+          if (kept) {
+            await nb.recoverNowForTest();
+            await nb.recoverNowForTest();
+          }
+          await settle(nb, o.path);
+          expect((await nb.pendingRecovery()).entries, isEmpty);
+          final now = File(o.path).readAsStringSync();
+          return (page: readPage(now), notices: o.notices, text: now);
+        }
+
+        final name = '$where, then ${[for (final m in more) m.name].join(', ')}';
+        NotedPage sized(NotedPage p, String id, double w) => p.replaceNode((p.node(id)! as BoxRecord).withBounds(Bounds(40, 40, w, 100)));
+        double x(NotedPage p, String id) => (p.node(id)! as BoxRecord).bounds.x;
+        List<String> order(NotedPage p) => [for (final n in p.nodes) if (const ['a', 'enc', 'd'].contains(n.id)) n.id];
+        NotedPage first(NotedPage p, String id) {
+          final n = p.node(id)!;
+          return NotedPage.fromParts(p.top, p.meta, [n, for (final o in p.nodes) if (o.id != id) o]);
+        }
+
+        test('unknown again, $name: title, places and order are theirs, told once with both titles', () async {
+          final r = await run(
+            (p) => titled(sized(at(at(p, 'a', 400), 'enc', 400), 'd', 350), 'Mine'),
+            (p) => first(titled(sized(at(at(p, 'a', 700), 'enc', 700), 'd', 500), 'Theirs'), 'enc'),
+            [Lost.replaced, ...more],
+          );
+          expect(r.page.meta.title, 'Theirs');
+          expect((x(r.page, 'a'), x(r.page, 'enc')), (700, 700));
+          expect((r.page.node('d')! as BoxRecord).bounds.width, 500);
+          expect(order(r.page), ['enc', 'a', 'd']);
+          expect([r.page.node('ours'), r.page.node('theirs')], everyElement(isNotNull));
+          expect(r.notices, hasLength(1));
+          expect(r.notices.single, allOf(contains('"Theirs"'), contains('Yours was "Mine"'), contains('Boxes that you moved'), isNot(contains('Bank'))));
+        });
+
+        test('unknown again, $name: both reordered: theirs stays', () async {
+          final r = await run((p) => first(p, 'd'), (p) => first(p, 'enc'), [Lost.replaced, ...more]);
+          expect(order(r.page), ['enc', 'a', 'd']);
+        });
+
+        test('unknown again, $name: what only they changed stays theirs, and nothing is told', () async {
+          for (final before in [false, true]) {
+            final r = await run(
+              (p) => p,
+              (p) => first(titled(at(p, 'a', 700), 'Theirs'), 'enc'),
+              [before ? Lost.landed : Lost.replaced, ...more],
+              before: before,
+            );
+            expect(r.page.meta.title, 'Theirs', reason: 'before: $before');
+            expect(x(r.page, 'a'), 700, reason: 'before: $before');
+            expect(order(r.page), ['enc', 'a', 'd'], reason: 'before: $before');
+            expect([r.page.node('ours'), r.page.node('theirs')], everyElement(isNotNull), reason: 'before: $before');
+            expect(r.notices, isEmpty, reason: 'before: $before');
+          }
+        });
+      }
+    }
+
+    for (final closed in [false, true]) {
+      test('unknown again, the open page first and its kept edit then${closed ? ', the page closed meanwhile' : ''}: theirs stays, told once', () async {
+        final o = await open();
+        final nb = o.nb;
+        final away = '${root.path}${sep}away';
+        final their = writePage(titled(at(readPage(File(o.path).readAsStringSync()), 'a', 700), 'Theirs').insertNode(box('theirs')));
+        loseNextPublish(isAt(o.path), Lost.replaced, newer: (_) => their, then: () => o.extra.renameSync(away));
+        final c = nb.current!;
+        c.applyExternal(titled(at(c.page, 'a', 400), 'Mine').insertNode(box('ours')), save: true);
+        await nb.flush();
+        await nb.checkFolders();
+        if (closed) await nb.createPage();
+        Directory(away).renameSync(o.extra.path);
+        for (var i = 0; i < 3; i++) {
+          loseNextPublish(isAt(o.path), Lost.replaced, newer: (_) => their.replaceFirst('"text"', '"text $i"'));
+          await nb.checkFolders();
+          await nb.recoverNowForTest();
+        }
+        keepAnswers();
+        await nb.recoverNowForTest();
+        await settle(nb, o.path);
+        final now = readPage(File(o.path).readAsStringSync());
+        expect(now.meta.title, 'Theirs');
+        expect((now.node('a')! as BoxRecord).bounds.x, 700);
+        expect([now.node('ours'), now.node('theirs')], everyElement(isNotNull));
+        expect((await nb.pendingRecovery()).entries, isEmpty);
+        expect(o.notices.where((n) => n.contains('Yours was "Mine"')), hasLength(1));
+      });
+    }
+
     test('typed again after the save in doubt: ours is written, and nothing is said', () async {
       final o = await open();
       final nb = o.nb;

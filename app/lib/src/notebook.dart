@@ -2027,9 +2027,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // again. Memory only; cleared with the entry.
   final Map<String, ({String out, NotedPage? theirs, String? copyPath})> _landedText = {};
 
-  // The page that a replay of an entry (by its generation), or the save whose edits
-  // the entry holds ([SaveSession.published]), published without an answer: the next
-  // replay merges with it as [mergeBaseInDoubt] says.
+  // What an entry (by its generation) had in a write without an answer: its own page
+  // after a replay, or the page of the save whose edits it holds
+  // ([SaveSession.published]). The next replay merges with it as
+  // [mergeBaseInDoubt] says.
   final Map<String, NotedPage> _replaySent = {};
 
   // Conflict copies a merge consumed, kept as recovery entries until a later
@@ -21467,9 +21468,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (_deleteHolds(id)) return false;
         // An AI write is published only through the guard that runs the whole
         // check again, over exactly the file that was merged against.
-        final asked = merged;
         Never inDoubt() {
-          _replaySent[e.gen] = asked;
+          // The entry's page, not [merged]: that one has values and boxes of
+          // [theirs], and as the base they would read as undone by the user when
+          // this is not the last write without an answer.
+          _replaySent[e.gen] = mine;
           throw _unconfirmedReplay(label);
         }
 
