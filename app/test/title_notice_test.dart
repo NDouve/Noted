@@ -5,6 +5,7 @@
 // After a save in doubt the notice is the only place where the title that was
 // typed still is: it is shown short, and no other notice takes its place.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -277,11 +278,15 @@ void main() {
   }
 
   // What the tap started reads and writes files, between frames.
-  Future<void> filesDone(WidgetTester tester) async {
-    for (var i = 0; i < 30; i++) {
+  Future<void> frames(WidgetTester tester, int count, {Finder? until}) async {
+    for (var i = 0; i < count && (until == null || until.evaluate().isEmpty); i++) {
       await tester.pump(const Duration(milliseconds: 50));
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }
+  }
+
+  Future<void> filesDone(WidgetTester tester) async {
+    await frames(tester, 30);
     await settleSaves(tester, nb);
     await pass(tester, 10);
   }
@@ -322,20 +327,74 @@ void main() {
       expect(titleOf(a), 'Third');
       expect(find.textContaining('The title was changed again since'), findsOneWidget);
       await pass(tester, 60);
-      expect(find.byType(SnackBar), findsNothing, reason: 'answered: it does not come back');
+      expect(find.text('The title of "Third" was changed elsewhere. Yours was "Mine".'), findsOneWidget);
+      await useMine(tester);
+      expect(titleOf(a), 'Mine');
+      expect(find.byType(SnackBar), findsNothing);
       await close(tester);
     });
   }
 
-  testWidgets('Use mine: changed in the file only, not seen yet: left as it is, and said', (tester) async {
+  for (final open in [false, true]) {
+    testWidgets('Use mine: the ${open ? 'open' : 'closed'} page changed in the file only: left, said, and told with the new title', (tester) async {
+      final [a] = await home(tester, 1);
+      if (open) await shown(tester, () => nb.open(a));
+      await give(tester, TitleNotice(pageId: a, theirs: titleOf(a), ours: 'Mine'));
+      putTheirs(pathOf(a), writePage(titled(readPage(File(pathOf(a)).readAsStringSync()), 'Third')));
+      await useMine(tester);
+      expect(titleOf(a), 'Third');
+      expect(find.textContaining('The title was changed again since'), findsOneWidget);
+      await pass(tester, 60);
+      expect(find.text('The title of "Third" was changed elsewhere. Yours was "Mine".'), findsOneWidget);
+      await useMine(tester);
+      expect(titleOf(a), 'Mine');
+      expect(find.byType(SnackBar), findsNothing);
+      await close(tester);
+    });
+  }
+
+  testWidgets('Use mine: the open page has that title in the file already: nothing is said', (tester) async {
     final [a] = await home(tester, 1);
+    await shown(tester, () => nb.open(a));
     await give(tester, TitleNotice(pageId: a, theirs: titleOf(a), ours: 'Mine'));
-    putTheirs(pathOf(a), writePage(titled(readPage(File(pathOf(a)).readAsStringSync()), 'Third')));
+    putTheirs(pathOf(a), writePage(titled(readPage(File(pathOf(a)).readAsStringSync()), 'Mine')));
     await useMine(tester);
-    expect(titleOf(a), 'Third');
-    expect(find.textContaining('The title was changed again since'), findsOneWidget);
+    expect(titleOf(a), 'Mine');
+    expect(nb.current!.page.meta.title, 'Mine');
+    expect(find.byType(SnackBar), findsNothing);
     await close(tester);
   });
+
+  for (final hangs in [false, true]) {
+    testWidgets("Use mine: the open page's file ${hangs ? 'gives no answer' : "can't be read"}: left, said, and it comes back", (tester) async {
+      final [a] = await home(tester, 1);
+      await shown(tester, () => nb.open(a));
+      final title = titleOf(a);
+      await give(tester, TitleNotice(pageId: a, theirs: title, ours: 'Mine'));
+      final answer = Completer<void>();
+      nb.syncHook = (point, path) async {
+        if (point != 'check-read' || path != pathOf(a)) return;
+        if (!hangs) throw FileSystemException('no', path);
+        await answer.future;
+      };
+      await tester.tap(find.text('Use mine'));
+      final said = find.textContaining("The page's file can't be read now");
+      await frames(tester, 200, until: said);
+      expect(said, findsOneWidget);
+      expect(nb.current!.page.meta.title, title);
+      nb.syncHook = null;
+      answer.complete();
+      await filesDone(tester);
+      expect(titleOf(a), title, reason: 'a late answer renames nothing');
+      await pass(tester, 60);
+      expect(yours('Mine'), findsOneWidget);
+      if (hangs) {
+        await useMine(tester);
+        expect(titleOf(a), 'Mine');
+      }
+      await close(tester);
+    });
+  }
 
   testWidgets('Use mine: the page is gone: said, and nothing is made', (tester) async {
     for (final seen in [true, false]) {

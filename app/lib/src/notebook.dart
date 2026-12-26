@@ -1861,19 +1861,32 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Stream<TitleNotice> get titleNotices => _titleNotices.stream;
 
   /// Gives the page of [n] the title the user had typed, as [rename] does.
-  /// When the page is gone, or its title is not the one the notice told of any
-  /// more, nothing is changed and the result says so. Throws when the rename
-  /// failed: it can be tried again.
-  Future<String?> useTitle(TitleNotice n) async {
-    final c = _current;
-    final open = c != null && c.page.id == n.pageId;
-    if (!open && _loc[n.pageId] == null) return _titlePageGone;
-    if (open && c.readOnly) throw const NotebookException("The page can't be changed now, so its title was left as it is.");
+  /// The title is compared with the one in the page's file, which the open page
+  /// may not have read yet. When the page is gone, or its title is not the one
+  /// the notice told of any more, nothing is changed and the result says so,
+  /// with the notice for the title it has now (`again`). Throws when the file
+  /// couldn't be read or the rename failed: it can be tried again.
+  Future<({String said, TitleNotice? again})?> useTitle(TitleNotice n) async {
+    bool open() => _current?.page.id == n.pageId;
+    void assertEditable() {
+      if (open() && _current!.readOnly) throw const NotebookException("The page can't be changed now, so its title was left as it is.");
+    }
+
+    if (!open() && _loc[n.pageId] == null) return _titlePageGone;
+    assertEditable();
+    if (open()) {
+      await _readForTitle(n.pageId);
+      if (_disposed) return null;
+      // Another page may be open by now: this one is then renamed as closed.
+      if (!open() && _loc[n.pageId] == null) return _titlePageGone;
+      assertEditable();
+    }
     try {
       await rename(n.pageId, n.ours, from: n.theirs);
       return null;
     } on _TitleChanged catch (e) {
-      return e.message;
+      if (e.title == n.ours) return null;
+      return (said: e.message, again: TitleNotice(pageId: n.pageId, theirs: e.title, ours: n.ours, more: n.more));
     } on PathNotFoundException {
       return _titlePageGone;
     } on FileSystemException catch (e) {
@@ -1881,7 +1894,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  static const _titlePageGone = 'The page is not there any more, so its title was not changed.';
+  // The ordinary check of open page [id]'s file, so that the page has the title
+  // that is there. Throws when the file couldn't be read, or gave no answer in
+  // [leaveSaveLimit]: a check that ends later only updates the page.
+  Future<void> _readForTitle(String id) async {
+    const unread = NotebookException("The page's file can't be read now, so its title was left as it is.");
+    final path = _storeOrFolder(_loc[id] ?? _orphanLoc ?? _standalone).pathFor(id);
+    final bool? blocked;
+    try {
+      blocked = await _queued(() => _checkFile(path)).timeout(leaveSaveLimit);
+    } on Object catch (e) {
+      debugPrint('Checking $path for its title failed: $e');
+      throw unread;
+    }
+    // A file that is not downloaded was not read.
+    if (blocked == true || notDownloaded(path)) throw unread;
+  }
+
+  static const _titlePageGone = (said: 'The page is not there any more, so its title was not changed.', again: null);
 
   /// Test seams: give a notice.
   @visibleForTesting
@@ -6213,7 +6243,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> rename(String id, String title, {String? from}) async {
     void check(NotedPage page) {
       if (from != null && page.meta.title != from) {
-        throw const _TitleChanged();
+        throw _TitleChanged(page.meta.title);
       }
     }
 
@@ -29145,7 +29175,10 @@ class _StewardDenied implements Exception {
 
 // A rename that was only for the title [Notebook.rename] was told of.
 class _TitleChanged extends NotebookException {
-  const _TitleChanged() : super('The title was changed again since, so it was left as it is.');
+  const _TitleChanged(this.title) : super('The title was changed again since, so it was left as it is.');
+
+  /// The title the page has.
+  final String title;
 }
 
 // A closed page's change was published but could not be confirmed (discovery

@@ -358,15 +358,21 @@ class _HomeState extends State<Home> {
     void say(String message, {bool persist = false}) => messenger
       ?..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message), persist: persist, showCloseIcon: persist));
-    try {
-      final not = await notebook.useTitle(n);
-      if (not != null) say(not);
-    } on NotebookException catch (e) {
-      say(e.message, persist: e.needsAction);
+    // Still the only copy: it comes back after the message.
+    void again(TitleNotice n) {
       if (!mounted) return;
-      // Still the only copy: it comes back after that message.
       _nextNotices.insert(0, _Notice(n.message, title: n));
       _checkNotices();
+    }
+
+    try {
+      final not = await notebook.useTitle(n);
+      if (not == null) return;
+      say(not.said);
+      if (not.again case final now?) again(now);
+    } on NotebookException catch (e) {
+      say(e.message, persist: e.needsAction);
+      again(n);
     }
   }
 
