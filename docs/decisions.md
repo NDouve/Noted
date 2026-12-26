@@ -3828,7 +3828,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0292 — Merge policy and pre-merge review
 - **Date:** 2026-12-18
-- **Status:** Active (the maintainer, 2026-12-18), for four runs; then evaluated against its metrics. Its design-note passes are amended by 0296. After the four-run evaluation it is standing policy, as amended by 0296 (the maintainer's PM chat, 2026-12-20). Replaces the pre-merge review limits the build team set on 2026-12-14 and 2026-12-17.
+- **Status:** Active (the maintainer, 2026-12-18), for four runs; then evaluated against its metrics. Its design-note passes are amended by 0296. After the four-run evaluation it is standing policy, as amended by 0296 (the maintainer's PM chat, 2026-12-20). One exception, once and no precedent (the maintainer, 2026-12-25): the change that closed the connector (merged as `60220477`, 0309, 0310 and 0313) merged without a Codex discovery review, because Codex refused it twice; a substitute review by a Claude agent and Codex's verification of the fixes stood in. Replaces the pre-merge review limits the build team set on 2026-12-14 and 2026-12-17.
 - **Decision:**
   - **Merge policy.** A finding blocks a merge or is deferred by its kind and likelihood:
 
