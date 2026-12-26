@@ -191,6 +191,21 @@ class SaveSession {
   /// Set when a save landed after Discard raised the floor (it was already
   /// writing): those changes are part of the page as it reopens.
   bool landedPastFloor = false;
+
+  /// The newest snapshot that a save landed.
+  int landed = 0;
+
+  /// Whether a save is at the page's file, from its write on: which text the file
+  /// holds is not known until it returns.
+  bool writing = false;
+
+  /// How many saves have not returned in time and are still running or queued:
+  /// until they do, what is typed is kept for recovery as it would be saved.
+  int slowSaves = 0;
+
+  /// The keep of that kind that is running, and whether another is due after it.
+  Future<void>? keeping;
+  bool keepAgain = false;
 }
 
 // Recovery outcomes -------------------------------------------------------------

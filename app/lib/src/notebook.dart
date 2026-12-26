@@ -15024,10 +15024,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _ => false,
   };
 
+  // The page files with a read that did not answer in time and has not returned.
+  final Set<String> _lateReads = {};
+
+  // [read] of the file at [path] for a job on the save chain, or null when it does
+  // not answer in time: a drive that has stopped answering must not hold up the
+  // saves behind the job. What it says later is not used: the backoff tries again,
+  // with a new read, but none starts before that one has returned.
+  Future<T?> _readInTime<T extends Object>(String path, Future<T> Function() read) async {
+    final key = _key(path);
+    if (_lateReads.contains(key)) return null;
+    final reading = _inFlight('a read for the save chain', read);
+    return reading.then<T?>((r) => r).timeout(leaveSaveLimit ~/ 2, onTimeout: () {
+      _lateReads.add(key);
+      unawaited(reading.then<void>((_) {}, onError: (Object _) {}).whenComplete(() => _lateReads.remove(key)));
+      return null;
+    });
+  }
+
   // The text of the page file at [path] as it is now, for a settlement. No text:
-  // [retry] when the file is there and could not be read; not when it is missing,
-  // not downloaded or not text, which only an event changes.
-  Future<({String? text, bool retry})> _readForSettle(String path) async {
+  // [retry] when the file is there and could not be read, or did not answer in time;
+  // not when it is missing, not downloaded or not text, which only an event changes.
+  Future<({String? text, bool retry})> _readForSettle(String path) async =>
+      await _readInTime(path, () => _readForSettleNow(path)) ?? (text: null, retry: true);
+
+  Future<({String? text, bool retry})> _readForSettleNow(String path) async {
     var turn = _ReadTurn();
     try {
       return await _whileBusy(
@@ -15046,9 +15067,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The text of [pageId]'s file as it is now, read the way the notebook reads
-  // page files; null when it is missing, not downloaded or unreadable.
+  // page files; null when it is missing, not downloaded or unreadable, or did not
+  // answer in time: a save of the page takes it in then, tried by the backoff.
   Future<String?> _readForIssue(String loc, String pageId) async {
     final path = _storeOf(loc).pathFor(pageId);
+    return (await _readInTime(path, () async => (text: await _readForIssueNow(path))))?.text;
+  }
+
+  Future<String?> _readForIssueNow(String path) async {
     try {
       return await _whileBusy(
         () => _readLatest(File(path), () async {
@@ -15966,6 +15992,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         canSaveCopy: pickFolder != null,
       ),
     );
+    if (_lateReads.contains(key)) _backoff.schedule();
   }
 
   /// A test seam: called at the steps of a running `rollover_box` (`copied`,
@@ -17770,11 +17797,76 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (l.contains('notebook.dart') && !l.contains('_enqueueSave')) l.trim(),
       ].take(4).join(' < ');
     }
-    return _afterSaves(
+    final save = _afterSaves(
       () => _saveNow(page, seq, session, wantIdentity: wantIdentity, queuedOver: queuedOver, queuedBy: by),
       what: 'save of page ${page.id}',
       pages: {page.id},
     );
+    if (session != null && loc != null && !_pullOnly(loc)) _watchSave(session, seq, save);
+    return save;
+  }
+
+  // How long a save of the open page may take before its edits are kept.
+  static const Duration _slowSave = Duration(seconds: 3);
+  final Set<Timer> _slowSaveTimers = {};
+
+  // A save that does not return (it waits behind a job that hangs, or its own look
+  // at the file does) neither lands nor fails. After [_slowSave] the page is kept
+  // for recovery and the bar says so, as after a failed save, and then again with
+  // each save queued behind it, until it returns. One that is only slow makes no
+  // recovery file: a later snapshot landed meanwhile.
+  void _watchSave(SaveSession session, int seq, Future<SaveResult> save) {
+    var slow = false;
+    final timer = _spawnOutside(() => Timer(_slowSave, () {
+      if (seq <= session.landed) return;
+      slow = true;
+      session.slowSaves++;
+      _keepWhileSaving(session);
+    }));
+    _slowSaveTimers.add(timer);
+    unawaited(save.whenComplete(() {
+      timer.cancel();
+      _slowSaveTimers.remove(timer);
+      if (slow) session.slowSaves--;
+    }));
+    if (session.slowSaves > 0) _keepWhileSaving(session);
+  }
+
+  // One at a time, and one more after it for all that came meanwhile.
+  void _keepWhileSaving(SaveSession session) {
+    if (session.keeping != null) {
+      session.keepAgain = true;
+      return;
+    }
+    session.keepAgain = false;
+    session.keeping = _inFlight('keep while saving', () => _spawnOutside(() => _keepWhileSavingNow(session))).whenComplete(() {
+      session.keeping = null;
+      if (session.keepAgain) _keepWhileSaving(session);
+    });
+  }
+
+  Future<void> _keepWhileSavingNow(SaveSession session) async {
+    final c = _current;
+    bool open() => !_disposed && !session.ended && identical(session, _session) && identical(c, _current) && _preview == null;
+    bool waits() => open() && session.slowSaves > 0 && session.seq > session.landed;
+    // The file may hold the text of a save that is writing, or the one before: an
+    // entry over either would be wrong for the other.
+    if (c == null || !waits() || session.writing) return;
+    final page = c.page;
+    final loc = _loc[page.id] ?? _orphanLoc ?? _standalone;
+    if (_pullOnly(loc)) return;
+    final st = _storeOrFolder(loc);
+    // The file text known with [page], as in _leaveOpenPage.
+    final ({String? text}) base = (text: _knownWithPage(_key(st.pathFor(page.id)), session, page.id) ?? _baseTextIfOpen(session));
+    try {
+      final keep = await _keepForRecovery(loc, st, page, session: session, seq: session.seq, snapshotBase: base);
+      // A held folder has its own notice, from the save when its turn comes.
+      if (waits() && !(keep.safe && _binders[loc]?._hold != null)) {
+        _troubleFrom(session, page, keep, reason: "the drive isn't responding", folderGone: false);
+      }
+    } on Object catch (e) {
+      debugPrint('Keeping page ${page.id} while it is saved failed: $e');
+    }
   }
 
   // [wantIdentity]: the result carries the identity of what landed, hashed from
@@ -17882,6 +17974,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         } on NotebookException catch (e) {
           return await _saveFailed(loc, st, toSave, savedSeq, session, reason: e.message, baseText: snapshotBase);
         }
+        session?.writing = true;
         try {
           // Over exactly the file last seen, checked at the moment of replacing
           // (0128): a version that landed since is not overwritten.
@@ -17916,8 +18009,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             }
           }
           return await _saveFailed(loc, st, toSave, savedSeq, session, error: e, folderGone: folderGone, reason: stuck, baseText: snapshotBase);
+        } finally {
+          session?.writing = false;
         }
         if (landed) break;
+        if (session != null && session.slowSaves > 0) _keepWhileSaving(session);
         // The file is not what was last seen. The open page takes it in at the
         // top of the next round (_checkFile merges it). A page that is not open
         // has nothing to merge against here: it is never written over; its
@@ -17930,6 +18026,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return r;
       }
       if (session != null && savedSeq < session.floor) session.landedPastFloor = true;
+      if (session != null && savedSeq > session.landed) session.landed = savedSeq;
       if (session != null && savedSeq >= session.touched) session.touched = 0;
       if (_current?.page.id == toSave.id && (session == null || identical(session, _session))) {
         _base = toSave;
@@ -17938,7 +18035,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       _settleIssuing(toSave.id);
       _touch(loc);
-      if (session != null) await _retireOwn(session, st, toSave, savedSeq);
+      if (session != null) {
+        // What is being kept of this very save goes with the rest.
+        while (session.keeping != null) {
+          await session.keeping;
+        }
+        await _retireOwn(session, st, toSave, savedSeq);
+      }
       return SaveResult(SaveEnd.landed, null, identity);
     } on _BinderUnreadableNow {
       // The binder file was half written or locked at the turn: kept, and
@@ -28628,6 +28731,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       t.cancel();
     }
     _waitTimers.clear();
+    for (final t in _slowSaveTimers) {
+      t.cancel();
+    }
+    _slowSaveTimers.clear();
     _holdRequests.clear();
     _folderWaiters = 0;
     _waitingForFolder.value = false;
