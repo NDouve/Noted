@@ -341,10 +341,15 @@ void main() {
     shownFromOwn(again, own, [File('${w.pages.path}/$copyName')]);
   });
 
-  for (final (name, damage) in [
-    ('damaged', (File f) => f.writeAsStringSync('{"format": 1, "damaged')),
+  for (final (name, says, damage) in [
+    (
+      'damaged',
+      "can't be read now",
+      (File f) => f.writeAsStringSync('{"format": 1, "damaged'),
+    ),
     (
       'not downloaded',
+      "isn't downloaded yet",
       (File f) {
         File('${f.parent.path}/.$id.canvas.icloud').writeAsStringSync('');
         f.deleteSync();
@@ -368,7 +373,7 @@ void main() {
           expect(row(nb, own).duplicateOf, isNull);
           final v = nb.otherVersion(row(nb, copy))!;
           expect(v.title, 'copy');
-          expect(v.text, "In Pages. The one in f1 can't be opened now.");
+          expect(v.text, 'In Pages. The page itself is in f1 and $says.');
         }
 
         hidden();
@@ -409,6 +414,209 @@ void main() {
         await again.checkFile(own.path);
         await again.checkFolders();
         expect(again.pageTitleOf(id), 'copy');
+      },
+    );
+  }
+
+  for (final (kind, live, two) in [
+    for (final kind in ['binder', 'folder'])
+      for (final live in [true, false]) ...[
+        (kind, live, false),
+        (kind, live, true),
+      ],
+  ]) {
+    test(
+      'the $kind with the own file goes offline ${live ? 'while Noted runs' : 'before the start'}${two ? ', with two copies' : ''}: the copy can be opened, and the page is back when that is',
+      () async {
+        late File own, copy;
+        File? second;
+        void lay() {
+          own = put('own', '$id.canvas', 'own');
+          copy = put('f1', copyName, 'copy');
+          if (two) second = put('pages', '$id-LAPTOP.canvas', 'second');
+        }
+
+        void leave() => Directory(at('own')).renameSync(at('away'));
+        final said = <String>[];
+        w.onMake = (nb) => nb.attachmentNotices.listen(said.add);
+        final nb = await restarted(
+          binders: [if (kind == 'binder') 'own'],
+          folders: ['f1', if (kind == 'folder') 'own'],
+          then: () {
+            lay();
+            if (!live) leave();
+          },
+        );
+        final copies = [copy, ?second];
+        if (live) {
+          shownFromOwn(nb, own, copies);
+          leave();
+          await nb.checkFolders();
+          await nb.checkFolders();
+          for (final c in copies) {
+            final v = nb.otherVersion(row(nb, c))!;
+            expect(v.title, 'own');
+            expect(
+              v.text,
+              'In ${c == copy ? 'f1' : 'Pages'}. The page itself is in own, which can\'t be reached now.',
+            );
+          }
+          // A copy that arrives meanwhile is listed too.
+          final late = put('f1', '$id-TABLET.canvas', 'late');
+          await nb.checkFile(late.path);
+          expect(nb.otherVersion(row(nb, late)), isNotNull);
+          expect(nb.pageTitleOf(id), kind == 'binder' ? 'own' : isNull);
+          copies.add(late);
+          final told = await nb.openOtherVersion(row(nb, copy));
+          expect(
+            told,
+            'Showing the version in f1. The page itself is listed again once it can be opened.',
+          );
+        } else {
+          expect(
+            nb.pageTitleOf(id),
+            two ? 'second' : 'copy',
+            reason: 'what is in the folder is not known',
+          );
+          expect(said, [
+            '"${two ? 'second' : 'copy'}" is shown from a conflict copy in ${two ? 'Pages' : 'f1'}. own can\'t be reached now; if the page itself is there, it is shown again once that can be.',
+          ]);
+          if (two) await nb.openOtherVersion(row(nb, copy));
+          if (!two) await nb.open(id);
+        }
+        expect(nb.pageTitleOf(id), 'copy');
+        await nb.checkFolders();
+        expect(nb.pageTitleOf(id), 'copy');
+
+        // Back while the copy is open: that stays, and nothing else is claimed.
+        said.clear();
+        Directory(at('away')).renameSync(at('own'));
+        await nb.checkFolders();
+        await nb.checkFolders();
+        expect(nb.currentId, id);
+        expect(nb.pageTitleOf(id), 'copy');
+        expect(
+          nb.otherVersion(row(nb, own))!.text,
+          'In own. The one in f1 is shown.',
+        );
+        expect(said, isEmpty);
+        final before = files(['pages', 'f1', 'own']);
+        await nb.open(nb.tree.roots.firstWhere((r) => r.id != id).id);
+        await nb.checkFolders();
+        shownFromOwn(nb, own, copies);
+        expect(
+          said.single,
+          '"own" is shown from own, where its own file is. The version in f1 is under Other versions.',
+        );
+        await nb.flush();
+        expect(files(['pages', 'f1', 'own']), before);
+      },
+    );
+  }
+
+  test('the folder with the own file is offline, and comes back without it: the copy is the page', () async {
+    late File own;
+    final nb = await restarted(
+      folders: ['f1'],
+      then: () {
+        own = put('f1', '$id.canvas', 'own');
+        put('pages', copyName, 'copy');
+      },
+    );
+    Directory(at('f1')).renameSync(at('away'));
+    // The watcher may name the file before the folder is seen to be gone.
+    await nb.checkFile(own.path);
+    await nb.checkFolders();
+    expect(nb.pageTitleOf(id), isNull);
+    File('${at('away')}/$id.canvas').deleteSync();
+    Directory(at('away')).renameSync(at('f1'));
+    await nb.checkFolders();
+    await nb.checkFolders();
+    expect(nb.pageTitleOf(id), 'copy');
+  });
+
+  test('a damaged own file whose folder then goes offline: the copy still waits for the user, who opens it and gets the page back', () async {
+    late File own, copy;
+    final nb = await restarted(
+      folders: ['f1'],
+      then: () {
+        own = put('f1', '$id.canvas', 'own');
+        copy = put('pages', copyName, 'copy');
+      },
+    );
+    own.writeAsStringSync('{"damaged');
+    await nb.checkFile(own.path);
+    expect(nb.otherVersion(row(nb, copy))!.title, 'own');
+    Directory(at('f1')).renameSync(at('away'));
+    await nb.checkFolders();
+    await nb.checkFolders();
+    expect(nb.pageTitleOf(id), isNull);
+    expect(
+      nb.otherVersion(row(nb, copy))!.text,
+      "In Pages. The page itself is in f1, which can't be reached now.",
+    );
+    await nb.openOtherVersion(row(nb, copy));
+    await nb.open(nb.tree.roots.firstWhere((r) => r.id != id).id);
+    // Back, and still damaged: what the user opened stays.
+    Directory(at('away')).renameSync(at('f1'));
+    await nb.checkFolders();
+    expect(nb.pageTitleOf(id), 'copy');
+    own.writeAsStringSync(text('own'));
+    await nb.checkFile(own.path);
+    await nb.checkFolders();
+    shownFromOwn(nb, own, [copy]);
+  });
+
+  for (final (name, change, says) in <(String, void Function(File), String)>[
+    (
+      'is gone',
+      (f) => f.deleteSync(),
+      "The page itself is in own, which can't be reached now.",
+    ),
+    (
+      "is another binder's",
+      (f) => f.writeAsStringSync(
+        Binder.create(
+          id: newId(),
+          title: 'Other',
+          color: binderPalette.first,
+        ).write(),
+      ),
+      'is shown.',
+    ),
+  ]) {
+    test(
+      'the binder file beside the own file $name: the copy can be opened, and the page is back when that is',
+      () async {
+        late File own, copy;
+        final nb = await restarted(
+          binders: ['own'],
+          then: () {
+            own = put('own', '$id.canvas', 'own');
+            copy = put('pages', copyName, 'copy');
+          },
+        );
+        final file = File('${at('own')}/$binderFileName'),
+            was = file.readAsStringSync();
+        change(file);
+        await nb.reopenForTest(nb.binders.single.path);
+        expect(nb.otherVersion(row(nb, copy))!.text, endsWith(says));
+        await nb.openOtherVersion(row(nb, copy));
+        expect(nb.pageTitleOf(id), 'copy');
+        file.writeAsStringSync(was);
+        await nb.reopenForTest(nb.binders.single.path);
+        expect(nb.pageTitleOf(id), 'copy');
+        await nb.open(nb.tree.roots.firstWhere((r) => r.id != id).id);
+        await nb.checkFolders();
+        if (says == 'is shown.') {
+          expect(
+            nb.pageTitleOf(id),
+            'copy',
+            reason: 'chosen over the page itself',
+          );
+        } else {
+          shownFromOwn(nb, own, [copy]);
+        }
       },
     );
   }
