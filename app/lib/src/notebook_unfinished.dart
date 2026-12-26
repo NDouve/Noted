@@ -114,6 +114,12 @@ final RegExp _setAsideName = RegExp(r'\.[^.]+\.cas-(?:old|verified)$');
 // was changed since) can't be told by its time: see [_aheadTemps].
 final int _unfinishedBefore = DateTime.now().microsecondsSinceEpoch;
 
+bool _samePath(String a, String b) => Notebook._key(a) == Notebook._key(b);
+int _pathHash(String path) => Notebook._key(path).hashCode;
+Set<String> _pathSet() => LinkedHashSet(equals: _samePath, hashCode: _pathHash);
+Map<String, V> _pathMap<V>() =>
+    LinkedHashMap(equals: _samePath, hashCode: _pathHash);
+
 const String _unfinishedGone =
     'The file of this unfinished save is no longer there.';
 
@@ -521,7 +527,7 @@ extension NotebookUnfinishedSaves on Notebook {
       if (seen.state == _Seen.missing) _pageTemps.remove(path);
       // One listed before that can't be read just now stays listed.
       final u = seen.state == _Seen.notNow
-          ? _unfinishedSaves.where((u) => u.path == path).firstOrNull
+          ? _unfinishedSaves.where((u) => _samePath(u.path, path)).firstOrNull
           : _unfinishedOf(path, loc, seen);
       if (u == null) continue;
       try {
@@ -693,7 +699,11 @@ extension NotebookUnfinishedSaves on Notebook {
   // The unfinished save listed at [path], read again. Throws if it can't be
   // acted on now.
   Future<_Unfinished> _unfinishedNow(String path) async {
-    final listed = _unfinishedSaves.where((u) => u.path == path).firstOrNull;
+    // A caller may spell the path its own way (`C:/pages/./x` for `C:\pages\x`).
+    final asked = File(path).absolute.uri.normalizePath().toFilePath();
+    final listed = _unfinishedSaves
+        .where((u) => _samePath(u.path, path) || _samePath(u.path, asked))
+        .firstOrNull;
     if (listed == null) {
       throw const NotebookException(_unfinishedGone);
     }
@@ -713,7 +723,7 @@ extension NotebookUnfinishedSaves on Notebook {
         'Noted is still working on this page. Try again in a moment.',
       );
     }
-    final now = await _seePage(path, fresh: true);
+    final now = await _seePage(listed.path, fresh: true);
     if (now.identity != listed.identity) {
       await _refreshUnfinished(listed.loc);
       throw NotebookException(
