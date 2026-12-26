@@ -20257,11 +20257,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final place = own.loc == null ? '' : _placeLabel(own.loc!, at);
       return (
         title: _titleOrUntitled((_metas[id] ?? _behindOwn[id])?.title ?? ''),
-        text: 'In ${_placeLabel(at)}. The page itself ${switch (own.why) {
-          _OwnFile.away => 'is in $place, which can\'t be reached now',
-          _OwnFile.unread => 'is in $place and can\'t be read now',
-          _OwnFile.notDownloaded => 'is in $place and isn\'t downloaded yet',
-          _OwnFile.none => 'can\'t be found now',
+        text: 'In ${_placeLabel(at)}. ${switch (own.why) {
+          _OwnFile.away => 'The page itself is in $place, which can\'t be reached now',
+          _OwnFile.copyAway => 'Another version is in $place, which can\'t be reached now',
+          _OwnFile.unread => 'The page itself is in $place and can\'t be read now',
+          _OwnFile.notDownloaded => 'The page itself is in $place and isn\'t downloaded yet',
+          _OwnFile.none => 'The page itself can\'t be found now',
         }}.',
       );
     }
@@ -20279,14 +20280,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// page itself can't be gives way to it again. Returns what to tell the user.
   Future<String> openOtherVersion(UnreadablePage u) async {
     final id = u.duplicateOf, at = _locationOf(u.path);
-    final missing = _copyWithoutPage(u) != null;
+    final without = _copyWithoutPage(u);
+    final missing = without != null, copyAway = without?.why == _OwnFile.copyAway;
     // Not chosen over the page's own file.
     final standsIn = id != null && _namedCopyOfPage(u.path, id) && (missing || !_isOwnName(_baseName(_registeredKeyOf(id) ?? ''), id));
     if (id != null) await adoptUnlistedPageFile(u.path, id);
     if (id == null || at == null || _pathId[_key(u.path)] != id) throw const NotebookException("That file can't be opened now.");
     if (standsIn) _standIn[id] = u.path;
     await open(id); // replays what is kept for it
-    if (missing) return 'Showing the version in ${_placeLabel(at)}. The page itself is listed again once it can be opened.';
+    if (missing && !copyAway) return 'Showing the version in ${_placeLabel(at)}. The page itself is listed again once it can be opened.';
     return 'Showing the version in ${_placeLabel(at)} until Noted closes.';
   }
 
@@ -24833,7 +24835,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _noteOwnFilesAway(path); // if it can't be read now
     for (final e in _loc.entries.where((e) => e.value == path && e.key != currentId).toList()) {
       _forgetPage(e.key);
-      _awayLoc[e.key] = path;
       // A copy chosen automatically is not kept across the binder's return: the
       // fresh scan sorts the files as a reload does.
       if (!skipReclaimForTest && _autoPromoted[e.key] != null && _adoptedFiles[e.key] != null && _key(_autoPromoted[e.key]!) == _key(_adoptedFiles[e.key]!)) {
@@ -25103,7 +25104,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // still finds no file of its own.
       if (_pathId[key] case final id? when _loc[id] == loc && id != currentId) {
         _noteBehindOwn(id);
-        if (!Directory(File(path).parent.path).existsSync()) _awayLoc[id] = loc;
+        if (_isOwnName(_baseName(path), id) && !Directory(File(path).parent.path).existsSync()) _ownAway[id] = loc;
       }
       _fileGone(loc, key, path);
       return false;
@@ -26775,12 +26776,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return s != null && _key(s) == _key(e) && _pathId[_key(e)] == id;
   }
 
+  // Where `<id>.canvas` was known to be when that place went away, by page id.
+  final Map<String, String> _ownAway = {};
+
   // What is known of the file `<id>.canvas` in a listed place other than [loc].
   ({String? loc, _OwnFile why}) _ownFileState(String id, String loc) {
     if (_ownFileElsewhere(id, loc) case final own?) {
       return (loc: own.loc, why: notDownloaded(own.row.path) ? _OwnFile.notDownloaded : _OwnFile.unread);
     }
-    final away = _awayLoc[id];
+    final away = _ownAway[id];
     return away != null && away != loc && _placeAway(away) ? (loc: away, why: _OwnFile.away) : (loc: null, why: _OwnFile.none);
   }
 
@@ -26791,7 +26795,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (id == null || at == null || !_namedCopyOfPage(u.path, id) || (_pullOnly(at) ? _placeAway(at) : _isLocked(at))) return null;
     final listed = _loc[id];
     if (listed == null) return _ownFileState(id, at);
-    return listed != at && _placeAway(listed) ? (loc: listed, why: _OwnFile.away) : null;
+    if (listed == at || !_placeAway(listed)) return null;
+    if (_isOwnName(_baseName(_registeredKeyOf(id) ?? ''), id)) return (loc: listed, why: _OwnFile.away);
+    final own = _ownFileState(id, at);
+    return own.why == _OwnFile.none ? (loc: listed, why: _OwnFile.copyAway) : own;
   }
 
   // Page [id] is about to be taken off the list, its file being gone or unreadable.
@@ -26804,10 +26811,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // file there couldn't be read, are still there.
   void _noteOwnFilesAway(String loc) {
     for (final id in _behindOwn.keys) {
-      if (_rowsAt(loc).any((u) => _isOwnName(_baseName(u.path), id))) _awayLoc[id] = loc;
+      if (_rowsAt(loc).any((u) => _isOwnName(_baseName(u.path), id))) _ownAway[id] = loc;
     }
     for (final e in _loc.entries) {
-      if (e.value == loc) _noteBehindOwn(e.key);
+      if (e.value != loc) continue;
+      _noteBehindOwn(e.key);
+      if (_isOwnName(_baseName(_registeredKeyOf(e.key) ?? ''), e.key)) _ownAway[e.key] = loc;
     }
   }
 
@@ -26837,7 +26846,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [tell]: the user is told of a page that is shown from another place now.
   Future<void> _ownFilesFirst({String? only, bool tell = false}) async {
     // What is there now is listed.
-    _awayLoc.removeWhere((_, loc) => !_placeAway(loc) && (loc == _standalone ? store.directory : Directory(loc)).existsSync());
+    _ownAway.removeWhere((_, loc) => !_placeAway(loc) && (loc == _standalone ? store.directory : Directory(loc)).existsSync());
     for (final id in only == null ? _loc.keys.toList() : [only]) {
       if (_disposed) return;
       final e = _shownFromCopy(id);
@@ -28434,7 +28443,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _noteOwnFilesAway(path); // if it can't be read now
     for (final e in _loc.entries.where((e) => e.value == path && e.key != currentId).toList()) {
       _forgetPage(e.key);
-      _awayLoc[e.key] = path;
     }
     // The folder is usable again: the wait of its marks starts now, before the
     // reading below, which may re-check a page.
@@ -30610,8 +30618,9 @@ class _FileUnreadable implements Exception {
   final String why;
 }
 
-// What is known of a page's own file, `<id>.canvas`, that isn't shown.
-enum _OwnFile { away, unread, notDownloaded, none }
+// What is known of a page's own file, `<id>.canvas`, that isn't shown; [copyAway]:
+// nothing, but a copy of it was shown from a place that is away.
+enum _OwnFile { away, copyAway, unread, notDownloaded, none }
 
 // One leave's freeze of the page on screen: the controller it froze and the
 // page as it was then (see Notebook._leaveOpenPage).
