@@ -13,6 +13,10 @@ import 'ai_access_service.dart';
 import 'ai_merge_service.dart';
 import 'approval_attention.dart';
 
+// The MCP server's own text for a busy Noted (its `notedBusyText`): it passes on
+// this one as it is.
+const String _busyText = "Noted is running but didn't answer; try again.";
+
 /// What the user is asked to allow.
 class AiApprovalRequest {
   const AiApprovalRequest({
@@ -732,7 +736,7 @@ class AiLinkAuthority {
     if (misfit != null) return done(AiLinkResponse.error(misfit));
     // Refused also after an Allow, which counts for the saved settings only: not asked.
     if (request is AiLinkWriteBox && hit != null && _allowedUnder(hit).loosenedBy(AiGrantedUnder.of(hit.access))) {
-      return done(AiLinkResponse.error(AiLinkCode.busy, aiSettingsNotSavedText));
+      return done(AiLinkResponse.error(AiLinkCode.busy, _busyText));
     }
 
     // A write takes its place in line for its box now, so arrival order is

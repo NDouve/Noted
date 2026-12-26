@@ -21,6 +21,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_box_ai/noted_box_ai.dart' show AiUnsaved;
 import 'package:noted_canvas/noted_canvas.dart' show CanvasController;
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_mcp/noted_mcp.dart' show linkErrorOutput, notedBusyText;
 
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
@@ -752,7 +753,8 @@ void main() {
         final hang = w.store.hanging = Completer<void>();
         final on = w.told(widen);
         final r = await w.answer();
-        expect(r, isA<AiLinkError>().having((e) => (e.code, e.message), 'refusal', (AiLinkCode.busy, aiSettingsNotSavedText)));
+        expect(r, isA<AiLinkError>().having((e) => (e.code, e.message), 'refusal', (AiLinkCode.busy, notedBusyText)));
+        expect(linkErrorOutput(r as AiLinkError).text, notedBusyText, reason: 'as the server tells it');
         expect(w.asked, before);
         w.store.failing = fail;
         w.store.hanging = null;

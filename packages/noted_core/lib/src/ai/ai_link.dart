@@ -1106,11 +1106,6 @@ const String aiReplaceUnsureText =
 /// closed, `save_failed` from the app. The same text on both sides of the link.
 const String aiPublicationUnsureText = 'The change may have been saved. Read the box before retrying.';
 
-/// `busy` from the app for a write while the user's wider setting for the box
-/// waits for its save: it is neither asked about nor carried out until then.
-const String aiSettingsNotSavedText =
-    "The user allowed more for this box, and Noted hasn't saved that yet. Nothing was changed. Try again in a moment.";
-
 /// `save_failed` for an entry whose earlier try never said how it ended, on a
 /// box that has changed since.
 const String aiEntryUnsureText =
