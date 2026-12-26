@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +12,7 @@ import 'package:noted_core/noted_core.dart' show PageStore, binderFileName;
 
 import 'device_storage.dart';
 import 'notebook.dart' show defaultPagesDirectory;
+import 'save_trouble.dart' show describeError;
 import 'sidebar_geometry.dart';
 
 /// The settings file format version this build reads and writes.
@@ -85,6 +87,28 @@ class AppSettings extends ChangeNotifier {
   }
 
   final File? file;
+
+  /// Told once, in words for the user, when a setting they changed can't be
+  /// saved. The write is tried again every [retryAfter]; until it lands nothing
+  /// more is said.
+  void Function(String message)? onUnsaved;
+
+  @visibleForTesting
+  static Duration retryAfter = const Duration(seconds: 30);
+  Timer? _retry;
+  bool _unsaved = false;
+
+  /// Tries again now, if a setting is not saved.
+  void retryUnsaved() {
+    if (_unsaved) _write();
+  }
+
+  @override
+  void dispose() {
+    _retry?.cancel();
+    super.dispose();
+  }
+
   File? _profileMarker;
   Directory? _profileData;
   Directory? _profileBinders;
@@ -190,7 +214,7 @@ class AppSettings extends ChangeNotifier {
     if (aiAccessNoteShown == value || _readFailed) return;
     _raw = {..._raw, 'aiAccessNoteShown': value};
     notifyListeners();
-    _write();
+    _writeFile();
   }
 
   /// How long encrypted boxes stay unlocked without use
@@ -234,7 +258,7 @@ class AppSettings extends ChangeNotifier {
     if (keychainCleaned) return true;
     final before = _raw;
     _raw = {..._raw, 'keychainCleaned': true};
-    if (_write()) return true;
+    if (_writeFile() == null) return true;
     _raw = before;
     return false;
   }
@@ -304,7 +328,7 @@ class AppSettings extends ChangeNotifier {
         final marker = _profileMarker;
         if (marker != null && !marker.existsSync() && !_profileHasData()) {
           _theme = ThemeSetting.light;
-          _write();
+          _writeFile();
         } else {
           _theme = ThemeSetting.system;
         }
@@ -335,12 +359,27 @@ class AppSettings extends ChangeNotifier {
     }
   }
 
-  // Returns false if the file couldn't be written. Fields this build doesn't
+  // Saves what the user changed; a failure is said once and tried again.
+  void _write() {
+    _retry?.cancel();
+    _retry = null;
+    final error = _writeFile();
+    final said = _unsaved;
+    _unsaved = error != null;
+    if (error == null) return;
+    _retry = Timer(retryAfter, _write);
+    if (said) return;
+    onUnsaved?.call(
+      "Noted can't save its settings: ${describeError(error)}. What you changed is lost when Noted closes, unless it can be saved before that. Noted keeps trying.",
+    );
+  }
+
+  // Returns why the file couldn't be written, or null. Fields this build doesn't
   // use are written back as they were read, except the old "aiConnections",
   // which nothing reads any more and which is dropped on a save.
-  bool _write() {
+  Object? _writeFile() {
     final f = file;
-    if (f == null) return true;
+    if (f == null) return null;
     final format = _raw['format'];
     _raw = {
       ..._raw,
@@ -358,10 +397,10 @@ class AppSettings extends ChangeNotifier {
       final tmp = File('${f.path}.tmp');
       tmp.writeAsStringSync(jsonEncode(_raw), flush: true);
       tmp.renameSync(f.path);
-      return true;
+      return null;
     } on Object catch (e) {
       debugPrint('Noted: could not save settings: $e');
-      return false;
+      return e;
     }
   }
 }

@@ -5,6 +5,7 @@
 // Pins of a floor plan in the real window: the note module's page picker, the
 // notebook's pages, and the page file.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -19,6 +20,7 @@ import 'package:noted_box_plan/src/ui/plan_pins.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/held_reads.dart';
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 
@@ -103,14 +105,38 @@ void main() {
     await w.settle(t);
     await t.enterText(find.byKey(planTextKey), 'Kitchen');
     await _run(t, w, PlanCommandIds.openLink);
-    for (var i = 0; i < 20 && w.nb.currentId != w.second; i++) {
-      await w.settle(t);
-    }
+    await w.untilOpen(t, w.second);
     await settleSaves(t, w.nb);
     await w.settle(t);
     expect(w.nb.currentId, w.second);
     expect(find.byType(PlanBoxView), findsNothing);
     expect(find.text(ActivePlan.linkNotice), findsNothing);
+    await w.openPage(t, w.first);
+    expect(_saved(w).rooms.single.name, 'Kitchen');
+    expect(t.takeException(), isNull);
+    await w.close(t);
+  });
+
+  testWidgets('a pin opens its page after a slow save of the plan, with the name being typed', (t) async {
+    final w = await _open(t);
+    await _place(t, w);
+    await t.tap(_page(w.second));
+    await w.settle(t);
+    final pin = _saved(w).pins.single.id;
+    final plan = _view(t).plan!..select([pin]);
+    plan.addWall(const PlanPoint(4, 0), const PlanPoint(4, 3));
+    plan.addWall(const PlanPoint(4, 3), const PlanPoint(0, 0));
+    plan.nameRoomAt(const PlanPoint(3, 1));
+    await w.settle(t);
+    await settleSaves(t, w.nb);
+    await t.enterText(find.byKey(planTextKey), 'Kitchen');
+    // The save as the page is left reads its file; the answer takes 3 s.
+    final slow = HeldReads.install().hold('${w.dir.path}/pages/${w.first}.canvas');
+    w.canvas(t).commands[PlanCommandIds.openLink]!.run();
+    await t.runAsync(() async => unawaited(Future<void>.delayed(const Duration(seconds: 3), slow.end)));
+    await w.untilOpen(t, w.second);
+    expect(slow.asked, isTrue);
+    await settleSaves(t, w.nb);
     await w.openPage(t, w.first);
     expect(_saved(w).rooms.single.name, 'Kitchen');
     expect(t.takeException(), isNull);

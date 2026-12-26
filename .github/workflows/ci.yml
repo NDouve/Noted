@@ -63,9 +63,10 @@ jobs:
     # per-process file locks, stop it too.
     #
     # Shards, on both OSes: the app's test files in six slices (app-1 .. app-6
-    # of APP_SHARDS, .github/scripts/shard_tests.dart) and every other package in one
-    # job (packages). The app took about 40 of the 54 test minutes. The packages
-    # job also runs analyze and the script tests, which need running once.
+    # of APP_SHARDS, .github/scripts/shard_tests.dart, which spreads the slow
+    # files) and every other package in one job (packages). The app took about
+    # 40 of the 54 test minutes. The packages job also runs analyze and the
+    # script tests, which need running once.
     strategy:
       fail-fast: false
       matrix:
@@ -157,6 +158,7 @@ jobs:
           dart .github/scripts/test/test_annotations_test.dart
           dart .github/scripts/test/quarantine_test.dart
           dart .github/scripts/test/ci_base_test.dart
+          dart .github/scripts/test/shard_tests_test.dart
 
       # The PowerShell scripts that package the app and register the MCP
       # server. Windows PowerShell 5.1 with the Pester 3 it ships.

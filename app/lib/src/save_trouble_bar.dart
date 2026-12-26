@@ -313,6 +313,11 @@ Future<bool> showTroubleQuestion(
       'The cover of $title couldn\'t be saved. Leaving loses these changes.',
       'Leave and lose the changes',
     ),
+    UserQuestion.leaveListUnsaved => (
+      'Leave without saving the sidebar?',
+      "Noted can't save its list of binders and page folders. $title",
+      'Leave',
+    ),
     UserQuestion.leaveCoverUnsure => (
       'Leave without checking the cover?',
       'The cover of $title may have been saved, but the binder file changed meanwhile. Cancel to check the cover first.',

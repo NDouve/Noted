@@ -83,11 +83,7 @@ void main() {
 
   Future<void> openSecond(WidgetTester t) async {
     unawaited(w.nb.open(w.second));
-    for (var i = 0; i < 50 && w.nb.currentId != w.second; i++) {
-      await w.settle(t);
-    }
-    expect(w.nb.currentId, w.second);
-    await w.settle(t);
+    await w.untilOpen(t, w.second);
   }
 
   for (final framed in [false, true]) {

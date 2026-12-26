@@ -1077,6 +1077,30 @@ void main() {
     await tester.pumpAndSettle();
     await finish(tester);
   });
+
+  testWidgets('another version of a listed page has a row that says where both are, and shows it', (tester) async {
+    await start(tester);
+    late File other;
+    await tester.runAsync(() async {
+      await nb.flush();
+      final folder = await Directory('${dir.path}/Elsewhere').create();
+      other = File('${folder.path}/$a.canvas');
+      final page = readPage(File('${dir.path}/$a.canvas').readAsStringSync());
+      other.writeAsStringSync(writePage(page.withMeta(page.meta.withTitle('Alpha, changed there'))));
+      await nb.addStandaloneFolder(folder.path);
+    });
+    await tester.pumpAndSettle();
+    final row = find.text('In Elsewhere. The one in Pages is shown.');
+    expect(row, findsOneWidget);
+    expect(find.text('OTHER VERSIONS'), findsOneWidget);
+    expect(find.text("CAN'T OPEN"), findsNothing, reason: 'it opens');
+    expect(find.text('Alpha, changed there'), findsNothing);
+    await tester.tap(row);
+    await until(tester, () => nb.pageTitleOf(a) == 'Alpha, changed there' && nb.currentId == a, what: 'the other version');
+    expect(find.text('In Pages. The one in Elsewhere is shown.'), findsOneWidget);
+    expect(find.text('Showing the version in Elsewhere until Noted closes.'), findsOneWidget);
+    await finish(tester);
+  });
 }
 
 /// A notebook whose page creation fails with a [NotebookException].

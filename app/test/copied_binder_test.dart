@@ -377,6 +377,7 @@ void main() {
   Future<(Notebook, String row)> firstAway(NotedPage page, {bool closed = false}) async {
     var nb = await both(page, backoff: const Duration(hours: 1));
     await keep(nb, b1, page.insertNode(words('of the first')).withMeta(page.meta.withTitle('Its other title')), page);
+    nb.questioner = (q, t) async => q == UserQuestion.removeWithKeptChanges;
     if (closed) await nb.removeBinder(b1.path);
     expect(await nb.prepareToExit(), isTrue);
     w.crash(nb);
@@ -387,7 +388,8 @@ void main() {
     expect(keptFor(b1), hasLength(1), reason: 'set-up');
     final rows = nb.recoveryDamaged.where((u) => u.reason.contains(elsewhere)).toList();
     expect(rows, hasLength(1), reason: 'the user is told');
-    expect(rows.single.reason, "Recovery is waiting: the edits wait for b1, which isn't available. A copy of this page is in b2.");
+    final state = closed ? 'is not in the sidebar. If its folder is still there, add it again to save them there; if not, select this row to read them and save a copy elsewhere' : "isn't available";
+    expect(rows.single.reason, 'Recovery is waiting: the edits wait for b1, which $state. A copy of this page is in b2.');
     expect(nb.keptTitle(rows.single.path), 'Its other title');
     return (nb, rows.single.path);
   }
@@ -837,7 +839,7 @@ void main() {
     expect(nb.keptTitle(row.path), 'Untitled page');
     expect(
       row.reason,
-      'Recovery is waiting: the edits are for the page in Notes. A copy of this page is in another folder with the name Notes, and Noted lists that one. '
+      'Recovery is waiting: the edits are for the page in the binder Notes (y/Notes). A copy of this page is in the binder Notes (x/Notes), and Noted lists that one. '
       'They stay kept until only one of the two is left.',
     );
   });
