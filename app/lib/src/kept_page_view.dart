@@ -1,0 +1,392 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async' show unawaited;
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, LogicalKeyboardKey;
+import 'package:noted_box_ai/noted_box_ai.dart' show AiModule;
+import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
+import 'package:noted_box_flow/noted_box_flow.dart' show FlowModule;
+import 'package:noted_box_map/noted_box_map.dart' show MapModule;
+import 'package:noted_box_note/noted_box_note.dart' show copySelectedNoteText;
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'notebook.dart';
+import 'page_attachments.dart';
+import 'settings_panel.dart' show boxTypeSingularName;
+
+// The text a device keeps in recovery for a page, read while the page's folder
+// is away (0317). A picture of the page, not the page: it has its own
+// controller, takes no part in the notebook's state and writes nothing.
+
+/// The line over the kept page.
+const String keptPageNote = 'This is what this device kept. It is saved when the folder is back.';
+
+/// Said when a file of the kept page is opened: a copy for the other app would
+/// be written.
+const String keptFileNotice = 'Files can be opened when the folder is back.';
+
+/// Said when a link to a page or box is clicked in the kept page.
+const String keptLinkNotice = 'Close this view to open links to pages.';
+
+/// Shows what is kept for the pages of [folder]: the page when there is one,
+/// else a list to choose from.
+Future<void> showKeptPages(BuildContext context, Notebook notebook, String folder) async {
+  final navigator = Navigator.of(context);
+  final pages = notebook.keptPagesIn(folder);
+  if (pages.isEmpty) return;
+  final id = pages.length == 1
+      ? pages.single.id
+      : await showDialog<String>(
+          context: context,
+          builder: (_) => _KeptPageList(notebook: notebook, folder: folder),
+        );
+  if (id == null || !navigator.mounted) return;
+  await navigator.push<void>(
+    MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (_) => KeptPageView(notebook: notebook, folder: folder, pageId: id),
+    ),
+  );
+}
+
+// Takes the route of [context] away, also from under a menu over it. False when it
+// was on its way out already (the user closed it).
+bool _leave(BuildContext context) {
+  final route = ModalRoute.of(context);
+  if (route == null || !route.isActive) return false;
+  Navigator.of(context).removeRoute(route);
+  return true;
+}
+
+// The titles of the pages kept for a folder. Chooses a page's id.
+class _KeptPageList extends StatefulWidget {
+  const _KeptPageList({required this.notebook, required this.folder});
+
+  final Notebook notebook;
+  final String folder;
+
+  @override
+  State<_KeptPageList> createState() => _KeptPageListState();
+}
+
+class _KeptPageListState extends State<_KeptPageList> {
+  late final String _place = widget.notebook.keptPlaceKey(widget.folder);
+
+  // Nothing is kept there any more, or the binder left the sidebar.
+  List<KeptPage> get _pages {
+    final folder = widget.notebook.keptFolderNow(_place, widget.folder);
+    return folder == null ? const [] : widget.notebook.keptPagesIn(folder);
+  }
+
+  bool _leaving = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = NotedMetrics.of(context);
+    return ListenableBuilder(
+      listenable: widget.notebook,
+      builder: (context, _) {
+        final pages = _pages;
+        if (pages.isEmpty && !_leaving) {
+          _leaving = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted) _leave(context);
+          });
+        }
+        return AlertDialog(
+          key: const ValueKey('kept-page-list'),
+          title: const Text('Changes kept'),
+          contentPadding: EdgeInsets.symmetric(horizontal: m.space2, vertical: m.space3),
+          content: SizedBox(
+            width: 380,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final p in pages)
+                  ListTile(
+                    key: ValueKey('kept-page-${p.id}'),
+                    title: Text(p.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    onTap: () => Navigator.of(context).pop(p.id),
+                  ),
+              ],
+            ),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel'))],
+        );
+      },
+    );
+  }
+}
+
+/// What is kept in recovery for page [pageId] of [folder], over the whole
+/// window. It closes by itself when nothing is kept any more or the folder's
+/// binder leaves the sidebar, and gives way to the page when the folder is back.
+class KeptPageView extends StatefulWidget {
+  const KeptPageView({super.key, required this.notebook, required this.folder, required this.pageId});
+
+  final Notebook notebook;
+  final String folder;
+  final String pageId;
+
+  static _KeptPageViewState? _shown;
+
+  /// Whether a kept page is on screen, which then says why a link to a page
+  /// doesn't open: the page would open under it.
+  static bool refusesLinks() {
+    final s = _shown;
+    if (s == null || !s.mounted) return false;
+    s._say(keptLinkNotice);
+    return true;
+  }
+
+  @override
+  State<KeptPageView> createState() => _KeptPageViewState();
+}
+
+class _KeptPageViewState extends State<KeptPageView> {
+  Notebook get _nb => widget.notebook;
+
+  final GlobalKey<ScaffoldMessengerState> _messenger = GlobalKey();
+  late final String _place = _nb.keptPlaceKey(widget.folder);
+  late String _folder = widget.folder;
+  late final ModuleRegistry _modules = _readingModules(_nb.modules);
+  KeptPage? _page;
+  CanvasController? _controller;
+  _KeptFiles? _files;
+  bool _done = false;
+
+  @override
+  void initState() {
+    super.initState();
+    KeptPageView._shown = this;
+    _follow();
+    _nb.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    if (identical(KeptPageView._shown, this)) KeptPageView._shown = null;
+    _nb.removeListener(_changed);
+    _controller?.dispose();
+    _files?.dispose();
+    super.dispose();
+  }
+
+  // After the frame: the notebook tells of a change from inside its own jobs,
+  // where no page may be opened.
+  bool _queued = false;
+  void _changed() {
+    if (_queued || _done) return;
+    _queued = true;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        _queued = false;
+        if (mounted && !_done) setState(_follow);
+      })
+      ..scheduleFrame();
+  }
+
+  // Looks at what is kept now: shows it, or closes the view.
+  void _follow() {
+    final folder = _nb.keptFolderNow(_place, _folder);
+    if (folder == null) return _close();
+    _folder = folder;
+    if (_nb.keptPageIsBack(folder, widget.pageId)) return _close(open: true);
+    final kept = _nb.keptPagesIn(folder).where((p) => p.id == widget.pageId).firstOrNull;
+    if (kept == null) return _close();
+    if (setEquals(kept.gens, _page?.gens)) return;
+    final text = _nb.keptPageText(folder, widget.pageId);
+    if (text == null) return _close();
+    final (oldController, oldFiles) = (_controller, _files);
+    _page = kept;
+    _controller = CanvasController(text, _modules, readOnly: true, onChanged: (_) {})
+      ..disallowedTypes = {
+        for (final t in _nb.keptOffTypes(folder, text))
+          if (_modules.isSwitchable(t)) t,
+      };
+    _files = _KeptFiles(
+      folder: Directory(folder),
+      pageId: widget.pageId,
+      recovery: _nb.keptFilesFolder,
+      say: _say,
+    );
+    if (oldController != null) {
+      // The canvas lets go of them in this frame.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        oldController.dispose();
+        oldFiles?.dispose();
+      });
+    }
+  }
+
+  void _close({bool open = false}) {
+    if (_done) return;
+    _done = true;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (!mounted) return;
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        if (_leave(context) && open) unawaited(_openPage(_nb, widget.pageId, messenger));
+      })
+      ..scheduleFrame();
+  }
+
+  static Future<void> _openPage(Notebook nb, String id, ScaffoldMessengerState? messenger) async {
+    try {
+      await nb.open(id);
+    } on NotebookException catch (e) {
+      messenger?.showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  void _say(String message) => _messenger.currentState
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(message)));
+
+  // The selected text of a note, else all the text of the page.
+  void _copy() {
+    final c = _controller;
+    if (c == null) return;
+    if (copySelectedNoteText(c)) return _say('Copied the selected text.');
+    unawaited(Clipboard.setData(ClipboardData(text: Notebook.pageTextOf(c.page))));
+    _say("Copied the page's text.");
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = NotedMetrics.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final type = NotedTypography.of(context);
+    final controller = _controller;
+    return ScaffoldMessenger(
+      key: _messenger,
+      child: CallbackShortcuts(
+        bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.of(context).maybePop()},
+        child: Scaffold(
+          key: const ValueKey('kept-page-view'),
+          backgroundColor: scheme.surface,
+          body: SafeArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(m.space6, m.space2, m.space2, m.space2),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Semantics(
+                          header: true,
+                          child: Text(
+                            _page?.title ?? '',
+                            key: const ValueKey('kept-page-title'),
+                            style: type.boxTitle,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                      SizedBox(width: m.space2),
+                      IconButton(
+                        key: const ValueKey('kept-page-copy'),
+                        tooltip: 'Copy text',
+                        icon: const Icon(Icons.content_copy_rounded),
+                        iconSize: m.icon,
+                        color: scheme.onSurface,
+                        onPressed: _copy,
+                      ),
+                      IconButton(
+                        key: const ValueKey('kept-page-close'),
+                        tooltip: 'Close (Esc)',
+                        icon: const Icon(Icons.close_rounded),
+                        iconSize: m.icon,
+                        color: scheme.onSurface,
+                        onPressed: () => Navigator.of(context).maybePop(),
+                      ),
+                    ],
+                  ),
+                ),
+                ColoredBox(
+                  color: NotedColors.of(context).conflictSoft,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: m.space6, vertical: m.space2),
+                    child: Text(
+                      keptPageNote,
+                      key: const ValueKey('kept-page-note'),
+                      style: type.small.copyWith(color: scheme.onSurface),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: controller == null
+                      ? const SizedBox.shrink()
+                      : PageCanvas(
+                          key: ObjectKey(controller),
+                          controller: controller,
+                          readOnly: true,
+                          toolbar: null,
+                          attachments: _files,
+                          disallowedTypes: controller.disallowedTypes,
+                          boxTypeName: boxTypeSingularName,
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// The switched-on modules without what acts beyond the page: no AI connections,
+// no proposals, no imagery. The encrypted module isn't there at all, so its
+// boxes show their saved snapshot and nothing can unlock one (invariant 3).
+ModuleRegistry _readingModules(ModuleRegistry from) {
+  final to = ModuleRegistry();
+  final first = from.defaultModule.codec.typeId;
+  for (final m in from.enabled) {
+    final id = m.codec.typeId;
+    if (m is EncryptedModule) continue;
+    to.register(
+      switch (m) {
+        AiModule() => AiModule(),
+        FlowModule() => FlowModule(),
+        MapModule() => MapModule(),
+        _ => m,
+      },
+      alwaysOn: !from.isSwitchable(id),
+      isDefault: id == first,
+    );
+  }
+  return to;
+}
+
+// The images and files kept with an entry, only read: nothing is copied, put
+// back, set aside or downloaded.
+class _KeptFiles extends PageAttachments {
+  _KeptFiles({
+    required Directory folder,
+    required super.pageId,
+    required Directory? recovery,
+    required void Function(String message) say,
+  }) : super(
+         pageFolder: folder,
+         storage: () => AttachmentStorage.folder,
+         recoveryDirectory: recovery,
+         // An image keeps its smaller copy in the cache folder; under a file there
+         // can be none.
+         cacheDirectory: Directory(Platform.resolvedExecutable),
+         onNotice: say,
+         watch: false,
+         readOnly: true,
+       );
+
+  @override
+  Future<void> openCopy(CopySource source) async => notify(keptFileNotice);
+}

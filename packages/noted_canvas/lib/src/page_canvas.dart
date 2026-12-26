@@ -188,7 +188,9 @@ class PageCanvas extends StatefulWidget {
   /// (one of the built-in [ToolbarStyle] layouts; the app passes the one
   /// chosen in the settings). It is built only from this canvas's
   /// [PageCanvasState.commands].
-  final ToolbarArrangement toolbar;
+  ///
+  /// Host only: null shows no toolbar at all (a page that is only read).
+  final ToolbarArrangement? toolbar;
 
   /// Show the page without any way to change it: boxes use their module's
   /// read-only view, with no grip, handles or editing; there is no toolbar
@@ -2841,11 +2843,11 @@ class PageCanvasState extends State<PageCanvas>
         children: [
           // The toolbar takes no focus, but a click on it ends a text field
           // outside the page's boxes (the host's page title).
-          Listener(
+          if (widget.toolbar case final layout?) Listener(
             onPointerDown: (_) => _takeIdleFocus(),
             child: CommandToolbar(
               registry: _commands,
-              layout: widget.toolbar,
+              layout: layout,
               readOnly: _readOnly,
               activeTool: _readOnly ? null : _tools.active?.id,
             ),

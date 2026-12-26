@@ -38,6 +38,7 @@ import 'working_copies.dart';
 
 part 'notebook_folders.dart';
 part 'notebook_inbox.dart';
+part 'notebook_kept.dart';
 part 'notebook_steward.dart';
 part 'notebook_tracker.dart';
 part 'notebook_unfinished.dart';
@@ -27544,18 +27545,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  /// The title and the text of the boxes of the page on screen, in reading
-  /// order. For unsupported boxes it is their saved snapshot; nothing is
-  /// decoded.
-  String pageText() {
-    final c = _current;
-    if (c == null) return '';
-    final boxes = [for (final n in c.page.nodes) if (n is BoxRecord) n];
+  /// [pageTextOf] the page on screen.
+  String pageText() => switch (_current) {
+    final c? => pageTextOf(c.page),
+    null => '',
+  };
+
+  /// The title and the text of the boxes of [page], in reading order. For
+  /// unsupported boxes it is their saved snapshot; nothing is decoded.
+  static String pageTextOf(NotedPage page) {
+    final boxes = [for (final n in page.nodes) if (n is BoxRecord) n];
     boxes.sort((a, b) {
       final dy = a.bounds.y.compareTo(b.bounds.y);
       return dy != 0 ? dy : a.bounds.x.compareTo(b.bounds.x);
     });
-    final out = StringBuffer(c.page.meta.title);
+    final out = StringBuffer(page.meta.title);
     for (final b in boxes) {
       final t = b.snapshotText;
       if (t.isNotEmpty) out..writeln()..write(t);
