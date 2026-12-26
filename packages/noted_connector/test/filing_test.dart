@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/filing.dart';
 import 'package:noted_connector/src/journal.dart';
+import 'package:noted_connector/src/onedrive.dart';
 import 'package:noted_core/noted_core.dart' show noFileStampsForTest;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart' show InboxProgress;
@@ -673,6 +674,73 @@ void main() {
         expect([status, why], ['not_filed', contains('with a work or school account')]);
         expect(steps(), isEmpty);
         expect((await d.owner.page()).body, contains('Filing to an inbox isn&#39;t possible with a work or school account'));
+      }
+    });
+
+    group('filing is on for one account only', () {
+      const other = 'Filing is switched on for another account than the one this server uses now. Its owner knows from the setup page.';
+
+      // Files for the account that is signed in now.
+      Future<void> startForThis() async {
+        await start();
+        d.filingFor = OneDriveStorage.markOf(d.bench.store.state.oneDrive!.account);
+        await d.restart();
+      }
+
+      Future<String> instructions() async => (await d.ai.send({
+        'id': 1,
+        'method': 'initialize',
+        'params': {'protocolVersion': '2025-11-25', 'capabilities': <String, Object?>{}, 'clientInfo': {'name': 'c', 'version': '0'}},
+      })).body;
+
+      Future<void> choose() async {
+        await d.press('folder', {'item': d.folder});
+        await d.press('default', {'binder': 'b1', 'permission': 'readAndFile'});
+        await d.press('grant', {'connection': d.ai.connectionId, 'binder': 'b1', 'permission': 'readAndFile'});
+      }
+
+      test('it files for that one, and for no other: not after another sign-in, nor after a restart', () async {
+        await startForThis();
+        expect((await d.file('Ours', 'e1')).$1, 'filed');
+        expect(await instructions(), isNot(contains('This server can\'t file')));
+        d.graph.requests.clear();
+
+        await d.press('microsoft-signout');
+        d.microsoft.account = 'account-2';
+        await d.signIn();
+        await choose();
+        for (final id in ['e2', 'e3']) {
+          expect((await d.ai.call('read_page', {'page_id': lisbon})).$1, 'ok');
+          expect(await d.file('Theirs', id), ('not_filed', other));
+          expect(d.receipt(id), isNull);
+          expect(await instructions(), contains('This server can\'t file'));
+          expect((await d.owner.page()).body, contains('switched on for another Microsoft account than this one'));
+          expect((await d.owner.browser.get(Client(d.bench).target())).body, contains('but this server can&#39;t do that now.'));
+          await d.restart();
+        }
+        expect(d.graph.writes(), isEmpty);
+
+        await d.press('microsoft-signout');
+        d.microsoft.account = 'account-1';
+        await d.signIn();
+        await choose();
+        expect(await d.file('Ours', 'e4'), ('filed', null));
+      });
+
+      for (final step in [WriteStep.session, WriteStep.upload]) {
+        test('the same account has become one of work while the ${step.name} is sent: nothing is sent after it', () async {
+          await startForThis();
+          final before = d.bytes;
+          at(step, () async {
+            d.graph.driveType = 'business';
+            await d.press('microsoft-signout');
+            await d.signIn();
+            await choose();
+          });
+          expect((await d.file('Ours', 'e')).$1, 'not_filed');
+          expect(steps(), whole.take(step.index + 1));
+          expect(d.bytes, before);
+        });
       }
     });
 

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -47,12 +48,16 @@ const Map<String, String> commonHeaders = {
 /// The largest request body.
 const int maxBodyBytes = 1024 * 1024;
 
+/// How long a whole request body may take. One that trickles in gets no longer.
+const Duration maxBodyTime = Duration(seconds: 30);
+
 /// A request as the endpoints read it. Every getter refuses what is there twice
 /// or malformed.
 final class WebRequest {
-  WebRequest(this.raw);
+  WebRequest(this.raw, {this._bodyTime = maxBodyTime});
 
   final HttpRequest raw;
+  final Duration _bodyTime;
 
   String get method => raw.method;
   String get path => raw.uri.path;
@@ -116,10 +121,20 @@ final class WebRequest {
     }
     final tooLarge = Refusal(Reply.error(413, 'too_large', headers: const {'connection': 'close'}));
     if (raw.contentLength > maxBodyBytes) throw tooLarge;
-    final bytes = BytesBuilder(copy: false);
-    await for (final part in raw) {
-      bytes.add(part);
-      if (bytes.length > maxBodyBytes) throw tooLarge;
+    // Not ended when it is refused: that would cut the connection before the answer. The
+    // server cuts it after.
+    final bytes = BytesBuilder(copy: false), parts = StreamIterator(raw), since = Stopwatch()..start();
+    Future<bool> more() => switch (_bodyTime - since.elapsed) {
+      final left when left > Duration.zero => parts.moveNext().timeout(left),
+      _ => throw TimeoutException(null),
+    };
+    try {
+      while (await more()) {
+        bytes.add(parts.current);
+        if (bytes.length > maxBodyBytes) throw tooLarge;
+      }
+    } on TimeoutException {
+      throw Refusal(Reply.error(408, 'too_slow', headers: const {'connection': 'close'}));
     }
     try {
       return utf8.decode(bytes.takeBytes());

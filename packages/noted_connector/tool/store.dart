@@ -5,9 +5,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:noted_auth/noted_auth.dart' show AuthSession;
 import 'package:noted_connector/src/data_folder.dart';
 import 'package:noted_connector/src/journal.dart';
 import 'package:noted_connector/src/microsoft.dart' show FileTokenStore;
+import 'package:noted_connector/src/onedrive.dart' show OneDriveStorage;
 import 'package:noted_connector/src/storage.dart' show OneDriveAccount;
 import 'package:noted_connector/src/store.dart';
 import 'package:noted_core/noted_core.dart' show contentHash;
@@ -16,11 +18,13 @@ import 'package:noted_core/noted_core.dart' show contentHash;
 
 const String storeUsage = '''
 store account DIR
-    Prints a mark of the OneDrive account the connector is signed in to. It only
-    reads, also while the connector runs. Ends with 3 when there is none.
+    Prints a mark of the OneDrive account the connector uses. It only reads, also
+    while the connector runs. Ends with 0 when a sign-in to it is kept, with 4 when
+    that has ended, and with 3 when there is no account.
 store forget DIR
     For a data folder that comes from a backup: ends every connection, clears what new
-    ones get, signs out of Microsoft, deletes the copies and ends the owner key.
+    ones get and the addresses apps may use, signs out of Microsoft, deletes the
+    copies and ends the owner key.
     "noted_connector replace-owner" then gives a new one.
 ''';
 
@@ -34,8 +38,8 @@ int runStore(List<String> arguments, {required StringSink out, required StringSi
       case ['account', final dir]:
         final account = readAccount(dir);
         if (account == null) return 3;
-        out.writeln(markOf(account));
-        return 0;
+        out.writeln(OneDriveStorage.markOf(account));
+        return hasSignIn(dir, account) ? 0 : 4;
       case ['forget', final dir]:
         forget(dir);
         return 0;
@@ -52,9 +56,6 @@ int runStore(List<String> arguments, {required StringSink out, required StringSi
   }
   return 1;
 }
-
-/// Says which account it is without naming it.
-String markOf(OneDriveAccount a) => contentHash(utf8.encode(jsonEncode([a.account, a.drive, a.isPersonal])));
 
 /// The OneDrive account the connector of the data folder [dir] is signed in to, or null.
 ///
@@ -85,6 +86,26 @@ OneDriveAccount? readAccount(String dir) {
   }
 }
 
+/// Whether the data folder [dir] keeps a sign-in Microsoft may still take for
+/// [account]. The connector deletes it when Microsoft refuses it; a withdrawal it hasn't
+/// met yet doesn't show here.
+bool hasSignIn(String dir, OneDriveAccount account) {
+  final file = File('$dir/${FileTokenStore.name}');
+  final prefix = AuthSession.refreshKey('');
+  if (!file.existsSync()) return false;
+  try {
+    return switch (jsonDecode(file.readAsStringSync())) {
+      final Map<String, Object?> kept => kept.keys.any(
+        (k) => k.startsWith(prefix) && contentHash(utf8.encode(k.substring(prefix.length))) == account.account,
+      ),
+      _ => false,
+    };
+  } on FormatException {
+    // The connector takes it for none too.
+    return false;
+  }
+}
+
 /// Ends all access the store of [dir] gives. A stop in the middle leaves a store that
 /// opens, and doing it again does the rest.
 void forget(String dir) {
@@ -96,6 +117,9 @@ void forget(String dir) {
     }
     for (final binder in store.state.defaults.keys.toList()) {
       store.change('default', {'binder': binder, 'permission': null});
+    }
+    for (final uri in store.state.callbacks.toList()) {
+      store.change('callback_removed', {'uri': uri});
     }
     if (store.state.oneDrive?.isSignedIn ?? false) store.change('signed_out', {});
     // Known to nobody.

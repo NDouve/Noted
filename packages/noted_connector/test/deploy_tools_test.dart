@@ -47,6 +47,24 @@ void main() {
       expect(filesOf(d.bench.dataPath), before);
     });
 
+    test('tells an account that is only remembered from one with a sign-in', () async {
+      final d = await DriveBench.start();
+      addTearDown(d.close);
+      final (_, mark, _) = store(['account', d.bench.dataPath]);
+      // The owner takes the access back at Microsoft; the next use meets it.
+      d.microsoft.renewError = 'invalid_grant';
+      d.microsoft.graph.expectedToken = 'another';
+      d.clock.time = d.clock.time.add(const Duration(hours: 2));
+      expect(store(['account', d.bench.dataPath]), (0, mark, ''), reason: 'nothing has met it');
+      expect((await d.ai.call('list_pages')).$1, 'storage_unavailable');
+      expect(store(['account', d.bench.dataPath]), (4, mark, ''));
+      d.microsoft.renewError = null;
+      await d.signIn();
+      expect(store(['account', d.bench.dataPath]), (0, mark, ''));
+      File('${d.bench.dataPath}/${FileTokenStore.name}').writeAsStringSync('{');
+      expect(store(['account', d.bench.dataPath]), (4, mark, ''));
+    });
+
     test('says what is wrong with a folder that has no store, or a damaged one', () {
       final temp = Directory.systemTemp.createTempSync('noted_store_tool');
       addTearDown(() => temp.deleteSync(recursive: true));
@@ -64,13 +82,21 @@ void main() {
     });
   });
 
+  // An app asks to be let in with the address [uri]: its answer's status.
+  Future<int> registers(DriveBench d, String uri) async =>
+      (await d.bench.postJson('/register', {'client_name': 'Helper', 'redirect_uris': [uri], 'token_endpoint_auth_method': 'none'})).status;
+
   test('store forget ends all access of a backup, also one from before the last renewal', () async {
     final d = await DriveBench.start();
     addTearDown(d.close);
     final data = d.bench.dataPath;
     expect((await d.ai.call('list_pages')).$1, 'ok');
+    const helper = 'https://helper.example.com/callback';
+    await d.press('callback', {'uri': helper});
+    expect(await registers(d, helper), 201);
     final state = d.bench.store.state;
     expect([state.connections, state.defaults, state.oneDrive!.isSignedIn], [isNotEmpty, isNotEmpty, true]);
+    expect(state.callbacks, [helper]);
     await d.bench.stop();
     expect(File('$data/${FileTokenStore.name}').existsSync(), isTrue);
     expect(Directory('$data/${DataFolder.cacheName}').existsSync(), isTrue);
@@ -84,6 +110,8 @@ void main() {
     expect(store(['account', data]).$1, 3);
     await d.bench.restart();
     final now = d.bench.store.state;
+    expect(now.callbacks, isEmpty);
+    expect(await registers(d, helper), isNot(201));
     expect([now.connections, now.defaults, now.oneDrive?.isSignedIn ?? false], [isEmpty, isEmpty, false]);
     expect((await d.ai.send({'id': 1, 'method': 'tools/list'})).status, 401);
     await expectLater(Owner(d.bench).signIn(), throwsStateError);

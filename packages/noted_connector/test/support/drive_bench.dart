@@ -47,6 +47,7 @@ final class DriveBench {
         files: files,
         store: store,
         isFilingOn: d.isFilingOn,
+        filingFor: d.filingFor,
         clock: d.clock,
         filingTimeout: d.filingTimeout,
       ),
@@ -64,6 +65,9 @@ final class DriveBench {
   final FakeMicrosoft microsoft;
   final TestClock clock = TestClock();
   bool isFilingOn = true;
+
+  /// The mark of the only account it files for after the next [restart].
+  String? filingFor;
   Duration? filingTimeout;
   late final Bench bench;
   late Owner owner;
