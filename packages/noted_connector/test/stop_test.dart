@@ -164,7 +164,9 @@ void main() {
       File('${temp.path}/damaged/heads.v1.jsonl').writeAsStringSync('x\n');
       final damaged = await start(serve('${temp.path}/damaged'));
       expect(await damaged.exitCode.timeout(soon), 1);
+      // The usage is longer than what a pipe of Windows holds: unread, it would wait.
       final wrong = await start(['--data-dir', 'x']);
+      unawaited(wrong.stderr.drain<void>());
       expect(await wrong.exitCode.timeout(soon), 64);
     });
 
