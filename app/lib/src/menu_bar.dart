@@ -1291,6 +1291,9 @@ class AppMenuBarState extends State<AppMenuBar> {
           onTapOutside: (_) => _outsidePress(),
           child: FocusScope(
             node: _bar,
+            // With nothing in it to focus, Tab would end on the scope itself,
+            // where no key reaches the page.
+            skipTraversal: _excluding && !_toggleHeld,
             child: ExcludeFocus(
               excluding: _excluding && !_toggleHeld,
               child: Row(
