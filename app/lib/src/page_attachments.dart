@@ -137,6 +137,8 @@ class PageAttachments extends ChangeNotifier
     this.requestDownload,
     this.findElsewhere,
     this.onStored,
+    this.driveAnswers,
+    this.driveSilent,
     DateTime Function()? clock,
   }) : _storage = storage,
        _watch = watch,
@@ -197,6 +199,17 @@ class PageAttachments extends ChangeNotifier
   /// Hears each file that was stored for a box, with its bytes: the page that
   /// names it is not saved yet.
   final void Function(String fileName, Uint8List bytes)? onStored;
+
+  /// Asks whether the drive of [pageFolder] answers in time, before a call that blocks
+  /// there (0316). After a no, whoever gave this calls [filesChanged] once it does.
+  /// Null: not asked.
+  final Future<bool> Function()? driveAnswers;
+
+  /// Whether that drive is known not to answer now, for what can't wait for the question.
+  final bool Function()? driveSilent;
+
+  // Whether the files in [d] may be looked at now.
+  Future<bool> _reaches(Directory d) async => d.path != folder.path || (await driveAnswers?.call() ?? true);
 
   /// The folder that holds the page file.
   final Directory pageFolder;
@@ -313,7 +326,9 @@ class PageAttachments extends ChangeNotifier
           _scanQueued = false;
           await Future<void>.delayed(Duration.zero);
           if (_disposed) return;
-          _scanOnce();
+          final answers = await _reaches(folder);
+          if (_disposed) return;
+          if (answers) _scanOnce(); // else what was known stays
         } while (_scanQueued && !_disposed);
       } finally {
         _scanning = null;
@@ -417,6 +432,8 @@ class PageAttachments extends ChangeNotifier
     final d = _downloads[fileName];
     if (d != null) return d.failed ? AttachmentDownload.failed : AttachmentDownload.downloading;
     if (_seen.contains(fileName) || !isAttachmentFileName(fileName)) return AttachmentDownload.onDevice;
+    // Not known now: asked again once the drive answers.
+    if (driveSilent?.call() ?? false) return AttachmentDownload.onDevice;
     // Not seen by a scan: this one file is checked, and asked for in a microtask
     // (never a notification from here).
     final path = _in(folder, fileName).path;
@@ -447,8 +464,23 @@ class PageAttachments extends ChangeNotifier
     notifyListeners();
   }
 
+  bool _watchAsked = false;
+
   void _startWatching() {
-    if (!_watch || _watcher != null || _disposed) return;
+    if (!_watch || _watcher != null || _disposed || _watchAsked) return;
+    final ask = driveAnswers;
+    if (ask == null) return _watchNow();
+    _watchAsked = true;
+    unawaited(
+      ask().then((answers) {
+        _watchAsked = false;
+        if (answers) _watchNow();
+      }),
+    );
+  }
+
+  void _watchNow() {
+    if (_watcher != null || _disposed) return;
     final f = folder;
     if (!f.existsSync()) return;
     try {
@@ -617,6 +649,10 @@ class PageAttachments extends ChangeNotifier
       );
     }
 
+    // Refused, and not put in recovery: whether a file is under the name in the folder,
+    // which a copy from recovery would land over, can't be told. The caller says so.
+    if (!await _reaches(folder)) throw FileSystemException("The drive isn't responding", pageFolder.path);
+    if (_disposed) throw FileSystemException('The page is closed', pageFolder.path);
     try {
       if (!await pageFolder.exists()) {
         throw FileSystemException('The page folder is not available', pageFolder.path);
@@ -669,6 +705,7 @@ class PageAttachments extends ChangeNotifier
       final v = await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
       final find = findElsewhere;
       if (find == null || v.state == AttachmentState.ok || _disposed || _ro || !isAttachmentFileName(fileName)) return v;
+      if (!await _reaches(folder)) return v;
       if (notDownloaded(_in(folder, fileName).path) || !await find(fileName)) return v;
       filesChanged();
       final now = await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
@@ -697,6 +734,11 @@ class PageAttachments extends ChangeNotifier
     _Aside? aside;
     for (final d in _places(pageFolderOnly: pageFolderOnly)) {
       final f = _in(d, fileName);
+      // Nor is one on a drive that doesn't answer absent: looked at again once it does.
+      if (!await _reaches(d)) {
+        first ??= const VerifiedAttachment(AttachmentState.syncing);
+        continue;
+      }
       // A file that is not downloaded (or only its `.<name>.icloud` stub) is
       // present, never read and never absent: still syncing, and asked for.
       if (notDownloaded(f.path)) {
@@ -863,6 +905,7 @@ class PageAttachments extends ChangeNotifier
   Future<Uint8List?> read(String fileName) async {
     if (!isAttachmentFileName(fileName)) return null;
     for (final d in _places()) {
+      if (!await _reaches(d)) continue;
       final f = _in(d, fileName);
       // The routed read: a file that is not downloaded is never read (it would
       // download), and is asked for; a missing or locked file tries the next place.
@@ -883,6 +926,7 @@ class PageAttachments extends ChangeNotifier
   Future<int?> length(String fileName) async {
     if (!isAttachmentFileName(fileName)) return null;
     for (final d in _places()) {
+      if (!await _reaches(d)) continue;
       final f = _in(d, fileName);
       // As in [read]: a file that is not downloaded is asked for and passed over.
       if (notDownloaded(f.path)) {
@@ -898,7 +942,9 @@ class PageAttachments extends ChangeNotifier
   @override
   bool exists(String fileName) =>
       isAttachmentFileName(fileName) &&
-      (_in(folder, fileName).existsSync() ||
+      // Not missing while its drive doesn't answer.
+      ((driveSilent?.call() ?? false) ||
+          _in(folder, fileName).existsSync() ||
           hasStub(_in(folder, fileName).path) ||
           (recoveryFolder != null &&
               (_in(recoveryFolder!, fileName).existsSync() ||
@@ -930,6 +976,10 @@ class PageAttachments extends ChangeNotifier
     final copies = workingCopies;
     if (copies == null && isMobilePlatform) {
       notify(openNotOnDeviceNotice);
+      return;
+    }
+    if (copies != null && !await _reaches(folder)) {
+      notify(_openLaterNotice);
       return;
     }
     if (copies == null || !copies.usable([pageFolder, ?recoveryDirectory])) {
@@ -1056,7 +1106,7 @@ class PageAttachments extends ChangeNotifier
   @override
   Future<List<CopyEdit>> copies(CopySource source) async {
     final copies = workingCopies;
-    if (copies == null || !copies.usable([pageFolder, ?recoveryDirectory])) return const [];
+    if (copies == null || !await _reaches(folder) || !copies.usable([pageFolder, ?recoveryDirectory])) return const [];
     return copies.list(_copyKey(source), source.hash);
   }
 
@@ -1064,7 +1114,7 @@ class PageAttachments extends ChangeNotifier
   Future<IncomingFile> snapshot(CopySource source, CopyEdit edit) async {
     final copies = workingCopies;
     final hash = edit.hash, length = edit.length;
-    if (copies == null || hash == null || length == null || !copies.usable([pageFolder, ?recoveryDirectory])) {
+    if (copies == null || hash == null || length == null || !await _reaches(folder) || !copies.usable([pageFolder, ?recoveryDirectory])) {
       throw const FileSystemException('The copy can not be read');
     }
     final read = await copies.snapshot(_copyKey(source), edit.id, hash: hash, length: length);

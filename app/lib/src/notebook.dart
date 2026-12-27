@@ -5191,6 +5191,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     requestDownload: askDownload,
     findElsewhere: (name) => _fillFiles(loc, id, [name]),
     onStored: (name, bytes) => _holdStored(loc, id, name, bytes),
+    driveAnswers: () async {
+      if (await _folderAnswers(_storeOrFolder(loc).directory.path)) return true;
+      if (!_disposed) _spawnOutside(() => unawaited(_assetsChanged())); // once it answers
+      return false;
+    },
+    driveSilent: () => _gate.isSilent(_storeOrFolder(loc).directory.path),
     clock: () => now(),
   );
 

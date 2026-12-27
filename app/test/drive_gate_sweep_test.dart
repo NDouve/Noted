@@ -9,10 +9,12 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/notebook.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/counting_io.dart';
@@ -89,8 +91,10 @@ void main() {
 
   // The binder on the drive with a closed page `top`; the page `own` in the default
   // folder is open.
-  Future<({Notebook nb, String own, String top, List<String> notices})>
-  world() async {
+  Future<({Notebook nb, String own, String top, List<String> notices})> world({
+    bool watch = false,
+    List<String>? downloads,
+  }) async {
     final nb = Notebook(
       PageStore(Directory(pages)),
       buildModules(),
@@ -98,7 +102,14 @@ void main() {
       bindersFile: File('${root.path}/app/binders.json'),
       recoveryDirectory: Directory('${root.path}/app/recovery'),
       folderCheckInterval: Duration.zero,
+      watchFiles: watch,
     );
+    if (downloads != null) {
+      nb.askDownload = (path) async {
+        downloads.add(path);
+        return null;
+      };
+    }
     nb.driveGateForTest.limit = limit;
     final notices = <String>[];
     nb.attachmentNotices.listen(notices.add);
@@ -259,6 +270,94 @@ void main() {
       expect(rec.indexEntries, hasLength(2));
     },
   );
+
+  group('the files of the open page, on a silent drive', () {
+    on(
+      'are still syncing, not missing, and are there again once it answers',
+      () async {
+        final w = await world();
+        final file = put('$work/${assetsFolderName(w.top)}');
+        await w.nb.open(w.top);
+        final store = w.nb.attachments!;
+        fallSilent();
+        final size = bytes.length;
+        for (final look in [
+          () => store.verify(name, size: size),
+          () => store.readVerified(name, size: size),
+        ]) {
+          expect((await look()).state, AttachmentState.syncing);
+        }
+        expect(await store.read(name), isNull);
+        expect(await store.length(name), isNull);
+        expect(store.exists(name), isTrue);
+        expectNoCall();
+        expect(w.notices, isEmpty);
+        var changed = 0;
+        store.changes.addListener(() => changed++);
+        await answer(w.nb);
+        await realIoUntil(() => changed > 0, 'the boxes to be told');
+        expect(
+          (await store.verify(name, size: size)).state,
+          AttachmentState.ok,
+        );
+        expect(file.existsSync(), isTrue);
+      },
+    );
+
+    on(
+      'a new one is refused, and nothing is put in recovery or stored later',
+      () async {
+        final w = await world();
+        await w.nb.open(w.top);
+        final store = w.nb.attachments!;
+        fallSilent();
+        await expectLater(
+          store.put(
+            Uint8List.fromList(bytes),
+            extension: 'txt',
+            storage: AttachmentStorage.folder,
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expectNoCall();
+        await answer(w.nb);
+        await settleNotebooks(notebooks: [w.nb]);
+        expect(
+          root
+              .listSync(recursive: true)
+              .where((e) => e is File && e.path.contains(name)),
+          isEmpty,
+        );
+      },
+    );
+
+    on('are scanned, asked for and watched only once it answers', () async {
+      final downloads = <String>[];
+      final w = await world(watch: true, downloads: downloads);
+      await w.nb.open(w.top);
+      final store = w.nb.attachments!;
+      await store.scanIdle;
+      final folder = '$work/${assetsFolderName(w.top)}';
+      fallSilent();
+      await w.nb.driveGateForTest.answers(work);
+      // The stub of a file that isn't downloaded.
+      await Directory(folder).create();
+      await File('$folder/.$name.icloud').writeAsBytes(const []);
+      io.blocking.clear();
+      store.filesChanged();
+      expect(store.download(name), AttachmentDownload.onDevice);
+      await store.scanIdle;
+      expectNoCall();
+      expect(downloads, isEmpty);
+      await answer(w.nb);
+      await realIoUntil(() => downloads.isNotEmpty, 'the file to be asked for');
+      expect(store.download(name), AttachmentDownload.downloading);
+      await realIoUntil(
+        () => io.watched.any((p) => samePath(p, folder)),
+        'the folder to be watched',
+      );
+    });
+  });
 
   group('an unfinished save on a silent drive', () {
     // One of `top` with a title of its own, listed.

@@ -18,6 +18,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart'
     show debugMarkDataless, debugResetDataless;
 
+import 'support/counting_io.dart';
 import 'support/working_copies.dart';
 
 void main() {
@@ -40,6 +41,7 @@ void main() {
     Directory? pages,
     Future<void> Function(File file)? opener,
     Directory? copies,
+    Future<bool> Function()? driveAnswers,
   }) {
     final s = PageAttachments(
       pageFolder: pages ?? Directory('${root.path}/pages'),
@@ -56,6 +58,7 @@ void main() {
             )
           : testCopies(root, settle: () async => between?.call()),
       watch: false,
+      driveAnswers: driveAnswers,
     );
     addTearDown(s.dispose);
     return s;
@@ -105,6 +108,16 @@ void main() {
         attachmentPublishHook = (_, _) async =>
             throw const FileSystemException('no hard links'),
   };
+
+  test("a file on a drive that doesn't answer isn't looked at: it can't be opened right now (0316)", () async {
+    final io = IoLog();
+    await countingIo(io, () => make(driveAnswers: () async => false).openCopy(source()));
+    expect(io.blockingIn('${root.path}/pages'), isEmpty);
+    expect(opened, isEmpty);
+    expect(notices, ["This file can't be opened right now. Try again in a moment."]);
+    await make(driveAnswers: () async => true).openCopy(source());
+    expect(opened, hasLength(1));
+  });
 
   for (final v in volumes.entries) {
     group('on a volume with ${v.key}', () {
