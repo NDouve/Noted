@@ -608,6 +608,27 @@ void main() {
       expect(boxesOf(h), 1);
     });
 
+    test('File whose box was published, the save then failing and the page unreadable: says to file to the same page again, and that completes it', () async {
+      final path = pageFile(pageId).path;
+      nb.askDownload = (_) async => null;
+      nb.asideDeleteHookForTest = (p) async {
+        if (!p.contains(pageId)) return;
+        nb.asideDeleteHookForTest = null;
+        debugMarkDataless(path);
+        throw StateError('the save failed');
+      };
+      addTearDown(() => debugUnmarkDataless(path));
+      expect(await nb.inboxFileToPage(binderPath, h, pageId), inboxFiledUnsureText);
+      expect(nb.asideDeleteHookForTest, isNull, reason: 'the hook ran');
+      expect(state().record(h), isNull);
+      debugUnmarkDataless(path);
+      nb.askDownload = null;
+      expect(boxesOf(h), 1, reason: 'the box landed');
+      expect(await nb.inboxFileToPage(binderPath, h, pageId), isNull);
+      expect(state().record(h)!.filedN, 1);
+      expect(boxesOf(h), 1);
+    });
+
     test('a target page that is busy is held', () async {
       await nb.inboxFileToPage(binderPath, h, pageId);
       NotebookSteward.stewardPageReadHookForTest = (phase) {

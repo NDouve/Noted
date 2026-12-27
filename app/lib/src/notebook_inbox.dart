@@ -62,6 +62,11 @@ const String inboxFiledUnconfirmedText =
     'The box is on the page, but the page could not be read to confirm it. '
     'File it to the same page again when the page can be read.';
 
+/// What File says when the save failed after it may have put the box on the page.
+const String inboxFiledUnsureText =
+    "The box may be on the page, but the save couldn't be confirmed. "
+    'File it to the same page again when the page can be read.';
+
 /// What "Use Inbox.md as the inbox" says when the file is no longer the one it
 /// was offered for.
 const String inboxAdoptStaleText =
@@ -1499,7 +1504,7 @@ extension NotebookInbox on Notebook {
 
   /// File to page…: the entry [hash] becomes a note box on page [pageId] of this
   /// binder. Returns a note for the user when the box was written but couldn't be
-  /// confirmed ([inboxFiledUnconfirmedText]); throws when it can't be done.
+  /// confirmed ([inboxFiledUnconfirmedText], [inboxFiledUnsureText]); throws when it can't be done.
   Future<String?> inboxFileToPage(
     String binderPath,
     String hash,
@@ -1536,6 +1541,11 @@ extension NotebookInbox on Notebook {
     await _inboxSeam('before-publish');
     try {
       await _inboxPublishBox(binderPath, hash, item.entry, pageId, box);
+    } on _UnconfirmedSave {
+      // The box may be on the page, and nothing is recorded: filing it to the same
+      // page again finds it, filing it to another would put a box on both.
+      await _inboxRefreshJob(binderPath, id);
+      return inboxFiledUnsureText;
     } on NotebookException {
       rethrow;
     } on PageFormatException {
