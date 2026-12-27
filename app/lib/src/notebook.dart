@@ -23066,8 +23066,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // lists what is there.
   Future<void> _restoreAside(BinderSection section) async {
     final store = _binderStore(Directory(section.path));
+    // The decision to put back, held across the wait for the lock (0190): a binder
+    // taken out meanwhile gets no sweep, and a folder released meanwhile none that
+    // moves a file.
+    final check = captureCoordinationCheck([section.path]);
     await _lockRunUngated(Directory(section.path), () async {
-      await store.sweepLeftovers(restore: _mayTouch(section.path));
+      if (_disposed || !identical(_binders[section.path], section)) return;
+      await store.sweepLeftovers(restore: check.holds() && _mayTouch(section.path));
       await _listCopiesLocked(section, store);
     });
   }
