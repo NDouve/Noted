@@ -381,14 +381,15 @@ final class PageLine {
         },
       );
     }
-    // The content here under another revision: as the file has it. Not made from the
-    // newest one, it settles nothing that is recorded here.
+    final ancestors = line.parentsOf(v);
+    // The content here under another revision: as the file has it. But made from an
+    // earlier version than the newest one, it settles nothing recorded here.
     if (sameBoxContent(t, m)) {
       final open = [
         for (final c in m.conflicts)
           if (!c.deleted) c,
       ];
-      if (open.isEmpty || v.isFrom(now)) return null;
+      if (open.isEmpty || ancestors.isEmpty || ancestors.last.key == now.key) return null;
       return (from: box, finish: (r) => _record(r, const [], theirsTime, also: open));
     }
     final byOther = isUnstampedEdit(t);
@@ -397,7 +398,6 @@ final class PageLine {
     if (byOther && isUnstampedEdit(m) && t.baseRev == m.baseRev) {
       return (from: _placedAs(t, box), finish: (r) => _record(r, [t], theirsTime, also: t.conflicts));
     }
-    final ancestors = line.parentsOf(v);
     final at = v.editedAt, newestAt = now.editedAt;
     // An earlier text chosen again, with one of the two versions of that choice not
     // known here: as late as ours, so it may well have been made after it.

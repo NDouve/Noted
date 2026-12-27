@@ -1011,11 +1011,16 @@ void main() {
       expect(writePage(b.page), writePage(a.file));
     });
 
-    test('made from it: settled there', () {
-      a.take(keepMine(a.file, 'b'));
-      expect(texts(a.page), [
-        ['kept'],
-      ]);
+    test('made from it, or from one not known here: settled there', () {
+      final once = keepMine(a.file, 'b'), chosen = boxOf(once);
+      final twice = once.replaceNode(edited(chosen, ['kept'], rev: 'again'));
+      for (final file in [once, twice]) {
+        final d = Device(a.file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+        d.take(file);
+        expect(texts(d.page), [
+          ['kept'],
+        ]);
+      }
     });
   });
 
