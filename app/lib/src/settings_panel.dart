@@ -58,6 +58,7 @@ String boxTypeName(String typeId) => switch (typeId) {
   'noted.flow' => 'Flow boxes',
   'noted.sheet' => 'Sheet',
   'noted.plan' => 'Floor plans',
+  'noted.map' => 'Maps',
   'noted.encrypted' => 'Encrypted boxes',
   stewardBoxTypeId => 'Steward boxes',
   stewardInboxTypeId => 'Steward inbox boxes',
@@ -70,6 +71,8 @@ String? boxTypeNote(String typeId) => switch (typeId) {
   'noted.sheet' => 'Search finds only the first 60 rows and 20 columns of a sheet.',
   // A cut list says so in the snapshot (plan_snapshot.dart).
   'noted.plan' => 'Search finds the names and labels of a floor plan, of a very large one only the first.',
+  // What its snapshot leaves out (map_snapshot.dart).
+  'noted.map' => 'Search doesn\'t find the feature names or field values of a map.',
   _ => null,
 };
 
@@ -86,6 +89,7 @@ String? boxTypeSingularName(String typeId) => switch (typeId) {
   'noted.flow' => 'Flow box',
   'noted.sheet' => 'Sheet',
   'noted.plan' => 'Floor plan',
+  'noted.map' => 'Map',
   'noted.encrypted' => 'Encrypted box',
   _ => null,
 };

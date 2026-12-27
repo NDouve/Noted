@@ -3113,7 +3113,7 @@ void main() {
     test('a disallowed AI box on the page: its decoder is never called', () async {
       final spy = SpyAiCodec();
       await boot(
-        modules: () => ModuleRegistry()
+        modules: (_) => ModuleRegistry()
           ..register(const NoteModule(), alwaysOn: true, isDefault: true)
           ..register(SpyAiModule(spy))
           ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson)))

@@ -314,7 +314,7 @@ void main() {
     test('a page that disallows AI boxes refuses before the box is decoded', () async {
       final spy = _SpyCodec();
       await boot(
-        modules: () => ModuleRegistry()
+        modules: (_) => ModuleRegistry()
           ..register(const NoteModule(), alwaysOn: true, isDefault: true)
           ..register(_SpyAiModule(spy))
           ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson)))

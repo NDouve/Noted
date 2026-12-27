@@ -1,0 +1,31 @@
+name: noted_box_map
+description: "The Map box module for Noted: maps of KML and shapefile layers."
+publish_to: none
+version: 0.1.0
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  noted_core:
+    path: ../../noted_core
+  noted_canvas:
+    path: ../../noted_canvas
+  # Pinned (0269): the imagery layer, and coordinate systems.
+  flutter_map: 8.4.0
+  # Comes with flutter_map, whose coordinates are its types.
+  latlong2: 0.10.1
+  proj4dart: 3.0.1
+  noted_box_attachments:
+    path: ../attachments
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

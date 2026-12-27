@@ -248,7 +248,7 @@ void main() {
     w = await ShellWorld.open(
       t,
       picker: ({required imagesOnly}) async => [file],
-      modules: () => buildModules(encryptedAccess: access, encryptedDerive: _derive),
+      modules: (_) => buildModules(encryptedAccess: access, encryptedDerive: _derive),
     );
     final c = w.nb.current!;
     final png = base64Decode(

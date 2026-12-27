@@ -2,14 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'package:noted_core/foreign_files.dart' show ZipLimits;
+
+export 'package:noted_core/foreign_files.dart' show ImportException;
+
 /// What a file import may read and build. Plain numbers, so it crosses to
 /// the conversion isolate.
-final class ImportLimits {
+final class ImportLimits extends ZipLimits {
   const ImportLimits({
     required this.sourceBytes,
-    required this.entryBytes,
-    required this.archiveBytes,
-    this.entries = 2000,
+    required super.entryBytes,
+    required super.archiveBytes,
+    super.entries,
     this.xmlDepth = 256,
     this.rows = 500,
     this.columns = 50,
@@ -37,13 +41,6 @@ final class ImportLimits {
   /// The largest source file read at all.
   final int sourceBytes;
 
-  /// The most a zip entry may inflate to, and all entries read of one zip.
-  final int entryBytes;
-  final int archiveBytes;
-
-  /// The most entries a zip may list.
-  final int entries;
-
   /// The deepest XML element nesting.
   final int xmlDepth;
 
@@ -56,15 +53,4 @@ final class ImportLimits {
   final int noteBoxes;
   final int noteBytes;
   final int noteCells;
-}
-
-/// A source the import refuses, or part of one it can't read. [reason]
-/// follows the file's name: `"<name>" <reason>`.
-final class ImportException implements Exception {
-  const ImportException(this.reason);
-
-  final String reason;
-
-  @override
-  String toString() => 'ImportException: $reason';
 }

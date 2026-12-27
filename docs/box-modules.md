@@ -88,7 +88,7 @@ a comment and uses none. Without a command, a module's boxes can only be
 created in code.
 
 A module can also list the formats its box exports in (`exportFormats`, from
-`text`, `markdown`, `html`, `png`, `svg`, `csv`, `json` and `original`; none
+`text`, `markdown`, `html`, `png`, `svg`, `csv`, `json`, `xlsx`, `kml` and `original`; none
 turns Export off for the box) and make each file in `export`, from the box's
 saved data. A listed format may carry the module's own label and extension
 under one of these ids. A

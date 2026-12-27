@@ -393,7 +393,7 @@ void main() {
     // The window gives the encrypted box's dialogs their place.
     appEncryptedAccess = access;
     addTearDown(() => appEncryptedAccess = null);
-    w = await ShellWorld.open(t, modules: () => buildModules(encryptedAccess: access));
+    w = await ShellWorld.open(t, modules: (_) => buildModules(encryptedAccess: access));
     await w.addNote(t, 'n', 'NOTE');
     await w.editNote(t, 'n');
     await pumpFrames(t);
