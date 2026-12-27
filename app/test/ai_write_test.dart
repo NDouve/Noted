@@ -20,6 +20,7 @@ import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind, UserQue
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
+import 'support/ended_app.dart';
 import 'support/lost_publish.dart';
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
@@ -4619,6 +4620,7 @@ void main() {
         await t.nb.flush();
         t.nb.dispose();
         opened.remove(t.nb);
+        await endedWork(t.nb);
         t.file.writeAsBytesSync(t.bytes);
         File(entryPath).writeAsBytesSync(entryBytes);
         final again = make(store: PageStore(pages), recovery: recDir());

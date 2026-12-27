@@ -12,6 +12,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'ended_app.dart';
 import 'real_io.dart';
 import 'same_path.dart';
 import 'stop_store.dart';
@@ -277,12 +278,7 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
     store.returns.future.ignore();
     store.returns.completeError(const FileSystemException('killed'));
     await settle(nb, const Duration(seconds: 6));
-    for (final f in w.root.listSync(recursive: true).whereType<File>()) {
-      if (!files.containsKey(f.path)) f.deleteSync();
-    }
-    files.forEach((path, bytes) => File(path)
-      ..parent.createSync(recursive: true)
-      ..writeAsBytesSync(bytes));
+    await putDiskBack(files, [w.root], nb: nb);
     app = await over(start(id));
   } else {
     store.at = null;
@@ -366,15 +362,6 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
       if (!f.path.endsWith('.lock')) f.path: f.readAsBytesSync(),
   };
   String keyOf(Map<String, List<int>> d) => ([for (final e in d.entries) '${e.key} ${contentHash(e.value)}']..sort()).join('\n');
-  void restore(Map<String, List<int>> d) {
-    for (final f in w.root.listSync(recursive: true).whereType<File>()) {
-      if (!d.containsKey(f.path) && !f.path.endsWith('.lock')) f.deleteSync();
-    }
-    d.forEach((path, bytes) => File(path)
-      ..parent.createSync(recursive: true)
-      ..writeAsBytesSync(bytes));
-  }
-
   // Not what is kept for its files alone, as of an undone box: that has no base.
   int edits(Notebook nb) => nb.recoveryStoreForTest!.indexEntries.where((e) => e.baseText != null).length;
   Future<void> gone(Notebook nb) async {
@@ -430,7 +417,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
     store.returns.future.ignore();
     store.returns.completeError(const FileSystemException('killed'));
     await settle(nb, const Duration(seconds: 6));
-    restore(now);
+    await putDiskBack(now, [w.root], nb: nb);
     if (then.endsWith('swapped')) {
       // The older one in the later slot: its place was free again when the newer was kept.
       final [a, b] = [for (final f in w.recFiles()) f.path]..sort();
@@ -493,9 +480,10 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
   w.crash(nb);
 
   final bad = <String>[];
+  var last = nb;
   for (final (at, d) in states.values) {
-    restore(d);
-    final next = await over(start(id));
+    await putDiskBack(d, [w.root], nb: last);
+    final next = last = await over(start(id));
     await gone(next);
     if (edits(next) > 0) {
       // Landed, and let go of once the page is left.
