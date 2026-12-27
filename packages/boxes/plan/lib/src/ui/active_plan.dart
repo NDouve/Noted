@@ -1787,13 +1787,13 @@ final class ActivePlan extends ChangeNotifier {
     }
     final state = _check();
     if (commitText() || !identical(_text, entry)) return;
-    final why = entry.problem;
+    final why = entry.problem, isTakenAway = _isTakenAway;
     _endText();
     if (state != LiveState.blocked && isInFocus) {
       // It was said, but at the field. The panel closed, and the plan stays.
       if (why != null) refuse(why);
     } else {
-      _keepTyped(entry.controller.text);
+      _keepTyped(entry.controller.text, isTakenAway: isTakenAway);
     }
     _sync();
   }
@@ -1812,10 +1812,10 @@ final class ActivePlan extends ChangeNotifier {
   // version or at all, so [typed] goes in a new one below it, as the labels of
   // symbols; or it is kept until the plan is edited again, when the page takes no
   // box now or the user deleted this one.
-  void _keepTyped(String typed) {
+  void _keepTyped(String typed, {required bool isTakenAway}) {
     const codec = PlanCodec();
     final node = _canvas.page.node(boxId);
-    final isLost = node == null ? _isTakenAway : _isUnwritable;
+    final isLost = node == null ? isTakenAway : _isUnwritable;
     final data = isLost && _mayUse(codec.typeId) ? _planOf(typed) : null;
     if (data == null) {
       _kept = typed;
@@ -2073,6 +2073,7 @@ final class ActivePlan extends ChangeNotifier {
     if (entry == null) return;
     _text = null;
     _heldOver = null;
+    _isTakenAway = false;
     _canvas
       ..removeEditorCommit(_hostCommit)
       ..removeEditorCommit(_hostAskedAll);
@@ -2091,7 +2092,8 @@ final class ActivePlan extends ChangeNotifier {
   }
 
   // Another device's change is about to take the box away: the host asked for
-  // what is open in that box alone. The user's own delete doesn't ask.
+  // what is open in that box alone. The user's own delete doesn't ask. It is
+  // said of the open field, and ends with it: the box can have outlived that.
   bool _isTakenAway = false;
 
   // Registered after [_hostCommit] for no box (no id is empty), so it runs only

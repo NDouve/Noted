@@ -574,6 +574,27 @@ void main() {
     });
   }
 
+  for (final first in _fields.where((field) => !field.isNumber)) {
+    testWidgets('after a deletion elsewhere that ${first.name} outlived, the user\'s own delete adds no box', (t) async {
+      final w = await _typed(t, first);
+      w.c.applyExternal(w.c.page.removeNode(w.id), save: false);
+      await w.settle();
+      expect((first.has(w.saved), w.record!.conflicts.single.deleted), (true, true));
+      if (!w.plan.isInFocus) {
+        w.c.enterFocusView(w.id);
+        await w.settle();
+      }
+      w.plan.select(['lamp']);
+      expect(w.plan.editSelection(), isTrue);
+      await w.settle();
+      await t.enterText(find.byKey(planTextKey), 'Mine');
+      w.c.delete(w.id);
+      await w.settle();
+      expect(w.c.page.nodes, isEmpty);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   group('a new room\'s name goes on the room it was begun in, never on another:', () {
     const inside = PlanPoint(7, 2);
     final divided = planOf(walls: [...rectangle(6, 1, 2, 2), wall('m', 7.5, 1, 7.5, 3)]);
