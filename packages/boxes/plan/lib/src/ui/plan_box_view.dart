@@ -430,7 +430,16 @@ class PlanBoxViewState extends State<PlanBoxView> {
     if (_isFieldComing && event is! KeyUpEvent) return KeyEventResult.ignored;
     final plan = _plan;
     if (event.logicalKey != LogicalKeyboardKey.space || (plan != null && plan.input.isTyping && !_spaceHeld)) {
-      return plan == null ? KeyEventResult.ignored : planKey(plan, event);
+      if (plan == null) return KeyEventResult.ignored;
+      final hadSelection = !plan.selection.isEmpty, result = planKey(plan, event);
+      final isBack = event.logicalKey == LogicalKeyboardKey.tab && HardwareKeyboard.instance.isShiftPressed;
+      if (result != KeyEventResult.ignored || !isBack || !hadSelection || !plan.selection.isEmpty) return result;
+      // Back past the first item: the panel's fields of it go with the next
+      // frame, and the last of them would get the keyboard.
+      _afterFrame(() {
+        if (_surface.hasPrimaryFocus && plan.selection.isEmpty) _surface.previousFocus();
+      });
+      return KeyEventResult.handled;
     }
     final held = event is! KeyUpEvent;
     if (held != _spaceHeld) setState(() => _spaceHeld = held);
