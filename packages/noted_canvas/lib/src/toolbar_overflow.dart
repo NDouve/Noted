@@ -38,6 +38,7 @@ class ToolbarOverflowRow extends StatefulWidget {
     super.key,
     required this.units,
     required this.registry,
+    this.target,
     this.onOpened,
     this.onClosed,
   });
@@ -52,6 +53,10 @@ class ToolbarOverflowRow extends StatefulWidget {
   /// Runs the command chosen in the More menu, and its dropdown's commands.
   final CommandRegistry registry;
 
+  /// The box and page the commands act on now. An entry of the menu does
+  /// nothing if that is no longer what it was opened for.
+  final Object? Function()? target;
+
   @override
   State<ToolbarOverflowRow> createState() => _ToolbarOverflowRowState();
 }
@@ -61,6 +66,9 @@ class _ToolbarOverflowRowState extends State<ToolbarOverflowRow> {
   int _shown = 1 << 30;
 
   final GlobalKey _moreKey = GlobalKey();
+
+  /// The [ToolbarOverflowRow.target] the menu was opened for.
+  Object? _openedFor;
 
   /// How far below the More button the bar ends, so the menu opens under the
   /// bar and not over its lower part (the Contextual strip is shorter than
@@ -152,10 +160,13 @@ class _ToolbarOverflowRowState extends State<ToolbarOverflowRow> {
           // The menu must not take focus: the note commands are enabled only
           // while a note editor has it (0097).
           requestFocus: false,
-          onOpened: widget.onOpened,
+          onOpened: () {
+            _openedFor = widget.target?.call();
+            widget.onOpened?.call();
+          },
           onCanceled: widget.onClosed,
           onSelected: (id) async {
-            await widget.registry.invoke(id);
+            if (widget.target?.call() == _openedFor) await widget.registry.invoke(id);
             widget.onClosed?.call();
           },
           itemBuilder: (_) => switch (_items()) {

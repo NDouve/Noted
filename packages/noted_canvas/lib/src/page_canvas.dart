@@ -957,6 +957,12 @@ class PageCanvasState extends State<PageCanvas>
     });
   }
 
+  // The page and box a toolbar command acts on now.
+  Object _toolbarTarget() {
+    final id = _c.focusViewId ?? _c.editingId ?? _c.selectedId;
+    return (_c.page.id, id == null || _c.page.node(id) == null ? null : id);
+  }
+
   // The switchable modules whose type this page disallows.
   Set<String> get _off => {
     for (final id in widget.disallowedTypes)
@@ -2681,6 +2687,7 @@ class PageCanvasState extends State<PageCanvas>
               layout: widget.toolbar,
               readOnly: _readOnly,
               activeTool: _readOnly ? null : _tools.active?.id,
+              target: _toolbarTarget,
             ),
           ),
           Expanded(
