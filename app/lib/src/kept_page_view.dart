@@ -110,6 +110,20 @@ class _KeptPageList extends StatefulWidget {
 }
 
 class _KeptPageListState extends State<_KeptPageList> {
+  static _KeptPageListState? _shown;
+
+  @override
+  void initState() {
+    super.initState();
+    _shown = this;
+  }
+
+  @override
+  void dispose() {
+    if (identical(_shown, this)) _shown = null;
+    super.dispose();
+  }
+
   late final String _place = widget.notebook.keptPlaceKey(widget.folder);
 
   // Nothing is kept there any more, or the binder left the sidebar.
@@ -172,11 +186,37 @@ class KeptPageView extends StatefulWidget {
 
   /// Whether a kept page is on screen, which then says why a link to a page
   /// doesn't open: the page would open under it.
-  static bool refusesLinks() {
+  static bool refusesLinks() => say(keptLinkNotice);
+
+  /// Shows [message] over the kept page. False when none is on screen.
+  static bool say(String message) {
     final s = _shown;
     if (s == null || !s.mounted) return false;
-    s._say(keptLinkNotice);
+    s._say(message);
     return true;
+  }
+
+  // The opens from outside that run now: until they end a kept page doesn't give
+  // way to its own page, which would take the place of the one asked for.
+  static int _outside = 0;
+
+  /// Runs [open], which opens what the user asked for outside this window (a page
+  /// file from another program). When it is open, the kept page or the list of
+  /// titles over it closes, so that it is seen.
+  static Future<void> openFromOutside(Future<void> Function() open) async {
+    _outside++;
+    try {
+      await open();
+      if (_KeptPageListState._shown case final s? when s.mounted) _leave(s.context);
+      if (_shown case final s? when s.mounted) {
+        s._done = true;
+        _leave(s.context);
+      }
+    } finally {
+      _outside--;
+      // What changed meanwhile.
+      _shown?._changed();
+    }
   }
 
   @override
@@ -221,7 +261,7 @@ class _KeptPageViewState extends State<KeptPageView> {
     WidgetsBinding.instance
       ..addPostFrameCallback((_) {
         _queued = false;
-        if (mounted && !_done) setState(_follow);
+        if (mounted && !_done && KeptPageView._outside == 0) setState(_follow);
       })
       ..scheduleFrame();
   }
@@ -268,6 +308,10 @@ class _KeptPageViewState extends State<KeptPageView> {
     WidgetsBinding.instance
       ..addPostFrameCallback((_) {
         if (!mounted) return;
+        if (KeptPageView._outside > 0) {
+          _done = false;
+          return;
+        }
         final messenger = ScaffoldMessenger.maybeOf(context);
         if (_leave(context) && open) unawaited(_openPage(_nb, widget.pageId, messenger));
       })

@@ -6,6 +6,7 @@
 // the sidebar opens a picture of the page that writes nothing and closes when the
 // folder is back.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -17,6 +18,7 @@ import 'package:noted/src/app_theme.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/kept_page_view.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/open_files.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
@@ -774,6 +776,122 @@ void main() {
     await t.tap(find.descendant(of: list, matching: find.text(long)));
     await settle(t);
     expect(inView(find.byTooltip(long)), findsOneWidget);
+    await close(t);
+    await end(t);
+  });
+
+  // A page file as another program hands it over, and the ids that were current
+  // while it was opened.
+  Future<List<String?>> openOutside(WidgetTester t, String path, {void Function(String)? notify}) async {
+    final seen = <String?>[nb.currentId];
+    void look() {
+      if (nb.currentId != seen.last) seen.add(nb.currentId);
+    }
+
+    nb.addListener(look);
+    final service = OpenFileService(nb)..notify = notify;
+    var done = false;
+    unawaited(service.open(path).whenComplete(() => done = true));
+    for (var i = 0; i < 100 && !done; i++) {
+      await settle(t, 1);
+    }
+    expect(done, isTrue);
+    await settle(t, 8);
+    nb.removeListener(look);
+    return seen;
+  }
+
+  Future<File> outsidePage(WidgetTester t) async {
+    final page = NotedPage.create(PageMeta.create(id: 'aaaabbbbccccdddd', title: 'From outside', order: 0));
+    final d = Directory('${w.root.path}/extra');
+    final f = File('${d.path}/${page.id}.canvas');
+    await t.runAsync(() async {
+      await d.create();
+      await f.writeAsString(writePage(page));
+    });
+    return f;
+  }
+
+  testWidgets('21 a page file opened from outside is seen: the list or the view over it closes', (t) async {
+    for (final overList in [true, false]) {
+      await restartWithout(t, {
+        'Trip': [noteBox('n1', 'pack the tent')],
+        if (overList) 'Food': [noteBox('n2', 'buy the rice')],
+      });
+      await show(t);
+      final before = nb.currentId;
+      await openLine(t);
+      final shown = overList ? find.byKey(const ValueKey('kept-page-list')) : view;
+      expect(shown, findsOneWidget);
+      final f = await outsidePage(t);
+      expect(await openOutside(t, f.path), [before, 'aaaabbbbccccdddd']);
+      expect(shown, findsNothing, reason: overList ? 'the list' : 'the view');
+      expect(view, findsNothing);
+      await end(t);
+    }
+  });
+
+  testWidgets('22 a page of the folder that is back, opened from outside, is not followed by the kept one', (t) async {
+    await restartWithout(t, {
+      'Trip': [noteBox('n1', 'pack the tent')],
+      'Food': [noteBox('n2', 'buy the rice')],
+    });
+    await show(t);
+    final before = nb.currentId;
+    await openLine(t);
+    await t.tap(find.descendant(of: find.byKey(const ValueKey('kept-page-list')), matching: find.text('Trip')));
+    await settle(t);
+    expect(view, findsOneWidget);
+    // Just seen to be back: no frame has shown it yet.
+    await t.runAsync(() async {
+      await Directory(away()).rename(w.other.path);
+      await nb.checkFolders();
+    });
+    expect(view, findsOneWidget);
+    expect(await openOutside(t, w.pageFile(pages.last, w.other).path), [before, pages.last]);
+    expect(view, findsNothing);
+    await end(t);
+  });
+
+  testWidgets('23 a file from outside that can\'t be opened: the view stays and says so', (t) async {
+    await restartWithout(t, {
+      'Trip': [noteBox('n1', 'pack the tent')],
+    });
+    await show(t);
+    await openLine(t);
+    final told = <String>[];
+    final seen = await openOutside(t, '${w.root.path}/none.canvas', notify: told.add);
+    expect(seen, hasLength(1));
+    expect(view, findsOneWidget);
+    expect(shows("Noted can't find the file none.canvas."), findsOneWidget);
+    expect(told, isEmpty, reason: 'not under the view as well');
+    // It follows its folder again.
+    await t.runAsync(() async {
+      await Directory(away()).rename(w.other.path);
+      await nb.checkFolders();
+    });
+    await settle(t, 12);
+    expect(view, findsNothing);
+    expect(nb.currentId, pages.single);
+    await end(t);
+  });
+
+  testWidgets('24 the page under it changing or going away leaves the view open', (t) async {
+    await restartWithout(t, {
+      'Trip': [noteBox('n1', 'pack the tent')],
+    });
+    late String other;
+    await t.runAsync(() async => other = await nb.createPage());
+    await show(t);
+    expect(nb.currentId, other);
+    await openLine(t);
+    nb.current!.insertBox(noteBox('own', 'mine'));
+    await settle(t);
+    expect(view, findsOneWidget, reason: 'changed');
+    await t.runAsync(() => nb.delete(other));
+    await settle(t, 8);
+    expect(nb.currentId, isNot(other));
+    expect(view, findsOneWidget, reason: 'deleted');
     await close(t);
     await end(t);
   });
