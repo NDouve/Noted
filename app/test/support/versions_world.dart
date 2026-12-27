@@ -132,7 +132,7 @@ class VersionsDevice {
   final Duration saveDelay;
   final Duration leaveLimit;
   final Duration backoff;
-  final Duration copyRetire;
+  Duration copyRetire;
   List<String> readOnlyRoots = const [];
   late Notebook nb;
   late String page;

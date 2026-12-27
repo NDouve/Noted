@@ -146,6 +146,29 @@ void main() {
     });
   }
 
+  test('a repair waits while a merged conflict copy is still looked at (0183)', () async {
+    await d.leave();
+    await d.quit();
+    d.copyRetire = const Duration(hours: 1);
+    await d.start();
+    await d.leave();
+    final copy = File('${d.pages.path}${Platform.pathSeparator}${d.page}-DESKTOP-2.canvas')
+      ..writeAsStringSync(typedInto(newer, d.box, 'COPY'));
+    await d.nb.filesChanged([copy.path]);
+    await d.settle();
+    expect(d.texts(), contains('COPY'), reason: 'control: merged');
+    expect(d.nb.consumedCopiesForTest.values, [false], reason: 'control: looked at again');
+    await d.arrives(old);
+    await d.pass(_minute);
+    await d.check();
+    expect(d.texts(), ['OLD']);
+    await d.quit();
+    d.copyRetire = const Duration(milliseconds: 50);
+    await d.start();
+    await rest();
+    expect(d.texts(), containsAll(['COPY', 'OLD']));
+  });
+
   test('kept changes go into the file in the order they were made; what the page was saved as since stays', () async {
     await d.leave();
     await d.quit();
