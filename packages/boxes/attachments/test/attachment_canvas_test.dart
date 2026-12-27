@@ -688,14 +688,30 @@ void main() {
       };
       expect(ref!.isEmbedded, isTrue, reason: b.typeId);
     }
+    // Every file a box names is in the folder, whatever the box's revision.
+    void allThere() {
+      for (final b in boxes()) {
+        final ref = switch (data(b)) {
+          final ImageData d => d.ref,
+          final FileData d => d.ref,
+          _ => null,
+        };
+        expect(ref!.isEmbedded || contentHash(store.folder[ref.file]!) == ref.hash, isTrue, reason: ref.name);
+      }
+    }
+
+    final converted = c.page;
     c.undo();
-    expect(
-      writePage(c.page),
-      writePage(before),
-      reason: 'one undo restores both',
-    );
+    // One undo restores both.
+    expectPutBack(c.page, before, over: converted);
+    expect(store.folder, hasLength(2));
+    allThere();
+    final undone = c.page;
 
     c.redo();
+    expectPutBack(c.page, converted, over: undone);
+    expect(store.folder, hasLength(2), reason: 'embedding removes no file, so another undo finds them');
+    allThere();
     store.folder.clear();
     final back = await toFolder(t, store as PageFolderFakeStore);
     expect(back!.changed, 2);
@@ -797,7 +813,7 @@ void main() {
 
     testWidgets('a file removed after it was verified is stored again; boxes sharing it all convert, as one undo step', (t) async {
       await embedded(t, [IncomingFile('Plan.pdf', pdf), IncomingFile('Copy.pdf', pdf), IncomingFile('red.png', redPng)]);
-      final before = writePage(c.page);
+      final before = c.page;
       var removed = false;
       s.afterPutInPageFolder = (name) async {
         // Sync removes the verified PDF while the PNG is stored.
@@ -815,8 +831,15 @@ void main() {
       expect(r.skipped, isEmpty);
       expect(s.folder[pdfName], pdf);
       expect(boxes().where((b) => refOf(b).isEmbedded), isEmpty);
+      final converted = c.page;
       c.undo();
-      expect(writePage(c.page), before, reason: 'one undo restores every box');
+      // One undo restores every box.
+      expectPutBack(c.page, before, over: converted);
+      noLostCopy();
+      final undone = c.page;
+      c.redo();
+      expectPutBack(c.page, converted, over: undone);
+      noLostCopy();
     });
 
     testWidgets('a file replaced after it was verified, and still when stored again, keeps its boxes embedded and untouched; the others convert', (t) async {

@@ -10,11 +10,18 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart' show sha256;
 
 import '../json/raw_json.dart';
+import '../model/box_seal.dart' show SealedBoxError;
 import '../model/ids.dart';
 import '../model/page.dart';
 
 /// 128 bits of [text]'s hash, in hex.
-String hash128(String text) => sha256.convert(utf8.encode(text)).toString().substring(0, 32);
+String hash128(String text) {
+  hashedLength += text.length;
+  return sha256.convert(utf8.encode(text)).toString().substring(0, 32);
+}
+
+/// How much text [hash128] was given, for the tests of what a save costs.
+int hashedLength = 0;
 
 /// The hash of [b]'s content (0199): what `sameBoxContent` compares.
 String contentHash(BoxRecord b) =>
@@ -22,6 +29,58 @@ String contentHash(BoxRecord b) =>
 
 // A box is the same object from save to save until it changes.
 final Expando<String> _contentHashes = Expando('content hash');
+
+/// The hash of all of [n] as stored. A box's content goes in as its [contentHash],
+/// so that no text is hashed twice.
+String nodeHash(CanvasNode n) => _nodeHashes[n] ??= hash128(
+  n is BoxRecord
+      ? jsonEncode([
+          contentHash(n),
+          for (final (k, v) in n.fields.entries)
+            if (k != 'text' && k != 'noted') [k, v.text],
+          for (final (k, v) in n.noted.entries)
+            if (k != 'data') [k, v.text],
+        ])
+      : n.toRaw().text,
+);
+
+final Expando<String> _nodeHashes = Expando('node hash');
+
+/// Gives [to] the hashes known of [from], a node with the same text.
+void shareHashes(CanvasNode from, CanvasNode to) {
+  _nodeHashes[to] ??= _nodeHashes[from];
+  if (from is BoxRecord && to is BoxRecord) _contentHashes[to] ??= _contentHashes[from];
+}
+
+/// The later written of two versions of a box, the same one on every device. What a
+/// merge makes of the two names it as its base: who knows the base knows what came
+/// before it.
+BoxRecord laterOf(BoxRecord a, BoxRecord b) {
+  var order = (a.editedAt ?? 0).compareTo(b.editedAt ?? 0);
+  if (order == 0) order = (a.device ?? '').compareTo(b.device ?? '');
+  if (order == 0) order = (a.rev ?? '').compareTo(b.rev ?? '');
+  return order < 0 ? b : a;
+}
+
+/// The later of two times; null when neither is known.
+int? laterTime(int? a, int? b) => a == null || (b != null && b > a) ? b : a;
+
+/// [b], which isn't sealed, with these stamps in place of its own (null: none).
+BoxRecord withStamps(
+  BoxRecord b, {
+  required String? rev,
+  required String? baseRev,
+  required String? device,
+  required int? at,
+}) {
+  if (b.isSealed) throw SealedBoxError(b.id);
+  var noted = b.noted;
+  for (final (key, Object? value) in <(String, Object?)>[('rev', rev), ('baseRev', baseRev), ('device', device), ('at', at)]) {
+    noted = value == null ? noted.remove(key) : noted.set(key, RawJson.encode(value));
+  }
+  final fields = b.fields.set('noted', noted.toRaw());
+  return BoxRecord.tryRead(fields, fields.toRaw())!;
+}
 
 /// The revision of a box merged from the revisions [a] and [b], whose content has
 /// the hash [content]. A box names one revision it was made from; that it was made
@@ -71,11 +130,15 @@ RawObject mergeTop(RawObject base, RawObject mine, RawObject theirs) =>
 bool reciprocalBases(BoxRecord a, BoxRecord b) =>
     a.rev != null && b.rev != null && a.ancestorRev == b.rev && b.ancestorRev == a.rev;
 
-/// Whether [child] was edited directly from [parent], by their revisions.
+/// Whether [child] was edited directly from [parent], by their revisions, or made
+/// from it and another by a merge or a choice in a conflict ([mergedRev]).
 /// Never for a box based on its own revision ([BoxRecord.ancestorRev]), nor for
 /// two that name each other ([reciprocalBases]).
-bool directlyDescends(BoxRecord child, BoxRecord parent) =>
-    parent.rev != null && child.ancestorRev == parent.rev && !reciprocalBases(child, parent);
+bool directlyDescends(BoxRecord child, BoxRecord parent) {
+  final base = child.ancestorRev, rev = parent.rev;
+  if (rev == null || base == null || reciprocalBases(child, parent)) return false;
+  return base == rev || child.rev == mergedRev(base, rev, contentHash(child));
+}
 
 /// The sealed keep rule (task 6), for two versions of one box of which
 /// either is sealed: the version to keep is the one whose `rev` is its seal's

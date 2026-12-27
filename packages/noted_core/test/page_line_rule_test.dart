@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/merge/merge_rules.dart' as rules;
 
 import 'support/line_support.dart';
 
@@ -379,11 +380,106 @@ void main() {
         ]);
         expect(writePage(a.page), isNot(contains('secret')));
       }
-      // Edited from a plain version elsewhere.
-      final b = boxOf(plain);
-      a.take(reread(plain.replaceNode(edited(b, ['secret', 'e'], rev: 'e', at: 10 * minute))));
-      expect(writePage(a.page), isNot(contains('secret')));
-      expect('${a.line.toJson()}', isNot(contains('secret')));
+    });
+
+    test('an edit nobody here has seen, made from a plain version: shown, the encrypted one recorded in it', () {
+      for (final saved in [true, false]) {
+        for (final twice in [true, false]) {
+          a = Device(pageOf([para(['0'], rev: 'r0', at: 0)]))..save();
+          final v0 = a.saved('1');
+          a.put(cipher.withLayoutRestored(null, rev: 'k1', baseRev: a.box().rev));
+          if (saved) a.save();
+          if (twice) a.put(edited(a.box(), ['later ciphertext'], rev: 'k2', at: 10 * minute));
+          if (saved) a.save();
+          final kept = a.box();
+          final b = Device(v0, name: 'B')
+            ..save()
+            ..clock = 60 * minute;
+          final m = a.take(b.saved('B'));
+          final reason = 'saved $saved, twice $twice';
+          expect(m.conflictedIds, {'b'}, reason: reason);
+          expect(texts(a.page), [
+            ['0', '1', 'B'],
+            linesOf(kept),
+          ], reason: reason);
+          expect(a.box().conflicts.single.node, kept.toRaw(), reason: 'as stored');
+          a.save();
+          expect(b.take(a.file).page.node('b')!.toRaw(), a.box().toRaw(), reason: reason);
+          b.save();
+          expect(a.take(b.file).differs, isFalse, reason: reason);
+          // Settled to the encrypted one: no plain text stays.
+          a.page = keepOther(a.page, 'b');
+          a.save();
+          expect(a.forgot, isTrue);
+          expect('${a.line.toJson()}', isNot(contains('"B"')));
+          b.take(a.file);
+          expect(b.forgot, isTrue);
+          expect(texts(b.page), [linesOf(kept)]);
+          expect('${b.line.toJson()}', isNot(contains('"B"')));
+        }
+      }
+    });
+
+    test('the same plain text with a new layout: dropped too', () {
+      a
+        ..put(cipher.withLayoutRestored(null, rev: 'k1', baseRev: a.box().rev))
+        ..save();
+      final layout = RawJson.parse('{"col":0,"span":4,"order":"a"}');
+      a.take(reread(plain.replaceNode(boxOf(plain).withLayoutChange(layout, newRev: 'l'))));
+      expect(texts(a.page), [
+        ['ciphertext'],
+      ]);
+      expect(a.box().rawLayout, layout, reason: 'control');
+    });
+
+    test('the plain version recorded in the encrypted one, chosen elsewhere: taken, with no conflict', () {
+      final noted = para(['noted'], rev: 'n', at: 2);
+      a = Device(pageOf([cipher.withConflict(BoxConflict.other(node: noted.toRaw(), at: 3))]))..save();
+      final chosen = para(['noted'], rev: 'n2', at: 9 * minute).withLayoutRestored(null, rev: 'n2', baseRev: 'unseen');
+      expect(a.take(pageOf([chosen])).conflictedIds, isEmpty);
+      expect(texts(a.page), [
+        ['noted'],
+      ]);
+    });
+
+    test('what is here stays, also when it reads as an earlier version did', () {
+      a.clock = 60 * minute;
+      a.put(edited(a.box(), ['0'], rev: 'back', at: 60 * minute));
+      a.save();
+      a.take(reread(plain.replaceNode(cipher)));
+      expect(texts(a.page), [
+        ['0'],
+        ['ciphertext'],
+      ]);
+    });
+
+    test('text that the encrypted version was not made from, with a new layout: shown, the encrypted one recorded', () {
+      final other = para(['other'], rev: 'o1', at: 2 * minute);
+      a
+        ..put(a.box().withConflict(BoxConflict.other(node: other.toRaw(), at: 3)))
+        ..save();
+      final secret = a.box().withoutConflicts();
+      a.take(pageOf([cipher.withLayoutRestored(null, rev: 'k1', baseRev: 'o1')]));
+      expect(texts(a.page), [
+        ['ciphertext'],
+      ], reason: 'control');
+      final layout = RawJson.parse('{"col":0,"span":4,"order":"a"}');
+      a.take(pageOf([secret.withLayoutChange(layout, newRev: 'l')]));
+      expect(texts(a.page), [
+        ['0', 'secret'],
+        ['ciphertext'],
+      ]);
+    });
+
+    test('made plain again elsewhere: taken, with no conflict', () {
+      a
+        ..put(cipher.withLayoutRestored(null, rev: 'k1', baseRev: a.box().rev))
+        ..save();
+      final m = a.take(reread(a.file.replaceNode(edited(a.box(), ['plain'], rev: 'p', at: 10 * minute, type: 'x.none'))));
+      expect(m.conflictedIds, isEmpty);
+      expect(texts(a.page), [
+        ['plain'],
+      ]);
     });
 
     test('encrypted elsewhere: the plain bytes are forgotten, and the older ones not recorded', () {
@@ -392,11 +488,17 @@ void main() {
       expect('${a.line.toJson()}', isNot(contains('secret')));
       a.take(plain);
       expect(writePage(a.page), isNot(contains('secret')));
-      // With a time before ours: ours is not recorded under it.
+    });
+
+    test('encrypted elsewhere well before an edit here: the edit stays, the encrypted one recorded in it', () {
       a = Device(plain)..clock = 60 * minute;
-      a.saved('secret 2');
-      a.take(reread(plain.replaceNode(cipher)));
-      expect(writePage(a.page), isNot(contains('secret')));
+      a.saved('later');
+      final m = a.take(reread(plain.replaceNode(cipher)));
+      expect(m.conflictedIds, {'b'});
+      expect(texts(a.page), [
+        ['0', 'secret', 'later'],
+        ['ciphertext'],
+      ]);
     });
 
     test('an older encrypted version is recorded, as stored', () {
@@ -520,6 +622,214 @@ void main() {
         });
       });
     }
+  });
+
+  group('a copy that Place both made', () {
+    // A and B edit box b, and A places both; box c is elsewhere on the page.
+    (Device, Device, String) placed({String type = 'x.none'}) {
+      final first = pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'c', rev: 'c0', at: 0)]);
+      final a = Device(first)..save(), b = Device(first, name: 'B')..save();
+      a.saved('fromA');
+      a.take(b.saved('fromB'));
+      a.save();
+      a.page = placeBoth(a.page, 'b');
+      a.save();
+      return (a, b, a.page.nodes[1].id);
+    }
+
+    test('a file from before the choice, with something new in it: the copy stays, unmarked', () {
+      for (final typed in [true, false]) {
+        final (a, b, copy) = placed();
+        if (typed) {
+          a.type('more of it', id: copy);
+          a.save();
+        }
+        final m = a.take(b.saved('new', id: 'c'));
+        expect(m.conflictedIds, isEmpty);
+        expect(texts(a.page), [
+          ['0', 'fromA'],
+        ]);
+        expect(texts(a.page, copy), [
+          ['0', 'fromB', if (typed) 'more of it'],
+        ]);
+        expect(texts(a.page, 'c'), [
+          ['z', 'new'],
+        ]);
+        b.take(a.save());
+        expect(writePage(b.page), writePage(a.page));
+      }
+    });
+
+    test('also when it shows the version that was kept', () {
+      final (a, _, copy) = placed();
+      final c = Device(pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'c', rev: 'c0', at: 0)]), name: 'C')..save();
+      c.put(edited(c.box(), ['0', 'fromA'], rev: 'A0', at: minute));
+      c.save();
+      a.take(c.saved('new', id: 'c'));
+      expect(texts(a.page, copy), [
+        ['0', 'fromB'],
+      ]);
+    });
+
+    test('also when the choice was never saved by itself, or the other one was typed on', () {
+      for (final typedThere in [false, true]) {
+        final first = pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'c', rev: 'c0', at: 0)]);
+        final a = Device(first)..save(), b = Device(first, name: 'B')..save();
+        a.saved('fromA');
+        b.saved('first');
+        b.saved('fromB');
+        a.put(a.box().withConflict(BoxConflict.other(node: b.box().toRaw(), at: 5)));
+        a.save();
+        a.page = placeBoth(a.page, 'b');
+        final copy = a.page.nodes[1].id;
+        if (!typedThere) a.type('typed');
+        a.save();
+        if (typedThere) b.type('on it');
+        a.take(b.saved('new', id: 'c'));
+        expect(texts(a.page, copy), [
+          ['0', 'first', 'fromB'],
+        ], reason: 'typed there $typedThere');
+      }
+    });
+
+    test('deleted by a device that saw the choice: deleted', () {
+      final (a, b, copy) = placed();
+      b.take(a.file);
+      a.saved('later');
+      b.page = b.page.removeNode(copy);
+      a.take(b.saved('new', id: 'c'));
+      expect(a.page.node(copy), isNull);
+      expect(linesOf(a.box()), ['0', 'fromA', 'later']);
+    });
+
+    test('another box that such a file lacks: deleted, as before', () {
+      final (a, b, _) = placed();
+      a.page = a.page.insertNode(para(['d'], id: 'd', rev: 'd0', at: 0));
+      a.save();
+      a.take(b.saved('new', id: 'c'));
+      expect(a.page.node('d'), isNull);
+    });
+  });
+
+  test('an earlier version back in a box deleted here and not saved: the newer one is still the newer', () {
+    final a = Device(pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'c', rev: 'c0', at: 0)]));
+    final older = a.save(), newer = a.saved('1');
+    a.page = a.page.removeNode('b');
+    a.take(older);
+    expect(texts(a.page).first, ['0'], reason: 'control');
+    a.save();
+    a.take(newer);
+    expect(texts(a.page).first, ['0', '1']);
+  });
+
+  test('an earlier version shown again by a file: a version made from it is the newer one here too', () {
+    final first = pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'c', rev: 'c0', at: 0)]);
+    final a = Device(first)..save(), b = Device(first, name: 'B')..save();
+    final earlier = a.saved('1');
+    b.take(earlier);
+    final typed = a.saved('2');
+    a.put(a.box().withConflict(BoxConflict.other(node: boxOf(earlier).toRaw(), at: 5)));
+    a.save();
+    a.take(b.saved('y', id: 'c'));
+    expect(texts(a.page).first, ['0', '1'], reason: 'control');
+    a.take(b.file.replaceNode(boxOf(typed)));
+    expect(texts(a.page).first, ['0', '1', '2']);
+  });
+
+  group('choices made without knowing of each other, or of all here', () {
+    test('an earlier text chosen again by someone who had more than is known here: taken', () {
+      final p0 = pageOf([para(['0'], rev: 'r0', at: 0)]);
+      BoxRecord chosen(int at) {
+        final text = para(['0'], rev: '', at: at);
+        return text.withLayoutRestored(null, rev: rules.mergedRev('u', 'A0', rules.contentHash(text)), baseRev: 'A0');
+      }
+
+      for (final (at, taken) in [(2 * minute, true), (minute, false)]) {
+        final a = Device(p0)..save();
+        a.saved('1');
+        a.saved('2');
+        a.take(pageOf([chosen(at)]));
+        expect(texts(a.page), [
+          if (!taken) ['0', '1', '2'],
+          ['0'],
+        ], reason: 'at $at');
+      }
+    });
+
+    test('the opposite choice: no merge of the same two, so it is taken as before', () {
+      final x = para(['x'], rev: 'x', at: 1), y = para(['y'], rev: 'y', at: 2);
+      final page = pageOf([x.withConflict(BoxConflict.other(node: y.toRaw(), at: 3))]);
+      for (final (mine, theirs, text) in [(keepMine, keepOther, 'y'), (keepOther, keepMine, 'x')]) {
+        final a = Device(page)..save();
+        a.page = mine(a.page, 'b');
+        a.save();
+        a.take(theirs(page, 'b'));
+        expect(texts(a.page), [
+          [text],
+        ]);
+      }
+    });
+  });
+
+  group('what a save and a merge hash', () {
+    // 100 boxes of about 10 kB; the first is typed in.
+    final text = 'lorem ipsum ' * 800;
+    final first = pageOf([for (var i = 0; i < 100; i++) para([text, '$i'], id: 'b$i', rev: 'r$i', at: 0)]);
+    late Device a;
+    late NotedPage was, next;
+    int hashed(void Function() f) {
+      final before = rules.hashedLength;
+      f();
+      return rules.hashedLength - before;
+    }
+
+    // What one box takes: its text is in the data and in the saved text.
+    final box = boxOf(first, 'b0').toRaw().text.length;
+    final small = box ~/ 4;
+    setUp(() {
+      a = Device(first);
+      a.line.saved(first, first, at: 1);
+      was = a.page;
+      a.type('typed', id: 'b0');
+      next = a.page;
+    });
+
+    test('a save: the boxes that changed, once each', () {
+      expect(hashed(() => a.line.saved(was, next, at: 2)), inInclusiveRange(box ~/ 2, box + small));
+      expect(hashed(() => a.line.saved(next, next, at: 3)), lessThan(small));
+    });
+
+    test('a file with one older box: that box once, and nothing again when it is taken', () {
+      a.line.saved(was, next, at: 2);
+      final file = reread(first);
+      late LineMerge m;
+      expect(hashed(() => m = a.line.merge(next, next, file, a.codecs, theirsTime: 7)), lessThan(box + small));
+      expect(linesOf(boxOf(m.page, 'b0')), contains('typed'), reason: 'control');
+      // The box with the older one recorded in it.
+      expect(hashed(() => a.line.took(m, at: 9)), lessThan(3 * box + small));
+    });
+
+    test('a file with every box older: the file once', () {
+      final all = pageOf([for (final n in first.nodes) edited(n as BoxRecord, ['new'], rev: '${n.rev}n', at: 5)]);
+      a.line = PageLine()
+        ..saved(first, first, at: 1)
+        ..saved(first, all, at: 2);
+      expect(hashed(() => a.line.merge(all, all, reread(first), a.codecs, theirsTime: 7)), lessThan(100 * box + 40 * small));
+    });
+
+    test('an unknown version of a box with a long line: a few of its versions', () {
+      var p = pageOf([para(['0'], rev: 'v0', at: 0)]);
+      final line = PageLine()..saved(p, p, at: 0);
+      for (var i = 1; i <= 500; i++) {
+        final n = p.replaceNode(edited(boxOf(p), ['$i'], rev: 'v$i', at: i));
+        line.saved(p, n, at: i);
+        p = n;
+      }
+      final file = pageOf([edited(edited(boxOf(p), ['u'], rev: 'u', at: 600), ['w'], rev: 'w', at: 700)]);
+      late LineMerge m;
+      expect(hashed(() => m = line.merge(p, p, file, a.codecs, theirsTime: 7)), lessThan(6000));
+      expect(hashed(() => line.took(m, at: 701)), lessThan(6000));
+    });
   });
 
   group('what joins the line', () {

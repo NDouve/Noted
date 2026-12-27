@@ -19,7 +19,7 @@ void main() {
   final page = pageOf([over(x, y)]);
 
   group('settling', () {
-    test('each choice gives a new revision made from the one replaced', () {
+    test('each choice gives a new revision made from the version kept, as late as the later of the two', () {
       for (final (name, settle, text) in [
         ('keepMine', keepMine, 'x'),
         ('keepOther', keepOther, 'y'),
@@ -28,7 +28,7 @@ void main() {
         final b = boxOf(settle(page, 'b'));
         expect(linesOf(b), [text], reason: name);
         expect(b.rev, isNot(anyOf('x', 'y')), reason: name);
-        expect(b.baseRev, 'x', reason: name);
+        expect((b.baseRev, b.editedAt), (text, 2), reason: name);
         expect(boxOf(settle(reread(page), 'b')).rev, b.rev, reason: '$name, on another device');
       }
       final copy = placeBoth(page, 'b').nodes.last as BoxRecord;
@@ -42,21 +42,150 @@ void main() {
       expect(boxOf(keepMine(page, 'b')).rev, isNot(boxOf(keepOther(page, 'b')).rev));
     });
 
-    test('the same choice made over two versions: every device ends with the same box', () {
-      final here = keepMine(page, 'b'), there = keepOther(pageOf([over(y, x)]), 'b');
-      expect(boxOf(here).baseRev, isNot(boxOf(there).baseRev), reason: 'control');
-      final a = mergePage(here, here, there, CodecRegistry(), theirsTime: 9);
-      final b = mergePage(there, there, here, CodecRegistry(), theirsTime: 9);
-      expect(writePage(a.page), writePage(b.page));
-      expect(a.conflictedIds, isEmpty);
+    test('the same choice, whichever button makes it: the same file on every device', () {
+      final there = pageOf([over(y, x)]);
+      expect(writePage(keepMine(page, 'b')), writePage(keepOther(there, 'b')));
+      expect(writePage(keepOther(page, 'b')), writePage(keepMine(there, 'b')));
+      // Another device's name, and settled at another time.
+      expect(
+        writePage(keepMine(page, 'b', device: 'A', at: 50)),
+        writePage(keepOther(there, 'b', device: 'B', at: 70)),
+      );
     });
 
-    test('one version stamped with two times: every device ends with the same box', () {
-      final m = pageOf([para(['x'], rev: 'x', at: 1)]), t = pageOf([para(['x'], rev: 'x')]);
-      final a = mergePage(m, m, t, CodecRegistry(), theirsTime: 9);
-      final b = mergePage(t, t, m, CodecRegistry(), theirsTime: 9);
-      expect(writePage(a.page), writePage(b.page));
-      expect(boxOf(a.page).editedAt, 1);
+    test('also when the settings of the two are merged into it', () {
+      final codec = const _Set();
+      BoxRecord set(String text, String revoked, int at) => BoxRecord.create(
+        id: 'b',
+        typeId: 'x.set',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 1, 1),
+        data: RawJson.encode({
+          't': text,
+          's': {
+            'v': 1,
+            'access': {'codes': <Object?>[], 'revoked': [revoked]},
+          },
+        }),
+        snapshotText: text,
+        rev: text,
+        at: at,
+      );
+      final x = set('x', 'one', 1), y = set('y', 'two', 2);
+      final here = keepMine(pageOf([over(x, y)]), 'b', codec: codec, device: 'A', at: 50);
+      expect('${boxOf(here).data!.decode()}', contains('[one, two]'), reason: 'control');
+      expect(writePage(here), writePage(keepOther(pageOf([over(y, x)]), 'b', codec: codec, device: 'B', at: 70)));
+    });
+
+    test('one version with other stamps: the file\'s, and nothing left to save', () {
+      final one = pageOf([para(['x'], rev: 'x', at: 1)]);
+      final versions = [
+        one,
+        pageOf([para(['x'], rev: 'x')]),
+        pageOf([para(['x'], rev: 'x', at: 3)]),
+        pageOf([para(['x'], rev: 'x', at: 1).withLayoutRestored(null, rev: 'x', baseRev: 'q')]),
+      ];
+      for (final m in versions) {
+        for (final t in versions) {
+          for (final b in [m, pageOf([para(['0'], rev: '0')])]) {
+            expect(writePage(mergePage(b, m, t, CodecRegistry(), theirsTime: 9).page), writePage(t));
+          }
+        }
+      }
+    });
+
+    test('the same edit in a file without its revision: ours stays', () {
+      final m = pageOf([para(['x'], rev: 'x', at: 1)]);
+      final t = pageOf([para(['x'], rev: 'x', at: 3).withLayoutRestored(null, rev: null, baseRev: null)]);
+      expect(boxOf(mergePage(pageOf([para(['0'], rev: '0')]), m, t, CodecRegistry(), theirsTime: 9).page).rev, 'x');
+    });
+
+    test('made on two updated devices while a third has an older build: it ends', () {
+      // The older build's choice keeps the version's own revision and stamps, and of
+      // one version with two stamps it keeps its own.
+      NotedPage older(NotedPage file, NotedPage arrives) {
+        final m = boxOf(file), t = boxOf(arrives);
+        return sameBoxVersion(m, t) ? file : arrives;
+      }
+
+      final there = pageOf([over(y, x)]);
+      final asOlder = pageOf([
+        para(['x'], rev: boxOf(keepMine(page, 'b')).rev!, at: 1).withLayoutRestored(null, rev: boxOf(keepMine(page, 'b')).rev, baseRev: 'x'),
+      ]);
+      for (var old in [asOlder, pageOf([x]), keepMine(page, 'b')]) {
+        final a = Device(page)..save(), b = Device(there, name: 'B')..save();
+        a.page = keepMine(a.page, 'b');
+        b.page = keepOther(b.page, 'b');
+        var last = a.save();
+        b.save();
+        var saves = 0;
+        for (var before = ''; before != writePage(last);) {
+          before = writePage(last);
+          for (final d in [b, a]) {
+            d.take(last);
+            if (writePage(d.page) != writePage(d.file)) {
+              last = d.save();
+              saves++;
+            }
+          }
+          old = older(old, last);
+          if (writePage(old) != writePage(last)) {
+            last = old;
+            saves++;
+          }
+          expect(saves, lessThan(6));
+        }
+        expect({for (final p in [a.page, b.page, old]) writePage(p)}, hasLength(1));
+      }
+    });
+
+    test('a device that knows only one of the two versions takes the settled one', () {
+      final there = pageOf([over(y, x)]);
+      for (final settled in [
+        keepMine(page, 'b'),
+        keepOther(page, 'b'),
+        keepMine(there, 'b'),
+        keepOther(there, 'b'),
+      ]) {
+        for (final only in [x, y]) {
+          for (final minutes in [0, 60]) {
+            final d = Device(pageOf([only]))..save();
+            d.clock = minutes * minute;
+            final m = d.take(settled);
+            expect(m.conflictedIds, isEmpty);
+            expect(writePage(d.page), writePage(settled));
+          }
+        }
+      }
+    });
+
+    test('settled twice, or undone, before another device sees it: no conflict there', () {
+      final z = para(['z'], rev: 'z', at: 0);
+      final late = para(['x'], rev: 'x', at: 60 * minute);
+      final first = pageOf([over(over(late, para(['y'], rev: 'y', at: 0)), z)]);
+      final a = Device(first)..save(), b = Device(first, name: 'B')..save();
+      for (var i = 0; i < 2; i++) {
+        a.page = keepOther(a.page, 'b', conflict: a.box().conflicts.first);
+        a.save();
+      }
+      expect(texts(a.page), [
+        ['z'],
+      ], reason: 'control');
+      expect(b.take(a.file).conflictedIds, isEmpty);
+      expect(writePage(b.page), writePage(a.page));
+
+      final c = Device(pageOf([para(['v'], rev: 'v', at: 0)]))..save(), d = Device(c.file, name: 'D')..save();
+      final before = c.box();
+      c.clock = 70 * minute;
+      d.take(c.saved('1'));
+      c.saved('2');
+      c.page = (PageHistory()..record(PageChange.replaced(before))).undo(c.page, c.codecs).page!;
+      expect(c.box().editedAt, 72 * minute);
+      c.put(c.box().withLayoutChange(RawJson.parse('{"col":0,"span":4,"order":"a"}'), newRev: 'l'));
+      expect(c.box().editedAt, 72 * minute, reason: 'a layout keeps it');
+      c.save();
+      expect(d.take(c.file).conflictedIds, isEmpty);
+      expect(writePage(d.page), writePage(c.page));
     });
 
     test('a sealed box, one without a revision and a kept deletion keep theirs', () {
@@ -93,7 +222,7 @@ void main() {
 
     test('with the settings of now: made from the version replaced, not from one never saved', () {
       final codecs = CodecRegistry()..register(const _Set());
-      BoxRecord set(String text, String settings, String rev) => BoxRecord.create(
+      BoxRecord set(String text, String settings, String rev, int at) => BoxRecord.create(
         id: 'b',
         typeId: 'x.set',
         dataVersion: 1,
@@ -101,12 +230,13 @@ void main() {
         data: RawJson.encode({'t': text, 's': settings}),
         snapshotText: text,
         rev: rev,
+        at: at,
       );
       final h = PageHistory(settings: CodecBoxSettingsGraft(codecs))
-        ..record(PageChange.replaced(set('old', 'code', 'r1')));
-      final b = boxOf(h.undo(pageOf([set('new', 'revoked', 'r2')]), codecs).page!);
+        ..record(PageChange.replaced(set('old', 'code', 'r1', 5)));
+      final b = boxOf(h.undo(pageOf([set('new', 'revoked', 'r2', 9)]), codecs).page!);
       expect(b.data!.decode(), {'t': 'old', 's': 'revoked'});
-      expect(b.baseRev, 'r2');
+      expect((b.baseRev, b.editedAt), ('r2', 9));
     });
   });
 
@@ -220,13 +350,18 @@ void main() {
 
     test('the re-check of a merged copy (0183): the chosen version holds it', () {
       expect(consumedCopyHeld(chosen, copy, topOfChain: true), isNull);
-      expect(consumedCopyHeld(keepMine(page, 'b'), copy, topOfChain: true), isNotNull, reason: 'control');
+      expect(consumedCopyHeld(keepMine(page, 'b'), copy, topOfChain: true), isNotNull, reason: 'it was not chosen');
+      expect(consumedCopyHeld(placeBoth(page, 'b'), copy, topOfChain: true), isNull, reason: 'in the box beside it');
+      expect(consumedCopyHeld(pageOf([boxOf(placeBoth(page, 'b'))]), copy, topOfChain: true), isNotNull, reason: 'that box is gone');
+      expect(consumedCopyHeld(pageOf([x]), copy, topOfChain: true), isNotNull, reason: 'control');
     });
 
     test('a version taken from the recorded ones is no edit of its own (0183)', () {
       expect(nextOwnEnd(copied: y, end: null, from: over(y, x), to: boxOf(keepOther(pageOf([over(y, x)]), 'b'))), isNull);
       final edit = edited(over(y, x), ['y', 'more'], rev: 'z');
       expect(nextOwnEnd(copied: y, end: null, from: over(y, x), to: edit), same(edit), reason: 'control');
+      final kept = boxOf(keepMine(pageOf([over(edit, x)]), 'b'));
+      expect(nextOwnEnd(copied: y, end: edit, from: over(edit, x), to: kept), same(kept), reason: 'its own was kept');
     });
 
     test('a merge of the page on both sides: no conflict, and nothing left to save', () {
@@ -276,7 +411,26 @@ void main() {
       final other = boxOf(mergePage(base, b, a, codecs, theirsTime: 9).page);
       expect(again.rev, one.rev);
       expect(other.rev, isNot(one.rev), reason: 'its text is in another order');
-      expect((one.baseRev, other.baseRev), ('ra', 'rb'));
+      expect((one.baseRev, other.baseRev), ('rb', 'rb'), reason: 'the later, whichever side it is on');
+      for (final m in [one, other]) {
+        // The one it names. By its revision alone the other can't be told from one
+        // a choice was made against.
+        expect(consumedCopyHeld(pageOf([m]), b, topOfChain: true), isNull);
+        expect(consumedCopyHeld(pageOf([m]), a, topOfChain: true), isNotNull);
+        expect(consumedCopyHeld(pageOf([m]), pageOf([p(['q'], 'rq')]), topOfChain: true), isNotNull, reason: 'control');
+      }
+    });
+
+    test('the same text merged on two devices: the same file, stamps too', () {
+      BoxRecord by(BoxRecord b, List<String> text, String rev, String device, int at) => b.withContent(
+        data: RawJson.encode(text), dataVersion: 1, snapshotText: text.join('\n'), newRev: rev, device: device, at: at,
+      );
+      final base = pageOf([p(['0', '1'], 'r0')]);
+      // One takes a paragraph out and the other adds one: either way round it reads alike.
+      final a = pageOf([by(boxOf(base), ['0'], 'ra', 'A', 5)]), b = pageOf([by(boxOf(base), ['0', '1', 'b'], 'rb', 'B', 3)]);
+      final here = mergePage(base, a, b, codecs, theirsTime: 9).page, there = mergePage(base, b, a, codecs, theirsTime: 9).page;
+      expect(writePage(here), writePage(there));
+      expect((boxOf(here).device, boxOf(here).editedAt), ('A', 5));
     });
 
     test('the other device takes it, though it names only the version of the first', () {

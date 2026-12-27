@@ -42,6 +42,19 @@ List<String> _lines(BoxRecord r) => [
     [for (final op in ((b as Map)['data'] as Map)['delta'] as List) (op as Map)['insert']].join(),
 ];
 
+/// Expects [now], a box that a step was undone in, to be [was] byte for byte but for
+/// its stamps: a new revision, made from the version undone, [over], and as late as
+/// the later of the two (0315).
+void expectBoxBack(BoxRecord now, BoxRecord was, {required BoxRecord over}) {
+  expect(now.rev, isNot(anyOf(isNull, was.rev, over.rev)));
+  expect(now.baseRev, over.rev);
+  final times = [?was.editedAt, ?over.editedAt]..sort();
+  expect(now.editedAt, times.lastOrNull);
+  var noted = was.noted.set('rev', now.noted['rev']!).set('baseRev', now.noted['baseRev']!);
+  if (now.noted['at'] case final at?) noted = noted.set('at', at);
+  expect(now.toRaw().text, was.fields.set('noted', noted.toRaw()).toRaw().text);
+}
+
 void main() {
   late CanvasController c;
   late List<NotedPage> saved;
@@ -152,7 +165,7 @@ void main() {
       final both = '${_lines(mine)} ${others()}';
       expect(mine.data, isNot(theirs.data));
       await press(t);
-      expect(live().withBounds(theirs.bounds).toRaw(), theirs.toRaw());
+      expectBoxBack(live().withBounds(theirs.bounds), theirs, over: mine);
       expect(ed(t).document.root.children.first.delta!.toPlainText(), _lines(theirs).first);
       await press(t, redo: true);
       expect('${_lines(live())} ${others()}', both);

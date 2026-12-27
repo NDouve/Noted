@@ -146,4 +146,191 @@ void main() {
       ..repair(v1, a.codecs, fileTime: 9);
     expect(jsonEncode(a.line.toJson()), before);
   });
+
+  group('set aside', () {
+    List<String?> aside(PageLine line) => [for (final x in line.setAside) x.node.rev];
+
+    // A page whose box records [other], saved here; then the file without it.
+    BoxRecord dropRecord(BoxRecord other) {
+      final bare = reread(a.file.replaceNode(boxOf(a.file).withoutConflicts()));
+      a.put(a.box().withConflict(BoxConflict.other(node: other.toRaw(), at: 5)));
+      a.save();
+      a.clock += minute;
+      a.take(bare);
+      expect(a.box().isConflicted, isFalse, reason: 'control');
+      return other;
+    }
+
+    test('a recorded version that goes with an arriving file, byte for byte', () {
+      final other = dropRecord(
+        para(['x'], rev: 'x', at: 7).withLayoutRestored(RawJson.parse('{ "col": 0,  "odd":[1] }'), rev: 'x', baseRev: null),
+      );
+      final x = a.line.setAside.single;
+      expect((x.boxId, x.rev, x.editedAt, x.device, x.replacedAt), ('b', 'x', 7, null, a.clock));
+      expect(x.node.toRaw(), other.toRaw());
+      expect(past(a.line), isEmpty, reason: 'it tells nothing of the order');
+      expect(() => a.line.setAside.clear(), throwsUnsupportedError);
+      expect(stored(a.line).setAside.single.node.toRaw(), other.toRaw());
+      expect(jsonEncode(stored(a.line).toJson()), jsonEncode(a.line.toJson()));
+    });
+
+    test('a recorded version without a revision, or sealed', () {
+      dropRecord(para(['x'], rev: 'x').withLayoutRestored(null, rev: null, baseRev: null));
+      dropRecord(para(['y'], rev: 'y').withSeal(BoxSeal(rev: 'y', at: 1, by: 'user')));
+      expect([for (final x in stored(a.line).setAside) linesOf(x.node)], [
+        ['x'],
+        ['y'],
+      ]);
+    });
+
+    test('a line that starts again: all it held', () {
+      a.saved('1');
+      final at = a.clock;
+      a.saved('2');
+      a.clock += minute;
+      // From elsewhere, and not the later one.
+      a.take(reread(a.file.replaceNode(para(['u'], rev: 'u', at: a.box().editedAt! - 1))));
+      expect(linesOf(a.box()), ['u'], reason: 'control');
+      expect(past(a.line), isEmpty, reason: 'control');
+      expect(aside(a.line), ['r0', 'A0', 'A1']);
+      expect([for (final x in a.line.setAside) x.replacedAt], [at, at + minute, a.clock]);
+    });
+
+    test('a version with others recorded in it: each apart', () {
+      a.put(a.box().withConflict(BoxConflict.other(node: para(['x'], rev: 'x', at: 7).toRaw(), at: 5)));
+      a.save();
+      a.take(reread(a.file.replaceNode(para(['u'], rev: 'u', at: -1))));
+      expect(linesOf(a.box()), ['u'], reason: 'control');
+      expect(aside(a.line), unorderedEquals(['r0', 'x']));
+      expect([for (final x in a.line.setAside) x.node.isConflicted], [false, false]);
+    });
+
+    test('a file with a version set aside is no old file: a box it lacks is deleted', () {
+      final v1 = a.saved('1');
+      a.take(reread(a.file.replaceNode(para(['u'], rev: 'u', at: -1))));
+      a.page = a.page.insertNode(para(['c'], id: 'c', rev: 'c0'));
+      a.save();
+      expect(aside(a.line), contains('A0'), reason: 'control');
+      expect(a.line.merge(a.file, a.page, v1, a.codecs, theirsTime: 9).page.node('c'), isNull);
+    });
+
+    test('leaves the list for the page, a record or the line; never there twice', () {
+      final x = dropRecord(para(['x'], rev: 'x', at: 7));
+      a.put(a.box().withConflict(BoxConflict.other(node: x.toRaw(), at: 5)));
+      a.save();
+      expect(aside(a.line), isEmpty, reason: 'recorded again');
+      dropRecord(x);
+      dropRecord(x);
+      expect(aside(a.line), ['x']);
+      a.put(x);
+      a.save();
+      expect(aside(a.line), isEmpty, reason: 'on the page');
+      a.saved('later');
+      expect([for (final p in past(a.line)) p['rev']], contains('x'));
+      expect(aside(a.line), isEmpty, reason: 'in the line');
+    });
+
+    test('30 days, and as many of a box as the line has, counted apart', () {
+      for (var i = 0; i < 12; i++) {
+        a.saved('$i');
+      }
+      for (var i = 0; i < 12; i++) {
+        dropRecord(para(['x$i'], rev: 'x$i'));
+      }
+      expect(withBytes(a.line), PageLine.bytesLimit);
+      expect(aside(a.line), [for (var i = 4; i < 12; i++) 'x$i']);
+      final first = a.line.setAside.first.replacedAt;
+      a.line.prune(first + 30 * day);
+      expect(aside(a.line).first, 'x4');
+      a.line.prune(first + 30 * day + 1);
+      expect(aside(a.line).first, 'x5');
+    });
+
+    test('1 MB with the line: the ones set aside go first, the oldest of them before', () {
+      final big = 'x' * (PageLine.pageBytesLimit ~/ 7); // each version has it twice
+      a.saved(big);
+      a.put(edited(a.box(), ['short'], rev: 's1'));
+      a.save();
+      expect(withBytes(a.line), 2, reason: 'control');
+      for (var i = 0; i < 3; i++) {
+        dropRecord(para([big, '$i'], rev: 'x$i'));
+      }
+      expect(aside(a.line), ['x1', 'x2']);
+      for (final c in ['1', '2', '3']) {
+        a.put(edited(a.box(), [big, c], rev: 'b$c'));
+        a.save();
+      }
+      a.saved('end');
+      expect(aside(a.line), isEmpty);
+      expect([
+        for (final x in past(a.line))
+          if (x.containsKey('node')) x['rev'],
+      ], ['s1', 'b1', 'b2', 'b3'], reason: 'then the oldest of the line');
+    });
+
+    test('deleted, sealed or encrypted: gone at once, and told', () {
+      final cipher = para(['cipher'], type: 'noted.encrypted', rev: 'k0');
+      for (final (name, change) in [
+        ('deleted', () => a.page = a.page.removeNode('b')),
+        ('sealed', () => a.put(a.box().withSeal(BoxSeal(rev: a.box().rev, at: 1, by: 'user')))),
+        ('encrypted', () => a.put(cipher.withLayoutRestored(null, rev: 'k1', baseRev: a.box().rev))),
+      ]) {
+        a = Device(pageOf([para(['0'], rev: 'r0', at: 0)]))..save();
+        dropRecord(para(['secret'], rev: 'x'));
+        expect(aside(a.line), ['x'], reason: 'control');
+        change();
+        a.save();
+        expect(a.forgot, isTrue, reason: name);
+        expect(a.line.setAside, isEmpty, reason: name);
+        expect('${a.line.toJson()}', isNot(contains('secret')), reason: name);
+        a.save();
+        expect(a.forgot, isFalse, reason: '$name: once');
+      }
+      // What a sealed box still records is on its page.
+      a = Device(pageOf([para(['0'], rev: 'r0').withSeal(BoxSeal(rev: 'r0', at: 1, by: 'user'))]))..save();
+      a.put(a.box().withConflict(BoxConflict.other(node: para(['x'], rev: 'x').toRaw(), at: 5)));
+      for (var i = 0; i < 2; i++) {
+        a.save();
+        expect(a.forgot, isFalse);
+      }
+    });
+
+    test('encrypted elsewhere, not made from ours: no plain text is set aside, and it is told', () {
+      a.saved('secret');
+      a.take(reread(a.file.replaceNode(para(['cipher'], type: 'noted.encrypted', rev: 'k', at: a.box().editedAt! - 1))));
+      expect(linesOf(a.box()), ['cipher'], reason: 'control');
+      expect(a.forgot, isTrue);
+      expect('${a.line.toJson()}', isNot(contains('secret')));
+    });
+
+    test('an encrypted version is set aside as stored', () {
+      a = Device(pageOf([para(['c0'], type: 'noted.encrypted', rev: 'r0', at: 0)]))..save();
+      final other = dropRecord(para(['c1'], type: 'noted.encrypted', rev: 'x'));
+      expect(a.line.setAside.single.node.toRaw(), other.toRaw());
+    });
+
+    test('a store without the list reads; a damaged list does not', () {
+      dropRecord(para(['x'], rev: 'x'));
+      final good = jsonEncode(a.line.toJson());
+      Object? changed(void Function(Map<String, Object?> o) f) {
+        final o = jsonDecode(good) as Map<String, Object?>;
+        f(o);
+        return o;
+      }
+
+      Map<String, Object?> first(Map<String, Object?> o) =>
+          ((o['aside']! as Map)['b']! as List).first as Map<String, Object?>;
+      expect(PageLine.tryRead(changed((o) => o.remove('aside')))!.setAside, isEmpty);
+      for (final f in <void Function(Map<String, Object?>)>[
+        (o) => o['aside'] = <Object?>[],
+        (o) => first(o)['hash'] = 'f' * 32,
+        (o) => first(o)['rev'] = 'y',
+        (o) => first(o).remove('node'),
+        (o) => first(o)['replaced'] = 'x',
+        (o) => ((o['aside']! as Map)['b']! as List).add(first(o)),
+      ]) {
+        expect(PageLine.tryRead(changed(f)), isNull);
+      }
+    });
+  });
 }

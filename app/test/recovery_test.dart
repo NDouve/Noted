@@ -2314,7 +2314,9 @@ void main() {
       pageFile(extra, x).writeAsStringSync(writePage(settled));
       await nb.checkFile(pageFile(extra, x).path);
       expect(first(disk(x)).data, edited(first(base), 'mine').data);
-      expect(first(disk(x)).baseRev, first(base).rev, reason: 'a revision of its own, over the one it replaced');
+      final chosen = edited(first(base), 'mine').rev;
+      expect(first(disk(x)).rev, isNot(anyOf(chosen, first(base).rev)), reason: 'a revision of its own');
+      expect(first(disk(x)).baseRev, chosen, reason: 'made from the version chosen');
       quit(nb);
       final third = make();
       await third.load();
