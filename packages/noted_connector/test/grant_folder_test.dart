@@ -402,6 +402,12 @@ void main() {
           for (final b in names.keys)
             if (may(c, b)) (c, b),
       ];
+      // Who has a permission for a folder that is there.
+      List<(Client, String)> there() => [
+        for (final MapEntry(key: c, value: has) in live.entries)
+          for (final MapEntry(key: b, value: (_, folder)) in has.entries)
+            if (holding(b).contains(folder)) (c, b),
+      ];
       List<String> foldersWith(String text) => [
         for (final f in bench.inbox.files.entries)
           for (final _ in text.allMatches(utf8.decode(f.value.bytes))) f.key,
@@ -441,7 +447,7 @@ void main() {
         final permission = any(['none', 'read', 'readAndFile', 'readAndFile']);
         final free = folders.where((f) => !disk.containsKey(f)), stop = random.nextInt(4) == 0 ? random.nextInt(4) : null;
         final stopped = stop == null ? '' : ', stopped at $stop';
-        switch (random.nextInt(always ? 20 : 21)) {
+        switch (random.nextInt(always ? 22 : 23)) {
           case 0 || 1 || 2 || 3:
             did.add('grant $who $binder $permission$stopped');
             final to = meant(binder, c);
@@ -505,6 +511,43 @@ void main() {
               expect(await read(c, p), isNot('ok'), reason: why());
             }
             await done('unbind', {'binder': binder});
+          case 20 when there().isNotEmpty:
+            // The granted folder's binder file can't be read for a while: a copy of
+            // the folder is not read in its place.
+            final (by, b) = any(there());
+            final folder = live[by]![b]!.$2, at = '${bench.root}/$folder';
+            did.add('the binder file of $folder can\'t be read for ${live.keys.toList().indexOf(by)}');
+            // Beside one whole copy, which would be the only folder left to read.
+            for (final other in holding(b).where((f) => f != folder).toList()) {
+              bench.binderFolder(other).deleteSync(recursive: true);
+              disk.remove(other);
+            }
+            final copy = any(folders.where((f) => !disk.containsKey(f)));
+            did.add('beside one copy in $copy');
+            put(b, copy, {...pages[b]!});
+            final real = '$at/$binderFileName', hidden = '$at/.$binderFileName.icloud';
+            File(real).renameSync(hidden);
+            for (final p in pages[b]!) {
+              expect(await read(by, p), isNot('ok'), reason: why());
+            }
+            final [status, landed] = await file(by, names[b]!);
+            expect([status == 'filed', landed], [false, nowhere], reason: why());
+            File(hidden).renameSync(real);
+          case 21 when permission != 'none' && live[c] != null && free.isNotEmpty:
+            // A form of a page shown before the binder's folder moved.
+            final shown = meant(binder, c);
+            if (shown == null) break;
+            final page = await owner.page();
+            final to = any(free);
+            did.add('a form for $who $binder $permission after $shown moved to $to');
+            move(binder, shown, to);
+            disk[to] = disk.remove(shown)!;
+            final a = await owner.browser.post('/setup', {
+              'csrf': page.field('csrf'), 'revision': page.field('revision'), 'action': 'grant', //
+              'connection': c.connectionId, 'folder': '$binder/$shown', 'permission': permission,
+            });
+            // Nothing is saved: another folder is meant now, or none is.
+            expect(a.status, meant(binder, c) == null ? 400 : 409, reason: why());
           case _:
             did.add('restart');
             await restart();
