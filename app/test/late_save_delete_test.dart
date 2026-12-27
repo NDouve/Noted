@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/ended_app.dart';
 import 'support/stop_store.dart';
 import 'support/trouble_world.dart';
 
@@ -354,16 +355,7 @@ void main() {
             if (n == 1) {
               w.crash(nb);
               store.readBack = null;
-              if (ends) {
-                // What was under way goes on in this process: it is over before the disk is put
-                // back, or it writes there after that (and on Windows holds its file).
-                await until(() => nb.inFlightForTest == null, what: 'the work of the Noted that ended');
-                await nb.recoveryStoreForTest!.transaction((_) async {});
-                for (final f in files()) {
-                  if (!disk.containsKey(f.path)) f.deleteSync();
-                }
-                disk.forEach((path, bytes) => File(path).writeAsBytesSync(bytes));
-              }
+              if (ends) await putDiskBack(disk, folders, nb: nb);
               nb = make();
               await nb.load();
             }

@@ -14,6 +14,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/ended_app.dart';
 import 'support/io_trace.dart' show IoTrace, TracingFile;
 import 'support/real_io.dart';
 import 'support/same_path.dart';
@@ -272,17 +273,11 @@ void main() {
         ..hung = false
         ..onAsk = null;
       // No process is killed here: what still runs must not write into the next start.
-      Future<void> ended() => realIoUntil(() => nb.inFlightForTest == null, 'the notebook to end');
-      await ended();
+      await endedWork(nb);
       st.failWith = null;
 
       for (final (i, (point, files)) in moments.indexed) {
-        for (final f in w.rec.listSync().whereType<File>()) {
-          f.deleteSync();
-        }
-        for (final MapEntry(:key, :value) in files.entries) {
-          File(key).writeAsBytesSync(value);
-        }
+        await putDiskBack(files, [w.rec], nb: nb);
         file.writeAsStringSync(saved);
         nb = await start();
         await nb.recoverNowForTest();
@@ -306,7 +301,6 @@ void main() {
           expect(holds(base64Encode(ref.bytes!)) || text.contains(base64Encode(ref.bytes!)) || File('${w.pages.path}/$id.assets/${ref.hash}.txt').existsSync(), isTrue, reason: '$why: the file');
         }
         w.crash(nb);
-        await ended();
       }
     }));
   }
