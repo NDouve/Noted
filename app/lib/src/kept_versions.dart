@@ -26,7 +26,7 @@ Directory versionsDirectoryBeside(Directory recovery) =>
 /// (whether that text was written here) and `oldest` (when the longest replaced
 /// version was). The second is [PageLine.toJson].
 ///
-/// What can't be read is nothing known, never an error. Every file call is
+/// What can't be read is nothing known, never an error; a damaged file goes. Every file call is
 /// asynchronous and runs in this store's own queue, which touches no page's
 /// folder. With no [directory] everything is in memory only.
 class KeptVersions {
@@ -80,6 +80,13 @@ class KeptVersions {
   /// Lists the files: what is past its limit goes, and so do temporary files a
   /// stop left, which may hold what must not stay.
   Future<void> start() => _stores && !_listed ? _run(_list) : Future<void>.value();
+
+  /// The ids of the pages something is known of.
+  Set<String> get ids => {
+    for (final r in _records.values)
+      if (r.line?.newest != null) r.id,
+    for (final f in _files.values) ?f.id,
+  };
 
   /// Whether something is known of the page [id] in [folder].
   bool knows(String folder, String id) {
@@ -313,6 +320,7 @@ class KeptVersions {
     final text = writePage(line.newest!);
     if (r.large = text.length > pageLimit) return _deleteFile(name);
     final file = _OnDisk(r.folder, r.id, line.savedAt, hashOf(text), r.own, _oldestIn(json));
+    r.writing = true;
     try {
       await _put(name, file, json);
       if (identical(_records[name], r)) _files[name] = file;
@@ -322,6 +330,8 @@ class KeptVersions {
       // Bytes that must not stay: then the file goes, and is tried until it does.
       if (must) await _deleteFile(name);
       if (!_disposed) r.timer ??= timer(writeEvery, () => _writeSoon(r));
+    } finally {
+      r.writing = false;
     }
   }
 
@@ -430,8 +440,9 @@ class KeptVersions {
 
   // A line that is written and that nobody holds leaves the memory.
   void _rest(_Record r) {
-    if (r.pins > 0 || r.dirty || r.large || r.line == null || !_stores || !identical(_records[r.name], r)) return;
-    if (_mustGo.contains(_fileOf(r.name).path)) return;
+    if (r.pins > 0 || r.dirty || r.writing || r.line == null || !identical(_records[r.name], r)) return;
+    if (r.line!.newest != null && (r.large || !_stores)) return;
+    if (_stores && _mustGo.contains(_fileOf(r.name).path)) return;
     r.close();
     _records.remove(r.name);
   }
@@ -472,11 +483,7 @@ class KeptVersions {
     for (final c in readers) {
       c.complete(r.line);
     }
-    if (r.line!.newest == null && r.pins == 0) {
-      if (identical(_records[r.name], r)) _records.remove(r.name);
-    } else {
-      _rest(r);
-    }
+    _rest(r);
   }
 
   // The line in the file of [name]; null when it is gone, damaged, of another
@@ -487,17 +494,22 @@ class KeptVersions {
       if (await FileSystemEntity.type(file.path, followLinks: false) != FileSystemEntityType.file) return null;
       final text = utf8.decode(await file.readAsBytes());
       final cut = text.indexOf('\n');
-      final head = _OnDisk.tryParse(text.substring(0, cut));
-      if (head == null || _nameOf(head.folder!, head.id!) != name) throw const FormatException('not this page');
+      final head = _OnDisk.parse(cut < 0 ? '' : text.substring(0, cut));
+      if (head.folder == null) throw const _NotOurs();
       final line = PageLine.tryRead(jsonDecode(text.substring(cut + 1)));
       final page = line?.newest;
-      if (line == null || page == null || page.id != head.id || hashOf(writePage(page)) != head.text) {
+      if (line == null ||
+          page == null ||
+          _nameOf(head.folder!, page.id) != name ||
+          hashOf(writePage(page)) != head.text) {
         throw const FormatException('damaged');
       }
       return (line: line, own: head.own);
     } on Object catch (e) {
-      debugPrint('Older versions could not be read: ${e is FormatException ? e.message : e}');
+      debugPrint('Older versions could not be read: ${e is FormatException ? 'damaged' : e}');
       _files[name]?.text = null;
+      // It may hold what must not stay, and nothing here can tell.
+      if (e is FormatException) await _deleteFile(name);
       return null;
     }
   }
@@ -512,7 +524,9 @@ class KeptVersions {
           await _deletePath(e.path);
         } else if (name.endsWith(_ext)) {
           final stem = name.substring(0, name.length - _ext.length);
-          _files[stem] ??= await _headOf(e, stem);
+          if (_files.containsKey(stem)) continue;
+          final head = await _headOf(e, stem);
+          head == null ? await _deletePath(e.path) : _files[stem] ??= head;
         }
       }
     }
@@ -520,9 +534,9 @@ class KeptVersions {
     await _clean();
   }
 
-  // What the first line of [f] says; a file that says nothing goes 30 days after
-  // it was written.
-  Future<_OnDisk> _headOf(File f, String name) async {
+  // What the first line of [f] says: null when it is damaged. A file that can't be
+  // read, or of another format, goes 30 days after it was written.
+  Future<_OnDisk?> _headOf(File f, String name) async {
     var size = 0, time = 0;
     try {
       final stat = await f.stat();
@@ -533,10 +547,13 @@ class KeptVersions {
         start.add(part);
       }
       final bytes = start.takeBytes();
-      final head = _OnDisk.tryParse(utf8.decode(bytes.sublist(0, bytes.indexOf(10))));
-      if (head != null && _nameOf(head.folder!, head.id!) == name) return head..size = size;
+      final cut = bytes.indexOf(10);
+      final head = _OnDisk.parse(cut < 0 ? '' : utf8.decode(bytes.sublist(0, cut)));
+      if (head.folder != null) return _nameOf(head.folder!, head.id!) == name ? (head..size = size) : null;
+    } on FormatException {
+      return null;
     } on Object catch (e) {
-      debugPrint('Older versions could not be read: ${e is FormatException ? 'damaged' : e}');
+      debugPrint('Older versions could not be read: $e');
     }
     return _OnDisk(null, null, time, null, false, null)..size = size;
   }
@@ -598,6 +615,7 @@ class _Record {
   bool dirty = false;
   bool must = false; // the file holds bytes that must not stay
   bool queued = false;
+  bool writing = false;
   bool large = false;
   int? wroteAt;
   Timer? timer;
@@ -635,13 +653,28 @@ class _OnDisk {
     'oldest': ?oldest,
   };
 
-  static _OnDisk? tryParse(String text) {
+  // Throws a [FormatException] for a damaged one; one of another format says nothing.
+  static _OnDisk parse(String text) {
     final o = jsonDecode(text);
-    if (o is! Map<String, Object?> || o['format'] != KeptVersions._format) return null;
+    if (o is Map<String, Object?> && o['format'] is int && o['format'] != KeptVersions._format) {
+      return _OnDisk(null, null, 0, null, false, null);
+    }
     return switch (o) {
-      {'folder': final String folder, 'id': final String id, 'savedAt': final int at, 'text': final String hash} =>
+      {
+        'format': KeptVersions._format,
+        'folder': final String folder,
+        'id': final String id,
+        'savedAt': final int at,
+        'text': final String hash,
+      } =>
         _OnDisk(folder, id, at, hash, o['own'] == true, o['oldest'] is int ? o['oldest']! as int : null),
-      _ => null,
+      _ => throw const FormatException('damaged'),
     };
   }
+}
+
+class _NotOurs implements Exception {
+  const _NotOurs();
+  @override
+  String toString() => 'of another format';
 }

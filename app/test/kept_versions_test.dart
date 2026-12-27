@@ -310,12 +310,14 @@ void main() {
     });
   });
 
-  test('a file that says nothing goes 30 days after it was written', () async {
+  test('a file of a newer format goes 30 days after it was written, a damaged one at once', () async {
     dir.createSync();
-    final f = File('${dir.path}/${'0' * 32}.versions')..writeAsStringSync('?');
+    final f = File('${dir.path}/${'0' * 32}.versions')..writeAsStringSync('{"format":2}\nx');
+    final damaged = File('${dir.path}/${'1' * 32}.versions')..writeAsStringSync('{"format":1');
     clock = DateTime.now().millisecondsSinceEpoch + 29 * _day;
     await store.start();
     expect(f.existsSync(), isTrue);
+    expect(damaged.existsSync(), isFalse);
     clock += 2 * _day;
     await again();
     expect(f.existsSync(), isFalse);
