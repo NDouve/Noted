@@ -623,7 +623,8 @@ void main() {
         await w.nb.folderTickForTest();
       }
       await idle(w.nb);
-      expect(checks(), 11 * one);
+      // One more is the discovery pass of every tenth tick.
+      expect(checks(), 11 * one + 1);
       expect(asked.where((f) => f == work), hasLength(1));
     });
   });
