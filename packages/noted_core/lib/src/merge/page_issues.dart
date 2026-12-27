@@ -2,7 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:convert';
 import 'dart:math' as math;
 
 import '../ai/box_settings.dart';
@@ -264,22 +263,24 @@ BoxRecord? _otherAs(BoxConflict c, String boxId) {
   return other.id == boxId ? other : other.withId(boxId);
 }
 
-// [kept], what settling [c] on [box] leaves in it, under a new revision with
-// [box]'s as its base, so another device sees the choice as a change made to the
-// version it has and not as an older file. The revision follows from the version
-// kept ([from]) and the one [dropped]: the same choice made on two devices is one
-// version, whichever of the two each showed. The content is part of it, as the
-// settings merged into it depend on the modules a device has. A sealed box, one
-// without a revision and a settled deletion keep theirs.
+// [kept], what settling [c] on [box] leaves in it, under a new revision, so
+// another device sees the choice as a change and not as an older file. The
+// revision ([mergedRev]) and the stamps follow from the version kept ([from]) and
+// the one [dropped]: the same choice made on two devices is one version, byte for
+// byte, whichever of the two each showed. The later of them is its base, and it is
+// as late as that one, or a device that never saw the choice made would take it
+// for something older than what it has. A sealed box, one without a revision and a
+// settled deletion keep theirs.
 BoxRecord _settledRev(BoxRecord box, BoxConflict c, BoxRecord kept, {required BoxRecord from, required CanvasNode? dropped}) {
   if (c.deleted || kept.isSealed || box.rev == null || kept.rev == null) return kept;
-  final versions = [
-    [from.rev, contentHash(from)],
-    if (dropped is BoxRecord) [dropped.rev, contentHash(dropped)] else dropped?.toRaw().text,
-    contentHash(kept),
-  ];
-  final rev = hash128(jsonEncode(versions)).substring(0, 16);
-  return kept.withLayoutRestored(kept.rawLayout, rev: rev, baseRev: box.rev);
+  final other = dropped is BoxRecord ? dropped : null;
+  return withStamps(
+    kept,
+    rev: mergedRev(from.rev, other?.rev ?? hash128(dropped?.toRaw().text ?? ''), contentHash(kept)),
+    baseRev: other?.rev == null ? box.rev : laterOf(from, other!).rev,
+    device: from.device,
+    at: laterTime(from.editedAt, other?.editedAt),
+  );
 }
 
 /// What Keep the other version answers on a sealed box.

@@ -214,14 +214,6 @@ bool _sameButOrder(RawObject a, RawObject b) {
   return true;
 }
 
-// Which of two boxes in one version has the later stamps; the rest only settles it.
-int _stampOrder(BoxRecord a, BoxRecord b) {
-  final at = (a.editedAt ?? 0).compareTo(b.editedAt ?? 0);
-  if (at != 0) return at;
-  final device = (a.device ?? '').compareTo(b.device ?? '');
-  return device != 0 ? device : (a.baseRev ?? '').compareTo(b.baseRev ?? '');
-}
-
 // Unchanged for the delete rule: the same, or moved only by a reflow (N1).
 bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a, b);
 
@@ -298,26 +290,27 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     }
   }
 
-  // One version made on two devices, each over another one or at another time (the
-  // same choice in a conflict, the same merge): every device takes the same one's
-  // stamps, or each would write its own back.
+  // One version with other stamps (an older build gives a merge or a choice its
+  // own): the file's, so that nothing is left to save. Each writing its own back
+  // would never end.
   if (!sealed &&
+      m.rev == t.rev &&
       sameBoxVersion(m, t) &&
       sameBoxVersion(r, m) &&
       (m.baseRev != t.baseRev || m.editedAt != t.editedAt || m.device != t.device)) {
-    r = _stampOrder(m, t) < 0 ? t : m;
+    r = t;
   }
 
   // Geometry and the layout it comes with, and fixed height: last write wins
   // (the layout rules are in [mergeBoxGeometry]).
   r = mergeBoxGeometry(b, m, t, r);
   if (!sealed && b != null && !changedFromBase(m, b) && !changedFromBase(t, b)) {
-    // No content changed: the revision goes with the layout that won, since a
-    // layout change is what minted it.
+    // No content changed: the revision and its stamps go with the layout that won,
+    // since a layout change is what minted it (or a choice, for the same content).
     var taken = false;
     for (final x in [m, t]) {
       if (x.rev != b.rev && x.rawLayout == r.rawLayout) {
-        r = r.withLayoutRestored(r.rawLayout, rev: x.rev, baseRev: x.baseRev);
+        r = withStamps(r, rev: x.rev, baseRev: x.baseRev, device: x.device, at: x.editedAt);
         taken = true;
         break;
       }
@@ -436,11 +429,9 @@ BoxRecord _mergeFrame(
       // A revision this merge minted was never saved: the base stays the one
       // it was minted from.
       if (r.rev != m.rev && r.rev != t.rev) {
-        out = out.withLayoutRestored(
-          out.rawLayout,
-          rev: r.baseRev == m.rev ? mergedRev(m.rev, t.rev, contentHash(out)) : out.rev,
-          baseRev: r.baseRev,
-        );
+        out = r.rev == mergedRev(m.rev, t.rev, contentHash(r))
+            ? _merged(m, t, out, stamps: r)
+            : out.withLayoutRestored(out.rawLayout, rev: out.rev, baseRev: r.baseRev);
       }
     }
     // While the box still fits its columns, the layout places it.
@@ -465,7 +456,7 @@ BoxRecord _committed(BoxRecord m, BoxRecord t, BoxCodec<Object?> codec, Object? 
     for (final x in [m, t])
       if (x.dataVersion == codec.dataVersion && x.data == raw) x,
   ];
-  if (same.isEmpty) return _merged(m, t, commitBox(m, codec, data));
+  if (same.isEmpty) return _merged(m, t, commitBox(m, codec, data), stamps: laterOf(m, t));
   final side = same.reduce(laterSavedText);
   return _merged(m, t, m.withContent(
     data: raw,
@@ -473,14 +464,21 @@ BoxRecord _committed(BoxRecord m, BoxRecord t, BoxCodec<Object?> codec, Object? 
     snapshotText: side.snapshotText,
     picture: side.rawPicture,
     newRev: newId(),
-    device: side.device,
-    at: side.editedAt,
-  ));
+  ), stamps: side);
 }
 
-// [r], merged from [m] and [t], under the revision that says so ([mergedRev]).
-BoxRecord _merged(BoxRecord m, BoxRecord t, BoxRecord r) =>
-    r.withLayoutRestored(r.rawLayout, rev: mergedRev(m.rev, t.rev, contentHash(r)), baseRev: m.rev);
+// [r], merged from [m] and [t], under the revision that says so ([mergedRev]), with
+// the later of the two as its base: the same whichever side each is on. So must
+// [stamps] be, the box whose time and device it takes.
+BoxRecord _merged(BoxRecord m, BoxRecord t, BoxRecord r, {required BoxRecord stamps}) {
+  return withStamps(
+    r,
+    rev: mergedRev(m.rev, t.rev, contentHash(r)),
+    baseRev: laterOf(m, t).rev,
+    device: stamps.device,
+    at: stamps.editedAt,
+  );
+}
 
 /// Merges the content of a box both sides changed, through its codec; null
 /// if this device can't or the codec reports a conflict.

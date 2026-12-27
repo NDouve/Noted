@@ -147,7 +147,7 @@ void main() {
     expect(box.snapshotText, 'fit');
     expect(box.bounds, _fit);
     expect(box.rev, isNot(anyOf('r0', 'r1', 'r2')));
-    expect(box.baseRev, 'r1', reason: 'the revision it is based on is a saved one');
+    expect(box.baseRev, 'r2', reason: 'the revision it is based on is a saved one');
   });
 
   test('bounds alone change no revision', () {
@@ -174,7 +174,7 @@ void main() {
       final box = _of(_merge(base, mine, theirs, codec));
       expect(box.data!.decode(), 'm+t');
       expect(box.bounds, _b1);
-      expect(box.baseRev, 'r1');
+      expect(box.baseRev, 'r2');
     }
   });
 
