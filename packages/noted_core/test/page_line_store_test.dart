@@ -230,6 +230,49 @@ void main() {
       expect(aside(a.line), isEmpty, reason: 'in the line');
     });
 
+    group('passing', () {
+      NotedPage fileWith(BoxRecord b) => reread(a.file.replaceNode(b));
+
+      test('what a file brings that is known nowhere, once, and no merge changes', () {
+        final v1 = a.saved('1');
+        a.saved('2');
+        final file = fileWith(
+          para(['t'], rev: 't', at: 7).withConflict(BoxConflict.other(node: para(['x'], rev: 'x').toRaw(), at: 5)),
+        );
+        final repair = writePage(a.line.repair(file, a.codecs, fileTime: 9)!.page);
+        a.clock += minute;
+        expect(a.line.passing(file, at: a.clock), isFalse);
+        expect(aside(stored(a.line)), ['t', 'x']);
+        expect([for (final x in a.line.setAside) x.replacedAt], everyElement(a.clock));
+        expect(a.line.passing(file, at: a.clock + 1), isNull, reason: 'known by now');
+        expect(a.line.passing(v1, at: a.clock), isNull, reason: 'a file of before');
+        expect(a.line.passing(a.file, at: a.clock), isNull);
+        expect(writePage(a.line.repair(file, a.codecs, fileTime: 9)!.page), repair);
+      });
+
+      test('a new box stays through a save, and goes from the list once it is taken', () {
+        a.saved('1');
+        final file = reread(a.file.insertNode(para(['n'], id: 'n', rev: 'n')));
+        expect(a.line.passing(file, at: a.clock), isFalse);
+        a.saved('2');
+        expect(aside(stored(a.line)), ['n']);
+        a.take(reread(a.file.insertNode(para(['n'], id: 'n', rev: 'n'))));
+        expect(aside(a.line), isEmpty);
+      });
+
+      test('a box deleted here: nothing of it', () {
+        a.page = a.page.insertNode(para(['c'], id: 'c', rev: 'c0'));
+        a.save();
+        a.page = a.page.removeNode('c');
+        a.save();
+        expect(a.line.passing(reread(a.file.insertNode(para(['other'], id: 'c', rev: 'c1'))), at: a.clock), isNull);
+      });
+
+      test('nothing saved here: nothing', () {
+        expect(PageLine().passing(a.file, at: 1), isNull);
+      });
+    });
+
     test('30 days, and as many of a box as the line has, counted apart', () {
       for (var i = 0; i < 12; i++) {
         a.saved('$i');

@@ -63,4 +63,20 @@ void main() {
     expect(header(), was);
     expect(d.texts(), ['NEW', 'OLD']);
   });
+
+  test('beside an edit elsewhere of another box, made from the older version', () async {
+    final second = d.nb.current!.createBoxAt(const Bounds(500, 10, 0, 0)).id;
+    await d.nb.setAiAccess(d.page, AiAccess.open);
+    final wasOpen = await d.saved();
+    await d.nb.setAiAccess(d.page, AiAccess.guarded);
+    await d.nb.rename(d.page, 'Newest');
+    await d.save('PRIVATE');
+    was = header();
+    await d.leave();
+    await d.arrives(typedInto(wasOpen, second, 'EDIT'));
+    await d.pass(_minute);
+    expect(header(), was);
+    expect(d.texts(), ['PRIVATE']);
+    expect(textsOf(readPage(d.file.readAsStringSync()), second), ['EDIT']);
+  });
 }

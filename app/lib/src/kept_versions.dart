@@ -164,18 +164,19 @@ class KeptVersions {
   /// memory, else in order once it is read. [change] returns whether bytes were
   /// forgotten that must not stay in the file either (it is then written at
   /// once). [own]: whether the newest text is this device's now; null: as it was.
-  /// Never throws and never waits.
-  void tell(String folder, String id, bool Function(PageLine line) change, {bool? own}) =>
+  /// Null: it changed nothing, so nothing is written. Never throws and never waits.
+  void tell(String folder, String id, bool? Function(PageLine line) change, {bool? own}) =>
       replace(folder, id, (line) => (change(line), line), own: own);
 
   /// As [tell], for a change that gives another line in place of this one.
-  void replace(String folder, String id, (bool, PageLine) Function(PageLine line) change, {bool? own}) {
+  void replace(String folder, String id, (bool?, PageLine) Function(PageLine line) change, {bool? own}) {
     final r = _record(folder, id);
     void run(PageLine line) {
       final before = line.newest;
       var must = false;
       try {
         final (forgot, next) = change(line);
+        if (forgot == null) return;
         must = forgot;
         r.line = next;
       } on Object catch (e) {
