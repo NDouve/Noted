@@ -389,6 +389,29 @@ void main() {
       expect((await t.nb.handleAiLink(req('ba', t.code))).ok, isTrue);
     });
 
+    test("a replace on the open page while its drive doesn't answer: busy, and nothing is written", () async {
+      final t = await withBox();
+      final c = t.nb.current!;
+      final revision = boxContentRevision((c.page.node('ba')! as BoxRecord).data!.decode());
+      Future<AiLinkResponse> replace() => t.nb.handleAiLink(
+        AiLinkWriteBox(code: t.code, session: 's1', app: 'Claude Code', box: 'ba', mode: AiLinkMode.replace, content: 'new', expectRevision: revision),
+      );
+      final answer = Completer<Object?>();
+      final looks = <String>[];
+      t.nb.driveGateForTest
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) => answer.future;
+      t.nb.syncHook = (point, path) async {
+        if (point == 'check-start') looks.add(path);
+      };
+      expect(await replace(), isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.busy));
+      expect(looks, isEmpty);
+      expect(dataOf(t.nb, 'ba')['text'], 'old');
+      answer.complete(null);
+      expect(await replace(), isA<AiLinkWritten>());
+      expect(dataOf(t.nb, 'ba')['text'], 'new');
+    });
+
     test('a codes file another process holds locked answers busy', () async {
       final t = await withBox();
       final lock = File('${service.store.file.path}.lock').openSync(mode: FileMode.append)

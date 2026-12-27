@@ -1388,7 +1388,6 @@ extension NotebookFolders on Notebook {
   /// Looks at once for the binders whose folder isn't there: the app is back in front.
   void lookForMissingBinders() {
     if (_disposed) return;
-    _gate.resumed(); // the device may have slept
     _spawnOutside(() => unawaited(_findMissing()));
   }
 

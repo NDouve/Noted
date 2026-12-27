@@ -29,21 +29,34 @@ class IoLog {
 
   /// The path of every call that blocks the isolate (any `...Sync` call, and
   /// starting to watch), of files and folders and of [FileSystemEntity]'s own.
-  /// Native calls (file stamps, a rename that never replaces) aren't seen.
-  final List<String> blocking = [];
+  /// Native calls (file stamps, a rename that never replaces) aren't seen, and
+  /// the watcher's own of dart:io aren't noted ([isWatcherOfDartIo]).
+  final List<BlockingCall> blocking = [];
+
+  void _blocks(String path) =>
+      blocking.add(BlockingCall(path, StackTrace.current));
 
   /// The folders that were watched, one entry per start.
   final List<String> watched = [];
 
   /// The [blocking] calls on [path] or in it.
-  List<String> blockingIn(String path) => [
-    for (final p in blocking)
-      if (samePath(p, path) || pathKey(p).startsWith('${pathKey(path)}/')) p,
+  List<BlockingCall> blockingIn(String path) => [
+    for (final c in blocking)
+      if (samePath(c.path, path) ||
+          pathKey(c.path).startsWith('${pathKey(path)}/'))
+        c,
   ];
 
   /// While set, a read of a path it returns true for fails with a
   /// [FileSystemException] (no such file is missing: the read itself fails).
   bool Function(String path)? failRead;
+
+  /// Called with the path after a file was read whole, before the reader goes on.
+  void Function(String path)? afterRead;
+
+  /// A drive that doesn't answer: a question about the type of a path that doesn't
+  /// block waits for the future this gives for it.
+  Future<void>? Function(String path)? hangs;
 
   /// Contents reads of the files whose path ends with [suffix].
   int reads(String suffix) =>
@@ -67,6 +80,29 @@ class IoLog {
   void clear() => ops.clear();
 }
 
+/// A call that blocked the isolate. Its text names who made it.
+class BlockingCall {
+  BlockingCall(this.path, this.stack);
+  final String path;
+  final StackTrace stack;
+
+  @override
+  String toString() {
+    final callers = '$stack'
+        .split('\n')
+        .where((l) => !l.contains('counting_io.dart') && !l.contains('(dart:'))
+        .take(8);
+    return '$path\n${callers.join('\n')}';
+  }
+}
+
+/// Whether [stack] is that of dart:io's watcher on Windows, which asks the type of
+/// every path it has an event of before the app hears of it.
+bool isWatcherOfDartIo(StackTrace stack) => RegExp(
+  r'^#\d+ +_NativeFSEvent\.isDirectory \(dart:',
+  multiLine: true,
+).hasMatch('$stack');
+
 /// Runs [body] with every `File` and `Directory` made in it counted into
 /// [log]. Files listed from a directory are counted too. Nothing else about
 /// them changes: each call goes to the real file.
@@ -79,13 +115,19 @@ base class _CountingOverrides extends IOOverrides {
 
   @override
   FileStat statSync(String path) {
-    log.blocking.add(path);
+    log._blocks(path);
     return super.statSync(path);
   }
 
   @override
+  Future<FileSystemEntityType> fseGetType(String path, bool followLinks) async {
+    await log.hangs?.call(path);
+    return super.fseGetType(path, followLinks);
+  }
+
+  @override
   FileSystemEntityType fseGetTypeSync(String path, bool followLinks) {
-    log.blocking.add(path);
+    if (!isWatcherOfDartIo(StackTrace.current)) log._blocks(path);
     return super.fseGetTypeSync(path, followLinks);
   }
 
@@ -113,7 +155,7 @@ class _CountingFile implements File {
   final IoLog _log;
 
   File get _blocks {
-    _log.blocking.add(_f.path);
+    _log._blocks(_f.path);
     return _f;
   }
 
@@ -125,9 +167,11 @@ class _CountingFile implements File {
   }
 
   @override
-  Future<String> readAsString({Encoding encoding = utf8}) {
+  Future<String> readAsString({Encoding encoding = utf8}) async {
     _note('read');
-    return _f.readAsString(encoding: encoding);
+    final text = await _f.readAsString(encoding: encoding);
+    _log.afterRead?.call(_f.path);
+    return text;
   }
 
   @override
@@ -137,9 +181,11 @@ class _CountingFile implements File {
   }
 
   @override
-  Future<Uint8List> readAsBytes() {
+  Future<Uint8List> readAsBytes() async {
     _note('read');
-    return _f.readAsBytes();
+    final bytes = await _f.readAsBytes();
+    _log.afterRead?.call(_f.path);
+    return bytes;
   }
 
   @override
@@ -332,7 +378,7 @@ class _CountingDirectory implements Directory {
   final IoLog _log;
 
   Directory get _blocks {
-    _log.blocking.add(_d.path);
+    _log._blocks(_d.path);
     return _d;
   }
 

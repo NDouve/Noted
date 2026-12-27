@@ -286,6 +286,39 @@ void main() {
     });
   });
 
+  test('a call that blocks names its caller; only the one the Windows watcher makes itself is left out', () async {
+    await countingIo(io, () async {
+      File('$work/a').existsSync();
+      FileSystemEntity.typeSync('$drive\\Work\\b');
+      FileSystemEntity.typeSync('${work}2');
+      expect(io.blockingIn(work), hasLength(2), reason: 'either separator');
+      expect('${io.blockingIn(work)}', contains('drive_gate_notebook_test'));
+    });
+    StackTrace stack(String caller) => StackTrace.fromString(
+      '#0      _CountingOverrides.fseGetTypeSync (file:///t/support/counting_io.dart:108:14)\n'
+      '#1      FileSystemEntity._getTypeSync (dart:io/file_system_entity.dart:852:22)\n'
+      '#2      $caller\n'
+      '#3      _WatchedPath.addEvent (dart:io-patch/file_patch.dart:252:34)\n',
+    );
+    expect(
+      isWatcherOfDartIo(
+        stack(
+          '_NativeFSEvent.isDirectory (dart:io-patch/file_patch.dart:695:31)',
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      isWatcherOfDartIo(
+        stack(
+          'Notebook._onFileEvent (package:noted/src/notebook.dart:21865:5)',
+        ),
+      ),
+      isFalse,
+      reason: 'a call of the app in the same event',
+    );
+  });
+
   test('a save in another folder lands while the drive is silent', () async {
     await countingIo(io, () async {
       final w = await world();
@@ -468,10 +501,10 @@ void main() {
       silent = (f) => f == parent;
       await w.nb.addBinder(away.path);
       await idle(w.nb);
-      expect(io.blocking.where((p) => p == parent), isEmpty);
+      expect(io.blocking.where((c) => samePath(c.path, parent)), isEmpty);
       answer(parent);
       await realIoUntil(
-        () => io.blocking.contains(parent),
+        () => io.blocking.any((c) => samePath(c.path, parent)),
         'the parent to be watched',
       );
     });
@@ -625,7 +658,9 @@ void main() {
           w.nb.driveGateForTest.answers(f),
         ); // as a look at one file does
         // no-fixed-wait: the offset between the questions
-        await Future<void>.delayed(const Duration(milliseconds: 2 * cycle ~/ 3));
+        await Future<void>.delayed(
+          const Duration(milliseconds: 2 * cycle ~/ 3),
+        );
       }
       var runs = 0, before = 0;
       var longest = Duration.zero;
@@ -694,20 +729,92 @@ void main() {
     });
   });
 
-  test('back in front, perhaps from sleep: a kept look asks again what had answered', () async {
-    await countingIo(io, () async {
-      final w = await world();
-      driveSilent();
-      await w.nb.folderTickForTest();
-      final before = asked.where((f) => f == pages).length;
-      expect(asked.where((f) => f == work), hasLength(1));
-      w.nb.lookForMissingBinders();
-      expect(asked.where((f) => f == pages), hasLength(before + 1));
-      expect(asked.where((f) => f == work), hasLength(1));
-      answer(work);
-      await realIoUntil(() => checks() > 0, 'the tick that was put off');
-    });
-  });
+  // A look that was put off runs, and the file changes once more after it was
+  // read: that event is a look of its own.
+  void onceAfterRead(String path, void Function() then) {
+    final outside = Zone.current;
+    io.afterRead = (p) {
+      if (!samePath(p, path)) return;
+      io.afterRead = null;
+      outside.run(then); // not part of the check that reads
+    };
+  }
+
+  for (final MapEntry(key: name, value: look) in {
+    'the watcher': firstToAsk['the watcher']!,
+    'filesChanged': firstToAsk['filesChanged']!,
+  }.entries) {
+    test(
+      '$name: a page that changes while its put-off look runs is looked at again',
+      () async {
+        await countingIo(io, () async {
+          final w = await world();
+          final path = '$work/${w.p1}.canvas';
+          await retitle(w.p1, 'First');
+          final page = readPage(await File(path).readAsString());
+          final second = writePage(
+            page.withMeta(page.meta.withTitle('Second')),
+          );
+          driveSilent();
+          await look(w.nb, path);
+          onceAfterRead(path, () {
+            File(path).writeAsStringSync(second, flush: true);
+            unawaited(look(w.nb, path));
+          });
+          answer(work);
+          await realIoUntil(
+            () => titleOf(w.nb, w.p1) == 'Second',
+            'the second change',
+          );
+        });
+      },
+    );
+  }
+
+  test(
+    'a binder file that changes while its put-off look runs is looked at again',
+    () async {
+      await countingIo(io, () async {
+        final w = await world();
+        final file = File('$work/$binderFileName');
+        final text = await file.readAsString();
+        String named(String t) => text.replaceFirst('"Work"', '"$t"');
+        await file.writeAsString(named('First'), flush: true);
+        driveSilent();
+        await w.nb.filesChanged([file.path]);
+        onceAfterRead(file.path, () {
+          file.writeAsStringSync(named('Second'), flush: true);
+          unawaited(w.nb.filesChanged([file.path]));
+        });
+        answer(work);
+        await realIoUntil(
+          () => w.nb.binders.single.title == 'Second',
+          'the second change',
+        );
+      });
+    },
+  );
+
+  test(
+    'a binder copy that comes while the put-off look lists them is listed',
+    () async {
+      await countingIo(io, () async {
+        final w = await world();
+        final text = await File('$work/$binderFileName').readAsString();
+        final first = File('$work/noted-binder-PC.json');
+        await first.writeAsString(text, flush: true);
+        driveSilent();
+        await w.nb.filesChanged([first.path]);
+        onceAfterRead(first.path, () {
+          final second = File('$work/noted-binder-PC2.json')
+            ..writeAsStringSync(text, flush: true);
+          unawaited(w.nb.filesChanged([second.path]));
+        });
+        answer(work);
+        await realIoUntil(() => w.s.copies.length == 2, 'the second copy');
+      });
+    },
+  );
 
   test('ticks that overlap while the folders are asked are one tick, and the next one runs', () async {
     await countingIo(io, () async {
@@ -816,11 +923,37 @@ void main() {
         'the event to ask the drive',
       );
       await idle(nb);
-      expect(io.blocking.where(isAt(page.path)), isEmpty);
+      expect(
+        io.blocking.where((c) => samePath(c.path, page.path)),
+        isEmpty,
+      );
       answer(cloud.drive.path);
       await realIoUntil(
         () => metaOf(nb, 'ext1') != null,
         'the page to be listed',
+      );
+      await idle(nb);
+
+      // It changes again while such a look runs.
+      String titled(String t) => writePage(
+        NotedPage.create(PageMeta.create(id: 'ext1', title: t, order: 5)),
+      );
+      await page.writeAsString(titled('First'), flush: true);
+      silent = (f) => f == cloud.drive.path;
+      f.onChanged!(page.path, null);
+      await realIoUntil(
+        () => nb.driveGateForTest.isSilent(cloud.drive.path),
+        'the event to ask the drive',
+      );
+      await idle(nb);
+      onceAfterRead(page.path, () {
+        page.writeAsStringSync(titled('Second'), flush: true);
+        f.onChanged!(page.path, null);
+      });
+      answer(cloud.drive.path);
+      await realIoUntil(
+        () => titleOf(nb, 'ext1') == 'Second',
+        'the second change',
       );
     });
   });

@@ -334,6 +334,20 @@ void main() {
       expectMerged(s);
     });
 
+    test('the same when the path of the event has a backslash, as on Windows', () async {
+      final s = await closedWithCopy();
+      nb.conflictMergeHook = (merged) => merged.removeNode(s.x.id);
+      await nb.checkFile(s.copy);
+      nb.conflictMergeHook = null;
+      final path = pathOf(s.id);
+      final cut = path.lastIndexOf(RegExp(r'[\\/]'));
+      // Only on Windows does it name the file itself; the copy waits for its name.
+      await nb.watcherLookForTest(
+        '${path.substring(0, cut)}\\${path.substring(cut + 1)}',
+      );
+      expectMerged(s);
+    });
+
     test('a copy that changes is retried', () async {
       final s = await closedWithCopy();
       nb.conflictMergeHook = (merged) => merged.removeNode(s.x.id);

@@ -15,6 +15,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 
 import 'support/alias_helpers.dart';
 import 'support/alias_world.dart';
+import 'support/counting_io.dart';
 import 'support/real_io.dart';
 
 // What happens to an alias when its code changes, through a real notebook
@@ -200,12 +201,13 @@ void main() {
     });
 
     // The binder's folder doesn't answer (0316) until the returned function is called.
-    void Function() silence() {
+    // [after]: so many questions are answered first.
+    void Function() silence({int after = 0}) {
       final answer = Completer<Object?>();
-      var silent = true;
+      var silent = true, asked = 0;
       w.nb.driveGateForTest
         ..limit = const Duration(milliseconds: 60)
-        ..question = (f) => silent && f == w.binderPath ? answer.future : Future.value();
+        ..question = (f) => silent && f == w.binderPath && asked++ >= after ? answer.future : Future.value();
       return () {
         silent = false;
         answer.complete(null);
@@ -306,6 +308,40 @@ void main() {
       await w.nb.open(w.p2);
       await w.nb.flush();
       return (file: file, live: live, revoked: revoked, id: id);
+    }
+
+    for (final kind in ['a box', 'the steward', 'the steward, once its pages were read,']) {
+      test('a sweep while the drive of a revoked code of $kind does not answer: not read; the alias goes when it answers', () async {
+        final io = IoLog();
+        await countingIo(io, () async {
+          w = await AliasWorld.boot();
+          if (kind == 'a box') {
+            final s = await syncSetup('Gone');
+            s.file.writeAsStringSync(s.revoked);
+          } else {
+            final token = await w.stewardCode('A');
+            final file = File('${w.binderPath}/$binderFileName');
+            final live = file.readAsStringSync();
+            await w.nb.revokeBinderSteward(w.binderPath, parseAiToken(token)!.id);
+            await w.nb.flush();
+            final revoked = file.readAsStringSync();
+            file.writeAsStringSync(live);
+            await w.nb.filesChanged([file.path]);
+            expect(w.service.aliases!.save('Gone', token), AiAliasSave.saved);
+            await w.settleSweeps();
+            file.writeAsStringSync(revoked);
+          }
+          expect(w.aliasNames(), {'Gone'});
+          final read = kind.contains('once');
+          final answer = silence(after: read ? 1 : 0);
+          io.blocking.clear();
+          expect(await w.service.sweepAliases(), isFalse, reason: 'tried again');
+          expect(io.blockingIn(w.binderPath).where((c) => !read || c.path.endsWith(binderFileName)), isEmpty);
+          expect(w.aliasNames(), {'Gone'});
+          answer();
+          await realIoUntil(() => w.aliasNames().isEmpty, 'the alias to go');
+        });
+      });
     }
 
     test('a remote version with the revoke, merged by the sync, removes the alias', () async {
