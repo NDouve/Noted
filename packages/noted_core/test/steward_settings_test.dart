@@ -160,6 +160,33 @@ void main() {
       expect(of(around('{"at":5,"variant":{"text":"only here"}}')), isA<StewardInBinder>());
     });
 
+    // Review 2026-12-26, run-diff R-1.
+    test('inside another recorded version: what it restricts counts at any depth, what it grants never does', () {
+      String entry(BoxRecord b) => '{"node":${b.toRaw().text},"at":1}';
+      BoxRecord under(BoxRecord b, int levels) => levels == 0
+          ? _recorded(_stewardBox(d), '[${entry(b)}]')
+          : under(_recorded(_stewardBox(d, rev: 'r-$levels'), '[${entry(b)}]'), levels - 1);
+      final inner = _stewardBox(d.withRevoked([_k1]).withCode(_code(_k3)).withClosedWrites(false), rev: 'r-in');
+      for (final levels in [1, 2, 40]) {
+        final box = under(inner, levels);
+        expect(stewardBoxVersionsOf(box).versions, hasLength(levels + 2));
+        expect(stewardBoxVersionsOf(box).unreadable, isFalse);
+        final e = effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([box]))]) as StewardInBinder;
+        expect(e.data.revoked, containsAll([_k1, _k2]), reason: '$levels');
+        expect(e.data.closedWrites, isFalse, reason: '$levels');
+        expect(e.code(_k3, 'bdr'), isNull, reason: 'its code grants nothing');
+      }
+      // On while the binder file has it off: stays off.
+      final on = under(_stewardBox(d, rev: 'r-in'), 1);
+      final off = effectiveSteward(binder: _migrated(d.withClosedWrites(false)), copies: const [], files: [_file(_page([on]))]);
+      expect((off as StewardInBinder).data.closedWrites, isFalse);
+      // One that doesn't decode is told, as an outer one is.
+      expect(stewardBoxVersionsOf(under(_stewardBox(d, rev: 'r-in', version: 2), 1)).unreadable, isTrue);
+      // Deeper than is read: nothing is authorized.
+      final deep = effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([under(inner, 64)]))]);
+      expect((deep as StewardBlocked).reason, stewardVersionRefusedText);
+    });
+
     test('a conflict copy that holds it blocks too', () {
       final e = effectiveSteward(
         binder: _migrated(d),

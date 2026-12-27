@@ -264,7 +264,8 @@ bool _recordsEncrypted(RawJson? conflicts, String boxId) {
 }
 
 /// The decoded versions of the steward box [box]: its data, then each version
-/// recorded in its conflicts, at the data version this build reads. A version
+/// recorded in its conflicts at any depth, each before those inside it, at the
+/// data version this build reads. A recorded version only ever restricts. One
 /// that doesn't decode is left out, and every version of a box that
 /// [stewardBoxIsEncrypted]; [StewardBoxVersions.unreadable] says one
 /// was.
@@ -275,7 +276,8 @@ typedef StewardBoxVersions = ({List<StewardBoxData> versions, bool unreadable});
 StewardBoxVersions stewardBoxVersionsOf(BoxRecord box) {
   if (stewardBoxIsEncrypted(box)) return (versions: const [], unreadable: true);
   final out = <StewardBoxData>[];
-  // A record with a field twice is refused, so it isn't among the conflicts.
+  // A record with a field twice is refused, so it isn't among the conflicts;
+  // one deeper than is read counts the same.
   var bad = box.hasRepeatingConflict;
   StewardBoxData? decode(BoxRecord b) {
     if (b.typeId != stewardBoxTypeId || b.dataVersion != stewardBoxVersion) {
@@ -296,7 +298,7 @@ StewardBoxVersions stewardBoxVersionsOf(BoxRecord box) {
   } else {
     out.add(main);
   }
-  for (final c in box.conflicts) {
+  for (final c in box.conflictsAtEveryDepth) {
     final raw = c.node;
     if (raw == null) continue;
     try {

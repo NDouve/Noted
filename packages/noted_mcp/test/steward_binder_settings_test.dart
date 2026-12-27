@@ -282,6 +282,37 @@ void main() {
     }
   }
 
+  // Review 2026-12-26, run-diff R-1.
+  test('rule 3: a revocation, or closed writes off, only in a version inside a recorded one counts', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    approve();
+    expect((await call('list_binder')).isError, isFalse, reason: 'the control');
+    void record(StewardBoxData inner) {
+      final file = File(pagePath(Ids.binderPage));
+      final other = stewardBox(d, rev: 'r2').withConflicts([
+        BoxConflict.other(node: stewardBox(inner, rev: 'r3').toRaw(), at: 1),
+      ]);
+      final box = stewardBox(d).withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]);
+      file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).replaceNode(box)));
+    }
+
+    record(d.withClosedWrites(false));
+    expect((await call('list_binder')).isError, isFalse);
+    final off = await call('create_page', {'title': 'Fresh'});
+    expect(off.isError, isTrue, reason: off.text);
+    expect(off.text, contains("doesn't write while Noted is closed"));
+    record(d.withRevoked([_id]));
+    for (final (op, args) in [
+      ('list_binder', const <String, Object?>{}),
+      ('create_page', const <String, Object?>{'title': 'Fresh'}),
+    ]) {
+      final r = await call(op, args);
+      expect(r.isError, isTrue, reason: '$op: ${r.text}');
+    }
+  });
+
   // Review 2026-12-25, steward R-1.
   for (final migrated in [true, false]) {
     test('a copy that blocks is not named, nor the code\'s label (settings in the ${migrated ? 'binder file' : 'box'})', () async {
