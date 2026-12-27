@@ -221,12 +221,7 @@ final class PageLine {
     final from = <String, CanvasNode?>{};
     final finish = <String, BoxRecord Function(BoxRecord r)>{};
     final before = _byId(base), here = _byId(mine);
-    // Most of a file is as it was: what is known of that needs no hashing.
-    for (final t in file.nodes) {
-      for (final x in [here[t.id], before[t.id]]) {
-        if (x != null && x.toRaw() == t.toRaw()) shareHashes(x, t);
-      }
-    }
+    _shareKnown([here, before], file);
     final theirs = _stamped(file, here), there = _byId(theirs);
     final old = _isOld(file, theirs);
     for (final t in theirs.nodes) {
@@ -267,6 +262,16 @@ final class PageLine {
       if (now.conflicts.length > r.conflicts.length) conflicted.add(r.id);
     }
     return (page: _replaced(merged.page, changed), base: used, theirs: theirs, conflictedIds: conflicted);
+  }
+
+  // Most of a page is as it was: what is known of that needs no hashing.
+  static void _shareKnown(List<Map<String, CanvasNode>> known, NotedPage page) {
+    for (final n in page.nodes) {
+      for (final nodes in known) {
+        final x = nodes[n.id];
+        if (x != null && !identical(x, n) && x.toRaw() == n.toRaw()) shareHashes(x, n);
+      }
+    }
   }
 
   // [file] with a revision for each box that another program edited without one: its
@@ -376,8 +381,16 @@ final class PageLine {
         },
       );
     }
-    // The content here under another revision: as the file has it.
-    if (sameBoxContent(t, m)) return null;
+    // The content here under another revision: as the file has it. Not made from the
+    // newest one, it settles nothing that is recorded here.
+    if (sameBoxContent(t, m)) {
+      final open = [
+        for (final c in m.conflicts)
+          if (!c.deleted) c,
+      ];
+      if (open.isEmpty || v.isFrom(now)) return null;
+      return (from: box, finish: (r) => _record(r, const [], theirsTime, also: open));
+    }
     final byOther = isUnstampedEdit(t);
     // Two contents that other programs gave one revision: nothing says which came
     // first, and each device may have the other one.
@@ -524,6 +537,8 @@ final class PageLine {
   /// this device then ([mergeBaseInDoubt] stays the base of [merge]).
   bool saved(NotedPage? base, NotedPage page, {required int at}) {
     final held = _held([?_newest]);
+    if (base != null) _shareKnown([_byId(_newest)], base);
+    _shareKnown([_byId(_newest), _byId(base)], page);
     var forgot = false;
     final before = _byId(base == null ? null : _stamped(base, const {})), newest = _byId(_newest);
     for (final n in page.nodes) {
@@ -570,6 +585,8 @@ final class PageLine {
     final newest = _newest;
     if (newest == null) return saved(from, to, at: at);
     final made = _byId(from), had = _byId(newest), written = _byId(to);
+    _shareKnown([had], from);
+    _shareKnown([had, made], to);
     bool isNewest(String id) {
       final now = _lines[id]?.now;
       if (now == null) return true;

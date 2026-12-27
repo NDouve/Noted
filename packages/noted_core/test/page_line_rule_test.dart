@@ -985,6 +985,40 @@ void main() {
     }
   });
 
+  group('the text shown here arrives under another revision', () {
+    late Device a;
+    late BoxRecord older;
+    setUp(() {
+      older = para(['new'], rev: 'n');
+      a = Device(pageOf([older]))..save();
+      a.put(edited(older, ['later'], rev: 'l'));
+      a.save();
+      final later = a.box().toRaw();
+      a.put(edited(older, ['kept'], rev: 'k1').withConflict(BoxConflict.other(node: later, at: 1)));
+      a.save();
+    });
+
+    test('not made from the version here: what is recorded here stays, on both devices', () {
+      final file = pageOf([edited(older, ['kept'], rev: 'k2')]);
+      final b = Device(file, name: 'B')..save();
+      a.take(file);
+      expect(texts(a.page), [
+        ['kept'],
+        ['later'],
+      ]);
+      a.save();
+      b.take(a.file);
+      expect(writePage(b.page), writePage(a.file));
+    });
+
+    test('made from it: settled there', () {
+      a.take(keepMine(a.file, 'b'));
+      expect(texts(a.page), [
+        ['kept'],
+      ]);
+    });
+  });
+
   test('a choice made from the newest version here: taken, whatever else had an earlier revision', () {
     final old = para(['0'], rev: 'r0', at: 0);
     final a = Device(pageOf([old]))..save();
@@ -1063,6 +1097,12 @@ void main() {
     test('a save: the boxes that changed, once each', () {
       expect(hashed(() => a.line.saved(was, next, at: 2)), inInclusiveRange(box ~/ 2, box + small));
       expect(hashed(() => a.line.saved(next, next, at: 3)), lessThan(small));
+    });
+
+    test('a save of pages read anew: the boxes that changed, once each', () {
+      expect(hashed(() => a.line.saved(reread(was), reread(next), at: 2)), lessThan(box + small));
+      a.type('more', id: 'b0');
+      expect(hashed(() => a.line.wrote(reread(next), reread(a.page), at: 3)), lessThan(2 * box + small));
     });
 
     test('a file with one older box: that box once, and nothing again when it is taken', () {
