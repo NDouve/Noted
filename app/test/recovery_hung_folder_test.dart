@@ -341,7 +341,8 @@ void main() {
     // a slow save) asks only after the first has written them, and ends the look by
     // waiting when it asks before. A real disk decides which.
     Duration? keptAt;
-    void look(Duration _) => keptAt ??= holds('typed words') ? clock.now : null;
+    final inRecovery = Polled(() => holds('typed words')); // Noted may be renaming one it reads
+    void look(Duration _) => keptAt ??= inRecovery.holds() ? clock.now : null;
     clock.onMove = look;
     await nb.flush();
     look(clock.now);
