@@ -1331,6 +1331,51 @@ void _recoveryTests() {
     expect(l2.entries.single.isDone, isTrue);
   });
 
+  // R-4 and R-5: an old-form file goes only while its copy in the current form
+  // still holds it, and only by the bytes that made it a duplicate.
+  group('the last check before an old-form file is deleted', () {
+    File oldFile() => entryFiles().singleWhere((f) => !f.readAsStringSync().contains('@documents'));
+    File newFile() => entryFiles().singleWhere((f) => f.readAsStringSync().contains('@documents'));
+    void rewrite(File f, Map<String, Object?> change) =>
+        f.writeAsStringSync(jsonEncode({...jsonDecode(f.readAsStringSync()) as Map<String, dynamic>, ...change}));
+    final other = writePage(_page('p1', 'other'));
+    final changes = <String, void Function(File)>{
+      'removed': (f) => f.deleteSync(),
+      'replaced by another page text': (f) => rewrite(f, {'page': other}),
+      'given another base': (f) => rewrite(f, {'base': other}),
+      'given a merged-copy mark': (f) => rewrite(f, {'consumed': RecoveryConsumed(copyTime: 1, deleted: {'n1'}).toJson()}),
+      'made unreadable': (f) => f.writeAsStringSync('{'),
+    };
+    for (final held in [false, true]) {
+      for (final c in changes.entries) {
+        test('the ${held ? 'copy found in its slot' : 'published copy'} is ${c.key} at rekey-before-delete: the old file stays', () async {
+          await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+          if (held) await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t1);
+          final old = oldFile();
+          final before = old.readAsBytesSync();
+          var ran = 0;
+          var stayed = false;
+          final deletes = <String>[];
+          final s = store(hook: (p) async {
+            if (p == 'rekey-before-delete' && ran++ == 0) c.value(newFile());
+          });
+          s.deleteForTest = (path, expected) async {
+            deletes.add(path);
+            return deleteFileIfUnchanged(path, expected);
+          };
+          try {
+            await s.list();
+          } finally {
+            stayed = old.existsSync() && listEquals(old.readAsBytesSync(), before);
+          }
+          expect(ran, 1);
+          expect(stayed, isTrue, reason: 'the old file may be the only copy: deleted $deletes');
+        });
+      }
+    }
+
+  });
+
   test('a crash after the done mark and after one of three alias deletes: nothing replays after the restart', () async {
     final aliases = await writeAliases(['c1', 'c0', 'c9']);
     final before = bytesOf(aliases);

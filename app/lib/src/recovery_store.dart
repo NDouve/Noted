@@ -2021,6 +2021,34 @@ class RecoveryStore {
   @visibleForTesting
   Future<DeleteResult> Function(String path, List<int> expected)? deleteForTest;
 
+  // Deletes [path], a copy of an entry another file holds, while it still holds
+  // [bytes] and [stillHeld] (synchronous) finds the entry in that other file
+  // right before the unlink. Otherwise it stays.
+  Future<DeleteResult> _deleteCopy(String path, List<int> bytes, bool Function() stillHeld) async {
+    final test = deleteForTest;
+    if (test == null) return deleteFileIfMatches(path, bytes: bytes, stillRedundant: stillHeld);
+    if (!stillHeld()) return const DeleteResult(DeleteOutcome.changed);
+    return test(path, bytes);
+  }
+
+  // Whether [a] and [b] hold the same edits of one page and location, with the
+  // same AI origin and merged-copy mark (the time and the landed mark apart).
+  static bool _sameContent(_Env a, _Env b) =>
+      a.key == b.key && a.id == b.id && a.text == b.text && a.base == b.base && a.ai == b.ai && a.consumed == b.consumed;
+
+  // Whether the entry file at [path] still holds what [seen] was read from it:
+  // the same content, generation and landed mark. Read again synchronously, for
+  // the guard of a delete that it justifies.
+  bool _stillHolds(String path, _Env seen) {
+    try {
+      final e = _parse(File(path).readAsStringSync());
+      _checkIdentity(_stemOf(path), _rawName(e.folder, e.id), e.id, readPage(e.text), e.base);
+      return _sameContent(e, seen) && e.rawKey == seen.rawKey && e.timeOk == seen.timeOk && e.time == seen.time && e.landed == seen.landed;
+    } on Object {
+      return false;
+    }
+  }
+
   // Moves the entries of an old app container to the current key (mobile only):
   // see the design note. Each step is safe to stop at; an old file is deleted
   // only after its twin was published exclusively and read back.
@@ -2102,17 +2130,17 @@ class RecoveryStore {
     final twin = _Env(newFolder, env.id, env.time, env.timeOk, env.base, env.text, _locKey(newFolder), _key(newFolder), landed: env.landed, ai: env.ai, consumed: env.consumed);
     final slot = await _publishOrHeld(tmp, twin, tx);
     if (slot == null) return; // abandoned or out of time: the old file stays
-    // Read back: only a twin that holds the page, base and text lets the old
-    // file go; one we published must be the same generation.
+    // Read back: only a twin that holds the page, base, text and marks lets the
+    // old file go; one we published must be the same generation.
     final back = await _peek(slot.file);
-    if (back == null) return;
+    if (back == null || !_sameContent(back, twin)) return;
     final newGen = _generationOf(back.folder, back.time, back.base, back.text);
     if (slot.published && newGen != _generationOf(newFolder, env.time, env.base, env.text)) return;
     if (tx.abandoned) return;
     await hook?.call('rekey-before-delete');
     if (tx.abandoned || tx.outOfTime) return;
     try {
-      final r = await (deleteForTest ?? deleteFileIfUnchanged)(old.path, bytes);
+      final r = await _deleteCopy(old.path, bytes, () => _stillHolds(slot.file.path, back));
       if (r.outcome == DeleteOutcome.changed || r.outcome == DeleteOutcome.changedKept) return;
     } on FileSystemException {
       // The twin exists: this generation is one, and lands once.
