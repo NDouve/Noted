@@ -172,6 +172,7 @@ const List<String> logPhrases = [
   'Noted: could not remove ',
   'Noted: could not rewrite ',
   'Noted: could not save settings: ',
+  'Noted: checking a tracing image failed: ',
   'Noted: decoding a tracing image failed: ',
   'Noted: insert link skipped: ',
   'Noted: insert link: editor disposed while the dialog was open',
