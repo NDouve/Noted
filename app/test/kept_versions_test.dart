@@ -489,6 +489,7 @@ void main() {
   group('before the files are listed, a folder', () {
     setUp(() async {
       await store.start();
+      save('zero');
       save('one');
       await store.flush();
       store.dispose();
@@ -520,7 +521,10 @@ void main() {
       save('two', folder: '/b');
       await listed;
       await again();
-      expect(jsonEncode((await lineOf('p', folder: '/b')).toJson()), allOf(contains('one'), contains('two')));
+      expect(
+        jsonEncode((await lineOf('p', folder: '/b')).toJson()),
+        allOf(contains('zero'), contains('one'), contains('two')),
+      );
       expect(files(), hasLength(1));
     });
   });
