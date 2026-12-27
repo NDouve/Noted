@@ -4,7 +4,7 @@
 
 // Devices at random with whole pages: boxes added, typed in, moved, deleted and
 // encrypted, conflicts settled each way, undo and redo, files delivered late or put
-// back, saves without an answer. One may run a build from before PageLine. Then one person works at a time,
+// back, saves without an answer, another program's edits that keep the revision. One may run a build from before PageLine. Then one person works at a time,
 // and the others get only the last file. See [_Run.run] for what must hold.
 
 import 'dart:convert';
@@ -12,13 +12,14 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/merge/merge_rules.dart' as rules show contentHash, unstampedRev;
 
 import 'support/line_support.dart';
 
 const _seeds = int.fromEnvironment('WIDE_SEEDS', defaultValue: 60);
 const _from = int.fromEnvironment('WIDE_FROM');
 
-typedef _Setup = ({int devices, bool older, bool closed, bool changes, bool encrypts, bool unsaved, bool doubt});
+typedef _Setup = ({int devices, bool older, bool closed, bool changes, bool encrypts, bool unsaved, bool doubt, bool outside});
 
 final _codecs = CodecRegistry()..register(const ParagraphCodec());
 
@@ -132,6 +133,7 @@ class _Run {
 
   void take(_Open d, NotedPage file) {
     if (writePage(file) == writePage(d.file)) return;
+    typed.addAll(_tokens(writePage(file)));
     // As the app's _mergeOpen takes it.
     final base = switch (d.sent) {
       null => d.file,
@@ -169,7 +171,10 @@ class _Run {
     // A file of before: a box of it goes back from the newest version saved here.
     final goesBack = file.nodes.cast<BoxRecord>().any((n) {
       final box = line.newest!.node(n.id);
-      return box is BoxRecord && box.rev != n.rev && known.contains('${n.id} ${n.rev}');
+      return box is BoxRecord &&
+          box.rev != n.rev &&
+          box.rev != rules.unstampedRev(n.rev ?? '', rules.contentHash(n)) &&
+          known.contains('${n.id} ${n.rev}');
     });
     if (isKnown && goesBack) {
       List<String> order(NotedPage p) => [
@@ -194,7 +199,16 @@ class _Run {
         if (!known.contains('${n.id} ${n.rev}')) ..._tokens(n.toRaw().text),
     };
     final hidden = _tokens(writePage(today)).intersection(fresh).difference(page).difference(everDropped);
-    if (hidden.isNotEmpty) bad('$hidden is only in the line');
+    // Two contents under one revision: which one another program wrote isn't known.
+    bool swapped(String text) => file.nodes.cast<BoxRecord>().any((n) {
+      final m = d.page.node(n.id);
+      return m is BoxRecord && m.rev == n.rev && !sameBoxContent(m, n) && _tokens(m.toRaw().text).contains(text);
+    });
+    if (setup.outside && hidden.isNotEmpty && hidden.every(swapped)) {
+      limit('replaced by the other content of its revision');
+    } else if (hidden.isNotEmpty) {
+      bad('$hidden is only in the line');
+    }
 
     // No text is in no place.
     for (final t in had.difference(page).difference(_tokens(line.toJson())).difference(dropped)) {
@@ -230,6 +244,25 @@ class _Run {
       ..page = reread(m.page);
     if (!closed) return maybeSave(d);
     if (m.differs) files.add(d.file = d.page);
+  }
+
+  // Another program writes in the file of [d], or in one delivered before, and leaves
+  // the revision as it is.
+  void outside(_Open d, {bool latest = false}) {
+    final file = latest || random.nextInt(3) > 0 ? d.file : files[random.nextInt(files.length)];
+    final boxes = [
+      for (final n in file.nodes.cast<BoxRecord>())
+        if (!isEncryptedBox(n)) n,
+    ];
+    if (boxes.isEmpty) return;
+    final box = boxes[random.nextInt(boxes.length)];
+    final text = [...linesOf(box), token()];
+    final next = reread(file.replaceNode(unstamped(box, text)));
+    // On no device until one takes it ([take]).
+    typed.removeAll(_tokens(writePage(next)).difference(_tokens(writePage(file))));
+    files.add(next);
+    log.add('--- another program writes ${show(next)}');
+    if (latest || random.nextBool()) take(d, next);
   }
 
   // The text of the versions of box [id] kept on [d].
@@ -324,6 +357,10 @@ class _Run {
     for (var step = 0; step < 18; step++) {
       clock += random.nextInt(5) + 1;
       final d = devices[random.nextInt(devices.length)];
+      if (setup.outside && random.nextInt(4) == 0) {
+        outside(d);
+        continue;
+      }
       switch (random.nextInt(10)) {
         case < 5:
           act(d);
@@ -382,11 +419,15 @@ class _Run {
       clock++;
       act(d);
     }
+    if (setup.outside && random.nextInt(3) == 0) {
+      save(d);
+      outside(d, latest: true);
+    }
     save(d);
     final want = d.file;
     for (final e in devices) {
       if (e == d) continue;
-      final known = jsonEncode(e.line.toJson()?['boxes']);
+      final known = jsonEncode(e.line.toJson()?['boxes']), aside = [for (final v in e.line.setAside) v.node];
       take(e, want);
       if (e.page.meta.fields.toRaw() != want.meta.fields.toRaw()) bad('${e.name} has another header');
       for (final n in want.nodes.cast<BoxRecord>()) {
@@ -394,7 +435,7 @@ class _Run {
         if (got is BoxRecord && got.conflicts.length <= n.conflicts.length && sameBoxVersion(got, n)) continue;
         if (was is BoxRecord && isEncryptedBox(was) && !isEncryptedBox(n)) {
           limit('made plain and typed in, unseen');
-        } else if (was is BoxRecord && (_recorded(was).any((x) => sameBoxContent(x, n)) || (sameBoxContent(was, n) && known.contains('"${n.rev}"')))) {
+        } else if (was is BoxRecord && ([..._recorded(was), ...aside].any((x) => x.id == n.id && sameBoxContent(x, n)) || (sameBoxContent(was, n) && known.contains('"${n.rev}"')))) {
           // Also when it was made here before, and lost: the same choice has the same
           // revision.
           limit('chosen again after a choice nobody else saw');
@@ -409,18 +450,21 @@ class _Run {
 }
 
 void main() {
-  const plain = (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: false, doubt: false);
+  const plain = (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: false, doubt: false, outside: false);
   const setups = <String, _Setup>{
     'two devices': plain,
-    'two devices, typing not saved yet': (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: true, doubt: false),
-    'three devices, one with the page closed': (devices: 3, older: false, closed: true, changes: false, encrypts: false, unsaved: false, doubt: false),
-    'boxes moved and deleted': (devices: 2, older: false, closed: false, changes: true, encrypts: false, unsaved: true, doubt: false),
-    'boxes encrypted': (devices: 2, older: false, closed: false, changes: false, encrypts: true, unsaved: true, doubt: false),
-    'three devices, everything': (devices: 3, older: false, closed: true, changes: true, encrypts: true, unsaved: true, doubt: false),
-    'two devices and an older build': (devices: 3, older: true, closed: false, changes: false, encrypts: false, unsaved: false, doubt: false),
-    'two devices and an older build, everything': (devices: 3, older: true, closed: true, changes: true, encrypts: true, unsaved: true, doubt: false),
-    'saves without an answer': (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: false, doubt: true),
-    'saves without an answer, everything': (devices: 3, older: false, closed: true, changes: true, encrypts: true, unsaved: true, doubt: true),
+    'two devices, typing not saved yet': (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: true, doubt: false, outside: false),
+    'three devices, one with the page closed': (devices: 3, older: false, closed: true, changes: false, encrypts: false, unsaved: false, doubt: false, outside: false),
+    'boxes moved and deleted': (devices: 2, older: false, closed: false, changes: true, encrypts: false, unsaved: true, doubt: false, outside: false),
+    'boxes encrypted': (devices: 2, older: false, closed: false, changes: false, encrypts: true, unsaved: true, doubt: false, outside: false),
+    'three devices, everything': (devices: 3, older: false, closed: true, changes: true, encrypts: true, unsaved: true, doubt: false, outside: false),
+    'two devices and an older build': (devices: 3, older: true, closed: false, changes: false, encrypts: false, unsaved: false, doubt: false, outside: false),
+    'two devices and an older build, everything': (devices: 3, older: true, closed: true, changes: true, encrypts: true, unsaved: true, doubt: false, outside: false),
+    'saves without an answer': (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: false, doubt: true, outside: false),
+    'saves without an answer, everything': (devices: 3, older: false, closed: true, changes: true, encrypts: true, unsaved: true, doubt: true, outside: false),
+    'two devices, edits by another program': (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: true, doubt: false, outside: true),
+    'three devices, edits by another program': (devices: 3, older: false, closed: true, changes: false, encrypts: false, unsaved: true, doubt: false, outside: true),
+    'edits by another program, everything': (devices: 3, older: false, closed: true, changes: true, encrypts: true, unsaved: true, doubt: true, outside: true),
   };
   for (final MapEntry(key: name, value: setup) in setups.entries) {
     test('$name: one page at rest, no text in no place, no conflict for one person', () {

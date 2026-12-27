@@ -104,7 +104,7 @@ final class PageLine {
   /// the header and the order say nothing either. Changes nothing here: see [took].
   LineMerge merge(NotedPage base, NotedPage mine, NotedPage theirs, CodecRegistry codecs, {required int theirsTime}) {
     final merged = _merge(base, mine, theirs, codecs, theirsTime);
-    return LineMerge._(merged.page, merged.conflictedIds, base, merged.base, mine, theirs, codecs, theirsTime);
+    return LineMerge._(merged.page, merged.conflictedIds, base, merged.base, mine, theirs, merged.theirs, codecs, theirsTime);
   }
 
   /// What a page that isn't open should hold now that its file is [file], saved
@@ -140,7 +140,7 @@ final class PageLine {
         ? merge.page
         : _merge(merge.fileBefore, newest, theirs, merge._codecs, merge.theirsTime).page;
     var forgot = false;
-    final inFile = _byId(theirs);
+    final inFile = _byId(merge._read);
     for (final r in page.nodes) {
       if (r is! BoxRecord) continue;
       final v = _Version.of(r);
@@ -211,29 +211,30 @@ final class PageLine {
     return key != null && key != now.key && b is BoxRecord && _keyOf(b) == key;
   }
 
-  ({NotedPage page, NotedPage base, Set<String> conflictedIds}) _merge(
+  ({NotedPage page, NotedPage base, NotedPage theirs, Set<String> conflictedIds}) _merge(
     NotedPage base,
     NotedPage mine,
-    NotedPage theirs,
+    NotedPage file,
     CodecRegistry codecs,
     int theirsTime,
   ) {
     final from = <String, CanvasNode?>{};
     final finish = <String, BoxRecord Function(BoxRecord r)>{};
-    final before = _byId(base), here = _byId(mine), there = _byId(theirs);
+    final before = _byId(base), here = _byId(mine);
     // Most of a file is as it was: what is known of that needs no hashing.
-    for (final t in theirs.nodes) {
+    for (final t in file.nodes) {
       for (final x in [here[t.id], before[t.id]]) {
         if (x != null && x.toRaw() == t.toRaw()) shareHashes(x, t);
       }
     }
-    final old = _isOld(theirs);
+    final theirs = _stamped(file, here), there = _byId(theirs);
+    final old = _isOld(file, theirs);
     for (final t in theirs.nodes) {
       final m = here[t.id];
       if (t is! BoxRecord || m is! BoxRecord) continue;
       final b = before[t.id];
       if (m.toRaw() == t.toRaw()) continue;
-      final way = _wayOf(b, m, t, old: old, theirsTime: theirsTime);
+      final way = _wayOf(b, m, t, codecs, old: old, theirsTime: theirsTime);
       if (way == null) continue;
       if (way.from != null) from[t.id] = way.from;
       finish[t.id] = way.finish;
@@ -265,7 +266,25 @@ final class PageLine {
       changed[r.id] = now;
       if (now.conflicts.length > r.conflicts.length) conflicted.add(r.id);
     }
-    return (page: _replaced(merged.page, changed), base: used, conflictedIds: conflicted);
+    return (page: _replaced(merged.page, changed), base: used, theirs: theirs, conflictedIds: conflicted);
+  }
+
+  // [file] with a revision for each box that another program edited without one: its
+  // revision is known here with other content only. From here on that is an edit
+  // like any other, made from the version of that revision. Never a sealed box.
+  NotedPage _stamped(NotedPage file, Map<String, CanvasNode> here) {
+    final edits = <String, BoxRecord>{};
+    for (final t in file.nodes) {
+      final line = t is BoxRecord ? _lines[t.id] : null;
+      final now = line?.now, m = here[t.id];
+      if (now == null || t is! BoxRecord || t.isSealed || (m is BoxRecord && m.isSealed)) continue;
+      if (t.rev != now.rev && !line!.past.any((x) => x.rev == t.rev)) continue;
+      final v = _Version.of(t);
+      if (v == null || line!.find(v.key) != null || !conflictsAllReadable(t)) continue;
+      if (m is BoxRecord && (_keyOf(m) == v.key || _recorded(m).contains(v.key))) continue;
+      edits[t.id] = withStamps(t, rev: unstampedRev(v.rev, v.hash), baseRev: v.rev, device: t.device, at: t.editedAt);
+    }
+    return _replaced(file, edits);
   }
 
   // The old [file] with the header, the other fields and the order of [base]: what a
@@ -289,7 +308,8 @@ final class PageLine {
   ({CanvasNode? from, BoxRecord Function(BoxRecord r) finish})? _wayOf(
     CanvasNode? b,
     BoxRecord m,
-    BoxRecord t, {
+    BoxRecord t,
+    CodecRegistry codecs, {
     required bool old,
     required int theirsTime,
   }) {
@@ -312,9 +332,11 @@ final class PageLine {
     final seenThere = _recorded(t);
     if (seenThere.contains(mv) || seenThere.contains(bv)) return null;
     // Two merges of the same two versions, in another order: every device keeps
-    // the same one.
+    // the same one. Recorded if those two can't give its text: its device had other
+    // text, by another program, under one of the two revisions.
     if (mv == now.key && v.key != mv && line.madeOfSame(v, now) && v.rev.compareTo(now.rev) > 0) {
-      return (from: _placedAs(t, box), finish: (r) => _record(r, const [], theirsTime, also: t.conflicts));
+      final other = _isMergeHere(line, v, codecs) ? const <BoxRecord>[] : [t];
+      return (from: _placedAs(t, box), finish: (r) => _record(r, other, theirsTime, also: t.conflicts));
     }
     final inLine = line.find(v.key);
     // Recorded here, and now shown there: someone's choice.
@@ -356,6 +378,12 @@ final class PageLine {
     }
     // The content here under another revision: as the file has it.
     if (sameBoxContent(t, m)) return null;
+    final byOther = isUnstampedEdit(t);
+    // Two contents that other programs gave one revision: nothing says which came
+    // first, and each device may have the other one.
+    if (byOther && isUnstampedEdit(m) && t.baseRev == m.baseRev) {
+      return (from: _placedAs(t, box), finish: (r) => _record(r, [t], theirsTime, also: t.conflicts));
+    }
     final ancestors = line.parentsOf(v);
     final at = v.editedAt, newestAt = now.editedAt;
     // An earlier text chosen again, with one of the two versions of that choice not
@@ -364,13 +392,16 @@ final class PageLine {
         ancestors.last.key != now.key &&
         {for (final x in ancestors) x.rev}.length < 2 &&
         line.past.any((x) => x.hash == v.hash) &&
+        !byOther &&
         at != null &&
         at >= (newestAt ?? 0)) {
       return null;
     }
-    // Two of one revision say nothing. A merge has two: it is merged from the merge
-    // made here of the same two, else from the later one.
-    if (ancestors.map((x) => x.rev).toSet().length == ancestors.length && ancestors.isNotEmpty) {
+    // Two of one revision say nothing, unless it was made from the newest one too. A
+    // merge has two: it is merged from the merge made here of the same two, else
+    // from the later one.
+    if (ancestors.isNotEmpty &&
+        (ancestors.last.key == now.key || ancestors.map((x) => x.rev).toSet().length == ancestors.length)) {
       final a = [
         ancestors.last,
         if (ancestors.length > 1)
@@ -402,6 +433,28 @@ final class PageLine {
     return null;
   }
 
+  // Whether merging two versions of [line] that [v] is made from gives its text.
+  static bool _isMergeHere(_Line line, _Version v, CodecRegistry codecs) {
+    NotedPage alone(BoxRecord b) => NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(b);
+    final held = [
+      for (final x in [...line.past, ?line.now]) ?x.node,
+    ];
+    final parents = [
+      for (final x in line.parentsOf(v)) ?x.node,
+    ];
+    for (final a in parents) {
+      for (final b in parents) {
+        if (a.rev == b.rev) continue;
+        for (final base in held) {
+          final m = mergePage(alone(base), alone(a), alone(b), codecs, theirsTime: 0);
+          final box = m.page.node(a.id);
+          if (m.conflictedIds.isEmpty && box is BoxRecord && contentHash(box) == v.hash) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   // Whether [line] doesn't know the version [c] records.
   static bool _isNews(_Line line, BoxConflict c) {
     final box = _boxIn(c);
@@ -410,15 +463,20 @@ final class PageLine {
   }
 
   // Whether nothing in [file] is new here and a box in it goes back to an earlier
-  // version: a file of before, and not a change made to one.
-  bool _isOld(NotedPage file) {
+  // version: a file of before, and not a change made to one. [read] is [file] as
+  // [_stamped] reads it.
+  bool _isOld(NotedPage file, NotedPage read) {
     bool isEarlier(CanvasNode n) {
       final line = _lines[n.id];
       final key = n is BoxRecord ? _keyOf(n) : null;
-      return line?.now != null && key != null && key != line!.now!.key && line.find(key) != null;
+      if (line?.now == null || key == null || key == line!.now!.key) return false;
+      if (line.find(key) != null) return true;
+      // Another program's edit, recorded here since. No choice: that has its revision.
+      final was = file.node(n.id), newest = _newest?.node(n.id);
+      return was is BoxRecord && was.rev != (n as BoxRecord).rev && newest is BoxRecord && _recorded(newest).contains(key);
     }
 
-    return file.nodes.any(isEarlier) && _hashesOf(file).every(_seen.contains);
+    return read.nodes.any(isEarlier) && _hashesOf(file).every(_seen.contains);
   }
 
   // Of each box that [file] has in an earlier version than here, or in one made from
@@ -467,7 +525,7 @@ final class PageLine {
   bool saved(NotedPage? base, NotedPage page, {required int at}) {
     final held = _held([?_newest]);
     var forgot = false;
-    final before = _byId(base), newest = _byId(_newest);
+    final before = _byId(base == null ? null : _stamped(base, const {})), newest = _byId(_newest);
     for (final n in page.nodes) {
       if (n is BoxRecord) forgot = _saveBox(n, before[n.id], newest[n.id], at) || forgot;
     }
@@ -847,7 +905,8 @@ final class PageLine {
     }
     for (final v in versions) {
       if (_keyOf(v) == except || sameBoxContent(v, r)) continue;
-      if (all.any((c) => _boxIn(c) != null && sameBoxContent(_boxIn(c)!, v))) continue;
+      // Not by content: when one of two that read alike is settled, the other isn't.
+      if (all.any((c) => _boxIn(c) != null && sameBoxVersion(_boxIn(c)!, v))) continue;
       all.add(BoxConflict.other(node: v.withoutConflicts().toRaw(), at: v.editedAt ?? at, device: v.device));
     }
     return all.length == r.conflicts.length ? r : r.withConflicts(flatRecords(r, all));
@@ -952,6 +1011,7 @@ final class LineMerge {
     this.base,
     this.mine,
     this.theirs,
+    this._read,
     this._codecs,
     this.theirsTime,
   );
@@ -972,10 +1032,13 @@ final class LineMerge {
   final NotedPage mine;
   final NotedPage theirs;
   final int theirsTime;
+
+  // [theirs] as it was merged: what another program edited has a revision.
+  final NotedPage _read;
   final CodecRegistry _codecs;
 
   /// [mergeLosesRecord] of this merge.
-  String? get lost => mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: page);
+  String? get lost => mergeLosesRecord(base: base, mine: mine, theirs: _read, merged: page);
 
   /// Whether the merged page isn't what the file holds.
   bool get differs => writePage(page) != writePage(theirs);

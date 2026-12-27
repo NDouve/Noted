@@ -819,6 +819,177 @@ void main() {
     });
   });
 
+  group('a box that another program edited, its revision left as it was', () {
+    final first = pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'c', rev: 'c0', at: 0)]);
+    late Device a;
+    late NotedPage edit;
+    setUp(() {
+      a = Device(first)..save();
+      a.saved('1');
+      edit = a.file.replaceNode(unstamped(a.box(), ['0', '1', 'outside']));
+    });
+
+    test('the text here is still that version: taken, and a file with the text before is older', () {
+      final before = a.file;
+      final m = a.take(edit);
+      expect(m.conflictedIds, isEmpty);
+      expect(texts(a.page), [
+        ['0', '1', 'outside'],
+      ]);
+      expect((a.box().rev == 'A0', a.box().baseRev), (false, 'A0'));
+      expect(m.differs, isTrue, reason: 'the revision is written');
+      a.save();
+      final kept = (a.line.toJson()!['boxes']! as Map)['b'] as Map;
+      expect([for (final x in kept['past'] as List) if ((x as Map)['node'] case final String n) linesOf(boxOf(pageOf([readNode(RawJson.parse(n), fallbackId: 'b')])))],
+          contains(equals(['0', '1'])), reason: 'the text before can be had back');
+      for (final older in [before, edit, first]) {
+        a.take(older);
+        expect(texts(a.page).first, ['0', '1', 'outside']);
+        a.save();
+      }
+    });
+
+    test('the same version on every device', () {
+      final b = Device(first, name: 'B')..save();
+      b.take(a.file);
+      b.save();
+      b.take(edit);
+      a.take(edit);
+      expect(writePage(b.page), writePage(a.page));
+    });
+
+    test('typed on here, saved or not: both are kept', () {
+      for (final saved in [true, false]) {
+        final d = Device(first)..save();
+        d.take(a.file);
+        d.save();
+        d.put(edited(d.box(), ['0', '1', 'here'], rev: 'h', at: 9 * minute));
+        if (saved) d.save();
+        d.take(edit);
+        expect(texts(d.page), unorderedEquals([
+          ['0', '1', 'here'],
+          ['0', '1', 'outside'],
+        ]), reason: 'saved $saved');
+      }
+    });
+
+    test('no codec merges it, once it has a revision neither: that sees the data alone', () {
+      final base = para(['0'], type: 'x.para', rev: 'r0', at: 0);
+      final d = Device(pageOf([base]))..save();
+      d.type('here');
+      d.save();
+      d.take(pageOf([unstamped(base, ['0', 'outside'])]));
+      expect(texts(d.page), [
+        ['0', 'here'],
+        ['0', 'outside'],
+      ]);
+    });
+
+    test('one device saw the edit first and the other the text before: it ends, with both kept', () {
+      final b = Device(first, name: 'B')..save();
+      final before = a.file;
+      a.take(edit);
+      a.save();
+      b.take(edit);
+      b.save();
+      b.take(before);
+      b.save();
+      for (var i = 0; i < 6 && writePage(a.file) != writePage(b.file); i++) {
+        a.take(b.file);
+        a.save();
+        b.take(a.file);
+        b.save();
+      }
+      expect(writePage(a.file), writePage(b.file));
+      expect(texts(a.page), unorderedEquals([
+        ['0', '1'],
+        ['0', '1', 'outside'],
+      ]));
+    });
+
+    test('its file again, once the edit is recorded here: the header stays too', () {
+      a.type('here');
+      a.save();
+      a.take(edit);
+      expect(a.box().conflicts, hasLength(1));
+      a.page = a.page.withMeta(a.page.meta.withTitle('Newer').withAiAccess(AiAccess.guarded));
+      a.save();
+      final before = a.page;
+      a.take(edit);
+      expect(writePage(a.page), writePage(before));
+    });
+
+    test('a sealed box: as mergePage does it', () {
+      final sealed = a.box().withSeal(BoxSeal(rev: a.box().rev, at: 5, by: 'steward'));
+      final d = Device(a.file.replaceNode(sealed))..save();
+      final file = d.file.replaceNode(unstamped(sealed, ['0', '1', 'outside']));
+      final today = mergePage(d.file, d.page, file, d.codecs, theirsTime: 7).page;
+      d.take(file);
+      expect(writePage(d.page), writePage(today));
+    });
+  });
+
+  test('two recorded versions that read alike: settling one leaves the other', () {
+    // Recorded here under r1 and shown under r2, when someone chose a third.
+    final third = para(['u'], rev: 'u', at: 3 * minute);
+    final live = para(['t'], rev: 'r2', at: 2 * minute)
+        .withConflict(BoxConflict.other(node: para(['t'], rev: 'r1', at: minute).toRaw(), at: 3))
+        .withConflict(BoxConflict.other(node: third.toRaw(), at: 4));
+    final a = Device(pageOf([third, para(['z'], id: 'c', rev: 'c0', at: 0)]))..save();
+    a.put(live.withoutConflicts());
+    a.save();
+    a.put(live);
+    a.save();
+    a.take(pageOf([third, para(['z', 'new'], id: 'c', rev: 'c1', at: 4 * minute)]));
+    final revs = [for (final c in a.box().conflicts) (readNode(c.node!, fallbackId: 'b') as BoxRecord).rev];
+    expect(revs, unorderedEquals(['r1', 'r2']));
+    a.page = keepMine(a.page, 'b', conflict: a.box().conflicts.first);
+    expect(texts(a.page), [
+      ['u'],
+      ['t'],
+    ]);
+  });
+
+  test('a merge of the same two revisions, one with text by another program there: both are kept', () {
+    final v0 = para(['0'], type: 'x.para', rev: 'v0', at: 0);
+    final r3 = edited(v0, ['0', '2'], rev: 'r3', at: minute), r7 = edited(v0, ['0', '6'], rev: 'r7', at: 2 * minute);
+    final b = Device(pageOf([v0]), name: 'B')..save();
+    b.take(pageOf([r3]));
+    b.save();
+    b.take(pageOf([r7]));
+    b.save();
+    // The other device never had r3, so it can't tell that this isn't its text.
+    final a = Device(pageOf([v0]))..save();
+    a.take(pageOf([r7]));
+    a.save();
+    // The one with the higher revision gives way: some of these do, some don't.
+    for (final extra in [for (var i = 10; i < 30; i++) '$i']) {
+      final d = Device(a.file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+      d.take(pageOf([unstamped(r3, ['0', '2', extra])]));
+      d.save();
+      final mine = Device(b.file, name: 'B')..line = PageLine.tryRead(jsonDecode(jsonEncode(b.line.toJson())))!;
+      mine.take(d.file);
+      expect(texts(mine.page).expand((x) => x), contains(extra));
+    }
+  });
+
+  test('a choice made from the newest version here: taken, whatever else had an earlier revision', () {
+    final old = para(['0'], rev: 'r0', at: 0);
+    final a = Device(pageOf([old]))..save();
+    a.saved('1');
+    // Another program gave r0 other text, recorded here and settled.
+    a.put(a.box().withConflict(BoxConflict.other(node: unstamped(old, ['x']).toRaw(), at: 1)));
+    a.save();
+    a.page = keepMine(a.page, 'b');
+    a.save();
+    a.put(a.box().withConflict(BoxConflict.other(node: old.toRaw(), at: 2)));
+    a.save();
+    expect(a.take(keepOther(a.page, 'b')).conflictedIds, isEmpty);
+    expect(texts(a.page), [
+      ['0'],
+    ]);
+  });
+
   group('choices made without knowing of each other, or of all here', () {
     test('an earlier text chosen again by someone who had more than is known here: taken', () {
       final p0 = pageOf([para(['0'], rev: 'r0', at: 0)]);

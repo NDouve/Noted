@@ -294,7 +294,9 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   // A side that changed content but kept base's rev was edited outside Noted
   // (an edit in Noted always mints a rev). The codec sees only `data`, so it
   // must not merge such an edit away (S1).
-  bool keptRevChanged(BoxRecord x, BoxRecord base) => x.rev == base.rev && !sameBoxContent(x, base);
+  // So also once it was given a revision ([unstampedRev]).
+  bool keptRevChanged(BoxRecord x, BoxRecord base) =>
+      (x.rev == base.rev || isUnstampedEdit(x)) && !sameBoxContent(x, base);
 
   final mineChanged = b == null ? contentDiffers(m, t) : changedFromBase(m, b);
   final theirsChanged = b == null ? mineChanged : changedFromBase(t, b);
