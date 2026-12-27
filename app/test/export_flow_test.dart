@@ -137,7 +137,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }
-    expect(done(), isTrue, reason: 'waited ${watch.elapsedMilliseconds} ms');
+    expect(done(), isTrue, reason: 'waited ${clock.elapsedMilliseconds} ms');
   }
 
   Future<void> insert(WidgetTester t, ShellWorld w, BoxRecord box) async {
