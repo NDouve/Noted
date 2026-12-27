@@ -151,6 +151,7 @@ void main() {
     var copied = false;
     unawaited(nb.saveCopyElsewhere().whenComplete(() => copied = true));
     for (var i = 0; i < 500 && !copied; i++) {
+      // no-fixed-wait: one step of the wait for the copy
       await t.runAsync(() => realIoPause(10));
       await t.pump();
     }
