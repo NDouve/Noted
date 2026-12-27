@@ -432,21 +432,22 @@ class _Model {
         x.answer();
       // On the closed page a file comes, and an older one right after it.
       case 'passes' when !x.asked && !x.silent && !x.hangs && x.fileText != null:
-        if (x.nb.currentId == x.page) {
-          final other = x.nb.tree.roots.where((p) => p.id != x.page).firstOrNull?.id;
-          await _over(other == null ? x.nb.createPage() : x.nb.open(other));
-        }
-        for (final text in [cloud.last, cloud[n % cloud.length]]) {
-          if (x.dead || x.fileText == null || x.fileText == text) continue;
+        await _worksAndLeaves(x, n);
+        for (final pick in [0, n]) {
+          final text = _another(x, pick);
+          if (x.dead || x.fileText == null || text == null) continue;
           _put(x, text);
           attempt('see', x.nb.filesChanged([x.d.file.path]));
           await quiet();
           if (!x.dead) x.noteFile();
         }
       // A file comes while the drive is silent, which answers later.
-      case 'away' when !x.asked && !x.silent && !x.hangs && x.fileText != null && x.fileText != cloud[n % cloud.length]:
+      case 'away' when !x.asked && !x.silent && !x.hangs && _another(x, n) != null:
+        if (n % 3 > 0) await _worksAndLeaves(x, n);
+        final text = _another(x, n);
+        if (x.dead || text == null) return true;
         x.silent = true;
-        _put(x, cloud[n % cloud.length]);
+        _put(x, text);
         attempt('see', x.nb.filesChanged([x.d.file.path]));
         await pass(const Duration(seconds: 12));
         x.answer();
@@ -471,6 +472,34 @@ class _Model {
         return false;
     }
     return true;
+  }
+
+  // The user types, or adds a box, and opens another page, which saves this one.
+  Future<void> _worksAndLeaves(_Device x, int n) async {
+    if (x.nb.currentId != x.page) return;
+    if (x.c case final c?) {
+      final boxes = [for (final b in c.page.nodes) if (b is BoxRecord) b];
+      final before = writePage(c.page);
+      if (n % 4 == 1 && boxes.length < 6) {
+        _type(x, c.createBoxAt(Bounds(10, 100.0 * boxes.length, 0, 0)).id, before);
+      } else if (n % 4 > 1 && boxes.isNotEmpty) {
+        _type(x, boxes[n % boxes.length].id, before);
+      }
+      await _over(x.nb.flush());
+      await quiet();
+      if (x.dead) return;
+      x.noteFile();
+    }
+    final other = x.nb.tree.roots.where((p) => p.id != x.page).firstOrNull?.id;
+    await _over(other == null ? x.nb.createPage() : x.nb.open(other));
+  }
+
+  // A file for [x] that isn't there now: the other device's, or one that was here.
+  String? _another(_Device x, int n) {
+    final now = x.fileText;
+    if (now == null) return null;
+    final all = {?(x == a ? b : a).fileText, ...cloud, ...x.files}.where((t) => t != now).toList();
+    return all.isEmpty ? null : all[n % all.length];
   }
 
   void _type(_Device x, String box, String before) {
