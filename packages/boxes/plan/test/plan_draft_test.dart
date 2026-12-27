@@ -238,6 +238,12 @@ final List<_Field> _fields = [
 /// The page with [field] open, and [text] or what it takes typed in it.
 Future<PlanWorld> _typed(WidgetTester t, _Field field, {String? text}) async {
   final w = PlanWorld(t, _plan, details: field.key != null);
+  await _type(w, field, text: text);
+  return w;
+}
+
+Future<void> _type(PlanWorld w, _Field field, {String? text}) async {
+  final t = w.t;
   await w.pump(window: const Size(1200, 1600));
   await w.enter();
   w.plan.select(field.select);
@@ -251,7 +257,6 @@ Future<PlanWorld> _typed(WidgetTester t, _Field field, {String? text}) async {
   await w.settle();
   expect(w.saved, _plan, reason: 'nothing is written before it is submitted');
   expect(w.plan.text!.controller.text, text ?? field.typed);
-  return w;
 }
 
 Future<void> _enter(PlanWorld w) async {
@@ -495,6 +500,39 @@ void main() {
         expect((w.saved, w.plan.data, w.plan.text), (theirs, theirs, null));
         expect(w.c.hasConflicts, isFalse);
       });
+
+      for (final (how, text) in [('', field.typed), (' with a refused text in it', field.wrong)]) {
+        for (final (what, delete) in <(String, void Function(CanvasController, String))>[
+          ('deletes the box', (c, id) => c.delete(id)),
+          ('undoes the box', (c, _) => c.undo()),
+          ('deletes the box again with Redo', (c, _) => c.redo()),
+        ]) {
+          // Undo writes what it can first, and takes that back.
+          if (text == field.typed && what == 'undoes the box') continue;
+          testWidgets('the user $what$how: it goes, and no box comes', (t) async {
+            final w = PlanWorld(t, _plan, details: field.key != null);
+            final box = w.record!;
+            w.c
+              ..applyExternal(w.c.page.removeNode(w.id), save: false)
+              ..insertBox(box);
+            if (what.endsWith('Redo')) {
+              w.c
+                ..delete(w.id)
+                ..undo();
+            }
+            await _type(w, field, text: text);
+            delete(w.c, w.id);
+            await w.settle();
+            expect(w.c.page.nodes, isEmpty);
+            expect(t.takeException(), isNull);
+            if (what == 'deletes the box') {
+              w.c.undo();
+              await w.settle();
+              expect((w.c.page.nodes.length, w.saved), (1, _plan));
+            }
+          });
+        }
+      }
 
       testWidgets('a refused text is in a new box when the box is deleted elsewhere', (t) async {
         final w = await _typed(t, field, text: field.wrong);

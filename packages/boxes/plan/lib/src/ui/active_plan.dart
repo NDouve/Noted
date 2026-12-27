@@ -1700,7 +1700,11 @@ final class ActivePlan extends ChangeNotifier {
     _text = entry;
     // A name must not be lost with the view, or with the box; a number isn't
     // written unasked.
-    if (!entry.isNumber) _canvas.addEditorCommit(_hostCommit, boxId: boxId);
+    if (!entry.isNumber) {
+      _canvas
+        ..addEditorCommit(_hostCommit, boxId: boxId)
+        ..addEditorCommit(_hostAskedAll, boxId: '');
+    }
     _tell();
   }
 
@@ -1793,13 +1797,14 @@ final class ActivePlan extends ChangeNotifier {
     return kept;
   }
 
-  // The box is gone or can't be written, by this version or at all, so [typed]
-  // goes in a new one below it, as the labels of symbols; or it is kept until the
-  // plan is edited again, when the page takes no box now.
+  // Another device deleted the box or made it one that can't be written, by this
+  // version or at all, so [typed] goes in a new one below it, as the labels of
+  // symbols; or it is kept until the plan is edited again, when the page takes no
+  // box now or the user deleted this one.
   void _keepTyped(String typed) {
     const codec = PlanCodec();
     final node = _canvas.page.node(boxId);
-    final isLost = node == null || _isUnwritable;
+    final isLost = node == null ? _isTakenAway : _isUnwritable;
     final canAdd =
         !_canvas.readOnly &&
         _canvas.modules.codecs.isEnabled(codec.typeId) &&
@@ -2053,7 +2058,9 @@ final class ActivePlan extends ChangeNotifier {
     if (entry == null) return;
     _text = null;
     _heldOver = null;
-    _canvas.removeEditorCommit(_hostCommit);
+    _canvas
+      ..removeEditorCommit(_hostCommit)
+      ..removeEditorCommit(_hostAskedAll);
     // The field that shows it goes with the next frame.
     if (!entry.isInPanel) _disposeAfterFrame(entry.controller);
   }
@@ -2061,9 +2068,20 @@ final class ActivePlan extends ChangeNotifier {
   static void _disposeAfterFrame(TextEditingController controller) =>
       SchedulerBinding.instance.addPostFrameCallback((_) => controller.dispose());
 
-  // The host asks before a page switch, an exit, a delete, or the end of
-  // editing. What is refused stays open.
-  void _hostCommit() => commitText();
+  // The host asks before a page switch, an exit, another device's delete, or the
+  // end of editing. What is refused stays open.
+  void _hostCommit() {
+    _isTakenAway = true;
+    commitText();
+  }
+
+  // Another device's change is about to take the box away: the host asked for
+  // what is open in that box alone. The user's own delete doesn't ask.
+  bool _isTakenAway = false;
+
+  // Registered after [_hostCommit] for no box (no id is empty), so it runs only
+  // when the host asks for all that is open, as an undo by the user does.
+  void _hostAskedAll() => _isTakenAway = false;
 
   /// Focus view is left, or the plan can't be edited any more. What is under
   /// way is dropped and a name is written.
