@@ -280,6 +280,78 @@ void main() {
       await nb.inboxDismiss(binderPath, hashOf(text));
       expect(sha(inboxFile()), before);
     });
+
+    final stale = <String, void Function()>{
+      'invalid UTF-8': () => inboxFile().writeAsBytesSync([0xff, 0xfe, 0xff, 0x0a]),
+      'removed': () => inboxFile().deleteSync(),
+      'a folder': () {
+        inboxFile().deleteSync();
+        Directory(inboxFile().path).createSync();
+      },
+    };
+    for (final when in ['before the click', 'after the job checked it']) {
+      for (final change in stale.entries) {
+        test('a stale offer is refused and nothing is recorded: ${change.key}, $when (discovery 2, R-6)', () async {
+          inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+          expect((await refresh()).canAdopt, isTrue);
+          final before = binderFile().readAsBytesSync();
+          if (when == 'before the click') {
+            change.value();
+          } else {
+            nb.inboxSeamForTest = (s) {
+              if (s == 'adopt-checked') change.value();
+            };
+          }
+          await expectLater(
+            nb.inboxAdopt(binderPath),
+            throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Inbox.md has changed'))),
+          );
+          expect(binderFile().readAsBytesSync(), before);
+          expect(nb.inboxData(binderPath)!.canAdopt, isFalse, reason: 'the page shows the file as it is now');
+        });
+      }
+    }
+
+    test('an offered file that is downloading, or locked, is refused with that notice (discovery 2, R-6)', () async {
+      inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+      expect((await refresh()).canAdopt, isTrue);
+      final before = binderFile().readAsBytesSync();
+      Matcher says(String text) => throwsA(isA<NotebookException>().having((e) => e.message, 'message', text));
+      final path = inboxFile().path;
+      nb.askDownload = (p) async => null;
+      debugMarkDataless(path);
+      addTearDown(() => debugUnmarkDataless(path));
+      await expectLater(nb.inboxAdopt(binderPath), says('Inbox.md is still downloading'));
+      debugUnmarkDataless(path);
+      // A read that fails, as of a locked file.
+      storedReadObserver = (p) {
+        if (!p.endsWith('Inbox.md') || Directory(path).existsSync()) return;
+        inboxFile().deleteSync();
+        Directory(path).createSync();
+      };
+      await expectLater(nb.inboxAdopt(binderPath), says("Inbox.md can't be read now."));
+      expect(binderFile().readAsBytesSync(), before);
+    });
+
+    test('an entry added after the offer changes nothing about it: the file is adopted', () async {
+      inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+      await refresh();
+      outsideAppend(entry('2026-12-16T09:00:00Z', 'y', 'later'));
+      await nb.inboxAdopt(binderPath);
+      expect(state().adopted, isTrue);
+      expect(nb.inboxData(binderPath)!.items, hasLength(2));
+    });
+
+    test('a file that got its header after the offer is the inbox already: nothing is recorded, nothing refused', () async {
+      inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+      await refresh();
+      inboxFile().deleteSync();
+      outsideAppend(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+      final before = binderFile().readAsBytesSync();
+      await nb.inboxAdopt(binderPath);
+      expect(binderFile().readAsBytesSync(), before);
+      expect(nb.inboxData(binderPath)!.items, hasLength(1));
+    });
   });
 
   group('the binder file\'s inboxState refuses a write it can\'t make', () {

@@ -62,6 +62,11 @@ const String inboxFiledUnconfirmedText =
     'The box is on the page, but the page could not be read to confirm it. '
     'File it to the same page again when the page can be read.';
 
+/// What "Use Inbox.md as the inbox" says when the file is no longer the one it
+/// was offered for.
+const String inboxAdoptStaleText =
+    'Inbox.md has changed, so it was not set as the inbox. Look at it again.';
+
 /// One open entry of the Inbox page, by hash.
 final class InboxItem {
   const InboxItem({
@@ -1422,16 +1427,42 @@ extension NotebookInbox on Notebook {
   }
 
   /// "Use Inbox.md as the inbox": the user adopts a headerless file. One state
-  /// write.
+  /// write, and only while the file can still be adopted: the offer may be older
+  /// than the file. A file that is the inbox by now needs no record.
   Future<void> inboxAdopt(String binderPath) => _inboxSerial(binderPath, (
     id,
   ) async {
     await _inboxRequireWritable(binderPath);
-    await _inboxStateWrite(
-      binderPath,
-      (st) =>
-          st.copyWith(identifiedAt: _inboxNowIso(), identifiedBy: 'adopted'),
-    );
+    (FileSystemEntityType, int, DateTime) stat() {
+      final s = File(_inboxPath(binderPath)).statSync();
+      return (s.type, s.size, s.modified);
+    }
+
+    final read = stat();
+    final data = await _inboxReadNow(binderPath);
+    if (!data.canAdopt) {
+      await _inboxRefreshJob(binderPath, id);
+      if (data.writable) return;
+      // Not downloaded or locked: that is said, not that it changed.
+      throw NotebookException(
+        data.busy ?? (data.inconclusive ? data.notice : null) ?? inboxAdoptStaleText,
+      );
+    }
+    await _inboxSeam('adopt-checked');
+    // Asked again at the write, which may have waited for the folder.
+    var changed = false;
+    try {
+      await _inboxStateWrite(
+        binderPath,
+        (st) =>
+            st.copyWith(identifiedAt: _inboxNowIso(), identifiedBy: 'adopted'),
+        stillAllowed: () => !(changed = stat() != read),
+      );
+    } on NotebookException {
+      if (!changed) rethrow;
+      await _inboxRefreshJob(binderPath, id);
+      throw const NotebookException(inboxAdoptStaleText);
+    }
     await _inboxRefreshJob(binderPath, id);
   });
 
