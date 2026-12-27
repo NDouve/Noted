@@ -34,6 +34,12 @@ void main() {
     ]);
   });
 
+  test('a reference in another one is found, and gets the bytes', () {
+    final json = ref({'hash': 'other', 'file': 'b.bin', 'preview': ref({'file': '$hash.bin'})});
+    expect([for (final a in attachmentsIn(json)) a.hash], ['other', hash]);
+    expect(embedAttachmentIn(json, hash, bytes), {...json, 'preview': ref({'data': base64Encode(bytes)})});
+  });
+
   test('every reference that is not embedded gets the bytes; the rest stays as it is', () {
     final damaged = ref({'data': base64Encode(other)});
     final odd = ref({'file': 5});

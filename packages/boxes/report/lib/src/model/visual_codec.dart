@@ -89,13 +89,13 @@ final class VisualCodec extends BoxCodec<VisualData> {
   };
 
   @override
-  List<BoxAttachment> attachments(VisualData data) => attachmentsIn(data.json['source']);
+  List<BoxAttachment> attachments(VisualData data) => attachmentsIn(data.json);
 
   @override
   VisualData? embedAttachment(VisualData data, String hash, List<int> bytes) {
-    final changed = embedAttachmentIn(data.json['source'], hash, bytes);
+    final changed = embedAttachmentIn(data.json, hash, bytes);
     if (changed == null) return null;
-    final next = VisualData.read({...data.json, 'source': changed});
+    final next = VisualData.read(changed as Map<String, Object?>);
     carryResult(data, next); // the rows are the same file's
     return next;
   }

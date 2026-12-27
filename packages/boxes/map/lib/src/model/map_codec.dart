@@ -51,12 +51,12 @@ final class MapCodec extends BoxCodec<MapData> {
   List<String> folderFiles(MapData data) => data.folderFiles;
 
   @override
-  List<BoxAttachment> attachments(MapData data) => attachmentsIn(data.json['layers']);
+  List<BoxAttachment> attachments(MapData data) => attachmentsIn(data.json);
 
   @override
   MapData? embedAttachment(MapData data, String hash, List<int> bytes) {
-    final changed = data.isWritable ? embedAttachmentIn(data.json['layers'], hash, bytes) : null;
-    return changed == null ? null : MapData.read({...data.json, 'layers': changed});
+    final changed = data.isWritable ? embedAttachmentIn(data.json, hash, bytes) : null;
+    return changed == null ? null : MapData.read(changed as Map<String, Object?>);
   }
 
   /// Reads and writes the page's assets folder; imagery comes from the network

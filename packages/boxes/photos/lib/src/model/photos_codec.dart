@@ -57,12 +57,12 @@ final class PhotosCodec extends BoxCodec<PhotosData> {
   List<String> folderFiles(PhotosData data) => data.folderFiles;
 
   @override
-  List<BoxAttachment> attachments(PhotosData data) => attachmentsIn(data.json['photos']);
+  List<BoxAttachment> attachments(PhotosData data) => attachmentsIn(data.json);
 
   @override
   PhotosData? embedAttachment(PhotosData data, String hash, List<int> bytes) {
-    final changed = data.isWritable ? embedAttachmentIn(data.json['photos'], hash, bytes) : null;
-    return changed == null ? null : PhotosData.read({...data.json, 'photos': changed});
+    final changed = data.isWritable ? embedAttachmentIn(data.json, hash, bytes) : null;
+    return changed == null ? null : PhotosData.read(changed as Map<String, Object?>);
   }
 
   /// Reads and writes the page's assets folder.

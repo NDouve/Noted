@@ -55,12 +55,12 @@ final class ModelCodec extends BoxCodec<ModelData> {
   List<String> folderFiles(ModelData data) => data.folderFiles;
 
   @override
-  List<BoxAttachment> attachments(ModelData data) => attachmentsIn(data.json['file']);
+  List<BoxAttachment> attachments(ModelData data) => attachmentsIn(data.json);
 
   @override
   ModelData? embedAttachment(ModelData data, String hash, List<int> bytes) {
-    final changed = data.isWritable ? embedAttachmentIn(data.json['file'], hash, bytes) : null;
-    return changed == null ? null : ModelData.read({...data.json, 'file': changed});
+    final changed = data.isWritable ? embedAttachmentIn(data.json, hash, bytes) : null;
+    return changed == null ? null : ModelData.read(changed as Map<String, Object?>);
   }
 
   /// Reads and writes the page's assets folder.

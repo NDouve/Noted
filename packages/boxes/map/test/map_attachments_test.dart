@@ -50,6 +50,16 @@ void main() {
     expect(codec.attachments(after).single.bytes, bytes);
   });
 
+  test('a file a later version keeps elsewhere in the box counts, and goes back', () {
+    Map<String, Object?> later(Map<String, Object?> place) => {
+      ...codec.encode(codec.create()) as Map<String, Object?>,
+      'cover': {'later': ref(place)},
+    };
+    final before = codec.decode(later({'file': '$hash.bin'}), 1);
+    expect(codec.attachments(before).single.hash, hash);
+    expect(codec.encode(codec.embedAttachment(before, hash, bytes)!), later({'data': base64Encode(bytes)}));
+  });
+
   test('nothing is embedded for another file, other bytes, or over damaged data', () {
     final folder = codec.decode(json(ref({'file': '$hash.bin'})), 1);
     expect(codec.embedAttachment(folder, contentHash(other), other), isNull);

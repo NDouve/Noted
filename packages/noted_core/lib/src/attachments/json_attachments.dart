@@ -18,19 +18,20 @@ List<BoxAttachment> attachmentsIn(Object? json) {
   final found = <BoxAttachment>[];
   void walk(Object? value) {
     if (value is List) {
-      value.forEach(walk);
-    } else if (_hashOf(value) case final hash?) {
-      final file = (value! as Map)['file'];
+      return value.forEach(walk);
+    }
+    if (value is! Map) return;
+    if (_hashOf(value) case final hash?) {
+      final file = value['file'];
       found.add(
         BoxAttachment(
           hash: hash,
           file: file is String && isAttachmentFileName(file) ? file : null,
-          bytes: _heldBytes((value as Map)['data'], hash),
+          bytes: _heldBytes(value['data'], hash),
         ),
       );
-    } else if (value is Map) {
-      value.values.forEach(walk);
     }
+    value.values.forEach(walk);
   }
 
   walk(json);
@@ -48,12 +49,11 @@ Object? embedAttachmentIn(Object? json, String hash, List<int> bytes) {
   Object? put(Object? value) {
     if (value is List) return [for (final item in value) put(item)];
     if (value is! Map) return value;
-    if (_hashOf(value) case final own?) {
-      if (own != hash || value['data'] != null || value['file'] is! String?) return value;
+    if (_hashOf(value) == hash && value['data'] == null && value['file'] is String?) {
       changed = true;
       return <String, Object?>{
         for (final MapEntry(:key, value: stored) in value.entries)
-          if (key != 'file' && key != 'data') key as String: key == 'size' && stored != bytes.length ? bytes.length : stored,
+          if (key != 'file' && key != 'data') key as String: key == 'size' && stored != bytes.length ? bytes.length : put(stored),
         'data': base64Encode(bytes),
       };
     }
