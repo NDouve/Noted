@@ -80,6 +80,8 @@ const Set<String> knownErrorTypes = {
 /// A source test checks each one is still printed, and that every such line has
 /// one.
 const List<String> logPhrases = [
+  'A kept entry of page ',
+  'A kept entry stays: the entry that was to replace it is not there any more',
   'Adding the binder in ',
   'Adopting a landed mark failed: ',
   'Adopting the landed marks failed: ',
@@ -102,7 +104,7 @@ const List<String> logPhrases = [
   'Creating the steward inbox failed: ',
   'Deleting a held AI write failed: ',
   'Deleting a kept generation failed: ',
-  'Deleting a merged kept generation failed: ',
+  'Deleting a landed kept generation failed: ',
   'Deleting a replayed recovery entry failed: ',
   'Deleting an older kept generation failed: ',
   'Deleting an original failed: ',
