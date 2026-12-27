@@ -6,12 +6,14 @@
 // in another folder; the copy is listed as another version. Nothing is written,
 // renamed or deleted for it.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/counting_io.dart';
 import 'support/out_of_reach.dart';
 import 'support/same_path.dart';
 import 'support/trouble_world.dart';
@@ -514,6 +516,40 @@ void main() {
       },
     );
   }
+
+  test('the own file is back, but its drive does not answer: it is not read until it does', () async {
+    final io = IoLog();
+    await countingIo(io, () async {
+      late File own, copy;
+      final nb = await restarted(
+        folders: ['f1', 'own'],
+        then: () {
+          own = put('own', '$id.canvas', 'own');
+          copy = put('f1', copyName, 'copy');
+        },
+      );
+      takeOut(Directory(at('own')));
+      await nb.checkFolders();
+      await nb.checkFolders();
+      await nb.openOtherVersion(row(nb, copy));
+      putBack(Directory(at('own')));
+      await nb.checkFolders();
+      await nb.checkFolders();
+      await nb.open(nb.tree.roots.firstWhere((r) => r.id != id).id);
+      final answer = Completer<Object?>();
+      nb.driveGateForTest
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) => samePath(f, at('own')) ? answer.future : Future.value();
+      io.blocking.clear();
+      Directory(at('f2')).createSync();
+      await nb.addStandaloneFolder(at('f2'));
+      expect(io.blockingIn(at('own')), isEmpty);
+      expect(nb.pageTitleOf(id), 'copy');
+      answer.complete(null);
+      await nb.checkFolders();
+      shownFromOwn(nb, own, [copy]);
+    });
+  });
 
   test('the folder with the own file is offline, and comes back without it: the copy is the page', () async {
     late File own;

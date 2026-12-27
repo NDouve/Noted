@@ -7365,7 +7365,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             onTop = true;
           }
           await dropOurs(i);
-          if (onTop) await _checkFile(rOf(i));
+          if (onTop) await _checkAsked(rOf(i));
         } on Object catch (e) {
           debugPrint('Settling the kept copy of page ${ids[i]} failed: $e');
         }
@@ -7421,7 +7421,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                 await settle(i, published: false);
               }
               try {
-                await _checkFile(rOf(i)); // read as any change
+                await _checkAsked(rOf(i)); // read as any change
               } on Object catch (e) {
                 debugPrint('Reading the file at page ${ids[i]} after a failed delete failed: $e');
               }
@@ -7575,7 +7575,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final p in keptIds) {
         try {
           await syncHook?.call('delete-rollback-check', stOf(p).pathFor(p));
-          await _checkFile(stOf(p).pathFor(p));
+          await _checkAsked(stOf(p).pathFor(p));
         } on Object catch (e) {
           debugPrint('Reading the file of kept page $p after a failed delete failed: $e');
         }
@@ -7687,7 +7687,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
       try {
-        await _checkFile(stOf(p).pathFor(p));
+        await _checkAsked(stOf(p).pathFor(p));
       } on Object catch (e) {
         debugPrint('Reading the file of kept page $p after a delete failed: $e');
       }
@@ -8452,7 +8452,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // is read like any change; a failure leaves the page as it is.
   Future<void> _checkQuietly(String path) async {
     try {
-      await _checkFile(path);
+      await _checkAsked(path);
     } on Object catch (e) {
       debugPrint('Reading $path after Undo failed: $e');
     }
@@ -11850,6 +11850,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final section = _binders[path];
     if (section == null) return true;
     try {
+      if (!await _folderAnswers(path)) {
+        // Nothing is looked at now: all of it once the folder answers.
+        _spawnOutside(
+          () => unawaited(
+            _look('added:${_key(path)}', () => [if (_binders.containsKey(path)) path], (look) => _checkAt(look, path, () async {
+              await _reconcileAdded(path, found: false);
+            })),
+          ),
+        );
+        return true;
+      }
       // The binder file first, before any page is reconciled or written.
       await _checkBinderFile(BinderStore(Directory(path)).file.path);
       final now = _binders[path];
@@ -11906,7 +11917,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (_disposed || !identical(_binders[path], now)) break;
         try {
           if (p.endsWith(PageStore.extension)) {
-            await _checkFile(p);
+            await _checkAsked(p);
           } else if (await FileSystemEntity.type(p, followLinks: false) == FileSystemEntityType.notFound) {
             // A set-aside file that has gone (put back, or deleted by its writer).
             _dropUnreadable(path, p);
@@ -18308,6 +18319,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!_disposed) aiAccess?.requestAliasSweep(fresh: true);
   }
 
+  // Whether the place [loc] answers a sweep that is about to read there. If not,
+  // the aliases are looked at again once it does.
+  Future<bool> _sweepMayRead(String loc) async {
+    final dir = _storeOrFolder(loc).directory.path;
+    if (await _folderAnswers(dir)) return true;
+    if (_disposed) return false;
+    _spawnOutside(
+      () => unawaited(
+        _look('aliases:${_key(dir)}', () => [if (_binders.containsKey(loc) || _loc.containsValue(loc)) dir], (look) async {
+          if (!_gate.turn(look)) return false;
+          _aiDocumentsChanged();
+          return true;
+        }, once: true),
+      ),
+    );
+    return false;
+  }
+
   // A page's content landed from a restore, a merge or a conflict copy: it is
   // told to the search, and an alias may name a code it just revoked.
   void _pageLanded(String location, NotedPage page) {
@@ -18379,10 +18408,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     final order = [?hint, for (final id in _loc.keys) if (id != hint) id];
+    final asked = <String, bool>{}; // the places a sweep reads in: whether they answer
     for (final id in order) {
       if (id == c?.page.id) continue;
       final loc = _loc[id];
       if (loc == null) continue;
+      if (persisted && !(asked[loc] ??= await _sweepMayRead(loc))) continue;
       final NotedPage page;
       try {
         page = await _stewardPageRead(() => _loadPage(_storeOf(loc), id));
@@ -18403,6 +18434,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return h;
       }
     }
+    if (asked.containsValue(false)) throw const AiLookupBusy(); // it may be there
     _aiCodePages.remove(codeId);
     return null;
   }
@@ -19017,6 +19049,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       final key = _key(path);
       // Take in the file, as a save does. A blocked page is read-only.
+      if (!await _folderAnswers(File(path).parent.path)) return AiLinkResponse.error(AiLinkCode.busy, _stewardBusyText);
       if (await _checkFile(path)) return AiLinkResponse.error(AiLinkCode.locked);
       if (away() case final a?) return AiLinkResponse.error(a.code, a.text);
       if (!_absorbKnown(key, c)) return failed('The page file changed and could not be merged');
@@ -19661,7 +19694,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ].take(4).join(' < ');
     }
     final save = _afterSaves(
-      () => _saveNow(page, seq, session, wantIdentity: wantIdentity, queuedOver: queuedOver, queuedBy: by),
+      () {
+        Future<SaveResult> now() => _saveNow(page, seq, session, wantIdentity: wantIdentity, queuedOver: queuedOver, queuedBy: by);
+        // While it hangs, nothing else looks in its folder (0316).
+        final at = _loc[page.id];
+        return at == null ? now() : _gate.during(_storeOrFolder(at).directory.path, now);
+      },
       what: 'save of page ${page.id}',
       pages: {page.id},
     );
@@ -20926,6 +20964,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // when that changed nothing and trying again would not either.
   Future<bool> _giveBack(String loc, String id, List<NotedPage> older, {required bool copy}) async {
     givesBackForTest++;
+    if (!await _folderAnswers(_storeOrFolder(loc).directory.path)) return true;
     // Whether the folder holds the files now, so that the entries can go.
     Future<bool> held(AttachmentRisk risk) async =>
         !risk.isEmpty && risk.heldBesides(await _unheldAttachments(_assetsPath(loc, id), risk.names));
@@ -27035,7 +27074,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final paths = List<String>.of(_pendingCopies);
     _pendingCopies.clear();
     for (final p in paths) {
-      await (inQueue ? _checkFile(p) : checkFile(p));
+      await (inQueue ? _checkAsked(p) : checkFile(p));
     }
   }
 
@@ -28411,8 +28450,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // no such file. Nothing is written, renamed or deleted. [only]: that page;
   // [tell]: the user is told of a page that is shown from another place now.
   Future<void> _ownFilesFirst({String? only, bool tell = false}) async {
-    // What is there now is listed.
-    _ownAway.removeWhere((_, loc) => !_placeAway(loc) && (loc == _standalone ? store.directory : Directory(loc)).existsSync());
+    // What is there now is listed. These are other places than the caller asked.
+    String at(String loc) => (loc == _standalone ? store.directory : Directory(loc)).path;
+    final answers = {
+      for (final loc in _ownAway.values.toSet())
+        if (!_placeAway(loc) && await _folderAnswers(at(loc))) loc,
+    };
+    _ownAway.removeWhere((_, loc) => answers.contains(loc) && !_placeAway(loc) && Directory(at(loc)).existsSync());
     for (final id in only == null ? _loc.keys.toList() : [only]) {
       if (_disposed) return;
       final e = _shownFromCopy(id);
@@ -28470,7 +28514,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Page [id] as its own file [row] holds it; null for one that can't be read.
   Future<NotedPage?> _readOwn(String id, UnreadablePage row) async {
-    if (row.duplicateOf != id) return null;
+    if (row.duplicateOf != id || !await _folderAnswers(File(row.path).parent.path)) return null;
     try {
       if (await _read(row.path) case StoredBytes(:final pageText)) {
         final page = readPage(pageText);
@@ -29759,6 +29803,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _fileLook(String path, Future<bool> Function(DriveLook look) run, {int rank = 0, void Function()? after}) =>
       _look(_key(path), () => [File(path).parent.path], run, rank: rank, after: after);
 
+  // Whether [folder] answers in time, for work that is under way: it waits for no look.
+  Future<bool> _folderAnswers(String folder) => _gate.answers(folder, hold: false);
+
+  // [_checkFile] of [path] outside a look. When its folder gives no answer in time
+  // the file is busy (true), and it is checked once the folder answers.
+  Future<bool> _checkAsked(String path) async {
+    if (await _folderAnswers(File(path).parent.path)) return _checkFile(path);
+    if (!_disposed) _spawnOutside(() => unawaited(checkFile(path, nested: true)));
+    return true;
+  }
+
   // Queues [check] (default: [_checkFile]) of [path] for [look]. False when it
   // didn't run: the look was put off at its turn, or the notebook is disposed.
   Future<bool> _checkAt(DriveLook look, String path, [Future<void> Function()? check]) => _inFlight('check queue', () async {
@@ -30471,7 +30526,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final path = e.value;
       if (_adoptedFiles[id] != path || _owned(id)) continue;
       if (_goneChosen.containsKey(id) || _pathId[_key(path)] == id) continue;
-      if (!Directory(File(path).parent.path).existsSync()) continue;
+      final dir = File(path).parent.path;
+      if (!await _folderAnswers(dir) || _adoptedFiles[id] != path || _owned(id)) continue; // the next check looks again
+      if (!Directory(dir).existsSync()) continue;
       if (_pathId[_key(path)] case final other? when other != id) {
         _releaseChoice(id, path);
         await _promoteReleased();
@@ -31130,8 +31187,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Ends when the drive of [path] answers. A save and an open wait here first: the
   // file calls after it that don't return a future would freeze the window on a
-  // drive that hangs. (One that stops answering in between still can.)
-  static Future<void> _driveAnswers(String path) async {
+  // drive that hangs. (One that stops answering in between still can.) The folder is
+  // asked once for all that wait for it (0316), then the file, which can be a link.
+  Future<void> _driveAnswers(String path) async {
+    await _gate.whenAnswered(File(path).parent.path);
     try {
       await FileSystemEntity.type(path, followLinks: false);
     } on FileSystemException {

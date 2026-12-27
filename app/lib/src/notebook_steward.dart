@@ -2745,6 +2745,7 @@ extension NotebookSteward on Notebook {
       }
       final stored = b.steward?.data.code(codeId);
       if (stored == null) continue;
+      if (persisted && !await _sweepMayRead(s.path)) throw const AiLookupBusy();
       final inputs = await _stewardInputs(s);
       if (inputs == null) {
         return StewardHit(
