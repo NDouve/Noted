@@ -7795,7 +7795,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             // landed edits again.
             final cleared = _clearedMarks.contains(e.gen);
             final m = cleared ? null : (_markOf(e.gen) ?? e.landed);
-            final fresh = await rec.transaction((tx) async {
+            // One that a move cut short by a crash left there is taken as it is: a
+            // second file would share its generation, and so its mark.
+            final left = markRec == null
+                ? null
+                : rec
+                      .entriesFor(toFolder, p)
+                      .where(
+                        (x) =>
+                            x.gen == rec.generationFor(toFolder, e.time, e.baseText, e.pageText) &&
+                            x.consumed == markRec &&
+                            x.landed == m &&
+                            x.ai == e.ai,
+                      )
+                      .firstOrNull;
+            final RecoveryEntry fresh = left ?? await rec.transaction((tx) async {
               final w = await tx.write(
                 folder: toFolder,
                 page: e.page,
@@ -7912,7 +7926,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             }
           }
           _landedText.remove(victim.gen);
-          _dropConsumed(victim.gen);
+          _dropConsumedOf(rec, victim);
           await _deleteEntry(rec, victim);
         }
       } on Object catch (e) {
@@ -22046,7 +22060,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final guarded = stillHeld != null;
     if (!guarded) {
       _landedText.remove(e.gen);
-      _dropConsumed(e.gen);
+      _dropConsumedOf(rec, e);
     }
     if (_lockProblem() != null) {
       if (!guarded) rec.markLanded(e.gen);
@@ -22082,7 +22096,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return false;
     }
     _landedText.remove(e.gen);
-    _dropConsumed(e.gen);
+    _dropConsumedOf(rec, e);
     _superseded.remove(e.gen);
     _forgetAi(e.gen);
     return true;
@@ -22152,6 +22166,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final m = _consumedCopies.remove(gen);
     m?.timer?.cancel();
     m?.timer = null;
+  }
+
+  // [e] goes: its mark ends with it, unless another file holds the same
+  // generation. That one would then be merged as an ordinary edit, and bring back
+  // what the user deleted since.
+  void _dropConsumedOf(RecoveryStore rec, RecoveryEntry e) {
+    if (!rec.indexEntries.any((x) => x.gen == e.gen && x.file.path != e.file.path)) _dropConsumed(e.gen);
   }
 
   // Keeps [copy], read from the copy file a merge consumed, in recovery and
