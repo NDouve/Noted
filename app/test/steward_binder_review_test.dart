@@ -679,6 +679,33 @@ void main() {
       expect(nb.current!.page.node(note.id), isNull);
     });
 
+    test('1b: Delete… on a box that sync replaced by a newer version, also while it asks, keeps it and says why', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      final c = nb.current!..insertBox(note);
+      await nb.flush();
+      expect((await tool(code, 'request_delete', {'page_id': home, 'box_id': note.id, 'reason': 'old'})).ok, isTrue);
+      final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single.id;
+      final newer = note.withContent(data: const RawJson.trusted('{"later":[1, 2]}'), dataVersion: 99, snapshotText: 'newer', newRev: newId());
+      final says = throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'This box was set up by a newer version of Noted.'));
+      await expectLater(
+        nb.deleteRequestedFromSettings(binderPath, entry, confirmBox: (_) async {
+          c.applyExternal(c.page.replaceNode(newer));
+          return true;
+        }),
+        says,
+      );
+      await expectLater(nb.deleteRequestedFromSettings(binderPath, entry, confirmBox: (_) async => true), says);
+      expect(c.page.node(note.id)!.toRaw(), newer.toRaw());
+      expect((await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry)!.status, 'open');
+      // Its page as a whole can be deleted.
+      final page = await nb.createPage(binderPath: binderPath);
+      nb.current!.applyExternal(nb.current!.page.insertNode(newer));
+      await nb.flush();
+      await nb.delete(page);
+      expect(nb.pageTitleOf(page), isNull);
+    });
+
     test('2: delete, Undo, delete again still merges what only the box holds', () async {
       final (box, _) = await olderBox();
       await nb.prepareStewardSettings(binderPath);
@@ -707,6 +734,23 @@ void main() {
       binderFile().writeAsStringSync(b.withSteward(stewardMigration(existing: null, boxId: box, versions: versions)!).write());
       final r = await tool(token, 'steward_info');
       expect(r.ok, isFalse, reason: 'codes in a migrated box are not used (rule 3)');
+    });
+
+    test('the consent to closed writes goes at once when they are turned off, and stays so over an On that is being saved', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      bool allowed() => service.store.read().stewardApproval(parseAiToken(code)!.id)!.grantedClosedWrites;
+      await nb.setBinderStewardClosedWrites(binderPath, true);
+      expect(allowed(), isTrue);
+      final off = nb.setBinderStewardClosedWrites(binderPath, false);
+      expect(allowed(), isFalse, reason: 'before it is saved');
+      await off;
+      final on = nb.setBinderStewardClosedWrites(binderPath, true);
+      final offAgain = nb.setBinderStewardClosedWrites(binderPath, false);
+      await on;
+      expect(allowed(), isFalse);
+      await offAgain;
+      expect(allowed(), isFalse);
     });
 
     test('4: a mirror that can\'t land runs a bounded number of times, and step (c) waits for (b)', () async {

@@ -421,7 +421,96 @@ void main() {
       ConflictUnlock gate(
         Future<bool> Function(BoxRecord mine, BoxRecord? theirs, {required bool keepTheirs}) unlock, {
         String? blocker,
-      }) => ConflictUnlock(blocker: (_) => blocker, unlock: unlock);
+      }) => ConflictUnlock(
+        blocker: (_) => blocker,
+        unlock: (mine, theirs, {required keepTheirs}) async => await unlock(mine, theirs, keepTheirs: keepTheirs)
+            ? ConflictUnlockResult.unlocked
+            : ConflictUnlockResult.refused,
+      );
+
+      // A gate whose key opens the kept side, but whose content is damaged.
+      ConflictUnlock damagedGate() => ConflictUnlock(
+        blocker: (_) => null,
+        unlock: (mine, theirs, {required keepTheirs}) async => ConflictUnlockResult.damaged,
+      );
+
+      for (final (button, version) in [
+        ('conflict-keep-mine', 'This version'),
+        ('conflict-keep-theirs', 'The other version'),
+      ]) {
+        testWidgets('$button of a damaged version settles nothing, says so, and Place both still settles', (t) async {
+          final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+          await pump(t, c, unlock: damagedGate());
+          final before = c.page;
+          await choose(t, button);
+          expect(identical(c.page, before), isTrue);
+          expect(
+            t.widget<Text>(key('conflict-keep-note')).data,
+            '$version is damaged. Both versions are kept. Place both to settle this.',
+          );
+          await choose(t, 'conflict-place-both');
+          expect(c.page.nodes, hasLength(2));
+          expect(c.hasConflicts, isFalse);
+        });
+      }
+
+      testWidgets('a damaged version over a node that is not a Noted box: kept, Place both not named', (t) async {
+        final other = RawJson.encode({'id': 'a', 'type': 'group', 'x': 0, 'y': 0, 'width': 10, 'height': 10});
+        final c = controllerOf([
+          _box('a', 'Encrypted box', type: 'test.encrypted').withConflict(BoxConflict.other(node: other, at: 5)),
+        ]);
+        await pump(t, c, unlock: damagedGate());
+        await choose(t, 'conflict-keep-mine');
+        expect(c.hasConflicts, isTrue);
+        expect(
+          t.widget<Text>(key('conflict-keep-note')).data,
+          'This version is damaged. Both versions are kept. If you need neither, delete the box from the page.',
+        );
+        expect(
+          t.widget<Text>(key('issue-explanation')).data,
+          'This box was changed on both sides. The other version isn’t a Noted box, so it can’t be shown, merged or placed here.',
+        );
+      });
+
+      for (final (keyboard, text) in [(0.0, 1.0), (0.0, 2.0)]) {
+        testWidgets('on a phone the damaged note is in sight without scrolling (keyboard $keyboard, text $text)', (t) async {
+          final long = 'a line of the saved preview\n' * 20;
+          final c = controllerOf([_conflicted('a', long, long, type: 'test.encrypted')]);
+          await pump(t, c, unlock: damagedGate());
+          t.view.physicalSize = const Size(390, 844);
+          t.view.viewInsets = FakeViewPadding(bottom: keyboard);
+          t.platformDispatcher.textScaleFactorTestValue = text;
+          addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+          await t.pumpAndSettle();
+          await t.ensureVisible(key('conflict-keep-mine'));
+          await t.pumpAndSettle();
+          await choose(t, 'conflict-keep-mine');
+          expect(key('conflict-keep-note').hitTestable(at: const Alignment(-0.95, -0.95)), findsOneWidget);
+          expect(t.getRect(key('conflict-keep-note')).top, lessThan(t.getRect(key('issues-silence')).top));
+          expect(t.takeException(), isNull);
+        });
+      }
+
+      testWidgets('the damaged note goes when another version replaces the box', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        await pump(t, c, unlock: damagedGate());
+        await choose(t, 'conflict-keep-mine');
+        expect(key('conflict-keep-note'), findsOneWidget);
+        c.applyExternal(c.page.replaceNode(_conflicted('a', 'Encrypted box 2', 'Encrypted box', type: 'test.encrypted')));
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isTrue);
+        expect(key('conflict-keep-note'), findsNothing);
+      });
+
+      testWidgets('Keep the box against a deletion keeps a damaged one: no version is dropped', (t) async {
+        final c = controllerOf([
+          _box('a', 'Encrypted box', type: 'test.encrypted').withConflict(BoxConflict.deleted(at: 5)),
+        ]);
+        await pump(t, c, unlock: damagedGate());
+        await choose(t, 'conflict-keep-mine');
+        expect(c.hasConflicts, isFalse);
+        expect(c.page.node('a'), isNotNull);
+      });
 
       testWidgets('a type the page disallows: the gate is never asked (no read), Keep is off with a reason', (t) async {
         final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
@@ -438,7 +527,7 @@ void main() {
             },
             unlock: (mine, theirs, {required keepTheirs}) async {
               asked.add('unlock');
-              return true;
+              return ConflictUnlockResult.unlocked;
             },
           ),
         );

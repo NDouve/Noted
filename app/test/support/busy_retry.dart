@@ -8,8 +8,8 @@ import 'dart:io';
 /// watching notebook reads these files at the same moment, and a rename or
 /// delete over a file being read is refused), or reports a folder being deleted
 /// as not empty (a save that was still finishing wrote into it). Gives up after
-/// a deadline.
-Future<T> busyRetry<T>(Future<T> Function() op) async {
+/// a deadline. [windows] stands in for the platform, for a test.
+Future<T> busyRetry<T>(Future<T> Function() op, {bool? windows}) async {
   final end = DateTime.now().add(const Duration(seconds: 20));
   while (true) {
     try {
@@ -20,7 +20,7 @@ Future<T> busyRetry<T>(Future<T> Function() op) async {
       // deleted) on Windows are transient here; anything else is a real
       // failure and is reported at once.
       final code = e.osError?.errorCode;
-      final busy = Platform.isWindows && (code == 5 || code == 32 || code == 145);
+      final busy = (windows ?? Platform.isWindows) && (code == 5 || code == 32 || code == 145);
       if (!busy || DateTime.now().isAfter(end)) rethrow;
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }

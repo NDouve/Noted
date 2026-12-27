@@ -83,7 +83,7 @@ abstract class BoxModule<D> {
   Widget buildEditor(BuildContext context, BoxContext<D> box);
 
   /// The data of a box holding the plain [text] someone typed, lines separated
-  /// by `\n` (Box API 0.37, additive). Where the default module gives it, typing
+  /// by `\n` (Box API 0.38, additive). Where the default module gives it, typing
   /// after naming a page starts such a box (0318), and its editor asks
   /// [CanvasController.takeTypedText] for the caret. Null: typing starts none.
   D? dataForTypedText(String text) => null;

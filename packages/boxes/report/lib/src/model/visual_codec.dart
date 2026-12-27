@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:typed_data';
+
 import 'package:noted_core/noted_core.dart';
 
 import 'report_box.dart';
@@ -87,6 +89,23 @@ final class VisualCodec extends BoxCodec<VisualData> {
     {'file': {'file': final String file}} when file.isNotEmpty => [file],
     _ => const [],
   };
+
+  /// The files as stored, also of what this version can't use.
+  @override
+  List<BoxAttachment> attachments(VisualData data) => attachmentsInJson(data.json);
+
+  @override
+  VisualData? embedAttachment(VisualData data, String hash, Uint8List bytes) {
+    final next = embedInJson(data.json, hash, bytes);
+    if (next == null) return null;
+    try {
+      final after = VisualData.read(next);
+      carryResult(data, after);
+      return after;
+    } on FormatException {
+      return null;
+    }
+  }
 
   /// Reads and writes the page's assets folder.
   @override

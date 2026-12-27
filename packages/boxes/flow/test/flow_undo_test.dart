@@ -51,4 +51,72 @@ void main() {
     expect(back.view, FlowView.flowchart, reason: 'the view switch was no undo step');
     expect(c.canUndo, isFalse);
   });
+
+  // Each way of showing the box differently, and what the saved data says then.
+  final switches = <String, (void Function(FlowBoxViewState), Object? Function(FlowData), Object)>{
+    'another view': ((s) => s.setView(FlowView.roadmap), (d) => d.view, FlowView.roadmap),
+    'another zoom': ((s) => s.setZoom(FlowZoom.month), (d) => d.zoom, FlowZoom.month),
+    'another direction': ((s) => s.setDirection(FlowDirection.lr), (d) => d.direction, FlowDirection.lr),
+    'Auto to Manual': ((s) => s.setLayoutMode(FlowLayoutMode.manual), (d) => (d.layoutMode, d.itemsById['b']!.pos != null), (FlowLayoutMode.manual, true)),
+    'Manual to Auto': ((s) => s.setLayoutMode(FlowLayoutMode.auto), (d) => d.layoutMode, FlowLayoutMode.auto),
+  };
+  switches.forEach((name, how) {
+    final (turn, shown, now) = how;
+    for (final whole in [false, true]) {
+      testWidgets('undo, $name, redo: ${whole ? 'a version chosen in a conflict' : 'the edit'} is back, shown the new way', (t) async {
+        t.view.physicalSize = const Size(1400, 900);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        final module = FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 6, 12)), weekStart: DateTime.monday);
+        final start = sampleFlow().withTop({'view': 'flowchart', 'layout': name == 'Manual to Auto' ? 'manual' : 'auto'});
+        FlowData titled(String title) {
+          final r = applyFlowOps(start, [
+            FlowWireOp.updateItem('a', {'title': title}),
+            FlowWireOp.removeItem('c'),
+          ]);
+          return (r as FlowOpsApplied).data;
+        }
+
+        final mine = commitBox(createBox(codec, const Bounds(40, 40, 900, 400)), codec, start);
+        final box = whole ? mine.withConflict(BoxConflict.other(node: commitBox(mine, codec, titled('New')).toRaw(), at: 5)) : mine;
+        final refused = <bool>[];
+        final c = CanvasController(
+          NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box),
+          ModuleRegistry()..register(module),
+        )..onHistoryRefused = refused.add;
+        await t.pumpWidget(MaterialApp(home: Scaffold(body: PageCanvas(controller: c))));
+        await t.pump();
+        BoxRecord live() => c.page.node(box.id)! as BoxRecord;
+        FlowData saved() => codec.decode(live().data!.decode(), 1);
+        FlowBoxViewState view() => t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+
+        if (whole) {
+          c.resolveKeepTheirs(box.id);
+        } else {
+          view().apply([
+            FlowWireOp.updateItem('a', {'title': 'New'}),
+            FlowWireOp.removeItem('c'),
+          ]);
+        }
+        await t.pump();
+        expect((saved().itemsById['a']!.title, saved().itemsById['c']), ('New', null));
+        c.undo();
+        await t.pump();
+        expect((saved().itemsById['a']!.title, live().isConflicted), ('Design', whole));
+        turn(view());
+        await t.pump();
+        expect(shown(saved()), now);
+        expect(c.canRedo, isTrue);
+        c.redo();
+        await t.pump();
+        expect((saved().itemsById['a']!.title, saved().itemsById['c'], live().isConflicted), ('New', null, false));
+        expect(shown(saved()), now);
+        expect(refused, isEmpty);
+        c.undo();
+        await t.pump();
+        expect((saved().itemsById['a']!.title, shown(saved())), ('Design', now));
+        expect(t.takeException(), isNull);
+      });
+    }
+  });
 }

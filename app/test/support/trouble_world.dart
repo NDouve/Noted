@@ -119,6 +119,9 @@ class TroubleWorld {
   FailStore storeFor(Directory d) =>
       stores.putIfAbsent(d.path, () => FailStore(d));
 
+  /// Hears each notebook before it loads.
+  void Function(Notebook nb)? onMake;
+
   Notebook make({
     RecoveryLock? lock,
     Duration saveDelay = const Duration(hours: 1),
@@ -130,6 +133,7 @@ class TroubleWorld {
     Future<String?> Function()? pick,
     AppSettings? appSettings,
     Duration? settingsRetryFirst,
+    List<String> readOnlyRoots = const [],
   }) {
     final nb = Notebook(
       storeFor(pages),
@@ -146,9 +150,11 @@ class TroubleWorld {
       backoffFirst: backoffFirst,
       backoffMax: backoffMax,
       settings: appSettings,
+      readOnlyRoots: readOnlyRoots,
       settingsRetryFirst: settingsRetryFirst ?? const Duration(hours: 1),
     );
     opened.add(nb);
+    onMake?.call(nb);
     return nb;
   }
 
@@ -207,6 +213,18 @@ Future<void> until(
     }
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
+}
+
+/// No try to save the kept changes of page [id] runs, and none comes by itself: a
+/// Discard that meets one refuses because of it, whatever else is wrong.
+Future<void> quiet(Notebook nb, String id) async {
+  var idle = 0;
+  await until(() {
+    // A try that was running schedules the next one as it ends.
+    if (nb.backoffScheduledForTest || nb.isBusy(id) || nb.inFlightForTest != null) idle = 0;
+    nb.cancelBackoffForTest();
+    return ++idle > 20;
+  }, what: 'the tries to end', within: const Duration(minutes: 1));
 }
 
 /// The text of the only note box of [page], or the number of boxes.

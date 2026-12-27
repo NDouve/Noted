@@ -174,6 +174,15 @@ final class TextFileCodec extends BoxCodec<TextFileData> {
     return data.file.isEmbedded || f == null || f.isEmpty ? const [] : [f];
   }
 
+  @override
+  List<BoxAttachment> attachments(TextFileData data) => [data.file.asBoxAttachment];
+
+  @override
+  TextFileData? embedAttachment(TextFileData data, String hash, Uint8List bytes) {
+    final file = data.file.embeddedAgain(hash, bytes);
+    return file == null ? null : data.copyWith(file: file);
+  }
+
   /// `[text file: <name>]`, a line break, then the draft if there is one, else
   /// the preview; cut at 16 KiB with the size of the whole.
   @override

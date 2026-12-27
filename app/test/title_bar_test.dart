@@ -212,10 +212,10 @@ void main() {
       );
     });
 
-    tearDown(() {
+    tearDown(() async {
       appWindow = null;
       nb.dispose();
-      dir.deleteSync(recursive: true);
+      await deleteTestFolder(dir);
     });
 
     testWidgets('enable runs just before the app screen, with the window handed on', (t) async {
