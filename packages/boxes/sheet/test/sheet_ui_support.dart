@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
@@ -67,7 +68,11 @@ final class SheetWorld {
     );
     addTearDown(c.dispose);
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') clipboard = (call.arguments as Map)['text'] as String?;
+      if (call.method == 'Clipboard.setData') {
+        await clipboardWait?.future;
+        if (clipboardFails) throw PlatformException(code: 'Clipboard error');
+        clipboard = (call.arguments as Map)['text'] as String?;
+      }
       if (call.method == 'Clipboard.getData') return {'text': clipboard};
       return null;
     });
@@ -82,6 +87,10 @@ final class SheetWorld {
   late String id;
   final GlobalKey<PageCanvasState> canvas = GlobalKey();
   String? clipboard;
+
+  /// Whether a write to the clipboard fails, and what it waits for.
+  bool clipboardFails = false;
+  Completer<void>? clipboardWait;
 
   Future<void> pump({
     Size window = const Size(1400, 900),
