@@ -384,5 +384,108 @@ void main() {
       expect((titles(c, id).contains('Theirs'), saved(c, id).top['view']), (true, 'flow'));
       await t.pump();
     });
+
+    group('one this version can\'t read stays byte for byte:', () {
+      // The box as sync brings it: from a newer Noted, or damaged.
+      final unreadable = <String, BoxRecord Function(BoxRecord)>{
+        'a newer version': (box) => box.withContent(
+          device: 'other',
+          at: 1900000000000,
+          data: RawJson.encode({'items': 'x', 'more': 1}),
+          dataVersion: codec.dataVersion + 1,
+          snapshotText: 'theirs',
+          newRev: newId(),
+        ),
+        'unreadable': (box) => box.withContent(
+          device: 'other',
+          at: 1900000000000,
+          data: RawJson.encode({'items': 'x'}),
+          dataVersion: codec.dataVersion,
+          snapshotText: 'theirs',
+          newRev: newId(),
+        ),
+      };
+
+      BoxRecord arrive(CanvasController c, String id, BoxRecord Function(BoxRecord) change) {
+        final theirs = change(c.page.node(id)! as BoxRecord);
+        c.applyExternal(c.page.replaceNode(theirs), save: false);
+        return theirs;
+      }
+
+      // The draft ends, then the frame takes the view away.
+      Future<void> taken(WidgetTester t) async {
+        await t.idle();
+        FocusManager.instance.primaryFocus?.unfocus();
+        await t.idle();
+        await t.pump();
+        await t.pump();
+      }
+
+      // The titles in the boxes other than [id].
+      List<String> beside(CanvasController c, String id) => [
+        for (final n in c.page.nodes)
+          if (n.id != id) ...titles(c, n.id),
+      ];
+
+      unreadable.forEach((what, change) {
+        drafts.forEach((name, draft) {
+          final (data, open) = draft;
+          for (final (frame, commit) in [('before the next frame', true), ('by the next frame', false)]) {
+            testWidgets('$what, $name committed $frame: the text goes to a new box below it', (t) async {
+              final (c, id) = await pump(t, data());
+              await open(t);
+              final theirs = arrive(c, id, change);
+              if (commit) c.commitOpenEditors();
+              await taken(t);
+              final now = c.page.node(id)! as BoxRecord;
+              expect(now.toRaw(), theirs.toRaw());
+              expect(beside(c, id), ['Typed']);
+              expect(c.page.nodes.last.bounds!.y, greaterThan(now.bounds.bottom));
+              c.undo();
+              expect((c.page.nodes.length, (c.page.node(id)! as BoxRecord).toRaw()), (1, theirs.toRaw()));
+              await t.pump();
+            });
+          }
+        });
+
+        testWidgets('$what, with text its column doesn\'t take: that is kept too', (t) async {
+          final (c, id) = await pump(t, sampleFlow());
+          await doubleTap(t, t.getCenter(find.byKey(const ValueKey('flow-cell-a-progress'))));
+          await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'half');
+          final theirs = arrive(c, id, change);
+          await taken(t);
+          expect((c.page.node(id)! as BoxRecord).toRaw(), theirs.toRaw());
+          expect(beside(c, id), ['half']);
+        });
+
+        testWidgets('$what, with a draft that changed nothing: no box is added', (t) async {
+          final (c, id) = await pump(t, sampleFlow());
+          await doubleTap(t, t.getCenter(find.byKey(const ValueKey('flow-cell-a-title'))));
+          final theirs = arrive(c, id, change);
+          await taken(t);
+          expect((c.page.nodes.length, (c.page.node(id)! as BoxRecord).toRaw()), (1, theirs.toRaw()));
+        });
+
+        final settings = <String, (FlowData Function(), void Function(FlowBoxViewState))>{
+          'a view': (sampleFlow, (s) => s.setView(FlowView.flowchart)),
+          'Manual': (() => sampleFlow().withTop({'view': 'flow', 'layout': 'auto'}), (s) => s.setLayoutMode(FlowLayoutMode.manual)),
+          'Auto': (
+            () => sampleFlow().withTop({'view': 'flow', 'layout': 'manual'}),
+            (s) => s.setLayoutMode(FlowLayoutMode.auto),
+          ),
+          'a status, which is no text': (sampleFlow, (s) => s.apply([FlowWireOp.setStatus(['a'], 'done')])),
+        };
+        settings.forEach((name, setting) {
+          final (data, set) = setting;
+          testWidgets('$what, $name picked before the next frame: nothing is written', (t) async {
+            final (c, id) = await pump(t, data());
+            final theirs = arrive(c, id, change);
+            set(t.state<FlowBoxViewState>(find.byType(FlowBoxView)));
+            expect((c.page.nodes.length, (c.page.node(id)! as BoxRecord).toRaw()), (1, theirs.toRaw()));
+            await t.pump();
+          });
+        });
+      });
+    });
   });
 }
