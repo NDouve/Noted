@@ -14,7 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/exclusive_publish.dart'
-    show publishExclusive;
+    show publishExclusive, windowsPath;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'closed_test.dart' show codeOf, idWriter, token, writeStore;
@@ -29,6 +29,10 @@ class _HeldOnce implements File {
 
   @override
   String get path => _file.path;
+
+  // Asked for on Windows, by the move that puts the page back.
+  @override
+  File get absolute => _file.absolute;
 
   @override
   Future<Uint8List> readAsBytes() {
@@ -83,6 +87,11 @@ void main() {
         ? publishExclusive(tmp, target)
         : page(tmp, target),
   );
+
+  test('the held aside has a Windows path, so the page can be put back there', () async {
+    final aside = '${folder.path}/x-NOTED-MCP-1.canvas';
+    expect(await _asideHeld(() async => windowsPath(aside)), endsWith('x-NOTED-MCP-1.canvas'));
+  });
 
   for (final entry in ['e1', null]) {
     test(

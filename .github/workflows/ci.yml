@@ -26,7 +26,7 @@ env:
   FLUTTER_VERSION: 3.47.8
   # How many slices the app's test files are split into; the matrix below
   # lists app-1 .. app-<APP_SHARDS> (checked by the shard check step).
-  APP_SHARDS: 6
+  APP_SHARDS: 7
 
 jobs:
   # Resolves main's revision once per workflow run. Every shard of a run/*
@@ -62,7 +62,7 @@ jobs:
     # Both Windows and Linux block a push, so Linux-only failures, such as
     # per-process file locks, stop it too.
     #
-    # Shards, on both OSes: the app's test files in six slices (app-1 .. app-6
+    # Shards, on both OSes: the app's test files in seven slices (app-1 .. app-7
     # of APP_SHARDS, .github/scripts/shard_tests.dart, which spreads the slow
     # files) and every other package in one job (packages). The app took about
     # 40 of the 54 test minutes. The packages job also runs analyze and the
@@ -71,7 +71,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
-        shard: [app-1, app-2, app-3, app-4, app-5, app-6, packages]
+        shard: [app-1, app-2, app-3, app-4, app-5, app-6, app-7, packages]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

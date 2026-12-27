@@ -190,20 +190,28 @@ void main() {
     await other.open(id);
     other.current!.createBoxAt(const Bounds(40, 40, 0, 0));
     await other.open(next); // gives up on the save, and keeps its edit
-    // Once it goes on, the save deletes what recovery kept for it: held there.
+    // Once it goes on, the save has recovery delete what was kept for it: held there.
     other.recoveryStoreForTest!.hook = (point) {
       if (point != 'delete') return Future<void>.value();
       if (!reached.isCompleted) reached.complete();
       return hold.future;
     };
-    store.stall!.complete();
-    await reached.future.timeout(const Duration(seconds: 20));
     other.dispose();
 
     expect(other.inFlightForTest, contains('save of page $id'));
     await expectLater(
       settleNotebooks(notebooks: [other], limit: const Duration(milliseconds: 300)),
       throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('save of page $id'))),
+    );
+
+    // The save waits only a moment for recovery, which goes on without it and is
+    // reported as long as it does.
+    store.stall!.complete();
+    await reached.future.timeout(const Duration(seconds: 20));
+    await realIoUntil(() => !(other.inFlightForTest?.contains('save of page') ?? false), 'the save to end');
+    await expectLater(
+      settleNotebooks(notebooks: [other], limit: const Duration(milliseconds: 300)),
+      throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('retire'))),
     );
     hold.complete();
     await settleNotebooks(notebooks: [other]);
