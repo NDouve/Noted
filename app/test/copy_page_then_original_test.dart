@@ -29,6 +29,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/counting_io.dart';
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> _doc(String text) => {
   'document': {
@@ -582,9 +583,9 @@ void main() {
         reason: 'C is typed with the page id',
       );
       final gone = Directory('${root.path}${sep}gone');
-      bdir.renameSync(gone.path);
+      await userMove(bdir, gone.path);
       await s.nb.checkFolders();
-      gone.renameSync(bdir.path);
+      await userMove(gone, bdir.path);
       await s.nb.checkFolders();
       await s.nb.checkFolders();
       await s.nb.flush();
@@ -919,9 +920,9 @@ void main() {
       hold.complete();
       await s.nb.flush();
       final gone = Directory('${root.path}${sep}gone');
-      bdir.renameSync(gone.path);
+      await userMove(bdir, gone.path);
       await s.nb.checkFolders();
-      gone.renameSync(bdir.path);
+      await userMove(gone, bdir.path);
       await s.nb.checkFolders();
       await s.nb.checkFolders();
       await s.nb.checkFolders();

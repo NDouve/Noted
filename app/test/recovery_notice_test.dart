@@ -11,6 +11,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 import 'package:noted/src/recovery_notice.dart';
 import 'package:noted/src/recovery_store.dart' show RecoveryListing;
 import 'package:noted_core/noted_core.dart';
@@ -39,7 +40,7 @@ void main() {
         await nb.flush();
         await nb.open(x);
         nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
-        await extra.rename('${root.path}/Elsewhere-away');
+        await userMove(extra, '${root.path}/Elsewhere-away');
         await nb.checkFolders();
       }
       return (root, nb);

@@ -20,6 +20,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 import 'support/working_copies.dart';
 
 void main() {
@@ -709,7 +710,8 @@ void main() {
     (t) async {
       await begin(t, folder: extra);
       final id = nb.currentId!;
-      final away = await real(t, () => extra.rename('${root.path}/extra-away'));
+      final away = Directory('${root.path}/extra-away');
+      await real(t, () => userMove(extra, away.path));
       await tapImport(t);
       await until(t, () => files().length == 2, 'the new box');
       final stored = files().last.$2.ref.file!;
@@ -722,7 +724,7 @@ void main() {
       expect(opened.single.readAsBytesSync(), edited);
       await real(t, () async {
         await nb.checkFolders();
-        await away.rename(extra.path);
+        await userMove(away, extra.path);
         await nb.checkFolders();
       });
       expect(

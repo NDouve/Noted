@@ -24,6 +24,7 @@ import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
+import 'support/user_move.dart';
 
 /// A store whose saves lose the page's boxes: a recovery that goes through it
 /// can't pass the check.
@@ -411,12 +412,12 @@ void main() {
   }
 
   Future<void> vanish(Notebook nb) async {
-    await extra.rename(away.path);
+    await userMove(extra, away.path);
     await nb.checkFolders();
   }
 
   Future<void> restore() async {
-    await away.rename(extra.path);
+    await userMove(away, extra.path);
   }
 
   test('a pending edit is kept when the folder vanishes; nothing is written to the folder', () async {
@@ -1677,7 +1678,7 @@ void main() {
         // unreadable and the copy is not found: the entry stays, listed.
         entryFile.writeAsBytesSync(entryBytes);
         final hidden = File('${copy.path}.hidden');
-        copy.renameSync(hidden.path);
+        await userMove(copy, hidden.path);
         final again = make();
         await again.load();
         expect(recFiles().where((p) => p.endsWith('.entry')), isNotEmpty);
@@ -1685,7 +1686,7 @@ void main() {
 
         // A scan adopts the lone copy as the page: the entry merges into it and goes.
         quit(again);
-        hidden.renameSync(copy.path);
+        await userMove(hidden, copy.path);
         final third = make();
         await third.load();
         expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
@@ -2890,7 +2891,7 @@ void main() {
     await nb.flush(); // lands in the folder, no entry
     expect(recFiles(), isEmpty);
     nb.current!.createBoxAt(const Bounds(80, 80, 0, 0));
-    await extra.rename(away.path); // vanishes before the next look
+    await userMove(extra, away.path); // vanishes before the next look
     await nb.flush();
     expect((await nb.pendingRecovery()).entries.single.page.nodes, hasLength(2));
     nb.current!.createBoxAt(const Bounds(120, 120, 0, 0)); // still looks writable
@@ -3081,7 +3082,7 @@ void main() {
     // the app quit. Returns the page id.
     Future<String> keptFile() async {
       final (nb, x, _) = await pendingEdit();
-      await extra.rename(away.path);
+      await userMove(extra, away.path);
       await nb.attachments!.put(bytes, extension: 'txt');
       await nb.checkFolders();
       expect(Directory('${rec.path}/$x.assets').existsSync(), isTrue);
@@ -3976,7 +3977,7 @@ void main() {
 
     test('the open page\'s kept files land while it stays open, and a failure is retried without a restart', () async {
       final (nb, x, _) = await pendingEdit();
-      await extra.rename(away.path);
+      await userMove(extra, away.path);
       await nb.attachments!.put(bytes, extension: 'txt');
       await nb.checkFolders();
       expect(Directory('${rec.path}/$x.assets').existsSync(), isTrue);

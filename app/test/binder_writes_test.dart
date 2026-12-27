@@ -27,6 +27,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/binder_seams.dart';
 import 'support/real_io.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -440,10 +441,10 @@ void main() {
       await nb.flush();
       final box = pendingEdit();
       final moved = Directory('${root.path}/Elsewhere');
-      folder.renameSync(moved.path);
+      await userMove(folder, moved.path);
       await nb.checkFolders();
       expect(nb.binders.single.missing, isTrue);
-      moved.renameSync(folder.path);
+      await userMove(moved, folder.path);
       binderFile().writeAsStringSync(foreign().write());
       await nb.checkFolders();
       final s = nb.binders.single;

@@ -19,6 +19,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> _doc(String text) => {
   'document': {
@@ -217,10 +218,10 @@ void main() {
   test('(q) the binder folder itself gone and back (_binderBack): the first re-check after it does not retire; it retires one wait later', () async {
     await start();
     final away = Directory('${root.path}${sep}Work-away');
-    folder.renameSync(away.path);
+    await userMove(folder, away.path);
     await nb.checkFolders();
     clock = clock.add(const Duration(hours: 2)); // the wait is over while the folder is away
-    away.renameSync(folder.path);
+    await userMove(away, folder.path);
     await nb.checkFolders();
     await nb.recoverNowForTest();
     expect(await entries(), hasLength(1), reason: 'the wait started again when the folder was back');

@@ -24,6 +24,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 /// Opens a draft in [c], as an editor does; it ends when it is committed.
 void openDraft(CanvasController c, VoidCallback write) {
@@ -112,11 +113,11 @@ void main() {
     });
 
     test('folder goes away: it is in the page, and lands when the folder is back', () async {
-      folder.renameSync('${folder.path}-away');
+      await userMove(folder, '${folder.path}-away');
       await nb.checkFolders();
       expect((nb.current!.readOnly, typedIn(nb.current!.page)), (true, true));
       expect(folder.existsSync(), isFalse);
-      Directory('${folder.path}-away').renameSync(folder.path);
+      await userMove(Directory('${folder.path}-away'), folder.path);
       await nb.checkFolders();
       await nb.flush();
       expect(nb.current!.readOnly, isFalse);
@@ -138,7 +139,7 @@ void main() {
     // Each way the open page locks, by the check that finds it.
     Future<void> lock(String how) async {
       if (how == 'gone') {
-        folder.renameSync('${folder.path}-away');
+        await userMove(folder, '${folder.path}-away');
         await nb.checkFolders();
       } else {
         pageFile().writeAsStringSync('garbage');
@@ -196,7 +197,7 @@ void main() {
         final c = nb.current!;
         if (!c.hasOpenEditorCommits) draft('typed');
         final was = (c.page, c.canUndo);
-        elsewhere.renameSync('${elsewhere.path}-away');
+        await userMove(elsewhere, '${elsewhere.path}-away');
         await nb.checkFolders();
         final gone = kind == 'binder'
             ? nb.binders.singleWhere((b) => b.path != folder.path).status == BinderStatus.unavailable
@@ -225,7 +226,7 @@ void main() {
     await nb.flush();
     final c = nb.current!;
     openDraft(c, () => c.createBoxAt(const Bounds(300, 300, 0, 0)));
-    w.pages.renameSync('${w.pages.path}-away');
+    await userMove(w.pages, '${w.pages.path}-away');
     await nb.checkFolders();
     expect((c.readOnly, boxCount(c.page)), (true, 1));
     expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [1]);
@@ -243,7 +244,7 @@ void main() {
     openDraft(c, () => c.createBoxAt(const Bounds(300, 300, 0, 0)));
     final gate = Completer<void>();
     final held = nb.recoveryStoreForTest!.transaction((_) => gate.future);
-    w.pages.renameSync('${w.pages.path}-away');
+    await userMove(w.pages, '${w.pages.path}-away');
     final checking = nb.checkFolders();
     await realIoUntil(() => !c.hasOpenEditorCommits, 'the first draft to be committed');
     openDraft(c, () => c.createBoxAt(const Bounds(600, 300, 0, 0)));
@@ -351,7 +352,7 @@ void main() {
       expect(nb.current!.hasOpenEditorCommits, isTrue);
       await t.runAsync(() async {
         if (how == 'gone') {
-          folder.renameSync('${folder.path}-away');
+          await userMove(folder, '${folder.path}-away');
           await nb.checkFolders();
         } else {
           final file = File('${folder.path}$sep$page.canvas')..writeAsStringSync('garbage');

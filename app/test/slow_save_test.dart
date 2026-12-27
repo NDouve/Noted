@@ -16,6 +16,7 @@ import 'support/same_path.dart';
 import 'support/stop_store.dart';
 import 'support/test_clock.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 // The user types while the save of the open page does not return, or is slow.
 // Recovery holds the edits before long, and a killed app loses only the last ones.
@@ -556,13 +557,13 @@ void main() {
     test('the folder goes away while a save does not return from the ${stop.name}: the edits stay kept, and land when it is back', () => clock.run(() async {
       final nb = await begin(stop);
       await type(nb, const Duration(seconds: 4));
-      w.pages.renameSync('${w.pages.path}-away');
+      await userMove(w.pages, '${w.pages.path}-away');
       bool all() => [for (var n = 0; n < 4; n++) kept(n)].every((k) => k);
       expect(await ended(nb, nb.checkFolders(), returnsAfter: const Duration(minutes: 1), meanwhile: () => expect(all(), isTrue)), isNull);
       await clock.forward(const Duration(minutes: 1), ioOf(nb));
       expect(all(), isTrue);
       expect(w.pages.existsSync(), isFalse, reason: 'the late save does not make the folder again');
-      Directory('${w.pages.path}-away').renameSync(w.pages.path);
+      await userMove(Directory('${w.pages.path}-away'), w.pages.path);
       expect(await ended(nb, nb.checkFolders()), isNull);
       await clock.forward(const Duration(minutes: 2), ioOf(nb));
       await realIoUntil(() => nb.inFlightForTest == null && !nb.recoveryStoreForTest!.indexEntries.any(nb.isKeptEdit), 'the edits to land');

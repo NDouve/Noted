@@ -16,6 +16,7 @@ import 'package:noted_core/noted_core.dart';
 import '../../packages/noted_mcp/lib/src/closed_writer.dart';
 
 import 'support/icloud_world.dart';
+import 'support/user_move.dart';
 
 void main() {
   late IcloudWorld w;
@@ -135,7 +136,7 @@ void main() {
       w.notebooks.remove(nb);
       f.dispose();
       w.folders.remove(f);
-      File(aside).renameSync(page.path);
+      await userMove(File(aside), page.path);
       await launch();
       expect(await shown(), {'in the file', 'in the version'});
       expect(w.channel.unresolvedOf(page.path), isEmpty);
