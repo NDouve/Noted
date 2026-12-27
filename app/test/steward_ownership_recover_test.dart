@@ -522,7 +522,12 @@ void main() {
     });
   });
   group('Binder settings', () {
-    Future<T> io<T>(WidgetTester t, Future<T> Function() f) async => (await t.runAsync(f)) as T;
+    // What the panel started asks the drive in the test's zone, and [f] would wait for the
+    // same answer (0316), which comes only when that zone is pumped: it ends first.
+    Future<T> io<T>(WidgetTester t, Future<T> Function() f) async {
+      await settleNotebooks(tester: t, notebooks: [nb]);
+      return (await t.runAsync(f)) as T;
+    }
 
     Future<void> pump(WidgetTester t) async {
       t.view.physicalSize = const Size(1000, 4000);
@@ -551,6 +556,7 @@ void main() {
         await t.runAsync(() => realIoPause(50));
         await t.pump(const Duration(milliseconds: 50));
       }
+      await settleNotebooks(tester: t, notebooks: [nb]);
     }
 
     testWidgets('revoking the last live code warns with the count and defaults to Replace instead; Revoke still revokes; orphans are assigned from the list', (t) async {
