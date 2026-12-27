@@ -631,7 +631,7 @@ void main() {
       void run(String name, List<List<String>> edits, {String? skip}) => test('two entries$name, then $then, $refused refused, and an end at any step', () => clock.run(() async {
         final wrong = <String>[];
         for (final since in edits) {
-          for (final refusals in [(0, 0), (1, 1), if (_all) (0, 1), ..._refusals]) {
+          for (final refusals in [(0, 0), if (_all || then.startsWith('discard')) (0, 1), (1, 1), ..._refusals]) {
             final r = await killedAnywhere(Stop.write, since, then, refused, refusals);
             for (final b in r.bad) {
               wrong.add('$since, refused $refusals: $b');

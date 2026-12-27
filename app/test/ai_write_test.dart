@@ -4826,6 +4826,63 @@ void main() {
       expect(await opensEditable(t.nb, t.a), isTrue);
     });
 
+    // The user's edits before the AI write, and after it over [made]: the box that was
+    // added first is gone again.
+    for (final (changed, after) in [
+      for (final changed in [false, true])
+        for (final after in [null, 'the page before the AI write', 'the page with the AI write']) (changed, after),
+    ]) {
+      test('22a. Discard kept changes, and the user\'s older entry ${changed ? 'has changed' : 'can not be deleted'}: the pending AI write goes and never publishes${after == null ? '' : ', and newer edits over $after stay'}', () async {
+        final t = await kept(backoff: const Duration(milliseconds: 20));
+        t.store.failWrites = const FileSystemException('denied');
+        await folderBack(t.nb, t.file, t.bytes);
+        await idle(t.nb);
+        final rec = t.nb.recoveryStoreForTest!;
+        final ai = rec.indexEntries.single;
+        final before = utf8.decode(t.bytes), added = box('bx', text: 'undone since');
+        final older = readPage(before).insertNode(added);
+        final first = await rec.write(folder: ai.folder, page: older, baseText: before, time: ai.time.subtract(const Duration(seconds: 1)), freshSlot: true);
+        if (after != null) {
+          final over = after.endsWith('before the AI write') ? older : ai.page.insertNode(added);
+          final newer = NotedPage.fromParts(over.top, over.meta, [for (final n in over.nodes) if (n.id != 'bx') n]).insertNode(box('by', text: 'last'));
+          await rec.write(folder: ai.folder, page: newer, baseText: writePage(over), time: ai.time.add(const Duration(seconds: 1)), freshSlot: true);
+        }
+        final mine = after == null ? 1 : 2;
+        await t.nb.createPage();
+        await t.nb.open(t.a);
+        await t.nb.retrySave();
+        await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes', within: const Duration(seconds: 30) * realIoScale);
+        t.nb.questioner = (q, title) async {
+          if (changed) {
+            final json = jsonDecode(first.file.readAsStringSync()) as Map<String, dynamic>;
+            first.file.writeAsStringSync(jsonEncode({...json, 'time': first.time.subtract(const Duration(seconds: 1)).toIso8601String()}));
+          }
+          return true;
+        };
+        var refused = 0;
+        rec.hook = (point) async {
+          if (!changed && point == 'delete' && refused++ == 0) throw const FileSystemException('denied');
+        };
+        String? said;
+        for (var i = 0; i < 50 && (said == null || said.startsWith('Noted is still trying')); i++) {
+          await until(() => !t.nb.isBusy(t.a), what: 'replays of the page to end');
+          said = await t.nb.discardKept().then((_) => 'discarded', onError: (Object e) => (e as NotebookException).message);
+        }
+
+        expect(said, startsWith("Couldn't remove"));
+        expect([for (final f in entryFiles()) (jsonDecode(f.readAsStringSync()) as Map).containsKey('ai')], List.filled(mine, false), reason: 'the AI write is gone, the edits stay');
+        rec.hook = null;
+        t.store.failWrites = null;
+        final next = await restart(t.nb);
+        await replayAll(next);
+        final page = t.file.readAsStringSync();
+        expect(textIn(t.file.readAsBytesSync()), 'old', reason: 'nothing is published');
+        expect(page.contains('undone since'), after == null, reason: 'the box that was added first');
+        expect(page.contains('last'), after != null);
+        expect(page, isNot(contains('"conflicts"')));
+      });
+    }
+
     test('22b. Retry pressed while a replay of the page runs still starts the backoff, which ends in the unlandable preview', () async {
       final t = await kept(backoff: const Duration(seconds: 2) * realIoScale); // longer than the set-up, whose failed writes start it too
       t.store.failWrites = const FileSystemException('denied');

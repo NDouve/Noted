@@ -30855,24 +30855,35 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final problem = _lockProblem(); // without the recovery lock nothing is deleted
       if (problem != null) throw StateError(problem);
       final deleted = <String>[];
+      Object? failed;
       await rec.transaction((tx) async {
-        // The older first, and no newer one once an older stays ([_olderFirst]).
+        // The older first, and no newer edits of the user's once an older one stays
+        // ([_olderFirst]). An AI write still goes: it must not publish.
+        var stays = false;
         for (final e in _byTime(p.entries)) {
           // A held AI write keeps its own row (the user deletes it there);
           // the pending ones shown here go with the rest, so none can publish
           // after the discard.
           if (_isHeldAi(e)) continue;
-          if (await _deleteExactly(rec, tx, e)) {
-            deleted.add(e.gen);
-          } else {
+          if (stays && e.ai == null) continue;
+          try {
+            if (await _deleteExactly(rec, tx, e)) {
+              deleted.add(e.gen);
+              continue;
+            }
             kept = true;
-            break;
+          } on RecoveryTimeout {
+            rethrow;
+          } on Object catch (ex) {
+            failed ??= ex;
           }
+          if (e.ai == null) stays = true;
         }
       });
       deleted.forEach(_forgetAi);
+      if (failed case final ex?) throw ex;
     } on Object catch (e) {
-      throw NotebookException("Couldn't remove the changes kept for this page: ${e is StateError ? e.message : describeError(e)}", needsAction: true);
+      throw NotebookException("Couldn't remove the changes kept for this page: ${e is StateError ? e.message : e is RecoveryTimeout ? '$e' : describeError(e)}", needsAction: true);
     } finally {
       _free(p.id, _busyDiscarding);
     }
@@ -31031,16 +31042,33 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (e) {
       _free(id, _busyDiscarding);
       _syncReadOnly();
+      // What is left of the kept changes may lack the older edits, or the newest.
+      final lacks = some || s.seq > s.newestWritten && s.seq > s.landed;
+      var onlyHere = false;
       s.floor = oldFloor; // nothing was discarded: later snapshots are kept again
       s.landedPastFloor = false;
       if (identical(_current, c)) {
         _pageChanged(c.page); // and saved again
-        // Before the user hears that they are kept: what is left may lack the older edits.
-        if (some && identical(_session, s)) await _keepAgain(c.page, s).timeout(_replayWait, onTimeout: () {});
+        // Before the user hears that they are kept.
+        if (lacks && identical(_session, s)) onlyHere = !await _keepAgain(c.page, s).timeout(_replayWait, onTimeout: () => false);
+      }
+      if (onlyHere && identical(_session, s) && _trouble.kind == TroubleKind.failing && _trouble.pageId == id) {
+        _setTrouble(
+          TroubleState(
+            TroubleKind.failing,
+            pageId: id,
+            title: _trouble.title,
+            reason: _trouble.reason,
+            advice: _trouble.advice,
+            canSaveCopy: _trouble.canSaveCopy,
+            kept: false,
+          ),
+        );
       }
       if (e is NotebookException) rethrow;
+      final why = (e is StateError ? e.message : e is RecoveryTimeout ? '$e' : describeError(e)).replaceAll(RegExp(r'[.\s]+$'), '');
       throw NotebookException(
-        "Couldn't remove the changes kept for this page: ${e is StateError ? e.message : describeError(e)}",
+        "Couldn't remove the changes kept for this page: $why.${onlyHere ? ' $latestOnlyHere' : ''}",
         needsAction: true,
       );
     }
@@ -31075,14 +31103,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // What the page on screen holds that isn't saved is kept now, not with its next save.
-  Future<void> _keepAgain(NotedPage page, SaveSession session) async {
+  // True when it is.
+  Future<bool> _keepAgain(NotedPage page, SaveSession session) async {
     try {
       final loc = _loc[page.id] ?? _orphanLoc ?? _standalone;
       final st = _storeOrFolder(loc);
       final ({String? text}) base = (text: _knownWithPage(_key(st.pathFor(page.id)), session, page.id) ?? _baseTextIfOpen(session));
-      await _keepForRecovery(loc, st, page, session: session, seq: session.seq, snapshotBase: base);
+      return (await _keepForRecovery(loc, st, page, session: session, seq: session.seq, snapshotBase: base)).safe;
     } on Object catch (e) {
       debugPrint('Keeping page ${page.id} again failed: $e');
+      return false;
     }
   }
 

@@ -1181,6 +1181,47 @@ void main() {
     }));
   }
 
+  for (final entries in [1, 2]) {
+    test('Discard changes, and recovery stops answering at ${entries == 1 ? 'the kept edits' : 'the newer of two entries'}: what is in the window only is said to be, until it is kept', () => clock.run(() async {
+      final nb = await begin(entries == 1 ? null : Stop.write);
+      store.failWith = accessDenied();
+      nb.current!.insertBox(word(0));
+      await clock.forward(const Duration(seconds: 6), ioOf(nb));
+      if (entries == 2) {
+        nb.current!.insertBox(word(1));
+        await clock.forward(const Duration(seconds: 2), ioOf(nb));
+        goOn();
+        await clock.forward(const Duration(seconds: 1), ioOf(nb));
+        nb.questioner = (q, t) async => true;
+      } else {
+        nb.current!.insertBox(word(1)); // not kept yet
+      }
+      expect(w.recFiles(), hasLength(entries), reason: 'set-up');
+      expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, true), reason: 'set-up');
+      final gate = Completer<void>();
+      var deletes = 0;
+      nb.recoveryStoreForTest!.hook = (point) => point == 'delete' && ++deletes == entries ? gate.future : Future.value();
+      Object? said;
+      unawaited(nb.discardChanges().then((_) => said = 'discarded', onError: (Object e) => said = e));
+      for (var i = 0; said == null; i++) {
+        if (i == 200) fail('timed out waiting for Discard');
+        // no-fixed-wait: a step of the poll until [said] is set
+        await clock.forward(const Duration(milliseconds: 200), () => realIoPause(10));
+        // no-fixed-wait: a step of the poll until [said] is set
+        await realIoPause(10);
+      }
+      expect(said, isA<NotebookException>().having((e) => e.message, 'message', allOf(contains("isn't responding"), endsWith(latestOnlyHere))));
+      expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, false));
+      expect(writePage(nb.current!.page), allOf(contains('word 0.'), contains('word 1.')));
+      gate.complete();
+      nb.recoveryStoreForTest!.hook = null;
+      // no-fixed-wait: moves the clock; the condition below is waited for
+      await clock.forward(const Duration(seconds: 40), () => realIoPause(20));
+      await realIoUntil(() => nb.trouble.kept == true, 'the edits to be kept');
+      expect((kept(0), kept(1)), (true, true));
+    }));
+  }
+
   test('Discard changes while a save that just began does not return: refused after 3 seconds, and the edits land', () => clock.run(() async {
     final nb = await begin(null);
     store.failWith = accessDenied();
