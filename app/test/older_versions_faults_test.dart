@@ -249,7 +249,8 @@ void main() {
       await countingIo(log, () async {
         await d.start();
         log.holdRead = (path) => d.isKept(path) ? gate.future : Future.value();
-        await d.arrives(old);
+        await d.arrives(old, seen: false);
+        await d.nb.filesChanged([d.file.path]); // nor does this wait
         d.time.ms += _minute.inMilliseconds;
         await d.nb.checkFolders();
         await untilTrue(() => log.ops.any((o) => o.kind == 'read' && d.isKept(o.path)), 'the read');

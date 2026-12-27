@@ -320,6 +320,7 @@ class _Versions {
     must = line.wrote(from, page, at: at) || must;
     // Made from a file without the newest versions: the repair merges it.
     if (line.newest case final newest? when writePage(newest) != writePage(page) && !_edited(page.id)) {
+      must = (line.passing(page, at: at) ?? false) || must;
       _plan(page.id, _clock + _wait.inMilliseconds);
     }
     return must;
@@ -426,7 +427,7 @@ class _Versions {
       _due.remove(id);
       return;
     }
-    _forgetPlain(folder, file);
+    _passes(folder, file);
     _due[id] ?? _plan(id, _clock + (store.isOwn(folder, id) ? _wait : _waitForOthers).inMilliseconds);
   }
 
@@ -435,7 +436,16 @@ class _Versions {
   // The file of a page holds [file], which isn't merged now: the page can't be
   // written here. Only the store changes.
   void purge(NotedPage file) {
-    if (_nb._loc[file.id] case final loc?) _forgetPlain(_folderOf(loc), file);
+    if (_nb._loc[file.id] case final loc?) _passes(_folderOf(loc), file);
+  }
+
+  // [file] is on disk and isn't merged now. Another file may come before it is, so
+  // what is new in it is kept in the store at once.
+  void _passes(String folder, NotedPage file) {
+    _forgetPlain(folder, file);
+    if (!store.knows(folder, file.id)) return;
+    final at = _now;
+    store.tell(folder, file.id, (line) => line.passing(file, at: at));
   }
 
   // A box that arrives encrypted or sealed takes its earlier bytes out of the
@@ -513,16 +523,34 @@ class _Versions {
       if (writable ? !_unseen.contains(id) || _nb.currentId == id : !_nb._mayTouch(here ? loc : folder)) continue;
       (looks[folder] ??= []).add((id: id, path: _pathOf(folder, here ? loc : null, id), loc: writable ? loc : null));
     }
-    for (final MapEntry(key: folder, value: all) in looks.entries) {
-      for (var i = 0; i < all.length; i += _batch) {
-        if (_nb._disposed) return;
-        final some = all.sublist(i, min(i + _batch, all.length));
-        await _nb._look('versions:${Notebook._key(folder)}', () => [folder], (look) async {
-          if (!_nb._gate.turn(look)) return false;
-          await _lookAt(folder, some);
-          return true;
-        });
-      }
+    // Each folder on its own: a file that can't be read holds up no other folder.
+    final runs = [
+      for (final MapEntry(key: folder, value: all) in looks.entries)
+        if (_lookingIn.add(folder))
+          _nb._inFlight('older versions', () => _lookIn(folder, all)).whenComplete(() => _lookingIn.remove(folder)),
+    ];
+    final over = Completer<void>();
+    final limit = _timer(_lookLimit, () => over.isCompleted ? null : over.complete());
+    unawaited(Future.wait(runs).then<void>((_) {}, onError: (Object _) {}).whenComplete(() => over.isCompleted ? null : over.complete()));
+    await over.future;
+    limit.cancel();
+  }
+
+  // How long a check waits for its looks. A look that takes longer goes on.
+  static const Duration _lookLimit = Duration(seconds: 5);
+
+  // The folders whose files are looked at now.
+  final Set<String> _lookingIn = {};
+
+  Future<void> _lookIn(String folder, List<_Look> all) async {
+    for (var i = 0; i < all.length; i += _batch) {
+      if (_nb._disposed) return;
+      final some = all.sublist(i, min(i + _batch, all.length));
+      await _nb._look('versions:${Notebook._key(folder)}', () => [folder], (look) async {
+        if (!_nb._gate.turn(look)) return false;
+        await _lookAt(folder, some);
+        return true;
+      });
     }
   }
 

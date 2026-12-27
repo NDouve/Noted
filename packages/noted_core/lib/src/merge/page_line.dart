@@ -641,6 +641,48 @@ final class PageLine {
     }
   }
 
+  /// The file of a page that isn't open is [file] now, which isn't merged yet: the
+  /// versions in it that are known nowhere here are [setAside], as another file may
+  /// take its place first. The rest stays as it is, and no merge changes. Null when
+  /// that changes nothing, else what [took] returns.
+  bool? passing(NotedPage file, {required int at}) {
+    final newest = _newest;
+    if (newest == null) return null;
+    final here = _byId(newest);
+    bool? forgot;
+    for (final n in file.nodes) {
+      if (n is! BoxRecord) continue;
+      final box = here[n.id], line = _lines[n.id];
+      // Deleted here, sealed or without a revision: nothing of it stays.
+      if (line == null ? box != null : line.now == null) continue;
+      final had = _aside[n.id] ?? const <_Version>[];
+      // Never the text of a box that is encrypted by now.
+      final encrypted = isEncryptedBox(n) || box is BoxRecord && isEncryptedBox(box);
+      final list = [
+        for (final x in had)
+          if (!encrypted || isEncryptedBox(x.node!)) x,
+      ];
+      if (list.length < had.length) forgot = true;
+      final there = {
+        for (final x in list) x.key,
+        if (box is BoxRecord) ...{
+          _Version.any(box).key,
+          for (final r in _boxesIn(box)) _Version.any(r).key,
+        },
+      };
+      for (final b in [n, ..._boxesIn(n)]) {
+        if (encrypted && !isEncryptedBox(b)) continue;
+        final v = _Version.any(b);
+        if (line?.find(v.key) != null || !there.add(v.key)) continue;
+        list.add(v.setAsideAt(at));
+        forgot ??= false;
+      }
+      list.isEmpty ? _aside.remove(n.id) : _aside[n.id] = list;
+    }
+    if (forgot != null) prune(at);
+    return forgot;
+  }
+
   // Sets aside what is left of [held] now that the lines are up to date and [page]
   // is the page. Whether bytes went that may not stay, as in [_settle].
   bool _putAside(NotedPage page, Map<String, Map<String, _Version>> held, int at) {
@@ -657,6 +699,11 @@ final class PageLine {
         for (final x in line?.past ?? const <_Version>[])
           if (x.node != null) x.key,
       };
+      // Of a box that was never on the page here ([passing]).
+      if (box == null && line == null && had.isNotEmpty) {
+        _aside[id] = had;
+        continue;
+      }
       // Deleted, sealed or without a revision: as the line, nothing stays.
       if (box is! BoxRecord || line?.now == null) {
         forgot = forgot || had.isNotEmpty || (held[id]?.keys.any((k) => !there.contains(k)) ?? false);
