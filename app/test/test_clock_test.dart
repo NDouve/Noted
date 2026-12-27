@@ -1,0 +1,58 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/src/storage/replace_if_unchanged.dart';
+
+import 'support/test_clock.dart';
+
+void main() {
+  // On Windows a file in use is tried again after 100, 200, 400 and 800 ms. The
+  // clock waited for the work, and the work for the clock (hung_save_model_test,
+  // seed 21, in CI).
+  test('file work that waits for a file in use ends, with the clock waiting for it', () async {
+    final dir = Directory.systemTemp.createTempSync('noted_test_clock');
+    addTearDown(() {
+      debugBeforeCompare = null;
+      debugSharingAsWindows = null;
+      dir.deleteSync(recursive: true);
+    });
+    final target = File('${dir.path}/a.txt')..writeAsStringSync('old');
+    final tmp = File('${dir.path}/a.tmp')..writeAsStringSync('new');
+    var refused = 0;
+    debugSharingAsWindows = true;
+    debugBeforeCompare = (path) {
+      if (refused == 3) return;
+      refused++;
+      throw FileSystemException('in use', path, const OSError('in use', 32));
+    };
+    final clock = TestClock();
+    var others = 0;
+    await clock.run(() async {
+      Timer(const Duration(seconds: 1), () {});
+      Timer(const Duration(seconds: 5), () => others++);
+      await clock.forward(const Duration(seconds: 2), () async {
+        final r = await replaceIfUnchanged(tmp, target.path, utf8.encode('old'));
+        expect(r.replaced, isTrue);
+      });
+    });
+    expect(refused, 3);
+    expect(target.readAsStringSync(), 'new');
+    expect(others, 0, reason: 'the clock itself stood still');
+  }, timeout: const Timeout(Duration(seconds: 20)));
+
+  test('a timer of the same length that is not such a wait goes by the clock', () async {
+    final clock = TestClock();
+    var ended = false;
+    clock.run(() => Timer(const Duration(milliseconds: 200), () => ended = true));
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    expect(ended, isFalse);
+    await clock.forward(const Duration(milliseconds: 200), () async {});
+    expect(ended, isTrue);
+  });
+}

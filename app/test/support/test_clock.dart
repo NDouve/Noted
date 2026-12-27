@@ -5,7 +5,9 @@
 import 'dart:async';
 
 /// A clock that stands still, except while a hung folder is waited for: then
-/// the timers due in the next few seconds end, in order. Short timers are real.
+/// the timers due in the next few seconds end, in order. Short timers are real,
+/// and so are the waits before a file in use is tried again (up to 800 ms, on
+/// Windows): [forward] waits for that file work, so it can't be the one to end them.
 class TestClock {
   Duration now = Duration.zero;
 
@@ -19,13 +21,18 @@ class TestClock {
     body,
     zoneSpecification: ZoneSpecification(
       createTimer: (self, parent, zone, d, f) {
-        if (d <= const Duration(milliseconds: 100)) return parent.createTimer(zone, d, f);
+        if (d <= const Duration(milliseconds: 100) || _isRetryWait(d)) return parent.createTimer(zone, d, f);
         final t = TestClockTimer(this, now + d, f);
         _timers.add(t);
         return t;
       },
     ),
   );
+
+  // Whether the timer of [d] being made now is noted_core's wait for a file in use.
+  static bool _isRetryWait(Duration d) =>
+      d <= const Duration(milliseconds: 800) &&
+      StackTrace.current.toString().contains(RegExp(r'storage/(replace_if_unchanged|drop_verified)\.dart'));
 
   /// Lets [d] pass from now.
   void pass(Duration d) {
