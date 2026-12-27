@@ -54,8 +54,187 @@ void main() {
     String? cached(String cell) => cellOf(done.data, cell)!.cachedText;
     expect([for (var row = 1; row <= 6; row++) cached('A$row')], [null, '0.84', null, '#SPILL!', '2024-02-29', null]);
     expect(cached('Later!A1'), 'TRUE');
-    expect(done.report.text, 'Formulas Noted doesn\'t calculate: 4 (Main!A2, Main!A4, Main!A5, Later!A1)');
+    // A3 reads one of them, so it has an error here and a text in Excel.
+    expect(
+      done.report.text,
+      'Formulas Noted doesn\'t calculate: 4 (Main!A2, Main!A4, Main!A5, Later!A1)\n'
+      'Formulas with another result in Excel: 1 (Main!A3 = "x")',
+    );
     expect(decoded(codec.encode(done.data)), done.data);
+  });
+
+  group('results compared with what Excel showed:', () {
+    /// The report of a sheet of [cells]: a value, or a formula with what the
+    /// file showed for it.
+    String reportOf(Map<String, Object?> cells, {int dateOffset = 0}) {
+      final builder = SheetBuilder(dateOffset: dateOffset)..startSheet('Main');
+      cells.forEach((place, cell) {
+        final at = Formula.parse('=$place').references.single.first;
+        final (content, cached) = switch (cell) {
+          (final String source, final Object? shown) => (FormulaContent(source), shown),
+          _ => (cell! as CellContent, null),
+        };
+        builder.addCell(at.row!, at.column, content, cached: cached);
+      });
+      return built(builder).report.text;
+    }
+
+    test('a function refuses its arguments, alone and inside IFERROR', () {
+      expect(
+        reportOf({
+          'A1': ('=TEXT(DATE(2024,1,5),"mmm")', const TextValue('Jan')),
+          'A2': ('=IFERROR(TEXT(DATE(2024,1,5),"#,##0"),0)', const TextValue('45,296')),
+        }),
+        'Formulas with another result in Excel: 2 (Main!A1 = "Jan", Main!A2 = "45,296")',
+      );
+    });
+
+    test('a SUMIF with a shorter sum range', () {
+      expect(
+        reportOf({
+          for (var row = 1; row <= 3; row++) ...{
+            'A$row': const NumberValue(1),
+            'B$row': NumberValue(row * 10),
+          },
+          'C1': ('=SUMIF(A1:A3,1,B1:B2)', const NumberValue(60)),
+        }),
+        'Formulas with another result in Excel: 1 (Main!C1 = 60)',
+      );
+    });
+
+    test('an approximate VLOOKUP over a header row inside IFERROR', () {
+      expect(
+        reportOf({
+          'A1': const TextValue('From'),
+          'B1': const TextValue('Rate'),
+          'A2': const NumberValue(0),
+          'B2': const NumberValue(5),
+          'A3': const NumberValue(100),
+          'B3': const NumberValue(7),
+          'C1': ('=IFERROR(VLOOKUP(150,A1:B3,2),0)', const NumberValue(7)),
+        }),
+        'Formulas with another result in Excel: 1 (Main!C1 = 7)',
+      );
+    });
+
+    test('no line when every result agrees', () {
+      expect(
+        reportOf({
+          'A1': const NumberValue(0.1),
+          'A2': DateValue.of(2024, 2, 29),
+          'A3': DateValue.of(2024, 2, 29, 45001),
+          'B1': ('=A1+0.2', const NumberValue(0.3)),
+          'B2': ('=1/3', const NumberValue(0.333333333333333)),
+          'B3': ('=A1+0.2-0.3', const NumberValue(0)),
+          'B4': ('=A2', DateValue.of(2024, 2, 29)),
+          'B5': ('=A2', const NumberValue(45351)),
+          'B6': ('=A2+1', DateValue.of(2024, 3, 1)),
+          'B7': ('=A3', const NumberValue(45351.5208449074)),
+          'B8': ('="a"&"b"', const TextValue('ab')),
+          'B9': ('=""', const TextValue('')),
+          'B10': ('=1=1', const BooleanValue(true)),
+          'B11': ('=1/0', const ErrorValue(FormulaError.divisionByZero)),
+          'B12': ('=Z99', const NumberValue(0)),
+          'B13': ('=10/3*1E+300', const NumberValue(3.33333333333333E+300)),
+        }),
+        '',
+      );
+    });
+
+    test('each kind that differs, with Excel\'s value', () {
+      expect(
+        reportOf({
+          'A1': ('=1/3', const NumberValue(0.33333333333334)),
+          'A2': ('="a"', const TextValue('A')),
+          'A3': ('=1=1', const NumberValue(1)),
+          'A4': ('=1/0', const ErrorValue(FormulaError.notAvailable)),
+          'A5': ('=DATE(2024,2,29)', DateValue.of(2024, 3, 1)),
+        }),
+        'Formulas with another result in Excel: 5 '
+        '(Main!A1 = 0.33333333333334, Main!A2 = "A", Main!A3 = 1, Main!A4 = #N/A, Main!A5 = 2024-03-01)',
+      );
+      expect(
+        reportOf({
+          'A1': ('=1', '#SPILL!'),
+          'A2': ('=1', TextValue('two\nlines ${'x' * 100}')),
+          'A3': ('=1E-20', const NumberValue(2E-20)),
+          'A4': ('="1"', const NumberValue(1)),
+          'A5': ('=TRUE', const BooleanValue(false)),
+          'A6': ('=1', const NumberValue(2)),
+        }),
+        'Formulas with another result in Excel: 6 '
+        '(Main!A1 = #SPILL!, Main!A2 = "two lines ${'x' * 20}…", Main!A3 = 2e-20, Main!A4 = 1, Main!A5 = FALSE, …)',
+      );
+    });
+
+    test('dates of the 1904 system against serial numbers', () {
+      expect(reportOf({'A1': ('=DATE(2024,2,29)', const NumberValue(43889))}, dateOffset: 1462), '');
+      expect(
+        reportOf({'A1': ('=DATE(2024,2,29)', const NumberValue(43889))}),
+        'Formulas with another result in Excel: 1 (Main!A1 = 43889)',
+      );
+    });
+
+    test('nothing for what changes by itself, also through other cells and in a cycle', () {
+      const other = NumberValue(12345);
+      expect(
+        reportOf({
+          'A1': ('=TODAY()', other),
+          'A2': ('=A1+1', other),
+          'A3': ('=SUM(A1:A2)', other),
+          'A4': ('=YEAR(NOW())', other),
+          'B2': ('=B3+A1', other),
+          'B3': ('=B2', other),
+        }),
+        '',
+      );
+      // The engine has no RAND, and reads no braces: only those two are told.
+      expect(
+        reportOf({
+          'A1': ('=RAND()', other),
+          'A2': ('={RANDBETWEEN(1,9)}', other),
+          'B1': ('=A1*2', other),
+          'B2': ('=SUM(A2:A2)', other),
+        }),
+        'Formulas Noted doesn\'t calculate: 2 (Main!A1, Main!A2)',
+      );
+      // One that reads any other formula Noted doesn't calculate is compared.
+      expect(
+        reportOf({'A1': ('=SIN(1)', other), 'B1': ('=A1*2', other), 'B2': ('="RAND()"', other)}),
+        'Formulas Noted doesn\'t calculate: 1 (Main!A1)\n'
+        'Formulas with another result in Excel: 2 (Main!B1 = 12345, Main!B2 = 12345)',
+      );
+    });
+
+    test('nothing without a shown value, or for a cell that was replaced', () {
+      final builder = SheetBuilder()
+        ..startSheet('Main')
+        ..addCell(0, 0, const FormulaContent('=1'))
+        ..addCell(1, 0, const FormulaContent('=1'), cached: const BlankValue())
+        ..addCell(2, 0, const FormulaContent('=1'), cached: const NumberValue(2))
+        ..addCell(2, 0, const FormulaContent('=1'))
+        ..addCell(3, 0, const FormulaContent('=1'), cached: const NumberValue(2))
+        ..addCell(3, 0, const NumberValue(1));
+      expect(built(builder).report.text, '');
+    });
+
+    test('formulas that take more work than the engine does aren\'t compared, and the report says so', () {
+      final builder = SheetBuilder()..startSheet('Main');
+      for (var row = 0; row <= const FormulaLimits().formulas; row++) {
+        builder.addCell(row, 0, const FormulaContent('=1'), cached: const NumberValue(1));
+      }
+      expect(
+        built(builder).report.text,
+        'Formula results not compared with Excel\'s, too much to calculate: 50,001',
+      );
+    });
+
+    test('the formulas stay as they are, without the shown value', () {
+      final builder = SheetBuilder()
+        ..startSheet('Main')
+        ..addCell(0, 0, const FormulaContent('=1'), cached: const NumberValue(2));
+      expect(encoded(built(builder).data), contains('"rows":[[{"f":"=1"}]]'));
+    });
   });
 
   test('numbers and errors as a file spells them', () {

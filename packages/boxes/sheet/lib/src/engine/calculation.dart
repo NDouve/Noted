@@ -28,9 +28,14 @@ enum CalculationStatus {
 
 /// The results of every formula of one calculation. It never changes.
 final class CalculationResult {
-  CalculationResult._(this._values);
+  CalculationResult._(this._values, this._unsteady);
 
   final Map<int, CellValue> _values;
+  final Set<int> _unsteady;
+
+  /// Whether the formula in a cell is a [Formula.isUnsteady] one, or reads one
+  /// directly or through other cells.
+  bool isUnsteady(int sheet, int row, int column) => _unsteady.contains(cellKey(sheet, row, column));
 
   /// How many formulas it has a result for.
   int get length => _values.length;
@@ -138,7 +143,7 @@ final class SheetCalculation {
       rethrow;
     }
     if (finished && _status == CalculationStatus.running) {
-      _result = CalculationResult._(_graph.values);
+      _result = CalculationResult._(_graph.values, _graph.unsteady);
       _status = CalculationStatus.done;
     }
     return _status;
@@ -179,7 +184,7 @@ CalculationResult? evaluateWindow(
       // Nothing pauses without a slice, so this runs to the end.
       graph.settle(root).forEach((_) {});
     }
-    return CalculationResult._({for (final root in roots) root.key: root.value!});
+    return CalculationResult._({for (final root in roots) root.key: root.value!}, graph.unsteady);
   } on WorkLimitExceeded {
     return null;
   }
@@ -200,9 +205,13 @@ sealed class _Node {
   /// Whether something it reads changed.
   bool dirty = false;
 
+  /// Whether it is or reads a [Formula.isUnsteady] one.
+  bool unsteady = false;
+
   void inherit(_Node dependency) {
     cyclic |= dependency.cyclic;
     dirty |= dependency.dirty;
+    unsteady |= dependency.unsteady;
   }
 }
 
@@ -344,6 +353,9 @@ final class _Graph {
   /// slice has no more to do than the others.
   final Map<int, CellValue> values = {};
 
+  /// The keys of the finished formulas that are unsteady.
+  final Set<int> unsteady = {};
+
   /// Finds every formula, and yields when a slice is spent.
   Iterable<void> scan(FormulaLimits limits) sync* {
     final index = _ColumnIndex<_FormulaNode>((node) => rowOfKey(node.key));
@@ -410,9 +422,16 @@ final class _Graph {
       }
       if (node.low == node.order) {
         if (_waiting.last != node) {
-          for (var i = _waiting.length - 1; ; i--) {
-            _waiting[i].cyclic = true;
-            if (_waiting[i] == node) break;
+          // The node is the first of its cycle: what one reads, all read.
+          final first = _waiting.lastIndexOf(node);
+          var unsteady = false;
+          for (var i = first; i < _waiting.length; i++) {
+            unsteady |= _waiting[i].unsteady;
+          }
+          for (var i = first; i < _waiting.length; i++) {
+            _waiting[i]
+              ..cyclic = true
+              ..unsteady = unsteady;
           }
         }
         while (node.waiting) {
@@ -459,6 +478,7 @@ final class _Graph {
     _meter.charge(node.content.source.length * 2);
     final formula = node.formula = Formula.of(node.content);
     final home = sheetOfKey(node.key);
+    node.unsteady = formula.isUnsteady;
     node.dirty =
         formula.isVolatile || _changed.contains(node.key) || !(_previous?._values.containsKey(node.key) ?? false);
     for (final reference in formula.references) {
@@ -550,6 +570,7 @@ final class _Graph {
       evaluated++;
     }
     values[node.key] = node.value!;
+    if (node.unsteady) unsteady.add(node.key);
     return true;
   }
 }

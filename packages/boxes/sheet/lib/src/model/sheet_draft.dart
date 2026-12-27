@@ -21,13 +21,13 @@ const String recoveredSheetName = 'Recovered text';
 /// Where a draft was begun: its cell, and the cells its row had then. The text
 /// itself is the editor's.
 final class SheetDraft {
-  SheetDraft._(this.sheet, this.row, this.column, this._cells, this.startText);
+  SheetDraft._(this.sheet, this.row, this.column, this._cells, this.startText, this.typedOver);
 
   /// A draft over the cell at [at].
-  factory SheetDraft.begin(SheetData data, CellAddress at) {
+  factory SheetDraft.begin(SheetData data, CellAddress at, {bool typedOver = false}) {
     final sheet = data.sheets[at.sheet];
     final cells = sheet.rowAt(at.row);
-    return SheetDraft._(sheet.id, at.row, at.column, cells, editTextOf(cells?[at.column]));
+    return SheetDraft._(sheet.id, at.row, at.column, cells, editTextOf(cells?[at.column]), typedOver);
   }
 
   /// The sheet's id.
@@ -38,6 +38,9 @@ final class SheetDraft {
 
   /// The text of the cell when the draft was begun.
   final String startText;
+
+  /// Whether typing began it, so its text isn't an edit of [startText].
+  final bool typedOver;
 
   /// [data], a new box, with [text] as it was typed in the first cell of its
   /// sheet, which is named [recoveredSheetName].
@@ -79,7 +82,7 @@ final class SheetDraft {
   SheetOutcome commitDraft(SheetCommands commands, String text, {bool forced = false}) {
     if (text == startText) return const SheetUnchanged();
     final data = commands.data;
-    if (locate(data) case final at?) return commands.commitText(at, text, forced: forced);
+    if (locate(data) case final at?) return commands.commitText(at, text, forced: forced, edited: !typedOver);
     // An emptied cell leaves no text to keep.
     if (text.isEmpty) return const SheetUnchanged();
     final name = freeSheetName(recoveredSheetName, data.sheets.map((sheet) => sheet.name));
