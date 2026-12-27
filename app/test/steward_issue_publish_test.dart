@@ -2830,19 +2830,26 @@ void main() {
       final giveUp = DateTime.now().add(const Duration(seconds: 30));
       late AiLinkResponse r;
       late Stopwatch sw;
+      late Duration freed;
+      const cutoff = Duration(seconds: 3); // after the request began
       do {
         asked.clear();
         final b = await blocker(code);
         timings.current = const Duration(seconds: 8);
         sw = Stopwatch()..start();
         final request = ask(code, args).whenComplete(() => sw.stop());
-        await Future<void>.delayed(const Duration(milliseconds: 2600)); // the cutoff is 3 s after the request began
+        await Future<void>.delayed(const Duration(milliseconds: 2600));
+        freed = sw.elapsed;
         b.hold.complete(false); // the queue is free with about 0.4 s to the cutoff
         r = await request;
         timings.current = const AiLinkTimings().deadline;
         await b.request;
-        // Busy for the whole request at the cutoff: cut before it reached the queue (a loaded machine).
-      } while (r is AiLinkError && r.code == AiLinkCode.busy && ranIntoCutoff(sw.elapsed, const Duration(seconds: 8)) && DateTime.now().isBefore(giveUp));
+        // Sent again after a loaded machine: the timer was late and freed the
+        // queue after the cutoff, or the request was cut (busy as a whole)
+        // before it reached the queue.
+      } while ((freed >= cutoff || r is AiLinkError && r.code == AiLinkCode.busy && ranIntoCutoff(sw.elapsed, const Duration(seconds: 8))) &&
+          DateTime.now().isBefore(giveUp));
+      expect(freed, lessThan(cutoff), reason: 'the queue was free before the cutoff');
       final entry = codesOf(r).single;
       expect(entry['refused'], 'busy', reason: '$entry');
       expect(asked, hasLength(1), reason: 'only the blocker: no question for the last fraction of a second');
