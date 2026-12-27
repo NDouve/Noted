@@ -1,0 +1,334 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// What runs without a user's action on a drive that doesn't answer (0316, C-4):
+// it makes no call that blocks there, takes nothing for missing, stray or
+// expired, and does its work at a later check. The silent drive is a question that
+// doesn't complete; its folders work, so a call that wasn't asked for is counted.
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart' show buildModules;
+import 'package:noted/src/notebook.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/counting_io.dart';
+import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+import 'support/same_path.dart';
+
+void main() {
+  const limit = Duration(milliseconds: 60);
+  final bytes = [1, 2, 3];
+  final name = attachmentFileName(ContentIdentity.ofBytes(bytes).sha256, 'txt');
+  late Directory root;
+  late String pages; // the default folder
+  late String drive; // falls silent
+  late String work; // a binder on it
+  late IoLog io;
+  Completer<void>? hang; // the drive is silent until it completes
+
+  Future<void>? hangs(String p) =>
+      pathKey(p).startsWith(pathKey(drive)) ? hang?.future : null;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('noted_drive_sweep');
+    pages = (await Directory('${root.path}/pages').create()).path;
+    drive = '${root.path}/drive';
+    work = (await Directory('$drive/Work').create(recursive: true)).path;
+    hang = null;
+    io = IoLog()..hangs = hangs;
+    Notebook.strayQuiet = Duration.zero;
+  });
+
+  tearDown(() async {
+    Notebook.strayQuiet = const Duration(seconds: 30);
+    if (hang case final h? when !h.isCompleted) h.complete();
+    for (final nb in notebooksIn(root)) {
+      nb.dispose();
+    }
+    await deleteTestFolder(root);
+  });
+
+  void fallSilent() {
+    hang = Completer();
+    io.blocking.clear();
+  }
+
+  // The drive falls silent within the next folder check, once the check has found
+  // the binder's folder there.
+  void fallSilentInTheCheck() {
+    io.clear();
+    io.blocking.clear();
+    io.hangs = (p) {
+      if (hang == null &&
+          io.ops.any((o) => o.kind == 'exists' && samePath(o.path, work))) {
+        io.hangs = hangs;
+        fallSilent();
+      }
+      return hangs(p);
+    };
+  }
+
+  // Completes once the notebook has heard it.
+  Future<void> answer(Notebook nb) async {
+    final h = hang!;
+    hang = null;
+    h.complete();
+    await realIoUntil(
+      () => ![work, '$drive/Gone'].any(nb.driveGateForTest.isSilent),
+      'the answer',
+    );
+  }
+
+  // The binder on the drive with a closed page `top`; the page `own` in the default
+  // folder is open.
+  Future<({Notebook nb, String own, String top, List<String> notices})>
+  world() async {
+    final nb = Notebook(
+      PageStore(Directory(pages)),
+      buildModules(),
+      saveDelay: const Duration(hours: 1),
+      bindersFile: File('${root.path}/app/binders.json'),
+      recoveryDirectory: Directory('${root.path}/app/recovery'),
+      folderCheckInterval: Duration.zero,
+    );
+    nb.driveGateForTest.limit = limit;
+    final notices = <String>[];
+    nb.attachmentNotices.listen(notices.add);
+    await nb.load();
+    final own = nb.currentId!;
+    await nb.addBinder(work);
+    final top = await nb.createPage(binderPath: work);
+    await nb.open(own);
+    await nb.flush();
+    await settleNotebooks(notebooks: [nb]);
+    return (nb: nb, own: own, top: top, notices: notices);
+  }
+
+  void on(String name, Future<void> Function() body) =>
+      test(name, () => countingIo(io, body));
+
+  File put(String folder) => File('$folder/$name')
+    ..parent.createSync(recursive: true)
+    ..writeAsBytesSync(bytes);
+
+  String aside(String id) =>
+      '${root.path}/app/deleted-attachments/x/${assetsFolderName(id)}';
+
+  void expectNoCall() => expect(io.blockingIn(drive), isEmpty);
+
+  // Two folder checks after the drive answered, for what waits for a second look.
+  Future<void> twoChecks(Notebook nb) async {
+    for (var i = 0; i < 2; i++) {
+      await nb.folderTickForTest();
+    }
+  }
+
+  group('an attachments folder that lies in another place than its page', () {
+    for (final onDrive in [true, false]) {
+      on(
+        '${onDrive ? 'on' : 'whose page is on'} a silent drive: stays, unreported, and moves once it answers',
+        () async {
+          final w = await world();
+          final id = onDrive ? w.own : w.top;
+          final stray = put(
+            '${onDrive ? work : pages}/${assetsFolderName(id)}',
+          );
+          await w.nb.folderTickForTest(); // seen once
+          await settleNotebooks(notebooks: [w.nb]); // the inbox's own read
+          expect(stray.existsSync(), isTrue, reason: 'set-up');
+          fallSilentInTheCheck();
+          await w.nb.folderTickForTest();
+          expect(hang, isNotNull, reason: 'the drive was asked');
+          expectNoCall();
+          expect(stray.existsSync(), isTrue);
+          expect(w.notices, isEmpty);
+          await answer(w.nb);
+          await twoChecks(w.nb);
+          expect(stray.existsSync(), isFalse);
+          expect(
+            File('${onDrive ? pages : work}/${assetsFolderName(id)}/$name')
+                .existsSync(),
+            isTrue,
+          );
+        },
+      );
+    }
+  });
+
+  on('a page written again on a silent drive while its delete can be undone: its files go beside it once it answers', () async {
+    final w = await world();
+    final path = '$work/${w.top}.canvas';
+    final page = readPage(File(path).readAsStringSync());
+    final file = put('$work/${assetsFolderName(w.top)}');
+    await w.nb.delete(w.top);
+    expect(file.existsSync(), isFalse, reason: 'set-up');
+    File(path).writeAsStringSync(
+      writePage(
+        page.insertNode(
+          BoxRecord.create(
+            id: newId(),
+            typeId: 'test.box',
+            dataVersion: 1,
+            snapshotText: '',
+            rev: newId(),
+            bounds: const Bounds(40, 0, 100, 50),
+            data: RawJson.encode({'file': name}),
+          ),
+        ),
+      ),
+    );
+    fallSilentInTheCheck();
+    await w.nb.folderTickForTest();
+    expect(hang, isNotNull, reason: 'the drive was asked');
+    expectNoCall();
+    expect(file.existsSync(), isFalse);
+    await answer(w.nb);
+    await twoChecks(w.nb);
+    expect(file.readAsBytesSync(), bytes);
+  });
+
+  on('files a delete set aside, whose page is on a silent drive: they go back once it answers', () async {
+    final w = await world();
+    final kept = put(aside(w.top));
+    fallSilentInTheCheck();
+    await w.nb.folderTickForTest();
+    expect(hang, isNotNull, reason: 'the drive was asked');
+    expectNoCall();
+    expect(kept.existsSync(), isTrue);
+    expect(w.notices, isEmpty);
+    await answer(w.nb);
+    await twoChecks(w.nb);
+    expect(File('$work/${assetsFolderName(w.top)}/$name').existsSync(), isTrue);
+    expect(kept.existsSync(), isFalse);
+  });
+
+  on('the files of a deleted page stay while another place is silent, however often it is tried, and go once it answers', () async {
+    final w = await world();
+    final id = await w.nb.createPage();
+    await w.nb.open(w.own);
+    await settleNotebooks(notebooks: [w.nb]);
+    put('$pages/${assetsFolderName(id)}');
+    final deleted = await w.nb.delete(id);
+    List<File> kept() =>
+        Directory('${root.path}/app/deleted-attachments')
+            .listSync(recursive: true)
+            .whereType<File>()
+            .toList();
+    expect(kept(), hasLength(1), reason: 'set-up');
+    fallSilent();
+    w.nb.discardDeleted(deleted);
+    await settleNotebooks(notebooks: [w.nb]);
+    for (var i = 0; i < 4; i++) {
+      await w.nb.checkFile('$pages/${w.own}.canvas');
+      await settleNotebooks(notebooks: [w.nb]);
+    }
+    expectNoCall();
+    expect(kept(), hasLength(1));
+    await answer(w.nb);
+    await w.nb.folderTickForTest();
+    await realIoUntil(() => kept().isEmpty, 'the files to go');
+  });
+
+  on(
+    'kept edits of a folder that is not listed, on a silent drive: they stay',
+    () async {
+      final w = await world();
+      final base = readPage(File('$work/${w.top}.canvas').readAsStringSync());
+      final edited = base.withMeta(base.meta.withTitle('Edited'));
+      final rec = w.nb.recoveryStoreForTest!;
+      for (final folder in ['$drive/Gone', work]) {
+        await rec.write(
+          folder: folder,
+          page: edited,
+          baseText: writePage(base),
+          time: DateTime.utc(2026),
+          freshSlot: true,
+        );
+      }
+      fallSilent();
+      await w.nb.recoverNowForTest();
+      expectNoCall();
+      expect(rec.indexEntries, hasLength(2));
+    },
+  );
+
+  group('an unfinished save on a silent drive', () {
+    // One of `top` with a title of its own, listed.
+    Future<File> unfinished(Notebook nb, String top) async {
+      final page = readPage(File('$work/$top.canvas').readAsStringSync());
+      final temp = File('$work/$top.canvas.1700000000000000-1.tmp')
+        ..writeAsStringSync(
+          writePage(page.withMeta(page.meta.withTitle('Unfinished'))),
+        );
+      await nb.removeBinder(work);
+      await nb.addBinder(work);
+      await settleNotebooks(notebooks: [nb]);
+      expect(nb.unfinishedSaves, hasLength(1), reason: 'set-up');
+      return temp;
+    }
+
+    on('stays listed, and is looked at again once it answers', () async {
+      final w = await world();
+      final temp = await unfinished(w.nb, w.top);
+      // The page holds it now.
+      File('$work/${w.top}.canvas').writeAsStringSync(temp.readAsStringSync());
+      fallSilent();
+      await w.nb.recoverNowForTest();
+      await settleNotebooks(notebooks: [w.nb]);
+      expectNoCall();
+      expect(w.nb.unfinishedSaves, hasLength(1));
+      await answer(w.nb);
+      await w.nb.folderTickForTest();
+      await realIoUntil(() => w.nb.unfinishedSaves.isEmpty, 'the look');
+      expect(temp.existsSync(), isFalse);
+    });
+
+    on('is not kept or deleted: it says that it can\'t be read now', () async {
+      final w = await world();
+      final temp = await unfinished(w.nb, w.top);
+      fallSilent();
+      await expectLater(
+        w.nb.keepUnfinishedSave(temp.path),
+        throwsA(
+          isA<NotebookException>().having(
+            (e) => e.message,
+            'message',
+            contains("can't be read now"),
+          ),
+        ),
+      );
+      expectNoCall();
+      expect(temp.existsSync(), isTrue);
+      expect(w.nb.unfinishedSaves, hasLength(1));
+    });
+
+    on(
+      'set aside by another one: a scan elsewhere makes no call there',
+      () async {
+        final w = await world();
+        final later = DateTime.now().microsecondsSinceEpoch;
+        final set = File('$work/${w.top}.canvas.$later-1.tmp.x.cas-old')
+          ..writeAsStringSync('x');
+        await w.nb.removeBinder(work);
+        await w.nb.addBinder(work);
+        await settleNotebooks(notebooks: [w.nb]);
+        List<String> listed() => [
+          for (final u in w.nb.binders.first.unreadable) u.path,
+        ];
+        expect(listed(), hasLength(1), reason: 'set-up');
+        set.deleteSync();
+        final other = await Directory('${root.path}/Other').create();
+        fallSilent();
+        await w.nb.addBinder(other.path);
+        await settleNotebooks(notebooks: [w.nb]);
+        expectNoCall();
+        expect(listed(), hasLength(1));
+      },
+    );
+  });
+}

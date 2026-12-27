@@ -731,6 +731,9 @@ class _AsideRecord {
   bool retryOnAnyCheck = true;
   String? blockedKey;
 
+  /// The last run did nothing, as a drive didn't answer: the next folder check runs it.
+  bool unanswered = false;
+
   /// `<id>.deleted-<12 hex>` for an in-place folder (N10).
   String? get stem {
     if (!inPlace) return null;
@@ -8705,6 +8708,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return _lockLimited(locDir, job, limit: left);
   }
 
+  // Whether every place an expiry of [rec] looks in answers in time; a quit waits no
+  // longer than its [deadline].
+  Future<bool> _expiryMayLook(_AsideRecord rec, DateTime? deadline) async {
+    final asked = Future.wait([
+      for (final dir in {for (final s in _strayLocs) _storeOrFolder(s).directory.path, rec.dir.parent.path}) _folderAnswers(dir),
+    ]).then((answers) => !answers.contains(false));
+    if (deadline == null) return asked;
+    final left = deadline.difference(now());
+    return left > Duration.zero && await asked.timeout(left, onTimeout: () => false);
+  }
+
   Future<_Expiry> _expireRecordNow(_AsideRecord rec, DateTime? deadline) async {
     final p = rec.pageId;
     if (_disposed) return _Expiry.kept;
@@ -8718,6 +8732,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A file holding the page's id is listed as its duplicate, or being promoted to the
     // page, now: the page is not gone, and the attachments are kept until it is listed.
     if (_promoting.contains(p) || (!_listedAnywhere(p) && _duplicateListed(p))) return _Expiry.busy;
+    // Every place is asked: [_stillRedundant] looks for the page in all of them right
+    // before each delete. One that doesn't answer uses up no kept run.
+    rec.unanswered = !await _expiryMayLook(rec, deadline);
+    if (_disposed) return _Expiry.kept;
+    if (rec.unanswered) return deadline == null ? _Expiry.busy : _Expiry.stopped;
+    if (_isBusy(p) || _promoting.contains(p) || (!_listedAnywhere(p) && _duplicateListed(p))) return _Expiry.busy;
     if (_listedAnywhere(p)) {
       // A quit has no time for a restore (its locks and copies have no limit).
       if (deadline != null) return _Expiry.kept;
@@ -9198,7 +9218,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final dir = d._assets[id];
           final target = _loc[id];
           if (dir == null || target == null || (loc != null && target != loc)) continue;
-          if (_openUnsaved(id) || _restoring.contains(id)) continue;
+          // Both the page's place and the folder's own: the next check tries again.
+          if (!await _folderAnswers(_storeOrFolder(target).directory.path) || !await _folderAnswers(dir.parent.path)) continue;
+          if (_disposed) return;
+          if (_openUnsaved(id) || _restoring.contains(id) || !d._assetsLeft.contains(id)) continue;
           final stuckKey = _key(dir.path);
           final stuck = _owedStuck[stuckKey];
           String? sigNow;
@@ -9340,16 +9363,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!_deletedAssetsDir.existsSync()) return; // the usual case: nothing was ever set aside
     final folders = _asideFolders();
     if (folders == null) return;
+    String idOf(Directory dir) => _baseName(dir.path).substring(0, _baseName(dir.path).length - '.assets'.length);
+    final answering = await _placesThatAnswer([for (final dir in folders) ?_loc[idOf(dir)]]);
     const place = 'the folder of deleted pages';
     final back = <String>[];
     {
       for (final dir in folders) {
         if (_disposed) return;
-        final name = _baseName(dir.path);
-        final id = name.substring(0, name.length - '.assets'.length);
+        final id = idOf(dir);
         final target = _loc[id];
         if (target == null) continue; // not listed (yet): a change of the listed pages ends a pause
-        if (_openUnsaved(id) || _coveredByRecord(id)) {
+        // Its drive doesn't answer, or it is away: it may be back at the next check.
+        if (_openUnsaved(id) || _coveredByRecord(id) || !answering.contains(target)) {
           _scanRetry = true;
           continue;
         }
@@ -9946,18 +9971,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Runs O over every location: at load and in each folder check. Never throws.
   Future<void> _strayCheck() async {
     try {
+      final answering = await _placesThatAnswer(_strayLocs);
       for (final s in _strayLocs.toList()) {
         if (_disposed) return;
-        await _strayCheckLoc(s);
+        if (answering.contains(s)) await _strayCheckLoc(s, answering);
       }
-      // A stray folder that is gone takes its asked-for times with it.
-      _strayAsked.removeWhere((k, _) => !_strayWatch.containsKey(k) && !Directory(k).existsSync());
+      // A stray folder that is gone takes its asked-for times with it, one whose place
+      // left the lists too.
+      final places = {for (final s in _strayLocs) _key(_storeOrFolder(s).directory.path): s};
+      _strayAsked.removeWhere((k, _) {
+        final s = places[_key(Directory(k).parent.path)];
+        return !_strayWatch.containsKey(k) && (s == null || (answering.contains(s) && !Directory(k).existsSync()));
+      });
     } on Object catch (e) {
       debugPrint('Checking for stray attachments folders failed: $e');
     }
   }
 
-  Future<void> _strayCheckLoc(String s) async {
+  // [answering]: the places whose drive answered this check.
+  Future<void> _strayCheckLoc(String s, Set<String> answering) async {
     if (_isLocked(s)) return;
     final Directory sDir;
     final List<FileSystemEntity> entries;
@@ -9976,7 +10008,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!name.endsWith('.assets') || name.contains('.deleted-')) continue;
       final p = name.substring(0, name.length - '.assets'.length);
       final d = _loc[p];
-      if (d == null || d == s) continue;
+      if (d == null || d == s || !answering.contains(d)) continue;
       await _strayOne(p, s, d, sDir, e, names);
     }
   }
@@ -10328,7 +10360,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           debugPrint('Storing $n of page $id again failed: $e');
         }
       }
-      for (final places in [() async => _besideOthers(loc, id), () => _asideFor(id)]) {
+      for (final places in [() => _besideOthers(loc, id), () => _asideFor(id)]) {
         for (final d in await places()) {
           final f = File('${d.path}${Platform.pathSeparator}$n');
           try {
@@ -10386,8 +10418,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The folders beside the other files of page [id], one of which is in [loc].
-  List<Directory> _besideOthers(String loc, String id) => [
-    for (final d in _placesToRead(except: loc)) Directory('${d.path}${Platform.pathSeparator}${assetsFolderName(id)}'),
+  Future<List<Directory>> _besideOthers(String loc, String id) async => [
+    for (final d in await _placesToRead(except: loc)) Directory('${d.path}${Platform.pathSeparator}${assetsFolderName(id)}'),
   ];
 
   // What deletes of page [id] set aside, here and in the listed places.
@@ -10397,7 +10429,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         for (final d in _asideFolders() ?? const <Directory>[])
           if (_baseName(d.path) == assetsFolderName(id)) d,
     ];
-    for (final d in _placesToRead()) {
+    for (final d in await _placesToRead()) {
       try {
         for (final e in await d.list(followLinks: false).toList().timeout(_fillLimit)) {
           final n = _baseName(e.path);
@@ -10410,7 +10442,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return out;
   }
 
-  List<Directory> _placesToRead({String? except}) {
+  // The listed places that may be read and answer in time.
+  Future<List<Directory>> _placesToRead({String? except}) async {
     final out = <Directory>[];
     for (final s in _strayLocs.toList()) {
       if (s == except || !_mayTouch(s)) continue;
@@ -10420,7 +10453,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         continue; // away
       }
     }
-    return out;
+    final answers = await Future.wait([for (final d in out) _folderAnswers(d.path)]);
+    return [
+      for (final (i, d) in out.indexed)
+        if (answers[i]) d,
+    ];
   }
 
   // The names in each page file read by [_fillCheck], with the stamp they are of.
@@ -10456,7 +10493,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A page that another device wrote again while its delete here can be undone
       // isn't listed yet.
       if (_deletedAssetsDir.existsSync()) {
-        final places = _placesToRead();
+        final places = await _placesToRead();
         for (final aside in _asideFolders() ?? const <Directory>[]) {
           final name = _baseName(aside.path), id = name.substring(0, name.length - '.assets'.length);
           for (final d in places) {
@@ -10472,8 +10509,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (_disposed) return;
         final loc = _locationOf(path);
         if (loc == null) continue; // away
-        final stamp = fileStamp(path);
         var known = was[_key(path)];
+        if (!await _folderAnswers(File(path).parent.path)) {
+          if (known != null) now[_key(path)] = known;
+          continue; // the next check looks again
+        }
+        final stamp = fileStamp(path);
         if (known == null || stamp == null || known.$1 != stamp) {
           final StoredRead r;
           try {
@@ -15265,6 +15306,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     FileStamp? stewardStamp;
     final binderFilePath = hit.inFile && hit.binderPath != null ? '${hit.binderPath}${Platform.pathSeparator}$binderFileName' : null;
     FileStamp? binderStamp;
+    // Asked before the job (0316), which takes stamps of both.
+    for (final path in [?stewardPath, ?binderFilePath]) {
+      if (!await _folderAnswers(File(path).parent.path)) return AiLinkResponse.error(AiLinkCode.busy, _stewardBusyText);
+    }
     AiLinkCode? authorize() {
       final r = recheck();
       if (r != null) return r;
@@ -21749,6 +21794,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   List<_Unfinished> _unfinishedSaves = const [];
   final Map<String, Future<void>> _unfinishedRuns = {}, _unfinishedWaiting = {};
   final Set<Future<void>> _unfinishedLooks = {};
+  final Set<String> _unfinishedSkipped = {}; // places to look at again: a drive didn't answer
   bool _keepingUnfinished = false;
 
   Future<void> _recoverPendingInner({String? onlyLoc}) async {
@@ -29908,6 +29954,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Whether [folder] answers in time, for work that is under way: it waits for no look.
   Future<bool> _folderAnswers(String folder) => _gate.answers(folder, hold: false);
 
+  // The places of [locs] that answer in time, for what runs on its own: it leaves the
+  // others alone, and its next run asks them again. One that is away isn't asked.
+  Future<Set<String>> _placesThatAnswer(Iterable<String> locs) async {
+    final out = <String>{};
+    await Future.wait([
+      for (final loc in locs.toSet())
+        if (!_isLocked(loc))
+          _folderAnswers(_storeOrFolder(loc).directory.path).then((answers) {
+            if (answers) out.add(loc);
+          }),
+    ]);
+    return out;
+  }
+
   // [_checkFile] of [path] outside a look. When its folder gives no answer in time
   // the file is busy (true), and it is checked once the folder answers.
   Future<bool> _checkAsked(String path) async {
@@ -30242,6 +30302,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!_disposed) await _fillCheck(); // F
     if (!_disposed) await _retryOwed(); // what an Undo could not put back (in this session)
     if (!_disposed) await _scanAside(); // kept attachments of listed pages
+    for (final r in _asidePending.where((r) => r.unanswered && !r.running).toList()) {
+      if (!_disposed) await _expireRecord(r); // a drive didn't answer the last time
+    }
     if (!_disposed) await _checkUnfinished();
   }
 
