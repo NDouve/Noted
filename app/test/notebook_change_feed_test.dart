@@ -409,8 +409,9 @@ void main() {
       await queued();
       final r2 = nb.rename(b, 'two');
       await queued();
+      // Another change of the first page waits for the one before it (0316), so it
+      // asks for the lock after that one has let go.
       final r3 = nb.rename(a, 'three');
-      await queued();
       gate.complete();
       await held;
       await Future.wait([r1, r2, r3]);

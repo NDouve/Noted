@@ -327,21 +327,19 @@ void main() {
       expect(File(pathOf(w.top)).readAsStringSync(), before);
     });
 
-    on('a rename that waits while its page is moved: the user is told that it was not made', () async {
+    on('a move of its page while a rename waits is refused, and the rename is made', () async {
       final w = await world();
       fallSilent();
-      Object? error;
-      final renamed = w.nb
-          .rename(w.top, 'New')
-          .catchError((Object e) => error = e);
+      final renamed = w.nb.rename(w.top, 'New');
       await realIoUntil(() => w.notices.isNotEmpty, 'the notice');
-      final moved = w.nb.moveToLocation(w.top);
-      final there = File('${root.path}/pages/${w.top}.canvas');
-      await realIoUntil(there.existsSync, 'the move');
+      await expectLater(
+        w.nb.moveToLocation(w.top),
+        throwsA(isA<NotebookException>()),
+      );
       answer();
-      await Future.wait([renamed, moved]);
-      expect(error, isA<NotebookException>());
-      expect(readPage(there.readAsStringSync()).meta.title, isNot('New'));
+      await renamed;
+      expect(onDisk(w.top).meta.title, 'New');
+      expect(File('${root.path}/pages/${w.top}.canvas').existsSync(), isFalse);
     });
 
     for (final (how, wait) in [
@@ -789,17 +787,19 @@ void main() {
       expect(kept(w.nb), hasLength(1));
     });
 
-    on('the page is moved meanwhile: they land in its new place', () async {
+    on('a move of the page meanwhile is refused; they land, and go with it when it is moved', () async {
       final w = await world();
       final base = onDisk(w.top);
       await keep(w.nb, withBox(base, 0), base);
       await replay(w.nb);
-      final moved = w.nb.moveToLocation(w.top);
-      await aWhile();
+      await expectLater(
+        w.nb.moveToLocation(w.top),
+        throwsA(isA<NotebookException>()),
+      );
       answer();
-      await moved;
-      final there = File('${root.path}/pages/${w.top}.canvas');
       await realIoUntil(() => kept(w.nb).isEmpty, 'the edits to land');
+      await w.nb.moveToLocation(w.top);
+      final there = File('${root.path}/pages/${w.top}.canvas');
       expect(readPage(there.readAsStringSync()).nodes, hasLength(1));
       expect(File(pathOf(w.top)).existsSync(), isFalse);
     });
