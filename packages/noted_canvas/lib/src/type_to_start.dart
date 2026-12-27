@@ -10,9 +10,9 @@ import 'package:flutter/material.dart';
 /// A text input connection rather than the key events' characters: a dead key
 /// and an input method only work with one open. And it is the canvas's own, not
 /// the new note's, because the note is made at the first finished character and
-/// its editor takes the keyboard some frames later: until then what is typed
-/// still comes here, and the editor takes all of it. The note is not made while
-/// text is being composed: moving the connection then would break it.
+/// its editor takes the keyboard a frame later: until then what is typed still
+/// comes here, the box holds it, and the editor takes all of it. The note is not
+/// made while text is being composed: moving the connection then would break it.
 class TypeToStart with TextInputClient {
   TypeToStart({required this.onText, required this.onClosed});
 
@@ -54,6 +54,15 @@ class TypeToStart with TextInputClient {
       ..setEditableSizeAndTransform(area.size, area.getTransformTo(null))
       ..setCaretRect(caret)
       ..setComposingRect(caret);
+  }
+
+  /// Backspace, for the time the keys don't reach the text input.
+  void deleteBack() {
+    if (_value.text.isEmpty) return;
+    final text = _value.text.characters.skipLast(1).toString();
+    _value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    _connection?.setEditingState(_value);
+    onText();
   }
 
   /// Does nothing to a connection another client has taken over.
