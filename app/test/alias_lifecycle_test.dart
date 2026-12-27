@@ -251,6 +251,37 @@ void main() {
       await realIoUntil(() => w.aliasNames().isEmpty, 'the alias of the synced revoke to go');
     });
 
+    test('a binder file whose look is put off again: a sweep only when it is read', () async {
+      w = await AliasWorld.boot();
+      await w.issueWithAlias('Stays');
+      final gate = w.nb.driveGateForTest;
+      final answers = <Completer<Object?>>[];
+      gate
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) {
+          if (f != w.binderPath) return Future.value();
+          answers.add(Completer());
+          return answers.last.future;
+        };
+      await w.nb.checkBinderFile('${w.binderPath}/$binderFileName');
+      await w.settleSweeps();
+      final runs = w.service.aliasSweepRuns;
+      // Its folder answers, and is silent again when its turn comes.
+      final hold = Completer<void>();
+      final saving = w.nb.runOnChainForTest(() => hold.future);
+      answers.single.complete(null);
+      await realIoUntil(() => !w.nb.checkQueueIdleForTest, 'the look to be queued');
+      while (await gate.answers(w.binderPath)) {}
+      hold.complete();
+      await saving;
+      await realIoUntil(() => w.nb.checkQueueIdleForTest, 'its turn');
+      await w.settleSweeps();
+      expect(w.service.aliasSweepRuns, runs);
+      expect(answers, hasLength(2));
+      answers.last.complete(null);
+      await realIoUntil(() => w.service.aliasSweepRuns > runs, 'the sweep after the look');
+    });
+
     test('a sync that brings no revoke leaves the alias', () async {
       w = await AliasWorld.boot();
       await w.issueWithAlias('Stays');

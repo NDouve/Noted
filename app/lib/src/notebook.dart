@@ -21826,7 +21826,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Starts and stops the folder watchers to match the available folders.
   void _syncWatchers() {
     if (_disposed) return;
-    if (_gate.waitsForList) _gate.listed(_checkedFolders());
+    _gate.listed();
     if (!watchFiles) return;
     final wanted = <String, String>{
       if (!_defaultGone) _standalone: store.directory.path,
@@ -21903,11 +21903,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // and the copies that wait for it as their original are tried again, as for
   // any other way of learning that it changed (A1: a refused merge of a copy is
   // retried when its original is seen again, whichever way it is seen).
-  Future<void> _watcherLook(String path) async {
-    if (!await _checkAsked(path, () => _watcherLook(path), rank: 1)) return;
+  Future<void> _watcherLook(String path) => _fileLook(path, (look) async {
+    if (!await _checkAt(look, path)) return false;
     if (!_disposed && !isDataless(path)) await _recheckCopiesWaitingFor(path);
     _aiDocumentsChanged();
-  }
+    return true;
+  }, rank: 1);
 
   /// Test seam: what the watcher does when the quiet time after an event on
   /// [path] has passed.
@@ -21926,12 +21927,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Lists the copies beside the binder file of the folder [dir] again, as when
   /// a copy arrives or goes while the app runs; rows of removed copies go.
   Future<void> refreshBinderCopies(String dir) async {
+    if (_disposed) return;
+    await _look('copies:${_key(dir)}', () => [dir], (look) => _copiesAt(look, dir));
+  }
+
+  Future<bool> _copiesAt(DriveLook look, String dir) async {
+    if (!_gate.turn(look, more: true)) return false;
     final key = _key(dir);
-    if (_disposed || !await _asked(dir, 'copies:$key', () => refreshBinderCopies(dir)) || _disposed) return;
     final s = _binders.values.where((b) => _key(b.path) == key).firstOrNull;
-    if (s == null) return;
+    if (s == null) return true;
     final store = _binderStore(Directory(s.path));
     await _lockRunUngated(Directory(s.path), () => _listCopiesLocked(s, store));
+    return true;
   }
 
   /// Looks at the page file [path] after it may have been changed by someone
@@ -21948,7 +21955,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// the caller doesn't await it.
   Future<void> checkFile(String path, {bool nested = false}) {
     _assertNotInCheckJob('a check of $path', nested);
-    return _checkAsked(path, () => checkFile(path));
+    return _fileLook(path, (look) => _checkAt(look, path));
   }
 
   /// Tells the notebook that the files at [paths] arrived, changed or were
@@ -21963,12 +21970,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// the open page. After a file is found removed, the files listed as
   /// duplicates of its page are looked at again, so the page moves to the file
   /// that survives.
-  Future<void> filesChanged(Iterable<String> paths) async {
+  Future<void> filesChanged(Iterable<String> paths) => _filesChanged(paths, null);
+
+  // With [asked], a look that asked the folders of [paths]; false when it was put off.
+  Future<bool> _filesChanged(Iterable<String> paths, DriveLook? asked) async {
     final list = paths.toList();
     for (final path in list) {
-      if (_disposed) return;
+      if (_disposed) return false;
       try {
-        await _fileChanged(path);
+        if (asked == null) {
+          await _fileChanged(path);
+        } else if (!await _fileChangedAt(asked, path)) {
+          return false;
+        }
       } on Object catch (e) {
         debugPrint('Looking at $path failed: $e');
       }
@@ -21976,6 +21990,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // As the watcher does: only a path in or about an assets folder.
     if (!_disposed && list.any((p) => p.contains('.assets'))) await _assetsChanged();
     _aiDocumentsChanged();
+    return true;
   }
 
   // The copies listed as waiting for the page file [path] (it was not
@@ -22226,9 +22241,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return;
     }
     if (!path.endsWith(PageStore.extension)) return;
+    // A look that was put off ends as [filesChanged] does.
+    await _fileLook(path, (look) => _fileChangedAt(look, path), rank: 2, after: _aiDocumentsChanged);
+  }
+
+  // [_fileChanged] once [look] has asked the folder. False when it was put off.
+  Future<bool> _fileChangedAt(DriveLook look, String path) async {
+    if (_isBinderCopyFile(path)) return _copiesAt(look, File(path).parent.path);
+    if (_isBinderFile(path)) return _checkAt(look, path, () => _checkBinderFile(path));
+    if (!path.endsWith(PageStore.extension)) return true;
     final key = _key(path);
     final id = _pathId[key];
-    if (!await _checkAsked(path, () => filesChanged([path]), rank: 2)) return;
+    if (!await _checkAt(look, path)) return false;
     // The file is there: the copies that waited for it as their original are
     // looked at again.
     if (!_disposed && !isDataless(path)) {
@@ -22239,8 +22263,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       await _recheckCopiesWaitingFor(path);
     }
-    if (_disposed || id == null) return;
-    if (notDownloaded(path) || await _read(path) is! StoredMissing) return;
+    if (_disposed || id == null) return true;
+    if (notDownloaded(path) || await _read(path) is! StoredMissing) return true;
     // The file is gone: the files listed as duplicates of its page are looked
     // at again (their last known text is forgotten, so each is read afresh).
     final dupes = [
@@ -22249,10 +22273,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final b in _binders.values) ...b.unreadable,
     ].where((u) => u.reason == 'duplicate page id $id' && _key(u.path) != key).map((u) => u.path).toList();
     for (final d in dupes) {
-      if (_disposed) return;
+      if (_disposed) return true;
       _known.remove(_key(d));
       await checkFile(d);
     }
+    return true;
   }
 
   /// Runs [job] as a save-chain job.
@@ -22325,11 +22350,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// this device recorded for the folder lists the binder read-only.
   Future<void> checkBinderFile(String path, {bool force = false, bool nested = false}) {
     _assertNotInCheckJob('a check of $path', nested);
-    return _checkAsked(
+    return _fileLook(
       path,
-      () => checkBinderFile(path, force: force).then((_) => _aiDocumentsChanged()), // as [filesChanged] ends
+      (look) => _checkAt(look, path, () => _checkBinderFile(path, force: force)),
       rank: force ? 1 : 0,
-      check: () => _checkBinderFile(path, force: force),
+      after: _aiDocumentsChanged, // as [filesChanged] ends
     );
   }
 
@@ -25028,7 +25053,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   ///
   /// A call while a pass runs asks for one more pass after it. The result
   /// completes when the pass (and the adds of the binders it found) is over.
-  Future<void> discoverBinders() {
+  Future<void> discoverBinders() => _discover(null);
+
+  Future<void> _discover(DriveLook? asked) {
     if (_disposed || _settingsHeld != null) return discoveryIdle;
     final running = _discovering;
     if (running != null) {
@@ -25038,7 +25065,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final done = Completer<void>();
     _discovering = done.future;
     unawaited(
-      _discoverLoop().whenComplete(() {
+      _discoverLoop(asked).whenComplete(() {
         _discovering = null;
         done.complete();
       }),
@@ -25046,16 +25073,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return discoveryIdle;
   }
 
-  Future<void> _discoverLoop() async {
+  // The first pass goes with [asked], a look that asked the folders.
+  Future<void> _discoverLoop(DriveLook? asked) async {
     try {
       do {
         _discoverAgain = false;
-        if (!await _foldersAnswer(_checkedFolders(), 'discover', discoverBinders)) return;
+        final look = asked ?? await _asks('discover', _checkedFolders, _discoverAt);
+        asked = null;
+        if (look == null || !_gate.turn(look)) return;
         await _discoverOnce();
       } while (_discoverAgain && !_disposed);
     } on Object catch (e) {
       debugPrint('Looking for binders failed: $e');
     }
+  }
+
+  Future<bool> _discoverAt(DriveLook look) async {
+    while (_discovering != null) {
+      await _discovering;
+    }
+    await _discover(look);
+    return true;
   }
 
   /// Completes when no discovery pass is running and no binder found by one is
@@ -25716,11 +25754,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _spawnOutside(() => unawaited(_cloudLook(paths)));
   }
 
-  Future<void> _cloudLook(List<String> paths) async {
+  Future<void> _cloudLook(List<String> paths) =>
+      _look('cloud:${paths.join('|')}', () => [for (final p in paths) File(p).parent.path], (look) => _cloudAt(look, paths));
+
+  Future<bool> _cloudAt(DriveLook look, List<String> paths) async {
     try {
-      if (!await _foldersAnswer([for (final p in paths) File(p).parent.path], 'cloud:${paths.join('|')}', () => _cloudLook(paths))) return;
-      await filesChanged(paths);
-      if (_disposed) return;
+      if (!await _filesChanged(paths, look)) return false;
+      if (_disposed) return true;
       _requestListedDownloads();
       // A page file that was not downloaded is here: what was kept for it
       // waited for this (R5.5) and is replayed now.
@@ -25748,6 +25788,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (e) {
       debugPrint('Looking at a change in an iCloud folder failed: $e');
     }
+    return true;
   }
 
   // Asks for the download of every page, binder file and attachment listed as
@@ -25830,84 +25871,95 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // A drive is asked before it is touched (0316) -------------------------------
 
-  bool _tickAsks = false; // see [_folderTick]
-
   // Every folder a folder check, a discovery pass or a watcher looks in.
   List<String> _checkedFolders() => [
     for (final p in {store.directory.path, ..._folders.keys, ..._binders.keys, ..._discoveryRoots()}) _normalizePath(p),
   ];
 
-  // Asks all of [folders] at once. If some don't answer, [look] is kept under
-  // [key] until they do or are no longer listed.
-  Future<bool> _foldersAnswer(List<String> folders, String key, Future<void> Function() look) =>
-      _inFlight('check queue', () async {
-        final silent = await _gate.silentOf(folders);
-        if (silent.isNotEmpty) _keepLook(silent, key, look, untilLeft: true);
-        return silent.isEmpty;
-      });
-
-  // As [_foldersAnswer], for a job whose turn came: a folder can have fallen
-  // silent since it was asked. Asks nothing, so the queue never waits.
-  bool _putOff(List<String> folders, String key, Future<void> Function() look) {
-    final silent = folders.where(_gate.isSilent).toList();
-    if (silent.isNotEmpty) _keepLook(silent, key, look, untilLeft: true);
-    return silent.isNotEmpty;
-  }
-
-  // Asks [folder]; if it doesn't answer, [look] is kept under [key] until it does.
-  Future<bool> _asked(String folder, String key, Future<void> Function() look, {int rank = 0}) =>
-      _inFlight('check queue', () async {
-        if (await _gate.answers(folder)) return true;
-        _keepLook([folder], key, look, rank: rank);
-        return false;
-      });
-
-  void _keepLook(List<String> folders, String key, Future<void> Function() look, {int rank = 0, bool untilLeft = false}) => _gate.keep(
-    folders,
-    key,
-    () => _spawnOutside(
-      () => unawaited(look().catchError((Object e) => debugPrint('A look put off for ${folders.join(', ')} failed: $e'))),
+  // Asks [folders] as [DriveGate.look] does: the look when they answer in time.
+  // Otherwise [run] comes later, and [after] it, unless it was put off again (false).
+  Future<DriveLook?> _asks(
+    String key,
+    List<String> Function() folders,
+    Future<bool> Function(DriveLook look) run, {
+    int rank = 0,
+    bool once = false,
+    void Function()? after,
+  }) => _inFlight(
+    'check queue',
+    () => _gate.look(
+      key,
+      folders,
+      (look) => _spawnOutside(() async {
+        if (await run(look)) after?.call();
+      }),
+      rank: rank,
+      once: once,
     ),
-    rank: rank,
-    untilLeft: untilLeft,
   );
 
-  // Queues [check] (default: [_checkFile]) of [path] once its folder answers.
-  // False when it didn't run: the folder is silent, and [look] is kept, once per
-  // path ([rank]: which of two looks at it does more), or the notebook is disposed.
-  Future<bool> _checkAsked(String path, Future<void> Function() look, {int rank = 0, Future<void> Function()? check}) =>
-      _inFlight('check queue', () async {
-        final dir = File(path).parent.path;
-        if (!await _asked(dir, _key(path), look, rank: rank)) return false;
-        var ran = false;
-        final job = _checking.then((_) => _asCheckJob(() async {
-          await _chain.idle; // let writes in flight land first
-          if (_disposed) return;
-          if (_gate.isSilent(dir)) return _keepLook([dir], _key(path), look, rank: rank);
-          ran = true;
-          await (check == null ? _checkFile(path) : check());
-        })).catchError((Object e) {
-          debugPrint('Checking $path failed: $e');
-        });
-        _checking = job;
-        await job;
-        return ran;
-      });
+  // Asks [folders] and runs [run] once they answer: before this completes when they
+  // answer in time.
+  Future<void> _look(
+    String key,
+    List<String> Function() folders,
+    Future<bool> Function(DriveLook look) run, {
+    int rank = 0,
+    bool once = false,
+    void Function()? after,
+  }) async {
+    final look = await _asks(key, folders, run, rank: rank, once: once, after: after);
+    if (look != null) await run(look);
+  }
+
+  // As [_look], at the file [path]: kept once per path ([rank]: which of two looks
+  // at it does more).
+  Future<void> _fileLook(String path, Future<bool> Function(DriveLook look) run, {int rank = 0, void Function()? after}) =>
+      _look(_key(path), () => [File(path).parent.path], run, rank: rank, after: after);
+
+  // Queues [check] (default: [_checkFile]) of [path] for [look]. False when it
+  // didn't run: the look was put off at its turn, or the notebook is disposed.
+  Future<bool> _checkAt(DriveLook look, String path, [Future<void> Function()? check]) => _inFlight('check queue', () async {
+    var ran = false;
+    final job = _checking.then((_) => _asCheckJob(() async {
+      await _chain.idle; // let writes in flight land first
+      if (_disposed || !_gate.turn(look, more: true)) return;
+      ran = true;
+      await (check == null ? _checkFile(path) : check());
+    })).catchError((Object e) {
+      debugPrint('Checking $path failed: $e');
+    });
+    _checking = job;
+    await job;
+    return ran;
+  });
 
   // Whether [_syncWatchers] may watch [folder]: it exists. That call blocks, so
   // it is made only when the folder has answered; until then what is so ([now])
   // stays, and the watchers are looked at again once it answers.
   bool _watchable(String folder, bool now) {
     if (_gate.heardFrom(folder)) return Directory(folder).existsSync();
-    _keepLook([folder], 'watch:${_key(folder)}', () async => _syncWatchers());
+    _spawnOutside(
+      () => unawaited(
+        _look('watch:${_key(folder)}', () => [folder], (look) async {
+          final ok = _gate.turn(look);
+          if (ok) _syncWatchers();
+          return ok;
+        }, once: true),
+      ),
+    );
     return now;
   }
 
   // Tells the open page's attachments that files came or went, once its folder answers.
   Future<void> _assetsChanged() async {
     final dir = _attachments?.pageFolder.path;
-    if (dir == null || !await _asked(dir, 'assets', _assetsChanged)) return;
-    _attachments?.filesChanged();
+    if (dir == null) return;
+    await _look('assets:${_key(dir)}', () => [dir], (look) async {
+      if (!_gate.turn(look)) return false;
+      if (_attachments?.pageFolder.path == dir) _attachments?.filesChanged();
+      return true;
+    });
   }
 
   // Folders that come and go -------------------------------------------------
@@ -25931,41 +25983,44 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // One tick of the folder timer. The scan for iCloud versions (R5.8, t2b: the
   // version temps a crash left and the versions whose events were missed, at
   // most once a minute) is part of the tick, not of `checkFolders`.
-  Future<void> _folderTick() async {
-    if (_tickAsks) return; // the tick that asks now looks at everything
-    _tickAsks = true;
-    try {
-      if (!await _foldersAnswer(_checkedFolders(), 'tick', _folderTick) || _disposed) return;
-    } finally {
-      _tickAsks = false;
-    }
+  // It does nothing while an earlier one still asks, or was put off and has not run.
+  Future<void> _folderTick() => _look('tick', _checkedFolders, _tickAt, once: true);
+
+  DriveLook? _tickLook; // the look of the tick, for [checkFolders]
+
+  Future<bool> _tickAt(DriveLook look) async {
+    if (!_gate.turn(look, more: true)) return false;
     _discoveryTick();
     final cloud = icloud;
     if (cloud != null) {
       unawaited(cloud.retryBusy());
       unawaited(cloud.scanForVersions());
     }
+    _tickLook = look;
     await checkFolders(tick: true);
     unawaited(_inboxTick());
+    return true;
   }
 
   // The inbox read again when the files it depends on moved on (a tick on
   // `Inbox.md`, its stub, the binder file or its copies, or a target page), then
   // tidied (the only write of a tick).
   Future<void> _inboxTick() async {
-    // Each binder is asked by itself (0316). A silent one isn't kept: the next tick reads it.
-    Future<void> read(BinderSection b) async {
-      if (!await _gate.answers(b.path) || _disposed) return;
-      try {
-        await refreshInbox(b.path, onlyIfChanged: true);
-      } on Object catch (e) {
-        debugPrint('The inbox read failed: $e');
-      }
-    }
-
+    // Each binder is asked by itself (0316): a silent one doesn't hold the others.
+    bool reads(BinderSection? b) => b != null && b.available && !b.missing && b.other == null;
     await Future.wait([
       for (final b in binders)
-        if (b.available && !b.missing && b.other == null) read(b),
+        if (reads(b))
+          _look('inbox:${_key(b.path)}', () => [b.path], (look) async {
+            if (!_gate.turn(look)) return false;
+            if (!reads(_binders[b.path])) return true;
+            try {
+              await refreshInbox(b.path, onlyIfChanged: true);
+            } on Object catch (e) {
+              debugPrint('The inbox read failed: $e');
+            }
+            return true;
+          }, after: () => unawaited(_inboxTidyAll())),
     ]);
     await _inboxTidyAll();
   }
@@ -26013,20 +26068,30 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// one doesn't, the check is put off until it does and the result completes now.
   Future<void> checkFolders({bool nested = false, bool tick = false}) async {
     _assertNotInCheckJob('a folder check', nested);
-    final key = tick ? 'tick' : 'check';
-    final look = tick ? _folderTick : checkFolders;
-    if (!tick && !await _foldersAnswer(_checkedFolders(), key, look)) return;
+    final asked = tick ? _tickLook : null;
+    _tickLook = null;
+    if (asked != null) {
+      await _foldersAt(asked, true);
+    } else {
+      await _look('check', _checkedFolders, (look) => _foldersAt(look, tick));
+    }
+  }
+
+  Future<bool> _foldersAt(DriveLook look, bool tick) => _inFlight('check queue', () async {
+    var ran = false;
     final job = _checking.then((_) => _asCheckJob(() async {
       await _chain.idle;
-      if (_disposed || _putOff(_checkedFolders(), key, look)) return;
+      if (_disposed || !_gate.turn(look)) return;
+      ran = true;
       await _checkFolders(tick);
       if (_heldTitles.isNotEmpty) _spawnOutside(() => unawaited(_giveHeldTitles()));
     })).catchError((Object e) {
       debugPrint('Checking the folders failed: $e');
     });
     _checking = job;
-    return _inFlight('check queue', () => job);
-  }
+    await job;
+    return ran;
+  });
 
   // E3, the backstop of the folder check: a page shown from a file named as a
   // conflict copy that gives way ([_mayYield]) whose original is there and holds

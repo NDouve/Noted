@@ -606,26 +606,133 @@ void main() {
     );
   }
 
-  test('ten ticks while a late answer is good: each looks once, and nothing is asked again', () async {
+  test('three folders that always answer late, two thirds of a cycle apart: the ticks keep looking', () async {
     await countingIo(io, () async {
       final w = await world();
-      final one = await checksOfOne(w.nb);
-      w.nb.driveGateForTest.clock = () =>
-          Duration.zero; // the answer stays good
+      final folders = [work];
+      for (var i = 1; i < 3; i++) {
+        final f = await Directory('${root.path}/slow$i/Notes')
+            .create(recursive: true);
+        await w.nb.addStandaloneFolder(f.path);
+        folders.add(f.path);
+      }
+      await checksOfOne(w.nb);
+      const cycle = 600;
+      slowDrives(w.nb, {for (final f in folders) f: cycle});
+      for (final f in folders) {
+        unawaited(
+          w.nb.driveGateForTest.answers(f),
+        ); // as a look at one file does
+        // no-fixed-wait: the offset between the questions
+        await Future<void>.delayed(const Duration(milliseconds: 2 * cycle ~/ 3));
+      }
+      var runs = 0, before = 0;
+      var longest = Duration.zero;
+      final gap = Stopwatch()..start();
+      while (runs < 6 && gap.elapsed < const Duration(seconds: 10)) {
+        unawaited(w.nb.folderTickForTest());
+        // no-fixed-wait: the time between two ticks
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (checks() == before) continue;
+        before = checks();
+        runs++;
+        if (gap.elapsed > longest) longest = gap.elapsed;
+        gap.reset();
+      }
+      expect(runs, 6, reason: 'folder checks');
+      expect(longest, lessThan(const Duration(milliseconds: 8 * cycle)));
+      for (final f in folders) {
+        expect(asked.where((a) => a == f).length, lessThan(30), reason: f);
+      }
+      setGate(w.nb);
+      await realIoUntil(() => w.nb.checkQueueIdleForTest, 'the last look');
+    });
+  });
+
+  test("looks at one slow folder's files don't push the folder check back for ever", () async {
+    await countingIo(io, () async {
+      final w = await world();
+      await checksOfOne(w.nb);
+      slowDrives(w.nb, {work: 150});
+      // Every turn comes long after the folder was asked again: the save chain
+      // each check waits for is busy for longer than the limit.
+      var stop = false;
+      final busy = () async {
+        while (!stop) {
+          await w.nb.runOnChainForTest(
+            () => Future<void>.delayed(const Duration(milliseconds: 120)),
+          );
+        }
+      }();
+      final files = () async {
+        for (var i = 0; !stop; i++) {
+          unawaited(w.nb.checkFile('$work/other${i % 7}.canvas'));
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      }();
+      unawaited(w.nb.checkFolders());
+      await realIoUntil(() => checks() > 0, 'the folder check');
+      stop = true;
+      await Future.wait([busy, files]);
+    });
+  });
+
+  test('a folder that never answers: the watcher and the saves of the others go on, and the ticks when it is removed', () async {
+    await countingIo(io, () async {
+      final w = await world(watch: true);
       driveSilent();
-      await w.nb.folderTickForTest();
-      answer(work);
-      await realIoUntil(() => checks() > 0, 'the tick that was put off');
-      await idle(w.nb);
-      expect(checks(), one);
-      driveSilent(); // a question would find it silent
-      for (var i = 0; i < 10; i++) {
+      for (var i = 0; i < 3; i++) {
         await w.nb.folderTickForTest();
       }
-      await idle(w.nb);
-      // One more is the discovery pass of every tenth tick.
-      expect(checks(), 11 * one + 1);
+      final text = writePage(
+        NotedPage.create(
+          PageMeta.create(id: 'ext1', title: 'From elsewhere', order: 7),
+        ),
+      );
+      await File('$pages/ext1.canvas').writeAsString(text, flush: true);
+      await realIoUntil(
+        () => metaOf(w.nb, 'ext1') != null,
+        "the other folder's watcher",
+      );
+      w.nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      await w.nb.flush();
+      expect(
+        readPage(await File('$pages/${w.own}.canvas').readAsString()).nodes,
+        hasLength(1),
+      );
+      io.clear();
+      await w.nb.folderTickForTest();
+      expect(checks(), 0);
+      expect(io.blockingIn(drive), isEmpty);
+      await w.nb.removeBinder(work);
+      await realIoUntil(() => checks() > 0, 'the tick that was put off');
+      expect(open, contains(work), reason: 'it never answered');
+    });
+  });
+
+  test('an inbox on a drive that always answers late is read', () async {
+    await countingIo(io, () async {
+      final w = await world();
+      slowDrives(w.nb, {work: 100});
+      io.blocking.clear();
+      await w.nb.inboxTickForTest();
+      expect(io.blockingIn(work), isEmpty);
+      await realIoUntil(() => io.blockingIn(work).isNotEmpty, 'the inbox');
+    });
+  });
+
+  test('back in front, perhaps from sleep: a kept look asks again what had answered', () async {
+    await countingIo(io, () async {
+      final w = await world();
+      driveSilent();
+      await w.nb.folderTickForTest();
+      final before = asked.where((f) => f == pages).length;
       expect(asked.where((f) => f == work), hasLength(1));
+      w.nb.lookForMissingBinders();
+      expect(asked.where((f) => f == pages), hasLength(before + 1));
+      expect(asked.where((f) => f == work), hasLength(1));
+      answer(work);
+      await realIoUntil(() => checks() > 0, 'the tick that was put off');
     });
   });
 
