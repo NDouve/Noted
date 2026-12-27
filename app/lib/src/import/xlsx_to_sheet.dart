@@ -84,11 +84,11 @@ SheetBuild xlsxToSheet(Uint8List bytes, ImportLimits limits, {SheetLimits caps =
   if (sheets.isEmpty) throw const ImportException('has no sheets to import');
   whole.addAll(unreadParts(package.names, folder: folder, read: read, covered: covered));
 
-  final builder = SheetBuilder(limits: caps);
+  final date1904 = xmlFlag(workbook.child('workbookPr')?.attributes['date1904']);
+  final builder = SheetBuilder(limits: caps, dateOffset: date1904 ? days1904 : 0);
   for (final loss in whole) {
     builder.lose(loss.kind, name: loss.name);
   }
-  final date1904 = xmlFlag(workbook.child('workbookPr')?.attributes['date1904']);
   try {
     var blanks = 0;
     for (final sheet in sheets) {

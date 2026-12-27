@@ -107,8 +107,10 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   // The grid took the focus when Focus view began, so it gives it back.
   bool _tookFocus = false;
 
-  // The id of the sheet whose name is being changed, and the text typed for it.
+  // The id of the sheet whose name is being changed, the name its field opened
+  // with, and the text typed for it.
   String? _renaming;
+  String _nameWas = '';
   final TextEditingController _name = TextEditingController();
   // Whether the name's field is about to get the keyboard, so the grid's keys
   // are its; and which rename waits.
@@ -216,8 +218,8 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     if (canvas != null && (draft != null || renaming != null)) {
       // Taken away with a draft or a name open: it is written once the frame is
       // over.
-      final text = _text.text, name = _name.text, data = _data, id = _id;
-      final old = draft != null ? draft.startText : data.sheets[math.max(0, data.indexOf(renaming!))].name;
+      final text = _text.text, name = _name.text, was = _nameWas, data = _data, id = _id;
+      final old = draft != null ? draft.startText : was;
       final typed = draft != null ? text : name;
       SchedulerBinding.instance.addPostFrameCallback(
         (_) => _writeLeft(
@@ -226,7 +228,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
           data,
           (commands) => draft != null
               ? draft.commitDraft(commands, text, forced: true)
-              : _renameIn(commands, renaming!, name),
+              : _renameIn(commands, renaming!, was, name),
           typed: typed == old ? '' : typed,
         ),
       );
@@ -542,7 +544,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     _endRename();
     _showSheet(sheet);
     if (_draft != null) return;
-    final name = _shownSheet.name;
+    final name = _nameWas = _shownSheet.name;
     _name.value = TextEditingValue(
       text: name,
       selection: TextSelection(baseOffset: 0, extentOffset: name.length),
@@ -571,13 +573,15 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     if (!mounted || id == null) return;
     _endName();
     final name = _name.text;
-    if (write) _write((commands) => _renameIn(commands, id, name), oneCell: true);
+    if (write) _write((commands) => _renameIn(commands, id, _nameWas, name), oneCell: true);
     _update();
     if (_root.hasFocus) _grid.requestFocus();
   }
 
-  // Nothing when the sheet is gone or has the name.
-  static SheetOutcome _renameIn(SheetCommands commands, String id, String name) {
+  // Nothing when the sheet is gone or has the name, or when the field still has
+  // the one it opened with: sync may have renamed the sheet since.
+  static SheetOutcome _renameIn(SheetCommands commands, String id, String was, String name) {
+    if (name == was) return const SheetUnchanged();
     final sheet = commands.data.indexOf(id);
     return sheet < 0 ? const SheetUnchanged() : commands.renameSheet(sheet, name);
   }
@@ -596,8 +600,12 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     if (!_canEdit) return;
     _endRename();
     if (_draft == null) {
-      _draft = SheetDraft.begin(_data, CellAddress(_sheet, _selection.row, _selection.column));
       _typing = text != null;
+      _draft = SheetDraft.begin(
+        _data,
+        CellAddress(_sheet, _selection.row, _selection.column),
+        typedOver: _typing,
+      );
       _selection = SheetSelection(_selection.row, _selection.column);
       if (!bar) {
         final all = text ?? _draft!.startText;

@@ -386,6 +386,22 @@ BoxRecord _mergeFrame(
   // One side is the base: the box is the other side's, nothing was combined.
   if (_same(m, b) || _same(t, b)) return r;
   if (sameBoxContent(m, b) && sameBoxContent(t, b)) return r;
+  return fitFrame(b, m, t, r, codecs, managed: managed, positionFromLayout: m.rawLayout != t.rawLayout);
+}
+
+/// [r] as its codec's [BoxCodec.mergeFrame] fits it, given the versions it was
+/// put together from; [r] itself when the codec has no answer or this device
+/// can't decode a version. Also used where the newer content of a box meets an
+/// older version's bounds (`ReplacedVersions`).
+BoxRecord fitFrame(
+  BoxRecord b,
+  BoxRecord m,
+  BoxRecord t,
+  BoxRecord r,
+  CodecRegistry codecs, {
+  required bool managed,
+  required bool positionFromLayout,
+}) {
   if (b.typeId != r.typeId || m.typeId != r.typeId || t.typeId != r.typeId) return r;
   final codec = codecs.codecFor(r.typeId);
   if (codec == null) return r;
@@ -404,7 +420,7 @@ BoxRecord _mergeFrame(
       theirsBounds: t.bounds,
       merged: rr.data,
       mergedBounds: r.bounds,
-      positionFromLayout: m.rawLayout != t.rawLayout,
+      positionFromLayout: positionFromLayout,
     );
     if (fit == null) return r;
     var out = r;
