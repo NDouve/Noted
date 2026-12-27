@@ -562,8 +562,28 @@ final class _Page {
     };
     return '<ul>${[
       for (final c in state.connections.values)
-        if (c.grants[id] case final grant?) '<li>${shownName(c.label)}: ${folder(grant)}</li>',
+        if (c.grants[id] case final grant?) '<li>${_nameFor(c)}: ${folder(grant)}</li>',
     ].join()}</ul>';
+  }
+
+  static DateTime _allowed(ConnectionRecord c) => DateTime.fromMillisecondsSinceEpoch(c.created, isUtc: true);
+
+  // The connections with the name of [c], as the page shows it.
+  List<ConnectionRecord> _alike(ConnectionRecord c) => [
+    for (final o in state.connections.values)
+      if (shownName(o.label) == shownName(c.label)) o,
+  ];
+
+  // Its name, and where others have the same one what tells it from them. As HTML.
+  String _nameFor(ConnectionRecord c) {
+    final name = shownName(c.label), alike = _alike(c);
+    if (alike.length < 2) return name;
+    final time = shortTime(_allowed(c));
+    final at = [
+      for (final o in alike)
+        if (shortTime(_allowed(o)) == time) o.id,
+    ];
+    return '$name (allowed $time${at.length < 2 ? '' : ', ${at.indexOf(c.id) + 1} of ${at.length}'})';
   }
 
   String get _connections {
@@ -575,13 +595,17 @@ final class _Page {
   String _granted(ConnectionRecord c, String id, BinderGrant grant, String name) {
     final place = all.placeOf(id, grant.folderId);
     final moved = place.at == null && _isChosen ? _away(id, grant) : _moved(id, grant, place), binder = _plain(id, status: place.at == null);
+    final what = switch (place.at) {
+      final at? when _alike(c).length > 1 => '$binder (in the folder ${cleanName(at.folder)})',
+      _ => binder,
+    };
     return '${moved == null ? '' : '<p class="notice">${escaped(binder)}: $moved</p>'}'
-        '${_form('grant', {'connection': c.id, 'binder': id, 'folder': place.at?.folderId ?? grant.folderId}, '${_choice(binder, 'permission', _permissions, chosen: grant.permission.name)}${_button('Change', about: '${escaped(binder)}, $name')}')}';
+        '${_form('grant', {'connection': c.id, 'binder': id, 'folder': place.at?.folderId ?? grant.folderId}, '${_choice(what, 'permission', _permissions, chosen: grant.permission.name)}${_button('Change', about: '${escaped(what)}, $name')}')}';
   }
 
   String _connection(ConnectionRecord c) {
-    final name = shownName(c.label);
-    final created = shownTime(DateTime.fromMillisecondsSinceEpoch(c.created, isUtc: true));
+    final name = _nameFor(c);
+    final created = shownTime(_allowed(c));
     final more = {
       for (final b in found.values)
         if (!c.grants.containsKey(b.binderId)) b.folderId: shownName(b.name),
@@ -600,7 +624,7 @@ final class _Page {
           ],
         ].join()}'
         '${more.isEmpty ? '' : _form('grant', {'connection': c.id}, '${_choice('Another binder', 'folder', more)}${_choice('It may', 'permission', _permissions)}${_button('Add', about: name)}')}'
-        '${_form('label', {'connection': c.id}, '${_field('Name', (id) => '<input id="$id" name="label" value="$name" maxlength="60" required>')}${_button('Rename', about: name)}')}'
+        '${_form('label', {'connection': c.id}, '${_field('Name', (id) => '<input id="$id" name="label" value="${shownName(c.label)}" maxlength="60" required>')}${_button('Rename', about: name)}')}'
         '${_taking('Revoke', 'revoke', {'connection': c.id}, about: name, stops: '$name stops working at once. To use it again you have to connect it again in the app.', yes: 'Revoke the connection')}</section>';
   }
 
