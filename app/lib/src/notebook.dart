@@ -24527,7 +24527,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   //
   // The drive is asked before each try (0316). The user's change waits until it
   // answers, and is told so. A steward's (one with [authorize], or [inTime]) doesn't:
-  // it is "busy", so a job on the save chain holds nothing up.
+  // it is "busy", so a job on the save chain holds nothing up. The user's changes of a
+  // page go one after the other: of two that waited, the last one stays.
   Future<NotedPage?> _updateClosedPage(
     String loc,
     String id,
@@ -24538,7 +24539,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool Function()? stillRedundant,
     void Function(FileStamp?)? onPublishedStamp,
     bool inTime = false,
-  }) => _track('change of page $id', _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp, inTime: inTime));
+  }) {
+    Future<NotedPage?> now() => _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp, inTime: inTime);
+    if (authorize != null || inTime) return _track('change of page $id', now());
+    final before = _changing[id], at = _loc[id];
+    final run = before == null
+        ? now()
+        : before.then((_) => _loc[id] == at ? now() : throw const NotebookException(_pageElsewhere));
+    final done = run.then<void>((_) {}, onError: (Object _) {});
+    _changing[id] = done;
+    unawaited(done.whenComplete(() {
+      if (identical(_changing[id], done)) _changing.remove(id);
+    }));
+    return _track('change of page $id', run);
+  }
+
+  // The user's last change of a page that isn't open, until it ends.
+  final Map<String, Future<void>> _changing = {};
+
+  static const _pageElsewhere = 'That page is not available, so the change was not saved.';
 
   Future<NotedPage?> _updateClosedPageNow(
     String loc,
@@ -24565,7 +24584,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } else if (!await _driveAnswersForChange(st, id)) {
         throw const NotebookException("The drive isn't responding, so the change was not saved.");
       }
-      if (_loc[id] != at) throw const NotebookException('That page is not available, so the change was not saved.');
+      if (_loc[id] != at) throw const NotebookException(_pageElsewhere);
       if (_deleteHolds(id)) throw const NotebookException(_heldNotSaved);
       final String text;
       try {
