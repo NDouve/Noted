@@ -131,6 +131,14 @@ class _Device {
   bool asked = false; // to delete the page
   int copies = 0;
 
+  // Every text that was the page's file here, as Noted could see it.
+  final Set<String> files = {};
+  // The texts an older file took off the page here: a repair puts them back.
+  final Set<String> owed = {};
+  // The texts that were in the page's file here while its versions were kept: each
+  // is on the page or in the record of this device.
+  final Set<String> seen = {};
+
   // What was typed, or put back by Undo, since the last save that ended.
   final Set<String> unsaved = {};
 
@@ -209,6 +217,13 @@ class _Device {
     watch();
   }
 
+  void noteFile() {
+    final text = fileText;
+    if (dead || silent || hangs || text == null) return;
+    files.add(text);
+    if (d.kept.contains('"id":"$page"')) seen.addAll(_tokens(text));
+  }
+
   String? get fileText => d.file.existsSync() ? d.file.readAsStringSync() : null;
 }
 
@@ -232,6 +247,8 @@ class _Model {
   final Map<String, Set<String>> removedBy = {};
   final Set<String> settled = {};
   final Set<String> lostUnsaved = {};
+  // The texts that a file which came didn't have.
+  final Set<String> displaced = {};
   // Boxes deleted by the user, unless something brought the box again.
   final Map<String, String> deletedBoxes = {};
   // The box each text was typed into, and every box a user ever deleted.
@@ -411,6 +428,9 @@ class _Model {
         x.answer();
       case 'delete' when !x.asked && x._killAt == null:
         x.asked = true;
+        // A page that is brought back starts a new record.
+        x.seen.clear();
+        x.owed.clear();
         attempt('delete', x.nb.delete(x.page).then<void>((d) => x.deleted = d, onError: (Object e) {
           x.asked = false;
           throw e;
@@ -438,6 +458,15 @@ class _Model {
 
   void _put(_Device x, String text) {
     _brings(text);
+    final now = _tokens('${x.fileText ?? ''}${x.c == null ? '' : writePage(x.c!.page)}'), its = _tokens(text);
+    displaced.addAll(now.difference(its));
+    // A file that was here before brings nothing. Any other may be made from the
+    // texts it lacks.
+    if (x.files.contains(text)) {
+      x.owed.addAll(_tokens(x.fileText ?? '').difference(its));
+    } else {
+      x.owed.clear();
+    }
     // Known: a file that only lacks a box is a deletion, whatever is in the box here.
     for (final page in [?x.fileText, if (x.c != null) writePage(x.c!.page)]) {
       for (final n in readPage(page).nodes) {
@@ -474,6 +503,9 @@ class _Model {
       trace.add(s);
       await quiet();
       looksForBoxes();
+      for (final x in both) {
+        x.noteFile();
+      }
       for (final x in both) {
         if (!x.dead) continue;
         trace.add('    (${x.name} was killed)');
@@ -542,6 +574,7 @@ Future<String?> _run(_Model m, List<String> steps) async {
   await a.begin();
   await a.d.newPage();
   m.typed.add('T0.');
+  m.boxOf['T0.'] = a.d.box;
   a.d.type('T0.');
   await m._over(a.nb.flush());
   b.d
@@ -583,7 +616,8 @@ Future<String?> _run(_Model m, List<String> steps) async {
     final all = m.everything(), record = m.record();
     for (final t in m.typed) {
       if (all.contains(t) || (m.removedBy[t]?.isNotEmpty ?? false) || m.lostUnsaved.contains(t)) continue;
-      if (record.contains(t)) continue;
+      // Only what a file or a choice took away may be in the record alone.
+      if (record.contains(t) && (m.displaced.contains(t) || m.settled.contains(t))) continue;
       if (m.everDeleted.contains(m.boxOf[t]) && !all.contains('"${m.boxOf[t]}"')) continue;
       return bad('a text is gone: $t${m.settled.contains(t) ? ' (settled)' : ''}');
     }
@@ -591,6 +625,24 @@ Future<String?> _run(_Model m, List<String> steps) async {
   }
 
   if (m.lostBox case final box?) return bad('a box is gone: $box');
+  // Before anything else comes, and before a folder check: what each device made of
+  // the files that came.
+  bool goneBox(String t) => m.everDeleted.contains(m.boxOf[t]);
+  for (final x in m.both) {
+    final file = x.fileText ?? '';
+    if (x.c case final c?) {
+      final shown = _tokens(writePage(c.page)), there = _tokens(file);
+      if (!shown.containsAll(there) || !there.containsAll(shown)) return bad('a file was not looked at: ${x.name}');
+    }
+    for (final t in x.owed) {
+      if (file.contains(t) || goneBox(t) || (m.removedBy[t]?.isNotEmpty ?? false) || m.settled.contains(t)) continue;
+      return bad('an older file was not repaired: $t on ${x.name}');
+    }
+    for (final t in x.seen) {
+      if (file.contains(t) || x.d.kept.contains(t) || goneBox(t) || m.lostUnsaved.contains(t)) continue;
+      return bad('a text is not in the record: $t on ${x.name}');
+    }
+  }
   if (textsGone() case final gone?) return gone;
 
   // Each gets the other's file until nothing changes.
