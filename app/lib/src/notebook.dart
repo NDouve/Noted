@@ -31998,8 +31998,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   };
 
   /// The title and the text of the boxes of [page], in reading order. For
-  /// unsupported boxes it is their saved snapshot; nothing is decoded.
-  static String pageTextOf(NotedPage page) {
+  /// unsupported boxes it is their saved snapshot; nothing is decoded. What
+  /// [after] gives for a box follows its text, a line each.
+  static String pageTextOf(NotedPage page, {List<String> Function(BoxRecord box)? after}) {
     final boxes = [for (final n in page.nodes) if (n is BoxRecord) n];
     boxes.sort((a, b) {
       final dy = a.bounds.y.compareTo(b.bounds.y);
@@ -32009,6 +32010,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final b in boxes) {
       final t = b.snapshotText;
       if (t.isNotEmpty) out..writeln()..write(t);
+      for (final line in after?.call(b) ?? const <String>[]) {
+        out..writeln()..write(line);
+      }
     }
     return out.toString();
   }
