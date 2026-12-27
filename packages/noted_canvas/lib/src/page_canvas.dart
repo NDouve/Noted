@@ -484,7 +484,7 @@ class PageCanvasState extends State<PageCanvas>
     if (!_canTypeToStart) return;
     _c.select(null);
     _focus.requestFocus();
-    final typing = TypeToStart(onText: _typed, onClosed: _endTyping)..open(context);
+    final typing = TypeToStart(onText: _typed, onClosed: _endTyping)..attach(context);
     _typing = typing;
     // A press anywhere, not only where it moves the focus.
     GestureBinding.instance.pointerRouter.addGlobalRoute(_pressedWhileTyping);

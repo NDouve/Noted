@@ -31,7 +31,7 @@ class TypeToStart with TextInputClient {
   /// Whether an input method is composing part of [text].
   bool get composing => _value.composing.isValid && !_value.composing.isCollapsed;
 
-  void open(BuildContext context) {
+  void attach(BuildContext context) {
     _connection = TextInput.attach(
       this,
       TextInputConfiguration(
