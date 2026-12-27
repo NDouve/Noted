@@ -89,6 +89,17 @@ BoxRecord withStamps(
 String mergedRev(String? a, String? b, String content) =>
     a == null || b == null ? newId() : hash128(jsonEncode(['merge', ...[a, b]..sort(), content])).substring(0, 16);
 
+/// The revision of content with the hash [content] that another program wrote into
+/// a box without changing its revision [rev]: the same on every device, so that all
+/// tell it from the version Noted wrote and none puts the other back.
+String unstampedRev(String rev, String content) => hash128(jsonEncode(['unstamped', rev, content])).substring(0, 16);
+
+/// Whether [b] is such an edit, as [unstampedRev] names it.
+bool isUnstampedEdit(BoxRecord b) {
+  final base = b.baseRev;
+  return base != null && b.rev == unstampedRev(base, contentHash(b));
+}
+
 /// Per field: theirs if mine is unchanged from base, else mine.
 RawObject mergeFields(
   RawObject base,

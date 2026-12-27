@@ -4,7 +4,7 @@
 
 // Devices at random with whole pages: boxes added, typed in, moved, deleted and
 // encrypted, conflicts settled each way, undo and redo, files delivered late or put
-// back, saves without an answer. One may run a build from before PageLine. Then one person works at a time,
+// back, saves without an answer, another program's edits that keep the revision. One may run a build from before PageLine. Then one person works at a time,
 // and the others get only the last file. See [_Run.run] for what must hold.
 
 import 'dart:convert';
@@ -12,13 +12,14 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/merge/merge_rules.dart' as rules show contentHash, unstampedRev;
 
 import 'support/line_support.dart';
 
 const _seeds = int.fromEnvironment('WIDE_SEEDS', defaultValue: 60);
 const _from = int.fromEnvironment('WIDE_FROM');
 
-typedef _Setup = ({int devices, bool older, bool closed, bool changes, bool encrypts, bool unsaved, bool doubt});
+typedef _Setup = ({int devices, bool older, bool closed, bool changes, bool encrypts, bool unsaved, bool doubt, bool outside});
 
 final _codecs = CodecRegistry()..register(const ParagraphCodec());
 
@@ -43,6 +44,9 @@ class _Open {
 
   // A save that gave no answer, and whether it is in the file.
   ({NotedPage page, bool landed})? sent;
+
+  // Each file this device had, as text, and their headers.
+  final had = <String>{}, headers = <String>{};
 
   bool get saved => writePage(page) == writePage(file);
 }
@@ -72,6 +76,11 @@ class _Run {
 
   // Known limits, by cause.
   final limits = <String, int>{};
+
+  // The AI access a person set last, and whether a file that isn't one of before
+  // loosened it since, as any change of the header there does.
+  AiAccess? access;
+  String? loosened;
   final gone = <String>{};
   void limit(String cause, [String? text]) {
     limits[cause] = (limits[cause] ?? 0) + 1;
@@ -84,9 +93,12 @@ class _Run {
     return t;
   }
 
+  static bool isLooser(NotedPage p, AiAccess? than) => (p.meta.aiAccess?.strictness ?? -1) < (than?.strictness ?? -1);
+
   static String show(NotedPage p) {
     String one(BoxRecord b) => '${b.id}${isEncryptedBox(b) ? '*' : ''}${b.data!.text}@${b.rev}<${b.baseRev}';
     return [
+      '"${p.meta.title}" ${p.meta.aiAccess?.value}',
       for (final n in p.nodes.cast<BoxRecord>())
         '${one(n)}${[for (final c in n.conflicts) c.deleted ? 'gone' : one(readNode(c.node!, fallbackId: '') as BoxRecord)]}',
     ].join(' | ');
@@ -111,6 +123,8 @@ class _Run {
     }
     if (!d.older) d.line.saved(d.file, d.page, at: clock * minute);
     files.add(d.file = d.page);
+    d.had.add(writePage(d.file));
+    d.headers.add(d.file.meta.fields.toRaw().text);
   }
 
   void maybeSave(_Open d) {
@@ -119,6 +133,7 @@ class _Run {
 
   void take(_Open d, NotedPage file) {
     if (writePage(file) == writePage(d.file)) return;
+    typed.addAll(_tokens(writePage(file)));
     // As the app's _mergeOpen takes it.
     final base = switch (d.sent) {
       null => d.file,
@@ -126,6 +141,7 @@ class _Run {
       (:final page, landed: _) => mergeBaseInDoubt(d.file, page, file),
     };
     d.sent = null;
+    final isKnown = !d.had.add(writePage(file));
     final today = mergePage(base, d.page, file, _codecs, theirsTime: 7).page;
     log.add('${d.name}: ${show(d.page)}\n   takes ${show(file)}');
     if (d.older) {
@@ -152,6 +168,26 @@ class _Run {
         ((box! as Map)['past']! as List).where((x) => (x as Map).containsKey('node')).length,
     ].any((n) => n >= PageLine.bytesLimit);
     final had = {..._tokens(json), ..._tokens(writePage(d.page)), ..._tokens(writePage(file))};
+    // A file of before: a box of it goes back from the newest version saved here.
+    final goesBack = file.nodes.cast<BoxRecord>().any((n) {
+      final box = line.newest!.node(n.id);
+      return box is BoxRecord &&
+          box.rev != n.rev &&
+          box.rev != rules.unstampedRev(n.rev ?? '', rules.contentHash(n)) &&
+          known.contains('${n.id} ${n.rev}');
+    });
+    if (isKnown && goesBack) {
+      List<String> order(NotedPage p) => [
+        for (final n in p.nodes)
+          if (file.node(n.id) != null && m.page.node(n.id) != null && d.page.node(n.id) != null) n.id,
+      ];
+      if (m.page.meta.fields.toRaw() != d.page.meta.fields.toRaw()) bad('the header went back');
+      if ('${order(m.page)}' != '${order(d.page)}') bad('the order went back');
+    } else if (isLooser(m.page, d.page.meta.aiAccess)) {
+      final header = file.meta.fields.toRaw();
+      loosened = d.headers.contains(header.text) ? 'of a header from before, with something new beside it' : 'set on another device';
+    }
+    d.headers.add(file.meta.fields.toRaw().text);
     line.took(m, at: clock * minute, written: closed);
     final page = _tokens(writePage(m.page));
 
@@ -163,7 +199,16 @@ class _Run {
         if (!known.contains('${n.id} ${n.rev}')) ..._tokens(n.toRaw().text),
     };
     final hidden = _tokens(writePage(today)).intersection(fresh).difference(page).difference(everDropped);
-    if (hidden.isNotEmpty) bad('$hidden is only in the line');
+    // Two contents under one revision: which one another program wrote isn't known.
+    bool swapped(String text) => file.nodes.cast<BoxRecord>().any((n) {
+      final m = d.page.node(n.id);
+      return m is BoxRecord && m.rev == n.rev && !sameBoxContent(m, n) && _tokens(m.toRaw().text).contains(text);
+    });
+    if (setup.outside && hidden.isNotEmpty && hidden.every(swapped)) {
+      limit('replaced by the other content of its revision');
+    } else if (hidden.isNotEmpty) {
+      bad('$hidden is only in the line');
+    }
 
     // No text is in no place.
     for (final t in had.difference(page).difference(_tokens(line.toJson())).difference(dropped)) {
@@ -201,6 +246,25 @@ class _Run {
     if (m.differs) files.add(d.file = d.page);
   }
 
+  // Another program writes in the file of [d], or in one delivered before, and leaves
+  // the revision as it is.
+  void outside(_Open d, {bool latest = false}) {
+    final file = latest || random.nextInt(3) > 0 ? d.file : files[random.nextInt(files.length)];
+    final boxes = [
+      for (final n in file.nodes.cast<BoxRecord>())
+        if (!isEncryptedBox(n)) n,
+    ];
+    if (boxes.isEmpty) return;
+    final box = boxes[random.nextInt(boxes.length)];
+    final text = [...linesOf(box), token()];
+    final next = reread(file.replaceNode(unstamped(box, text)));
+    // On no device until one takes it ([take]).
+    typed.removeAll(_tokens(writePage(next)).difference(_tokens(writePage(file))));
+    files.add(next);
+    log.add('--- another program writes ${show(next)}');
+    if (latest || random.nextBool()) take(d, next);
+  }
+
   // The text of the versions of box [id] kept on [d].
   Set<String> keptOf(_Open d, String id) {
     final json = d.line.toJson();
@@ -215,6 +279,15 @@ class _Run {
     var next = p;
     final box = boxes.isEmpty ? para([], rev: '') : boxes[random.nextInt(boxes.length)];
     var byChoice = false;
+    if (random.nextInt(8) == 0) {
+      // The header: its title, its access and a key Noted doesn't know.
+      access = AiAccess.values[random.nextInt(3)];
+      loosened = null;
+      final fields = p.meta.withTitle('title ${count++}').withAiAccess(access).fields;
+      d.page = reread(p.withMeta(PageMeta.tryRead(fields.set('later', RawJson.encode(count)))!));
+      log.add('${d.name} sets ${show(d.page)}');
+      return maybeSave(d);
+    }
     if (d.history case final h? when random.nextInt(3) == 0) {
       next = (h.canRedo && random.nextBool() ? h.redo(p, _codecs) : h.undo(p, _codecs)).page ?? p;
       byChoice = true;
@@ -267,7 +340,8 @@ class _Run {
 
   /// Runs it. In every merge and at rest: text a person didn't take away is in some
   /// place, none that today's merge shows is only in the line, and no plain text goes
-  /// under an encrypted box. All devices end with one page. After that, one person
+  /// under an encrypted box. A file of before changes nothing of the header or the
+  /// order. All devices end with one page. After that, one person
   /// working at a time makes no conflict on another device.
   void run() {
     final first = pageOf([
@@ -283,6 +357,10 @@ class _Run {
     for (var step = 0; step < 18; step++) {
       clock += random.nextInt(5) + 1;
       final d = devices[random.nextInt(devices.length)];
+      if (setup.outside && random.nextInt(4) == 0) {
+        outside(d);
+        continue;
+      }
       switch (random.nextInt(10)) {
         case < 5:
           act(d);
@@ -294,6 +372,11 @@ class _Run {
     }
     log.add('--- at rest');
     rest();
+    // An older build merges every header as a change.
+    if (!setup.older && isLooser(devices.first.page, access)) {
+      if (loosened == null) bad('the AI access is looser than the one set last');
+      limit('a looser access: $loosened');
+    }
     // An older build keeps no line, and its files go over each other.
     if (!setup.older) {
       final held = {for (final d in devices) ..._tokens(d.line.toJson())};
@@ -336,18 +419,23 @@ class _Run {
       clock++;
       act(d);
     }
+    if (setup.outside && random.nextInt(3) == 0) {
+      save(d);
+      outside(d, latest: true);
+    }
     save(d);
     final want = d.file;
     for (final e in devices) {
       if (e == d) continue;
-      final known = jsonEncode(e.line.toJson()?['boxes']);
+      final known = jsonEncode(e.line.toJson()?['boxes']), aside = [for (final v in e.line.setAside) v.node];
       take(e, want);
+      if (e.page.meta.fields.toRaw() != want.meta.fields.toRaw()) bad('${e.name} has another header');
       for (final n in want.nodes.cast<BoxRecord>()) {
         final got = e.page.node(n.id), was = before.node(n.id);
         if (got is BoxRecord && got.conflicts.length <= n.conflicts.length && sameBoxVersion(got, n)) continue;
         if (was is BoxRecord && isEncryptedBox(was) && !isEncryptedBox(n)) {
           limit('made plain and typed in, unseen');
-        } else if (was is BoxRecord && (_recorded(was).any((x) => sameBoxContent(x, n)) || (sameBoxContent(was, n) && known.contains('"${n.rev}"')))) {
+        } else if (was is BoxRecord && ([..._recorded(was), ...aside].any((x) => x.id == n.id && sameBoxContent(x, n)) || (sameBoxContent(was, n) && known.contains('"${n.rev}"')))) {
           // Also when it was made here before, and lost: the same choice has the same
           // revision.
           limit('chosen again after a choice nobody else saw');
@@ -362,18 +450,21 @@ class _Run {
 }
 
 void main() {
-  const plain = (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: false, doubt: false);
+  const plain = (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: false, doubt: false, outside: false);
   const setups = <String, _Setup>{
     'two devices': plain,
-    'two devices, typing not saved yet': (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: true, doubt: false),
-    'three devices, one with the page closed': (devices: 3, older: false, closed: true, changes: false, encrypts: false, unsaved: false, doubt: false),
-    'boxes moved and deleted': (devices: 2, older: false, closed: false, changes: true, encrypts: false, unsaved: true, doubt: false),
-    'boxes encrypted': (devices: 2, older: false, closed: false, changes: false, encrypts: true, unsaved: true, doubt: false),
-    'three devices, everything': (devices: 3, older: false, closed: true, changes: true, encrypts: true, unsaved: true, doubt: false),
-    'two devices and an older build': (devices: 3, older: true, closed: false, changes: false, encrypts: false, unsaved: false, doubt: false),
-    'two devices and an older build, everything': (devices: 3, older: true, closed: true, changes: true, encrypts: true, unsaved: true, doubt: false),
-    'saves without an answer': (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: false, doubt: true),
-    'saves without an answer, everything': (devices: 3, older: false, closed: true, changes: true, encrypts: true, unsaved: true, doubt: true),
+    'two devices, typing not saved yet': (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: true, doubt: false, outside: false),
+    'three devices, one with the page closed': (devices: 3, older: false, closed: true, changes: false, encrypts: false, unsaved: false, doubt: false, outside: false),
+    'boxes moved and deleted': (devices: 2, older: false, closed: false, changes: true, encrypts: false, unsaved: true, doubt: false, outside: false),
+    'boxes encrypted': (devices: 2, older: false, closed: false, changes: false, encrypts: true, unsaved: true, doubt: false, outside: false),
+    'three devices, everything': (devices: 3, older: false, closed: true, changes: true, encrypts: true, unsaved: true, doubt: false, outside: false),
+    'two devices and an older build': (devices: 3, older: true, closed: false, changes: false, encrypts: false, unsaved: false, doubt: false, outside: false),
+    'two devices and an older build, everything': (devices: 3, older: true, closed: true, changes: true, encrypts: true, unsaved: true, doubt: false, outside: false),
+    'saves without an answer': (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: false, doubt: true, outside: false),
+    'saves without an answer, everything': (devices: 3, older: false, closed: true, changes: true, encrypts: true, unsaved: true, doubt: true, outside: false),
+    'two devices, edits by another program': (devices: 2, older: false, closed: false, changes: false, encrypts: false, unsaved: true, doubt: false, outside: true),
+    'three devices, edits by another program': (devices: 3, older: false, closed: true, changes: false, encrypts: false, unsaved: true, doubt: false, outside: true),
+    'edits by another program, everything': (devices: 3, older: false, closed: true, changes: true, encrypts: true, unsaved: true, doubt: true, outside: true),
   };
   for (final MapEntry(key: name, value: setup) in setups.entries) {
     test('$name: one page at rest, no text in no place, no conflict for one person', () {
