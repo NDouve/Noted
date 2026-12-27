@@ -46,10 +46,10 @@ final RegExp _fileInFolder = RegExp(
   caseSensitive: false,
 );
 
-/// A number or a thread size, as the pieces of "1/4 x 1/2" and "M3/M4" are. A
-/// year is none: "2024/projects" is a folder.
+/// A number or a thread size, as the pieces of "1/4 x 1/2" and "M3/M4" are, with
+/// or without its inch mark. A year is none: "2024/projects" is a folder.
 final RegExp _measure = RegExp(
-  r'^\s*(?:\d{1,3}\s*x\s*)?(?:m|#)?\d{1,3}(?:[.,]\d{1,3})?(?:[ -]\d{1,3})?\s*$',
+  r'^\s*(?:\d{1,3}(?:\s*(?:"|in))?\s*x\s*)?(?:m|#)?\d{1,3}(?:[.,]\d{1,3})?(?:[ -]\d{1,3})?(?:\s*(?:"|in))?\s*$',
   caseSensitive: false,
 );
 
