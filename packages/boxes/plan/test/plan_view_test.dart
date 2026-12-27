@@ -568,6 +568,48 @@ void main() {
     semantics.dispose();
   });
 
+  group('a summary leaves out what is on a hidden layer:', () {
+    final data = planOf(
+      walls: rectangle(1, 1, 4, 3),
+      openings: [door('d', 's', 1, 0.9), window('o', 'n', 1, 1)],
+      rooms: [
+        room('r', 'Office', ['s', 'e', 'n', 'w'], 3, 2),
+      ],
+      symbols: [for (final layer in PlanLayer.values.skip(1)) symbol(layer.name, 'chair', layer.name, 2, 2)],
+      pins: [pin('p', 2, 3)],
+      more: {'scaled': true},
+    );
+    String summaryOf(PlanData data) => PlanScene(data).summary;
+    PlanData hiding(Iterable<PlanLayer> layers) =>
+        layers.fold(data, (data, layer) => changed(data, edit(data).setLayer(layer, visible: false)).data);
+
+    test('all of it shows', () {
+      expect(
+        summaryOf(data),
+        'Floor plan, metric. 4 walls, 1 door, 1 window, 3 symbols, 1 pin. '
+        'Office, centerline area 12.00 m\u00b2',
+      );
+    });
+
+    for (final layer in PlanLayer.values) {
+      test(layer.name, () {
+        final hidden = hiding([layer]);
+        expect(
+          summaryOf(hidden),
+          layer == PlanLayer.structure
+              ? 'Floor plan, metric. 3 symbols'
+              : 'Floor plan, metric. 4 walls, 1 door, 1 window, 2 symbols, 1 pin. '
+                    'Office, centerline area 12.00 m\u00b2',
+        );
+        // The box's text has it all, and says that the layer is hidden.
+        List<String> linesOf(PlanData data) => const PlanCodec().snapshotText(data).split('\n');
+        expect(linesOf(hidden)..remove('Layer ${layer.name}: hidden'), linesOf(data));
+      });
+    }
+
+    test('every layer', () => expect(summaryOf(hiding(PlanLayer.values)), 'Floor plan, metric'));
+  });
+
   test('a summary says what needs attention, and names ten rooms', () {
     final summary = PlanScene(
       planOf(

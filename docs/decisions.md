@@ -2760,7 +2760,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0197 — Export one box (desktop)
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-25-01, steps 1 and 2 of the reviewed note `2026-11-24-01-t4-export`); Box API 0.18; PNG export amended by 0202
+- **Status:** Active (the build team (PM), run 2026-11-25-01, steps 1 and 2 of the reviewed note `2026-11-24-01-t4-export`); Box API 0.18; PNG export amended by 0202; extended by 0325 (notices)
 - **Decision:**
   - **What.** *File → Export…* on desktop exports the one selected box. Formats by box: note and AI box as plain text, Markdown, HTML or PNG; drawing as PNG or SVG; image as its original or PNG; file box as its original; and, where a module gives an image, JPEG and a single-page raster PDF made by the app. An encrypted, disallowed or switched-off box can't be exported. Not on phones and tablets yet.
   - **Writing.** The file is written beside the target as a temp and published without replacing. A file of that name is replaced only after Noted's own "Replace <name>?" and only if it still has the content it had before the question; otherwise the previous file is kept aside and named, with *Put back*. Where hard links don't work (the macOS sandbox grants only the chosen file), a new file is created exclusively and a name that is taken is refused. Noted's own folders are refused as targets. Names are capped so every temp name stays within 255 bytes.
@@ -3568,7 +3568,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0269 — Workspace modules: Noted is the workspace
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer, 2026-12-13). Amends 0161's phase lists, as kept in `CLAUDE.md`, and narrows its exclusion of Excel boxes. Its in-scope list is extended by 0271; the Map box is refined by 0270. The code block and the text file box (its File box for text and code) are built: 0282.
+- **Status:** Active (the maintainer, 2026-12-13). Amends 0161's phase lists, as kept in `CLAUDE.md`, and narrows its exclusion of Excel boxes. Its in-scope list is extended by 0271; the Map box is refined by 0270. The code block and the text file box (its File box for text and code) are built: 0282. Focus view, the Sheet box and the Plan box are built: 0321, 0323, 0326; the Sheet's starting libraries aren't used (0323, 0325).
 - **Decision:**
   - Noted is the workspace: spreadsheets, documents, scratch notes, windows onto project pages and AI notes side by side. New capabilities are modules behind the Box API, with their tools in Noted's one toolbar, never a second toolbar. Standalone versions are not in scope.
   - **In scope, added:**
@@ -3635,7 +3635,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0275 — How the workspace modules are built
 - **Date:** 2026-12-14
-- **Status:** Active (the build team: the planning chat and the PM chat, 2026-12-13 and 2026-12-14). The maintainer can change the order. The first item, the code block and text file box, is built: 0282.
+- **Status:** Active (the build team: the planning chat and the PM chat, 2026-12-13 and 2026-12-14). The maintainer can change the order. The first item, the code block and text file box, is built: 0282. Focus view, the Sheet box and the Plan box are built: 0321, 0323, 0326; the AI can't read the two boxes yet.
 - **Decision:**
   - **Order:** the File box and code block; Focus view, the pane workspace and the command registry; sidecar payloads and linked Office files; Sheet; Visual and Slicer; slide frames and Present mode; Plan; Map; then the data-source foundation with Collection, capture and windows onto data.
   - **Built together:** Sheet and Plan with Focus view and the command registry; Sheet with the pane workspace and sidecar payloads; slide frames with container boxes and box-to-box links.
@@ -3751,7 +3751,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0285 — Text file box: checked writes, per-line breaks, and a per-install draft owner
 - **Date:** 2026-12-17
-- **Status:** Active (the build team (PM), lane text-file-fixes, merged in run 2026-12-16-01; the draft owner confirmed by the maintainer, 2026-12-17). Amends 0282; extended by 0289 (attachment conversion skips a newer data version)
+- **Status:** Active (the build team (PM), lane text-file-fixes, merged in run 2026-12-16-01; the draft owner confirmed by the maintainer, 2026-12-17). Amends 0282; extended by 0289 (attachment conversion skips a newer data version) and 0322 (drafts of every box)
 - **Decision:**
   - Before every write, the code block's and text file's editors check the page's current record for the box: the same type, enabled and allowed, not sealed, a data version no newer than the codec's, and the data this editor last wrote or loaded. Otherwise nothing is written and the editor loads the record or turns read-only. `CanvasController.commit` and `editBox` refuse a record of a newer data version for every module (Box API 0.24).
   - A save is read back before the draft is cleared; if the new file doesn't read back as written, the draft stays, with a notice.
@@ -4157,6 +4157,100 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Known limits:** where the kept box can't take in settings (its type can't be opened here, it is sealed, or its settings are unreadable), the revocation of the version dismissed directly is dropped, as before, or, if another version records it too, it is asked again. A version of a type Noted doesn't own, recorded twice, can cost one more *Keep this version* (`page_issues_test.dart`, "F settled, and F again with the live box recorded inside: one more Keep this version leaves none").
 - **Rationale:** a choice could drop versions it had not shown, and with them revocations, so a revoked code could work again.
 - **Alternatives considered:** comparing by `rev` alone: two contents can have the same `rev` (0199).
+
+## 0321 — Focus view: one box over the whole canvas area
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the Sheet lane). Builds the Focus view of 0269 and 0275.
+- **Decision:** a box can be shown alone over the canvas area, for editing.
+  - It is transient: nothing is saved and no undo step is made (`focus_view_test.dart`, "changes nothing on the page, in Undo or on disk, and the view comes back").
+  - F11 enters and leaves. Escape leaves it too, and the box keeps its editor and caret; the next Escape leaves the editor ("F11 and Escape; the first Escape keeps the editor, the next leaves it"). On macOS the key is Cmd+Shift+Enter (no test).
+  - It also ends when the user searches all pages (`focus_view_app_test.dart`, "Ctrl+Shift+F shows the search field: it leaves Focus view"), finds or opens something in another box (`focus_view_test.dart`, "a find step or a reveal in another box; one in this box doesn't") or adds a box. A box a steward adds doesn't end it ("a box added by the user; one a steward adds doesn't").
+  - The page's warnings stay visible ("a notice stays, and one that comes or goes moves nothing").
+- **Rationale:** any box can fill the window for editing.
+- **Alternatives considered:** an overlay route, or moving the widget: both deactivate the open editor, and a second widget is a second copy of its draft.
+
+## 0322 — An open editor's draft is kept when the page or its type closes
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the Sheet lane). Extends 0285's rule for the text file box to every box.
+- **Decision:** what is typed and not yet in the page goes into it before the page turns read-only (`editor_commit_test.dart`, "is made before the page turns read-only, once, and nothing after") and before the box's type is disallowed ("is made before its type is disallowed, and no other type's is"). *Discard changes* throws it away with the rest (`draft_read_only_test.dart`, "Discard changes throws it away with the rest"). Except a number typed in a plan, which is dropped (0327).
+- **Rationale:** no typed text is lost.
+- **Alternatives considered:** none recorded.
+
+## 0323 — The Sheet box: data, limits and what search sees
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the Sheet lane). Builds the Sheet box of 0269 and 0275; amends 0269's starting libraries (`worksheet` isn't used).
+- **Decision:** `noted.sheet`, data version 1, package `packages/boxes/sheet`.
+  - Limits: 2 MiB encoded, 120,000 filled cells, 50 sheets, 32,767 characters a cell, 1,000 styles (`sheet_commands_test.dart`, "the real caps").
+  - Unknown keys and values are kept (`sheet_codec_test.dart`, "unknown keys and values are kept at every level") until the cell is emptied (`sheet_commands_test.dart`, "every action that empties a cell takes its unknown keys, and undo brings them back").
+  - Two different edits are a conflict of the whole box (0020), never a mixed sheet (`sheet_drafts_test.dart`, "a page that changes another cell disallows the type: both are kept, and nothing is read after").
+  - The snapshot is the first 60 rows and 20 columns (`sheet_snapshot_test.dart`, "the window, and where it cuts"), at most 16 KiB ("it stays under 16 KiB"). Search finds only that part, and the settings say so (`sheet_registration_test.dart`, "list it, with what search finds of it").
+- **Rationale:** at the limit, one save writes 2 MiB and the host reads it again, so the limit stays there until sidecar payloads exist (0269).
+- **Alternatives considered:** the `worksheet` package, which 0269 named to start from: it has no accessibility semantics and keeps its own copy of the cells, so Noted would lose control of undo and outside changes.
+
+## 0324 — Sheet formulas run on Noted's own engine
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the Sheet lane).
+- **Decision:** the formula engine is Noted's own code and follows the specification written for it. Its 524 examples all pass (`formula_vectors_test.dart`, "all 524 vectors are here, each id once" and "$id: $formula").
+  - Limits: 8,192 characters a formula (`formula_parse_test.dart`, "8,192 characters"), 64 levels ("64 levels of parentheses and calls"), 50,000 formulas (`calculation_test.dart`, "120,000 populated cells and 50,000 formulas") and 50,000,000 units of work a calculation ("the defaults").
+  - Over the limit of work, no result is shown rather than some ("a running sum over formulas ends over the limit").
+- **Rationale:** the work of a calculation is bounded, whatever the file holds.
+- **Alternatives considered:** none recorded.
+
+## 0325 — Spreadsheet files: what is lost is said
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the Sheet lane). Extends 0197's export; amends 0269's starting libraries (`excel_plus` isn't used).
+- **Decision:** import and export of Excel and CSV files are Noted's own code.
+  - After an import, what the file holds and Noted can't is listed (`sheet_import_flow_test.dart`, "an xlsx makes one sheet box, and what didn't come over is listed and copied"). After an export, what was left out is said (`export_flow_test.dart`, "comes from a Sheet box whose CSV leaves a sheet out").
+  - In a CSV file, text that a spreadsheet program would run as a formula is written so that it doesn't (`csv_writer_test.dart`, "the guard: every text a spreadsheet would run, formula results too, and no number").
+- **Rationale:** what a file loses must be reported, and what is pasted or opened in Excel must not run there.
+- **Alternatives considered:** the `excel_plus` package, which 0269 named to start from: it reads a file with no limit on size, entries or depth, and drops what it doesn't model without saying so.
+
+## 0326 — The Plan box: one floor plan per box
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the Plan lane). Builds the Plan box of 0275.
+- **Decision:** `noted.plan`, data version 1, package `packages/boxes/plan`. A box holds one plan, drawn in Focus view (`plan_view_test.dart`, "Edit plan enters Focus view") and shown whole on the page ("an outside change is shown whole").
+  - **Units:** positions and lengths are in meters, saved to 0.000000001 m (`plan_precision_test.dart`, "is saved to 0.000000001 m, half away from zero"; confirmed by the maintainer). Feet and inches are labelled to 1/16 in (`plan_units_test.dart`, "in feet and inches goes to the nearest 1/16 in and carries"). A setting gives the units of new plans and changes no plan there is (`new_box_units_test.dart`, "it decides what Insert makes, and changes no plan there is").
+  - **Unknown data:** unknown keys are kept at every level (`plan_codec_test.dart`, "an unknown key stays with its item and its level through every kind of edit"). An item this version can't use is kept, shown as a problem, and can only be deleted ("${list.name}: $name"; "can't be edited or selected by its id").
+  - **Limits:** 1,000 walls, 1,000 openings, 500 rooms, 2,000 symbols, 200 pins (`plan_limits_test.dart`, "${list.name}: $cap, then no more, and an over-full plan can shrink"), 4,000 joints ("crossings and T-joints: 4,000, then no more"), 1 MB of data ("1 MB of data, counted as it is written") without the tracing image's bytes (`plan_image_test.dart`, "has bytes that count for nothing and are written by no edit"). A saved plan with a list or joints over a limit, or with more than 4,000 problems, is shown and isn't checked (`plan_view_test.dart`, "says when a plan is too large to check"); it takes only deletions and changes to its layers, units and display (`plan_unchecked_test.dart`, "an unchecked plan takes deletes, layers, units and display, and nothing else").
+  - **Rooms** are the closed areas between walls. A name follows its walls (`plan_rooms_test.dart`, "is kept through $what"). After a split or a merge it is unassigned, never moved to another room ("is unassigned by a split, and the user puts it on one half"; "is unassigned by a merge").
+  - **Edits:** each is one undo step, or is refused with a reason and changes nothing (`plan_random_test.dart`, "random edits: valid or refused, undone to the byte, and no name moves by itself"). A plan with values that can't be saved takes no edit until they are removed, in one step that can't be undone (`plan_codec_test.dart`, "stops every edit until its items are removed, in one step"). A plan emptied by the user stays until the box is deleted (`plan_empty_test.dart`, "a plan whose items are all deleted stays when the focus leaves it, and one undo brings them back").
+  - **Conflicts** are per box, never a mixed plan (0020; `plan_codec_test.dart`, "two different edits of a plan are a conflict, never a plan mixed of both").
+  - **The snapshot** has the room names, lengths and counts (`plan_snapshot_test.dart`, "everything a plan holds, in order"), and no ids, coordinates, page links or image name ("has no id, address or coordinate, and no name of the image").
+- **Rationale:** an inch is exactly 0.0254 m, so at 0.000000001 m every multiple of 1/64 in is exact, and so is every metric length.
+- **Alternatives considered:** 10,000 walls: the longest check of an edit no longer fits a frame. Rooms with outlines of their own: they drift from the walls. Constraints between walls: outside 0275.
+
+## 0327 — A typed number in a plan is written only when the user submits it
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, run 2026-12-27-01). Applies 0322 to the Plan box.
+- **Decision:** a name typed in a plan is written when its field ends (`plan_details_test.dart`, "writes a name when $name"; Escape drops it). A typed number is written when the user submits it: with Enter, its button, or by moving on to something else in the app ("writes on Enter and on losing the focus, once"). It is dropped when the page turns read-only, the box's type is disallowed or Focus view is left ("writes a name and drops a number when $name").
+  - **A change from elsewhere to something else** leaves the field open, and both land (`plan_draft_test.dart`, "something else is changed elsewhere: it stays open, and both land").
+  - **A change to the same thing** ends the field. A name is kept as a conflict with the other version ("what it is for $what elsewhere: both versions are kept"). A number isn't written, and a message shows what was typed ("what it is for $what elsewhere$how: it ends, and that is said").
+  - **The name of a new room** never goes to another room than the one it was typed in (the group "a new room's name goes on the room it was begun in, never on another:").
+- **Rationale:** the approved design of the Plan box: leaving keeps typed text, and a number changes the plan's geometry only when the user submits it.
+- **Alternatives considered:** writing every typed value, however its field ends (the first fix in this run): it went against that design.
+
+## 0328 — A pin in a plan holds a page link and nothing else
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the Plan lane). Follows 0253.
+- **Decision:** a pin stores a `noted:page/` link (`plan_commands_test.dart`, "pins link to a page and nothing else"); the page's title is looked up when shown (`plan_pins_test.dart`, "is read again for a page that is changed, not for each edit"). A page that is missing, unavailable or not allowed gives one message, "This page isn't available." (`plan_pins_test.dart`, "says the same, as soon, whatever the reason it doesn't open").
+- **Rationale:** a stored title goes stale, and would name a page where it may not be read.
+- **Alternatives considered:** storing the title.
+
+## 0329 — A plan is exported as an image of its visible layers
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the Plan lane).
+- **Decision:** a plan is exported as PNG, JPEG or PDF (`plan_export_app_test.dart`, "a plan is exported as PNG, JPEG and PDF, with a notice of its hidden layer"), without its hidden layers (`plan_picture_test.dart`, "leaves a hidden layer out") and with a scale bar or "Unscaled" ("has the scale, or that there is none"). The notice names the hidden layers that hold something ("has a notice of the hidden layers that hold something") and counts the labels that had no room ("has a notice of the labels without room, as the picture has it").
+- **Rationale:** what an export leaves out is said, as for the other boxes (0197).
+- **Alternatives considered:** a PDF of lines instead of an image: later. Choosing hidden layers: needs a dialog in the app.
+
+## 0330 — A plan has one tracing image, an attachment of the page
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the Plan lane). Follows 0098.
+- **Decision:** a plan can have one image to trace over, stored as an attachment (`plan_image_app_test.dart`, "an image is added, removed and brought back, saved, and read again"). It follows the page when its files are embedded or moved back out ("the page's files are embedded with it, and moved back to the folder") and into a page made from a template ("a page made from a template has the image, with its own file").
+  - Scaling the plan scales the image with it (`plan_image_test.dart`, "that scales the plan takes it along, whatever is locked, and is refused when it can't").
+  - Its size is read from the file's header first; over 100 megapixels it isn't decoded or shown (`plan_tracing_test.dart`, "of a huge picture ends at its header, before a pixel is decoded").
+- **Rationale:** the image is kept as an image box keeps its file, so undoing its removal finds the file.
+- **Alternatives considered:** the image as an item on a layer: it would take part in selecting and snapping.
 
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).

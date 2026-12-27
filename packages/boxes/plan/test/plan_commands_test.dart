@@ -376,6 +376,37 @@ void main() {
       expect(encoded(changed(data, edit(data).delete(every)).data), encoded(codec.create()));
     });
 
+    test('an opening that names another item than a wall stays when that is deleted', () {
+      final data = planOf(
+        walls: rectangle(0, 0, 4, 3),
+        openings: [door('d', 's', 1, 0.9), window('v', 'chair', 1, 1.2), window('u', 'd', 1, 1.2)],
+        symbols: [symbol('chair', 'chair', 'furniture', 2, 1)],
+        more: {
+          'layers': {
+            'structure': {'locked': true},
+          },
+        },
+      );
+      final change = changed(data, edit(data).delete(['chair']));
+      expect(change.data['chair'], isNull);
+      expect(jsonOf(change.data, 'v'), jsonOf(data, 'v'));
+      expect(change.note, isNull);
+
+      final open = changed(data, edit(data).setLayer(PlanLayer.structure, locked: false)).data;
+      final without = changed(open, edit(open).delete(['d']));
+      expect(jsonOf(without.data, 'u'), jsonOf(data, 'u'));
+      expect(without.note, isNull);
+    });
+
+    test('an opening that names another item than a wall isn\'t copied with that', () {
+      final data = planOf(
+        walls: rectangle(0, 0, 4, 3),
+        openings: [door('d', 's', 1, 0.9), window('u', 'd', 1, 1.2)],
+      );
+      final change = changed(data, edit(data).duplicate(['d']));
+      expect(change.data.openings.map((opening) => opening.id), ['d', 'u', 'new1']);
+    });
+
     test('an id that is gone refuses the whole edit', () {
       final data = house();
       for (final run in <PlanOutcome Function(PlanCommands c)>[
