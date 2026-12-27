@@ -256,7 +256,13 @@ void main() {
     );
     // What has no editor on the page is selected: a file, and the boxes that are
     // edited in Focus view.
-    const selectedOnly = {'noted.file.insert', 'noted.plan.insert', 'noted.map.insert', 'noted.model.insert'};
+    const selectedOnly = {
+      'noted.file.insert',
+      'noted.plan.insert',
+      'noted.map.insert',
+      'noted.model.insert',
+      'noted.photos.insert',
+    };
     // A new chart gives its first choice of data the keyboard. Later it is edited
     // in Focus view, so Enter selects it.
     const opensOnceOnly = {'noted.visual.insert'};
