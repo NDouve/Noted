@@ -19604,8 +19604,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The autosave is due. It waits for the jobs running now, so saves slower than
   // the typing never pile up: one save takes all that was typed meanwhile.
+  // While it waits it is watched as a queued save is: a job that never ends must not
+  // keep what is typed from recovery ([_watchSave]).
   Future<void> _autosave() async {
-    if (!_chain.isIdle) await _chain.idle;
+    _saveTimer = null; // what is typed from here on is due by itself
+    if (!_chain.isIdle) {
+      final idle = _chain.idle, s = _session, p = _pendingSave;
+      if (s != null && !s.ended && p != null && p.id == s.pageId) {
+        final loc = _loc[p.id];
+        if (loc != null && !_pullOnly(loc)) _watchSave(s, _pendingSeq, idle);
+      }
+      await idle;
+    }
     // Noted's own flush: it must not wait for a setting that waits for a folder
     // move, which may itself wait for this save.
     if (!_disposed) await _flushSaves();
@@ -19676,7 +19686,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // for recovery and the bar says so, as after a failed save, and then again with
   // each save queued behind it, until it returns. One that is only slow makes no
   // recovery file: a later snapshot landed meanwhile.
-  void _watchSave(SaveSession session, int seq, Future<SaveResult> save) {
+  void _watchSave(SaveSession session, int seq, Future<void> save) {
     var slow = false;
     final timer = _spawnOutside(() => Timer(_slowSave, () {
       if (seq <= session.landed) return;
