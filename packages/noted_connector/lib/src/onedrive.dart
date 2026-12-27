@@ -41,6 +41,7 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
     required this._choices,
     required this._receipts,
     this.isFilingOn = false,
+    this._filingFor,
     String? clientId,
     MicrosoftAddresses? addresses,
     LookUp? lookUp,
@@ -69,6 +70,12 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
   final bool isFilingOn;
 
   static const String filingOption = '--onedrive-filing';
+
+  // The only account it files for, as [markOf] says it; null when that is any.
+  final String? _filingFor;
+
+  /// Gives the account filing is for, beside [filingOption].
+  static const String filingAccountOption = '$filingOption-account';
 
   /// How long an answer waits for OneDrive, and how long a page does.
   final Duration wait;
@@ -105,12 +112,21 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
 
   bool get _isWorkAccount => _choices.now?.account.isPersonal == false;
 
+  // Whether filing was switched on for another account than the one that is chosen.
+  bool get _isOtherAccount => switch (_choices.now) {
+    final now? when _filingFor != null => markOf(now.account) != _filingFor,
+    _ => false,
+  };
+
   @override
   String? get whyNoFiling => switch (isFilingOn) {
     _ when _isWorkAccount => 'Filing to an inbox isn\'t possible with a work or school account: an AI that tries is told that nothing was filed.',
     false =>
       'Filing to inboxes is switched off: a connection that may read and file only reads, and an AI that tries to file is told that nothing was filed. '
           'Starting the server with $filingOption switches it on.',
+    true when _isOtherAccount =>
+      'Filing to inboxes is switched on for another Microsoft account than this one: an AI that tries is told that nothing was filed. '
+          'It works again when that account is signed in, or when the server is started with filing for this one.',
     true => null,
   };
 
@@ -121,6 +137,7 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
   String? _whyNot() => switch (isFilingOn) {
     _ when _isWorkAccount => 'This server can\'t file with a work or school account. Its owner knows from the setup page.',
     false => 'Filing is switched off on this server.',
+    true when _isOtherAccount => 'Filing is switched on for another account than the one this server uses now. Its owner knows from the setup page.',
     true => null,
   };
 
@@ -154,10 +171,11 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
   @override
   int get refusals => _copies.refusals;
 
-  // The folder a grant is for, while the account is signed in and it is chosen.
+  // The folder a grant is for, while the account is signed in, may be filed to, and it
+  // is chosen.
   String? _folderOf(InboxRequest r) {
     final now = _choices.now;
-    if (_closed || now == null || !signIn.isSignedIn) return null;
+    if (_closed || now == null || !signIn.isSignedIn || _whyNot() != null) return null;
     return now.folders.keys.where((item) => keyOf(now.account, item) == folderNameOf(r.folderId)).firstOrNull;
   }
 
@@ -219,6 +237,9 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
     }
     _following = _following.then((_) => signIn.follow());
   }
+
+  /// Says which account and drive it is without naming them.
+  static String markOf(OneDriveAccount a) => contentHash(utf8.encode(jsonEncode([a.account, a.drive, a.isPersonal])));
 
   /// What stands for the folder [item] of [account] in a grant: the same for no
   /// other folder, drive or account.
