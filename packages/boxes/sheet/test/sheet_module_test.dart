@@ -82,6 +82,25 @@ void main() {
     expect(readXlsx(book.bytes).map((sheet) => sheet.name), ['Main', 'Other']);
   });
 
+  test('the digest is that of the data read again, and any cell changes it', () {
+    SheetData with_(Object? last) => boxOf([
+      sheetJson([
+        ['a', 2.5, true, '2024-02-29', {'f': '=1/0'}],
+        [null, 'b'],
+      ]),
+      sheetJson([
+        ['c', last],
+      ], name: 'Other'),
+    ]);
+    const codec = SheetCodec();
+    final one = with_(1);
+    final again = codec.decode(jsonDecode(jsonEncode(codec.encode(one))), 1);
+    expect(again, one);
+    expect(again.digest, one.digest);
+    expect({for (final last in [1, 2, '1', true, {'f': '=1'}]) with_(last).digest}, hasLength(5));
+    expect(with_(2).hashCode, one.hashCode, reason: 'which is why it isn\'t used');
+  });
+
   test('formulas over the limit: no CSV and no picture, with the reason', () async {
     await expectLater(module.export(heavy(), ExportFormat.csv, context), throwsA(isA<ExportRefused>()));
     await expectLater(

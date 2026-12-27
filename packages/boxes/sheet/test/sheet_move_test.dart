@@ -5,6 +5,7 @@
 // A cut and a paste move cells: their formulas stay, and the references to them
 // follow. Whatever isn't a move is a copy.
 
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/services.dart';
@@ -44,6 +45,67 @@ void main() {
     [20],
     [30],
   ]);
+
+  group('a cut clears the cells only', () {
+    final data = box([
+      ['a', 'b'],
+      ['c', 'd'],
+    ]);
+
+    testWidgets('when the clipboard has them; else it says so', (t) async {
+      final w = SheetWorld(t, data)..clipboardFails = true;
+      await w.pump();
+      final before = w.json;
+      await cut(w, 'A1:B1');
+      expect((w.json == before, w.c.canUndo), (true, false));
+      expect(w.state.notice, "The clipboard can't be used now. Nothing was copied.");
+      expect(w.module.clip, isNull);
+
+      await w.run(SheetTool.copyCells.id);
+      expect(w.state.notice, "The clipboard can't be used now. Nothing was copied.");
+      expect(w.module.clip, isNull);
+
+      w.clipboardFails = false;
+      await cut(w, 'A1:B1');
+      expect((w.cell('A1'), w.cell('B1'), w.clipboard, w.state.notice), ('', '', 'a\tb\r\n', null));
+    });
+
+    final changes = <String, void Function(SheetWorld w)>{
+      'the cells': (w) => w.outside(changed(SheetCommands(data).commitText(at(data, 'A1'), 'theirs')).data),
+      'their place': (w) => w.outside(changed(SheetCommands(data).insertRows(0, 0, 1)).data),
+      'the page\'s rights': (w) => w.c.readOnly = true,
+    };
+    for (final MapEntry(key: what, value: change) in changes.entries) {
+      testWidgets('while they are what was copied: $what changed', (t) async {
+        final w = SheetWorld(t, data)..clipboardWait = Completer();
+        await w.pump();
+        await cut(w, 'A1:B1');
+        expect(w.json, contains('"a"'), reason: 'the clipboard hasn\'t got them yet');
+        change(w);
+        final before = w.json;
+        await t.pump();
+        w.clipboardWait!.complete();
+        await t.pump();
+        await t.pump();
+        expect(w.json, before);
+        expect(w.clipboard, 'a\tb\r\n');
+        if (what != 'the page\'s rights') expect(w.state.notice, sheetChangedNotice);
+      });
+    }
+
+    testWidgets('that were copied, wherever the selection is by then', (t) async {
+      final w = SheetWorld(t, data)..clipboardWait = Completer();
+      await w.pump();
+      await cut(w, 'A1');
+      await w.click('B2');
+      w.clipboardWait!.complete();
+      await t.pump();
+      await t.pump();
+      expect((w.cell('A1'), w.cell('B2'), w.selected), ('', 'd', 'B2'));
+      await w.key(LogicalKeyboardKey.keyV, ctrl: true);
+      expect(w.cell('B2'), 'a');
+    });
+  });
 
   testWidgets('a cut formula keeps its references, and its reader follows it', (t) async {
     final w = await open(t, numbers);
