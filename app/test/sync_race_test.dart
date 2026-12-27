@@ -20,6 +20,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
+import 'package:noted_mcp/noted_mcp.dart' show NotedToolbox, ToolOutput, aiRunningLockFileName;
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
@@ -2790,6 +2791,97 @@ void main() {
         await recheck();
         expect(asked(), open);
         expect(await entries(), isEmpty);
+      });
+    }
+
+    // Another box's settings say nothing about this one's codes (0249, R-7).
+    for (final on in [true, false]) {
+      test('(f) a code revoked in a version another box holds, then a revert${on ? '' : ', the AI box off'}: it stays revoked on its own box', () async {
+        const code = '3100000000000001', secret = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
+        await start();
+        final codec = modules.codecs.codecFor(aiBoxTypeId)!;
+        Object settings({bool revoked = false}) => {
+          'v': 1,
+          'access': {
+            'codes': [
+              BoxSettingsCode.entry(
+                id: code,
+                role: AiCodeRole.writer,
+                label: 'Chat',
+                hash: aiKeyHash(secret),
+                created: DateTime.utc(2026),
+                box: 'ai',
+                page: id,
+              ),
+            ],
+            if (revoked) 'revoked': [code],
+            'closedWrites': true,
+          },
+        };
+        BoxRecord version(String text, String rev, {bool revoked = false}) {
+          final data = codec.decode(dataWithSettings(doc(text), settings(revoked: revoked)), 1);
+          return BoxRecord.create(
+            id: 'ai',
+            typeId: aiBoxTypeId,
+            dataVersion: codec.dataVersion,
+            bounds: const Bounds(10, 300, 200, 40),
+            data: RawJson.encode(codec.encode(data)),
+            snapshotText: codec.snapshotText(data),
+            rev: rev,
+          );
+        }
+
+        late BoxRecord c;
+        await withCopy(
+          originalAi: AiAccess.open,
+          shape: (p) {
+            c = version('C', 'r-c', revoked: true);
+            return p.insertNode(version('B', 'r-b').withConflict(BoxConflict.other(node: c.toRaw(), at: 5)));
+          },
+        );
+        before = writePage(readPage(before).insertNode(version('mine', 'r-mine')).insertNode(c.withId('sibling')));
+        revert();
+        await nb.checkFile(pathOf(id));
+        await nb.checkFile(copy);
+        List<String?> recorded() => [for (final k in diskBox('ai').conflicts) BoxRecord.tryRead(RawObject.parse(k.node!.text), k.node!)!.rev];
+        expect(recorded().toSet(), {'r-b', 'r-c'});
+        final away = nb.currentId!;
+        await nb.open(id);
+        nb.current!.resolveKeepMine('ai', conflict: diskBox('ai').conflicts.firstWhere((k) => k.inner.isNotEmpty));
+        await nb.flush();
+        await nb.open(away);
+        expect(recorded(), ['r-c']);
+        expect(diskBox('ai').rev, 'r-mine');
+
+        if (!on) modules.setEnabled(aiBoxTypeId, false);
+        revert();
+        await recheck();
+        await recheck();
+        expect(await entries(), isEmpty);
+        // Noted is closed: the server refuses the code.
+        File('${root.path}$sep$aiRunningLockFileName').writeAsStringSync('');
+        File('${root.path}${sep}ai-access.json').writeAsStringSync(
+          jsonEncode({
+            'format': 1,
+            'codes': [
+              {
+                'id': code,
+                'local': true,
+                'approved': '2026-01-02T00:00:00.000Z',
+                'grantedUnder': const AiGrantedUnder(writerPermission: AiWriterPermission.append, closedWrites: true, askBeforeWrite: false).toJson(),
+              },
+            ],
+          }),
+        );
+        Future<ToolOutput> write() => NotedToolbox(root, session: 's', app: 'Test', greetingTimeout: const Duration(milliseconds: 300))
+            .writeBox(boxId: 'ai', code: 'noted_${code}_$secret', mode: 'append', content: 'From the closed server');
+        final settled = File(pathOf(id)).readAsStringSync();
+        final out = await write();
+        expect(out.isError, isTrue, reason: out.text);
+        expect(File(pathOf(id)).readAsStringSync(), settled);
+        expect(recorded(), ['r-c'], reason: 'the version that revokes the code is on its own box');
+        revert();
+        expect((await write()).isError, isFalse, reason: 'the control: the page before the merge grants it');
       });
     }
 

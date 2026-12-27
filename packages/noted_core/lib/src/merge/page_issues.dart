@@ -341,9 +341,18 @@ Set<BoxConflict> _everyRecord(BoxRecord box) {
 /// so what they recorded themselves is still required. When [box] is itself a
 /// settled version, or [disk] records it as another version, the result is the
 /// box [disk] has, with the records that are still open and that it lacks: a
-/// merge then adds those, and never the settled version. While an entry on
-/// [box] can't be read here, only the entries settled as written go.
-BoxRecord? withoutSettledRecords(BoxRecord box, Iterable<BoxConflict> settled, NotedPage disk) {
+/// merge then adds those, and never the settled version. A version another box
+/// of [disk] holds is lacked while this one doesn't hold what it revokes, read
+/// through [codec], the box type's when it may run here: that box's settings
+/// say nothing about this one's (0249). Without one that isn't known for a type
+/// that may hold settings. While an entry on [box] can't be read here, only the
+/// entries settled as written go.
+BoxRecord? withoutSettledRecords(
+  BoxRecord box,
+  Iterable<BoxConflict> settled,
+  NotedPage disk, {
+  BoxCodec<Object?>? codec,
+}) {
   if (!conflictsAllReadable(box)) return withoutConflictRecords(box, {for (final k in settled) k.raw.text});
   final id = box.id;
   final gone = settled.toList();
@@ -371,7 +380,8 @@ BoxRecord? withoutSettledRecords(BoxRecord box, Iterable<BoxConflict> settled, N
   if (!isSettled && (sameBoxVersion(box, on) || !_isThere(box.toRaw(), id, const [], on.conflicts))) return rest;
   final has = _everyRecord(on), lacks = <BoxConflict>[];
   void require(BoxConflict k) {
-    if (_isThere(k.node!, id, disk.nodes, [...has, ...lacks])) {
+    if (_isThere(k.node!, id, [on], [...has, ...lacks]) ||
+        _isThere(k.node!, id, disk.nodes, const []) && _Settled(on, on, codec).holds(_otherOf(k, id))) {
       for (final i in k.inner) {
         if (i.node != null) require(i);
       }
@@ -515,6 +525,10 @@ final class _Settled {
     _settings = r.value;
     return true;
   }
+
+  // Whether the kept version already has what [other] revokes. False when that
+  // isn't known here.
+  bool holds(BoxRecord? other) => restrict(other) && !_changed;
 
   bool get _changed => RawJson.encode(_settings).text != RawJson.encode(_before).text;
 

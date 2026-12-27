@@ -35,6 +35,26 @@ class _Codec extends BoxCodec<String> {
 
 const _plain = _Codec();
 
+// A box whose settings revoke the codes its text names.
+class _Revoking extends _Codec {
+  const _Revoking();
+
+  @override
+  String get typeId => 'noted.note';
+  @override
+  bool get hasBoxSettings => true;
+  @override
+  Object? boxSettings(String data) => {
+    'v': 1,
+    'access': {
+      'revoked': [
+        for (final w in data.split(' '))
+          if (w.startsWith('!')) w,
+      ],
+    },
+  };
+}
+
 CodecRegistry registry() => CodecRegistry()..register(_plain);
 
 BoxRecord box(
@@ -1341,6 +1361,26 @@ void main() {
         expect(withoutSettledRecords(base, [f], page)!.conflicts, [record(c)]);
         // Other bytes are another version.
         expect(recordsStillOpen([fc], recording(mine, '[${foreign('"more":1,').raw.text}]'), const []), isEmpty);
+      });
+
+      test('a version another box holds is asked for until this one holds what it revokes', () {
+        BoxRecord note(String text) => version(text, type: 'noted.note');
+        final n = note('C !1');
+        final from = recording(note('B'), '[${entry(n)}]');
+        BoxRecord? asked(BoxRecord on, BoxCodec<Object?>? codec) =>
+            withoutSettledRecords(from, [record(note('B'))], pageOf([on, n.withId('sibling')]), codec: codec);
+        expect(asked(note('A'), const _Revoking())!.conflicts, [record(n)]);
+        expect(asked(note('A !2'), const _Revoking())!.conflicts, [record(n)]);
+        expect(asked(note('A !2 !1'), const _Revoking()), isNull);
+        expect(asked(n, null), isNull, reason: 'its own version');
+        expect(asked(recording(note('A'), '[${entry(n)}]'), null), isNull, reason: 'recorded on it');
+        // Not known here: no codec, another type's, or data it can't read.
+        expect(asked(note('A !1'), null)!.conflicts, [record(n)]);
+        expect(asked(version('A !1'), _plain)!.conflicts, [record(n)]);
+        final odd = note('A !1').withContent(data: RawJson.encode(1), dataVersion: 1, snapshotText: '', newRev: 'r-odd');
+        expect(asked(odd, const _Revoking())!.conflicts, [record(n)]);
+        // A type without settings has nothing to hold.
+        expect(withoutSettledRecords(copy, [record(b)], pageOf([mine, c.withId('s'), d.withId('t')])), isNull);
       });
     });
   });

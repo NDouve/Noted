@@ -19022,9 +19022,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     NotedPage required(NotedPage of) {
       var redo = e.page;
       if (m.touched.isNotEmpty || m.resolved.isNotEmpty || m.dismissed.isNotEmpty) {
+        final codecs = _mergeCodecs(id, [of, e.page]);
         redo = NotedPage.fromParts(redo.top, redo.meta, [
           for (final n in redo.nodes)
-            if (!m.touched.contains(n.id)) ?_settledOf(m, n, of),
+            if (!m.touched.contains(n.id)) ?_settledOf(m, n, of, codecs),
         ]);
       }
       if (m.headerTouched) {
@@ -19236,11 +19237,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [disk], without what the user settled since the merge (0120): the landed
   // marker they dismissed and the versions they resolved away, [n] itself
   // perhaps ([withoutSettledRecords]). Null when nothing of it is still open.
-  static CanvasNode? _settledOf(_ConsumedCopy m, CanvasNode n, NotedPage disk) {
+  static CanvasNode? _settledOf(_ConsumedCopy m, CanvasNode n, NotedPage disk, CodecRegistry codecs) {
     if (n is! BoxRecord) return n;
     final b = m.dismissed.contains(n.id) && n.landed != null ? n.withoutLanded() : n;
     final r = m.resolved[n.id];
-    return r == null ? b : withoutSettledRecords(b, r, disk);
+    if (r == null) return b;
+    final on = disk.node(n.id);
+    return withoutSettledRecords(b, r, disk, codec: on is BoxRecord ? codecs.codecFor(on.typeId) : null);
   }
 
   // A delete holding page(s) [d] was let go: their marks are decided by the
