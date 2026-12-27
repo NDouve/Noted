@@ -431,6 +431,64 @@ void main() {
     expect(const SheetRefused(SheetRefusalReason.tooLarge, limits).message, 'A Sheet box holds 2 MB of data.');
   });
 
+  group('a fill whose copies alone are over the cap', () {
+    final text = '"\u00e9' * 100;
+    for (final (what, source) in [
+      ('a long text', text),
+      ('a long formula', {'f': '=LEN("${'x' * 200}")+B1'}),
+      ('a styled cell', {'v': text, 's': 0}),
+    ]) {
+      final styles = [
+        {'b': true},
+      ];
+      final down = box([
+        [source],
+        for (var row = 0; row < 198; row++) [null],
+        [null, 'end'],
+      ], styles: styles);
+      final right = box([
+        [source],
+        [for (var column = 0; column < 199; column++) null, 'end'],
+      ], styles: styles);
+      final fills = <(String, SheetData, SheetOutcome Function(SheetCommands))>[
+        ('down', down, (commands) => commands.fillDown(rangeOf(down, 'A1:A200'))),
+        ('right', right, (commands) => commands.fillRight(rangeOf(right, 'A1:GR1'))),
+      ];
+      for (final (way, data, fill) in fills) {
+        test('builds nothing: $what, $way', () {
+          final built = RowChunk.built;
+          expect(
+            refusalOf(fill(SheetCommands(data, limits: const SheetLimits(encodedBytes: 20000)))),
+            SheetRefusalReason.tooLarge,
+          );
+          expect(RowChunk.built - built, 0);
+        });
+
+        test('is made when it fits to the byte: $what, $way', () {
+          final filled = changed(fill(SheetCommands(data))).data;
+          final size = encodedBytes(filled);
+          expect(refusalOf(fill(SheetCommands(data, limits: SheetLimits(encodedBytes: size)))), isNull);
+          expect(
+            refusalOf(fill(SheetCommands(data, limits: SheetLimits(encodedBytes: size - 1)))),
+            SheetRefusalReason.tooLarge,
+          );
+          // Over the cap already, and it doesn't grow.
+          const low = SheetLimits(encodedBytes: 100);
+          expect(fill(SheetCommands(filled, limits: low)), isA<SheetUnchanged>());
+        });
+      }
+    }
+
+    test('is made when the box is over it already and shrinks', () {
+      final data = box([
+        ['short text'],
+        for (var row = 0; row < 50; row++) ['a text that is longer'],
+      ]);
+      final commands = SheetCommands(data, limits: const SheetLimits(encodedBytes: 100));
+      expect(refusalOf(commands.fillDown(rangeOf(data, 'A1:A51'))), isNull);
+    });
+  });
+
   test('a box over the caps can change as long as it doesn\'t grow', () {
     final data = box([
       ['long text', 'b'],

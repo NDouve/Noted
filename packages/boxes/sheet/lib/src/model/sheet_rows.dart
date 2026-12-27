@@ -147,6 +147,12 @@ final class RowChunk {
 
   late final int filled = _sum((row) => row.filled);
 
+  /// For [SheetData.digest].
+  late final int digest = Object.hashAll([
+    for (final (i, row) in rows.indexed)
+      if (row != null) Object.hash(i, Object.hashAll(row._columns), Object.hashAll(row.cells)),
+  ]);
+
   /// The last filled column, or -1.
   late final int lastFilledColumn = rows.fold(-1, (last, row) => math.max(last, row?.lastFilled ?? -1));
 
