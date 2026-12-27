@@ -204,6 +204,33 @@ void main() {
     });
   });
 
+  final firstToAsk = <String, Future<void> Function(Notebook nb, String path)>{
+    'checkFile': (nb, path) => nb.checkFile(path),
+    'the watcher': (nb, path) => nb.watcherLookForTest(path),
+    'filesChanged': (nb, path) => nb.filesChanged([path]),
+  };
+  for (final MapEntry(key: name, value: look) in firstToAsk.entries) {
+    test(
+      '$name is the first to meet the silent drive: nothing blocks, and the change is taken in later',
+      () async {
+        await countingIo(io, () async {
+          final w = await world();
+          await retitle(w.p1, 'Changed elsewhere');
+          driveSilent();
+          io.blocking.clear();
+          await look(w.nb, '$work/${w.p1}.canvas');
+          expect(io.blockingIn(drive), isEmpty);
+          expect(looks, isEmpty);
+          answer(work);
+          await realIoUntil(
+            () => titleOf(w.nb, w.p1) == 'Changed elsewhere',
+            'the change to be taken in',
+          );
+        });
+      },
+    );
+  }
+
   test(
     'a binder file and its copies on a silent drive wait for its answer',
     () async {
@@ -411,19 +438,25 @@ void main() {
     },
   );
 
-  test('a folder that can be used but is silent is watched once it answers', () async {
-    await countingIo(io, () async {
-      final w = await world(watch: true);
-      final notes = await Directory('$drive/Notes').create();
-      silent = (f) => f == notes.path;
-      expect(await w.nb.driveGateForTest.answers(notes.path), isFalse);
-      await w.nb.addStandaloneFolder(notes.path);
-      await idle(w.nb);
-      expect(io.watched, isNot(contains(notes.path)));
-      answer(notes.path);
-      await realIoUntil(() => io.watched.contains(notes.path), 'the folder to be watched');
-    });
-  });
+  test(
+    'a folder that can be used but is silent is watched once it answers',
+    () async {
+      await countingIo(io, () async {
+        final w = await world(watch: true);
+        final notes = await Directory('$drive/Notes').create();
+        silent = (f) => f == notes.path;
+        expect(await w.nb.driveGateForTest.answers(notes.path), isFalse);
+        await w.nb.addStandaloneFolder(notes.path);
+        await idle(w.nb);
+        expect(io.watched, isNot(contains(notes.path)));
+        answer(notes.path);
+        await realIoUntil(
+          () => io.watched.contains(notes.path),
+          'the folder to be watched',
+        );
+      });
+    },
+  );
 
   test('a folder nobody has asked is watched only after it answers', () async {
     await countingIo(io, () async {
@@ -473,6 +506,289 @@ void main() {
       });
     },
   );
+
+  // The questions about the folders in [slow] take so many ms, over the limit of
+  // 60 ms; they are always answered.
+  void slowDrives(Notebook nb, Map<String, int> slow) {
+    nb.driveGateForTest.question = (f) {
+      asked.add(f);
+      final ms = slow[f];
+      return ms == null
+          ? Future.value()
+          : Future<void>.delayed(Duration(milliseconds: ms));
+    };
+  }
+
+  test('a drive that always answers, but late: the tick runs', () async {
+    await countingIo(io, () async {
+      final w = await world();
+      final one = await checksOfOne(w.nb);
+      slowDrives(w.nb, {work: 100});
+      await w.nb.folderTickForTest();
+      expect(checks(), 0);
+      await realIoUntil(() => checks() > 0, 'the tick on the slow drive');
+      await idle(w.nb);
+      expect(checks(), one);
+    });
+  });
+
+  test(
+    'a drive that always answers, but late: checkFile takes the change in',
+    () async {
+      await countingIo(io, () async {
+        final w = await world();
+        await retitle(w.p1, 'Changed elsewhere');
+        slowDrives(w.nb, {work: 100});
+        await w.nb.checkFile('$work/${w.p1}.canvas');
+        await realIoUntil(
+          () => titleOf(w.nb, w.p1) == 'Changed elsewhere',
+          'the change to be taken in',
+        );
+        await idle(w.nb);
+        expect(looks, ['${w.p1}.canvas']);
+      });
+    },
+  );
+
+  test(
+    'a folder that is gone, on a drive that says so late: shown as missing',
+    () async {
+      await countingIo(io, () async {
+        final w = await world();
+        slowDrives(w.nb, {work: 100});
+        await Directory(work).rename('${root.path}/gone');
+        await w.nb.folderTickForTest();
+        expect(w.s.missing, isFalse);
+        await realIoUntil(
+          () => w.nb.binders.single.missing,
+          'the binder to be missing',
+        );
+      });
+    },
+  );
+
+  for (final speeds in [
+    [100, 250],
+    [250, 100],
+    [100, 240, 250],
+    [250, 100, 240],
+  ]) {
+    test(
+      'slow folders ($speeds ms): one folder check, after few questions',
+      () async {
+        await countingIo(io, () async {
+          final w = await world();
+          final folders = [work];
+          for (var i = 1; i < speeds.length; i++) {
+            final f = await Directory('${root.path}/slow$i/Notes')
+                .create(recursive: true);
+            await w.nb.addStandaloneFolder(f.path);
+            folders.add(f.path);
+          }
+          final one = await checksOfOne(w.nb);
+          slowDrives(w.nb, Map.fromIterables(folders, speeds));
+          await w.nb.checkFolders();
+          await realIoUntil(
+            () => checks() > 0,
+            'the check of the slow folders',
+          );
+          await idle(w.nb);
+          expect(checks(), one);
+          for (final f in folders) {
+            expect(
+              asked.where((a) => a == f).length,
+              lessThanOrEqualTo(3),
+              reason: '$f: once, and again only on a machine that stalls',
+            );
+          }
+        });
+      },
+    );
+  }
+
+  test('three folders that always answer late, two thirds of a cycle apart: the ticks keep looking', () async {
+    await countingIo(io, () async {
+      final w = await world();
+      final folders = [work];
+      for (var i = 1; i < 3; i++) {
+        final f = await Directory('${root.path}/slow$i/Notes')
+            .create(recursive: true);
+        await w.nb.addStandaloneFolder(f.path);
+        folders.add(f.path);
+      }
+      await checksOfOne(w.nb);
+      const cycle = 600;
+      slowDrives(w.nb, {for (final f in folders) f: cycle});
+      for (final f in folders) {
+        unawaited(
+          w.nb.driveGateForTest.answers(f),
+        ); // as a look at one file does
+        // no-fixed-wait: the offset between the questions
+        await Future<void>.delayed(const Duration(milliseconds: 2 * cycle ~/ 3));
+      }
+      var runs = 0, before = 0;
+      var longest = Duration.zero;
+      final gap = Stopwatch()..start();
+      while (runs < 6 && gap.elapsed < const Duration(seconds: 10)) {
+        unawaited(w.nb.folderTickForTest());
+        // no-fixed-wait: the time between two ticks
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (checks() == before) continue;
+        before = checks();
+        runs++;
+        if (gap.elapsed > longest) longest = gap.elapsed;
+        gap.reset();
+      }
+      expect(runs, 6, reason: 'folder checks');
+      expect(longest, lessThan(const Duration(milliseconds: 8 * cycle)));
+      for (final f in folders) {
+        expect(asked.where((a) => a == f).length, lessThan(30), reason: f);
+      }
+      setGate(w.nb);
+      await realIoUntil(() => w.nb.checkQueueIdleForTest, 'the last look');
+    });
+  });
+
+  test('a folder that never answers: the watcher and the saves of the others go on, and the ticks when it is removed', () async {
+    await countingIo(io, () async {
+      final w = await world(watch: true);
+      driveSilent();
+      for (var i = 0; i < 3; i++) {
+        await w.nb.folderTickForTest();
+      }
+      final text = writePage(
+        NotedPage.create(
+          PageMeta.create(id: 'ext1', title: 'From elsewhere', order: 7),
+        ),
+      );
+      await File('$pages/ext1.canvas').writeAsString(text, flush: true);
+      await realIoUntil(
+        () => metaOf(w.nb, 'ext1') != null,
+        "the other folder's watcher",
+      );
+      w.nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      await w.nb.flush();
+      expect(
+        readPage(await File('$pages/${w.own}.canvas').readAsString()).nodes,
+        hasLength(1),
+      );
+      io.clear();
+      await w.nb.folderTickForTest();
+      expect(checks(), 0);
+      expect(io.blockingIn(drive), isEmpty);
+      await w.nb.removeBinder(work);
+      await realIoUntil(() => checks() > 0, 'the tick that was put off');
+      expect(open, contains(work), reason: 'it never answered');
+    });
+  });
+
+  test('an inbox on a drive that always answers late is read', () async {
+    await countingIo(io, () async {
+      final w = await world();
+      slowDrives(w.nb, {work: 100});
+      io.blocking.clear();
+      await w.nb.inboxTickForTest();
+      expect(io.blockingIn(work), isEmpty);
+      await realIoUntil(() => io.blockingIn(work).isNotEmpty, 'the inbox');
+    });
+  });
+
+  test('back in front, perhaps from sleep: a kept look asks again what had answered', () async {
+    await countingIo(io, () async {
+      final w = await world();
+      driveSilent();
+      await w.nb.folderTickForTest();
+      final before = asked.where((f) => f == pages).length;
+      expect(asked.where((f) => f == work), hasLength(1));
+      w.nb.lookForMissingBinders();
+      expect(asked.where((f) => f == pages), hasLength(before + 1));
+      expect(asked.where((f) => f == work), hasLength(1));
+      answer(work);
+      await realIoUntil(() => checks() > 0, 'the tick that was put off');
+    });
+  });
+
+  test('ticks that overlap while the folders are asked are one tick, and the next one runs', () async {
+    await countingIo(io, () async {
+      final w = await world();
+      final one = await checksOfOne(w.nb);
+      w.nb.driveGateForTest.limit = const Duration(
+        minutes: 1,
+      ); // in time, however slow this machine
+      driveSilent();
+      final ticks = [for (var i = 0; i < 5; i++) w.nb.folderTickForTest()];
+      answer(work);
+      await Future.wait(ticks);
+      await idle(w.nb);
+      expect(checks(), one);
+      await w.nb.folderTickForTest();
+      expect(checks(), 2 * one);
+    });
+  });
+
+  test(
+    "one silent binder doesn't keep another binder's inbox from being read",
+    () async {
+      await countingIo(io, () async {
+        final w = await world();
+        final other = await Directory('${root.path}/Other').create();
+        final s = await w.nb.addBinder(other.path);
+        await w.nb.refreshInbox(
+          work,
+        ); // read and not tidied yet: a tidy would touch the drive
+        await idle(w.nb);
+        driveSilent();
+        asked.clear();
+        io.blocking.clear();
+        await w.nb.inboxTickForTest();
+        expect(io.blockingIn(drive), isEmpty);
+        expect(
+          io.blockingIn(other.path),
+          isNotEmpty,
+          reason: 'its inbox is looked at',
+        );
+        // One that isn't read isn't asked.
+        await Directory(other.path).rename(awayFrom(other.path));
+        answer(work);
+        await realIoUntil(
+          () => w.nb.driveGateForTest.heardFrom(work),
+          'the drive to answer',
+        );
+        await w.nb.checkFolders();
+        await realIoUntil(() => s.missing, 'the binder to be missing');
+        expect(w.nb.binders.map((b) => b.path), contains(other.path));
+        await idle(w.nb);
+        asked.clear();
+        await w.nb.inboxTickForTest();
+        expect(asked, isNot(contains(other.path)));
+      });
+    },
+  );
+
+  test('a forced look at a binder file that is kept is not replaced by a plain one', () async {
+    await countingIo(io, () async {
+      final w = await world();
+      var taken = 0;
+      w.nb.binderHook = (point, path) async {
+        if (point == 'adopted') taken++;
+      };
+      final file = '$work/$binderFileName';
+      await w.nb.checkBinderFile(file);
+      expect(
+        taken,
+        0,
+        reason: 'a plain look at an unchanged file takes nothing',
+      );
+      driveSilent();
+      await w.nb.checkBinderFile(file, force: true);
+      await w.nb.checkBinderFile(file);
+      expect(taken, 0);
+      answer(work);
+      await realIoUntil(() => taken > 0, 'the forced look');
+      await idle(w.nb);
+      expect(taken, 1);
+    });
+  });
 
   test('a change event of a cloud folder waits for its silent drive', () async {
     final cloud = IcloudWorld();

@@ -6,6 +6,7 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -21,6 +22,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 // New binder takes no name a
 // recovery entry may replay into, and refuses while a recovery file can't be
@@ -744,6 +746,37 @@ void main() {
       expect(again.keptEditsHolds.map((h) => h.path), [theirs.parent.path]);
       expect(files(theirs.parent), [binderFileName]);
       expect(late.existsSync(), isTrue);
+    });
+
+    test('R-1. a pass that runs while an earlier one adds the folder keeps the hold that add sets', () async {
+      final nb = await ready();
+      await nb.discoveryIdle; // the load's own pass
+      final theirs = await arrives(nb, 'Plain');
+      await keep(nb, inBinders(nb, 'Plain'));
+      await nb.recoverNowForTest();
+      // The add of the first pass holds the folder's claim, and waits for recovery.
+      final claimed = Completer<void>(), go = Completer<void>();
+      var roots = 0;
+      nb.binderHook = (p, path) async {
+        if (p == 'job' && !claimed.isCompleted) {
+          unawaited(nb.recoveryStoreForTest!.transaction((tx) => go.future));
+          claimed.complete();
+        } else if (p == 'root-list' && claimed.isCompleted && ++roots == 2) {
+          // The second pass has been through the binders folder: the add ends before it does.
+          go.complete();
+          await realIoUntil(() => nb.keptEditsHolds.isNotEmpty, 'the hold of the first pass');
+        }
+      };
+      unawaited(nb.discoverBinders());
+      await claimed.future;
+      await nb.discoverBinders();
+      expect(roots, greaterThanOrEqualTo(2), reason: 'the second pass ran');
+      expect(nb.keptEditsHolds.map((h) => h.path), [theirs.parent.path]);
+      // A pass that looks at the folder and doesn't find the binder lets it go.
+      nb.binderHook = null;
+      theirs.deleteSync();
+      await nb.discoverBinders();
+      expect(nb.keptEditsHolds, isEmpty);
     });
 
     test('R-1. another binder\'s file arrives and the recovery files are as they were: refused, and the file is left', () async {

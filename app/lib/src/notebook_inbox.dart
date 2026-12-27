@@ -2077,7 +2077,11 @@ extension NotebookInbox on Notebook {
   Future<void> _inboxTidyAll() async {
     for (final b in binders.toList()) {
       if (_disposed) return;
-      if (!b.available || b.missing || b.other != null || _isLocked(b.path)) {
+      if (!b.available ||
+          b.missing ||
+          b.other != null ||
+          _gate.isSilent(b.path) ||
+          _isLocked(b.path)) {
         continue;
       }
       await _inboxTidy(b.path);
