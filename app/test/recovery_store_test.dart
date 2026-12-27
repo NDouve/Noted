@@ -2281,6 +2281,47 @@ void main() {
       expect(files('.tmp'), isEmpty);
     });
 
+    // Two merged copies with the same text, base and location, and a new mark for
+    // both: the first entry has it, the second one's write stopped at its tmp (R-2).
+    Future<({RecoveryEntry a, RecoveryEntry b, RecoveryConsumed newer})> secondMarkInterrupted() async {
+      final newer = RecoveryConsumed(copyTime: mark.copyTime, deleted: {'n1'});
+      final a = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      final b = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: later, freshSlot: true, consumed: mark);
+      expect(await store().writeConsumedMark(a, newer), LandedMarkOutcome.published);
+      final j = jsonDecode(b.file.readAsStringSync()) as Map<String, dynamic>;
+      final micros = DateTime.now().add(const Duration(seconds: 5)).microsecondsSinceEpoch;
+      File('${b.file.path}.$micros-1.tmp').writeAsStringSync(jsonEncode({...j, 'consumed': newer.toJson()}));
+      return (a: a, b: b, newer: newer);
+    }
+
+    test('two entries of one text, the second mark write interrupted: after a restart both have the new mark', () async {
+      final (:a, :b, :newer) = await secondMarkInterrupted();
+      final l = await store().list();
+      expect({for (final e in l.entries) e.gen: e.consumed}, {a.gen: newer, b.gen: newer}, reason: 'the tmp goes to its own generation');
+      expect(files('.tmp'), isEmpty);
+      expect(l.problems, isEmpty);
+    });
+
+    test('two entries of one text, the interrupted write is the first one\'s: it goes to its own generation too', () async {
+      final newer = RecoveryConsumed(copyTime: mark.copyTime, deleted: {'n1'});
+      final a = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true);
+      final b = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: later, freshSlot: true, consumed: newer);
+      final j = jsonDecode(a.file.readAsStringSync()) as Map<String, dynamic>;
+      File('${a.file.path}.1-1.tmp').writeAsStringSync(jsonEncode({...j, 'consumed': newer.toJson()}));
+      final l = await store().list();
+      expect({for (final e in l.entries) e.gen: e.consumed}, {a.gen: newer, b.gen: newer});
+      expect(files('.tmp'), isEmpty);
+    });
+
+    test('a tmp whose own generation has the mark already is still dropped', () async {
+      final (:a, :b, :newer) = await secondMarkInterrupted();
+      expect(await store().writeConsumedMark(b, newer), LandedMarkOutcome.published);
+      final l = await store().list();
+      expect({for (final e in l.entries) e.gen}, {a.gen, b.gen});
+      expect(files('.entry'), hasLength(2));
+      expect(files('.tmp'), isEmpty);
+    });
+
     test('a tmp without the mark the slot has is dropped', () async {
       final s = store();
       await s.write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, consumed: mark);

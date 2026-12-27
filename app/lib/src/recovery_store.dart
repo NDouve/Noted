@@ -1739,13 +1739,6 @@ class RecoveryStore {
         if (at >= 0) {
           final env = _parse(text);
           _checkIdentity(file.substring(0, at), _rawName(env.folder, env.id), env.id, readPage(env.text), env.base);
-          // Another slot of this page and location may already hold exactly
-          // this; the tmp must not be renamed over an older slot then.
-          envs ??= await _envelopes();
-          if (envs.any((e) => e.key == env.key && e.id == env.id && e.text == env.text && e.base == env.base && e.ai == env.ai && e.consumed == env.consumed)) {
-            await f.delete();
-            continue;
-          }
           // The same entry but for its merged-copy mark: a mark write that did not
           // finish. It settles into the slot that holds its generation, wherever
           // that is (a free slot 1 is no reason to start a second file), and only
@@ -1772,6 +1765,15 @@ class RecoveryStore {
             }
           }
           if (markWrite) continue;
+          // Another slot of this page and location may already hold exactly
+          // this; the tmp must not be renamed over an older slot then. Only after
+          // the look for its own generation: another entry of the same text that
+          // got the mark first does not make this one's mark write redundant.
+          envs ??= await _envelopes();
+          if (envs.any((e) => e.key == env.key && e.id == env.id && e.text == env.text && e.base == env.base && e.ai == env.ai && e.consumed == env.consumed)) {
+            await f.delete();
+            continue;
+          }
           // A tmp named for a `_dupN` slot was heading for a fresh slot: it
           // goes only into a free one, never over slot 1 or any entry there.
           final fresh = RegExp(r'_dup\d+\.entry\.').hasMatch(file);
