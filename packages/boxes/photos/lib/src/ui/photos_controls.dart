@@ -61,6 +61,8 @@ class PhotosTextField extends StatelessWidget {
             key: photosTextKey,
             controller: entry.controller,
             focusNode: focus,
+            // What was typed before it had the keyboard stays unselected.
+            selectAllOnFocus: false,
             inputFormatters: [PhotosOneLine(entry.target.most)],
             textInputAction: TextInputAction.done,
             style: NotedTypography.of(context).body,
