@@ -31,6 +31,7 @@ import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/ended_app.dart';
 import 'support/io_trace.dart' show IoTrace, TracingFile;
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
@@ -376,10 +377,7 @@ class _Run {
     n.recoveryStoreForTest!.hook = null;
     nb = null;
     n.dispose();
-    for (final f in entries) {
-      f.deleteSync();
-    }
-    then!.forEach((path, bytes) => File(path).writeAsBytesSync(bytes));
+    await putDiskBack(then!, [rec], nb: n);
     store.failWith = null;
     title = null;
     deleted.remove(a);

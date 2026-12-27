@@ -14,7 +14,8 @@ import 'io_trace.dart';
 Future<void> userMove(FileSystemEntity from, String to, {bool? windows}) =>
     whenFree(() => from.renameSync(to), from: from.path, to: to, windows: windows);
 
-/// Runs [step], a rename of [from] to [to] made by someone else than Noted.
+/// Runs [step], a rename of [from] to [to] made by someone else than Noted (or [what],
+/// said in the failure).
 ///
 /// Windows refuses it (errno 5 or 32) while anything has the file open, or a
 /// file in the folder: also Noted, which reads these files for a moment in its
@@ -28,6 +29,7 @@ Future<void> whenFree(
   void Function() step, {
   required String from,
   required String to,
+  String what = 'the move',
   bool? windows,
 }) async {
   const limit = Duration(seconds: 2);
@@ -49,7 +51,7 @@ Future<void> whenFree(
         final running = [for (final n in Notebook.liveForTest) ?n.inFlightForTest];
         fail(
           'Still refused after ${limit.inSeconds} s: $e\n'
-          '${trace.describe('the move', from, code!, to: to)}\n'
+          '${trace.describe(what, from, code!, to: to)}\n'
           '${trace.opened(from, to)}\n'
           'Notebooks: ${running.isEmpty ? 'nothing in flight' : running.join(' | ')}',
         );
