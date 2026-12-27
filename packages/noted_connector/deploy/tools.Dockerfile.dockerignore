@@ -1,0 +1,14 @@
+# What the build reads, and nothing else of the repository.
+*
+!pubspec.lock
+!packages/noted_core/pubspec.yaml
+!packages/noted_core/lib
+!packages/noted_mcp/pubspec.yaml
+!packages/noted_mcp/lib
+!packages/noted_sync/pubspec.yaml
+!packages/noted_sync/lib
+!packages/noted_auth/pubspec.yaml
+!packages/noted_auth/lib
+!packages/noted_connector/pubspec.yaml
+!packages/noted_connector/lib
+!packages/noted_connector/tool

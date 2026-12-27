@@ -22,11 +22,12 @@ noted_connector --data-dir DIR --binder-root DIR --public-origin ORIGIN [--liste
     Serves the binders in the folder to the AIs the owner allows. ORIGIN is the
     https:// address a proxy or tunnel gives it. It listens on 127.0.0.1:8787
     unless told otherwise.
-noted_connector --data-dir DIR --storage onedrive --public-origin ORIGIN [--onedrive-filing] [--listen ADDRESS] [--port PORT]
+noted_connector --data-dir DIR --storage onedrive --public-origin ORIGIN [--onedrive-filing [--onedrive-filing-account MARK]] [--listen ADDRESS] [--port PORT]
     The same with binders on OneDrive. NOTED_MS_CLIENT_ID is the id of your app
     registration at Microsoft. With --onedrive-filing an AI you allow it to can add
     entries to a binder's Inbox.md on a personal OneDrive; without it nothing on
-    OneDrive is changed.
+    OneDrive is changed. With --onedrive-filing-account it files only while the
+    server uses the account this mark stands for.
 noted_connector init --data-dir DIR
     Makes the data folder and prints the owner key, once.
 noted_connector replace-owner --data-dir DIR
@@ -141,10 +142,12 @@ Future<int> _serve(
 ) async {
   final data = options.remove('data-dir') ?? '', root = options.remove('binder-root');
   final kind = options.remove('storage');
+  final filingFor = options.remove(OneDriveStorage.filingAccountOption.substring(2));
   final origin = _originOf(options.remove('public-origin') ?? '');
   final address = InternetAddress.tryParse(options.remove('listen') ?? '127.0.0.1');
   final port = int.tryParse(options.remove('port') ?? '8787') ?? -1;
   final isOneStorage = root == null ? kind == 'onedrive' : root.isNotEmpty && kind == null;
+  if (filingFor != null && !(isFilingOn && RegExp(r'^[0-9a-f]{64}$').hasMatch(filingFor))) throw const _Usage();
   if (data.isEmpty || !isOneStorage || isFilingOn && root != null || origin == null || address == null || port < 0 || port > 65535 || options.isNotEmpty) {
     throw const _Usage();
   }
@@ -157,6 +160,7 @@ Future<int> _serve(
   final signals = stop == null ? _Signals() : null;
   Connector? connector;
   ConnectorStorage? storage;
+  var filing = 'off';
   try {
     if (!await isLockHeld(folder.path)) {
       throw const DataFolderProblem('The disk of the data folder doesn\'t keep a second noted_connector out. Put the folder on a disk of this computer.');
@@ -172,12 +176,14 @@ Future<int> _serve(
         choices: StoredOneDrive(store),
         receipts: StoredReceipts(store),
         isFilingOn: isFilingOn,
+        filingFor: filingFor,
         clientId: id.isEmpty ? null : id,
         addresses: addresses,
         dial: dial,
       );
       storage = drive;
       await drive.start();
+      if (isFilingOn) filing = drive.canFile ? 'on' : 'on, but not for the account that is chosen';
     }
     connector = await Connector.start(
       files: files,
@@ -190,7 +196,7 @@ Future<int> _serve(
     );
     err
       ..writeln('Data folder: ${folder.path}')
-      ..writeln(binders == null ? 'Binders: on OneDrive, filing to inboxes ${isFilingOn ? 'on' : 'off'}' : 'Binder folder: $binders')
+      ..writeln(binders == null ? 'Binders: on OneDrive, filing to inboxes $filing' : 'Binder folder: $binders')
       ..writeln('Listening on ${address.address} port ${connector.port}. Set up at $origin/setup');
     await (stop ?? signals!.first);
     return 0;

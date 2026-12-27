@@ -16,6 +16,7 @@ import 'server.dart';
 import 'setup.dart';
 import 'storage.dart';
 import 'store.dart';
+import 'web.dart' show maxBodyTime;
 
 /// The whole server over one open data folder. What only the owner or a client's
 /// sign-in may touch stays in [Authority] and [OwnerSessions]: the tools get the
@@ -34,6 +35,7 @@ final class Connector {
     DateTime Function() clock = DateTime.now,
     String address = '127.0.0.1',
     int port = 0,
+    Duration bodyTime = maxBodyTime,
   }) async {
     final authority = Authority(store, metadata ?? ClientMetadata(), clock, origin: origin);
     final sessions = OwnerSessions(store, clock);
@@ -72,6 +74,7 @@ final class Connector {
       problem: problem,
       address: address,
       port: port,
+      bodyTime: bodyTime,
     );
     return Connector._(authority, sessions, files, storage, derivations, endpoint, server);
   }
