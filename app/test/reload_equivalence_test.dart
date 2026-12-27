@@ -1227,7 +1227,7 @@ class _Run {
       await _opVanish();
     } else if (r < 73) {
       name = 'restart';
-      await _opRestart();
+      await _opRestart(mayStay: true);
     } else {
       name = 'trouble';
       await _opTrouble();
@@ -4517,10 +4517,16 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
 
   // ---- restart ----------------------------------------------------------------
 
-  Future<void> _opRestart() async {
+  /// Quits and starts again. An exit the app refuses fails a scenario; with
+  /// [mayStay] (a sequence's own step) the user stays, with the edits on screen.
+  Future<void> _opRestart({bool mayStay = false}) async {
     trace.add('restart');
     _kind = 'restart';
-    await nb.flush();
+    if (!await nb.prepareToExit()) {
+      expect(mayStay, isTrue, reason: 'seed $seed: the app refused to exit. ${_troubleNote()}');
+      trace.add('  exit refused: ${_troubleNote()}');
+      return;
+    }
     _drop();
     nb = _make();
     _spare.add(nb);

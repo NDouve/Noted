@@ -50,6 +50,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/attachment_copy.dart' show attachmentBeforePublishHook;
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessKey, debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
@@ -140,6 +141,7 @@ class _Store extends PageStore {
     bool Function()? stillRedundant,
     CoordinationCheck? expect,
   }) {
+    if (sim.saveFault) throw FileSystemException('injected save fault', pathFor(page.id));
     int? attempt;
     var landed = false;
     void noteLanded() {
@@ -365,6 +367,9 @@ class _Sim {
   /// what excuses a live page that lags a reload. Taken at the live capture, before
   /// quit() and launch() start another life and the reload writes more.
   ({int life, List<OutsideWrite> writes}) liveEvidence() => (life: life, writes: [...outsideWrites]);
+
+  /// While true every page save fails.
+  bool saveFault = false;
 
   // See [_Store.readText].
   Future<void> Function()? beforeReadOnce;
@@ -1011,6 +1016,17 @@ class _Sim {
     await nb.discoveryIdle;
   }
 
+  /// The app refused to exit (nobody answers its question here): the user would
+  /// still have the open page on screen, so an edit that is only there is not
+  /// lost. The life ends all the same, and the sequence stops claiming it.
+  void _exitRefused() {
+    final open = nb.current;
+    final screen = open == null ? '' : writePage(open.page);
+    final kept = [for (final m in untraced(missing)) if (screen.contains(m)) m];
+    kept.forEach(durable.remove);
+    log.add('exit refused, only on screen: ${kept.isEmpty ? 'nothing' : kept.join(' ')}');
+  }
+
   // What each ended life said about its saves (see [troubleNote]).
   final List<String> _endedTroubles = [];
 
@@ -1024,7 +1040,7 @@ class _Sim {
     if (!_launched) return;
     if (flush) {
       try {
-        await nb.flush();
+        if (!await nb.prepareToExit()) _exitRefused();
       } on Object {
         // Whatever it could not save is in recovery.
       }
@@ -3794,6 +3810,47 @@ void main() {
       );
       expect(aside, isNotNull);
       expect(sweepError, isA<FileSystemException>());
+    }, timeout: const Timeout(Duration(minutes: 4)));
+
+    // A quit the app refuses (the edit is saved nowhere) loses nothing: the edit
+    // is on screen. One that was saved stays claimed.
+    test('a refused exit counts the edits on screen as not lost', () async {
+      var done = false;
+      await _sequence(
+        3,
+        setUp: (s) => s.afterStep = (op) async {
+          if (done) return;
+          done = true;
+          final page = s.pageFiles().first;
+          final id = page.path.split(RegExp(r'[\\/]')).last.split('.').first;
+          await s.nb.open(id);
+          final saved = s.marker(), unsaved = s.marker();
+          s.nb.current!.insertBox(s.box(saved));
+          await s.nb.flush();
+          s.claim(saved, 'an app edit of $id');
+          // An entry this window did not write makes the keep refuse.
+          final disk = readPage(s.readText(page)!);
+          await RecoveryStore(Directory('${s.w.root.path}/app/recovery')).write(
+            folder: s.drivePath,
+            page: disk,
+            baseText: writePage(disk),
+            time: DateTime.now(),
+          );
+          await s.nb.refreshRecoveryIndexForTest();
+          s.saveFault = true;
+          s.nb.current!.insertBox(s.box(unsaved));
+          s.claim(unsaved, 'an app edit of $id');
+          await s.quit();
+          s.saveFault = false;
+          expect(s.log.last, 'exit refused, only on screen: $unsaved');
+          expect(s.troubleNote(), contains('last refused keep: the recovery folder holds changes'));
+          expect(s.durable, contains(saved));
+          expect(s.durable, isNot(contains(unsaved)));
+          await s.launch();
+        },
+        plan: const ['appEdit', 'appCheck'],
+      );
+      expect(done, isTrue);
     }, timeout: const Timeout(Duration(minutes: 4)));
 
     // A disposal that hangs fails the seed, naming what is in flight (it used
