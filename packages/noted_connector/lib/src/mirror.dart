@@ -342,7 +342,11 @@ final class FolderMirror {
           _gone = (since: _gone?.since ?? _clock.now(), until: asked);
           freshAt = number;
           // What was in it isn't served any more, now or after a restart.
-          _renew();
+          try {
+            _renew();
+          } on FileSystemException {
+            await _endGone();
+          }
         default:
           if (_listed && engine == _engine && engine.binderCopy != null) {
             _gone = null;
@@ -379,7 +383,23 @@ final class FolderMirror {
   // done, nothing is served as long as the server runs, and each refresh tries again.
   Future<void> _keepRefusal() async {
     if (_stopped || !isRefused || _copies.keepRefusal(key) || _engine == null) return;
+    if (await _copies.giveUp(key)) _dropEngines();
+  }
+
+  // Ends the copies of a folder that is gone when there was no room for a new one, for
+  // which a full disk has room, and starts that one in the room this makes. When they
+  // can't be ended, [_gone] withholds them as long as the server runs, and the next
+  // refresh that hears of it tries again. A read under way asks again meanwhile.
+  Future<void> _endGone() async {
+    if (_stopped) return;
+    _rounds++;
+    _isChanging = true;
     if (!await _copies.giveUp(key)) return;
+    _dropEngines();
+    _renew();
+  }
+
+  void _dropEngines() {
     _engine?.dispose();
     _next?.engine.dispose();
     _engine = null;
