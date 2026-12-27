@@ -212,6 +212,7 @@ void main() {
           unawaited(d.time.pass(const Duration(seconds: 2), () async {}));
           return repaired();
         }, 'the repair in the other folder');
+        await d.nb.runOnChainForTest(() async {}); // it has landed
         // And one that is overdue, which a later check makes.
         File('${at.path}.new')
           ..writeAsStringSync(old)
@@ -221,6 +222,7 @@ void main() {
         d.time.ms += _minute.inMilliseconds;
         await d.nb.checkFolders();
         await untilTrue(repaired, 'the repair at a later check');
+        await d.nb.runOnChainForTest(() async {});
         disk.complete();
         await starts;
         await d.settle();
