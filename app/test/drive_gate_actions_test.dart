@@ -66,12 +66,16 @@ void main() {
   String pathOf(String id) => '$work/$id.canvas';
   NotedPage onDisk(String id) => readPage(File(pathOf(id)).readAsStringSync());
 
-  // The page in its file; the file is briefly absent while it is replaced.
+  // The page in its file; while it is replaced the file is briefly absent, or held
+  // (errno 32 on Windows).
   NotedPage? diskNow(String id) {
     try {
       return onDisk(id);
     } on PathNotFoundException {
       return null;
+    } on FileSystemException catch (e) {
+      if (e.osError?.errorCode == 32) return null;
+      rethrow;
     }
   }
 
