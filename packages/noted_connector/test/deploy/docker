@@ -1,0 +1,373 @@
+#!/bin/sh
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# As much of `docker` as deploy/noted uses, kept in files under $FAKE, for
+# deploy_test.sh. The real one is in deploy_container.sh.
+#
+#   fail       lines "PATTERN|MESSAGE": a call that matches fails with it
+#   fail-at    the number of the call that fails, once
+#   kill       the number of the call before which deploy/noted is killed
+#   kill-after the number of the call after which it is killed
+#   version-server, version-tools   what a build makes: another text, another image
+#   broken     the ids of images whose server doesn't start
+#   look-KIND, probe, busy-port     what the looks, the probe and the port answer
+#   signs-in   the account the person signs in to when the probe asks, else the connector's
+#   account-during, account-after   the account setup is switched to before that, and at the end
+#   look-silent, look-other         the looks fail and say nothing; or end well and say something else
+#
+# It notes in live-copy each copy of a volume that a running container writes to.
+
+set -u
+C=$FAKE/containers V=$FAKE/volumes N=$FAKE/networks I=$FAKE/images
+all="$*"
+
+n=0
+[ ! -f "$FAKE/count" ] || read -r n < "$FAKE/count"
+n=$((n + 1))
+echo $n > "$FAKE/count"
+# A line for each call.
+printf "%s\n" "$(printf "%s" "$all" | tr "\n" " ")" >> "$FAKE/calls"
+if [ -f "$FAKE/kill" ]; then
+  read -r at < "$FAKE/kill"
+  if [ "$n" = "$at" ]; then
+    read -r pid < "$FAKE/pid"
+    kill -9 "$pid"
+    exit 137
+  fi
+fi
+if [ -f "$FAKE/kill-after" ]; then
+  read -r at < "$FAKE/kill-after"
+  [ "$n" != "$at" ] || trap 'read -r pid < "$FAKE/pid"; kill -9 "$pid"' EXIT
+fi
+if [ -f "$FAKE/fail-at" ]; then
+  read -r at < "$FAKE/fail-at"
+  if [ "$n" = "$at" ]; then
+    echo 'Error response from daemon: context deadline exceeded' >&2
+    exit 1
+  fi
+fi
+if [ -f "$FAKE/fail" ]; then
+  while IFS='|' read -r pattern message; do
+    # shellcheck disable=SC2254
+    case $all in $pattern)
+      printf '%s\n' "$message" >&2
+      exit 1
+      ;;
+    esac
+  done < "$FAKE/fail"
+fi
+
+no() {
+  printf 'Error: No such object\n' >&2
+  exit 1
+}
+broken() { [ -f "$FAKE/broken" ] && grep -qxF "$1" "$FAKE/broken"; }
+# The names of the containers on the volume $1; with $2, only of those that run.
+users() {
+  for f in "$C"/*; do
+    [ -f "$f" ] && [ "$(sed -n 5p "$f")" = "$1" ] || continue
+    [ -z "${2:-}" ] || [ "$(sed -n 3p "$f")" = true ] || continue
+    echo "${f##*/}"
+  done
+}
+
+# Sets the fields of the container $1, a name or an id, and its name in `at`.
+read_container() {
+  at=$1
+  if [ ! -f "$C/$at" ]; then
+    at=
+    for f in "$C"/*; do [ ! -f "$f" ] || [ "$(sed -n 7p "$f")" != "$1" ] || at=${f##*/}; done
+    [ -n "$at" ] || no
+  fi
+  {
+    read -r label
+    read -r made
+    read -r running
+    read -r image
+    read -r volume
+    read -r cmd
+    read -r id
+  } < "$C/$at"
+}
+write_container() { printf '%s\n' "$label" "$made" "$running" "$image" "$volume" "$cmd" "$id" > "$C/$1"; }
+
+run() {
+  name='' label='' made='' volume='' mode='' at='' detached='' port=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -d) detached=yes ;;
+      -i | --rm | --init | --read-only) ;;
+      -v)
+        volume=${2%%:*} at=${2#*:} mode=${2##*:}
+        shift
+        ;;
+      --name)
+        name=$2
+        shift
+        ;;
+      -p)
+        port=$2
+        shift
+        ;;
+      --label)
+        case $2 in
+          org.noted.connector.made=*) made=${2#*=} ;;
+          org.noted.connector=*) label=${2#*=} ;;
+        esac
+        shift
+        ;;
+      -*) shift ;;
+      *) break ;;
+    esac
+    shift
+  done
+  image=$1
+  shift
+  # Docker makes a volume that is missing, without a label: then deploy/noted forgot it.
+  if [ -n "$volume" ] && [ ! -d "$V/$volume" ]; then
+    echo "volume $volume wasn't made first" >&2
+    exit 125
+  fi
+  if [ -n "$detached" ]; then
+    if [ -f "$C/$name" ]; then
+      echo "Conflict. The container name \"/$name\" is already in use" >&2
+      exit 125
+    fi
+    running=true cmd=$* id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    ! broken "$image" || running=false
+    if [ -n "$port" ] && [ -f "$FAKE/busy-port" ] && read -r busy < "$FAKE/busy-port" && [ "$port" = "127.0.0.1:$busy:8787" ]; then
+      running=false
+      write_container "$name"
+      echo "Bind for 127.0.0.1:$busy failed: port is already allocated" >&2
+      exit 125
+    fi
+    write_container "$name"
+    return
+  fi
+  data=$V/$volume
+  case "$*" in
+    'init --data-dir /data')
+      [ ! -f "$data/state.v1.jsonl" ] || { echo 'There is a store already.' >&2; exit 1; }
+      echo "owner-key-$n" > "$data/state.v1.jsonl"
+      echo "owner-key-$n"
+      ;;
+    'replace-owner --data-dir /data')
+      echo "owner-key-$n" >> "$data/state.v1.jsonl"
+      echo "owner-key-$n"
+      ;;
+    '/tools/store account '*)
+      [ -f "$data/account" ] || exit 3
+      cat "$data/account"
+      [ ! -f "$data/ended" ] || exit 4
+      ;;
+    '/tools/store forget '*)
+      rm -f "$data/account"
+      echo forgot >> "$data/state.v1.jsonl"
+      ;;
+    '/tools/look '*)
+      [ ! -f "$FAKE/look-silent" ] || exit 1
+      [ ! -f "$FAKE/look-other" ] || { echo "Something else."; exit 0; }
+      if [ -f "$FAKE/look-$2" ]; then
+        cat "$FAKE/look-$2"
+        exit 1
+      fi
+      case $2 in
+        local) echo "The connector answers on this computer, at 127.0.0.1:$3." ;;
+        tunnel) echo 'The tunnel is connected to Cloudflare.' ;;
+        public) echo "The public address leads to the connector, with a valid certificate: $3" ;;
+      esac
+      ;;
+    '/tools/graph_probe '*)
+      # The person has setup and the sign-in, whatever the probe is given.
+      data=$V/$(sed -n 5p "$C/noted")
+      cp "$C/noted" "$FAKE/server-at-probe"
+      signs=$(cat "$FAKE/signs-in" 2> /dev/null || cat "$data/account")
+      [ ! -f "$FAKE/account-during" ] || cp "$FAKE/account-during" "$data/account"
+      case $2 in
+        --account) for=$3 ;;
+        --data-dir) for=$(cat "$data/account") ;;
+        *) for=$signs ;;
+      esac
+      [ "$signs" = "$for" ] || { echo "This isn't the account the connector is signed in to. Nothing was written."; exit 1; }
+      [ ! -f "$FAKE/account-after" ] || cp "$FAKE/account-after" "$data/account"
+      [ -f "$FAKE/probe" ] || exit 1
+      ;;
+    'sh -c '*)
+      # Done for real, in a folder in place of the container's.
+      work=$FAKE/work-$n
+      rm -rf "${work:?}"
+      mkdir -p "$work"
+      case $at in
+        /token*)
+          sh -c "$(printf '%s' "$3" | sed "s|/token/|$data/|g; s|chown [0-9:]*|test -f|")"
+          return
+          ;;
+      esac
+      [ "$mode" != ro ] || [ -z "$(users "$volume" running)" ] || echo "$n" >> "$FAKE/live-copy"
+      cp -Rp "$data" "$work/data"
+      sh -c "$(printf '%s' "$3" | sed "s|/work|$work|g")" || exit 1
+      if [ "$mode" != ro ]; then
+        cp -Rp "$work/data/." "$data"
+      fi
+      ;;
+    *)
+      echo "the fake has no: $*" >&2
+      exit 125
+      ;;
+  esac
+}
+
+# Names $1 as $2. As Docker may, it drops an image that has no name left.
+tag_image() {
+  mkdir -p "$FAKE/tags"
+  echo "$1" > "$FAKE/tags/$(echo "$2" | tr : +)"
+  drop_unnamed
+}
+is_there() {
+  case $1 in
+    sha256:*) [ -f "$I/${1#sha256:}" ] ;;
+    *) [ -f "$FAKE/tags/$(echo "$1" | tr : +)" ] ;;
+  esac
+}
+no_image() {
+  echo "Error response from daemon: No such image: $1" >&2
+  exit 1
+}
+drop_unnamed() {
+  for f in "$I"/*; do
+    [ ! -f "$f" ] || grep -qsx "${f##*/}" "$FAKE/tags"/* || rm "$f"
+  done
+}
+
+build() {
+  while [ $# -gt 1 ]; do
+    case $1 in
+      --iidfile) ids=$2 ;;
+      -t) tag=$2 ;;
+    esac
+    shift
+  done
+  case $tag in
+    noted_connector_tools:*) of=tools ;;
+    *) of=server ;;
+  esac
+  id=sha256:$(cat "$FAKE/version-$of" - << END | cksum | cut -d ' ' -f 1
+$of
+END
+)
+  echo "$id" > "$ids"
+  : > "$I/${id#sha256:}"
+  tag_image "${id#sha256:}" "$tag"
+}
+
+case ${1:-} in
+  version) echo "$(cat "$FAKE/version")" ;;
+  info) echo "$(cat "$FAKE/info")" ;;
+  buildx) echo 'github.com/docker/buildx v0.25.0' ;;
+  build)
+    shift
+    build "$@"
+    ;;
+  run)
+    shift
+    run "$@"
+    ;;
+  exec)
+    read_container "$2"
+    [ "$running" = true ] && [ ! -f "$FAKE/silent" ]
+    ;;
+  logs) echo 'The last words of the server.' ;;
+  start)
+    read_container "$2"
+    ! broken "$image" || { echo 'no start' >&2; exit 1; }
+    running=true
+    write_container "$at"
+    ;;
+  stop)
+    # `stop -t 30 NAME`
+    read_container "$4"
+    running=false
+    write_container "$at"
+    ;;
+  rm)
+    read_container "$3"
+    rm -f "$C/${at:?}"
+    ;;
+  container)
+    if [ "$2" = ls ]; then
+      for f in "$C"/*; do [ ! -f "$f" ] || echo "${f##*/}"; done
+      exit 0
+    fi
+    read_container "$5"
+    case $4 in
+      '{{.Id}} {{.State.Running}} '*) echo "$id $running $label" ;;
+      *Config.Cmd*) echo "[$cmd]" ;;
+      *connector.made*) echo "$made" ;;
+      *Labels*) echo "$label" ;;
+      *Running*) echo "$running" ;;
+      *Status*) if [ "$running" = true ]; then echo running; else echo exited; fi ;;
+    esac
+    ;;
+  volume)
+    case $2 in
+      create)
+        mkdir -p "$V/$7"
+        echo "${6#*=}" > "$V/$7.label"
+        ;;
+      rm)
+        [ -d "$V/$3" ] || no
+        if [ -n "$(users "$3")" ]; then
+          echo "Error response from daemon: remove $3: volume is in use" >&2
+          exit 1
+        fi
+        rm -rf "${V:?}/${3:?}"
+        rm -f "$V/$3.label"
+        ;;
+      inspect)
+        [ -d "$V/$5" ] || no
+        case $4 in
+          *Driver*) if [ -f "$V/$5.driver" ]; then cat "$V/$5.driver"; else echo 'local 0'; fi ;;
+          *) cat "$V/$5.label" ;;
+        esac
+        ;;
+      ls)
+        for f in "$V"/*.label; do
+          [ ! -f "$f" ] || { [ $# = 5 ] && [ "label=org.noted.connector=$(cat "$f")" != "$5" ]; } || basename "$f" .label
+        done
+        ;;
+    esac
+    ;;
+  network)
+    case $2 in
+      create) echo "${6#*=}" > "$N/$7" ;;
+      rm) rm "$N/$3" ;;
+      inspect) [ -f "$N/$5" ] && cat "$N/$5" || no ;;
+      ls) for f in "$N"/*; do [ ! -f "$f" ] || echo "${f##*/}"; done ;;
+    esac
+    ;;
+  image)
+    case $2 in
+      inspect) is_there "$5" || no_image "$5" ;;
+      tag)
+        is_there "$3" || no_image "$3"
+        tag_image "${3#sha256:}" "$4"
+        ;;
+      rm)
+        is_there "$3" || no_image "$3"
+        case $3 in
+          sha256:*) rm "$I/${3#sha256:}" ;;
+          *)
+            rm "$FAKE/tags/$(echo "$3" | tr : +)"
+            drop_unnamed
+            ;;
+        esac
+        ;;
+    esac
+    ;;
+  *)
+    echo "the fake has no: $all" >&2
+    exit 125
+    ;;
+esac
