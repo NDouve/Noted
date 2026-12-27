@@ -20,6 +20,18 @@ import 'support/fake_cloud_folder_channel.dart';
 import 'support/icloud_world.dart';
 import 'support/scripted_coordinator.dart';
 
+// Says when the next turn at a folder is asked for.
+class _AskedLocks extends FolderLocks {
+  Completer<void>? next;
+
+  @override
+  Future<T> run<T>(Directory folder, Future<T> Function() job) {
+    next?.complete();
+    next = null;
+    return super.run(folder, job);
+  }
+}
+
 void main() {
   late IcloudWorld w;
   late FakeCloudFolderChannel channel;
@@ -37,6 +49,35 @@ void main() {
   String h16(String s) => contentHash(b(s)).substring(0, 16);
   List<String> temps() => [for (final n in w.names()) if (n.contains('.noted-version-')) n];
   String text(String relative) => File(w.path(relative)).readAsStringSync();
+
+  // The flake it is for: a teardown deleted the folder a landing still wrote to.
+  test('the end of a test waits for the landing under way', () async {
+    final own = IcloudWorld();
+    await own.init();
+    final locks = own.locks = _AskedLocks();
+    final f = await own.picked();
+    final file = own.write('p1.canvas', 'current');
+    own.channel.addVersion(file.path, b('theirs'));
+    final copied = Completer<void>();
+    final go = Completer<void>();
+    f.landingStep = (step, path) async {
+      if (step != 'copied') return;
+      copied.complete();
+      await go.future;
+    };
+    final landing = f.landVersions([file.path]);
+    await copied.future;
+    final asked = locks.next = Completer<void>();
+    var ended = false;
+    final ending = own.dispose().whenComplete(() => ended = true);
+    await Future.any([asked.future, ending]);
+    expect(ended, isFalse, reason: 'the landing is still under way');
+    expect(own.root.existsSync(), isTrue);
+    go.complete();
+    await ending;
+    await landing;
+    expect(own.root.existsSync(), isFalse);
+  });
 
   group('landing a version (R5.8)', () {
     test('it is copied to a temp in the target\'s folder, published by its hash, verified, then resolved', () async {

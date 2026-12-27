@@ -16,7 +16,6 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_save.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 
 // Page and box links open in Noted (the notebook host behind
@@ -72,10 +71,7 @@ void main() {
   late Notebook nb;
 
   Future<void> settle(WidgetTester t) async {
-    for (var i = 0; i < 6; i++) {
-      await t.pump(const Duration(milliseconds: 100));
-      await t.runAsync(() => realIoPause(30));
-    }
+    await settleIdle(t, [nb]);
   }
 
   Future<void> start(WidgetTester t) async {
@@ -127,10 +123,7 @@ void main() {
   Future<void> drive(WidgetTester t, Future<Object?> Function() job) async {
     var done = false;
     unawaited(job().whenComplete(() => done = true));
-    for (var i = 0; i < 100 && !done; i++) {
-      await t.pump(const Duration(milliseconds: 50));
-      await t.runAsync(() => realIoPause(30));
-    }
+    await pumpUntil(t, () => done, 'the job to end');
     await settle(t);
   }
 
@@ -138,10 +131,7 @@ void main() {
     final messenger = ScaffoldMessenger.of(t.element(find.byType(Scaffold).first));
     bool? done;
     unawaited(openNotedLink(href, messenger: messenger).then((v) => done = v));
-    for (var i = 0; i < 100 && done == null; i++) {
-      await t.pump(const Duration(milliseconds: 50));
-      await t.runAsync(() => realIoPause(30));
-    }
+    await pumpUntil(t, () => done != null, 'the link to be answered');
     await settle(t);
     return done!;
   }

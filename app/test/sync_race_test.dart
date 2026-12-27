@@ -2081,6 +2081,27 @@ void main() {
       expect(await entries(), hasLength(1));
     }, timeout: const Timeout(Duration(minutes: 1)));
 
+    // A round of the mark's own timer can still hold the page (busy) after
+    // the write a test counts, or start right after a re-check freed it; a
+    // move then is refused, as it should be, and a file changed under a redo
+    // that is still running leaves a second merged copy, with a re-check of its
+    // own. Waits until neither is so.
+    Future<void> settled() => until(
+      () => nb.stuckStateForTest(id).startsWith('busy=null ') && !(nb.inFlightForTest ?? '').contains('recoverPending'),
+      'no re-check round to hold the page',
+    );
+
+    // The one extra round of an unparked mark: counted, and over. The mark is
+    // parked again (no re-check is armed then), and a due pass makes no fifth.
+    Future<void> extraRound(int Function() writes) async {
+      await until(() => writes() == 4, 'the one extra round');
+      await until(() => nb.stuckStateForTest(id).contains(' parked=true unparked=true'), 'the mark to be parked again');
+      await settled();
+      await recheck();
+      await settled();
+      expect(writes(), 4, reason: 'no fifth round');
+    }
+
     // The page's file is a chosen one with another name; a change of that file
     // unparks the mark, a file of the page's canonical name elsewhere doesn't.
     for (final elsewhere in [false, true]) {
@@ -2117,25 +2138,19 @@ void main() {
           await foreign(chosen);
         }
         await recheck();
-        await Future<void>.delayed(const Duration(milliseconds: 500));
+        if (!elsewhere) await extraRound(() => writes);
+        // no-fixed-wait: a negative check: no round starts for the other file.
+        if (elsewhere) await Future<void>.delayed(const Duration(milliseconds: 500));
         expect(writes, elsewhere ? 3 : 4);
         await foreign(chosen);
         await recheck();
         // The page's own file now changes: one more round, once per mark.
-        expect(writes, 4);
+        await extraRound(() => writes);
         await foreign(chosen);
         await recheck();
         expect(writes, 4, reason: 'once per mark');
       }, timeout: const Timeout(Duration(minutes: 1)));
     }
-
-    // A round of the mark's own timer can still hold the page (busy) after
-    // the write a test counts, or start right after a re-check freed it; a
-    // move then is refused, as it should be. Waits until neither is so.
-    Future<void> settled() => until(
-      () => nb.stuckStateForTest(id).startsWith('busy=null ') && !(nb.inFlightForTest ?? '').contains('recoverPending'),
-      'no re-check round to hold the page',
-    );
 
     // Parks the mark: sync puts the old file back at every re-check, wherever
     // the page's file is at that moment. [writes] counts the rounds.
@@ -2166,8 +2181,7 @@ void main() {
       revert(); // someone else's change
       await nb.checkFile('${dir.path.replaceAll(r'\', '/')}/$other.canvas');
       await recheck();
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      expect(writes(), 4);
+      await extraRound(writes);
     }, skip: !Platform.isWindows, timeout: const Timeout(Duration(minutes: 1)));
 
     test('(e) the event of the redo\'s own write does not unpark; a foreign change does, once', () async {
@@ -2178,8 +2192,7 @@ void main() {
       expect(writes(), 3, reason: 'no extra round on our own write');
       await foreign(pathOf(id));
       await recheck();
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      expect(writes(), 4);
+      await extraRound(writes);
       await foreign(pathOf(id));
       await recheck();
       await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -2247,8 +2260,7 @@ void main() {
       await nb.checkFileInChainForTest(pathOf(id)); // a save's check sees it first
       await nb.checkFile(pathOf(id)); // the watcher's job reads a match with what is known
       await recheck();
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      expect(writes(), 4);
+      await extraRound(writes);
       await foreign(pathOf(id));
       await recheck();
       await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -2261,8 +2273,7 @@ void main() {
       await nb.setAiAccess(id, AiAccess.open); // a closed page: _updateClosedPageNow
       await nb.checkFile(pathOf(id));
       await recheck();
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      expect(writes(), 4);
+      await extraRound(writes);
       await foreign(pathOf(id));
       await recheck();
       await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -2279,8 +2290,7 @@ void main() {
       expect(writes(), 3, reason: 'the old folder is not the page\'s file now');
       await foreign('${extraDir.path}$sep$id.canvas');
       await recheck();
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      expect(writes(), 4);
+      await extraRound(writes);
       await foreign('${extraDir.path}$sep$id.canvas');
       await recheck();
       await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -2291,9 +2301,7 @@ void main() {
       final writes = await park();
       await foreign(pathOf(id));
       await recheck();
-      await until(() async => writes() == 4, 'the one extra round');
-      expect(writes(), 4, reason: 'the one extra round');
-      await settled();
+      await extraRound(writes);
       final extraDir = await Directory('${root.path}${sep}extra').create();
       expect(await nb.moveToFolder(id, extraDir.path), isTrue);
       await nb.checkFile(pathOf(id));
