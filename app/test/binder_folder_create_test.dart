@@ -22,6 +22,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, de
 
 import 'support/notebook_folder.dart';
 import 'support/same_path.dart';
+import 'support/user_move.dart';
 
 // Folder-claim split (i): on a phone or tablet New binder takes no name a
 // recovery entry may replay into, and refuses while a recovery file can't be
@@ -168,7 +169,7 @@ void main() {
       final tmpName = last(Directory(recDir('c1')).listSync().whereType<File>().single.path);
       expect(tmpName, matches(RegExp(r'\.entry\.\d+-\d+\.tmp$')));
       // The app container changes.
-      docs('c1').parent.renameSync(docs('c2').parent.path);
+      await userMove(docs('c1').parent, docs('c2').parent.path);
       await container('c2');
       final tmp = File('${recDir('c2')}$sep$tmpName');
       final release = hold(tmp);
@@ -524,8 +525,8 @@ void main() {
       await nb.load();
       final other = await keep(nb, inBinders(nb, 'Other'));
       final work = await keep(nb, inBinders(nb, 'Work'));
-      other.renameSync('${other.parent.path}$sep${stemOf(other)}-conflict-abcdef12.entry');
-      work.renameSync('${work.parent.path}$sep${stemOf(work)}-recovered-0badf00d.entry');
+      await userMove(other, '${other.parent.path}$sep${stemOf(other)}-conflict-abcdef12.entry');
+      await userMove(work, '${work.parent.path}$sep${stemOf(work)}-recovered-0badf00d.entry');
       expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain');
       expect(last((await nb.createBinder(name: 'Work')).path), 'Work 2');
     });
@@ -576,7 +577,7 @@ void main() {
       final other = await keep(nb, inBinders(nb, 'Other'));
       other.renameSync('${other.path}.12-ab-cd.cas-old');
       final copy = await keep(nb, oldContainer('Third'), asOldApp: true);
-      copy.renameSync('${copy.parent.path}$sep${stemOf(copy)}-conflict-abcdef12.entry');
+      await userMove(copy, '${copy.parent.path}$sep${stemOf(copy)}-conflict-abcdef12.entry');
       File('$rec${sep}torn.entry.1-1.tmp').writeAsStringSync('{ torn');
       File('$rec${sep}bad.entry').writeAsBytesSync([0x7b, 0xff]);
       final before = snapshot(rec);

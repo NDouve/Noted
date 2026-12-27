@@ -17,6 +17,7 @@ import 'support/same_path.dart';
 import 'support/stop_store.dart';
 import 'support/test_clock.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 /// How the stopped save ends.
 enum End { returns, fails, killed, changedElsewhere }
@@ -159,13 +160,13 @@ void main() {
       recovery = null;
     }
 
-    void back() {
-      if (away.existsSync() && !w.pages.existsSync()) away.renameSync(w.pages.path);
+    Future<void> back() async {
+      if (away.existsSync() && !w.pages.existsSync()) await userMove(away, w.pages.path);
       attempt('back', nb.checkFolders());
     }
 
     // One step; false when it can't be done now.
-    bool step(String s) {
+    Future<bool> step(String s) async {
       final c = nb.current;
       final open = c != null && c.page.id == id && !c.readOnly;
       switch (s.split(' ')) {
@@ -201,10 +202,10 @@ void main() {
         case ['recovery', 'answers'] when recovery != null:
           answer();
         case ['folder', 'away'] when w.pages.existsSync() && !away.existsSync():
-          w.pages.renameSync(away.path);
+          await userMove(w.pages, away.path);
           attempt('away', nb.checkFolders());
         case ['folder', 'back'] when away.existsSync() && !w.pages.existsSync():
-          back();
+          await back();
         default:
           return false;
       }
@@ -224,7 +225,7 @@ void main() {
         return;
       }
       look();
-      if (step(s)) told.add(s);
+      if (await step(s)) told.add(s);
       look();
     }
 
@@ -255,7 +256,7 @@ void main() {
 
     // Long enough for the last edits to be kept, also by a recovery that comes back.
     answer();
-    if (away.existsSync()) back();
+    if (away.existsSync()) await back();
     await realIoUntil(() => !nb.recoveryStoreForTest!.hasAbandonedJob, 'recovery to answer');
     await forward(nb, const Duration(seconds: 70));
     look();
@@ -498,7 +499,7 @@ void main() {
         File(b).writeAsBytesSync(bytes);
       }
       if (then.startsWith('moved elsewhere')) {
-        page.renameSync('${to.path}/$id.canvas');
+        await userMove(page, '${to.path}/$id.canvas');
         w.onMake = watch;
       } else if (then != 'killed') {
         store.failWith = accessDenied();

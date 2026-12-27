@@ -23,6 +23,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 /// Runs every call's body at once.
 class _PassThrough implements StorageCoordinator {
@@ -245,7 +246,7 @@ void main() {
     final a = await nb.createPage();
     final sub = await nb.createPage(parentId: a);
     await nb.flush();
-    File('${pages.path}/$sub.canvas').renameSync('${extra.path}/$sub.canvas');
+    await userMove(File('${pages.path}/$sub.canvas'), '${extra.path}/$sub.canvas');
     await nb.checkFile('${pages.path}/$sub.canvas');
     await nb.checkFile('${extra.path}/$sub.canvas');
     Directory('${pages.path}/$a.assets').createSync();

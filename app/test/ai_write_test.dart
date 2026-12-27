@@ -28,6 +28,7 @@ import 'support/real_io.dart' show realIoScale;
 
 import 'support/same_path.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied, until;
+import 'support/user_move.dart';
 
 /// A box type that takes AI writes: `{"by": code id|null, "text": text}`.
 class _Codec extends BoxCodec<Map<String, Object?>> {
@@ -3773,7 +3774,7 @@ void main() {
         controller.insertBox(box('bz', text: 'mine'));
         t.store.failWrites = const FileSystemException('denied');
         final moved = Directory('${root.path}/rec-away');
-        recDir().renameSync(moved.path);
+        await userMove(recDir(), moved.path);
         File(recDir().path).writeAsStringSync('in the way');
 
         await t.nb.addHeldAiWrite(h.gen);
@@ -3781,7 +3782,7 @@ void main() {
         expect(identical(t.nb.current, controller), isTrue, reason: 'the page was not reopened');
         expect(t.nb.current!.page.node('bz'), isNotNull, reason: 'the unsaved edit is still there');
         File(recDir().path).deleteSync();
-        moved.renameSync(recDir().path);
+        await userMove(moved, recDir().path);
         t.store.failWrites = null;
         await replay(t.nb);
         expect(t.nb.heldAiWrites, hasLength(1), reason: 'the entry stays held');
@@ -6461,9 +6462,7 @@ void main() {
       expectError(first, AiLinkCode.saveFailed, aiPublicationUnsureText);
       expect(states(), ['started'], reason: 'never landed on an unconfirmed publication');
       // Sync renames the older page over the publication.
-      File('${fileOf(t.a).path}.older')
-        ..writeAsStringSync(before)
-        ..renameSync(fileOf(t.a).path);
+      await userMove(File('${fileOf(t.a).path}.older')..writeAsStringSync(before), fileOf(t.a).path);
       expectLanded(await append(t.nb, t.code));
       expect(copies(savedText(t.a)), 1, reason: 'the append is in the file again, once');
     });
@@ -6516,9 +6515,7 @@ void main() {
             reason: 'the copy is in recovery',
           );
           expect(t.nb.consumedCopiesForTest.keys.toSet(), marked, reason: 'and has no mark yet');
-          File('${fileOf(t.a).path}.older')
-            ..writeAsStringSync(before)
-            ..renameSync(fileOf(t.a).path);
+          await userMove(File('${fileOf(t.a).path}.older')..writeAsStringSync(before), fileOf(t.a).path);
           retried.complete(append(t.nb, t.code));
           await retried.future;
         };
@@ -6571,9 +6568,7 @@ void main() {
       test('V-3: closed page: sync puts the older page back after a conflict copy was merged, $what', () async {
         final t = await page(true);
         final before = fileOf(t.a).readAsStringSync();
-        void older() => File('${fileOf(t.a).path}.older')
-          ..writeAsStringSync(before)
-          ..renameSync(fileOf(t.a).path);
+        Future<void> older() => userMove(File('${fileOf(t.a).path}.older')..writeAsStringSync(before), fileOf(t.a).path);
         // The first append is published and can't be confirmed.
         late String published;
         addTearDown(() {
@@ -6613,7 +6608,7 @@ void main() {
         await t.nb.checkFile(copy.path);
         expect(copy.existsSync(), isFalse);
         expect(t.nb.consumedCopiesForTest, hasLength(1), reason: 'merged and marked');
-        older();
+        await older();
 
         final second = await append(t.nb, t.code);
         if (holds == 'nothing') {
@@ -6950,13 +6945,14 @@ void main() {
       await nb.createPage();
       expectLanded(await append(nb, code));
       final log = appLog().readAsStringSync();
-      final gone = pages.renameSync('${root.path}/elsewhere');
+      final gone = Directory('${root.path}/elsewhere');
+      await userMove(pages, gone.path);
       await nb.checkFolders();
       final r = await append(nb, code);
       expect(r, isA<AiLinkError>());
       expect((r as AiLinkError).code, isNot(AiLinkCode.saveFailed));
       expect(appLog().readAsStringSync(), log);
-      gone.renameSync(pages.path);
+      await userMove(gone, pages.path);
       expect(entry.allMatches(savedBox(a).snapshotText), hasLength(1));
     });
 

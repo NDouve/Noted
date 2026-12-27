@@ -12,6 +12,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -253,7 +254,7 @@ void main() {
       await nb.flush();
       final moved = Directory('${root.path}/Elsewhere-away');
 
-      await extra.rename(moved.path);
+      await userMove(extra, moved.path);
       await nb.checkFolders();
 
       final f = nb.standaloneFolders.single;
@@ -293,7 +294,7 @@ void main() {
       final x = await nb.createPage(folderPath: extra.path);
       await nb.flush();
       final moved = Directory('${root.path}/Elsewhere-away');
-      await extra.rename(moved.path);
+      await userMove(extra, moved.path);
       await nb.checkFolders();
 
       // Someone else adds a box to the page file meanwhile.
@@ -337,7 +338,7 @@ void main() {
       await nb.flush();
       final moved = Directory('${root.path}/Elsewhere-away');
 
-      await extra.rename(moved.path);
+      await userMove(extra, moved.path);
       await until(() => !nb.standaloneFolders.single.available);
       expect(nb.tree[x], isNull);
       expect(nb.current!.readOnly, isTrue);
@@ -365,7 +366,7 @@ void main() {
         await nb.load();
         x = await nb.createPage(folderPath: extra.path);
         await nb.flush();
-        await extra.rename('${root.path}/Elsewhere-away');
+        await userMove(extra, '${root.path}/Elsewhere-away');
         await nb.checkFolders();
       });
       await tester.pumpWidget(MaterialApp(home: Home(notebook: nb)));
@@ -376,7 +377,7 @@ void main() {
       expect(nb.currentId, x);
       await tester.pumpWidget(const SizedBox());
       await tester.runAsync(() async {
-        await Directory('${root.path}/Elsewhere-away').rename(extra.path);
+        await userMove(Directory('${root.path}/Elsewhere-away'), extra.path);
         await cleanUp();
       });
     });

@@ -25,6 +25,7 @@ import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
 import 'support/same_path.dart';
 import 'support/settle_saves.dart';
+import 'support/user_move.dart';
 
 // The drive of the file at [path] does not answer until [answer].
 base class _NoAnswer extends IOOverrides {
@@ -519,7 +520,7 @@ void main() {
       final away = '${root.path}${sep}away';
       await shown(tester, () async {
         if (open) await nb.open(a);
-        dir.renameSync(away);
+        await userMove(dir, away);
         if (seen) await nb.checkFolders();
       });
       await give(tester, TitleNotice(pageId: a, theirs: theirs, ours: 'Mine'));
@@ -533,7 +534,7 @@ void main() {
       }
       expect(dir.existsSync(), isFalse);
       await shown(tester, () async {
-        Directory(away).renameSync(dir.path);
+        await userMove(Directory(away), dir.path);
         await nb.checkFolders();
       });
       await useMine(tester);

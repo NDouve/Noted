@@ -6,6 +6,7 @@
 // in another folder; the copy is listed as another version. Nothing is written,
 // renamed or deleted for it.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/same_path.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 void main() {
   late TroubleWorld w;
@@ -55,7 +57,7 @@ void main() {
   Future<Notebook> restarted({
     List<String> binders = const [],
     List<String> folders = const [],
-    void Function()? then,
+    FutureOr<void> Function()? then,
   }) async {
     final first = w.make();
     await first.load();
@@ -69,7 +71,7 @@ void main() {
     }
     await first.flush();
     w.crash(first);
-    then?.call();
+    await then?.call();
     final nb = w.make();
     await nb.load();
     return nb;
@@ -189,14 +191,14 @@ void main() {
     late File own, copy;
     final nb = await restarted(
       folders: ['f1'],
-      then: () {
+      then: () async {
         own = put('f1', '$id.canvas', 'own');
         copy = put('pages', copyName, 'copy');
-        Directory(at('f1')).renameSync(at('away'));
+        await userMove(Directory(at('f1')), at('away'));
       },
     );
     expect(nb.pageTitleOf(id), 'copy');
-    Directory(at('away')).renameSync(at('f1'));
+    await userMove(Directory(at('away')), at('f1'));
     await nb.checkFolders();
     shownFromOwn(nb, own, [copy]);
   });
@@ -436,21 +438,21 @@ void main() {
           if (two) second = put('pages', '$id-LAPTOP.canvas', 'second');
         }
 
-        void leave() => Directory(at('own')).renameSync(at('away'));
+        Future<void> leave() => userMove(Directory(at('own')), at('away'));
         final said = <String>[];
         w.onMake = (nb) => nb.attachmentNotices.listen(said.add);
         final nb = await restarted(
           binders: [if (kind == 'binder') 'own'],
           folders: ['f1', if (kind == 'folder') 'own'],
-          then: () {
+          then: () async {
             lay();
-            if (!live) leave();
+            if (!live) await leave();
           },
         );
         final copies = [copy, ?second];
         if (live) {
           shownFromOwn(nb, own, copies);
-          leave();
+          await leave();
           await nb.checkFolders();
           await nb.checkFolders();
           for (final c in copies) {
@@ -490,7 +492,7 @@ void main() {
 
         // Back while the copy is open: that stays, and nothing else is claimed.
         said.clear();
-        Directory(at('away')).renameSync(at('own'));
+        await userMove(Directory(at('away')), at('own'));
         await nb.checkFolders();
         await nb.checkFolders();
         expect(nb.currentId, id);
@@ -523,13 +525,13 @@ void main() {
         put('pages', copyName, 'copy');
       },
     );
-    Directory(at('f1')).renameSync(at('away'));
+    await userMove(Directory(at('f1')), at('away'));
     // The watcher may name the file before the folder is seen to be gone.
     await nb.checkFile(own.path);
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), isNull);
     File('${at('away')}/$id.canvas').deleteSync();
-    Directory(at('away')).renameSync(at('f1'));
+    await userMove(Directory(at('away')), at('f1'));
     await nb.checkFolders();
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), 'copy');
@@ -557,7 +559,7 @@ void main() {
           await nb.open(nb.tree.roots.firstWhere((r) => r.id != id).id);
         }
         expect(nb.pageTitleOf(id), 'shown', reason: 'set-up');
-        Directory(at('f1')).renameSync(at('away'));
+        await userMove(Directory(at('f1')), at('away'));
         if (gone) await nb.checkFile(shown.path);
         await nb.checkFolders();
         await nb.checkFolders();
@@ -617,7 +619,7 @@ void main() {
     own.writeAsStringSync('{"damaged');
     await nb.checkFile(own.path);
     expect(nb.otherVersion(row(nb, copy))!.title, 'own');
-    Directory(at('f1')).renameSync(at('away'));
+    await userMove(Directory(at('f1')), at('away'));
     await nb.checkFolders();
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), isNull);
@@ -628,7 +630,7 @@ void main() {
     await nb.openOtherVersion(row(nb, copy));
     await nb.open(nb.tree.roots.firstWhere((r) => r.id != id).id);
     // Back, and still damaged: what the user opened stays.
-    Directory(at('away')).renameSync(at('f1'));
+    await userMove(Directory(at('away')), at('f1'));
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), 'copy');
     own.writeAsStringSync(text('own'));

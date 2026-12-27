@@ -14,6 +14,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
 import 'support/same_path.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -76,7 +77,7 @@ void main() {
     final end = DateTime.now().add(const Duration(seconds: 5));
     while (true) {
       try {
-        from.renameSync(to);
+        await userMove(from, to);
         return;
       } on FileSystemException {
         if (DateTime.now().isAfter(end)) rethrow;
