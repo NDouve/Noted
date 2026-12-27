@@ -24,6 +24,8 @@ Future<PlanWorld> _open(WidgetTester t, [PlanData? data]) async {
   return w;
 }
 
+const Key _lostKey = ValueKey('typed-text-notice');
+
 /// What is under way when an event comes.
 enum _Open { drag, number, name, label }
 
@@ -217,6 +219,21 @@ void main() {
         expect(_placeOf(w.saved), const PlanPoint(4, 2));
       });
 
+      if (what == _Open.label) {
+        testWidgets('the same label changed elsewhere in the frame of Enter: both versions are kept', (t) async {
+          final w = await _open(t);
+          await _begin(w, what);
+          final other = (PlanCommands(w.saved).changeSymbol('chair', label: 'Theirs') as PlanChanged).data;
+          w.outside(other);
+          await t.testTextInput.receiveAction(TextInputAction.done);
+          await w.settle();
+          expect(_labelOf(w.saved), 'Armchair');
+          expect(w.record!.conflicts.single.node!.text, contains('Theirs'));
+          w.plan.select(['chair']);
+          expect(w.plan.textOf(const SymbolLabel('chair')), 'Armchair');
+        });
+      }
+
       testWidgets('an outside change that takes the item away, with a ${what.name} open', (t) async {
         final w = await _open(t);
         final mouse = await _begin(w, what);
@@ -227,9 +244,49 @@ void main() {
         await w.settle();
         expect(w.saved, other);
         expect(w.plan.text, isNull);
-        expect(find.byKey(planNoticeKey), findsOneWidget);
+        final isName = what == _Open.name || what == _Open.label;
+        expect(find.byKey(isName ? _lostKey : planNoticeKey), findsOneWidget);
+        if (isName) expect(find.text(what == _Open.name ? 'Kitchen' : 'Armchair'), findsOneWidget);
         expect(w.plan.selection.isEmpty, isTrue);
       });
+
+      if (what == _Open.name || what == _Open.label) {
+        final typed = what == _Open.name ? 'Kitchen' : 'Armchair';
+        for (final how in ['Enter', 'the host\'s commit', 'the box taken off the screen', 'a frame and the box taken off the screen']) {
+          testWidgets('the item deleted elsewhere, then $how: the ${what.name} is in a notice that stays', (t) async {
+            final w = await _open(t);
+            await _begin(w, what);
+            final other = planOf(walls: [wall('s', 1, 1, 5, 1)]);
+            w.outside(other);
+            switch (how) {
+              case 'Enter':
+                await t.testTextInput.receiveAction(TextInputAction.done);
+              case 'the host\'s commit':
+                w.c.commitOpenEditors();
+              default:
+                if (how.startsWith('a frame')) await w.settle();
+                w.c.commitOpenEditors();
+                w.c.leaveFocusView();
+            }
+            await w.settle();
+            await t.pump(const Duration(minutes: 5));
+            expect((find.byKey(_lostKey).evaluate().length, find.text(typed).evaluate().length), (1, 1));
+            expect(w.saved, other);
+            expect(t.takeException(), isNull);
+          });
+        }
+
+        testWidgets('refused when the host commits it: the ${what.name} is in a notice that stays', (t) async {
+          final w = await _open(t);
+          await _begin(w, what);
+          final layer = what == _Open.name ? PlanLayer.structure : PlanLayer.furniture;
+          w.outside((PlanCommands(w.saved).setLayer(layer, locked: true) as PlanChanged).data);
+          w.c.commitOpenEditors();
+          await w.settle();
+          await t.pump(const Duration(minutes: 5));
+          expect((find.byKey(_lostKey).evaluate().length, find.text(typed).evaluate().length), (1, 1));
+        });
+      }
 
       testWidgets('the box deleted by sync, with a ${what.name} open', (t) async {
         final w = await _open(t);

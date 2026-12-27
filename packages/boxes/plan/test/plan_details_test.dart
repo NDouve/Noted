@@ -890,6 +890,23 @@ void main() {
       expect(t.takeException(), isNull);
     });
 
+    testWidgets('keeps a number typed for a wall when the plan is changed elsewhere, also in the frame of Enter', (t) async {
+      for (final sameFrame in [false, true]) {
+        final w = await _open(t, data: _named, select: ['s']);
+        await _type(w, 'length', '7');
+        w.outside((edit(_named).renameRoom('r', 'Theirs') as PlanChanged).data);
+        if (!sameFrame) await w.settle();
+        await _enter(w);
+        if (sameFrame) {
+          expect((_shown(w, 'length'), (w.saved['s']! as PlanWall).length), ('7', 4), reason: 'kept, and said');
+          expect(find.byKey(planNoticeKey), findsOneWidget);
+          await _enter(w);
+        }
+        expect(((w.saved['s']! as PlanWall).length, w.saved.rooms.single.name), (7, 'Theirs'));
+        await t.pumpWidget(const SizedBox());
+      }
+    });
+
     testWidgets('keeps what is typed while the app is away', (t) async {
       final w = await _open(t, select: ['s']);
       await _type(w, 'length', '7');

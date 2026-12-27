@@ -167,6 +167,7 @@ final class ActivePlan extends ChangeNotifier {
     PlanDetails? details,
     this._pencilOnly,
     this._onAnnounce,
+    this._onTextLost,
     this._choosePage,
     this._files,
     this.picture,
@@ -191,6 +192,10 @@ final class ActivePlan extends ChangeNotifier {
   final CanvasController _canvas;
   final ValueListenable<bool>? _pencilOnly;
   final void Function(String words)? _onAnnounce;
+
+  // Told of a name that can't be written, and why: its field goes, and has the
+  // only copy.
+  final void Function(String why, String typed)? _onTextLost;
   final Future<LinkablePage?> Function()? _choosePage;
 
   // Null where the page keeps no files.
@@ -364,6 +369,7 @@ final class ActivePlan extends ChangeNotifier {
   // The plan changed under the user.
   void _loaded(PlanData data) {
     final wasBusy = input.isBusy, wasAsking = input.isAskingPage;
+    final old = this.data;
     _take(data);
     input.reset();
     var dropped = wasAsking
@@ -371,9 +377,14 @@ final class ActivePlan extends ChangeNotifier {
         : wasBusy
         ? 'The plan changed, so what you were drawing was dropped.'
         : null;
-    if (_text case final entry? when entry.isNumber || !_isThere(entry.target) || !_isShown(entry)) {
+    if (_text case final entry? when !_outlives(entry, old) || !_isThere(entry.target) || !_isShown(entry)) {
+      final typed = _typedName(entry);
       _endText();
-      dropped = 'The plan changed, so what you were typing was dropped.';
+      if (typed == null) {
+        dropped = 'The plan changed, so what you were typing was dropped.';
+      } else {
+        _onTextLost?.call('What you typed isn\'t saved. ${_goneWhy(entry.target)}', typed);
+      }
     }
     if (dropped != null) _say(PlanNotice(dropped));
     _tell();
@@ -409,22 +420,27 @@ final class ActivePlan extends ChangeNotifier {
     _writing = true;
     try {
       _notice = null;
+      var from = data;
       switch (_live.check(_canvas, boxId, data)) {
         case LiveState.blocked:
           input.reset();
           refuse('This plan can\'t be changed now.');
           return null;
         case LiveState.changed:
+          final before = isText && _text != null ? textOf(_text!.target) : null;
           _loaded(_live.outside!);
-          // A name is for the one item, if that is still there.
+          // A name is for the one item, if that is still there. When it was named
+          // elsewhere too, the edit is one of the plan before: the canvas merges
+          // it, and both are kept.
           if (!isText || _text == null) {
-            if (_notice == null) _say(const PlanNotice('The plan changed. Try again.'));
+            if (_notice == null && !isText) _say(const PlanNotice('The plan changed. Try again.'));
             return null;
           }
+          if (textOf(_text!.target) == before) from = data;
         case LiveState.same:
           break;
       }
-      final outcome = change(PlanCommands(data));
+      final outcome = change(PlanCommands(from));
       switch (outcome) {
         case PlanRefused():
           _refused(outcome);
@@ -1631,6 +1647,25 @@ final class ActivePlan extends ChangeNotifier {
         _ => true,
       };
 
+  // Whether [entry] stays open over a change elsewhere to the plan [old]: a name
+  // does, and a number for an item that the change left as it was.
+  bool _outlives(PlanTextEntry entry, PlanData old) => switch (entry.target) {
+    WallLength(:final id) || ItemNumber(:final id) => old[id] == data[id],
+    _ => !entry.isNumber,
+  };
+
+  // What was typed in [entry] for a name, if anything.
+  String? _typedName(PlanTextEntry entry) {
+    final typed = entry.controller.text;
+    return entry.isNumber || typed == entry.start || typed.trim().isEmpty ? null : typed;
+  }
+
+  static String _goneWhy(PlanTextTarget target) => switch (target) {
+    RoomName() => 'The room was deleted elsewhere.',
+    SymbolLabel() => 'The symbol was deleted elsewhere.',
+    _ => 'The plan changed elsewhere.',
+  };
+
   bool _isThere(PlanTextTarget target) => switch (target) {
     NewRoomName(:final inside) => switch (_scene.faceAt(inside)) {
       null => false,
@@ -1687,6 +1722,11 @@ final class ActivePlan extends ChangeNotifier {
     // A change elsewhere may have dropped it.
     if (!identical(_text, entry)) return _text == null;
     if (isForced || (outcome != null && outcome is! PlanRefused)) {
+      if (outcome is PlanRefused?) {
+        final typed = _typedName(entry);
+        final why = outcome?.message ?? 'This plan can\'t be changed now.';
+        if (typed != null) _onTextLost?.call('What you typed isn\'t saved. $why', typed);
+      }
       dropText();
     } else if (entry.isInPanel && outcome is PlanRefused) {
       // Said at the field, not over the drawing.
