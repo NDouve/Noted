@@ -9,17 +9,21 @@
 //
 //   at-hold      the write reached `beforeClosedHold` (before it takes the lock)
 //   at-replace   it reached `beforeClosedReplace` (holding the lock)
+//   at-published it published the page and has not checked it yet (with
+//                `pause-published` only)
 //   send:N       it sent a write to the link (the Nth send)
 //   result:JSON  {"error": bool, "text": "..."}, then the process exits
 //
-// With `pause-hold` or `pause-replace` the write waits at that point for a
-// line on standard input.
+// With `pause-hold`, `pause-replace` or `pause-published` the write waits at
+// that point for a line on standard input. `pause-published` makes the write
+// through a `ClosedAccess`, which has that seam: nothing is sent to the link.
 //
-//   closed_write_child.dart <data dir> <box id> <code> <mode> <content> [pause-hold] [pause-replace]
+//   closed_write_child.dart <data dir> <box id> <code> <mode> <content> [pause-hold] [pause-replace] [pause-published]
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
 Future<void> main(List<String> args) async {
@@ -35,6 +39,20 @@ Future<void> main(List<String> args) async {
   Future<void> hook(String name, bool pause) async {
     await say(name);
     if (pause) await input.moveNext();
+  }
+
+  if (args.contains('pause-published')) {
+    final access = ClosedAccess(
+      data,
+      app: 'closed write child',
+      holdLimit: const Duration(seconds: 60),
+      beforeHold: (_) => hook('at-hold', pauseHold),
+      beforeReplace: (_) => hook('at-replace', pauseReplace),
+    )..beforeAsideDelete = (_) => hook('at-published', true);
+    final r = await access.write(token: args[2], boxId: args[1], mode: AiLinkMode.values.byName(args[3]), content: args[4]);
+    final e = r.response;
+    await say('result:${jsonEncode({'error': e is! AiLinkWritten, 'text': e is AiLinkError ? linkErrorOutput(e).text : ''})}');
+    exit(0);
   }
 
   final toolbox = NotedToolbox(

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -342,6 +343,46 @@ void main() {
       await nb.revokeBinderSteward(binderPath, parseAiToken(a)!.id);
       final b = await connect('B');
       return (b, boxes);
+    }
+
+    // The user sets Read while the page is being published.
+    for (final apply in [false, true]) {
+      for (final lowered in [true, false]) {
+        test('${apply ? 'Apply to existing boxes' : 'reassign'}: ${lowered ? 'Read set while it is published stays the level confirmed here' : 'the level is confirmed here'}', () async {
+          final String box, code;
+          if (apply) {
+            code = await connect('A');
+            final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+            nb.current!.insertBox(note);
+            box = note.id;
+            await nb.setStewardDefaultLevel(binderPath, StewardLevel.write);
+          } else {
+            final (b, boxes) = await orphaned();
+            (code, box) = (b, boxes.flow);
+          }
+          await nb.flush();
+          final id = parseAiToken(code)!.id;
+          final hit = (await nb.aiFindStewardCode(id))!;
+          final ref = StewardRef(id: hit.boundId, held: {id}, live: {id});
+          StewardLevel confirmed() => service.store.confirmedStewardLevel(ref, binderId: hit.binderId, page: p1, box: box);
+
+          final publishing = Completer<void>(), go = Completer<void>();
+          gates.singleWhere((g) => g.pathFor(p1).startsWith(binderPath)).beforeReplaceOnce = () {
+            publishing.complete();
+            return go.future;
+          };
+          final Future<int> done = apply
+              ? nb.applyStewardDefaultLevel(binderPath)
+              : nb.reassignStewardOrphans(binderPath, page: p1, box: box).then((r) => r.assigned);
+          await Future.any([publishing.future, done.then((n) => fail('nothing was published ($n)'))]);
+          final set = lowered ? nb.setStewardLevel(box, id, StewardLevel.read) : Future<void>.value();
+          expect(confirmed(), StewardLevel.read, reason: 'not published yet');
+          go.complete();
+          expect(await done, 1);
+          await set;
+          expect(confirmed(), lowered ? StewardLevel.read : apply ? StewardLevel.write : StewardLevel.organize);
+        });
+      }
     }
 
     test('it skips conflicted, unknown-version and busy boxes with their reasons and a rerun picks them up', () async {

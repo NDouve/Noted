@@ -19,6 +19,7 @@ import 'support/counting_io.dart';
 import 'support/icloud_world.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 
 void main() {
   late Directory root;
@@ -815,7 +816,7 @@ void main() {
         'the event to ask the drive',
       );
       await idle(nb);
-      expect(io.blocking.where((p) => p == page.path), isEmpty);
+      expect(io.blocking.where(isAt(page.path)), isEmpty);
       answer(cloud.drive.path);
       await realIoUntil(
         () => metaOf(nb, 'ext1') != null,

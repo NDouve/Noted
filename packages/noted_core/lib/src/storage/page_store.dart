@@ -51,7 +51,11 @@ final class ConflictCopyPage extends PageEntry {
 
 /// A file that couldn't be read. The store never overwrites it.
 final class UnreadablePage extends PageEntry {
-  const UnreadablePage(super.path, this.reason, {this.refused});
+  const UnreadablePage(super.path, this.reason, {this.refused, this.duplicateOf});
+
+  /// A readable file that holds the page id [id] of another file.
+  const UnreadablePage.duplicate(String path, String id, {String? reason})
+    : this(path, reason ?? 'duplicate page id $id', duplicateOf: id);
 
   final String reason;
 
@@ -59,6 +63,10 @@ final class UnreadablePage extends PageEntry {
   /// ([DuplicatePageFieldException.headers], maybe none); null for a file that
   /// can't be read for another reason. The pages under it are held by them.
   final List<PageMeta>? refused;
+
+  /// The page id that the file shares with another one, if that is why it is
+  /// listed. What a row is follows from this, never from the words of [reason].
+  final String? duplicateOf;
 }
 
 /// Page files in one local folder, one `<pageId>.canvas` file per page.
@@ -291,7 +299,7 @@ class PageStore {
         continue;
       }
       if (_paths.containsKey(page.id)) {
-        entries.add(UnreadablePage(path, 'duplicate page id ${page.id}'));
+        entries.add(UnreadablePage.duplicate(path, page.id));
         continue;
       }
       _paths[page.id] = path;
@@ -461,6 +469,10 @@ class PageStore {
   /// authority withdrawn meanwhile, 0229, 0239): false
   /// publishes nothing and returns false, as a taken name does; the caller asks
   /// it again to tell the two apart.
+  ///
+  /// Throws [PublicationUnconfirmed] when the page may have been published and
+  /// another file is there now: not to be written again, under this name or
+  /// another.
   Future<bool> saveNew(
     NotedPage page, {
     Future<void> Function()? beforePublish,
@@ -500,8 +512,12 @@ class PageStore {
       // The guard is asked inside the coordinated body, right before the OS
       // call, so a coordination wait can't outlive the authority.
       published = stillAllowed == null
-          ? await publishExclusive(tmp, path, expect: expect)
-          : await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed, expect: expect) == ExclusivePublish.published;
+          ? await publishNew(tmp, path, expect: expect)
+          : switch (await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed, expect: expect)) {
+              ExclusivePublish.published => true,
+              ExclusivePublish.exists || ExclusivePublish.refused => false,
+              ExclusivePublish.unknown => throw PublicationUnconfirmed(path),
+            };
     } catch (_) {
       if (await tmp.exists()) await tmp.delete();
       rethrow;
@@ -704,7 +720,8 @@ class PageStore {
   /// Moves the page's file to [to]'s folder under the same file name, with
   /// [moveExclusive]: it never replaces a file and never deletes one, and it
   /// never reads the file. The source's path and adoption are dropped on
-  /// [MoveOutcome.moved], and [to] then reads and writes the page at the new
+  /// [MoveOutcome.moved] and [MoveOutcome.unknown] (the page is not at the
+  /// source any more), and [to] then reads and writes the page at the new
   /// path; an adoption [to] holds for this page that names another file is
   /// dropped (the moved file is not adopted there, a scan ranks it). Other
   /// outcomes change nothing. Throws as [moveExclusive] does, and a
@@ -716,7 +733,7 @@ class PageStore {
     final from = _pathFor(pageId);
     final target = '${to.directory.path}${Platform.pathSeparator}${_name(from)}';
     final outcome = await moveExclusive(from, target, beforeOsCall: beforeOsCall, expect: expect);
-    if (outcome == MoveOutcome.moved) {
+    if (outcome == MoveOutcome.moved || outcome == MoveOutcome.unknown) {
       _paths.remove(pageId);
       _adopted.remove(pageId);
       to._paths[pageId] = target;

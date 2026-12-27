@@ -419,11 +419,12 @@ class _NoteEditorState extends State<_NoteEditor>
   };
 
   // A change was committed over [before], the page's data until then.
-  void _sessionChange(RawJson? before, TransactionSource source) {
+  // [isOver]: the page has a step for it already ([CanvasController.recordEditOver]).
+  void _sessionChange(RawJson? before, TransactionSource source, {required bool isOver}) {
     final own = _own;
     final now = _own = _pageData();
-    if (widget.options.pageUndo == null) return;
-    if (before == null || now == null || identical(now, before) || before != own) {
+    if (widget.options.pageUndo == null && !isOver) return;
+    if (isOver || before == null || now == null || identical(now, before) || before != own) {
       // Refused, or made over a change from outside: undoing it would take that
       // change back too (0204).
       _dropSession();
@@ -770,7 +771,31 @@ class _NoteEditorState extends State<_NoteEditor>
         ? c.canRedo && !c.hasOpenEditorCommits
         : c.canUndo || (start != null && !sameNoteDocument(start, _shown));
     if (!can) return false;
-    redo ? c.redo() : c.undo();
+    if (redo) {
+      c.redo();
+      return true;
+    }
+    // The session's end records what this editor could still redo.
+    if (widget.options.pageUndo != null) {
+      c.undo();
+      return true;
+    }
+    // This editor goes with the page's step: what it can redo comes after that.
+    final own = _editor!.undoManager;
+    BoxRecord? redone;
+    var steps = 0;
+    while (own.redoStack.isNonEmpty) {
+      own.redo();
+      steps++;
+    }
+    if (steps > 0) {
+      final box = c.page.node(widget.box.boxId);
+      if (box is BoxRecord) redone = box;
+    }
+    for (; steps > 0; steps--) {
+      own.undo();
+    }
+    c.undo(redone: redone);
     return true;
   }
 
@@ -819,6 +844,13 @@ class _NoteEditorState extends State<_NoteEditor>
       options: widget.options,
     );
     _editor = editor;
+    final o = widget.options;
+    if (o.copyHandler == null && o.lockSignal == null && !o.privateInput) {
+      editor.drafts = () {
+        final canvas = mounted ? context.findAncestorStateOfType<PageCanvasState>()?.controller : null;
+        return canvas == null ? null : (canvas: canvas, boxId: widget.box.boxId);
+      };
+    }
     _lightDoc = null;
     _scroll = EditorScrollController(editorState: editor, shrinkWrap: true);
     _formulas = TableFormulas(editor);
@@ -1038,8 +1070,19 @@ class _NoteEditorState extends State<_NoteEditor>
     final next = NoteData({..._shown.document, ...doc});
     _shown = next;
     final before = _pageData();
+    final canvas = mounted ? context.findAncestorStateOfType<PageCanvasState>()?.controller : null;
+    final was = canvas?.page.node(widget.box.boxId);
     widget.box.commit(next);
-    _sessionChange(before, options.resolvedSource);
+    final isEdit = options.resolvedSource != TransactionSource.none;
+    final page = _editor!.drafts?.call();
+    // An encrypted box's note has no drafts: its measurements are no edits either.
+    if (page == null && !isEdit && !identical(canvas?.page.node(widget.box.boxId), was)) {
+      canvas?.committedView(widget.box.boxId);
+    }
+    // Made over an outside change this note isn't built with yet: the page undoes
+    // it with a step of its own.
+    final isOver = page != null && page.canvas.recordEditOver(page.boxId, isEdit: isEdit);
+    _sessionChange(before, options.resolvedSource, isOver: isOver);
     // Find on page: the highlights follow what was typed.
     if (widget.box.find.value != null) _findChanged();
     // The light view shows the editor's document.

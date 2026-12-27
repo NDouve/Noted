@@ -38,7 +38,11 @@ final class BinderUnreadable extends BinderRead {
   final String reason;
 }
 
-/// Why [BinderStore.update] wrote nothing.
+/// The [BinderRefused.reason] of [BinderRefusal.unconfirmed].
+const String binderUnconfirmedText =
+    'The change may have been saved, but the binder file changed meanwhile. Check the binder before trying again';
+
+/// Why [BinderStore.update] wrote nothing, or can't say that it wrote.
 enum BinderRefusal {
   /// The binder file is not there.
   gone,
@@ -65,6 +69,12 @@ enum BinderRefusal {
   /// The caller's `stillAllowed` said no at the publish (the steward's code
   /// was withdrawn while the write waited). Not tried again.
   denied,
+
+  /// The change was published by one of the tries, and the file doesn't hold
+  /// it as published now, or can't be read: it may have been saved (another
+  /// device may have it). Never told as "not saved"; the caller reads the file
+  /// again.
+  unconfirmed,
 }
 
 // Thrown by [BinderStore.update]'s move-aside check when the caller's
@@ -159,6 +169,14 @@ final class BinderDelta {
   final Set<String> filedProposalIds = <String>{};
 }
 
+// What one [BinderStore.update] did so far: the files kept, and the text a try
+// published without being able to confirm it.
+final class _UpdateRun {
+  final List<String> kept = [];
+  String? published;
+  List<int>? from; // what [published] was put over
+}
+
 /// The result of [BinderStore.update].
 sealed class BinderUpdate {
   const BinderUpdate(this.kept);
@@ -178,7 +196,8 @@ final class BinderUpdated extends BinderUpdate {
   final bool wrote;
 }
 
-/// Nothing was written. [reason] is a sentence for the user.
+/// Nothing was written, or, for [BinderRefusal.unconfirmed], the change may have
+/// been. [reason] is a sentence for the user.
 final class BinderRefused extends BinderUpdate {
   const BinderRefused(this.kind, this.reason, {List<String> kept = const []}) : super(kept);
 
@@ -335,6 +354,13 @@ class BinderStore {
   ///   again; a replacement that appeared while the file was set aside is left
   ///   as it is and the set-aside copy kept (listed in `kept`).
   ///
+  /// A change that was published is never applied again: if the file can't be
+  /// confirmed to hold it, what is there may be newer. The file is read once
+  /// more, and unless it holds the change as published the answer is
+  /// [BinderRefusal.unconfirmed].
+  ///
+  /// Of the files kept with equal contents one stays ([dropEqualKept]).
+  ///
   /// Temporary files are never deleted here; see [removeTemps].
   ///
   /// [stillAllowed], when given, is asked once, synchronously, right before the
@@ -360,7 +386,67 @@ class BinderStore {
   }) async {
     final id = d.binderId;
     if (id == null) throw ArgumentError('the delta has no binder id');
-    final kept = <String>[];
+    final run = _UpdateRun();
+    var r = await _update(
+      d,
+      id,
+      run,
+      stillAllowed: stillAllowed,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: beforePublish,
+      beforeRestore: beforeRestore,
+    );
+    if (run.published != null && r is BinderRefused) r = await _lookAgain(run, d.expect);
+    await dropEqualKept(run.kept, expect: d.expect);
+    return r;
+  }
+
+  // The answer of a [run] that published its change and then ended in a refusal.
+  Future<BinderUpdate> _lookAgain(_UpdateRun run, CoordinationCheck? expect) async {
+    try {
+      final r = await readStored(file.path);
+      if (r is StoredBytes) {
+        final text = utf8.decode(r.bytes);
+        if (text == run.published) {
+          await _dropReplaced(run, r.bytes, expect);
+          return BinderUpdated(Binder.parse(text), text, wrote: true, kept: run.kept);
+        }
+      }
+    } on Exception {
+      // Not known.
+    }
+    return BinderRefused(BinderRefusal.unconfirmed, binderUnconfirmedText, kept: run.kept);
+  }
+
+  // The file holds what [run] published ([now]) after all: the kept copy of the
+  // file it was put over goes, as it does when that is confirmed at once.
+  Future<void> _dropReplaced(_UpdateRun run, List<int> now, CoordinationCheck? expect) async {
+    final from = run.from;
+    if (from == null) return;
+    for (final path in List.of(run.kept)) {
+      try {
+        final r = await deleteFileIfMatches(path, bytes: from, stillRedundant: () => _holds(file.path, now), expect: expect);
+        if (r.outcome == DeleteOutcome.changed) continue;
+        run.kept.remove(path);
+        run.kept.addAll([?r.keptPath, ...r.alsoKept]);
+      } on FileSystemException {
+        // Kept, and listed.
+      }
+    }
+  }
+
+  Future<BinderUpdate> _update(
+    BinderDelta d,
+    String id,
+    _UpdateRun run, {
+    required bool Function()? stillAllowed,
+    required void Function()? beforeMoveAside,
+    required void Function()? afterRead,
+    required void Function()? beforePublish,
+    required void Function()? beforeRestore,
+  }) async {
+    final kept = run.kept;
     BinderRefused last = BinderRefused(
       BinderRefusal.keepsChanging,
       'The binder file keeps changing',
@@ -463,6 +549,7 @@ class BinderStore {
       }
       // U5. Replace.
       final ReplaceResult r;
+      var tried = false; // whether the publish was
       try {
         r = await replaceIfUnchanged(
           tmp,
@@ -481,7 +568,10 @@ class BinderStore {
                 }
               : beforeMoveAside,
           afterRead: afterRead,
-          beforePublish: beforePublish,
+          beforePublish: () {
+            beforePublish?.call();
+            tried = true;
+          },
           beforeRestore: beforeRestore,
           beforeFinalCheck: beforeFinalCheck,
           afterFinalRead: afterFinalRead,
@@ -496,6 +586,12 @@ class BinderStore {
         // by another program", and not tried again here (C2).
         return BinderRefused(BinderRefusal.inUse, 'The folder is busy; try again', kept: kept);
       } on FileSystemException catch (e) {
+        // A failed publish may have put the file there, and another one is there
+        // now: in doubt, as below.
+        if (tried && e is! PublishNotInstalled && !_notFound(f.path) && !_holds(f.path, bytes)) {
+          run.published = written;
+          return last;
+        }
         if (!_isWritable(f.path)) {
           return BinderRefused(BinderRefusal.readOnly, 'The binder file is read-only', kept: kept);
         }
@@ -505,7 +601,8 @@ class BinderStore {
       }
       // A refusal by [stillAllowed] first: the file is as it was (or, when the
       // original couldn't be put back, kept), and it is not a change to retry.
-      if (r.refused) {
+      // Kept after a try that may have landed: in doubt, as below.
+      if (r.refused && !(r.mayBeInstalled && r.keptPath != null)) {
         if (r.keptPath != null) kept.add(r.keptPath!);
         kept.addAll(r.alsoKept);
         return BinderRefused(BinderRefusal.denied, 'This change is no longer allowed', kept: kept);
@@ -528,10 +625,25 @@ class BinderStore {
             'The binder file keeps changing',
             kept: kept,
           );
-        // publishedUnconfirmed is only for page files (`.canvas`): unreachable.
-        case ReplaceOutcome.changedKept || ReplaceOutcome.supersededKept || ReplaceOutcome.publishedUnconfirmed:
+        case ReplaceOutcome.publishedUnconfirmed:
+          // The temporary file became the binder file, whatever is there now:
+          // no further try. [update] answers from what the file holds.
+          run.published = written;
+          run.from = bytes;
+          final path = tmp.path;
+          d.temps.removeWhere((t) => t.path == path);
           if (r.keptPath != null) kept.add(r.keptPath!);
           kept.addAll(r.alsoKept);
+          return last;
+        case ReplaceOutcome.changedKept || ReplaceOutcome.supersededKept:
+          if (r.keptPath != null) kept.add(r.keptPath!);
+          kept.addAll(r.alsoKept);
+          if (r.mayBeInstalled) {
+            // A try that failed may have put the change there: in doubt, as above.
+            run.published = written;
+            run.from = bytes;
+            return last;
+          }
           last = BinderRefused(
             BinderRefusal.keepsChanging,
             'The binder file keeps changing',
@@ -689,7 +801,8 @@ class BinderStore {
   /// nothing, is rethrown as it is, and the temporary file is deleted by its
   /// bytes.
   /// [expect] is the caller's coordination check (t2c): a no is a [StorageBusy]
-  /// with nothing published.
+  /// with nothing published. Throws [PublicationUnconfirmed] when the file may
+  /// have been published and another is there now.
   ///
   /// With [createFolder] false (host only) a missing folder is never made: it
   /// throws a [FileSystemException], so a folder that vanished is not re-made.
@@ -744,7 +857,7 @@ class BinderStore {
       }
 
       try {
-        published = await publishExclusive(
+        published = await publishNew(
           tmp,
           file.path,
           beforeOsCall: hook == null && stillAllowed == null ? null : lastCheck,
@@ -771,6 +884,9 @@ class BinderStore {
       }
       return BinderCreated.created;
     } on FileSystemException {
+      await _deleteQuiet(tmp, bytes);
+      rethrow;
+    } on PublicationUnconfirmed {
       await _deleteQuiet(tmp, bytes);
       rethrow;
     }

@@ -176,6 +176,8 @@ void main() {
 
     Future<void> finish(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
+      // Work begun by a tap waits for the tester's pump, not only for real time.
+      await settleNotebooks(tester: t, under: w.top);
       w.sync.dispose();
       await t.runAsync(() async {
         w.nb.dispose();
@@ -297,6 +299,8 @@ void main() {
 
     Future<void> finish(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
+      // Work begun by a tap waits for the tester's pump, not only for real time.
+      await settleNotebooks(tester: t, under: w.top);
       for (var i = 0; i < 4; i++) {
         await t.pump(const Duration(milliseconds: 100));
         await t.runAsync(() => realIoPause(30));

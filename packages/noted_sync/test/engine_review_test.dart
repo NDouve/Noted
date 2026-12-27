@@ -398,6 +398,28 @@ void _cases(RemoteKind kind) {
       expect(h.engine.issues, isNot(hasIssue('p0.canvas')));
     });
 
+    // Area-data-integrity 2026-12-20, R-2: a file that is not a page.
+    test('a binder file replaced by another writer during the cleanup: the version set aside is kept, nothing adopted', () async {
+      seedMany(3);
+      h.remote.addFile('Noted/B/noted-binder.json', Harness.b('{"id":"b","n":1}'));
+      await h.round();
+      h.remote.replaceFile('Noted/B/noted-binder.json', Harness.b('{"id":"b","n":2}'));
+      h.engine = h.newEngine(
+        onStep: (s) {
+          if (s == 'replaceBeforeFinalCheck') File(h.path('B/noted-binder.json')).writeAsStringSync('put back');
+        },
+      );
+      await h.round();
+      expect(h.read('B/noted-binder.json'), 'put back');
+      expect([for (final p in h.tree().where((p) => p.contains('-conflict-'))) h.read(p)], ['{"id":"b","n":1}']);
+      expect(h.engine.issues, hasIssue('B/noted-binder.json'));
+      // A later round finds the same and applies nothing over it.
+      h.engine = h.newEngine();
+      await h.round();
+      expect(h.read('B/noted-binder.json'), 'put back');
+      expect(h.engine.issues, hasIssue('B/noted-binder.json'));
+    });
+
     test('13. a verified aside that could not be deleted is left to the sweep, not reported as a kept copy', () async {
       seedMany(3);
       await h.round();

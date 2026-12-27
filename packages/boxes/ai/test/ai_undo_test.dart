@@ -12,6 +12,56 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 void main() {
+  testWidgets('Ctrl+Z after a key before the frame that shows an outside change gives that change back', (t) async {
+    final access = NoAiBoxAccess();
+    addTearDown(access.dispose);
+    const codec = AiCodec();
+    AiBoxData data(String text) => AiBoxData({
+      'document': {
+        'type': 'page',
+        'children': [
+          {
+            'type': 'paragraph',
+            'data': {
+              'delta': [
+                {'insert': text},
+              ],
+            },
+          },
+        ],
+      },
+    });
+    final record = commitBox(createBox(codec, const Bounds(50, 50, 360, 96)), codec, data('hello')).withId('a');
+    final c = CanvasController(
+      NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(record),
+      ModuleRegistry()
+        ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+        ..register(AiModule(access: access)),
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: noteLocalizationsDelegates,
+        home: Scaffold(body: PageCanvas(controller: c)),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('hello', findRichText: true).last);
+    await t.pump(const Duration(milliseconds: 300));
+    final editor = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState;
+    BoxRecord live() => c.page.node('a')! as BoxRecord;
+    final theirs = commitBox(live(), codec, data('THEIRS'));
+    c.applyExternal(c.page.replaceNode(theirs), save: false);
+    await editor.apply(editor.transaction..insertText(editor.getNodeAtPath([0])!, 5, 'x'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(live().conflicts.single.node, theirs.toRaw());
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pump(const Duration(milliseconds: 300));
+    expect((live().data, live().isConflicted), (theirs.data, false));
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('Ctrl+Z in an AI box with an empty editor history undoes the page', (t) async {
     t.view.physicalSize = const Size(1200, 800);
     t.view.devicePixelRatio = 1;

@@ -133,6 +133,25 @@ void main() {
     expect(c.page.nodes, isEmpty);
   });
 
+  testWidgets('a canvas without a default module takes no typing, and its allowed types can change', (t) async {
+    final c = CanvasController(
+      NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)),
+      ModuleRegistry()..register(_OtherModule()),
+    );
+    addTearDown(c.dispose);
+    Future<void> show(Set<String> off) => t.pumpWidget(
+      MaterialApp(home: Scaffold(body: PageCanvas(controller: c, disallowedTypes: off))),
+    );
+    await show(const {});
+    t.state<PageCanvasState>(find.byType(PageCanvas)).typeToStart();
+    await t.pump();
+    expect(t.testTextInput.hasAnyClients, isFalse);
+    c.disallowedTypes = const {'test.other'};
+    await show(const {'test.other'});
+    expect(t.takeException(), isNull);
+    expect(c.page.nodes, isEmpty);
+  });
+
   for (final (what, takes, readOnly, disallowed) in [
     ('a module that gives no data for typed text', false, false, <String>{}),
     ('a read-only page', true, true, <String>{}),

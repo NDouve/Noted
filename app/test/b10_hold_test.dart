@@ -21,8 +21,10 @@ import 'package:noted/src/recovery_store.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/held_reads.dart';
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 const markP = 'MARK_P_pre_delete';
 const markA = 'MARK_A_duplicate_content';
@@ -982,6 +984,54 @@ void main() {
       expect(File(w.b).readAsStringSync(), contains(markP));
       expect(File(w.a).readAsStringSync(), changed, reason: 'A is not written');
       expect(dupListed(w.nb, w.a), isTrue);
+    });
+
+    // The rollback's read of B, slow enough to let the folder's lock go, answers
+    // with P's version, but B holds another file by then.
+    for (final (what, there) in [('the restored page', false), ('a file that holds it already', true)]) {
+      test('14. the rollback reads $what slowly, and it changes meanwhile: the deleted version is still kept', () async {
+        final (w, _) = await withChild();
+        final pText = File(w.b).readAsStringSync();
+        final other = versionOf(pText, markY, y: 300);
+        final reads = HeldReads.install();
+        HeldRead? read;
+        hook = (point, path) async {
+          if (point != 'delete-rollback-keep') return;
+          if (there) File(w.b).writeAsStringSync(pText);
+          read = reads.hold(w.b);
+        };
+        final deleted = w.nb.delete(w.p).then<Object?>((_) => null, onError: (Object e) => e);
+        await realIoUntil(() => read?.asked ?? false, 'the rollback to read B');
+        await w.nb.folderLocks.run(dir, () async => File(w.b).writeAsStringSync(other)).timeout(const Duration(seconds: 5));
+        read!.end();
+        expect(await deleted, isNotNull);
+        final inFolder = [for (final f in dir.listSync().whereType<File>()) f.readAsStringSync()];
+        final inRecovery = [for (final e in (await w.nb.recoveryStoreForTest!.list()).entries) e.pageText];
+        // Beside the file that isn't it, or, where it was put back, in recovery.
+        expect((there ? inFolder : [...inFolder, ...inRecovery]).where((t) => t.contains(markP)), isNotEmpty);
+        expect(inFolder.where((t) => t.contains(markY)), isNotEmpty);
+      });
+    }
+
+    test('14. a slow read of a deleted page: a file the store takes for the page meanwhile is still its choice after it', () async {
+      final (w, child) = await withChild();
+      w.store.failDelete.clear();
+      final childFile = '${dir.path}$sep$child.canvas', found = '${dir.path}${sep}found.canvas';
+      final reads = HeldReads.install();
+      final first = reads.hold(w.b), second = reads.hold(childFile);
+      String? choice;
+      hook = (point, path) async {
+        if (point == 'delete-before-unlink') choice ??= w.store.adoptionOf(child);
+      };
+      final deleted = w.nb.delete(w.p);
+      await realIoUntil(() => first.asked, 'the read of the page');
+      w.store.unadopt(child); // as a scan does; the read maps it for itself
+      first.end();
+      await realIoUntil(() => second.asked, 'the read of its subpage');
+      await w.nb.folderLocks.run(dir, () async => w.store.adopt(child, found)).timeout(const Duration(seconds: 5));
+      second.end();
+      await deleted;
+      expect(choice, found);
     });
 
     test('14. a change between the first unlink and the rollback: A is not registered; P is back at B', () async {

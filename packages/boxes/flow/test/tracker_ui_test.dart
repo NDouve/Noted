@@ -213,7 +213,7 @@ void main() {
       await t.pumpAndSettle();
       await tap(t, 'flow-item-save');
       expect(key('flow-item-dialog'), findsOneWidget);
-      expect(t.widget<Text>(key('flow-item-error')).data, startsWith('Type changed elsewhere'));
+      expect(t.widget<Text>(key('flow-item-error')).data, 'Type changed elsewhere, so nothing was saved. Close this and open the item again.');
       expect(t.widget<TextField>(key('flow-brief-goal')).controller!.text, 'My goal');
       expect(t.widget<ChoiceChip>(key('flow-type-cleanup')).selected, isTrue, reason: 'the choice is kept');
       final b = p.saved.itemsById['b1']!;

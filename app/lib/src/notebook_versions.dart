@@ -219,8 +219,9 @@ class _Versions {
   // Merges by the page's line: the sync engine's [theirs] into [mine], both made
   // from [base]. [mine] is the file of a page that isn't open, which may lack
   // newer versions. Null when nothing is known, or it can't be done; [told] is
-  // for the merge once it stands.
-  Future<({NotedPage page, void Function({required bool written}) told})?> mergeClosed(
+  // for the merge once it stands: written, as the page [as], or null if the file
+  // had it all.
+  Future<({NotedPage page, void Function({NotedPage? as}) told})?> mergeClosed(
     String loc,
     NotedPage base,
     NotedPage mine,
@@ -247,13 +248,14 @@ class _Versions {
       if (merge.lost != null) return null;
       return (
         page: merge.page,
-        told: ({required bool written}) {
+        told: ({NotedPage? as}) {
           final at = _now;
           _due.remove(id);
           store.tell(folder, id, (line) {
             final must = first != null && line.took(first, at: at);
-            return line.took(merge, at: at, written: written) || must;
+            return line.took(merge, at: at, written: as != null) || must;
           }, own: merge.differs ? null : false);
+          if (as != null && !identical(as, merge.page)) wrote(loc, as, writePage(merge.page));
         },
       );
     } on Object catch (e) {
@@ -380,6 +382,7 @@ class _Versions {
   // isn't downloaded would download it: that waits until something else does.
   Future<({String? text, NotedPage? page, int time})?> _read(String id, String loc) async {
     final path = _nb._storeOf(loc).pathFor(id);
+    await Notebook._driveAnswers(path);
     try {
       if (Notebook.placeholderMarksForTest.isNotEmpty
           ? Notebook._isPlaceholder(path)
@@ -488,11 +491,21 @@ class _Versions {
     await _nb._stewardBeforeSave(loc, merge.page, text);
     // Asked again: the lines above were awaited.
     if (_nb._disposed || _nb._loc[id] != loc || _mustWait(loc, id)) return;
-    final w = await _nb._writeIfUnchangedFull(loc, merge.page, text, holdFor: id, told: true);
-    if (!w.landed) return; // the file changed, or the page is held: the next check
-    _due.remove(id);
-    store.tell(folder, id, (line) => line.took(merge, at: at, written: true));
-    _nb._metas[id] = merge.page.meta;
+    final w = await _nb._writeIfUnchangedFull(
+      loc,
+      merge.page,
+      text,
+      holdFor: id,
+      onLanded: (written) {
+        _due.remove(id);
+        store.tell(folder, id, (line) => line.took(merge, at: at, written: true));
+        if (!identical(written, merge.page)) wrote(loc, written, writePage(merge.page)); // files embedded again
+      },
+    );
+    // The file changed, the page is held, or nothing says whether it landed: the
+    // next check reads the file, and works it out again from that.
+    if (!w.landed) return;
+    _nb._metas[id] = w.written!.meta;
     _nb._touch(loc);
     _nb._rebuildTree();
   }

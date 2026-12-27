@@ -820,6 +820,23 @@ class _FlakyHost implements AiBoxSettingsHost {
   Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change) => inner.aiCommitBoxSettings(boxId, change);
 
   @override
+  Future<BoxSettingsSave> aiChangeBoxSettings(
+    String boxId,
+    Object? Function(Object? current) change, {
+    required bool withdrawal,
+    void Function()? inForce,
+  }) => inner.aiChangeBoxSettings(boxId, change, withdrawal: withdrawal, inForce: inForce);
+
+  @override
+  Object? aiSettledBoxSettings(String boxId) => inner.aiSettledBoxSettings(boxId);
+
+  @override
+  bool aiBoxSettingsLate(String boxId) => inner.aiBoxSettingsLate(boxId);
+
+  @override
+  ({Object? settings})? aiUnsavedBoxFile(String boxId) => inner.aiUnsavedBoxFile(boxId);
+
+  @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);
 }
 
@@ -871,6 +888,23 @@ class _HoldHost implements AiBoxSettingsHost {
 
   @override
   Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change) => inner.aiCommitBoxSettings(boxId, change);
+
+  @override
+  Future<BoxSettingsSave> aiChangeBoxSettings(
+    String boxId,
+    Object? Function(Object? current) change, {
+    required bool withdrawal,
+    void Function()? inForce,
+  }) => inner.aiChangeBoxSettings(boxId, change, withdrawal: withdrawal, inForce: inForce);
+
+  @override
+  Object? aiSettledBoxSettings(String boxId) => inner.aiSettledBoxSettings(boxId);
+
+  @override
+  bool aiBoxSettingsLate(String boxId) => inner.aiBoxSettingsLate(boxId);
+
+  @override
+  ({Object? settings})? aiUnsavedBoxFile(String boxId) => inner.aiUnsavedBoxFile(boxId);
 
   @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);

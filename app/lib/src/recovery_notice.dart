@@ -28,7 +28,7 @@ Future<void> showRecoveryNoticeOnExit(
       .timeout(listingTimeout, onTimeout: () => null);
   // The abandoned listing may still finish settling its temp files; its result
   // is ignored. The in-memory notices are known without the drive.
-  if (listing == null) return _showCouldNotCheck(navigator, _rows(notebook.recoveryOwnDamaged));
+  if (listing == null) return _showCouldNotCheck(navigator, _rows(notebook, notebook.recoveryOwnDamaged));
   // Pages of a held binder folder are said apart: they are saved when the user
   // chooses Use this binder, or when the binder file can be read.
   final otherIds = <String>{};
@@ -58,7 +58,7 @@ Future<void> showRecoveryNoticeOnExit(
       said(damagedIds.length, damagedIds.length == 1 ? 'when its binder file can be read' : 'when their binder file can be read'),
   ];
   // The same files and reasons as the sidebar's "Can't open" list.
-  final problems = _rows([...listing.damaged, ...notebook.recoveryOwnDamaged]);
+  final problems = _rows(notebook, [...listing.damaged, ...notebook.recoveryOwnDamaged]);
   final landedLeft = notebook.landedEntryLeft;
   if (pages == 0 && problems.isEmpty && !landedLeft) return;
   final context = navigator.currentContext;
@@ -144,6 +144,6 @@ Future<void> _showCouldNotCheck(
 }
 
 /// "name: reason" rows, as in the sidebar's "Can't open" list.
-List<String> _rows(List<UnreadablePage> damaged) => [
-  for (final u in damaged) '${u.path.split(RegExp(r'[\\/]')).last}: ${u.reason}',
+List<String> _rows(Notebook notebook, List<UnreadablePage> damaged) => [
+  for (final u in damaged) '${notebook.keptTitle(u.path) ?? u.path.split(RegExp(r'[\\/]')).last}: ${u.reason}',
 ];

@@ -341,10 +341,7 @@ void main() {
   });
 
   group('when the box can\'t be written any more, a snackbar offers the text:', () {
-    for (final (what, version, data) in [
-      ('a newer version', 2, RawJson.encode({'v': 2})),
-      ('unreadable data', 1, RawJson.encode({'v': 1, 'fields': 3})),
-    ]) {
+    for (final (what, version, data) in [('unreadable data', 1, RawJson.encode({'v': 1, 'fields': 3}))]) {
       testWidgets(what, (t) async {
         final w = await typing(t);
         final arrived = BoxRecord.create(
@@ -365,5 +362,23 @@ void main() {
         expect(w.clipboard, 'typed');
       });
     }
+  });
+
+  testWidgets('a newer version arrives while a cell is typed in: the text is in the box, and that version is kept beside it', (t) async {
+    final w = await typing(t);
+    final arrived = BoxRecord.create(
+      id: w.id,
+      typeId: CollectionCodec.id,
+      dataVersion: 2,
+      bounds: w.record.bounds,
+      data: RawJson.encode({'v': 2}),
+      snapshotText: 'theirs',
+      rev: 'later',
+    );
+    w.c.applyExternal(w.c.page.replaceNode(arrived), save: false);
+    await w.settle();
+    await t.pump(const Duration(seconds: 1));
+    expect(w.cell('r2', 'text'), 'typed');
+    expect(w.record.conflicts.single.node!.text, contains('"v":2'));
   });
 }

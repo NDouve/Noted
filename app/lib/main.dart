@@ -847,7 +847,7 @@ class _NotedAppState extends State<NotedApp> {
       themeMode: _settings.themeMode,
       builder: (context, child) {
         final copy = appEncryptedAccess?.clipboard;
-        final screen = InputModeScope(child: child!);
+        final screen = InputModeScope(child: NotedMessenger(child: child!));
         final app = OneDriveScope(
           sync: widget.sync,
           child: WebDavScope(

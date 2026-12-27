@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -102,7 +103,7 @@ class AttachmentCopy {
 
 /// A file found at a hash name that failed its hash, kept aside next to it.
 class DamagedKept {
-  DamagedKept({required this.folder, required this.name, required this.aside, required this.incomplete});
+  DamagedKept({required this.folder, required this.name, required this.aside, required this.incomplete, this.unsure = false});
 
   /// The folder both files are in.
   final String folder;
@@ -116,6 +117,10 @@ class DamagedKept {
   /// Shorter than the good file (an unfinished write) rather than a full-size
   /// file with other bytes.
   final bool incomplete;
+
+  /// The damaged file left [name], but what is at [aside] could not be shown to
+  /// be it (see [SetAside]): another writer's file may be there.
+  final bool unsure;
 
   /// Whether the good copy is in place at [path] at the end: set once it was
   /// verified there, and cleared when a rollback removed it ([removeCreated]).
@@ -260,7 +265,8 @@ bool _isDataless(Object e) => e is StorageBusy && e.reason == StorageBusyReason.
 
 /// What [setAsideDamaged] did: [name] is the new name when the damaged file
 /// was set aside; otherwise null, and [leftAt] says which file name it is
-/// under now (it may have moved part-way).
+/// under now (it may have moved part-way). When that is not its first name, the
+/// file there may be another writer's: never told as the damaged copy.
 typedef SetAside = ({String? name, String leftAt});
 
 /// Keeps the damaged [file] aside, in its own folder, as [damagedCopyName]: it
@@ -277,13 +283,19 @@ Future<SetAside> setAsideDamaged(File file, ContentIdentity found, {Coordination
   var leftAt = name;
   try {
     attachmentBeforeSetAsideHook?.call(aside);
-    if (await moveExclusive(file.path, aside, expect: expect) == MoveOutcome.moved) {
+    // Unknown is a move too: the file has left its name, and what is at the
+    // aside's name is checked below.
+    final moved = await moveExclusive(file.path, aside, expect: expect);
+    if (moved == MoveOutcome.moved || moved == MoveOutcome.unknown) {
       leftAt = asideName;
       attachmentAfterSetAsideHook?.call(aside);
       if (await ContentIdentity.ofFile(aside) == found) return (name: asideName, leftAt: asideName);
       // Something else was at the path when it was moved: not the file that
-      // was checked. Put it back where it was if that is free.
-      if (await moveExclusive(aside, file.path, expect: expect) == MoveOutcome.moved) leftAt = name;
+      // was checked. Put it back where it was if that is free. After a lost
+      // answer it is another writer's file at the aside's name: it stays.
+      if (moved == MoveOutcome.unknown) return (name: null, leftAt: leftAt);
+      final back = await moveExclusive(aside, file.path, expect: expect);
+      if (back == MoveOutcome.moved || back == MoveOutcome.unknown) leftAt = name;
       return (name: null, leftAt: leftAt);
     }
   } on FileSystemException catch (e) {
@@ -384,7 +396,7 @@ Future<String?> keepGoodCopy(Directory dir, String name, Uint8List bytes) async 
 /// but a `<fileName>.damaged-…` or `<fileName>.kept-…` file now holds
 /// [hash] at [size] bytes (for instance an in-place writer that was
 /// mid-write when the file was set aside, and finished). The copy is moved
-/// with [publishExclusive], never over anything. Returns whether one was put
+/// with [publishForAnswer], never over anything. Returns whether one was put
 /// back.
 Future<bool> restoreKeptCopy(
   Directory dir,
@@ -409,7 +421,10 @@ Future<bool> restoreKeptCopy(
         notDownloaded?.add(e.path); // not used while it is not here
         continue;
       }
-      if (c.state == AttachmentState.ok && await publishExclusive(e, target)) return true;
+      // Unknown: something is at the name now, and the caller reads it.
+      if (c.state == AttachmentState.ok && await publishForAnswer(e, target) != PublishAnswer.taken) {
+        return FileSystemEntity.typeSync(target, followLinks: false) != FileSystemEntityType.notFound;
+      }
     }
   } on StorageBusy catch (e) {
     debugPrint('The folder is busy; not looking for a kept copy of $fileName: $e');
@@ -424,7 +439,7 @@ String _baseName(String path) => path.split(RegExp(r'[\\/]')).last;
 
 int _counter = 0;
 
-/// Replaces [publishExclusive] in tests (for instance to throw as a volume
+/// Replaces the publish in tests (for instance to throw as a volume
 /// without hard links does).
 @visibleForTesting
 Future<bool> Function(File tmp, String target)? attachmentPublishHook;
@@ -578,7 +593,13 @@ Future<void> sweepAttachmentLeftovers(
             r.notDownloaded.add(target);
             continue;
           }
-          if (await publishExclusive(f, target, expect: check)) continue;
+          final answer = await publishForAnswer(f, target, expect: check);
+          if (answer == PublishAnswer.landed) continue;
+          // Gone from here without an answer: it is at the target, or was.
+          if (answer == PublishAnswer.unknown && !await f.exists()) {
+            r.keptAside.add(target);
+            continue;
+          }
         }
         if (FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.file &&
             await sameContent(f, File(target))) {
@@ -911,6 +932,120 @@ Future<void> copyAttachmentFile(
   );
 }
 
+/// Writes the attachment [bytes], or what the file [from] holds, to a new
+/// temporary file beside [target], and reads it back: it holds [hash], or this
+/// throws a [FileSystemException] and leaves no file. No single step may take
+/// longer than [stall] (a [TimeoutException]; the file goes once that step
+/// ends), and [stop] ends it between two parts. After a failure [onOver] is
+/// called once nothing of it runs any more. No folder lock is needed.
+Future<File> writeAttachmentTemp(
+  String target,
+  String hash, {
+  File? from,
+  Uint8List? bytes,
+  required Duration stall,
+  required bool Function() stop,
+  void Function()? onOver,
+}) async {
+  final tmp = File('$target.${DateTime.now().microsecondsSinceEpoch}-${_counter++}.tmp');
+  Future<void> last = Future<void>.value(); // the step that may still run
+  Future<T> step<T>(Future<T> f) {
+    last = f.then<void>((_) {}, onError: (Object _) {});
+    return f.timeout(stall);
+  }
+
+  RandomAccessFile? out;
+  StreamIterator<List<int>>? parts;
+  // The source, open and not read yet: nothing else would close it, also when
+  // its opening answers only after this has given up.
+  Stream<List<int>>? unread;
+  try {
+    final source = bytes != null ? Stream.value(bytes) : await step(_readStream(from!.path).then((s) => unread = s));
+    attachmentBeforeCreateHook?.call(tmp.path);
+    final o = await step(tmp.open(mode: FileMode.write).then((f) => out = f));
+    unread = null;
+    parts = StreamIterator(source);
+    while (await step(parts.moveNext())) {
+      if (stop()) throw FileSystemException('The copy was stopped', target);
+      await step(o.writeFrom(parts.current));
+    }
+    await step(o.flush());
+    await step(o.close());
+    out = null;
+    parts = StreamIterator(tmp.openRead().map((p) => p));
+    final read = StreamController<List<int>>();
+    final found = contentHashOfStream(read.stream);
+    try {
+      while (await step(parts.moveNext())) {
+        read.add(parts.current);
+      }
+    } finally {
+      unawaited(read.close());
+    }
+    if (await found != hash) throw FileSystemException('The file does not hold what its name says', from?.path ?? target);
+    return tmp;
+  } on Object {
+    final p = parts;
+    unawaited(last.then<void>((_) async {
+      try {
+        await p?.cancel();
+        await unread?.listen(null).cancel(); // closes its file
+        await out?.close();
+      } on Object {
+        // Closed already, or gone with its drive.
+      }
+      await dropAttachmentTemp(tmp);
+      onOver?.call();
+    }));
+    rethrow;
+  }
+}
+
+/// Removes [tmp], a file of [writeAttachmentTemp] that was not published.
+Future<void> dropAttachmentTemp(File tmp) async {
+  try {
+    if (await tmp.exists()) await tmp.delete();
+  } on FileSystemException {
+    // Left: a later sweep of the folder finds it.
+  }
+}
+
+/// Publishes [tmp], a file of [writeAttachmentTemp], as [target], never over
+/// anything, and removes it. [wrong] is what a stable file at [target] was found
+/// to hold instead of what its name says: that is kept aside first (see
+/// [setAsideDamaged]). To be run as one turn at the folder. Whether it landed,
+/// and what was kept aside.
+Future<({bool landed, DamagedKept? kept})> publishAttachmentTemp(
+  File tmp,
+  String target, {
+  ContentIdentity? wrong,
+  required CoordinationCheck? expect,
+}) async {
+  try {
+    if (attachmentBeforePublishHook != null) await attachmentBeforePublishHook!(target);
+    DamagedKept? kept;
+    if (wrong != null) {
+      if (expect != null && !expect.holds()) return (landed: false, kept: null);
+      final base = _baseName(target);
+      final res = await setAsideDamaged(File(target), wrong, expect: expect);
+      final aside = res.name ?? (res.leftAt != base ? res.leftAt : null);
+      if (aside == null) return (landed: false, kept: null);
+      kept = DamagedKept(
+        folder: tmp.parent.path,
+        name: base,
+        aside: aside,
+        incomplete: wrong.length < await tmp.length(),
+        unsure: res.name == null,
+      );
+    }
+    final landed = await publishAttachment(tmp, target, expect: expect);
+    kept?.replaced = landed;
+    return (landed: landed, kept: kept);
+  } finally {
+    await dropAttachmentTemp(tmp);
+  }
+}
+
 /// Settles a file already at [target]. Nothing there is ever replaced: bytes
 /// that fail the hash in their name are moved aside as `.damaged-<12 hex>`
 /// (see [setAsideDamaged]) and the verified copy is published exclusively.
@@ -1004,7 +1139,7 @@ Future<void> _settleExisting(
   final kept = res.name ?? (res.leftAt != base ? res.leftAt : null);
   final entry = kept == null
       ? null
-      : DamagedKept(folder: t.parent.path, name: base, aside: kept, incomplete: incomplete);
+      : DamagedKept(folder: t.parent.path, name: base, aside: kept, incomplete: incomplete, unsure: res.name == null);
   if (entry != null) r.damagedKept.add(entry);
   final now = FileSystemEntity.typeSync(target, followLinks: false);
   if (now == FileSystemEntityType.notFound) {
@@ -1035,8 +1170,9 @@ Future<void> _streamCopy(File src, File dst) async {
 /// Publishes [tmp] as [target], never over anything: a hard link (or the
 /// platform's exclusive move), and where the volume has no hard links the
 /// target is created exclusively and filled from [tmp], which is then left
-/// where it is (the caller removes it). Returns false when something is at
-/// [target] already.
+/// where it is (the caller removes it). Returns false when something else is at
+/// [target], also when [tmp] may have been there before it: the caller judges
+/// the file there by its content, and never publishes again under another name.
 Future<bool> publishAttachment(File tmp, String target, {CoordinationCheck? expect}) async =>
     (await _publishDetailed(tmp, target, expect: expect)).published;
 
@@ -1052,9 +1188,21 @@ Future<_Published> _publishDetailed(File tmp, String target, {CoordinationCheck?
   try {
     final hook = attachmentPublishHook;
     return (
-      published: await (hook != null ? hook(tmp, target) : publishExclusive(tmp, target, expect: expect)),
+      published: hook != null
+          ? await hook(tmp, target)
+          : switch (await publishForAnswer(tmp, target, expect: expect)) {
+              PublishAnswer.landed => true,
+              PublishAnswer.taken => false,
+              PublishAnswer.unknown =>
+                FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound
+                    ? throw PublicationUnconfirmed(target)
+                    : false,
+            },
       copied: false,
     );
+  } on PublicationUnconfirmed {
+    // Nothing is seen there: a failure, and never filled in by the way below.
+    throw FileSystemException('The file may have been written', target);
   } on StorageBusy {
     // The folder refused the call: nothing was written, and a refusal is not a
     // volume without hard links, so the create-and-fill below never runs on it
