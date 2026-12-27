@@ -385,6 +385,34 @@ void main() {
       await t.pump();
     });
 
+    for (final (from, to) in [
+      (FlowLayoutMode.auto, FlowLayoutMode.manual),
+      (FlowLayoutMode.manual, FlowLayoutMode.auto),
+    ]) {
+      testWidgets('a layout that is switched to ${to.value} keeps what the page has now', (t) async {
+        final (c, id) = await pump(t, sampleFlow().withTop({'view': 'flow', 'layout': from.value}));
+        c.applyExternal(c.page.replaceNode(renamed(c, id, 'b', 'Theirs')), save: false);
+        t.state<FlowBoxViewState>(find.byType(FlowBoxView)).setLayoutMode(to);
+        expect((titles(c, id).contains('Theirs'), saved(c, id).layoutMode), (true, to));
+        await t.pump();
+      });
+
+      testWidgets('a layout that is ${to.value} on the page already is not written again', (t) async {
+        final (c, id) = await pump(t, sampleFlow().withTop({'view': 'flow', 'layout': from.value}));
+        final theirs = commitBox(
+          c.page.node(id)! as BoxRecord,
+          codec,
+          saved(c, id).withTop({'layout': to.value}),
+          device: 'other',
+          at: 1900000000000,
+        );
+        c.applyExternal(c.page.replaceNode(theirs), save: false);
+        t.state<FlowBoxViewState>(find.byType(FlowBoxView)).setLayoutMode(to);
+        expect((c.page.node(id)! as BoxRecord).toRaw(), theirs.toRaw());
+        await t.pump();
+      });
+    }
+
     group('one this version can\'t read stays byte for byte:', () {
       // The box as sync brings it: from a newer Noted, or damaged.
       final unreadable = <String, BoxRecord Function(BoxRecord)>{
