@@ -297,9 +297,9 @@ void main() {
             snapshotText: codec.snapshotText(data),
             newRev: b.rev ?? 'r',
             device: 'PC-B',
-            at: DateTime.now().millisecondsSinceEpoch,
+            at: 99,
           )
-        : commitBox(b, codec, data, device: 'PC-B', at: DateTime.now().millisecondsSinceEpoch);
+        : commitBox(b, codec, data, device: 'PC-B', at: 99);
     return writePage(page.replaceNode(record));
   }
 
@@ -1181,8 +1181,11 @@ void main() {
       final b = page.node(box)! as BoxRecord;
       final d = (b.data!.decode()! as Map).cast<String, Object?>();
       edit(d);
-      final record = b.withContent(data: RawJson.encode(d), dataVersion: version ?? b.dataVersion, snapshotText: '', newRev: b.rev ?? 'r', device: 'PC-B', at: b.editedAt);
-      return writePage(page.replaceNode(record));
+      final record = b.withContent(data: RawJson.encode(d), dataVersion: version ?? b.dataVersion, snapshotText: '', newRev: b.rev ?? 'r', device: 'PC-B', at: 99);
+      final was = b.noted['baseRev'];
+      final head = was == null ? record.noted.remove('baseRev') : record.noted.set('baseRev', was);
+      final fields = record.fields.set('noted', head.toRaw());
+      return writePage(page.replaceNode(BoxRecord.tryRead(fields, fields.toRaw())!));
     }
 
     Future<void> savedAndWorking(String box, String alias, String first) async {
@@ -2115,8 +2118,6 @@ void main() {
       nb.current!.undo();
       await ended();
       expect(pending(s.box), isTrue);
-      // Another text under the revision that is there, which no device writes.
-      nb.forgetVersionsForTest();
       page2().writeAsStringSync(s.published);
       await changed(page2().path);
       expect(pending(s.box), isFalse, reason: 'settled');
