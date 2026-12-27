@@ -404,7 +404,8 @@ class CanvasController extends ChangeNotifier {
   }
 
   /// Reports that a box's editor gained or lost keyboard focus. A box that
-  /// loses focus while empty is discarded.
+  /// loses focus while empty is discarded, but not while an editor in it holds
+  /// a draft ([addEditorCommit] with its id): then when the last one ends.
   void setEditing(String id, bool focused) {
     if (_disposed) return;
     if (focused) {
@@ -422,13 +423,29 @@ class CanvasController extends ChangeNotifier {
       _notify();
       return;
     }
-    if (_isEmpty(id)) {
-      _history.forgetAdded(id);
-      if (_selectedId == id) _selectedId = null;
-      _set(_page.removeNode(id));
+    if (_editorCommits.containsValue(id)) {
+      _leftWithDraft.add(id);
+      _notify();
+    } else if (_isEmpty(id)) {
+      _discard(id);
     } else {
       _notify();
     }
+  }
+
+  // Boxes that lost the keyboard while an editor in them held a draft.
+  final Set<String> _leftWithDraft = {};
+
+  void _discard(String id) {
+    _history.forgetAdded(id);
+    if (_selectedId == id) _selectedId = null;
+    _set(_page.removeNode(id));
+  }
+
+  // The last draft in [id], a box without the keyboard, ended a frame ago.
+  void _draftsEndedIn(String id) {
+    if (_disposed || _editorCommits.containsValue(id) || !_leftWithDraft.remove(id)) return;
+    if (!_readOnly && _editingId != id && _isEmpty(id)) _discard(id);
   }
 
   /// Saves new content for box [id] through its codec. Returns the updated
@@ -644,7 +661,12 @@ class CanvasController extends ChangeNotifier {
   /// (skipped if the controller is disposed by then).
   void removeEditorCommit(VoidCallback commit) {
     if (!_editorCommits.containsKey(commit)) return;
-    _editorCommits.remove(commit);
+    final id = _editorCommits.remove(commit);
+    if (id != null && _leftWithDraft.contains(id)) {
+      // Not at once: the editor may still put the draft in the page.
+      SchedulerBinding.instance.addPostFrameCallback((_) => _draftsEndedIn(id));
+      SchedulerBinding.instance.scheduleFrame();
+    }
     if (_editorCommits.isNotEmpty) return;
     SchedulerBinding.instance.addPostFrameCallback((_) => _notify());
     SchedulerBinding.instance.scheduleFrame();

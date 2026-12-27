@@ -186,6 +186,62 @@ void main() {
     });
   });
 
+  group('an empty box whose editor lost the keyboard', () {
+    const type = 'test.text';
+    late CanvasController c;
+    late void Function() a, b;
+
+    void open() {
+      c = CanvasController(
+        tpage([tbox('a', type, const Bounds(0, 0, 100, 40), '')]),
+        ModuleRegistry()..register(const TModule(type), isDefault: true),
+      );
+      addTearDown(c.dispose);
+      a = () {};
+      b = () {};
+      c.addEditorCommit(a, boxId: 'a');
+      c.addEditorCommit(b, boxId: 'a');
+      c.setEditing('a', true);
+      c.setEditing('a', false);
+    }
+
+    testWidgets('stays while a draft in it is open, and goes with the last one', (t) async {
+      open();
+      expect(c.page.node('a'), isNotNull);
+      c.removeEditorCommit(a);
+      await t.pump();
+      expect(c.page.node('a'), isNotNull, reason: 'the other draft is open');
+      c.removeEditorCommit(b);
+      expect(c.page.node('a'), isNotNull, reason: 'never at once: the editor may still write');
+      await t.pump();
+      expect((c.page.node('a'), c.selectedId), (null, null));
+    });
+
+    testWidgets('stays once a draft was written, or while it is edited again', (t) async {
+      open();
+      c.removeEditorCommit(a);
+      c.setEditing('a', true);
+      c.removeEditorCommit(b);
+      await t.pump();
+      expect(c.page.node('a'), isNotNull, reason: 'it is edited');
+      c.addEditorCommit(a, boxId: 'a');
+      c.setEditing('a', false);
+      c.removeEditorCommit(a);
+      c.commit('a', 'text');
+      await t.pump();
+      expect(c.page.node('a'), isNotNull, reason: 'it has a text');
+    });
+
+    testWidgets('goes at once when the only draft is in another box', (t) async {
+      open();
+      c.removeEditorCommit(a);
+      c.removeEditorCommit(b);
+      c.addEditorCommit(a, boxId: 'other');
+      c.setEditing('a', false);
+      expect(c.page.node('a'), isNull);
+    });
+  });
+
   group('hasOpenEditorCommits (Box API 0.24)', () {
     test('add notifies only from none to one', () {
       final c = make();

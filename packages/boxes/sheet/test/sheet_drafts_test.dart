@@ -492,4 +492,41 @@ void main() {
     w.c.commitOpenEditors();
     expect(w.cell('B2'), long);
   });
+
+  group('over a cap in a new, still empty box: the box stays', () {
+    final long = 'x' * 32768;
+    Future<SheetWorld> left(WidgetTester t) async {
+      final w = SheetWorld(t, const SheetCodec().create());
+      await w.pump();
+      await w.click('A1');
+      await w.type('x');
+      await t.enterText(find.byKey(sheetCellEditorKey), long);
+      await w.key(LogicalKeyboardKey.enter);
+      await t.tap(find.byKey(outsideKey), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await t.pump();
+      expect(w.c.page.node(w.id), isNotNull);
+      expect(w.draftText, long);
+      return w;
+    }
+
+    testWidgets('with the text the host then asks for', (t) async {
+      final w = await left(t);
+      w.c.commitOpenEditors();
+      await t.pump();
+      expect(w.cell('A1'), long);
+    });
+
+    testWidgets('until the draft is dropped and the box is left', (t) async {
+      final w = await left(t);
+      await t.tap(find.byKey(sheetCellEditorKey), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await w.key(LogicalKeyboardKey.escape);
+      expect(w.c.page.node(w.id), isNotNull, reason: 'it has the keyboard');
+      await t.tap(find.byKey(outsideKey), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await t.pump();
+      expect(w.c.page.node(w.id), isNull, reason: 'nothing was typed in the end');
+    });
+  });
 }
