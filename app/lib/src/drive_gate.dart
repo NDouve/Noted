@@ -450,7 +450,7 @@ class _Question {
 
   final String folder;
   final Future<Object?> Function()? ask;
-  final Completer<bool> inTime = Completer();
+  Completer<bool> inTime = Completer();
   final Completer<bool> answered = Completer();
   Timer? _silence;
   Timer? _limit;
@@ -460,6 +460,12 @@ class _Question {
   void send(Duration limit) {
     sent = true;
     _silence = Timer(limit, () => silent = true);
+    // The time it was held back for doesn't count: who asks now has the whole limit.
+    if (_limit == null) return;
+    _limit!.cancel();
+    _limit = null;
+    if (inTime.isCompleted) inTime = Completer();
+    wait(limit);
   }
 
   void wait(Duration limit) => _limit ??= Timer(limit, () {
