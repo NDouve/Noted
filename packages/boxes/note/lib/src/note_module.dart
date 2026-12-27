@@ -18,6 +18,7 @@ import 'package:noted_core/noted_core.dart';
 import 'math_blocks.dart';
 import 'math_input.dart';
 import 'note_caret.dart';
+import 'note_clipboard.dart';
 import 'note_codec.dart';
 import 'note_commands.dart';
 import 'note_editor_state.dart';
@@ -116,6 +117,17 @@ final class NoteModule extends BoxModule<NoteData> {
     });
     return (data, Size(width, 40));
   }
+}
+
+/// Copies what is selected in a note on the page of [canvas], as Ctrl+C in that note
+/// does: for a button, where there is no keyboard. False when nothing is selected.
+bool copySelectedNoteText(CanvasController canvas) {
+  for (final s in _NoteEditorState._live.values.expand((l) => l)) {
+    final editor = s._editor;
+    if (editor == null || editor.isDisposed || !identical(_NoteEditorState._canvasOf(s), canvas)) continue;
+    if (NoteClipboard.copySelection(editor)) return true;
+  }
+  return false;
 }
 
 /// The note box's editor and read-only view for a [NoteData] box, for box
