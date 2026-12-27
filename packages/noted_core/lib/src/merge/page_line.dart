@@ -5,6 +5,7 @@
 import 'dart:convert';
 import 'dart:math' show max;
 
+import '../ai/ai_access.dart';
 import '../box_api/codec_registry.dart';
 import '../format/page_format.dart';
 import '../json/raw_json.dart';
@@ -247,7 +248,7 @@ final class PageLine {
       if (!m.conflicts.any((c) => c.deleted)) kept.add(m.id);
     }
     final used = from.isEmpty ? base : _withNodes(base, from, mine);
-    final merged = mergePage(used, mine, old ? _headedAs(theirs, used) : theirs, codecs, theirsTime: theirsTime);
+    final merged = mergePage(used, mine, old ? _headedAs(theirs, used) : _withHeader(theirs, used, mine), codecs, theirsTime: theirsTime);
     final conflicted = {...merged.conflictedIds};
     final changed = <String, BoxRecord>{};
     late final time = _timeOf(theirs) ?? theirsTime;
@@ -290,6 +291,29 @@ final class PageLine {
       edits[t.id] = withStamps(t, rev: unstampedRev(v.rev, v.hash), baseRev: v.rev, device: t.device, at: t.editedAt);
     }
     return _replaced(file, edits);
+  }
+
+  // [file], in which something is new, as far as its header says anything. One this
+  // page had before says nothing when a box is of an earlier version too, or made
+  // from one: its device didn't have the newest header. Nor does, in another header,
+  // an AI access of before that is looser than the one of [mine].
+  NotedPage _withHeader(NotedPage file, NotedPage base, NotedPage mine) {
+    bool isBehind(CanvasNode n) {
+      final line = _lines[n.id], now = line?.now;
+      final v = n is BoxRecord ? _Version.of(n) : null;
+      if (now == null || v == null || v.key == now.key) return false;
+      if (line!.find(v.key) != null) return true;
+      final from = line.parentsOf(v);
+      // Not an earlier text chosen again: that may have been done to the newest.
+      return from.isNotEmpty && from.last.key != now.key && !line.past.any((x) => x.hash == v.hash);
+    }
+
+    int rank(NotedPage p) => aiAccessRank(p.meta, topOfChain: false);
+    final known = _seen.contains(_headerHash(file));
+    final looser = rank(file) < rank(mine) && _seen.contains(_accessOf(file));
+    if (!known && !looser || !file.nodes.any(isBehind)) return file;
+    if (known) return NotedPage.fromParts(base.top, base.meta, file.nodes);
+    return file.withMeta(stricterAiAccess(file.meta, base.meta, topOfChain: false));
   }
 
   // The old [file] with the header, the other fields and the order of [base]: what a
@@ -768,7 +792,7 @@ final class PageLine {
           .toList();
 
   void _see(NotedPage file) {
-    for (final h in _hashesOf(file)) {
+    for (final h in [..._hashesOf(file), _accessOf(file)]) {
       _seen
         ..remove(h)
         ..add(h);
@@ -1009,14 +1033,19 @@ final class PageLine {
 
   static Iterable<String> _hashesOf(NotedPage file) sync* {
     yield* file.nodes.map(nodeHash);
-    yield hash128(
-      jsonEncode([
-        file.meta.fields.toRaw().text,
-        for (final (k, v) in file.top.entries)
-          if (k != 'nodes' && k != 'noted') [k, v.text],
-      ]),
-    );
+    yield _headerHash(file);
   }
+
+  static String _headerHash(NotedPage file) => hash128(
+    jsonEncode([
+      file.meta.fields.toRaw().text,
+      for (final (k, v) in file.top.entries)
+        if (k != 'nodes' && k != 'noted') [k, v.text],
+    ]),
+  );
+
+  // The page's own AI access, as it is remembered beside the hashes.
+  static String _accessOf(NotedPage file) => 'ai ${file.meta.rawAiAccess?.text}';
 }
 
 /// What [PageLine.merge] and [PageLine.repair] make of a page.

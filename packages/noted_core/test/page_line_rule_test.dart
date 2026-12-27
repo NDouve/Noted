@@ -807,13 +807,37 @@ void main() {
       expect(linesOf(a.box()), ['0', 'PRIVATE', 'more']);
     });
 
-    test('only the header went back, or something in the file is new: as mergePage does it', () {
+    Device again(NotedPage file) =>
+        Device(a.file)
+          ..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!
+          ..take(file);
+
+    test('an edit made elsewhere from the older file, of another box or of this one: the header stays whole', () {
+      a.save();
+      for (final (id, text) in [('c', 'z'), ('b', '0')]) {
+        final d = again(older.replaceNode(edited(boxOf(older, id), [text, 'there'], rev: 'n', at: 9 * minute)));
+        expect(headOf(d.page), headOf(a.page), reason: id);
+        expect(texts(d.page, id).expand((x) => x), contains('there'), reason: id);
+        expect(texts(d.page).expand((x) => x), contains('PRIVATE'), reason: id);
+      }
+    });
+
+    test('another title there, with the access of before: the title is taken, the looser access is not', () {
+      a.save();
+      final edit = older.replaceNode(edited(boxOf(older, 'c'), ['z', 'there'], rev: 'n', at: 9 * minute));
+      final d = again(edit.withMeta(edit.meta.withTitle('Theirs')));
+      expect((d.page.meta.title, d.page.meta.aiAccess), ('Theirs', AiAccess.guarded));
+      // An access this page never had is one chosen there.
+      final chosen = again(edit.withMeta(edit.meta.withAiAccess(AiAccess.privileged)));
+      expect(chosen.page.meta.aiAccess, AiAccess.privileged);
+    });
+
+    test('no box goes back with it: as mergePage does it', () {
       a.save();
       final onlyHeader = headed(a.file, 'Old', AiAccess.open, '{ "a": 1.0 }');
-      final news = older.replaceNode(edited(boxOf(older, 'c'), ['z', 'there'], rev: 'c1', at: 9 * minute));
+      final news = onlyHeader.replaceNode(edited(boxOf(a.file, 'c'), ['z', 'there'], rev: 'n', at: 9 * minute));
       for (final file in [onlyHeader, news]) {
-        final d = Device(a.file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
-        d.take(file);
+        final d = again(file);
         expect((d.page.meta.title, d.page.meta.aiAccess), ('Old', AiAccess.open));
       }
     });
