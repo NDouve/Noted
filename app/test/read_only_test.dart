@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
@@ -217,6 +218,8 @@ void main() {
       expect(find.text("Binder file can't be read"), findsOneWidget);
       final row = find.byKey(ValueKey('page-row-${d.page}'));
       expect(row, findsOneWidget);
+      // It can be opened to view, so it is not said to be unavailable.
+      expect(tester.getSemantics(find.descendant(of: row, matching: find.byType(SidebarPageRow))).value, isNot(contains('not available')));
       // No page menu on a read-only row.
       expect(
         find.descendant(of: row, matching: find.byType(PopupMenuButton<String>)),

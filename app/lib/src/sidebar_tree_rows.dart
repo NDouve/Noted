@@ -292,6 +292,7 @@ class SidebarPageRow extends StatefulWidget {
     this.focused = false,
     this.highlight = false,
     this.disabled = false,
+    this.unavailable,
     this.conflict = false,
     this.conflictKey,
     this.hasChildren = false,
@@ -330,6 +331,9 @@ class SidebarPageRow extends StatefulWidget {
   /// A page is being dragged onto this row.
   final bool highlight;
   final bool disabled;
+
+  /// Why the page can't be opened, said by a screen reader; null when it can.
+  final String? unavailable;
   final bool conflict;
   final Key? conflictKey;
 
@@ -479,7 +483,10 @@ class _SidebarPageRowState extends State<SidebarPageRow> {
       container: true,
       label: w.title,
       hint: w.level == null ? null : 'Level ${w.level}',
-      value: w.containsCurrent ? 'contains current page' : null,
+      value: [
+        if (w.unavailable != null) 'Page not available. ${w.unavailable}',
+        if (w.containsCurrent) 'contains current page',
+      ].join(' '),
       selected: w.selected,
       focused: w.focused,
       expanded: w.hasChildren ? !w.collapsed : null,

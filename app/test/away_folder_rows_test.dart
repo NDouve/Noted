@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/page_tree_view.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -29,8 +30,8 @@ void main() {
   // In order: a page, its two subpages and a second page.
   late String a, a1, a2, b, gone;
 
-  Future<void> setUpPages(WidgetTester tester, Directory Function() folder) async {
-    tester.view.physicalSize = const Size(1200, 800);
+  Future<void> setUpPages(WidgetTester tester, Directory Function() folder, {Size size = const Size(1200, 800)}) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.runAsync(() async {
@@ -100,6 +101,9 @@ void main() {
       above = top(tester, row(id));
       final r = shown(tester, id);
       expect(r.disabled, isTrue);
+      // A screen reader is told, and why.
+      final said = tester.getSemantics(find.descendant(of: row(id), matching: find.byType(SidebarPageRow)));
+      expect(said.value, contains('Page not available. $_why'));
       expect(r.menuBuilder, isNull);
       expect(r.onDoubleTap, isNull);
       expect(find.descendant(of: row(id), matching: find.byWidgetPredicate((w) => w is Draggable || w is DragTarget)), findsNothing);
@@ -207,6 +211,23 @@ void main() {
       expect(shown(tester, id).disabled, isTrue);
       expect(top(tester, row(id)), greaterThan(top(tester, header)));
     }
+    await end(tester);
+  });
+
+  testWidgets('on a phone, a click on an away page closes the drawer so its reason is in sight', (tester) async {
+    await setUpPages(tester, () => extra, size: const Size(400, 800));
+    await run(tester, () async {
+      await extra.rename('${root.path}/Away');
+      await nb.checkFolders();
+    });
+    await tester.tap(find.byKey(const ValueKey('sidebar-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(row(b));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(PageTreeView), findsNothing);
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.text(_why)), findsOneWidget);
+    expect(nb.currentId, a1);
     await end(tester);
   });
 

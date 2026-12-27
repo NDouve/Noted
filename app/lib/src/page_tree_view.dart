@@ -444,7 +444,10 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     _guard(() async {
       // A page of a folder that is away can't be read; the open one is still shown.
       final away = _entries.where((e) => e.id == id).firstOrNull?.away;
-      if (away != null && id != _nb.currentId) throw NotebookException(away);
+      if (away != null && id != _nb.currentId) {
+        widget.onPageChosen?.call(); // a drawer would hide the reason
+        throw NotebookException(away);
+      }
       await _nb.open(id);
       widget.onPageChosen?.call();
     });
@@ -1268,6 +1271,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       focused: look.treeFocused && _focusId == e.id,
       highlight: hover == DropZone.into,
       disabled: locked && !_nb.isPullOnlyPage(p.id),
+      unavailable: e.away,
       conflict: _nb.hasConflict(p.id),
       conflictKey: ValueKey('page-conflict-${p.id}'),
       hasChildren: e.hasChildren,
