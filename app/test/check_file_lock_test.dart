@@ -135,7 +135,7 @@ void main() {
       await pause();
       log.ops.add(const IoOp('marker', 'second'));
       second.complete();
-      await realIoUntil(() => file.existsSync() && file.readAsStringSync().contains(base64Encode(bytes)), 'the page to embed it again');
+      await realIoUntil(() => textNow(file).contains(base64Encode(bytes)), 'the page to embed it again');
     });
 
     final at = [for (final (i, o) in log.ops.indexed) if (o.kind == 'read' && o.path.endsWith('$id.canvas')) i];

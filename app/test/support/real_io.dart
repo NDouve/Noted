@@ -37,6 +37,17 @@ Future<void> realIoUntil(
   }
 }
 
+/// The text of [file] now, for a wait: empty while it can't be read. A save moves the old
+/// file aside before the new one is in place, so for a moment there is none, and Windows
+/// refuses a read of one that is being written.
+String textNow(File file) {
+  try {
+    return file.readAsStringSync();
+  } on FileSystemException {
+    return '';
+  }
+}
+
 /// Test-clock time until [done], polled every 10 ms, for a widget test whose
 /// caller pumps the clock while real IO runs between pumps. Fails after
 /// [limit] of test-clock time, which does not shrink on a loaded machine.

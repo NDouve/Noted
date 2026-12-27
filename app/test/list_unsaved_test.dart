@@ -85,7 +85,7 @@ void main() {
     expect(said.single, allOf(contains('"Elsewhere" will be missing from the sidebar'), contains('Noted keeps trying')));
     block.deleteSync();
     final file = File('${root.path}/app/binders.json');
-    await realIoUntil(() => file.existsSync() && file.readAsStringSync().contains('Elsewhere'), 'the list to be saved');
+    await realIoUntil(() => textNow(file).contains('Elsewhere'), 'the list to be saved');
     await nb.flush();
     expect(said, hasLength(1));
     expect(await nb.prepareToExit(), isTrue);
@@ -138,7 +138,7 @@ void main() {
     expect(said, [contains("Noted can't save its settings")]);
     block.deleteSync();
     final file = File('${root.path}/app/settings.json');
-    await realIoUntil(() => file.existsSync() && file.readAsStringSync().contains('"dark"'), 'the settings to be saved');
+    await realIoUntil(() => textNow(file).contains('"dark"'), 'the settings to be saved');
     expect(said, hasLength(1));
     stop();
   });

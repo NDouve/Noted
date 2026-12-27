@@ -1067,7 +1067,7 @@ void main() {
       await nb.checkBinderFile(file.path);
       await nb.flush();
       final landed = File('${s.path}$sep$page.canvas');
-      await realIoUntil(() => readPage(landed.readAsStringSync()).node(box) != null, 'the kept edits to land');
+      await realIoUntil(() => textNow(landed).contains(box), 'the kept edits to land');
     });
 
     test('damaged right after it was listed: the creation fails, and nothing stays listed', () async {

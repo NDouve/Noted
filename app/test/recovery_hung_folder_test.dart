@@ -335,11 +335,17 @@ void main() {
   test('kept copies whose writes never return: the new edits are kept in time, and the late copy leaves nothing', () => inHungWorld(() async {
     final nb = await takenBack((nb) => nb.current!.page);
     io.hung = true; // nothing says that a file may go
-    final disk = io.disk = _Disk(w.rec, hangCopies: true);
-    await nb.flush();
+    // New edits wait for kept copies a fifth of the transaction's time at most (`_copying`).
+    // No more of it passes for the copy: with a longer wait the edits are never written.
+    final limit = nb.recoveryStoreForTest!.transactionLimit ~/ 5;
+    final disk = io.disk = _Disk(w.rec, hangCopies: limit, edits: 'typed words');
+    addTearDown(() => disk.release.isCompleted ? null : disk.release.complete());
+    final saved = nb.flush();
+    await realIoUntil(() => disk.editsAt != null, 'the new edits to be written');
+    await saved;
     expect(disk.hung, 1, reason: 'one copy is tried');
     expect(holds('typed words'), isTrue);
-    expect(clock.now, lessThan(const Duration(seconds: 5)));
+    expect(disk.editsAt! - disk.hungAt!, lessThanOrEqualTo(limit));
     // Later edits are kept meanwhile.
     nb.current!.insertBox(words('typed more'));
     await nb.flush();
@@ -1104,10 +1110,18 @@ base class _HungFolder extends IOOverrides {
 /// A disk with [room] files at most in [folder], or on which the writes of kept
 /// copies stop halfway until [release].
 class _Disk {
-  _Disk(this.folder, {this.room, this.hangCopies = false});
+  _Disk(this.folder, {this.room, this.hangCopies, this.edits});
   final Directory folder;
   final int? room;
-  final bool hangCopies;
+
+  /// Kept copies are never written, and this much time passes for each.
+  final Duration? hangCopies;
+
+  /// The new edits, known by this text.
+  final String? edits;
+
+  /// When the first copy hung, and when the edits were written.
+  Duration? hungAt, editsAt;
   final Completer<void> release = Completer<void>();
   int hung = 0, copies = 0;
 }
@@ -1126,13 +1140,15 @@ class _DiskFile extends TracingFile {
       _real.writeAsStringSync(contents.substring(0, contents.length ~/ 2));
       throw FileSystemException('No space left on device', path, const OSError('No space left on device', 28));
     }
-    if (_disk.hangCopies && copy) {
+    if (_disk.hangCopies case final passes? when copy) {
       _disk.hung++;
+      _disk.hungAt ??= _io.clock.now;
       _real.writeAsStringSync(contents.substring(0, contents.length ~/ 2));
-      _io.clock.pass(const Duration(seconds: 3));
+      _io.clock.pass(passes);
       await _disk.release.future;
     }
     await _real.writeAsString(contents, mode: mode, encoding: encoding, flush: flush);
+    if (_disk.edits case final text? when !copy && contents.contains(text)) _disk.editsAt ??= _io.clock.now;
     return this;
   }
 }

@@ -1266,7 +1266,7 @@ void main() {
       }, 'a settlement to read the page');
       final open = File('$binderPath/$p1.canvas');
       nb.current!.updateMeta(nb.current!.page.meta.withTitle('Typed meanwhile'));
-      await realIoUntil(() => open.existsSync() && open.readAsStringSync().contains('Typed meanwhile'), 'the save');
+      await realIoUntil(() => textNow(open).contains('Typed meanwhile'), 'the save');
       await nb.createPage(binderPath: binderPath).timeout(const Duration(seconds: 10));
       // The tries go on without another read of that file.
       final passes = nb.issuePassesForTest;

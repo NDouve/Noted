@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'support/busy_retry.dart';
 import 'support/io_trace.dart';
 import 'support/lost_publish.dart';
+import 'support/real_io.dart';
 
 /// An operation that fails [times] times with [code], on a clock that only
 /// moves when the helper waits.
@@ -176,5 +177,15 @@ void main() {
         await deleteFolderWhenFree(sub);
       },
     );
+  });
+
+  test('textNow: a file moved aside for a moment is empty, not an error', () async {
+    final dir = Directory.systemTemp.createTempSync('noted-text-now');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/page.canvas')..writeAsStringSync('words');
+    final aside = file.renameSync('${dir.path}/aside');
+    expect(textNow(file), '');
+    aside.renameSync(file.path);
+    expect(textNow(file), 'words');
   });
 }
