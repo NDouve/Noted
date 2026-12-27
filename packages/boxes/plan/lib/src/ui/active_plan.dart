@@ -1805,11 +1805,7 @@ final class ActivePlan extends ChangeNotifier {
     const codec = PlanCodec();
     final node = _canvas.page.node(boxId);
     final isLost = node == null ? _isTakenAway : _isUnwritable;
-    final canAdd =
-        !_canvas.readOnly &&
-        _canvas.modules.codecs.isEnabled(codec.typeId) &&
-        !_canvas.disallowedTypes.contains(codec.typeId);
-    final data = isLost && canAdd ? _planOf(typed) : null;
+    final data = isLost && _mayUse(codec.typeId) ? _planOf(typed) : null;
     if (data == null) {
       _kept = typed;
       return;
@@ -1843,21 +1839,23 @@ final class ActivePlan extends ChangeNotifier {
   Bounds _place = const Bounds(0, 0, 480, 360);
 
   // Whether the box is there, but sealed or in a form this version can't write.
+  // A box that may not be decoded here isn't, so it isn't known of that one
+  // (0166).
   bool get _isUnwritable => switch (_canvas.page.node(boxId)) {
     null => false,
-    final BoxRecord box => box.isSealed || !_isReadable(box),
+    final BoxRecord box =>
+      box.isSealed ||
+          box.typeId != _live.codec.typeId ||
+          box.dataVersion > _live.codec.dataVersion ||
+          _mayUse(box.typeId) && _check() == LiveState.blocked,
     _ => true,
   };
 
-  bool _isReadable(BoxRecord box) {
-    if (box.typeId != _live.codec.typeId || box.dataVersion > _live.codec.dataVersion) return false;
-    try {
-      _live.codec.decode(box.data?.decode(), box.dataVersion);
-      return true;
-    } on Object {
-      return false;
-    }
-  }
+  // Whether the page can be written and boxes of [typeId] are on and allowed.
+  bool _mayUse(String typeId) =>
+      !_canvas.readOnly &&
+      _canvas.modules.codecs.isEnabled(typeId) &&
+      !_canvas.disallowedTypes.contains(typeId);
 
   // A plan with [typed] in it, on as many symbols as that takes; null when it is
   // too long for one.

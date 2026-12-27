@@ -385,6 +385,37 @@ void _numberCases(_Field field) {
   }
 }
 
+/// Tells [onDecode] each time a plan is read.
+final class _WatchedCodec extends BoxCodec<PlanData> {
+  _WatchedCodec(this.onDecode);
+
+  final void Function() onDecode;
+  static const PlanCodec _plans = PlanCodec();
+
+  @override
+  String get typeId => _plans.typeId;
+  @override
+  int get dataVersion => _plans.dataVersion;
+  @override
+  BoxApiVersion get apiVersion => _plans.apiVersion;
+  @override
+  BoxSizing get sizing => _plans.sizing;
+  @override
+  PlanData create() => _plans.create();
+  @override
+  PlanData decode(Object? json, int storedVersion) {
+    onDecode();
+    return _plans.decode(json, storedVersion);
+  }
+
+  @override
+  Object? encode(PlanData data) => _plans.encode(data);
+  @override
+  String snapshotText(PlanData data) => _plans.snapshotText(data);
+  @override
+  AiExposure aiExposure(PlanData data) => _plans.aiExposure(data);
+}
+
 BoxRecord _unwritable(BoxRecord old, {required bool isNewer}) => isNewer
     ? BoxRecord.create(
         id: old.id,
@@ -542,6 +573,44 @@ void main() {
       });
     });
   }
+
+  group('a type that isn\'t available is never decoded:', () {
+    for (final field in _fields) {
+      for (final (how, text) in [('', field.typed), (' with a refused text in it', field.wrong)]) {
+        for (final (what, stop) in <(String, void Function(CanvasController))>[
+          ('disallowed on the page', (c) => c.disallowedTypes = const {PlanCodec.id}),
+          (
+            'switched off',
+            (c) {
+              c.modules.codecs.setEnabled(PlanCodec.id, false);
+              c.leaveFocusView();
+            },
+          ),
+        ]) {
+          testWidgets('$what, with ${field.name} open$how', (t) async {
+            late final CanvasController c;
+            var decoded = 0;
+            bool isOff() =>
+                !c.modules.codecs.isEnabled(PlanCodec.id) || c.disallowedTypes.contains(PlanCodec.id);
+            final w = PlanWorld(
+              t,
+              _plan,
+              details: field.key != null,
+              codec: _WatchedCodec(() {
+                if (isOff()) decoded++;
+              }),
+            );
+            c = w.c;
+            await _type(w, field, text: text);
+            stop(w.c);
+            await w.settle();
+            expect((isOff(), decoded), (true, 0));
+            expect(t.takeException(), isNull);
+          });
+        }
+      }
+    }
+  });
 
   testWidgets('an open field with nothing typed shows the other version', (t) async {
     final field = _fields.firstWhere((field) => field.name == 'a room\'s name over the drawing');

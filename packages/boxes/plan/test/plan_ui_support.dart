@@ -40,8 +40,9 @@ final class PlanWorld {
     String pageId = 'p',
     this.toolbar = ToolbarStyle.contextual,
     this.store,
+    BoxCodec<PlanData>? codec,
   }) {
-    module = PlanModule(pickPage: picks ? (_, _) => pages.choose() : null);
+    module = PlanModule(codec: codec, pickPage: picks ? (_, _) => pages.choose() : null);
     if (!details) module.details.isOpen = false;
     var box = commitBox(createBox(module.codec, Bounds(40, 40, size.width, size.height)), module.codec, data);
     if (sealed) box = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
