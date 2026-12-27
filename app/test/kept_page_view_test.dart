@@ -29,6 +29,7 @@ import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/counting_io.dart';
 import 'support/png_builder.dart';
 import 'support/real_io.dart';
 import 'support/settle_saves.dart';
@@ -939,4 +940,48 @@ void main() {
       });
     }
   }
+
+  testWidgets('25 while the folder is away nothing is asked of it: a kept image shows, another says it waits', (t) async {
+    final png = buildPng(40, 20);
+    final name = attachmentFileName(contentHash(png), 'png');
+    await restartWithout(t, {
+      'Trip': [
+        boxOf<ImageData?>(
+          const ImageCodec(),
+          'i1',
+          ImageData(
+            ref: AttachmentRef(name: 'map.png', size: png.length, hash: contentHash(png), file: name),
+            width: 40,
+            height: 20,
+          ),
+          const Bounds(40, 40, 400, 200),
+        ),
+        missingImage('i2', const Bounds(40, 300, 400, 120)),
+      ],
+    }, between: () async {
+      final d = await Directory('${w.rec.path}/${assetsFolderName(pages.single)}').create(recursive: true);
+      await File('${d.path}/$name').writeAsBytes(png);
+    });
+    await show(t);
+    final io = IoLog();
+    // For every zone: a frame and what it starts don't run in this one.
+    final before = IOOverrides.current;
+    await countingIo(io, () async => IOOverrides.global = IOOverrides.current);
+    try {
+      await openLine(t);
+      for (var i = 0; i < 50 && inView(find.byType(Image)).evaluate().isEmpty; i++) {
+        await settle(t, 1);
+      }
+      await settle(t);
+      expect(inView(find.byType(Image)), findsOneWidget, reason: 'the kept image');
+      expect(shows('Available when the folder is back'), findsOneWidget);
+      expect(io.blockingIn('${w.rec.path}/${assetsFolderName(pages.single)}'), isNotEmpty, reason: 'the calls are seen');
+      expect(io.blockingIn(w.other.path), isEmpty);
+      expect(io.ops.where((o) => o.path.startsWith(w.other.path)), isEmpty);
+      await close(t);
+    } finally {
+      IOOverrides.global = before;
+    }
+    await end(t);
+  });
 }

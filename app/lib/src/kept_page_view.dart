@@ -287,6 +287,7 @@ class _KeptPageViewState extends State<KeptPageView> {
       folder: Directory(folder),
       pageId: widget.pageId,
       recovery: _nb.keptFilesFolder,
+      away: () => _nb.keptFolderAway(folder),
       say: _say,
     );
     if (oldController != null) {
@@ -446,13 +447,20 @@ ModuleRegistry _readingModules(ModuleRegistry from, String? Function() missing) 
 }
 
 // The images and files kept with an entry, only read: nothing is copied, put
-// back, set aside or downloaded.
+// back, set aside or downloaded. While the page's folder is away, only the
+// recovery folder is looked in.
 class _KeptFiles extends PageAttachments {
-  _KeptFiles({required Directory folder, required super.pageId, required Directory? recovery, required void Function(String message) say})
-    : super(
+  _KeptFiles({
+    required Directory folder,
+    required super.pageId,
+    required Directory? recovery,
+    required bool Function() away,
+    required void Function(String message) say,
+  }) : super(
         pageFolder: folder,
         storage: () => AttachmentStorage.folder,
         recoveryDirectory: recovery,
+        folderAway: away,
         // An image keeps its smaller copy in the cache folder; under a file there
         // can be none.
         cacheDirectory: Directory(Platform.resolvedExecutable),
