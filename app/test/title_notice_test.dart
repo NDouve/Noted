@@ -519,7 +519,7 @@ void main() {
       final theirs = title();
       await shown(tester, () async {
         if (open) await nb.open(a);
-        takeOut(dir);
+        await takeOut(dir);
         if (seen) await nb.checkFolders();
       });
       await give(tester, TitleNotice(pageId: a, theirs: theirs, ours: 'Mine'));
@@ -533,7 +533,7 @@ void main() {
       }
       expect(dir.existsSync(), isFalse);
       await shown(tester, () async {
-        putBack(dir);
+        await putBack(dir);
         await nb.checkFolders();
       });
       await useMine(tester);

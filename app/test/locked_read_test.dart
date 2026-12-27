@@ -23,6 +23,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/held_reads.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 const _limit = Duration(seconds: 5);
 
@@ -130,7 +131,7 @@ void main() {
       final id = await closedPage();
       final text = fileOf(id).readAsStringSync();
       final copy = '${dir.path}$sep$id-icloud-c0ffee01.canvas';
-      fileOf(id).renameSync(copy);
+      await userMove(fileOf(id), copy);
       await nb.checkFile(fileOf(id).path);
       await nb.checkFile(copy);
       expect(nb.pageFileForTest(id), copy, reason: 'set-up: the page is shown from the copy');

@@ -32,6 +32,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 const markP = 'MARK_P_pre_delete';
 const markA = 'MARK_A_duplicate_content';
@@ -146,7 +147,7 @@ void main() {
       final String bPath;
       if (chosen) {
         bPath = '${dir.path}$sep!chosen.canvas';
-        File(canonical).renameSync(bPath);
+        await userMove(File(canonical), bPath);
         await nb.checkFile(canonical);
         await nb.checkFile(bPath);
         await nb.adoptUnlistedPageFile(bPath, p);

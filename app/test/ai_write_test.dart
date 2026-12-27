@@ -28,6 +28,7 @@ import 'support/real_io.dart' show realIoScale, realIoUntil;
 
 import 'support/same_path.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied, until;
+import 'support/user_move.dart';
 
 /// A box type that takes AI writes: `{"by": code id|null, "text": text}`.
 class _Codec extends BoxCodec<Map<String, Object?>> {
@@ -3823,7 +3824,7 @@ void main() {
         controller.insertBox(box('bz', text: 'mine'));
         t.store.failWrites = const FileSystemException('denied');
         final moved = Directory('${root.path}/rec-away');
-        recDir().renameSync(moved.path);
+        await userMove(recDir(), moved.path);
         File(recDir().path).writeAsStringSync('in the way');
 
         await t.nb.addHeldAiWrite(h.gen);
@@ -3831,7 +3832,7 @@ void main() {
         expect(identical(t.nb.current, controller), isTrue, reason: 'the page was not reopened');
         expect(t.nb.current!.page.node('bz'), isNotNull, reason: 'the unsaved edit is still there');
         File(recDir().path).deleteSync();
-        moved.renameSync(recDir().path);
+        await userMove(moved, recDir().path);
         t.store.failWrites = null;
         await replay(t.nb);
         expect(t.nb.heldAiWrites, hasLength(1), reason: 'the entry stays held');
@@ -4884,6 +4885,63 @@ void main() {
       await until(() => t.nb.trouble.kind != TroubleKind.preview, what: 'the page to reopen', within: const Duration(seconds: 30) * realIoScale);
       expect(await opensEditable(t.nb, t.a), isTrue);
     });
+
+    // The user's edits before the AI write, and after it over [made]: the box that was
+    // added first is gone again.
+    for (final (changed, after) in [
+      for (final changed in [false, true])
+        for (final after in [null, 'the page before the AI write', 'the page with the AI write']) (changed, after),
+    ]) {
+      test('22a. Discard kept changes, and the user\'s older entry ${changed ? 'has changed' : 'can not be deleted'}: the pending AI write goes and never publishes${after == null ? '' : ', and newer edits over $after stay'}', () async {
+        final t = await kept(backoff: const Duration(milliseconds: 20));
+        t.store.failWrites = const FileSystemException('denied');
+        await folderBack(t.nb, t.file, t.bytes);
+        await idle(t.nb);
+        final rec = t.nb.recoveryStoreForTest!;
+        final ai = rec.indexEntries.single;
+        final before = utf8.decode(t.bytes), added = box('bx', text: 'undone since');
+        final older = readPage(before).insertNode(added);
+        final first = await rec.write(folder: ai.folder, page: older, baseText: before, time: ai.time.subtract(const Duration(seconds: 1)), freshSlot: true);
+        if (after != null) {
+          final over = after.endsWith('before the AI write') ? older : ai.page.insertNode(added);
+          final newer = NotedPage.fromParts(over.top, over.meta, [for (final n in over.nodes) if (n.id != 'bx') n]).insertNode(box('by', text: 'last'));
+          await rec.write(folder: ai.folder, page: newer, baseText: writePage(over), time: ai.time.add(const Duration(seconds: 1)), freshSlot: true);
+        }
+        final mine = after == null ? 1 : 2;
+        await t.nb.createPage();
+        await t.nb.open(t.a);
+        await t.nb.retrySave();
+        await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes', within: const Duration(seconds: 30) * realIoScale);
+        t.nb.questioner = (q, title) async {
+          if (changed) {
+            final json = jsonDecode(first.file.readAsStringSync()) as Map<String, dynamic>;
+            first.file.writeAsStringSync(jsonEncode({...json, 'time': first.time.subtract(const Duration(seconds: 1)).toIso8601String()}));
+          }
+          return true;
+        };
+        var refused = 0;
+        rec.hook = (point) async {
+          if (!changed && point == 'delete' && refused++ == 0) throw const FileSystemException('denied');
+        };
+        String? said;
+        for (var i = 0; i < 50 && (said == null || said.startsWith('Noted is still trying')); i++) {
+          await until(() => !t.nb.isBusy(t.a), what: 'replays of the page to end');
+          said = await t.nb.discardKept().then((_) => 'discarded', onError: (Object e) => (e as NotebookException).message);
+        }
+
+        expect(said, startsWith("Couldn't remove"));
+        expect([for (final f in entryFiles()) (jsonDecode(f.readAsStringSync()) as Map).containsKey('ai')], List.filled(mine, false), reason: 'the AI write is gone, the edits stay');
+        rec.hook = null;
+        t.store.failWrites = null;
+        final next = await restart(t.nb);
+        await replayAll(next);
+        final page = t.file.readAsStringSync();
+        expect(textIn(t.file.readAsBytesSync()), 'old', reason: 'nothing is published');
+        expect(page.contains('undone since'), after == null, reason: 'the box that was added first');
+        expect(page.contains('last'), after != null);
+        expect(page, isNot(contains('"conflicts"')));
+      });
+    }
 
     test('22b. Retry pressed while a replay of the page runs still starts the backoff, which ends in the unlandable preview', () async {
       final t = await kept(backoff: const Duration(seconds: 2) * realIoScale); // longer than the set-up, whose failed writes start it too
@@ -6465,9 +6523,7 @@ void main() {
       expectError(first, AiLinkCode.saveFailed, aiPublicationUnsureText);
       expect(states(), ['started'], reason: 'never landed on an unconfirmed publication');
       // Sync renames the older page over the publication.
-      File('${fileOf(t.a).path}.older')
-        ..writeAsStringSync(before)
-        ..renameSync(fileOf(t.a).path);
+      await userMove(File('${fileOf(t.a).path}.older')..writeAsStringSync(before), fileOf(t.a).path);
       expectLanded(await append(t.nb, t.code));
       expect(copies(savedText(t.a)), 1, reason: 'the append is in the file again, once');
     });
@@ -6520,9 +6576,7 @@ void main() {
             reason: 'the copy is in recovery',
           );
           expect(t.nb.consumedCopiesForTest.keys.toSet(), marked, reason: 'and has no mark yet');
-          File('${fileOf(t.a).path}.older')
-            ..writeAsStringSync(before)
-            ..renameSync(fileOf(t.a).path);
+          await userMove(File('${fileOf(t.a).path}.older')..writeAsStringSync(before), fileOf(t.a).path);
           retried.complete(append(t.nb, t.code));
           await retried.future;
         };
@@ -6575,9 +6629,7 @@ void main() {
       test('V-3: closed page: sync puts the older page back after a conflict copy was merged, $what', () async {
         final t = await page(true);
         final before = fileOf(t.a).readAsStringSync();
-        void older() => File('${fileOf(t.a).path}.older')
-          ..writeAsStringSync(before)
-          ..renameSync(fileOf(t.a).path);
+        Future<void> older() => userMove(File('${fileOf(t.a).path}.older')..writeAsStringSync(before), fileOf(t.a).path);
         // The first append is published and can't be confirmed.
         late String published;
         addTearDown(() {
@@ -6617,7 +6669,7 @@ void main() {
         await t.nb.checkFile(copy.path);
         expect(copy.existsSync(), isFalse);
         expect(t.nb.consumedCopiesForTest, hasLength(1), reason: 'merged and marked');
-        older();
+        await older();
 
         final second = await append(t.nb, t.code);
         if (holds == 'nothing') {
@@ -6954,13 +7006,14 @@ void main() {
       await nb.createPage();
       expectLanded(await append(nb, code));
       final log = appLog().readAsStringSync();
-      final gone = pages.renameSync('${root.path}/elsewhere');
+      final gone = Directory('${root.path}/elsewhere');
+      await userMove(pages, gone.path);
       await nb.checkFolders();
       final r = await append(nb, code);
       expect(r, isA<AiLinkError>());
       expect((r as AiLinkError).code, isNot(AiLinkCode.saveFailed));
       expect(appLog().readAsStringSync(), log);
-      gone.renameSync(pages.path);
+      await userMove(gone, pages.path);
       expect(entry.allMatches(savedBox(a).snapshotText), hasLength(1));
     });
 

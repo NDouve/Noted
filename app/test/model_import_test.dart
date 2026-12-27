@@ -43,13 +43,13 @@ List<ModelData> _models(ShellWorld w) => [
 
 List<String> _types(ShellWorld w) => [for (final box in w.nb.current!.page.nodes.whereType<BoxRecord>()) box.typeId];
 
-Future<void> _until(WidgetTester t, bool Function() done, String what) async {
+Future<void> _until(WidgetTester t, bool Function() done, String what, {String Function()? state}) async {
   for (var i = 0; i < 300 && !done(); i++) {
     await t.pump(const Duration(milliseconds: 50));
     // no-fixed-wait: a bounded poll of the condition.
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
   }
-  expect(done(), isTrue, reason: 'waited too long for $what');
+  if (!done()) fail('waited too long for $what${state == null ? '' : '; ${state()}'}');
 }
 
 Future<ShellWorld> _open(WidgetTester t) =>
@@ -397,12 +397,27 @@ void main() {
             ? 'The file is damaged. A copy is kept in the page\'s folder.'
             : 'The file is damaged. The page still holds it unchanged.',
       );
+      // What a wait that ran out had before it: which file the page and the disk have.
+      String state() {
+        String which(String text) => text.contains(base64Encode(bad))
+            ? 'the damaged file'
+            : text.contains(base64Encode(bytes))
+            ? 'the good file'
+            : 'neither file';
+        return 'open: ${w.nb.currentId == w.first ? 'the page' : 'another page'}, '
+            'selected: ${w.canvas(t).controller.selectedId == box1 ? 'the box' : w.canvas(t).controller.selectedId}, '
+            'in the page: ${which(writePage(w.nb.current!.page))}, '
+            'on disk: ${kept.existsSync() ? (storage == AttachmentStorage.folder ? kept.lengthSync() : which(kept.readAsStringSync())) : 'no file'}, '
+            'in flight: ${w.nb.inFlightForTest ?? 'nothing'}, '
+            'words: ${[for (final e in find.byType(Text).evaluate()) ?(e.widget as Text).data].join(' | ')}';
+      }
+
       await openAndSelect();
-      await _until(t, () => damaged.evaluate().isNotEmpty, 'damaged, the first time');
+      await _until(t, () => damaged.evaluate().isNotEmpty, 'damaged, the first time', state: state);
       for (var again = 0; again < 2; again++) {
         await w.run(t, () => w.nb.open(w.second));
         await openAndSelect();
-        await _until(t, () => damaged.evaluate().isNotEmpty, 'damaged, opened again');
+        await _until(t, () => damaged.evaluate().isNotEmpty, 'damaged, opened again', state: state);
         expect(find.text('Still syncing'), findsNothing);
       }
 

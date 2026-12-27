@@ -20,6 +20,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, deb
 import 'support/page_reads.dart';
 import 'support/same_path.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 void main() {
   late TroubleWorld w;
@@ -390,7 +391,7 @@ void main() {
       await nb.flush();
       expect(nb.trouble.kind, TroubleKind.recoveryFailing);
       // The folder goes away: the page loses its place and turns read-only.
-      w.other.renameSync('${w.root.path}/other-away');
+      await userMove(w.other, '${w.root.path}/other-away');
       await nb.checkFolders();
       expect(nb.currentId, id);
       final asked = <UserQuestion>[];

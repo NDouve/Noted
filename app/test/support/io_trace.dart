@@ -67,6 +67,10 @@ class IoTrace {
   /// Where a report goes: the test's own output.
   void Function(String line) sink = (line) => debugPrint(line);
 
+  /// Whether [failed] prints no report: a caller that tries again says itself
+  /// what was open, once it gives up.
+  bool muted = false;
+
   /// Called before a folder's `exists()` or `list()` (metadata calls that are
   /// not traced); a subclass throws to refuse the call. Does nothing here.
   void guard(String op, String path) {}
@@ -100,6 +104,7 @@ class IoTrace {
     // Windows reports. Elsewhere tests that hold a lock on purpose get it always.
     final renamed = op.startsWith('rename');
     if (code == null || !(_busyCodes.contains(code) || (code == 5 && renamed))) return;
+    if (muted) return;
     report(op, path, code, to: to);
   }
 
@@ -138,6 +143,25 @@ class IoTrace {
       out.write('\n[io-trace]   ${_line(e, now)}');
     }
     return out.toString();
+  }
+
+  /// What this process still has open at [from] or [to], or in them, as far as it
+  /// is known: operations that have not ended, however long ago they began, and
+  /// files opened by handle, whose closing is not followed.
+  String opened(String from, String to) {
+    if (_events.isEmpty) return '[io-trace]   no trace: NOTED_IO_TRACE=1 names the open files';
+    final now = _clock.elapsedMicroseconds;
+    final at = [_norm(from), _norm(to)];
+    bool there(_Event e) => at.any((p) => e.path == p || e.path.startsWith('$p/'));
+    final lines = [
+      for (final e in _events)
+        if (there(e) && e.endUs == null)
+          '[io-trace]   OPEN: ${_line(e, now)}'
+        else if (there(e) && e.op.startsWith('open') && e.error == null)
+          '[io-trace]   opened by handle: ${_line(e, now)}',
+    ];
+    if (lines.isEmpty) return '[io-trace]   nothing of this process is known to be open there';
+    return lines.skip(lines.length > 25 ? lines.length - 25 : 0).join('\n');
   }
 
   String _line(_Event e, int now) {
