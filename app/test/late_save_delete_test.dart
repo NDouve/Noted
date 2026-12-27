@@ -233,6 +233,76 @@ void main() {
     });
   }
 
+  // Windows refuses the delete of the entry once, and before it is tried again the open
+  // page takes in a file of another device that still holds the kept box. What is removed
+  // after that is this device's own removal, saved or only kept when Noted ends.
+  for (final end in ['the page is left', 'Noted quits', 'Noted ends', 'Noted ends before that is saved']) {
+    test('recovery can not let go of a landed save, another device changes another box, then the kept box is removed and $end: '
+        'it stays removed', () async {
+      add(10);
+      add(20);
+      await nb.flush();
+      debugAfterMoveAside = (_) => store.pause(Stop.publish);
+      addTearDown(() => debugAfterMoveAside = null);
+      store.at = Stop.publish;
+      final box = add(100);
+      final saving = nb.flush().then<void>((_) {}, onError: (Object _) {});
+      await until(() => store.waiting > 0, what: 'the save to hang');
+      await until(() => nb.recoveryStoreForTest!.entriesOfPage(page).isNotEmpty, what: 'the edits to be kept');
+      var refused = false;
+      nb.recoveryStoreForTest!.hook = (point) async {
+        if (point != 'delete' || refused) return;
+        refused = true;
+        throw const FileSystemException('Cannot delete file', '', OSError('Access is denied.', 5));
+      };
+      store.at = null;
+      store.returns.complete();
+      await saving;
+      await until(() => refused && nb.inFlightForTest == null, what: 'the delete of the entry to be refused');
+      final p = readPage(file().readAsStringSync());
+      final b = p.nodes.whereType<BoxRecord>().firstWhere((b) => b.bounds.y == 20);
+      final there = b.withContent(data: b.data!, dataVersion: b.dataVersion, snapshotText: 'from there', newRev: 'there');
+      file().writeAsStringSync(writePage(p.replaceNode(there)));
+      await nb.checkFile(file().path);
+      expect(nb.current!.page.node(box), isNotNull, reason: 'the open page still has it');
+      final kept = nb.recoveryStoreForTest!.entriesOfPage(page).single.gen;
+      nb.current!.delete(box);
+      final onlyKept = end.endsWith('saved');
+      if (onlyKept) {
+        store.returns = Completer<void>();
+        store.waiting = 0;
+        // At the write: the entry's mark is put in place as a page is, and would hang with it.
+        store.at = Stop.write;
+        unawaited(nb.flush().then<void>((_) {}, onError: (Object _) {}));
+        await until(() => store.waiting > 0, what: 'the second save to hang');
+        await until(() => nb.recoveryStoreForTest!.entriesOfPage(page).any((e) => e.gen != kept), what: 'the removal to be kept');
+      } else {
+        await nb.flush();
+        expect(boxes(), {10, 20});
+      }
+      if (end == 'Noted ends') {
+        final saved = file().readAsStringSync();
+        await until(() => nb.recoveryStoreForTest!.entriesOfPage(page).every((e) => e.landed?.out == saved), what: 'the mark to say so');
+      }
+      if (end == 'the page is left') {
+        await nb.createPage();
+      } else {
+        if (end == 'Noted quits') expect(await nb.prepareToExit(), isTrue);
+        w.crash(nb);
+        store.at = null;
+        nb = w.make();
+        await nb.load();
+        await nb.checkFolders();
+      }
+      for (var pass = 0; pass < 3; pass++) {
+        await nb.recoverNowForTest();
+      }
+      expect(nb.recoveryStoreForTest!.entriesOfPage(page), isEmpty);
+      expect(boxes(), {10, 20});
+      expect(file().readAsStringSync(), isNot(contains('"conflicts"')));
+    });
+  }
+
   // No delete, and the save after the late one is an ordinary one: recovery holds nothing of it.
   test('recovery is slow at letting go of a late save, a box is removed, and another device changes another box: it stays removed', () async {
     add(10);

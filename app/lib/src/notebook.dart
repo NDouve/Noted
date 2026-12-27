@@ -2149,7 +2149,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // A write of page [id] at [loc] has put [text] over exactly [over]: what the entries
   // that wait to see [over] in the page were published as has moved on by this
   // write alone. Settled from the older text, one would bring back what was
-  // removed since. Synchronous, so that nothing sees the file before it.
+  // removed since. [over] can be another writer's, taken in by the open page meanwhile:
+  // with what a landed entry changed left as it was, it is as good as the text published.
+  // Synchronous, so that nothing sees the file before it.
   void _textMovedOn(String id, String loc, String over, String text) {
     final rec = _recovery;
     if (rec == null || over == text || _superseded.isEmpty && _savedAs.isEmpty && _landedText.isEmpty) return;
@@ -2162,7 +2164,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } else if (_savedAs[g] == over) {
         _savedAs[g] = text;
         continue;
-      } else if (landed != null && landed.out == over && landed.copyPath == null && e.ai == null && _holdsAll(e, landed.theirs, over)) {
+      } else if (landed != null && landed.copyPath == null && e.ai == null && _holdsAll(e, landed.theirs, landed.out) && _leftAlone(e, landed.out, over)) {
         _landedText[g] = (out: text, theirs: null, copyPath: null);
       } else {
         continue;
@@ -2170,11 +2172,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       moved.add(g);
     }
     if (moved.isEmpty) return;
-    _spawnOutside(() => unawaited(Future(() async {
-      for (final g in moved) {
-        await _persistLanded(rec, g);
-      }
-    })));
+    // Quitting waits for it: the next start would settle from the older text.
+    _spawnOutside(() {
+      late final Future<void> f;
+      f = Future(() async {
+        for (final g in moved) {
+          await _persistLanded(rec, g);
+        }
+      }).whenComplete(() => _markWrites.remove(f));
+      _markWrites.add(f);
+    });
   }
 
   static List<RecoveryEntry> _byTime(Iterable<RecoveryEntry> entries) => [...entries]..sort((a, b) => a.time.compareTo(b.time));
@@ -2241,6 +2248,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   static bool _holdsAll(RecoveryEntry e, NotedPage? theirs, String out) {
     final base = e.baseText == null ? null : _tryRead(e.baseText!), result = _tryRead(out);
     return base != null && result != null && verifyRecoveredPage(base: base, mine: e.page, theirs: theirs, result: result) == null;
+  }
+
+  // Whether the page text [over] has everything that [e] changed just as [out] has it, the
+  // text it landed as: the boxes, those it removed, their order and the header. What
+  // another writer changed beside that does not matter.
+  static bool _leftAlone(RecoveryEntry e, String out, String over) {
+    if (out == over) return true;
+    final base = e.baseText == null ? null : _tryRead(e.baseText!), landed = _tryRead(out), now = _tryRead(over);
+    if (base == null || landed == null || now == null || landed.id != now.id) return false;
+    Map<String, String> boxes(NotedPage p) => {for (final n in p.nodes) n.id: n.toRaw().text};
+    final was = boxes(base), mine = boxes(e.page), then = boxes(landed), there = boxes(now);
+    for (final id in {...was.keys, ...mine.keys}) {
+      if (was[id] != mine[id] && then[id] != there[id]) return false;
+    }
+    String header(NotedPage p) => writePage(NotedPage.fromParts(p.top, p.meta, const []));
+    if (header(base) != header(e.page) && header(landed) != header(now)) return false;
+    // The order of those that both have.
+    bool sameOrder(NotedPage a, NotedPage b) {
+      final inA = {for (final n in a.nodes) n.id}, inB = {for (final n in b.nodes) n.id};
+      return listEquals([for (final n in a.nodes) if (inB.contains(n.id)) n.id], [for (final n in b.nodes) if (inA.contains(n.id)) n.id]);
+    }
+
+    return sameOrder(base, e.page) || sameOrder(landed, now);
   }
 
   // Generations whose settle mark was cleared because the settled page failed
@@ -2391,7 +2421,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // The merged-copy marks whose write is running, so quitting can wait for them.
+  // The merged-copy marks, and those of a text that moved on, whose write is running, so
+  // quitting can wait for them.
   final Set<Future<void>> _markWrites = {};
 
   // Writes [m]'s own changes into its entry, apart from the caller (never
