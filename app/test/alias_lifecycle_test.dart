@@ -199,6 +199,58 @@ void main() {
       await realIoUntil(() => w.aliasNames().isEmpty, 'the alias of the synced revoke to go');
     });
 
+    // The binder's folder doesn't answer (0316) until the returned function is called.
+    void Function() silence() {
+      final answer = Completer<Object?>();
+      var silent = true;
+      w.nb.driveGateForTest
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) => silent && f == w.binderPath ? answer.future : Future.value();
+      return () {
+        silent = false;
+        answer.complete(null);
+      };
+    }
+
+    test('a page file synced to a silent drive: a sweep is asked for when it is looked at, as filesChanged does', () async {
+      w = await AliasWorld.boot();
+      await w.issueWithAlias('Stays');
+      await w.nb.open(w.p2);
+      await w.nb.flush();
+      final answer = silence();
+      // The file is as it was, so the look itself lands nothing and asks for no sweep.
+      await w.nb.filesChanged(['${w.binderPath}/${w.p1}.canvas']);
+      await w.settleSweeps(); // the one filesChanged asked for at once
+      final runs = w.service.aliasSweepRuns;
+      answer();
+      await realIoUntil(() => w.service.aliasSweepRuns > runs, 'the sweep after the look');
+    });
+
+    test('a binder file synced to a silent drive with a steward code revoked: the alias goes when it is read', () async {
+      w = await AliasWorld.boot();
+      final token = await w.stewardCode('A');
+      final file = File('${w.binderPath}/$binderFileName');
+      final live = file.readAsStringSync();
+      await w.nb.revokeBinderSteward(w.binderPath, parseAiToken(token)!.id);
+      await w.nb.flush();
+      final revoked = file.readAsStringSync();
+      file.writeAsStringSync(live); // as it was before the other device revoked
+      await w.nb.filesChanged([file.path]);
+      expect(w.service.aliases!.save('Steward', token), AiAliasSave.saved);
+      await w.settleSweeps();
+      expect(w.aliasNames(), {'Steward'});
+
+      final answer = silence();
+      await w.nb.filesChanged([file.path]);
+      // The sweep filesChanged asks for at once can't read a drive that hangs: here it
+      // reads the file as it was.
+      await w.settleSweeps();
+      expect(w.aliasNames(), {'Steward'});
+      file.writeAsStringSync(revoked); // what the sync brought
+      answer();
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias of the synced revoke to go');
+    });
+
     test('a sync that brings no revoke leaves the alias', () async {
       w = await AliasWorld.boot();
       await w.issueWithAlias('Stays');

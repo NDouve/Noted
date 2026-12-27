@@ -25,6 +25,9 @@ void main() {
         asked.add(f);
         return (open[f] = Completer()).future;
       },
+      clock: () => TestWidgetsFlutterBinding.instance.clock.now().difference(
+        DateTime(2000),
+      ),
     );
   });
 
@@ -64,7 +67,7 @@ void main() {
   );
 
   testWidgets(
-    'the late answer: whenAnswered completes and the next question is a new one',
+    'the late answer: whenAnswered completes; it is good for as long as it took, then the next question is a new one',
     (tester) async {
       bool? late;
       unawaited(gate.whenAnswered('/a').then((v) => late = v));
@@ -74,12 +77,139 @@ void main() {
       await tester.pump();
       expect(late, isTrue);
       expect(gate.isSilent('/a'), isFalse);
-      unawaited(gate.answers('/a'));
+      // The folder hangs again from here on.
+      await tester.pump(const Duration(seconds: 60));
+      expect(await gate.answers('/a'), isTrue);
+      expect(await gate.whenAnswered('/a'), isTrue);
+      expect(gate.isSilent('/a'), isFalse);
+      expect(asked, ['/a']);
+      await tester.pump(const Duration(milliseconds: 1));
+      bool? next;
+      unawaited(gate.answers('/a').then((v) => next = v));
       expect(asked, ['/a', '/a']);
-      open['/a']!.complete(null);
-      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      expect(next, isFalse, reason: 'the hang is noticed');
+      expect(gate.isSilent('/a'), isTrue);
+      gate.dispose();
     },
   );
+
+  testWidgets('a barely late answer is good for the limit', (tester) async {
+    unawaited(gate.answers('/a'));
+    await tester.pump(const Duration(seconds: 3));
+    open['/a']!.complete(null);
+    await tester.pump(const Duration(seconds: 3));
+    expect(await gate.answers('/a'), isTrue);
+    expect(asked, ['/a']);
+    await tester.pump(const Duration(milliseconds: 1));
+    unawaited(gate.answers('/a'));
+    expect(asked, ['/a', '/a']);
+    gate.dispose();
+  });
+
+  testWidgets(
+    'an answer in time is not reused: a hang right after it is noticed',
+    (tester) async {
+      unawaited(gate.answers('/a'));
+      open['/a']!.complete(null);
+      await tester.pump();
+      bool? next;
+      unawaited(gate.answers('/a').then((v) => next = v));
+      expect(asked, ['/a', '/a']);
+      await tester.pump(const Duration(seconds: 3));
+      expect(next, isFalse);
+      gate.dispose();
+    },
+  );
+
+  testWidgets(
+    'an old answer does not count once a newer question went unanswered',
+    (tester) async {
+      Future<List<String>> both() => gate.silentOf(['/a', '/b']);
+      unawaited(both());
+      await tester.pump(const Duration(seconds: 5));
+      open['/a']!.complete(null); // good until 10 by itself, until 45 beside /b
+      await tester.pump(const Duration(seconds: 20));
+      open['/b']!.complete(null);
+      await tester.pump();
+      expect(await both(), isEmpty);
+      expect(asked, ['/a', '/b']);
+      unawaited(
+        gate.answers('/a'),
+      ); // by itself: a new question, and the folder hangs
+      await tester.pump(const Duration(seconds: 3));
+      expect(await both(), ['/a']);
+      gate.dispose();
+    },
+  );
+
+  // Folders that answer after so many seconds, always: a look at all of them, put
+  // off as the folder check is, runs after one question to each.
+  for (final speeds in [
+    [5],
+    [5, 20],
+    [20, 5],
+    [10, 10],
+    [10, 29, 30],
+    [30, 10, 29],
+    [29, 30, 10],
+    [1, 5, 20, 0],
+  ]) {
+    testWidgets(
+      'slow folders ($speeds s) that always answer: the look at all of them runs',
+      (tester) async {
+        final folders = [for (final (i, _) in speeds.indexed) '/$i'];
+        gate.question = (f) {
+          asked.add(f);
+          return Future<void>.delayed(
+            Duration(seconds: speeds[folders.indexOf(f)]),
+          );
+        };
+        var runs = 0;
+        Future<void> look() async {
+          final silent = await gate.silentOf(folders);
+          if (silent.isEmpty) {
+            runs++;
+          } else {
+            gate.keep(silent, 'tick', () => unawaited(look()), untilLeft: true);
+          }
+        }
+
+        unawaited(look());
+        for (var s = 0; s < 200 && runs == 0; s++) {
+          await tester.pump(const Duration(seconds: 1));
+        }
+        expect(runs, 1);
+        // One that answers in time is asked again when the look comes back.
+        for (final (i, f) in folders.indexed) {
+          expect(
+            asked.where((a) => a == f).length,
+            speeds[i] < 3 ? 2 : 1,
+            reason: f,
+          );
+        }
+        gate.dispose();
+        await tester.pump(
+          const Duration(seconds: 30),
+        ); // the questions that were out end
+        expect(runs, 1);
+      },
+    );
+  }
+
+  testWidgets('a look kept for folders that have answered meanwhile runs', (
+    tester,
+  ) async {
+    unawaited(gate.answers('/a'));
+    await tester.pump(const Duration(seconds: 3));
+    open['/a']!.complete(null);
+    await tester.pump();
+    var ran = 0;
+    gate.keep(['/a'], 'page', () => ran++);
+    await tester.pump();
+    expect(ran, 1);
+    expect(asked, ['/a']);
+  });
 
   testWidgets('an error is an answer, thrown or completed', (tester) async {
     final answers = <bool>[];
@@ -117,18 +247,21 @@ void main() {
       unawaited(gate.answers('/a'));
       await tester.pump(const Duration(seconds: 3));
       gate
-        ..keep('/a', 'page', () => ran.add('low'))
-        ..keep('/a', 'page', () => ran.add('high'), rank: 2)
-        ..keep('/a', 'page', () => ran.add('low again'))
-        ..keep('/a', 'fails', () => throw StateError('no'))
-        ..keep('/a', 'other', () => ran.add('other'))
-        ..keep('/b', 'b', () => ran.add('b'));
+        ..keep(['/a'], 'page', () => ran.add('low'))
+        ..keep(['/a'], 'page', () => ran.add('high'), rank: 2)
+        ..keep(['/a'], 'page', () => ran.add('low again'))
+        ..keep(['/a'], 'fails', () => throw StateError('no'))
+        ..keep(['/a'], 'other', () => ran.add('other'))
+        ..keep(['/b'], 'b', () => ran.add('b'));
       await tester.pump(const Duration(seconds: 10));
       expect(ran, isEmpty);
       open['/a']!.complete(null);
       await tester.pump();
       expect(ran, ['high', 'other']);
       expect(asked, ['/a', '/b']);
+      await tester.pump(
+        const Duration(seconds: 14),
+      ); // past the late answer's time
       unawaited(gate.answers('/a'));
       open['/a']!.complete(null);
       await tester.pump();
@@ -142,8 +275,8 @@ void main() {
     (tester) async {
       final ran = <String>[];
       gate
-        ..keep('/a', 'tick', () => ran.add('tick'), untilLeft: true)
-        ..keep('/a', 'page', () => ran.add('page'));
+        ..keep(['/a'], 'tick', () => ran.add('tick'), untilLeft: true)
+        ..keep(['/a'], 'page', () => ran.add('page'));
       gate.listed(['/a', '/b']);
       expect(ran, isEmpty);
       expect(gate.waitsForList, isTrue);
@@ -161,7 +294,7 @@ void main() {
       final ran = <String>[];
       unawaited(gate.answers('/a').then(ended.add));
       unawaited(gate.whenAnswered('/b').then(ended.add));
-      gate.keep('/a', 'page', () => ran.add('page'));
+      gate.keep(['/a'], 'page', () => ran.add('page'));
       gate.dispose();
       await tester.pump();
       expect(ended, [false, false]);

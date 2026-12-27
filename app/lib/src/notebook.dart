@@ -22228,7 +22228,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!path.endsWith(PageStore.extension)) return;
     final key = _key(path);
     final id = _pathId[key];
-    if (!await _checkAsked(path, () => _fileChanged(path), rank: 2)) return;
+    if (!await _checkAsked(path, () => filesChanged([path]), rank: 2)) return;
     // The file is there: the copies that waited for it as their original are
     // looked at again.
     if (!_disposed && !isDataless(path)) {
@@ -22327,7 +22327,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _assertNotInCheckJob('a check of $path', nested);
     return _checkAsked(
       path,
-      () => checkBinderFile(path, force: force),
+      () => checkBinderFile(path, force: force).then((_) => _aiDocumentsChanged()), // as [filesChanged] ends
       rank: force ? 1 : 0,
       check: () => _checkBinderFile(path, force: force),
     );
@@ -25837,37 +25837,36 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final p in {store.directory.path, ..._folders.keys, ..._binders.keys, ..._discoveryRoots()}) _normalizePath(p),
   ];
 
-  // Asks all of [folders] at once. If one doesn't answer, [look] is kept under
-  // [key] until it does or is no longer listed.
-  Future<bool> _foldersAnswer(List<String> folders, [String? key, Future<void> Function()? look]) =>
+  // Asks all of [folders] at once. If some don't answer, [look] is kept under
+  // [key] until they do or are no longer listed.
+  Future<bool> _foldersAnswer(List<String> folders, String key, Future<void> Function() look) =>
       _inFlight('check queue', () async {
-        final silent = (await Future.wait(folders.map(_gate.answers))).indexOf(false);
-        if (silent < 0) return true;
-        if (key != null) _keepLook(folders[silent], key, look!, untilLeft: true);
-        return false;
+        final silent = await _gate.silentOf(folders);
+        if (silent.isNotEmpty) _keepLook(silent, key, look, untilLeft: true);
+        return silent.isEmpty;
       });
 
   // As [_foldersAnswer], for a job whose turn came: a folder can have fallen
   // silent since it was asked. Asks nothing, so the queue never waits.
   bool _putOff(List<String> folders, String key, Future<void> Function() look) {
-    final silent = folders.where(_gate.isSilent).firstOrNull;
-    if (silent != null) _keepLook(silent, key, look, untilLeft: true);
-    return silent != null;
+    final silent = folders.where(_gate.isSilent).toList();
+    if (silent.isNotEmpty) _keepLook(silent, key, look, untilLeft: true);
+    return silent.isNotEmpty;
   }
 
   // Asks [folder]; if it doesn't answer, [look] is kept under [key] until it does.
   Future<bool> _asked(String folder, String key, Future<void> Function() look, {int rank = 0}) =>
       _inFlight('check queue', () async {
         if (await _gate.answers(folder)) return true;
-        _keepLook(folder, key, look, rank: rank);
+        _keepLook([folder], key, look, rank: rank);
         return false;
       });
 
-  void _keepLook(String folder, String key, Future<void> Function() look, {int rank = 0, bool untilLeft = false}) => _gate.keep(
-    folder,
+  void _keepLook(List<String> folders, String key, Future<void> Function() look, {int rank = 0, bool untilLeft = false}) => _gate.keep(
+    folders,
     key,
     () => _spawnOutside(
-      () => unawaited(look().catchError((Object e) => debugPrint('A look put off for $folder failed: $e'))),
+      () => unawaited(look().catchError((Object e) => debugPrint('A look put off for ${folders.join(', ')} failed: $e'))),
     ),
     rank: rank,
     untilLeft: untilLeft,
@@ -25884,7 +25883,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final job = _checking.then((_) => _asCheckJob(() async {
           await _chain.idle; // let writes in flight land first
           if (_disposed) return;
-          if (_gate.isSilent(dir)) return _keepLook(dir, _key(path), look, rank: rank);
+          if (_gate.isSilent(dir)) return _keepLook([dir], _key(path), look, rank: rank);
           ran = true;
           await (check == null ? _checkFile(path) : check());
         })).catchError((Object e) {
@@ -25900,7 +25899,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // stays, and the watchers are looked at again once it answers.
   bool _watchable(String folder, bool now) {
     if (_gate.heardFrom(folder)) return Directory(folder).existsSync();
-    _keepLook(folder, 'watch:${_key(folder)}', () async => _syncWatchers());
+    _keepLook([folder], 'watch:${_key(folder)}', () async => _syncWatchers());
     return now;
   }
 
@@ -25935,9 +25934,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _folderTick() async {
     if (_tickAsks) return; // the tick that asks now looks at everything
     _tickAsks = true;
-    final asked = await _foldersAnswer(_checkedFolders(), 'tick', _folderTick);
-    _tickAsks = false;
-    if (!asked || _disposed) return;
+    try {
+      if (!await _foldersAnswer(_checkedFolders(), 'tick', _folderTick) || _disposed) return;
+    } finally {
+      _tickAsks = false;
+    }
     _discoveryTick();
     final cloud = icloud;
     if (cloud != null) {
@@ -25952,12 +25953,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // `Inbox.md`, its stub, the binder file or its copies, or a target page), then
   // tidied (the only write of a tick).
   Future<void> _inboxTick() async {
-    // Not kept: the next tick reads the inboxes.
-    if (!await _foldersAnswer([for (final b in binders) b.path]) || _disposed) return;
+    // Each binder is asked by itself (0316). A silent one isn't kept: the next tick reads it.
+    Future<void> read(BinderSection b) async {
+      if (!await _gate.answers(b.path) || _disposed) return;
+      try {
+        await refreshInbox(b.path, onlyIfChanged: true);
+      } on Object catch (e) {
+        debugPrint('The inbox read failed: $e');
+      }
+    }
+
     await Future.wait([
       for (final b in binders)
-        if (b.available && !b.missing && b.other == null)
-          refreshInbox(b.path, onlyIfChanged: true).then<void>((_) {}, onError: (Object e) => debugPrint('The inbox read failed: $e')),
+        if (b.available && !b.missing && b.other == null) read(b),
     ]);
     await _inboxTidyAll();
   }
