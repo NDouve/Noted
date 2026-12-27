@@ -280,6 +280,8 @@ class _HomeState extends State<Home> {
   // box's file taker takes them. The target (page, store, point) is taken
   // first; a document asks how to import.
   Future<void> _dropped(DropDoneDetails d) async {
+    // Under another screen or a dialog, the page isn't what the user dropped on.
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
     final canvas = _canvasKey?.currentState;
     // Only the viewport takes drops, not the toolbar, the header, the strip or Details.
     if (canvas == null || !canvas.viewportContains(d.globalPosition)) return;

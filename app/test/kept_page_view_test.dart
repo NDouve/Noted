@@ -12,6 +12,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/app_theme.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/kept_page_view.dart';
@@ -20,6 +21,8 @@ import 'package:noted/src/recovery_store.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
+import 'package:noted_box_flow/noted_box_flow.dart';
+import 'package:noted_box_map/noted_box_map.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -186,6 +189,7 @@ void main() {
   final view = find.byType(KeptPageView);
   final line = find.textContaining('Changes to ');
   Finder inView(Finder f) => find.descendant(of: view, matching: f);
+  String? noteText(WidgetTester t) => t.widget<Text>(find.byKey(const ValueKey('kept-page-note'))).data;
   Finder shows(String text) => inView(find.textContaining(text, findRichText: true));
 
   Future<void> openLine(WidgetTester t) async {
@@ -345,6 +349,7 @@ void main() {
     expect(shows('nlock'), findsNothing);
     final snapshot = inView(find.byType(UnsupportedBoxView));
     expect(t.widget<UnsupportedBoxView>(snapshot).text, box.snapshotText);
+    expect(t.widget<UnsupportedBoxView>(snapshot).label, 'Encrypted');
     final canvas = t.state<PageCanvasState>(inView(find.byType(PageCanvas)));
     expect(canvas.commands[EncryptedCommands.insert]?.enabled ?? false, isFalse);
     expect(canvas.commands[EncryptedCommands.lockAll], isNull);
@@ -360,7 +365,7 @@ void main() {
     await end(t);
   });
 
-  testWidgets('7 the AI box has no connections, and a type the page disallows shows its snapshot', (t) async {
+  testWidgets('7 the AI, flow and map modules are not the app\'s own, and a type the page disallows shows its snapshot', (t) async {
     const codec = AiCodec();
     await restartWithout(t, {
       'Trip': [boxOf(codec, 'a1', codec.create(), const Bounds(40, 40, 360, 160)), noteBox('n1', 'tent', at: const Bounds(40, 260, 320, 60))],
@@ -387,6 +392,11 @@ void main() {
         final m = t.widget<PageCanvas>(inView(find.byType(PageCanvas))).controller.modules.moduleFor(aiBoxTypeId);
         expect((m! as AiModule).access, isA<NoAiBoxAccess>());
         expect(m, isNot(same(nb.modules.moduleFor(aiBoxTypeId))), reason: 'not the one with the connections');
+        final modules = t.widget<PageCanvas>(inView(find.byType(PageCanvas))).controller.modules;
+        for (final (id, what) in [(const FlowCodec().typeId, 'proposals'), (MapModule().codec.typeId, 'imagery')]) {
+          expect(nb.modules.moduleFor(id), isNotNull);
+          expect(modules.moduleFor(id), isNot(same(nb.modules.moduleFor(id))), reason: 'not the one with the $what');
+        }
       }
       await close(t);
     }
@@ -458,7 +468,7 @@ void main() {
     }
     await settle(t, 6);
     expect(inView(find.byType(Image)), findsOneWidget, reason: 'the kept image is shown');
-    expect(shows('syncing'), findsWidgets, reason: 'the other one shows its usual form');
+    expect(shows('Available when the folder is back'), findsWidgets, reason: 'the others say what they wait for');
     final canvas = t.getCenter(inView(find.byType(PageCanvas)));
     await t.sendEventToBinding(PointerScrollEvent(position: canvas, scrollDelta: const Offset(0, 80)));
     await settle(t, 2);
@@ -593,6 +603,17 @@ void main() {
     await end(t);
   });
 
+  BoxRecord missingImage(String id, Bounds at) => boxOf<ImageData?>(
+    const ImageCodec(),
+    id,
+    ImageData(
+      ref: AttachmentRef(name: 'gone.png', size: 9, hash: '0' * 64, file: attachmentFileName('0' * 64, 'png')),
+      width: 40,
+      height: 20,
+    ),
+    at,
+  );
+
   testWidgets('16 a held binder with its page on screen: the line opens the text, and the page takes its place again', (t) async {
     late String path;
     late String good;
@@ -605,6 +626,7 @@ void main() {
       pages = [await nb.createPage(binderPath: path)];
       await nb.flush();
       nb.current!.insertBox(noteBox('n1', 'pack the tent'));
+      nb.current!.insertBox(missingImage('i1', const Bounds(40, 200, 400, 120)));
       final file = File('${w.other.path}/noted-binder.json');
       good = await file.readAsString();
       await file.writeAsString('{broken');
@@ -617,6 +639,8 @@ void main() {
     await openLine(t);
     await settle(t);
     expect(view, findsOneWidget, reason: 'the page is listed, but its binder is held');
+    expect(noteText(t), 'This is what this device kept. It is saved when the binder can be used again.');
+    expect(shows('Still syncing'), findsOneWidget, reason: 'the folder is there: the image may still arrive');
     expect(shows('pack the tent'), findsWidgets);
     await t.runAsync(() async {
       final file = File('${w.other.path}/noted-binder.json');
@@ -627,7 +651,130 @@ void main() {
     await settle(t, 12);
     expect(view, findsNothing);
     expect(nb.currentId, pages.single);
-    expect(boxCount(readPage(w.pageFile(pages.single, w.other).readAsStringSync())), 1);
+    expect(boxCount(readPage(w.pageFile(pages.single, w.other).readAsStringSync())), 2);
+    await end(t);
+  });
+
+  // Files dropped on the middle of the window, as the platform side tells it.
+  Future<void> dropFile(WidgetTester t) async {
+    final f = File('${w.root.path}/dropped.png');
+    await t.runAsync(() => f.writeAsBytes(buildPng(20, 20)));
+    Future<void> send(String method, Object arguments) => t.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'desktop_drop',
+      const StandardMethodCodec().encodeMethodCall(MethodCall(method, arguments)),
+      (_) {},
+    );
+    await send('entered', <double>[700, 500]);
+    await send('performOperation', <String>[f.path]);
+    await settle(t, 15);
+  }
+
+  testWidgets('17 a file dropped over the list or the kept page is not put on the page under it', (t) async {
+    await restartWithout(t, {
+      'Trip': [noteBox('n1', 'pack the tent')],
+      'Food': [noteBox('n2', 'buy the rice')],
+    });
+    await show(t);
+    int boxes() => boxCount(nb.current!.page);
+    final before = boxes();
+    await openLine(t);
+    final list = find.byKey(const ValueKey('kept-page-list'));
+    expect(list, findsOneWidget);
+    await dropFile(t);
+    expect(boxes(), before, reason: 'over the list');
+    await t.tap(find.descendant(of: list, matching: find.text('Trip')));
+    await settle(t);
+    expect(view, findsOneWidget);
+    await dropFile(t);
+    expect(boxes(), before, reason: 'over the kept page');
+    await close(t);
+    await dropFile(t);
+    expect(boxes(), before + 1, reason: 'the page takes drops again');
+    await end(t);
+  });
+
+  testWidgets('18 a missing image or file waits for the folder, and a kept file is not opened', (t) async {
+    final bytes = [1, 2, 3, 4];
+    final name = attachmentFileName(contentHash(bytes), 'txt');
+    const files = FileCodec();
+    await restartWithout(t, {
+      'Trip': [
+        missingImage('i1', const Bounds(40, 40, 400, 120)),
+        boxOf<FileData?>(
+          files,
+          'f1',
+          FileData(ref: AttachmentRef(name: 'gone.txt', size: 9, hash: '2' * 64, file: attachmentFileName('2' * 64, 'txt'))),
+          const Bounds(40, 200, 400, 64),
+        ),
+        boxOf<FileData?>(
+          files,
+          'f2',
+          FileData(ref: AttachmentRef(name: 'list.txt', size: 4, hash: contentHash(bytes), file: name)),
+          const Bounds(40, 300, 400, 64),
+        ),
+      ],
+    }, between: () async {
+      final d = await Directory('${w.rec.path}/${assetsFolderName(pages.single)}').create(recursive: true);
+      await File('${d.path}/$name').writeAsBytes(bytes);
+    });
+    await show(t);
+    await openLine(t);
+    expect(shows('Available when the folder is back'), findsNWidgets(2));
+    expect(shows('syncing'), findsNothing);
+    final before = filesOf(w.root);
+    await t.tap(shows('list.txt'));
+    await t.pump(const Duration(milliseconds: 50));
+    await t.tap(shows('list.txt'));
+    // The file is checked first.
+    final notice = shows('Files can be opened when the page is back.');
+    for (var i = 0; i < 50 && notice.evaluate().isEmpty; i++) {
+      await settle(t, 1);
+    }
+    expect(notice, findsOneWidget);
+    expect(filesOf(w.root), before);
+    await close(t);
+    await end(t);
+  });
+
+  testWidgets('19 in a pull-only binder nothing says the text is saved later', (t) async {
+    await restartWithout(t, {
+      'Trip': [noteBox('n1', 'pack the tent')],
+    });
+    await t.runAsync(() async {
+      w.crash(nb);
+      nb = Notebook(
+        PageStore(w.pages),
+        buildModules(),
+        bindersFile: w.settings,
+        recoveryDirectory: w.rec,
+        folderCheckInterval: Duration.zero,
+        readOnlyRoots: [w.other.path],
+      );
+      w.opened.add(nb);
+      await nb.load();
+    });
+    await show(t);
+    await openLine(t);
+    expect(noteText(t), 'This is what this device kept.');
+    await close(t);
+    await end(t);
+  });
+
+  testWidgets('20 a title that is cut is a tooltip, in the list and over the page', (t) async {
+    final long = List.filled(30, 'a very long title').join(' ');
+    await restartWithout(t, {
+      long: [noteBox('n1', 'pack the tent')],
+      'Food': [noteBox('n2', 'buy the rice')],
+    });
+    await show(t);
+    await openLine(t);
+    final list = find.byKey(const ValueKey('kept-page-list'));
+    expect(find.descendant(of: list, matching: find.byTooltip(long)), findsOneWidget);
+    expect(find.descendant(of: list, matching: find.byTooltip('Food')), findsNothing, reason: 'it is all there');
+    await t.tap(find.descendant(of: list, matching: find.text(long)));
+    await settle(t);
+    expect(inView(find.byTooltip(long)), findsOneWidget);
+    await close(t);
     await end(t);
   });
 

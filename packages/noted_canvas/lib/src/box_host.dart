@@ -60,6 +60,7 @@ class BoxHost extends StatefulWidget {
     this.attachments,
     this.insertFilesBeside,
     this.disallowedTypes = const {},
+    this.snapshotLabel,
     this.onIssueTap,
     this.multiTouch,
     this.inkedBy,
@@ -98,6 +99,10 @@ class BoxHost extends StatefulWidget {
   /// Box types this page doesn't allow: their boxes show the saved snapshot
   /// read-only, like a switched-off module (0035).
   final Set<String> disallowedTypes;
+
+  /// The label over the snapshot of a box without a module, by type; null keeps
+  /// the usual one.
+  final String? Function(String typeId)? snapshotLabel;
   final CanvasController controller;
 
   /// Show every box with its module's read-only view and without grip,
@@ -337,7 +342,7 @@ class _BoxHostState extends State<BoxHost> {
         label: node is BoxRecord
             ? (widget.disallowedTypes.contains(node.typeId)
                   ? 'Not allowed on this page'
-                  : 'Editable on other devices')
+                  : widget.snapshotLabel?.call(node.typeId) ?? 'Editable on other devices')
             : 'Not a Noted box (${(node as ForeignNode).nodeType ?? 'unknown'})',
       );
       if (deletable) {

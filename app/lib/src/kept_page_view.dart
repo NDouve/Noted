@@ -9,7 +9,8 @@ import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData, LogicalKeyboardKey;
 import 'package:noted_box_ai/noted_box_ai.dart' show AiModule;
-import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
+import 'package:noted_box_attachments/noted_box_attachments.dart' show FileModule, ImageModule;
+import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule, encryptedBoxTypeId;
 import 'package:noted_box_flow/noted_box_flow.dart' show FlowModule;
 import 'package:noted_box_map/noted_box_map.dart' show MapModule;
 import 'package:noted_box_note/noted_box_note.dart' show copySelectedNoteText;
@@ -24,12 +25,19 @@ import 'settings_panel.dart' show boxTypeSingularName;
 // is away (0317). A picture of the page, not the page: it has its own
 // controller, takes no part in the notebook's state and writes nothing.
 
-/// The line over the kept page.
-const String keptPageNote = 'This is what this device kept. It is saved when the folder is back.';
+/// The line over the kept page: only what is true of the place it waits for.
+String keptPageNote(KeptWhy why) => switch (why) {
+  KeptWhy.away => 'This is what this device kept. It is saved when the folder is back.',
+  KeptWhy.held => 'This is what this device kept. It is saved when the binder can be used again.',
+  KeptWhy.pullOnly => 'This is what this device kept.',
+};
 
 /// Said when a file of the kept page is opened: a copy for the other app would
 /// be written.
-const String keptFileNotice = 'Files can be opened when the folder is back.';
+const String keptFileNotice = 'Files can be opened when the page is back.';
+
+/// Said of an image or file that isn't with the kept page while the folder is away.
+const String keptMissingLabel = 'Available when the folder is back';
 
 /// Said when a link to a page or box is clicked in the kept page.
 const String keptLinkNotice = 'Close this view to open links to pages.';
@@ -62,6 +70,32 @@ bool _leave(BuildContext context) {
   if (route == null || !route.isActive) return false;
   Navigator.of(context).removeRoute(route);
   return true;
+}
+
+// A title in at most two lines, with the whole of it as a tooltip where it is cut.
+class _KeptTitle extends StatelessWidget {
+  const _KeptTitle(this.title, {this.textKey, this.style});
+
+  final String title;
+  final Key? textKey;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final painter = TextPainter(
+        text: TextSpan(text: title, style: DefaultTextStyle.of(context).style.merge(style)),
+        maxLines: 2,
+        ellipsis: '\u2026',
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(maxWidth: box.maxWidth);
+      final cut = painter.didExceedMaxLines;
+      painter.dispose();
+      final text = Text(title, key: textKey, style: style, maxLines: 2, overflow: TextOverflow.ellipsis);
+      return cut ? Tooltip(message: title, child: text) : text;
+    },
+  );
 }
 
 // The titles of the pages kept for a folder. Chooses a page's id.
@@ -111,7 +145,7 @@ class _KeptPageListState extends State<_KeptPageList> {
                 for (final p in pages)
                   ListTile(
                     key: ValueKey('kept-page-${p.id}'),
-                    title: Text(p.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    title: _KeptTitle(p.title),
                     onTap: () => Navigator.of(context).pop(p.id),
                   ),
               ],
@@ -155,7 +189,7 @@ class _KeptPageViewState extends State<KeptPageView> {
   final GlobalKey<ScaffoldMessengerState> _messenger = GlobalKey();
   late final String _place = _nb.keptPlaceKey(widget.folder);
   late String _folder = widget.folder;
-  late final ModuleRegistry _modules = _readingModules(_nb.modules);
+  late final ModuleRegistry _modules = _readingModules(_nb.modules, _missingLabel);
   KeptPage? _page;
   CanvasController? _controller;
   _KeptFiles? _files;
@@ -225,6 +259,9 @@ class _KeptPageViewState extends State<KeptPageView> {
     }
   }
 
+  // While the folder is there, what is missing may still arrive.
+  String? _missingLabel() => _nb.keptFolderAway(_folder) ? keptMissingLabel : null;
+
   void _close({bool open = false}) {
     if (_done) return;
     _done = true;
@@ -282,13 +319,7 @@ class _KeptPageViewState extends State<KeptPageView> {
                       Expanded(
                         child: Semantics(
                           header: true,
-                          child: Text(
-                            _page?.title ?? '',
-                            key: const ValueKey('kept-page-title'),
-                            style: type.boxTitle,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                          child: _KeptTitle(_page?.title ?? '', textKey: const ValueKey('kept-page-title'), style: type.boxTitle),
                         ),
                       ),
                       SizedBox(width: m.space2),
@@ -316,7 +347,7 @@ class _KeptPageViewState extends State<KeptPageView> {
                   child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: m.space6, vertical: m.space2),
                     child: Text(
-                      keptPageNote,
+                      keptPageNote(_nb.keptWhy(_folder)),
                       key: const ValueKey('kept-page-note'),
                       style: type.small.copyWith(color: scheme.onSurface),
                     ),
@@ -333,6 +364,7 @@ class _KeptPageViewState extends State<KeptPageView> {
                           attachments: _files,
                           disallowedTypes: controller.disallowedTypes,
                           boxTypeName: boxTypeSingularName,
+                          snapshotLabel: (type) => type == encryptedBoxTypeId ? 'Encrypted' : null,
                         ),
                 ),
               ],
@@ -346,8 +378,9 @@ class _KeptPageViewState extends State<KeptPageView> {
 
 // The switched-on modules without what acts beyond the page: no AI connections,
 // no proposals, no imagery. The encrypted module isn't there at all, so its
-// boxes show their saved snapshot and nothing can unlock one (invariant 3).
-ModuleRegistry _readingModules(ModuleRegistry from) {
+// boxes show their saved snapshot and nothing can unlock one (invariant 3). An
+// image or file that is missing says [missing].
+ModuleRegistry _readingModules(ModuleRegistry from, String? Function() missing) {
   final to = ModuleRegistry();
   final first = from.defaultModule.codec.typeId;
   for (final m in from.enabled) {
@@ -358,6 +391,8 @@ ModuleRegistry _readingModules(ModuleRegistry from) {
         AiModule() => AiModule(),
         FlowModule() => FlowModule(),
         MapModule() => MapModule(),
+        ImageModule() => ImageModule(missingLabel: missing),
+        FileModule() => FileModule(missingLabel: missing),
         _ => m,
       },
       alwaysOn: !from.isSwitchable(id),

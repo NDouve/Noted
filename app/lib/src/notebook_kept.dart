@@ -21,6 +21,18 @@ class KeptPage {
   final Set<String> gens;
 }
 
+/// Why kept changes wait, and so what the view may promise of them.
+enum KeptWhy {
+  /// The folder isn't there.
+  away,
+
+  /// The folder is there, but its binder can't be used now.
+  held,
+
+  /// Nothing is ever written there: it is only pulled.
+  pullOnly,
+}
+
 /// Kept pages of a folder that is away, for the kept-text view (0317).
 extension NotebookKeptPages on Notebook {
   // The entries that wait to land in [folder], newest first ([_waitingEntry]).
@@ -88,6 +100,16 @@ extension NotebookKeptPages on Notebook {
     final loc = _placeOf(key) ?? _locOfFolder(folder);
     return loc == _standalone ? defaultFolderPath : loc;
   }
+
+  /// Why the changes kept for [folder] wait now.
+  KeptWhy keptWhy(String folder) {
+    final loc = _locOfFolder(folder) ?? folder;
+    if (_pullOnly(loc)) return KeptWhy.pullOnly;
+    return keptFolderAway(folder) ? KeptWhy.away : KeptWhy.held;
+  }
+
+  /// Whether [folder] itself isn't there, not only its binder that can't be used.
+  bool keptFolderAway(String folder) => _binders[_locOfFolder(folder) ?? folder]?.missing ?? true;
 
   /// Whether [folder] can be used again and lists page [id].
   bool keptPageIsBack(String folder, String id) {
