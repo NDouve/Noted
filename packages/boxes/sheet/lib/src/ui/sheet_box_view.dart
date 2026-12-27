@@ -406,11 +406,13 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _calculated() => _update(() => widget.module.active.changed(this));
 
-  // Shows [data], which was changed elsewhere. A draft stays open.
+  // Shows [data], which was changed elsewhere. A draft stays open, and the
+  // selection stays on its cell.
   void _load(SheetData data) {
     _data = data;
     _resizing = null;
     _afterData();
+    if (_draft?.locate(data) case final at? when at.sheet == _sheet) _selection = SheetSelection(at.row, at.column);
   }
 
   void _afterData() {
@@ -1005,7 +1007,11 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   @override
   void run(SheetTool tool) {
-    if (!canRun(tool) || !_commitDraft()) return;
+    if (!canRun(tool)) return;
+    final shown = _sheetId;
+    // A draft whose cell was gone is shown on another sheet, which the command
+    // isn't for.
+    if (!_commitDraft() || _sheetId != shown) return;
     final on = isOn(tool), sheet = _sheet;
     final range = _selection.range(sheet);
     void set(SheetOutcome Function(SheetCommands commands) change) => _write(change);

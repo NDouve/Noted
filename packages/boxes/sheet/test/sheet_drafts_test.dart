@@ -148,6 +148,53 @@ void main() {
       expect((w.cell('B4'), w.cell('B2')), ('typed', ''));
     });
 
+    group('that moves its row: the selection goes with it,', () {
+      String address(WidgetTester t) => t.widget<Text>(find.byKey(const ValueKey('sheet-cell-name'))).data!;
+
+      for (final (key, next) in [(LogicalKeyboardKey.enter, 'B5'), (LogicalKeyboardKey.tab, 'C4')]) {
+        testWidgets('and ${key.keyLabel} goes on from there', (t) async {
+          final w = await typing(t);
+          w.outside(edited(start, (c) => c.insertRows(0, 0, 2)));
+          await t.pump();
+          expect((w.selected, address(t)), ('B4', 'B4'));
+          await w.key(key);
+          expect((w.cell('B4'), w.selected, address(t)), ('typed', next, next));
+        });
+      }
+
+      testWidgets('also when the grid hasn\'t shown it yet', (t) async {
+        final w = await typing(t);
+        w.outside(edited(start, (c) => c.insertRows(0, 0, 2)));
+        await w.key(LogicalKeyboardKey.enter);
+        expect((w.cell('B4'), w.selected), ('typed', 'B5'));
+      });
+
+      testWidgets('and so does a command', (t) async {
+        final w = await typing(t);
+        w.outside(edited(start, (c) => c.insertRows(0, 0, 2)));
+        await t.pump();
+        await w.run(SheetTool.deleteRows.id);
+        expect((w.cell('A3'), w.cell('A4')), ('a', 'g'));
+      });
+
+      testWidgets('and not back to a row like it that came with the text', (t) async {
+        final w = await typing(t);
+        w.outside(edited(start, (c) => c.pasteText('d\te\tf', at(start, 'A6'))));
+        await t.pump();
+        await w.key(LogicalKeyboardKey.enter);
+        expect((w.cell('B2'), w.cell('B6'), w.selected), ('typed', 'e', 'B3'));
+      });
+    });
+
+    testWidgets('that takes its row: a command writes the text to "Recovered text", and leaves it there', (t) async {
+      final w = await typing(t);
+      w.outside(edited(start, (c) => c.deleteRows(0, 1, 1)));
+      await t.pump();
+      await w.run(SheetTool.deleteRows.id);
+      expect(w.cell('Recovered text!A1'), 'typed');
+      expect(w.saved.sheets.first.usedRows, 2);
+    });
+
     testWidgets('that takes its row: it goes to "Recovered text", and the bar says so', (t) async {
       final w = await typing(t);
       w.outside(edited(start, (c) => c.deleteRows(0, 1, 1)));
