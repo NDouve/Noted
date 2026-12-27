@@ -1586,4 +1586,82 @@ void main() {
       await stop();
     });
   });
+
+  // A cover change whose write stalls, with no cloud folder involved: a discard
+  // the user confirmed while it waits is a no at the publish.
+  group('26. a cover change discarded while its write is stalled', () {
+    late String before;
+    List<String> temps() => names().where((n) => n.contains('.tmp')).toList();
+
+    // The title "Draft", held inside its write.
+    Future<(Completer<void>, Future<bool>)> stalled() async {
+      before = fileText();
+      final held = seams.holdNext();
+      final change = nb.updateBinder(section.path, title: 'Draft');
+      await until(() => seams.updates == 1, 'the update to start');
+      return (held, change);
+    }
+
+    test('by removing the binder: nothing is published, and no temp stays', () async {
+      await start();
+      final (held, change) = await stalled();
+      await nb.removeBinder(section.path);
+      expect(asked.map((a) => a.$1), [UserQuestion.discardCoverChanges]);
+      held.complete();
+      await change;
+      await idle();
+      expect(fileText(), before, reason: 'published after its discard was confirmed');
+      expect(temps(), isEmpty);
+      await stop();
+    });
+
+    test('by removing the binder with its page open: the write ends while the page closes, and publishes nothing', () async {
+      await start();
+      await nb.open(pageId);
+      final (held, change) = await stalled();
+      final removed = nb.removeBinder(section.path);
+      await until(() => asked.isNotEmpty, 'the question');
+      await pumpEventQueue();
+      final newer = nb.updateBinder(section.path, title: 'Newer');
+      held.complete();
+      await removed;
+      await change;
+      await newer;
+      await idle();
+      expect(nb.binders, isEmpty);
+      expect(fileText(), before, reason: 'published after its discard was confirmed');
+      expect(temps(), isEmpty);
+      await stop();
+    });
+
+    test('by Discard, with a newer change of the same field: only the newer one lands', () async {
+      await start();
+      final (held, change) = await stalled();
+      final published = <String>[];
+      seams.beforePublish = () => published.add('');
+      final asked = List.of(nb.coverPendingFor(section.path));
+      final newer = nb.updateBinder(section.path, title: 'Newer');
+      final discard = nb.discardCoverChanges(section.path, only: asked);
+      held.complete();
+      await Future.wait([change, newer, discard]);
+      await idle();
+      expect(published, hasLength(1), reason: 'the discarded title was published first');
+      expect(Binder.parse(fileText()).title, 'Newer');
+      expect(nb.coverPendingFor(section.path), isEmpty);
+      expect(temps(), isEmpty);
+      await stop();
+    });
+
+    test('not discarded (guard): it lands, and a newer change of the same field after it', () async {
+      await start();
+      final (held, change) = await stalled();
+      final newer = nb.updateBinder(section.path, title: 'Newer');
+      held.complete();
+      await Future.wait([change, newer]);
+      await idle();
+      expect(Binder.parse(fileText()).title, 'Newer');
+      expect(nb.coverPendingFor(section.path), isEmpty);
+      await stop();
+    });
+  });
 }

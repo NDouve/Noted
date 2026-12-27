@@ -880,6 +880,10 @@ final class CoverChange {
   /// saved yet" and offers Discard.
   bool stuck = false;
 
+  /// How many removals of the binder have its loss confirmed and may still be
+  /// declined at the open page: it is not written, nor any change after it.
+  int discarding = 0;
+
   /// The binder it is for: the recorded id, else the one the cover showed.
   String? get forId => delta.binderId ?? shownId;
 
@@ -11545,6 +11549,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_disposed || !identical(_binders[path], section)) return;
     }
     // Past every question the user could answer with Cancel.
+    // The changes whose loss was confirmed are not written from here on, also by a
+    // write that stalled; they go with the binder, or wait again if it stays.
+    for (final c in unsaved) {
+      c.discarding++;
+    }
     final waiting = _supersedeOpenIn(path);
     // Before the first await, so a pass that runs meanwhile sees it. A binder
     // with no known id records nothing.
@@ -11559,6 +11568,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } on Object {
         // The binder stays listed (the user declined to leave the page, or the
         // close failed): put back exactly what this call changed.
+        for (final c in unsaved) {
+          c.discarding--;
+        }
+        // The section there now: the binder may have been reopened meanwhile.
+        final listed = _binders[path];
+        if (listed != null && (_coverPending[_key(path)]?.isNotEmpty ?? false)) {
+          _recompute(listed);
+          notifyListeners();
+          _scheduleCoverRetry(path);
+        }
         if (identical(_binders[path], section)) {
           if (binderId != null) _binderIds[_key(path)] = binderId;
           if (addedRemoved) _removedBinders.remove(binderId);
@@ -11832,6 +11851,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var halted = false;
     for (final c in List<CoverChange>.of(_coverPending[key] ?? const [])) {
       if (_disposed) return false;
+      if (c.discarding > 0) break;
       final s = _binders[path];
       if (s == null || !s.available || _isLocked(path) || s.saved == null) {
         c.stuck = true;
@@ -11861,7 +11881,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           return;
         }
         final delta = _checkedDelta(c.delta, path);
-        final r = await store.update(delta);
+        bool pending() => c.discarding == 0 && (_coverPending[key]?.contains(c) ?? false);
+        // Asked again at the publish: a change discarded meanwhile, or gone with
+        // its binder, is not written.
+        final r = await store.update(delta, stillAllowed: pending);
         if (_disposed) return;
         switch (r) {
           case BinderUpdated():
@@ -11881,7 +11904,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             notifyListeners();
             extraKept = await _removeTemps(store, key, delta);
           case BinderRefused():
-            if (_coverPending[key]?.contains(c) ?? false) {
+            if (pending()) {
               c.stuck = true;
               stop = true;
               refused = true;
@@ -11889,12 +11912,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               if (r.kind == BinderRefusal.keepsChanging) halted = true;
             } else {
               // Discarded meanwhile, or gone with its binder: no try uses its temps.
+              // (One whose removal is declined writes a new one, before any newer change.)
+              if (c.discarding > 0) stop = true;
               extraKept = await _removeTemps(store, key, delta);
             }
             if (r.kind != BinderRefusal.inUse &&
                 r.kind != BinderRefusal.keepsChanging &&
                 r.kind != BinderRefusal.readOnly &&
-                r.kind != BinderRefusal.cantWrite) {
+                r.kind != BinderRefusal.cantWrite &&
+                r.kind != BinderRefusal.denied) {
               reconcile = true;
             }
         }
