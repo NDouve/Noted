@@ -177,6 +177,20 @@ void main() {
     expect(on, isEmpty);
   });
 
+  // [insertBoxTools] is kept by hand: a new module must not be left out of it.
+  test('every box type can be inserted from Edit › Insert', () {
+    // Made otherwise: a note by its own command, a drawing by drawing, and the
+    // steward's two from the binder's settings.
+    const elsewhere = {'noted.note', 'noted.drawing', 'noted.steward', 'noted.steward.inbox'};
+    final missing = [
+      for (final m in buildModules().enabled)
+        if (!elsewhere.contains(m.codec.typeId) && !insertBoxTools.any((id) => id.startsWith('${m.codec.typeId}.')))
+          m.codec.typeId,
+    ];
+    expect(missing, isEmpty);
+    expect(insertBoxTools, contains('canvas.insertNote'));
+  });
+
   testWidgets('Edit › Insert has Note and the box commands of the toolbar', (t) async {
     final w = await ShellWorld.open(t);
     await t.tap(find.byKey(const ValueKey('menu-top-Edit')));
