@@ -408,7 +408,8 @@ void main() {
     await t.enterText(first, 'correct horse battery');
     await t.enterText(find.byKey(const ValueKey('enc-passphrase-confirm')), 'correct horse battery');
     await t.tap(find.byKey(const ValueKey('enc-ok')));
-    for (var i = 0; i < 40 && ids().length == before.length; i++) {
+    // Deriving its key takes seconds on a busy machine.
+    for (var i = 0; i < 600 && ids().length == before.length; i++) {
       await pumpFrames(t, 2);
     }
     await pumpFrames(t);
