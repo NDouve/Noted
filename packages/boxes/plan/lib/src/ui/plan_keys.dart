@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'active_plan.dart';
+import 'plan_controls.dart';
 import 'plan_machine.dart';
 
 /// The letters that pick a tool.
@@ -79,6 +80,111 @@ KeyEventResult planKeyBeside(
       if (plan.text == null) toDrawing();
   }
   return KeyEventResult.handled;
+}
+
+/// A key pressed after a field opened and before it has the keyboard, which it
+/// gets a frame later. The key does what it does in the field.
+final class PlanFieldKey {
+  PlanFieldKey(KeyEvent event) : this._(event, HardwareKeyboard.instance);
+
+  PlanFieldKey._(KeyEvent event, HardwareKeyboard keys)
+    : key = event.logicalKey,
+      isRepeat = event is KeyRepeatEvent,
+      isShift = keys.isShiftPressed,
+      _isCommand = _hasCommandKey(keys),
+      _typed = _characterOf(event, keys);
+
+  final LogicalKeyboardKey key;
+  final bool isRepeat;
+  final bool isShift;
+  final bool _isCommand;
+  final String? _typed;
+
+  bool get isEnter => key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter;
+
+  /// Whether the field uses it. Another one is the app's, and none of the
+  /// drawing's.
+  bool get isForField =>
+      isEnter ||
+      key == LogicalKeyboardKey.escape ||
+      key == LogicalKeyboardKey.tab ||
+      _typed != null ||
+      _editing.contains(key) ||
+      (_isCommand && _commands.contains(key));
+
+  static final Set<LogicalKeyboardKey> _editing = {
+    LogicalKeyboardKey.backspace,
+    LogicalKeyboardKey.delete,
+    LogicalKeyboardKey.arrowLeft,
+    LogicalKeyboardKey.arrowRight,
+    LogicalKeyboardKey.arrowUp,
+    LogicalKeyboardKey.arrowDown,
+    LogicalKeyboardKey.home,
+    LogicalKeyboardKey.end,
+    LogicalKeyboardKey.pageUp,
+    LogicalKeyboardKey.pageDown,
+  };
+
+  // Of a text, and of the drawing.
+  static final Set<LogicalKeyboardKey> _commands = {
+    LogicalKeyboardKey.keyA,
+    LogicalKeyboardKey.keyC,
+    LogicalKeyboardKey.keyD,
+    LogicalKeyboardKey.keyV,
+    LogicalKeyboardKey.keyX,
+    LogicalKeyboardKey.keyY,
+    LogicalKeyboardKey.keyZ,
+  };
+
+  // The character [event] types, if it types one.
+  static String? _characterOf(KeyEvent event, HardwareKeyboard keys) {
+    final typed = event.character;
+    final isApple = defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
+    // AltGr is Ctrl and Alt on Windows.
+    final plain = keys.isControlPressed == keys.isAltPressed || (isApple && !keys.isControlPressed);
+    if (typed == null || typed.isEmpty || !plain || keys.isMetaPressed || typed.codeUnitAt(0) < 32 || typed == '\x7f') {
+      return null;
+    }
+    return typed;
+  }
+
+  /// Types it in [field], or moves the caret there. What ends the field is for
+  /// the caller.
+  void edit(TextEditingController field) {
+    final text = field.text;
+    final selection = field.selection.isValid ? field.selection : TextSelection.collapsed(offset: text.length);
+    final at = selection.extentOffset;
+    void replace(int start, int end, String by) => field.value = const PlanOneLine().formatEditUpdate(
+      field.value,
+      TextEditingValue(
+        text: text.replaceRange(start, end, by),
+        selection: TextSelection.collapsed(offset: start + by.length),
+      ),
+    );
+    void moveTo(int to) =>
+        field.selection = TextSelection(baseOffset: isShift ? selection.baseOffset : to, extentOffset: to);
+    int before() => at == 0 ? 0 : at - text.substring(0, at).characters.last.length;
+    int after() => at == text.length ? at : at + text.substring(at).characters.first.length;
+    if (_typed case final typed?) return replace(selection.start, selection.end, typed);
+    switch (key) {
+      case LogicalKeyboardKey.backspace:
+        replace(selection.isCollapsed ? before() : selection.start, selection.end, '');
+      case LogicalKeyboardKey.delete:
+        replace(selection.start, selection.isCollapsed ? after() : selection.end, '');
+      case LogicalKeyboardKey.arrowLeft:
+        moveTo(isShift || selection.isCollapsed ? before() : selection.start);
+      case LogicalKeyboardKey.arrowRight:
+        moveTo(isShift || selection.isCollapsed ? after() : selection.end);
+      case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.home:
+        moveTo(0);
+      case LogicalKeyboardKey.arrowDown || LogicalKeyboardKey.end:
+        moveTo(text.length);
+      case LogicalKeyboardKey.keyA when _isCommand:
+        field.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
+      default:
+        break;
+    }
+  }
 }
 
 bool _hasCommandKey(HardwareKeyboard keys) =>
