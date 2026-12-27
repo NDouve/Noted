@@ -61,14 +61,20 @@ BoxRecord? commitOver(
   final before = c.page;
   var page = before;
   final theirs = page.node(base.id)! as BoxRecord;
-  // A sealed box records the module's last commit, which this one holds too.
+  // A sealed box records the module's last commit, which this one holds too: without
+  // the versions it recorded itself, or whole; those stay (0320).
   if (theirs.isSealed) {
-    final raw = base.toRaw();
+    final whole = base.toRaw(), plain = base.withoutConflicts().toRaw();
+    bool isLast(BoxConflict k) => k.node == whole || k.node == plain;
     final rest = [
       for (final k in theirs.conflicts)
-        if (k.node != raw) k,
+        if (!isLast(k))
+          k
+        else
+          for (final open in k.inner)
+            if (!theirs.conflicts.any((x) => x.node == open.node)) open,
     ];
-    if (rest.length != theirs.conflicts.length) page = page.replaceNode(theirs.withConflicts(rest));
+    if (theirs.conflicts.any(isLast)) page = page.replaceNode(theirs.withConflicts(rest));
   }
   if (_sameData(theirs, mine)) {
     if (!identical(page, before)) c.commitMerged(page);

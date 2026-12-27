@@ -771,8 +771,8 @@ bool _holdsVersion(BoxRecord d, BoxRecord x) =>
 /// A copy box whose id is another version's on disk may be held by a box Place
 /// both made of it instead ([_placedFrom]): one with an id the copy doesn't
 /// have, matched one to one (never for a sealed box, whose placed copy has no
-/// seal). The box at its id must still hold its `conflicts`
-/// and landed marker.
+/// seal). The box at its id must still hold its `conflicts`, its landed marker
+/// and, with [codecs], what it revokes, which the placed box's settings don't say (0249).
 ///
 /// The nodes whose ids are in [touched], and with [headerTouched] the AI
 /// access, are this app's own changes since the merge and are not checked.
@@ -861,6 +861,7 @@ String? consumedCopyHeld(
           !c.isSealed &&
           _placedFrom(d, c) &&
           holdsConflictRecords(at, c) &&
+          (codecs == null || holdsRestrictionsOf(at, c, codecs.codecFor(c.typeId))) &&
           (c.landed == null || at.landed != null);
     }
     return alike(c, d) && holds(c, d as BoxRecord) == null;

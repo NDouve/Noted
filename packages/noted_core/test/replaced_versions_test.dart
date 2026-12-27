@@ -339,6 +339,24 @@ void main() {
     expect(_boxOf(a.page).conflicts.where((c) => c.node!.text.contains('conflicts')), isEmpty);
   });
 
+  // As a file of an older build has it: a merge records them side by side.
+  test('a version chosen elsewhere takes along no version that was recorded inside it', () {
+    final deep = _box('old').withConflict(BoxConflict.other(node: _box('inside').toRaw(), at: 3));
+    final file = _page([_box('new').withConflict(BoxConflict.other(node: deep.toRaw(), at: 5))]);
+    a
+      ..base = file
+      ..page = file
+      ..take(old);
+    expect(_texts(a.page), ['old', 'inside', 'new']);
+  });
+
+  test('a version put back that records the newer one\'s text keeps what is inside that record', () {
+    final deep = _box('newer').withConflict(BoxConflict.other(node: _box('inside').toRaw(), at: 3));
+    a.type('newer'); // typed, not saved: the file's record of it is the page's own version
+    a.take(_page([_box('old').withConflict(BoxConflict.other(node: deep.toRaw(), at: 5))]));
+    expect(_texts(a.page), ['newer', 'inside', 'old']);
+  });
+
   test('the same revision with other content, or no revision, is not a known version (guard)', () {
     a.take(_page([_box('edited outside', rev: 'rev-old')]));
     expect(_texts(a.page), ['edited outside']);

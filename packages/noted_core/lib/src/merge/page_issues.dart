@@ -381,6 +381,11 @@ BoxRecord? withoutSettledRecords(
   return owed.isEmpty ? open : withConflictRecords(open ?? onto.withoutConflicts(), owed);
 }
 
+/// Whether [on], or a version recorded on it at any depth, is known to hold what
+/// [other] revokes (0249), read through [codec], the type's when it may run here.
+bool holdsRestrictionsOf(BoxRecord on, BoxRecord other, BoxCodec<Object?>? codec) =>
+    [on, for (final k in _everyRecord(on)) ?_otherOf(k, on.id)].any((v) => _Settled(v, v, codec).holds(other));
+
 // [withoutSettledRecords] by content alone: what is still open of [box].
 BoxRecord? _withoutSettled(BoxRecord box, List<BoxConflict> gone, NotedPage disk, BoxCodec<Object?>? codec) {
   if (!conflictsAllReadable(box)) return withoutConflictRecords(box, {for (final k in gone) k.raw.text});

@@ -61,7 +61,7 @@ export 'src/format/snapshot_box_text.dart';
 export 'src/json/keep_stored.dart' show encodeKeepingStored;
 export 'src/json/raw_json.dart';
 export 'src/merge/conflict_copy.dart' hide recordedForm;
-export 'src/merge/page_issues.dart';
+export 'src/merge/page_issues.dart' hide holdsRestrictionsOf;
 export 'src/merge/page_merge.dart' hide fitFrame;
 export 'src/merge/replaced_versions.dart';
 export 'src/model/bounds.dart';

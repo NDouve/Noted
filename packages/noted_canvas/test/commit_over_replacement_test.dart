@@ -239,6 +239,35 @@ void main() {
     });
   }
 
+  // A record is kept without its own records, which go beside it (0320).
+  testWidgets('a sealed replacement of a box with a recorded version: one record of what is typed, and that version', (t) async {
+    final other = _box('other', 'r0');
+    await open(t, boxes: [_box('one', 'r1').withConflict(BoxConflict.other(node: other.toRaw(), at: 1))]);
+    List<String> recorded() => [for (final k in live().conflicts) text(readNode(k.node!, fallbackId: _id) as BoxRecord)];
+    final box = _box('certified', 'r2');
+    replace(box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward')).withConflict(BoxConflict.other(node: other.toRaw(), at: 1)));
+    for (final typed in ['one t', 'one ty', 'one typed']) {
+      _commit(typed);
+      expect(recorded(), unorderedEquals(['other', typed]));
+    }
+    _commit('certified');
+    expect(recorded(), ['other'], reason: 'the box holds what is typed');
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('a sealed replacement that recorded what was typed whole keeps the version inside that record', (t) async {
+    final other = _box('other', 'r0');
+    final mine = _box('one', 'r1').withConflict(BoxConflict.other(node: other.toRaw(), at: 1));
+    await open(t, boxes: [mine]);
+    final box = _box('certified', 'r2');
+    replace(box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward')).withConflict(BoxConflict.other(node: mine.toRaw(), at: 1)));
+    _commit('certified');
+    expect(live().conflicts.map((k) => k.node), [other.toRaw()]);
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('a replacement that holds just what is typed is left as it is, with nothing recorded', (t) async {
     await open(t);
     final theirs = _box('one typed', 'r2');

@@ -80,8 +80,7 @@ final class ReplacedVersions {
         record[t.id] = (
           version: m,
           others: [
-            for (final c in m.conflicts)
-              if (!_isVersion(c, t)) c,
+            for (final c in m.conflicts) ..._without(c, t),
           ],
         );
         continue;
@@ -121,14 +120,18 @@ final class ReplacedVersions {
   // when [r] doesn't have it.
   static BoxRecord _with(BoxRecord r, BoxRecord version, List<BoxConflict> others, int at) {
     final all = [...r.conflicts];
-    for (final c in others) {
-      if (!holdsRecord(all, c) && !_isVersion(c, r)) all.add(c);
+    for (final c in others.expand((c) => _without(c, r))) {
+      if (!holdsRecord(all, c)) all.add(c);
     }
     if (!sameBoxVersion(version, r) && !all.any((c) => _isVersion(c, version))) {
       all.add(BoxConflict.other(node: version.withoutConflicts().toRaw(), at: at, device: version.device));
     }
     return r.withConflicts(flatRecords(r, all));
   }
+
+  // [c], or the records inside it when it is [version], which stay open (0320).
+  static Iterable<BoxConflict> _without(BoxConflict c, BoxRecord version) =>
+      _isVersion(c, version) ? c.inner.expand((i) => _without(i, version)) : [c];
 
   static bool _records(BoxRecord box, BoxRecord version) => box.conflicts.any((c) => _isVersion(c, version));
 
