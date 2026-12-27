@@ -245,6 +245,7 @@ void main() {
   }
 
   // A key [frames] after the first characters, then what it left to the engine.
+  // Those without a red run pin behaviour that no single guard gives.
   for (final frames in [0, 1, 2]) {
     for (final what in ['Backspace', 'Delete', 'more letters', 'Enter']) {
       testWidgets('$what, $frames frames after the first character', (t) async {
@@ -340,6 +341,15 @@ void main() {
     expect(text, ['a\u4f60!']);
   });
 
+  // The first character stays where it was composed.
+  Offset firstLetter(WidgetTester t) {
+    final paragraph = t
+        .renderObjectList<RenderParagraph>(find.byType(RichText))
+        .singleWhere((p) => p.text.toPlainText().startsWith('ni'));
+    final box = paragraph.getBoxesForSelection(const TextSelection(baseOffset: 0, extentOffset: 1)).first;
+    return paragraph.localToGlobal(Offset(box.left, box.top));
+  }
+
   // Ways of leaving a composition: each but Escape keeps it as a note.
   final leaves = <String, Future<void> Function(WidgetTester, ShellWorld)>{
     'a click on empty page': (t, w) => t.tapAt(w.canvasOrigin(t) + const Offset(600, 500), kind: PointerDeviceKind.mouse),
@@ -384,6 +394,19 @@ void main() {
     });
   }
 
+  for (final kind in [PointerDeviceKind.mouse, PointerDeviceKind.touch]) {
+    testWidgets('a ${kind.name} click on the composing preview opens the note', (t) async {
+      final w = await named(t);
+      await compose(t, w);
+      await t.tapAt(firstLetter(t) + const Offset(2, 4), kind: kind);
+      await w.settle(t);
+      await typeOn(t, w, 'x');
+      final text = notes(w);
+      await w.close(t);
+      expect(text, ['nix']);
+    });
+  }
+
   testWidgets('a composition left by a page switch is saved on its page', (t) async {
     final w = await named(t);
     await compose(t, w);
@@ -418,15 +441,6 @@ void main() {
     await w.close(t);
     expect(left, 1);
   });
-
-  // The first character stays where it was composed.
-  Offset firstLetter(WidgetTester t) {
-    final paragraph = t
-        .renderObjectList<RenderParagraph>(find.byType(RichText))
-        .singleWhere((p) => p.text.toPlainText().startsWith('ni'));
-    final box = paragraph.getBoxesForSelection(const TextSelection(baseOffset: 0, extentOffset: 1)).first;
-    return paragraph.localToGlobal(Offset(box.left, box.top));
-  }
 
   // Zoomed in, the note is wider than the view: its left edge, where the text
   // starts, is what shows.
