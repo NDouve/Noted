@@ -411,6 +411,20 @@ void main() {
     },
   );
 
+  test('a folder that can be used but is silent is watched once it answers', () async {
+    await countingIo(io, () async {
+      final w = await world(watch: true);
+      final notes = await Directory('$drive/Notes').create();
+      silent = (f) => f == notes.path;
+      expect(await w.nb.driveGateForTest.answers(notes.path), isFalse);
+      await w.nb.addStandaloneFolder(notes.path);
+      await idle(w.nb);
+      expect(io.watched, isNot(contains(notes.path)));
+      answer(notes.path);
+      await realIoUntil(() => io.watched.contains(notes.path), 'the folder to be watched');
+    });
+  });
+
   test('a folder nobody has asked is watched only after it answers', () async {
     await countingIo(io, () async {
       final w = await world(watch: true);

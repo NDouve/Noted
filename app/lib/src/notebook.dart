@@ -21841,7 +21841,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!wanted.containsKey(loc)) unawaited(_watchers.remove(loc)!.cancel());
     }
     wanted.forEach((loc, dir) {
-      if (_watchers.containsKey(loc) || _gate.isSilent(dir)) return;
+      if (_watchers.containsKey(loc) || (_gate.isSilent(dir) && !_watchable(dir, false))) return;
       try {
         // A watcher that fails or ends usually means its folder went away:
         // look at the folders now instead of waiting for the timer.

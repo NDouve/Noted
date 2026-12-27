@@ -30,6 +30,9 @@ class IoLog {
   /// Native calls (file stamps, a rename that never replaces) aren't seen.
   final List<String> blocking = [];
 
+  /// The folders that were watched, one entry per start.
+  final List<String> watched = [];
+
   /// The [blocking] calls on [path] or in it.
   List<String> blockingIn(String path) => [
     for (final p in blocking)
@@ -409,7 +412,11 @@ class _CountingDirectory implements Directory {
   Stream<FileSystemEvent> watch({
     int events = FileSystemEvent.all,
     bool recursive = false,
-  }) => _blocks.watch(events: events, recursive: recursive);
+  }) {
+    _log.watched.add(_d.path);
+    return _blocks.watch(events: events, recursive: recursive);
+  }
+
   @override
   bool get isAbsolute => _d.isAbsolute;
   @override
