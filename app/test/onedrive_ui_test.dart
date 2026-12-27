@@ -179,6 +179,8 @@ void main() {
       // Work begun by a tap waits for the tester's pump, not only for real time.
       await settleNotebooks(tester: t, under: w.top);
       w.sync.dispose();
+      // What the test began in its own zone ends only while that is pumped.
+      await settleNotebooks(tester: t, notebooks: [w.nb]);
       await t.runAsync(() async {
         w.nb.dispose();
         await deleteTestFolder(w.top);

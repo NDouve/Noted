@@ -12,6 +12,7 @@ import 'package:noted/src/recovery_lock.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'notebook_folder.dart';
+import 'real_io.dart';
 
 /// A page store whose publishes can be made to fail or to hang, as a locked
 /// file or a dead drive would (R-1 v5 tests).
@@ -207,7 +208,7 @@ Future<void> until(
   String? what,
 }) async {
   final end = DateTime.now().add(within);
-  while (!done()) {
+  while (!holdsNow(done)) {
     if (DateTime.now().isAfter(end)) {
       throw StateError('timed out waiting for ${what ?? 'a condition'}');
     }

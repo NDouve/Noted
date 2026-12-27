@@ -424,6 +424,7 @@ import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
 import 'support/preservation.dart' show recoveryEntryIsFor;
+import 'support/user_move.dart';
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -1842,13 +1843,13 @@ class _Run {
         expect(c.restack(x, move), isTrue);
         final dir = dirs[m.loc]!;
         final awayDir = awayFrom(dir.path);
-        await _busyRetry(() async => dir.renameSync(awayDir));
+        await userMove(dir, awayDir);
         await nb.flush();
         expect((await nb.pendingRecovery()).entries.map((e) => e.pageId), [
           id,
         ], reason: 'the reorder was not kept for recovery');
         await nb.checkFolders(); // notices the folder is gone
-        await _busyRetry(() async => Directory(awayDir).renameSync(dir.path));
+        await userMove(Directory(awayDir), dir.path);
         await nb.checkFolders();
         expect((await nb.pendingRecovery()).entries, isEmpty, reason: 'the entry was not replayed');
         m.order = mine;
@@ -2901,12 +2902,12 @@ class _Run {
     final dir = dirs[m.loc]!;
     final awayDir = awayFrom(dir.path);
     final text = File(_pathOf(id)).readAsStringSync();
-    await _busyRetry(() async => dir.renameSync(awayDir));
+    await userMove(dir, awayDir);
     await nb.checkFolders();
     final out = await nb.keepClosedForTest(base.insertNode(z), readPage(text), dir.path);
     expect(out.kind, KeepKind.kept);
     expect((await nb.pendingRecovery()).entries, hasLength(1), reason: 'one entry holds both changes');
-    await _busyRetry(() async => Directory(awayDir).renameSync(dir.path));
+    await userMove(Directory(awayDir), dir.path);
     await nb.checkFolders();
     await _replayAll();
     return 'ai:vanishWithEntry';
@@ -2988,7 +2989,7 @@ class _Run {
         movedOk = false;
         nb.syncHook = (p, _) async {
           if (p != 'move-rekeyed') return;
-          await _busyRetry(() async => fromDir.renameSync(awayFrom(fromDir.path)));
+          await userMove(fromDir, awayFrom(fromDir.path));
         };
       case 'move:withEntryRekeyFails':
         movedOk = false;
@@ -3016,7 +3017,7 @@ class _Run {
     nb.recoveryStoreForTest?.hook = null;
     if (variant == 'move:withEntryFolderGone') {
       // The folder comes back.
-      await _busyRetry(() async => Directory(awayFrom(fromDir.path)).renameSync(fromDir.path));
+      await userMove(Directory(awayFrom(fromDir.path)), fromDir.path);
       await nb.checkFolders();
     }
     final shareTree = (from == 'pages' || from == 'x') && (to == 'pages' || to == 'x');
@@ -4124,7 +4125,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         model[id]!.boxes[dupBox!.id] = _val(dupBox);
         // The kept file is put in the page\'s place, as its owner would, then the app restarts.
         await nb.flush();
-        dup.renameSync(_pathOf(id));
+        await userMove(dup, _pathOf(id));
         final kind = _kind;
         await _opRestart();
         _kind = kind;
@@ -4162,7 +4163,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
             .where((f) => f.path.contains('-undo-'))
             .toList();
         expect(copies, hasLength(1), reason: 'quitting wrote one copy, of the held page');
-        copies.single.renameSync(_pathOf(removed.last));
+        await userMove(copies.single, _pathOf(removed.last));
         final kind = _kind;
         await _opRestart();
         _kind = kind;
@@ -4294,7 +4295,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
           expect(_trashFiles(), isEmpty);
           final copies = dirs[loc]!.listSync().whereType<File>().where((f) => f.path.contains('-undo-')).toList();
           expect(copies, hasLength(1));
-          copies.single.renameSync(_pathOf(id));
+          await userMove(copies.single, _pathOf(id));
           final kind = _kind;
           await _opRestart();
           _kind = kind;
@@ -4468,7 +4469,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     _addBox(m, c);
     final dir = dirs[loc]!;
     final awayDir = awayFrom(dir.path);
-    await _busyRetry(() async => dir.renameSync(awayDir));
+    await userMove(dir, awayDir);
     await nb.flush();
     expect((await nb.pendingRecovery()).entries.map((e) => e.pageId), [
       id,
@@ -4483,7 +4484,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     } else if (away == 'deletedWhileAway') {
       File('$awayDir$sep$id.canvas').deleteSync();
     }
-    await _busyRetry(() async => Directory(awayDir).renameSync(dir.path));
+    await userMove(Directory(awayDir), dir.path);
     final st = storeOf(loc);
     if (away == 'replayFails') {
       // The replay's publish fails: the entry must stay.
@@ -4531,7 +4532,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     _addBox(m, nb.current!);
     final dir = dirs['x']!;
     final awayDir = awayFrom(dir.path);
-    await _busyRetry(() async => dir.renameSync(awayDir));
+    await userMove(dir, awayDir);
     if (asOldBuild) debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     try {
       await nb.flush();
@@ -4557,7 +4558,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     final from = '${root.path}${sep}c1';
     final to = '${root.path}${sep}c2';
     String moved(String p) => p.startsWith(from) ? '$to${p.substring(from.length)}' : p;
-    await _busyRetry(() async => Directory(from).renameSync(to));
+    await userMove(Directory(from), to);
     await _useContainer('c2');
     rec = Directory(moved(rec.path));
     settings = File(moved(settings.path));
@@ -4567,7 +4568,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
       dirs[k] = Directory(moved(dirs[k]!.path));
     }
     _stores.clear();
-    if (awayDir != null) await _busyRetry(() async => Directory(moved(awayDir)).renameSync(dirs['x']!.path));
+    if (awayDir != null) await userMove(Directory(moved(awayDir)), dirs['x']!.path);
     await beforeLoad?.call();
     nb = _make();
     _spare.add(nb);
@@ -6243,7 +6244,7 @@ extension _XSteps on _Run {
     // The user removes the duplicate, and names the file that stays after its page.
     await _removeDups();
     if (!targetIsDup) {
-      File(atTarget).renameSync(_xFile(to, q));
+      await userMove(File(atTarget), _xFile(to, q));
       await _opRestart();
     }
     return kind;
@@ -7068,7 +7069,7 @@ extension _XSteps on _Run {
     expect(_xKept(p, loc, inPlace: inPlace), 0);
     model[p] = m;
     if (form == 'chosen') {
-      planted.renameSync(_xFile(loc, p));
+      await userMove(planted, _xFile(loc, p));
       await _opRestart();
     }
     await verify('after a restore before the watcher, $form (seed $seed)', fresh: true);
@@ -7121,7 +7122,7 @@ extension _XSteps on _Run {
     final r = await _xPage('pages');
     final s = await _xPage('pages', parent: r);
     await nb.flush();
-    File(_pathOf(s)).renameSync(_xFile('x', s));
+    await userMove(File(_pathOf(s)), _xFile('x', s));
     model[s]!.loc = 'x';
     await nb.checkFile(_xFile('pages', s));
     await nb.checkFile(_xFile('x', s));
@@ -7484,7 +7485,7 @@ extension _XSteps on _Run {
     nb.discardDeleted(deleted);
     await _xQuiet();
     nb.syncHook = null;
-    if (away.existsSync()) await _busyRetry(() async => away.renameSync(dir.path));
+    if (away.existsSync()) await userMove(away, dir.path);
     expect(_xTrash(p), hasLength(1), reason: 'kept');
     await _xCheckLoc(m.loc);
     await _xExpired(() => _xTrash(p).isEmpty, m.loc, 'the retried expiry once the listing works');
@@ -7531,7 +7532,7 @@ extension _PreviewReturnSteps on _Run {
     final rebuilds = nb.previewRebuildsForTest;
     // The folder goes away; R lands there; the folder comes back.
     final away = awayFrom(dir.path);
-    await _busyRetry(() async => dir.renameSync(away));
+    await userMove(dir, away);
     await nb.checkFolders();
     await _busyRetry(() => PageStore(Directory(away)).save(p0.insertNode(r)));
     final reached = Completer<void>();
@@ -7545,7 +7546,7 @@ extension _PreviewReturnSteps on _Run {
     };
     final Future<void> back;
     try {
-      await _busyRetry(() async => Directory(away).renameSync(dir.path));
+      await userMove(Directory(away), dir.path);
       back = nb.checkFolders();
       await reached.future.timeout(const Duration(seconds: 10), onTimeout: () => fail('replay never reached its re-read'));
       // Replay is held: this is what the preview shows now.
@@ -8181,7 +8182,7 @@ void main() {
         final away = await run._vanishAndQuit(asOldBuild: true);
         // The old build's rename failed: the complete entry is left as a tmp.
         final entry = run.rec.listSync().whereType<File>().singleWhere((f) => f.path.endsWith('.entry'));
-        entry.renameSync('${entry.path}.1-1.tmp');
+        await userMove(entry, '${entry.path}.1-1.tmp');
         await run.containerMove(
           awayDir: away,
           beforeLoad: () async {
@@ -8738,7 +8739,7 @@ void main() {
       final oldBinderFile = '${oldDir.path}${run.sep}$binderFileName';
       // The net effect of the pull's moves: the folder is under its new name.
       final newDir = '${run.root.path}${run.sep}Alpha moved';
-      await _busyRetry(() async => oldDir.renameSync(newDir));
+      await userMove(oldDir, newDir);
       run.dirs['a'] = Directory(newDir);
       run.pathA = newDir;
       // The same round: the page changed, and a file was added to its attachments.
@@ -9924,7 +9925,7 @@ void main() {
             final copies = run.dirs['pages']!.listSync().whereType<File>().where((f) => f.path.contains('-undo-'));
             expect(copies, hasLength(1), reason: 'one copy, of the held page');
             expect(copies.single.path, contains(gone.last));
-            copies.single.renameSync(run._pathOf(gone.last));
+            await userMove(copies.single, run._pathOf(gone.last));
             await run._opRestart();
           }
           await run.verify('after the failed Undo', fresh: true);

@@ -16,10 +16,10 @@ import 'package:noted/src/page_tree_view.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted_canvas/noted_canvas.dart' show NotedMenuItem, NotedMessenger, notedThemeData, showTypedTextNotice;
 import 'package:noted_core/noted_core.dart';
-import 'support/busy_retry.dart';
 import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 /// A store that runs [beforeDelete] once, right before the next
 /// compare-and-delete: a sync client landing a newer version of the file.
@@ -1011,12 +1011,7 @@ void main() {
       final binder = await nb.addBinder(folder.path);
       page = await nb.createPage(binderPath: binder.path);
       await nb.flush();
-      try {
-        // A file in it can be open for a moment.
-        await busyRetry(() async => folder.renameSync(awayFrom(folder.path)));
-      } on FileSystemException catch (e) {
-        fail('the folder could not be renamed: $e');
-      }
+      await userMove(folder, awayFrom(folder.path));
     });
     // An added check: the row itself is asserted locked before the press, as
     // well as the model.
@@ -1050,7 +1045,7 @@ void main() {
         baseText: null,
         time: DateTime.now(),
       );
-      await busyRetry(() async => folder.renameSync(awayFrom(folder.path)));
+      await userMove(folder, awayFrom(folder.path));
     });
     await until(tester, () => find.byKey(ValueKey('binder-kept-$path')).evaluate().isNotEmpty, what: 'the row under the binder');
     expect(find.text('Changes to 1 page kept. They are saved when its folder is back where it was, as "Away".'), findsOneWidget);

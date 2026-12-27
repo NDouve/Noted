@@ -59,6 +59,10 @@ class StopStore extends FailStore {
     await _wait(returns.future);
   }
 
+  /// For `debugAfterMoveAside`: a page's save stops there. Recovery replaces its own
+  /// files the same way (a mark in an entry), and goes on.
+  Future<void> pausePublish(String target) => target.endsWith('.canvas') ? pause(Stop.publish) : Future.value();
+
   @override
   Future<ReplaceResult> saveIfUnchanged(
     NotedPage page,
