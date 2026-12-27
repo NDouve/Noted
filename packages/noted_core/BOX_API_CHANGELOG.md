@@ -14,6 +14,8 @@ Versions are listed newest first.
 
 Host-only (not the Box API), same change: `CanvasController.offerTypedText`, `dropTypedText`, `newTypedBox`, `withTypedData`, `laidOut` and `addTypedBox`, `PageCanvasState.typeToStart`, `BoxHost.onRequestBounds`, and in noted_core `PageHistory.lastAdded` (the first typing in such a box is one undo step with the box).
 
+Host-only (not the Box API), for the kept page view (0317): `PageCanvas.toolbar` may be null (no toolbar), `PageCanvas.snapshotLabel` names a box without a module by its type, `copySelectedNoteText` in noted_box_note copies what is selected in a note, and `ImageModule.missingLabel` and `FileModule.missingLabel` replace "Still syncing".
+
 ## 0.37 — 2026-12-27
 - `BoxCodec.attachments(data)` (lane data-safety, class 2), default none: every file the box's data refers to, as `BoxAttachment` (`hash`, the checked `file` name, or `bytes` it embeds that match the hash).
 - `BoxCodec.embedAttachment(data, hash, bytes)`, default null: the data with every reference to that hash embedded, everything else kept. Null when there is none, the bytes don't match, or a stored value would be lost.
@@ -47,8 +49,6 @@ Host-only (not the Box API), lane data-safety: `CanvasController.setPrivateBox(S
 - `SetAsideAttachmentStore` in noted_canvas, an optional `AttachmentStore` with `Future<String?> damagedCopy(String fileName)`: the name a damaged folder file was kept under (0132), so that a module can still call a missing file damaged after a restart.
 - Saved format: `noted.picture` is an optional header key, so the page format stays 1 and older builds keep it (file-format 4.1 to 4.3).
 - Additive: a member with a default and optional parameters, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.35 module must be rebuilt for 0.36. Decided by the PM under delegated authority.
-
-Host-only (not the Box API), for the kept page view (0317): `PageCanvas.toolbar` may be null (no toolbar), `PageCanvas.snapshotLabel` names a box without a module by its type, `copySelectedNoteText` in noted_box_note copies what is selected in a note, and `ImageModule.missingLabel` and `FileModule.missingLabel` replace "Still syncing".
 
 ## 0.35 — 2026-12-25
 - `CanvasController.recordContentStep` in noted_canvas gains the optional `undone`: the step is recorded as one already undone, for what an editor's own undo took away before its session ended, and Redo applies it.
