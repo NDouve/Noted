@@ -243,8 +243,10 @@ void main() {
         await d.nb.filesChanged([d.file.path.replaceAll(d.page, other)]);
         await d.nb.checkFolders();
         expect(gate.isCompleted, isFalse);
-        // Nor does the next repair, after the limit.
+        // Nor does the next look, after the limit.
         await d.time.pass(_second * 2, () => realIoPause(1));
+        await untilTrue(() => !(d.nb.inFlightForTest ?? '').split('; ').contains('older versions'), 'the look');
+        await d.nb.coverHidden().timeout(_second * 10);
         gate.complete();
         log.holdRead = null;
         await d.settle();
