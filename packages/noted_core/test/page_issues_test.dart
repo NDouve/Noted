@@ -1292,7 +1292,11 @@ void main() {
 
       test('$name: what the settled version records itself still waits, once', () {
         final d = version('D');
-        final p = merged(mine, recording(b, '[${entry(recording(c, '[${entry(d)}]'))}]'));
+        final deep = entry(recording(c, '[${entry(d)}]'));
+        // The merger lifts every version to the top, each once ([flatRecords]).
+        expect(offered(merged(mine, recording(b, '[$deep]'))), ['C', 'D', 'B']);
+        // A file written before that nests them.
+        final p = viaFile(pageOf([recording(mine, '[$deep,${entry(recording(b, '[$deep]'))}]')]));
         expect(offered(p), ['C', 'B']);
         final one = viaFile(choose(p, conflict: waiting(p, 'C')));
         expect(offered(one), ['D', 'B']);
