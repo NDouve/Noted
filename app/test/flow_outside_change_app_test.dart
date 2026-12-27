@@ -92,13 +92,13 @@ void main() {
       await change(t, (items) => (items.first! as Map)['title'] = 'Theirs');
       if (framed) await w.settle(t);
       c.commitOpenEditors();
-      final conflicts = framed ? 0 : 1; // seen first, theirs is what was typed over
-      expect((title(live()), live().conflicts.length), ('Typed', conflicts));
+      // Also when the frame came first: the open editor hid theirs.
+      expect((title(live()), title(readNode(live().conflicts.single.node!, fallbackId: _id) as BoxRecord)), ('Typed', 'Theirs'));
       await w.settle(t);
       c.undo();
       expect((title(live()), live().isConflicted), ('Theirs', false));
       c.redo();
-      expect((title(live()), live().conflicts.length), ('Typed', conflicts));
+      expect((title(live()), live().conflicts.length), ('Typed', 1));
       await openSecond(t);
       await settleSaves(t, w.nb);
       await t.runAsync(() async => expect(title(readPage(await file.readAsString()).node(_id)! as BoxRecord), 'Typed'));
