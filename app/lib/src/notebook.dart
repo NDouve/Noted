@@ -24616,18 +24616,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Future<NotedPage?> now() => _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp, inTime: inTime);
     if (authorize != null || inTime) return _track('change of page $id', now());
     final before = _changing[id]?.last, at = _loc[id];
-    final mine = _ClosedChange(what);
+    final mine = _ClosedChange(what), folder = _storeOrFolder(loc).directory.path;
     void tell() {
       mine.told = true;
       if (_notices.isClosed) return;
-      _notices.add('The change to "${_titleOrUntitled(_metas[id]?.title ?? '')}" is still being saved: the drive isn\'t responding.');
+      final page = '"${_titleOrUntitled(_metas[id]?.title ?? '')}"';
+      _notices.add(
+        _gate.isSilent(folder)
+            ? 'The change to $page is still being saved: the drive isn\'t responding.'
+            : "Noted hasn't been able to save the change to $page yet. It keeps trying.",
+      );
     }
 
-    // One that waits for another the user was told of, or for a silent drive, is told at once.
-    final slow = Timer((before?.told ?? false) || _gate.isSilent(_storeOrFolder(loc).directory.path) ? Duration.zero : _gate.limit, tell);
+    final silent = _gate.isSilent(folder);
     final run = before == null
         ? now()
         : before.done.then((_) => _loc[id] == at ? now() : throw const NotebookException(_pageElsewhere));
+    // One that waits for another the user was told of, or for a silent drive, is told at
+    // once. After [run] asked the drive, whose silence begins at the same limit.
+    final slow = Timer((before?.told ?? false) || silent ? Duration.zero : _gate.limit, tell);
     mine.done = run.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
       slow.cancel();
       final all = _changing[id]!..remove(mine);
@@ -32449,7 +32456,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (what.isNotEmpty && !asked.contains((id, what))) lost.add(what);
       }
     }
-    return lost.isEmpty || await _ask(UserQuestion.leaveAndLose, {...lost}.join(', '));
+    return lost.isEmpty || await _ask(UserQuestion.leaveAndLoseSettings, {...lost}.join(', '));
   }
 
   // At exit, pages a failed delete left only in memory ([_held]) are written

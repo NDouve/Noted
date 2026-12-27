@@ -1315,7 +1315,7 @@ void main() {
       final h = await unlisted(w.nb, w.path, 'own');
       final done = w.nb.rename(w.page, 'Late title')..ignore();
       expect(await w.nb.prepareToExit(limit: const Duration(milliseconds: 200)), isFalse);
-      expect(asked.map((a) => a.$1), [UserQuestion.leaveAndLose]);
+      expect(asked.map((a) => a.$1), [UserQuestion.leaveAndLoseSettings]);
       h.go.complete();
       await done;
       await settled(w.nb);

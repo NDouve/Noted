@@ -434,6 +434,10 @@ enum UserQuestion {
   /// lost"). True: leave anyway.
   leaveAndLose,
 
+  /// Leaving while changes of pages that aren't open (a title, a background) aren't
+  /// saved: a copy of a page wouldn't keep them. True: leave anyway.
+  leaveAndLoseSettings,
+
   /// Deleting a page that has changes that couldn't be saved. True: delete
   /// them too.
   deleteKept,

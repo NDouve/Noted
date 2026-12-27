@@ -164,6 +164,28 @@ void main() {
     },
   );
 
+  testWidgets(
+    'the question names Save a copy elsewhere for a page, and not for a title or a background that waits',
+    (tester) async {
+      final key = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: key, home: const SizedBox()),
+      );
+      for (final (q, named) in [
+        (UserQuestion.leaveAndLose, findsOneWidget),
+        (UserQuestion.leaveAndLoseSettings, findsNothing),
+      ]) {
+        final answer = showTroubleQuestion(key, q, 'Notes (background)');
+        await tester.pumpAndSettle();
+        expect(find.textContaining('"Notes (background)"'), findsOneWidget);
+        expect(find.textContaining('Save a copy elsewhere'), named);
+        await tester.tap(find.byKey(const ValueKey('trouble-question-cancel')));
+        await tester.pumpAndSettle();
+        expect(await answer, isFalse);
+      }
+    },
+  );
+
   group('Discard changes', () {
     late Notebook nb;
     late String id;

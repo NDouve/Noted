@@ -368,8 +368,13 @@ void main() {
           final second = w.nb.rename(w.top, 'Second');
           await realIoUntil(() => w.notices.length == 2, 'the second notice');
           expect(
-            w.notices.last,
-            contains("still being saved: the drive isn't responding"),
+            w.notices,
+            everyElement(
+              // The drive answers while only the write hangs.
+              wait
+                  ? contains("Noted hasn't been able to save the change to")
+                  : contains("still being saved: the drive isn't responding"),
+            ),
           );
           await aWhile();
           expect(onDisk(w.top).meta.title, isNot(anyOf('First', 'Second')));
@@ -401,7 +406,7 @@ void main() {
           expect(await w.nb.prepareToExit(), leave);
           expect(asked, [
             (
-              UserQuestion.leaveAndLose,
+              UserQuestion.leaveAndLoseSettings,
               'Top (background), Top (layout), Typed',
             ),
           ]);
