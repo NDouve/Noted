@@ -166,7 +166,7 @@ void main() {
     debugAfterMoveAside = null;
     store.returns.future.ignore(); // when no save has got there
     store.returns.completeError(const FileSystemException('killed'));
-    await realIoUntil(() => nb.inFlightForTest == null, 'the killed app to stop');
+    await untilStopped(nb);
     for (final f in w.root.listSync(recursive: true).whereType<File>()) {
       if (!files.containsKey(f.path)) f.deleteSync();
     }

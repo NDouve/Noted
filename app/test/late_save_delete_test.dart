@@ -192,7 +192,7 @@ void main() {
     await nb.undoDelete(d);
     expect(boxes(), want);
     nb.discardDeleted(await nb.delete(page));
-    w.crash(nb);
+    await w.kill(nb);
     nb = w.make();
     await nb.load();
     await nb.checkFolders();
@@ -336,14 +336,10 @@ void main() {
           Future<void> atMost(Future<void> f) => Future.any([f, Future<void>.delayed(const Duration(seconds: 1))]);
           await atMost(refused);
           // Noted ends here: the next start finds the disk as it is now.
-          final Map<String, List<int>> disk = {};
-          final folders = [w.pages, nb.recoveryStoreForTest!.directory];
-          List<File> files() => [for (final d in folders) ...d.listSync(recursive: true).whereType<File>()];
+          Map<String, List<int>>? disk;
           if (ends) {
             await until(() => store.afterSaveOf == null && (theirs || boxes().length == 2), what: 'the second save');
-            for (final f in files()) {
-              disk[f.path] = f.readAsBytesSync();
-            }
+            disk = w.diskNow();
           } else {
             await atMost(nb.recoverNowForTest());
           }
@@ -352,14 +348,8 @@ void main() {
           await refused;
           for (var n = ends ? 1 : 0; n < 2; n++) {
             if (n == 1) {
-              w.crash(nb);
+              await w.kill(nb, disk: disk);
               store.readBack = null;
-              if (ends) {
-                for (final f in files()) {
-                  if (!disk.containsKey(f.path)) f.deleteSync();
-                }
-                disk.forEach((path, bytes) => File(path).writeAsBytesSync(bytes));
-              }
               nb = make();
               await nb.load();
             }

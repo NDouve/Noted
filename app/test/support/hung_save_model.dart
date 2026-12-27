@@ -277,6 +277,7 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
     store.returns.future.ignore();
     store.returns.completeError(const FileSystemException('killed'));
     await settle(nb, const Duration(seconds: 6));
+    await untilStopped(nb);
     for (final f in w.root.listSync(recursive: true).whereType<File>()) {
       if (!files.containsKey(f.path)) f.deleteSync();
     }
@@ -430,6 +431,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
     store.returns.future.ignore();
     store.returns.completeError(const FileSystemException('killed'));
     await settle(nb, const Duration(seconds: 6));
+    await untilStopped(nb);
     restore(now);
     if (then.endsWith('swapped')) {
       // The older one in the later slot: its place was free again when the newer was kept.

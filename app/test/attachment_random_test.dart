@@ -34,7 +34,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/io_trace.dart' show IoTrace, TracingFile;
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
-import 'support/trouble_world.dart' show FailStore, accessDenied;
+import 'support/trouble_world.dart' show FailStore, accessDenied, untilStopped;
 
 const String _range = String.fromEnvironment('ATTACHMENT_SEEDS');
 const bool _log = bool.fromEnvironment('ATTACHMENT_LOG');
@@ -376,6 +376,8 @@ class _Run {
     n.recoveryStoreForTest!.hook = null;
     nb = null;
     n.dispose();
+    // It ends before the files are put back: it must not go on in those of the next start.
+    await untilStopped(n);
     for (final f in entries) {
       f.deleteSync();
     }

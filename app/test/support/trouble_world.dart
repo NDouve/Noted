@@ -11,6 +11,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'busy_retry.dart';
 import 'notebook_folder.dart';
 
 /// A page store whose publishes can be made to fail or to hang, as a locked
@@ -87,6 +88,21 @@ FileSystemException accessDenied([String path = '']) => FileSystemException(
   path,
   const OSError('Access is denied.', 5),
 );
+
+/// Until nothing of [nb], which was disposed, runs any more. Recovery's queue is looked at
+/// too, by [RecoveryStore.revision], which counts its jobs: [Notebook.inFlightForTest] leaves
+/// out the marks that a landed save writes there.
+Future<void> untilStopped(Notebook nb) async {
+  final rec = nb.recoveryStoreForTest;
+  for (var quiet = 0, looks = 0; quiet < 3; looks++) {
+    if (looks == 500) throw TimeoutException('waiting for recovery to stop');
+    await until(() => nb.inFlightForTest == null && !(rec?.hasAbandonedJob ?? false), what: 'the disposed notebook to stop');
+    final before = rec?.revision ?? 0;
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    await rec?.transaction((tx) async {}).then<void>((_) {}, onError: (Object _) {});
+    quiet = rec == null || rec.revision == before + 1 ? quiet + 1 : 0; // this look alone
+  }
+}
 
 /// Folders and notebooks for a test, cleaned up after it.
 class TroubleWorld {
@@ -181,6 +197,39 @@ class TroubleWorld {
   void crash(Notebook nb) {
     nb.dispose();
     opened.remove(nb);
+  }
+
+  /// The files as they are now, but for the locks.
+  Map<String, List<int>> diskNow() => {
+    for (final f in root.listSync(recursive: true).whereType<File>())
+      if (!f.path.endsWith('.lock')) f.path: ?_bytesOf(f),
+  };
+
+  // Null for one that went since it was listed.
+  static List<int>? _bytesOf(File f) {
+    try {
+      return f.readAsBytesSync();
+    } on PathNotFoundException {
+      return null;
+    }
+  }
+
+  /// Noted is killed: the next start finds [disk], the files at that moment ([diskNow];
+  /// now, without it). This process lives on, so what [nb] still runs ends first, and
+  /// what it did to the files is undone: later, it would go on in the files of the next start.
+  Future<void> kill(Notebook nb, {Map<String, List<int>>? disk}) async {
+    final files = disk ?? diskNow();
+    crash(nb);
+    await untilStopped(nb);
+    for (final f in root.listSync(recursive: true).whereType<File>()) {
+      if (!files.containsKey(f.path) && !f.path.endsWith('.lock')) await retryWhileHeld(f.delete, path: f.path);
+    }
+    for (final MapEntry(key: path, value: bytes) in files.entries) {
+      await retryWhileHeld(() async {
+        await File(path).parent.create(recursive: true);
+        await File(path).writeAsBytes(bytes);
+      }, path: path);
+    }
   }
 
   Future<void> dispose() async {

@@ -260,7 +260,7 @@ void main() {
         ..hung = false
         ..onAsk = null;
       // No process is killed here: what still runs must not write into the next start.
-      Future<void> ended() => realIoUntil(() => nb.inFlightForTest == null, 'the notebook to end');
+      Future<void> ended() => untilStopped(nb);
       await ended();
       st.failWith = null;
 
