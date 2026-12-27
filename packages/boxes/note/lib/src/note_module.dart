@@ -47,6 +47,9 @@ final class NoteModule extends BoxModule<NoteData> {
   BoxCodec<NoteData> get codec => const NoteCodec();
 
   @override
+  bool get takesTypedText => true;
+
+  @override
   Widget buildEditor(BuildContext context, BoxContext<NoteData> box) =>
       _NoteEditor(box: box, editable: true, options: const NoteEditorOptions(pageUndo: plainNotePageUndo));
 
@@ -438,6 +441,31 @@ class _NoteEditorState extends State<_NoteEditor>
     _canvas?.editorHistory.changed();
   }
 
+  // Puts what was typed to make this note (0318) at its start, once the editor
+  // has the keyboard: after appflowy has opened its own text input.
+  void _takeTypedSoon() => scheduleMicrotask(_takeTyped);
+
+  void _takeTyped() {
+    final editor = _editor;
+    if (!mounted || editor == null || editor.isDisposed || !_focus.hasFocus) return;
+    final caret = editor.selection;
+    final node = editor.getNodeAtPath([0]);
+    if (caret == null || node == null || node.delta == null) return;
+    final text = _canvas?.takeTypedText(widget.box.boxId);
+    if (text == null || text.isEmpty) return;
+    final lines = text.split('\n');
+    final transaction = editor.transaction..insertText(node, 0, lines.first);
+    if (lines.length > 1) {
+      transaction.insertNodes([1], [for (final line in lines.skip(1)) paragraphNode(text: line)]);
+    }
+    transaction.afterSelection = Selection.collapsed(
+      lines.length > 1
+          ? Position(path: [lines.length - 1], offset: lines.last.length)
+          : Position(path: [0], offset: caret.end.offset + lines.first.length),
+    );
+    editor.apply(transaction);
+  }
+
   // The canvas's Undo and Redo use the editor's own steps first, as Ctrl+Z and
   // Ctrl+Y do here: from the focus until the note is left ([_demote]) or locked.
   void _offerHistory() {
@@ -647,7 +675,10 @@ class _NoteEditorState extends State<_NoteEditor>
       this,
       focused: widget.editable && _focus.hasFocus,
     );
-    if (_focus.hasFocus) _restoreSelection();
+    if (_focus.hasFocus) {
+      _restoreSelection();
+      _takeTypedSoon();
+    }
     _offerHistory();
     if (!_focus.hasFocus) {
       _scheduleDemote();
@@ -685,7 +716,10 @@ class _NoteEditorState extends State<_NoteEditor>
   @override
   EditorState? get commandEditor => canInsert ? _editor : null;
 
-  void _selectionChanged() => NoteCommandFocus.edited(this);
+  void _selectionChanged() {
+    NoteCommandFocus.edited(this);
+    _takeTypedSoon();
+  }
 
   @override
   Future<void> editLink() async {

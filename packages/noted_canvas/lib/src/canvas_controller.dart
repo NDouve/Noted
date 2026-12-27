@@ -371,6 +371,29 @@ class CanvasController extends ChangeNotifier {
     return true;
   }
 
+  (String, String Function())? _typed;
+
+  // The box made for typed text, until its editing is first recorded.
+  String? _typedBox;
+
+  /// Host only. [text] gives what was typed before box [id]'s editor had the
+  /// keyboard, the box having been made for it (0318).
+  void offerTypedText(String id, String Function() text) {
+    _typed = (id, text);
+    _typedBox = id;
+  }
+
+  /// The text typed for box [id] before its editor had the keyboard, or null
+  /// (Box API 0.37, additive). A module whose [BoxModule.takesTypedText] is
+  /// true asks once its editor has the keyboard and a caret, and puts the text
+  /// at the start of the box. It is given once.
+  String? takeTypedText(String id) {
+    final typed = _typed;
+    if (typed == null || typed.$1 != id) return null;
+    _typed = null;
+    return typed.$2();
+  }
+
   /// Creates a box of the default type with its top-left corner at [at].
   /// Throws a [StateError] on a read-only controller.
   BoxRecord createBoxAt(Bounds at) {
@@ -685,6 +708,13 @@ class CanvasController extends ChangeNotifier {
   /// before its session ended, and Redo applies it.
   bool recordContentStep(String id, BoxEdit undo, {bool undone = false}) {
     if (_disposed || _page.node(id) is! BoxRecord) return false;
+    // The first typing in a note made by typing (0318) is one step with the
+    // note: undoing its addition takes the text too.
+    if (!undone && id == _typedBox && _history.lastAdded(id)) {
+      _typedBox = null;
+      _notify();
+      return true;
+    }
     final change = PageChange.content(id, undo);
     undone ? _history.recordUndone(change) : _history.record(change);
     _notify();

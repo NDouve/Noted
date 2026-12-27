@@ -80,10 +80,14 @@ class PageTitleField extends StatefulWidget {
     required this.notebook,
     required this.pageId,
     this.highlight,
+    this.onNamed,
   });
 
   final Notebook notebook;
   final String pageId;
+
+  /// Enter was pressed in the title.
+  final VoidCallback? onNamed;
 
   /// The range of the title to mark, if it is for this page. Cleared when
   /// the title is edited and when the field goes away.
@@ -289,6 +293,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
         onSubmitted: (_) {
           _commit();
           _focus.unfocus();
+          widget.onNamed?.call();
         },
       ),
     );

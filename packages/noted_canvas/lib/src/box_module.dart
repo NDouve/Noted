@@ -82,6 +82,11 @@ abstract class BoxModule<D> {
   /// The live box on the canvas.
   Widget buildEditor(BuildContext context, BoxContext<D> box);
 
+  /// Whether a new box's editor takes the text typed to make it, through
+  /// [CanvasController.takeTypedText] (Box API 0.37, additive). Typing starts
+  /// such a box only when the default module says so (0318).
+  bool get takesTypedText => false;
+
   /// How Focus view shows this module's boxes (Box API 0.27).
   FocusLayout get focusLayout => FocusLayout.fill;
 

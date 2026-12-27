@@ -1,0 +1,315 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Decision 0318: after Enter in the page title, typing starts a note.
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/shell_world.dart';
+
+void main() {
+  final title = find.byKey(const ValueKey('page-title-field'));
+
+  Future<ShellWorld> named(WidgetTester t) async {
+    final w = await ShellWorld.open(t);
+    await t.tap(title);
+    await t.enterText(title, 'Named');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle(t);
+    return w;
+  }
+
+  // What the input method or keyboard sends: the whole text so far.
+  void send(WidgetTester t, String text, {TextRange composing = TextRange.empty}) {
+    t.testTextInput.updateEditingValue(
+      TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length), composing: composing),
+    );
+  }
+
+  List<String> notes(ShellWorld w) => [
+    for (final n in w.nb.current!.page.nodes) (n as BoxRecord).snapshotText.trim(),
+  ];
+
+  Future<void> ctrl(WidgetTester t, LogicalKeyboardKey key) async {
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(key);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pump();
+  }
+
+  // Types on in the editor that has the keyboard now.
+  Future<void> typeOn(WidgetTester t, ShellWorld w, String more) async {
+    final now = t.testTextInput.editingState!;
+    final text = '${now['text']}$more';
+    send(t, text);
+    await w.settle(t);
+  }
+
+  testWidgets('one character makes a note and goes into it', (t) async {
+    final w = await named(t);
+    final before = w.nb.current!.page.nodes.length;
+    send(t, 'h');
+    await w.settle(t);
+    final editing = w.nb.current!.editingId;
+    await typeOn(t, w, 'i');
+    final text = notes(w);
+    await w.close(t);
+    expect(before, 0);
+    expect(editing, isNotNull);
+    expect(text, ['hi']);
+  });
+
+  testWidgets('a burst of five keys with no frame between them loses and doubles nothing', (t) async {
+    final w = await named(t);
+    for (final value in ['h', 'he', 'hel', 'hell', 'hello']) {
+      send(t, value);
+    }
+    await w.settle(t);
+    await typeOn(t, w, '!');
+    final text = notes(w);
+    await w.close(t);
+    expect(text, ['hello!']);
+  });
+
+  testWidgets('lines typed before the editor has the keyboard are kept', (t) async {
+    final w = await named(t);
+    send(t, 'a');
+    send(t, 'ab\ncd');
+    await w.settle(t);
+    await typeOn(t, w, 'e');
+    final text = notes(w);
+    await w.close(t);
+    expect(text, ['ab\ncde']);
+  });
+
+  testWidgets('composed text makes the note when it is committed', (t) async {
+    final w = await named(t);
+    send(t, 'n', composing: const TextRange(start: 0, end: 1));
+    await t.pump();
+    send(t, 'ni', composing: const TextRange(start: 0, end: 2));
+    await w.settle(t);
+    final during = w.nb.current!.page.nodes.length;
+    final shown = find.text('ni').evaluate().length;
+    send(t, '\u4f60');
+    await w.settle(t);
+    final text = notes(w);
+    await w.close(t);
+    expect(during, 0);
+    expect(shown, 1);
+    expect(text, ['\u4f60']);
+  });
+
+  testWidgets('a dead key composes with the next letter', (t) async {
+    final w = await named(t);
+    send(t, '\u00b4', composing: const TextRange(start: 0, end: 1));
+    await w.settle(t);
+    final during = w.nb.current!.page.nodes.length;
+    send(t, '\u00e9');
+    await w.settle(t);
+    final text = notes(w);
+    await w.close(t);
+    expect(during, 0);
+    expect(text, ['\u00e9']);
+  });
+
+  testWidgets('keys that are not text make no note; letters pick no tool and AltGr is text', (t) async {
+    final w = await named(t);
+    for (final key in [
+      LogicalKeyboardKey.arrowDown,
+      LogicalKeyboardKey.f8,
+      LogicalKeyboardKey.delete,
+      LogicalKeyboardKey.enter,
+    ]) {
+      await t.sendKeyEvent(key);
+    }
+    send(t, '\n');
+    final letter = await t.sendKeyEvent(LogicalKeyboardKey.keyP, character: 'p');
+    await w.settle(t);
+    final tool = w.canvas(t).tools.active?.id;
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.altRight);
+    final altGr = await t.sendKeyEvent(LogicalKeyboardKey.keyE, character: '\u20ac');
+    await t.sendKeyUpEvent(LogicalKeyboardKey.altRight);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await w.settle(t);
+    final boxes = w.nb.current!.page.nodes.length;
+    // Still ready: the text the system then sends makes the note.
+    send(t, '\u20ac');
+    await w.settle(t);
+    final text = notes(w);
+    await w.close(t);
+    expect((letter, altGr), (false, false), reason: 'left to the text input');
+    expect(tool, isNull);
+    expect(boxes, 0);
+    expect(text, ['\u20ac']);
+  });
+
+  testWidgets('Ctrl+N is still a shortcut and makes no note', (t) async {
+    final w = await named(t);
+    await ctrl(t, LogicalKeyboardKey.keyN);
+    for (var i = 0; i < 100 && w.nb.currentId == w.first; i++) {
+      await w.settle(t);
+    }
+    final open = w.nb.currentId;
+    await w.openPage(t, w.first);
+    final boxes = w.nb.current!.page.nodes.length;
+    await w.close(t);
+    expect(open, isNot(w.first));
+    expect(boxes, 0);
+  });
+
+  testWidgets('nothing typed: the page stays empty and nothing more is saved', (t) async {
+    final w = await named(t);
+    final page = w.nb.current!.page;
+    await w.settle(t);
+    final same = identical(page, w.nb.current!.page);
+    final unsaved = w.nb.current!.canUndo;
+    await w.close(t);
+    expect(page.nodes, isEmpty);
+    expect((same, unsaved), (true, false));
+    expect(t.testTextInput.hasAnyClients, isFalse);
+  });
+
+  testWidgets('one undo takes the note away', (t) async {
+    final w = await named(t);
+    send(t, 'h');
+    await w.settle(t);
+    await typeOn(t, w, 'ello');
+    w.canvas(t).focusCanvas();
+    await w.settle(t);
+    w.nb.current!.select(null);
+    await ctrl(t, LogicalKeyboardKey.keyZ);
+    await w.settle(t);
+    final after = w.nb.current!.page.nodes.length;
+    await ctrl(t, LogicalKeyboardKey.keyY);
+    await w.settle(t);
+    final again = notes(w);
+    await w.close(t);
+    expect(after, 0);
+    expect(again, ['hello']);
+  });
+
+  testWidgets('a later edit of that note is its own undo step', (t) async {
+    final w = await named(t);
+    send(t, 'h');
+    await w.settle(t);
+    w.canvas(t).focusCanvas();
+    await w.settle(t);
+    await w.editNote(t, w.nb.current!.page.nodes.single.id);
+    await typeOn(t, w, 'i');
+    w.canvas(t).focusCanvas();
+    await w.settle(t);
+    w.nb.current!.select(null);
+    await ctrl(t, LogicalKeyboardKey.keyZ);
+    await w.settle(t);
+    final left = w.nb.current!.page.nodes.length;
+    await w.close(t);
+    expect(left, 1);
+  });
+
+  testWidgets('on a page with a box in the middle the note goes to a free place', (t) async {
+    final w = await ShellWorld.open(t);
+    // Wide boxes from the middle of the view down: the free place is below the view.
+    final view = w.canvas(t).view!;
+    final area = t.getSize(find.byKey(PageCanvas.overlayKey));
+    final middle = view.toWorld(area.center(Offset.zero));
+    for (var i = 0; i < 16; i++) {
+      await w.addNote(t, 'a$i', 'note text', at: Bounds(middle.dx - 1000, middle.dy - 40 + i * 50, 2000, 40));
+    }
+    await t.tap(title);
+    await t.enterText(title, 'Named');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle(t);
+    send(t, 'x');
+    await w.settle(t);
+    final boxes = [for (final n in w.nb.current!.page.nodes) n.bounds!.rect];
+    final shown = (Offset.zero & area).contains(w.canvas(t).view!.toScreen(boxes.last.topLeft));
+    await w.close(t);
+    expect(boxes, hasLength(17));
+    expect(boxes.take(16).where(boxes.last.overlaps), isEmpty);
+    expect(shown, isTrue, reason: 'scrolled into view');
+  });
+
+  // What ends the state: after each, typed text makes no note.
+  final ends = <String, Future<void> Function(WidgetTester, ShellWorld)>{
+    'a click on the page': (t, w) => t.tapAt(
+      w.canvasOrigin(t) + const Offset(400, 400),
+      kind: PointerDeviceKind.mouse,
+      buttons: kMiddleMouseButton,
+    ),
+    'a selection': (t, w) async => w.nb.current!.select('a'),
+    'a tool': (t, w) async => w.canvas(t).commands.invoke('noted.drawing.pen'),
+    'the title': (t, w) => t.tap(title),
+    'a click beside the title': (t, w) => t.tap(find.byKey(const ValueKey('breadcrumb')), warnIfMissed: false),
+    'Escape': (t, w) => t.sendKeyEvent(LogicalKeyboardKey.escape),
+    'Tab': (t, w) => t.sendKeyEvent(LogicalKeyboardKey.tab),
+    'a toolbar click': (t, w) => t.tap(find.text('Insert').first, kind: PointerDeviceKind.mouse),
+  };
+  for (final MapEntry(key: what, value: act) in ends.entries) {
+    testWidgets('$what ends it', (t) async {
+      final w = await ShellWorld.open(t);
+      await w.addNote(t, 'a', 'note text');
+      await t.tap(title);
+      await t.enterText(title, 'Named');
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await w.settle(t);
+      final ready = t.testTextInput.hasAnyClients;
+      await act(t, w);
+      await w.settle(t);
+      if (t.testTextInput.hasAnyClients) send(t, 'Named x');
+      await w.settle(t);
+      final count = w.nb.current!.page.nodes.length;
+      await w.close(t);
+      expect(ready, isTrue);
+      expect(count, 1);
+    });
+  }
+
+  testWidgets('a selected box keeps the letter: the tool is not picked and no note is made', (t) async {
+    final w = await ShellWorld.open(t);
+    await w.addNote(t, 'a', 'note text');
+    await t.tap(title);
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle(t);
+    w.nb.current!.select('a');
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.keyP, character: 'p');
+    await w.settle(t);
+    final tool = w.canvas(t).tools.active?.id;
+    final ready = t.testTextInput.hasAnyClients;
+    final count = w.nb.current!.page.nodes.length;
+    await w.close(t);
+    expect(tool, isNull);
+    expect(ready, isFalse);
+    expect(count, 1);
+  });
+
+  testWidgets('another page ends it', (t) async {
+    final w = await named(t);
+    await w.openPage(t, w.second);
+    await w.settle(t);
+    final ready = t.testTextInput.hasAnyClients;
+    final count = w.nb.current!.page.nodes.length;
+    await w.openPage(t, w.first);
+    final first = w.nb.current!.page.nodes.length;
+    await w.close(t);
+    expect((ready, count, first), (false, 0, 0));
+  });
+
+  testWidgets('a read-only page takes no typing', (t) async {
+    final w = await ShellWorld.open(t);
+    w.nb.current!.readOnly = true;
+    await w.settle(t);
+    w.canvas(t).typeToStart();
+    await w.settle(t);
+    final ready = t.testTextInput.hasAnyClients;
+    await w.close(t);
+    expect(ready, isFalse);
+  });
+}
