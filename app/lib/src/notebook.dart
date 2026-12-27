@@ -20795,8 +20795,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (!_isLocked(loc)) retry = true;
           continue;
         }
+        // The decision rides the landing and every delete of a kept file (t2c): a
+        // page folder released meanwhile gets nothing, and the kept files stay.
+        final landCheck = captureCoordinationCheck([kept.path, to.path]);
         try {
-          await _landFiles(kept, to, done, copy, captureCoordinationCheck([kept.path, to.path]));
+          await _landFiles(kept, to, done, copy, landCheck);
         } finally {
           // A kept file that is not downloaded is asked for (t2a).
           for (final p in copy.notDownloaded) {
@@ -20827,7 +20830,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // is in the folder (an incomplete temp file, a file that arrived
         // meanwhile) keeps the folder.
         var allGone = true;
-        final landCheck = captureCoordinationCheck([kept.path]); // the decision rides every delete below (t2c)
         // This round's refusals say what is true now, not what an earlier one said.
         _keptProblems.remove(kept.path);
         for (final f in done) {
@@ -21082,7 +21084,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           throw FileSystemException('The copy of $name differs from the kept file', e.path);
         }
         try {
-          await copyAttachmentFile(e, target.path, name, r);
+          await copyAttachmentFile(e, target.path, name, r, expect: expect);
         } on FileSystemException {
           // The kept file changed while it was copied: the copy at the page folder
           // is kept too, and the message names it (0206). It is called removable
