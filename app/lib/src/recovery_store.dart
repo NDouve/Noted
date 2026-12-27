@@ -552,7 +552,8 @@ class RecoveryStore {
   /// (write: before anything is written; delete: before an entry is removed) or a
   /// migration, so tests can inject a failure there (`legacy-scan`: the scan for
   /// a legacy `.canvas` holding an entry starts, from a delete and from
-  /// [RecoveryTx.legacyCanvasHolds]; `tmp-written`: a new
+  /// [RecoveryTx.legacyCanvasHolds]; `tmp-settle`: a
+  /// leftover `.tmp` is about to be removed or put in place; `tmp-written`: a new
   /// generation is complete but not yet published; `envelope-published`: an
   /// old entry is converted but its old files are still there;
   /// `legacy-first-deleted`: the first of the old files is removed;
@@ -1758,10 +1759,10 @@ class RecoveryStore {
             // whatever its time (an unmarked slot would replay what the mark drops).
             final older = e.consumed != null && tmpMicros != null && tmpMicros ~/ 1000 < (await File(target.path).lastModified()).millisecondsSinceEpoch;
             if (env.consumed != null && !older) {
-              await f.rename(target.path);
+              await _settleTmp(f, text, target.path, e, replace: true);
               envs = null;
             } else {
-              await f.delete();
+              await _settleTmp(f, text, target.path, e);
             }
           }
           if (markWrite) continue;
@@ -1770,8 +1771,10 @@ class RecoveryStore {
           // the look for its own generation: another entry of the same text that
           // got the mark first does not make this one's mark write redundant.
           envs ??= await _envelopes();
-          if (envs.any((e) => e.key == env.key && e.id == env.id && e.text == env.text && e.base == env.base && e.ai == env.ai && e.consumed == env.consumed)) {
-            await f.delete();
+          final held = envs.where((e) => _sameContent(e, env) && !_doneBefore(e, env)).firstOrNull;
+          if (held != null) {
+            envs = null; // read again if the tmp stays
+            await _settleTmp(f, text, held.path!, held);
             continue;
           }
           // A tmp named for a `_dupN` slot was heading for a fresh slot: it
@@ -1794,8 +1797,9 @@ class RecoveryStore {
             }
             final e = await _peek(target);
             if (e == null || e.key != env.key || e.id != env.id || e.ai != env.ai || e.consumed != env.consumed) continue;
+            if (_sameContent(e, env) && _doneBefore(e, env)) continue;
             if (_standsFrom(e, env.rawKey, env.text, env.base, env.timeOk ? env.time : null)) {
-              await f.delete();
+              await _settleTmp(f, text, target.path, e);
               break;
             }
             if (!env.timeOk) throw const FormatException('its time can\'t be read, so it is kept');
@@ -1803,7 +1807,7 @@ class RecoveryStore {
             // the temp takes the next free name and is offered.
             if (e.landed?.done ?? false) continue;
             if (e.rawKey == env.rawKey && e.timeOk && env.time.isAfter(e.time)) {
-              await f.rename(target.path);
+              await _settleTmp(f, text, target.path, e, replace: true);
               envs = null;
               break;
             }
@@ -1814,16 +1818,17 @@ class RecoveryStore {
           // An unfinished write of the old layout: removed when an entry
           // already holds what it holds.
           envs ??= await _envelopes();
-          var held = false;
+          final _Env? held;
           if (file.endsWith('.canvas.tmp')) {
             readPage(text);
-            held = envs.any((e) => e.text == text);
+            held = envs.where((e) => e.text == text).firstOrNull;
           } else {
             final m = _legacyMeta(jsonDecode(text));
-            held = envs.any((e) => _jsonHeld(e, m));
+            held = envs.where((e) => _jsonHeld(e, m)).firstOrNull;
           }
-          if (!held) throw const FormatException('an unfinished write was left here');
-          await f.delete();
+          if (held == null) throw const FormatException('an unfinished write was left here');
+          envs = null; // read again if the tmp stays
+          await _settleTmp(f, text, held.path!, held);
         } else {
           throw const FormatException('an unfinished write was left here');
         }
@@ -1832,6 +1837,18 @@ class RecoveryStore {
         _report(problems, damaged, f.path, _why(e));
       }
     }
+  }
+
+  // Removes the unfinished write [tmp], which held [text], because the entry at
+  // [path] (read as [seen]) makes it redundant or, with [replace], puts it in that
+  // entry's place. Both files are read again right before: one that changed
+  // since keeps the tmp, and it is reported.
+  Future<void> _settleTmp(File tmp, String text, String path, _Env seen, {bool replace = false}) async {
+    await hook?.call('tmp-settle');
+    if (!_stillHolds(path, seen) || tmp.readAsStringSync() != text) {
+      throw const FormatException('the entry it belongs to changed meanwhile, so it is kept');
+    }
+    replace ? tmp.renameSync(path) : tmp.deleteSync();
   }
 
   /// Reads every entry. Files that can't be read, or whose identities
@@ -2015,6 +2032,7 @@ class RecoveryStore {
       var keep = first;
       for (final other in g) {
         if (identical(other, keep) || _key(other.storedFolder) == _key(keep.storedFolder)) continue;
+        if (!_oneEntry(_envOf(keep), _envOf(other))) continue;
         if (other.landed != null && keep.landed == null) {
           final m = await _markNow(keep, other.landed, tx);
           if (m.outcome != LandedMarkOutcome.published) continue;
@@ -2061,6 +2079,15 @@ class RecoveryStore {
   // same AI origin and merged-copy mark (the time and the landed mark apart).
   static bool _sameContent(_Env a, _Env b) =>
       a.key == b.key && a.id == b.id && a.text == b.text && a.base == b.base && a.ai == b.ai && a.consumed == b.consumed;
+
+  // Whether [a] is done and [b], of the same text, is not and may have been kept
+  // later. The mark then says nothing of [b]: the two are never taken for one
+  // entry, and the mark is never carried to [b]. (Times that can't be read are
+  // one generation, so they compare as equal.)
+  static bool _doneBefore(_Env a, _Env b) =>
+      (a.landed?.done ?? false) && !(b.landed?.done ?? false) && (a.timeOk != b.timeOk || b.time.isAfter(a.time));
+
+  static bool _oneEntry(_Env a, _Env b) => _sameContent(a, b) && !_doneBefore(a, b) && !_doneBefore(b, a);
 
   // Whether the entry file at [path] still holds what [seen] was read from it:
   // the same content, generation and landed mark. Read again synchronously, for
@@ -2159,7 +2186,7 @@ class RecoveryStore {
     // Read back: only a twin that holds the page, base, text and marks lets the
     // old file go; one we published must be the same generation.
     final back = await _peek(slot.file);
-    if (back == null || !_sameContent(back, twin)) return;
+    if (back == null || !_oneEntry(back, twin)) return;
     final newGen = _generationOf(back.folder, back.time, back.base, back.text);
     if (slot.published && newGen != _generationOf(newFolder, env.time, env.base, env.text)) return;
     if (tx.abandoned) return;
@@ -2212,7 +2239,7 @@ class RecoveryStore {
         continue; // taken meanwhile: the next slot, with the same temp
       }
       final e = await _peek(slot);
-      if (e != null && e.key == env.key && e.id == env.id && e.text == env.text && e.base == env.base && e.ai == env.ai && e.consumed == env.consumed) {
+      if (e != null && _oneEntry(e, env)) {
         // The temp's mark, if the slot lacks it, goes to the slot first (G).
         if (env.landed != null && e.landed == null) {
           final held = _entryOf(e, readPage(e.text), _stemOf(slot.path));
@@ -2445,9 +2472,12 @@ class RecoveryStore {
           final env = _parse(utf8.decode(bytes));
           final stem = _leftoverName.firstMatch(l.path.split(RegExp(r'[\\/]')).last)!.group(1)!;
           _checkIdentity(stem, _rawName(env.folder, env.id), env.id, readPage(env.text), env.base);
-          final slot = slots
+          // The slot of its own generation first: another entry of the same text
+          // must not get its mark.
+          final same = slots
               .where((s) => s.env.key == env.key && s.env.id == env.id && s.env.text == env.text && s.env.base == env.base && s.env.ai == env.ai)
-              .firstOrNull;
+              .where((s) => !_doneBefore(s.env, env) && !_doneBefore(env, s.env));
+          final slot = same.where((s) => s.env.rawKey == env.rawKey && s.env.timeOk == env.timeOk && s.env.time == env.time).firstOrNull ?? same.firstOrNull;
           if (slot == null) continue;
           // The merged-copy mark is not part of what the slot holds: one the
           // leftover has and the slot lacks is carried to the slot first.
@@ -2462,7 +2492,11 @@ class RecoveryStore {
             if (m.outcome != LandedMarkOutcome.published) continue;
           }
           if (tx?.abandoned ?? false) return;
-          await deleteFileIfUnchanged(l.path, bytes);
+          // The slot is read again: it goes only while the text is still there.
+          final now = await _peek(File(slot.env.path!));
+          if (now == null || now.key != env.key || now.id != env.id || now.text != env.text || now.base != env.base || now.ai != env.ai) continue;
+          if (_doneBefore(now, env)) continue;
+          await deleteFileIfMatches(l.path, bytes: bytes, stillRedundant: () => _stillHolds(slot.env.path!, now));
         } on Object {
           // Kept; the listing reports it.
         }

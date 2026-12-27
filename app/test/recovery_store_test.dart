@@ -2322,6 +2322,115 @@ void main() {
       expect(files('.tmp'), isEmpty);
     });
 
+    test('a tmp kept later than a done entry of the same text is offered, not dropped with it', () async {
+      final a = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, landed: const RecoveryLanded.done());
+      await expectLater(
+        store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: later, freshSlot: true),
+        throwsA(isA<FileSystemException>()),
+      );
+      final l = await store().list();
+      expect({for (final e in l.entries) e.gen: e.isDone}, hasLength(2), reason: 'the done mark says nothing of the later edit');
+      expect(l.entries.where((e) => !e.isDone).single.time, later);
+      expect(a.file.existsSync(), isTrue);
+    });
+
+    // A copy a mark write left beside its slot, as `replaceIfUnchanged` names it.
+    File leftover(RecoveryEntry of, String hash, {Map<String, Object?> change = const {}}) {
+      final j = jsonDecode(of.file.readAsStringSync()) as Map<String, dynamic>;
+      return File(of.file.path.replaceFirst(RegExp(r'\.entry$'), '-conflict-$hash.entry'))..writeAsStringSync(jsonEncode({...j, ...change}));
+    }
+
+    test('a leftover copy goes only while its slot still holds the text', () async {
+      final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      final first = leftover(e, '00000001', change: {'landed': const RecoveryLanded.done().toJson()});
+      final second = leftover(e, '00000002');
+      var replaced = false;
+      final s = store(hook: (p) async {
+        if (p != 'mark-read' || replaced) return;
+        replaced = true;
+        // The slot is replaced while the first copy's mark is carried to it.
+        final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+        e.file.writeAsStringSync(jsonEncode({...j, 'page': writePage(_page('p1', 'other'))}));
+      });
+      await s.list();
+      expect(replaced, isTrue);
+      expect([first, second].where((f) => f.existsSync()), isNotEmpty, reason: 'the copies are the only ones with the text');
+      expect(second.readAsStringSync(), contains('one'));
+    });
+
+    test('a leftover copy kept later than a done entry of the same text stays', () async {
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, landed: const RecoveryLanded.done());
+      final slot = files('.entry').single;
+      final j = jsonDecode(File(slot).readAsStringSync()) as Map<String, dynamic>;
+      final f = File(slot.replaceFirst(RegExp(r'\.entry$'), '-conflict-00000001.entry'))
+        ..writeAsStringSync(jsonEncode({...j..remove('landed'), 'time': later.toIso8601String()}));
+      await store().list();
+      expect(f.existsSync(), isTrue, reason: 'its edit is newer than what landed');
+    });
+
+    test('a leftover copy\'s mark goes to its own generation, not to another entry of the same text', () async {
+      final a = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      final b = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: later, freshSlot: true);
+      final f = leftover(b, '00000001', change: {'consumed': mark.toJson()});
+      final l = await store().list();
+      expect({for (final e in l.entries) e.gen: e.consumed}, {a.gen: null, b.gen: mark});
+      expect(f.existsSync(), isFalse);
+    });
+
+    // Every place a leftover `.tmp` is removed, or put over an entry, because of
+    // what that entry holds: [setUp] leaves the tmp and returns the entry's file.
+    final settled = <String, Future<(File, File)> Function()>{
+      'a mark write put over its entry': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+        final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+        return (File('${e.file.path}.1-1.tmp')..writeAsStringSync(jsonEncode({...j, 'consumed': mark.toJson()})), e.file);
+      },
+      'a write without the mark its entry has': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, consumed: mark);
+        final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+        return (File('${e.file.path}.1-1.tmp')..writeAsStringSync(jsonEncode(j..remove('consumed'))), e.file);
+      },
+      'an entry that already holds the same': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+        return (File('${e.file.path}.1-1.tmp')..writeAsStringSync(e.file.readAsStringSync()), e.file);
+      },
+      'an entry that is strictly later': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'two'), baseText: null, time: later);
+        final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+        final old = {...j, 'page': writePage(_page('p1', 'one')), 'time': t.toIso8601String()};
+        return (File('${e.file.path}.1-1.tmp')..writeAsStringSync(jsonEncode(old)), e.file);
+      },
+      'a later write put over its entry': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'two'), baseText: null, time: t);
+        final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+        final newer = {...j, 'page': writePage(_page('p1', 'one')), 'time': later.toIso8601String()};
+        return (File('${e.file.path}.1-1.tmp')..writeAsStringSync(jsonEncode(newer)), e.file);
+      },
+      'an unfinished page file of the old layout': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+        return (File('${dir.path}/old.canvas.tmp')..writeAsStringSync(writePage(_page('p1', 'one'))), e.file);
+      },
+    };
+    for (final MapEntry(key: name, value: setUp) in settled.entries) {
+      test('a leftover tmp, $name: the entry is replaced at the last check, both files stay', () async {
+        final (tmp, entry) = await setUp();
+        final left = tmp.readAsStringSync();
+        final j = jsonDecode(entry.readAsStringSync()) as Map<String, dynamic>;
+        final other = jsonEncode({...j, 'page': writePage(_page('p1', 'other'))});
+        var ran = false;
+        await store(
+          hook: (p) async {
+            if (p != 'tmp-settle' || ran) return;
+            ran = true;
+            entry.writeAsStringSync(other);
+          },
+        ).list();
+        expect(ran, isTrue);
+        expect(entry.readAsStringSync(), other, reason: 'written meanwhile, never replaced');
+        expect(tmp.existsSync() ? tmp.readAsStringSync() : null, left, reason: 'nothing else holds it');
+      });
+    }
+
     test('a tmp without the mark the slot has is dropped', () async {
       final s = store();
       await s.write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, consumed: mark);

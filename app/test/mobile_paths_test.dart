@@ -1343,6 +1343,7 @@ void _recoveryTests() {
       'removed': (f) => f.deleteSync(),
       'replaced by another page text': (f) => rewrite(f, {'page': other}),
       'given another base': (f) => rewrite(f, {'base': other}),
+      'made a done entry of an earlier edit': (f) => rewrite(f, {'time': t1.subtract(const Duration(minutes: 5)).toIso8601String(), 'landed': {'done': true}}),
       'given a merged-copy mark': (f) => rewrite(f, {'consumed': RecoveryConsumed(copyTime: 1, deleted: {'n1'}).toJson()}),
       'made unreadable': (f) => f.writeAsStringSync('{'),
     };
@@ -1405,6 +1406,32 @@ void _recoveryTests() {
       final (s, old) = await listedTwice('mark-final-check', (_, twin) => rewrite(twin, {'page': other}));
       await s.list();
       expect(old.existsSync(), isTrue);
+    });
+
+    test('an old entry kept later than a done one of the same text in the current form is moved beside it, still waiting', () async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t2);
+      await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t1, landed: const RecoveryLanded.done());
+      final l = await store().list();
+      expect(l.entries.where((e) => !e.isDone).map((e) => e.time), [t2], reason: 'the done mark says nothing of the later edit');
+    });
+
+    test('a done old entry never marks a later one of the same text done', () async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+      rewrite(oldFile(), {'landed': {'done': true}});
+      await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t2);
+      final l = await store().list();
+      expect(l.entries.where((e) => !e.isDone).map((e) => e.time), [t2]);
+    });
+
+    test('an old file that could not be moved, kept later than a done one of the same text, stays listed', () async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t2);
+      await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t1, landed: const RecoveryLanded.done());
+      final s = store(hook: (p) async {
+        if (p == 'tmp-written') throw held('the folder is full');
+      });
+      final l = await s.list();
+      expect(l.entries.where((e) => !e.isDone).map((e) => e.time), [t2]);
+      expect(entryFiles(), hasLength(2));
     });
   });
 
