@@ -226,7 +226,6 @@ class KeptPageView extends StatefulWidget {
 class _KeptPageViewState extends State<KeptPageView> {
   Notebook get _nb => widget.notebook;
 
-  final GlobalKey<ScaffoldMessengerState> _messenger = GlobalKey();
   late final String _place = _nb.keptPlaceKey(widget.folder);
   late String _folder = widget.folder;
   late final ModuleRegistry _modules = _readingModules(_nb.modules, _missingLabel);
@@ -326,9 +325,12 @@ class _KeptPageViewState extends State<KeptPageView> {
     }
   }
 
-  void _say(String message) => _messenger.currentState
-    ?..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(message)));
+  void _say(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
 
   // The selected text of a note, else all the text of the page.
   void _copy() {
@@ -345,74 +347,71 @@ class _KeptPageViewState extends State<KeptPageView> {
     final scheme = Theme.of(context).colorScheme;
     final type = NotedTypography.of(context);
     final controller = _controller;
-    return ScaffoldMessenger(
-      key: _messenger,
-      child: CallbackShortcuts(
-        bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.of(context).maybePop()},
-        child: Scaffold(
-          key: const ValueKey('kept-page-view'),
-          backgroundColor: scheme.surface,
-          body: SafeArea(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(m.space6, m.space2, m.space2, m.space2),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Semantics(
-                          header: true,
-                          child: _KeptTitle(_page?.title ?? '', textKey: const ValueKey('kept-page-title'), style: type.boxTitle),
-                        ),
+    return CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.of(context).maybePop()},
+      child: Scaffold(
+        key: const ValueKey('kept-page-view'),
+        backgroundColor: scheme.surface,
+        body: SafeArea(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(m.space6, m.space2, m.space2, m.space2),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: _KeptTitle(_page?.title ?? '', textKey: const ValueKey('kept-page-title'), style: type.boxTitle),
                       ),
-                      SizedBox(width: m.space2),
-                      IconButton(
-                        key: const ValueKey('kept-page-copy'),
-                        tooltip: 'Copy text',
-                        icon: const Icon(Icons.content_copy_rounded),
-                        iconSize: m.icon,
-                        color: scheme.onSurface,
-                        onPressed: _copy,
-                      ),
-                      IconButton(
-                        key: const ValueKey('kept-page-close'),
-                        tooltip: 'Close (Esc)',
-                        icon: const Icon(Icons.close_rounded),
-                        iconSize: m.icon,
-                        color: scheme.onSurface,
-                        onPressed: () => Navigator.of(context).maybePop(),
-                      ),
-                    ],
-                  ),
-                ),
-                ColoredBox(
-                  color: NotedColors.of(context).conflictSoft,
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(horizontal: m.space6, vertical: m.space2),
-                    child: Text(
-                      keptPageNote(_nb.keptWhy(_folder)),
-                      key: const ValueKey('kept-page-note'),
-                      style: type.small.copyWith(color: scheme.onSurface),
                     ),
+                    SizedBox(width: m.space2),
+                    IconButton(
+                      key: const ValueKey('kept-page-copy'),
+                      tooltip: 'Copy text',
+                      icon: const Icon(Icons.content_copy_rounded),
+                      iconSize: m.icon,
+                      color: scheme.onSurface,
+                      onPressed: _copy,
+                    ),
+                    IconButton(
+                      key: const ValueKey('kept-page-close'),
+                      tooltip: 'Close (Esc)',
+                      icon: const Icon(Icons.close_rounded),
+                      iconSize: m.icon,
+                      color: scheme.onSurface,
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    ),
+                  ],
+                ),
+              ),
+              ColoredBox(
+                color: NotedColors.of(context).conflictSoft,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: m.space6, vertical: m.space2),
+                  child: Text(
+                    keptPageNote(_nb.keptWhy(_folder)),
+                    key: const ValueKey('kept-page-note'),
+                    style: type.small.copyWith(color: scheme.onSurface),
                   ),
                 ),
-                Expanded(
-                  child: controller == null
-                      ? const SizedBox.shrink()
-                      : PageCanvas(
-                          key: ObjectKey(controller),
-                          controller: controller,
-                          readOnly: true,
-                          toolbar: null,
-                          attachments: _files,
-                          disallowedTypes: controller.disallowedTypes,
-                          boxTypeName: boxTypeSingularName,
-                          snapshotLabel: (type) => type == encryptedBoxTypeId ? 'Encrypted' : null,
-                        ),
-                ),
-              ],
-            ),
+              ),
+              Expanded(
+                child: controller == null
+                    ? const SizedBox.shrink()
+                    : PageCanvas(
+                        key: ObjectKey(controller),
+                        controller: controller,
+                        readOnly: true,
+                        toolbar: null,
+                        attachments: _files,
+                        disallowedTypes: controller.disallowedTypes,
+                        boxTypeName: boxTypeSingularName,
+                        snapshotLabel: (type) => type == encryptedBoxTypeId ? 'Encrypted' : null,
+                      ),
+              ),
+            ],
           ),
         ),
       ),
@@ -449,22 +448,18 @@ ModuleRegistry _readingModules(ModuleRegistry from, String? Function() missing) 
 // The images and files kept with an entry, only read: nothing is copied, put
 // back, set aside or downloaded.
 class _KeptFiles extends PageAttachments {
-  _KeptFiles({
-    required Directory folder,
-    required super.pageId,
-    required Directory? recovery,
-    required void Function(String message) say,
-  }) : super(
-         pageFolder: folder,
-         storage: () => AttachmentStorage.folder,
-         recoveryDirectory: recovery,
-         // An image keeps its smaller copy in the cache folder; under a file there
-         // can be none.
-         cacheDirectory: Directory(Platform.resolvedExecutable),
-         onNotice: say,
-         watch: false,
-         readOnly: true,
-       );
+  _KeptFiles({required Directory folder, required super.pageId, required Directory? recovery, required void Function(String message) say})
+    : super(
+        pageFolder: folder,
+        storage: () => AttachmentStorage.folder,
+        recoveryDirectory: recovery,
+        // An image keeps its smaller copy in the cache folder; under a file there
+        // can be none.
+        cacheDirectory: Directory(Platform.resolvedExecutable),
+        onNotice: say,
+        watch: false,
+        readOnly: true,
+      );
 
   @override
   Future<void> openCopy(CopySource source) async => notify(keptFileNotice);
