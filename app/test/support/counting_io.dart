@@ -25,6 +25,20 @@ class IoOp {
 class IoLog {
   final List<IoOp> ops = [];
 
+  /// The path of every call that blocks the isolate (any `...Sync` call, and
+  /// starting to watch), of files and folders and of [FileSystemEntity]'s own.
+  /// Native calls (file stamps, a rename that never replaces) aren't seen.
+  final List<String> blocking = [];
+
+  /// The folders that were watched, one entry per start.
+  final List<String> watched = [];
+
+  /// The [blocking] calls on [path] or in it.
+  List<String> blockingIn(String path) => [
+    for (final p in blocking)
+      if (p == path || p.startsWith('$path/') || p.startsWith('$path\\')) p,
+  ];
+
   /// While set, a read of a path it returns true for fails with a
   /// [FileSystemException] (no such file is missing: the read itself fails).
   bool Function(String path)? failRead;
@@ -61,6 +75,18 @@ base class _CountingOverrides extends IOOverrides {
   _CountingOverrides(this.log);
   final IoLog log;
 
+  @override
+  FileStat statSync(String path) {
+    log.blocking.add(path);
+    return super.statSync(path);
+  }
+
+  @override
+  FileSystemEntityType fseGetTypeSync(String path, bool followLinks) {
+    log.blocking.add(path);
+    return super.fseGetTypeSync(path, followLinks);
+  }
+
   // Makes the platform file or directory: the base class does that.
   static final IOOverrides _plain = _Plain();
 
@@ -84,6 +110,11 @@ class _CountingFile implements File {
   final File _f;
   final IoLog _log;
 
+  File get _blocks {
+    _log.blocking.add(_f.path);
+    return _f;
+  }
+
   void _note(String kind) {
     _log.ops.add(IoOp(kind, _f.path));
     if (kind == 'read' && (_log.failRead?.call(_f.path) ?? false)) {
@@ -100,7 +131,7 @@ class _CountingFile implements File {
   @override
   String readAsStringSync({Encoding encoding = utf8}) {
     _note('read');
-    return _f.readAsStringSync(encoding: encoding);
+    return _blocks.readAsStringSync(encoding: encoding);
   }
 
   @override
@@ -112,7 +143,7 @@ class _CountingFile implements File {
   @override
   Uint8List readAsBytesSync() {
     _note('read');
-    return _f.readAsBytesSync();
+    return _blocks.readAsBytesSync();
   }
 
   @override
@@ -124,7 +155,7 @@ class _CountingFile implements File {
   @override
   List<String> readAsLinesSync({Encoding encoding = utf8}) {
     _note('read');
-    return _f.readAsLinesSync(encoding: encoding);
+    return _blocks.readAsLinesSync(encoding: encoding);
   }
 
   @override
@@ -142,7 +173,7 @@ class _CountingFile implements File {
   @override
   RandomAccessFile openSync({FileMode mode = FileMode.read}) {
     _note(mode == FileMode.read ? 'read' : 'write');
-    return _f.openSync(mode: mode);
+    return _blocks.openSync(mode: mode);
   }
 
   @override
@@ -176,7 +207,7 @@ class _CountingFile implements File {
     bool flush = false,
   }) {
     _note('write');
-    _f.writeAsStringSync(
+    _blocks.writeAsStringSync(
       contents,
       mode: mode,
       encoding: encoding,
@@ -202,7 +233,7 @@ class _CountingFile implements File {
     bool flush = false,
   }) {
     _note('write');
-    _f.writeAsBytesSync(bytes, mode: mode, flush: flush);
+    _blocks.writeAsBytesSync(bytes, mode: mode, flush: flush);
   }
 
   @override
@@ -214,7 +245,7 @@ class _CountingFile implements File {
   @override
   File renameSync(String newPath) {
     _log.ops.add(IoOp('rename', newPath));
-    return _CountingFile(_f.renameSync(newPath), _log);
+    return _CountingFile(_blocks.renameSync(newPath), _log);
   }
 
   @override
@@ -222,7 +253,7 @@ class _CountingFile implements File {
       _CountingFile(await _f.copy(newPath), _log);
 
   @override
-  File copySync(String newPath) => _CountingFile(_f.copySync(newPath), _log);
+  File copySync(String newPath) => _CountingFile(_blocks.copySync(newPath), _log);
 
   @override
   Future<File> create({bool recursive = false, bool exclusive = false}) async {
@@ -232,7 +263,7 @@ class _CountingFile implements File {
 
   @override
   void createSync({bool recursive = false, bool exclusive = false}) =>
-      _f.createSync(recursive: recursive, exclusive: exclusive);
+      _blocks.createSync(recursive: recursive, exclusive: exclusive);
 
   @override
   Future<FileSystemEntity> delete({bool recursive = false}) async {
@@ -242,30 +273,30 @@ class _CountingFile implements File {
 
   @override
   void deleteSync({bool recursive = false}) =>
-      _f.deleteSync(recursive: recursive);
+      _blocks.deleteSync(recursive: recursive);
 
   @override
   Future<int> length() => _f.length();
   @override
-  int lengthSync() => _f.lengthSync();
+  int lengthSync() => _blocks.lengthSync();
   @override
   File get absolute => _CountingFile(_f.absolute, _log);
   @override
   Future<DateTime> lastAccessed() => _f.lastAccessed();
   @override
-  DateTime lastAccessedSync() => _f.lastAccessedSync();
+  DateTime lastAccessedSync() => _blocks.lastAccessedSync();
   @override
   Future<void> setLastAccessed(DateTime time) => _f.setLastAccessed(time);
   @override
-  void setLastAccessedSync(DateTime time) => _f.setLastAccessedSync(time);
+  void setLastAccessedSync(DateTime time) => _blocks.setLastAccessedSync(time);
   @override
   Future<DateTime> lastModified() => _f.lastModified();
   @override
-  DateTime lastModifiedSync() => _f.lastModifiedSync();
+  DateTime lastModifiedSync() => _blocks.lastModifiedSync();
   @override
   Future<void> setLastModified(DateTime time) => _f.setLastModified(time);
   @override
-  void setLastModifiedSync(DateTime time) => _f.setLastModifiedSync(time);
+  void setLastModifiedSync(DateTime time) => _blocks.setLastModifiedSync(time);
   @override
   String get path => _f.path;
   @override
@@ -273,20 +304,20 @@ class _CountingFile implements File {
   @override
   Future<bool> exists() => _f.exists();
   @override
-  bool existsSync() => _f.existsSync();
+  bool existsSync() => _blocks.existsSync();
   @override
   Future<String> resolveSymbolicLinks() => _f.resolveSymbolicLinks();
   @override
-  String resolveSymbolicLinksSync() => _f.resolveSymbolicLinksSync();
+  String resolveSymbolicLinksSync() => _blocks.resolveSymbolicLinksSync();
   @override
   Future<FileStat> stat() => _f.stat();
   @override
-  FileStat statSync() => _f.statSync();
+  FileStat statSync() => _blocks.statSync();
   @override
   Stream<FileSystemEvent> watch({
     int events = FileSystemEvent.all,
     bool recursive = false,
-  }) => _f.watch(events: events, recursive: recursive);
+  }) => _blocks.watch(events: events, recursive: recursive);
   @override
   bool get isAbsolute => _f.isAbsolute;
   @override
@@ -297,6 +328,11 @@ class _CountingDirectory implements Directory {
   _CountingDirectory(this._d, this._log);
   final Directory _d;
   final IoLog _log;
+
+  Directory get _blocks {
+    _log.blocking.add(_d.path);
+    return _d;
+  }
 
   @override
   Stream<FileSystemEntity> list({
@@ -316,7 +352,7 @@ class _CountingDirectory implements Directory {
     bool recursive = false,
     bool followLinks = true,
   }) => [
-    for (final e in _d.listSync(recursive: recursive, followLinks: followLinks))
+    for (final e in _blocks.listSync(recursive: recursive, followLinks: followLinks))
       e is File ? _CountingFile(e, _log) : e,
   ];
 
@@ -328,19 +364,19 @@ class _CountingDirectory implements Directory {
 
   @override
   void createSync({bool recursive = false}) =>
-      _d.createSync(recursive: recursive);
+      _blocks.createSync(recursive: recursive);
   @override
   Future<Directory> createTemp([String? prefix]) async =>
       _CountingDirectory(await _d.createTemp(prefix), _log);
   @override
   Directory createTempSync([String? prefix]) =>
-      _CountingDirectory(_d.createTempSync(prefix), _log);
+      _CountingDirectory(_blocks.createTempSync(prefix), _log);
   @override
   Future<Directory> rename(String newPath) async =>
       _CountingDirectory(await _d.rename(newPath), _log);
   @override
   Directory renameSync(String newPath) =>
-      _CountingDirectory(_d.renameSync(newPath), _log);
+      _CountingDirectory(_blocks.renameSync(newPath), _log);
   @override
   Future<FileSystemEntity> delete({bool recursive = false}) async {
     await _d.delete(recursive: recursive);
@@ -349,7 +385,7 @@ class _CountingDirectory implements Directory {
 
   @override
   void deleteSync({bool recursive = false}) =>
-      _d.deleteSync(recursive: recursive);
+      _blocks.deleteSync(recursive: recursive);
   @override
   Directory get absolute => _CountingDirectory(_d.absolute, _log);
   @override
@@ -363,20 +399,24 @@ class _CountingDirectory implements Directory {
   }
 
   @override
-  bool existsSync() => _d.existsSync();
+  bool existsSync() => _blocks.existsSync();
   @override
   Future<String> resolveSymbolicLinks() => _d.resolveSymbolicLinks();
   @override
-  String resolveSymbolicLinksSync() => _d.resolveSymbolicLinksSync();
+  String resolveSymbolicLinksSync() => _blocks.resolveSymbolicLinksSync();
   @override
   Future<FileStat> stat() => _d.stat();
   @override
-  FileStat statSync() => _d.statSync();
+  FileStat statSync() => _blocks.statSync();
   @override
   Stream<FileSystemEvent> watch({
     int events = FileSystemEvent.all,
     bool recursive = false,
-  }) => _d.watch(events: events, recursive: recursive);
+  }) {
+    _log.watched.add(_d.path);
+    return _blocks.watch(events: events, recursive: recursive);
+  }
+
   @override
   bool get isAbsolute => _d.isAbsolute;
   @override
