@@ -21,13 +21,23 @@ class TestClock {
     body,
     zoneSpecification: ZoneSpecification(
       createTimer: (self, parent, zone, d, f) {
-        if (d <= const Duration(milliseconds: 100) || _isRetryWait(d)) return parent.createTimer(zone, d, f);
+        if (d <= const Duration(milliseconds: 100)) return parent.createTimer(zone, d, f);
+        if (_isRetryWait(d)) {
+          _retrying++;
+          return parent.createTimer(zone, d, () {
+            _retrying--;
+            f();
+          });
+        }
         final t = TestClockTimer(this, now + d, f);
         _timers.add(t);
         return t;
       },
     ),
   );
+
+  // How many of the waits for a file in use run now. They are never cancelled.
+  int _retrying = 0;
 
   // Whether the timer of [d] being made now is noted_core's wait for a file in use.
   static bool _isRetryWait(Duration d) =>
@@ -51,6 +61,10 @@ class TestClock {
   /// Work that itself waits for a timer (a file in use is tried again after a
   /// while) would never end: then time passes meanwhile, also beyond [d].
   Future<void> forward(Duration d, Future<void> Function() settled) async {
+    // The limits of the work that waits go by this clock: they don't run ahead of it.
+    while (_retrying > 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     final end = now + d;
     while (true) {
       final due = _timers.where((t) => t.at <= end).toList()..sort((a, b) => a.at.compareTo(b.at));

@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/src/storage/replace_if_unchanged.dart';
 
+import 'support/real_io.dart';
 import 'support/test_clock.dart';
 
 void main() {
@@ -59,6 +60,40 @@ void main() {
     });
     expect(ended, ['first', 'work']);
     expect(clock.now, const Duration(milliseconds: 1200));
+  }, timeout: const Timeout(Duration(seconds: 20)));
+
+  test('no time passes while a file in use is waited for', () async {
+    final dir = Directory.systemTemp.createTempSync('noted_test_clock');
+    addTearDown(() {
+      debugBeforeCompare = null;
+      debugSharingAsWindows = null;
+      dir.deleteSync(recursive: true);
+    });
+    final target = File('${dir.path}/a.txt')..writeAsStringSync('old');
+    final tmp = File('${dir.path}/a.tmp')..writeAsStringSync('new');
+    var refused = 0;
+    debugSharingAsWindows = true;
+    debugBeforeCompare = (path) {
+      if (refused == 3) return;
+      refused++;
+      throw FileSystemException('in use', path, const OSError('in use', 32));
+    };
+    final clock = TestClock();
+    await clock.run(() async {
+      var over = false, late = false;
+      Timer(const Duration(seconds: 6), () => late = !over); // the limit of the work
+      unawaited(replaceIfUnchanged(tmp, target.path, utf8.encode('old')).then((_) => over = true));
+      var stepping = false;
+      await realIoUntil(() {
+        if (!stepping) {
+          stepping = true;
+          unawaited(clock.forward(const Duration(milliseconds: 200), () async {}).whenComplete(() => stepping = false));
+        }
+        return over;
+      }, 'the file to be replaced');
+      expect(late, isFalse);
+    });
+    expect(target.readAsStringSync(), 'new');
   }, timeout: const Timeout(Duration(seconds: 20)));
 
   test('a timer of the same length that is not such a wait goes by the clock', () async {
