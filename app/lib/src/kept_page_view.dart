@@ -42,6 +42,55 @@ const String keptMissingLabel = 'Available when the folder is back';
 /// Said when a link to a page or box is clicked in the kept page.
 const String keptLinkNotice = 'Close this view to open links to pages.';
 
+/// Stands before the text of another kept version of a box in the copied text.
+const String keptVersionHeading = 'Another kept version:';
+
+/// Said when [page] holds other versions of its boxes, which the canvas doesn't
+/// show; null when it holds none.
+String? keptVersionsNote(NotedPage page) {
+  var count = 0;
+  var copied = false;
+  for (final b in page.nodes.whereType<BoxRecord>()) {
+    count += _otherVersions(b).length;
+    copied = copied || _otherTexts(b).isNotEmpty;
+  }
+  return switch ((count, copied)) {
+    (0, _) => null,
+    (1, true) => 'Another version of a box is also kept. Copy text includes it.',
+    (1, false) => 'Another version of a box is also kept.',
+    (_, true) => 'Other versions of boxes are also kept. Copy text includes their text.',
+    (_, false) => 'Other versions of boxes are also kept.',
+  };
+}
+
+// The other versions recorded on [box], each once. Merging the kept entries can
+// record the version that is shown too: that one isn't another.
+List<BoxRecord> _otherVersions(BoxRecord box) {
+  final out = <BoxRecord>[];
+  for (final c in box.conflicts) {
+    final node = c.node;
+    if (node == null || !node.isObject) continue;
+    final BoxRecord? other;
+    try {
+      other = BoxRecord.tryRead(RawObject.parse(node.text), node);
+    } on FormatException {
+      continue;
+    }
+    if (other == null || [box, ...out].any((b) => sameBoxVersion(b, other!))) continue;
+    out.add(other);
+  }
+  return out;
+}
+
+// The texts of [_otherVersions] that differ from the one shown: their saved
+// snapshots, nothing is decoded. Of a box that is encrypted now, a version from
+// before that is left out (invariant 3).
+Set<String> _otherTexts(BoxRecord box) => {
+  for (final v in _otherVersions(box))
+    if (box.typeId != encryptedBoxTypeId || v.typeId == encryptedBoxTypeId)
+      if (v.snapshotText.isNotEmpty && v.snapshotText != box.snapshotText) v.snapshotText,
+};
+
 /// Shows what is kept for the pages of [folder]: the page when there is one,
 /// else a list to choose from.
 Future<void> showKeptPages(BuildContext context, Notebook notebook, String folder) async {
@@ -230,6 +279,7 @@ class _KeptPageViewState extends State<KeptPageView> {
   late String _folder = widget.folder;
   late final ModuleRegistry _modules = _readingModules(_nb.modules, _missingLabel);
   KeptPage? _page;
+  String? _versionsNote;
   CanvasController? _controller;
   _KeptFiles? _files;
   bool _done = false;
@@ -278,6 +328,7 @@ class _KeptPageViewState extends State<KeptPageView> {
     if (text == null) return _close();
     final (oldController, oldFiles) = (_controller, _files);
     _page = kept;
+    _versionsNote = keptVersionsNote(text);
     _controller = CanvasController(text, _modules, readOnly: true, onChanged: (_) {})
       ..disallowedTypes = {
         for (final t in _nb.keptOffTypes(folder, text))
@@ -287,6 +338,7 @@ class _KeptPageViewState extends State<KeptPageView> {
       folder: Directory(folder),
       pageId: widget.pageId,
       recovery: _nb.keptFilesFolder,
+      away: () => _nb.keptFolderAway(folder),
       say: _say,
     );
     if (oldController != null) {
@@ -332,12 +384,17 @@ class _KeptPageViewState extends State<KeptPageView> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  // The selected text of a note, else all the text of the page.
+  // The selected text of a note, else all the text of the page, with that of the
+  // other versions of a box after the one shown.
   void _copy() {
     final c = _controller;
     if (c == null) return;
     if (copySelectedNoteText(c)) return _say('Copied the selected text.');
-    unawaited(Clipboard.setData(ClipboardData(text: Notebook.pageTextOf(c.page))));
+    final text = Notebook.pageTextOf(
+      c.page,
+      after: (box) => [for (final t in _otherTexts(box)) ...[keptVersionHeading, t]],
+    );
+    unawaited(Clipboard.setData(ClipboardData(text: text)));
     _say("Copied the page's text.");
   }
 
@@ -390,10 +447,21 @@ class _KeptPageViewState extends State<KeptPageView> {
                 color: NotedColors.of(context).conflictSoft,
                 child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: m.space6, vertical: m.space2),
-                  child: Text(
-                    keptPageNote(_nb.keptWhy(_folder)),
-                    key: const ValueKey('kept-page-note'),
-                    style: type.small.copyWith(color: scheme.onSurface),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        keptPageNote(_nb.keptWhy(_folder)),
+                        key: const ValueKey('kept-page-note'),
+                        style: type.small.copyWith(color: scheme.onSurface),
+                      ),
+                      if (_versionsNote case final note?)
+                        Text(
+                          note,
+                          key: const ValueKey('kept-page-versions'),
+                          style: type.small.copyWith(color: scheme.onSurface),
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -446,13 +514,20 @@ ModuleRegistry _readingModules(ModuleRegistry from, String? Function() missing) 
 }
 
 // The images and files kept with an entry, only read: nothing is copied, put
-// back, set aside or downloaded.
+// back, set aside or downloaded. While the page's folder is away, only the
+// recovery folder is looked in.
 class _KeptFiles extends PageAttachments {
-  _KeptFiles({required Directory folder, required super.pageId, required Directory? recovery, required void Function(String message) say})
-    : super(
+  _KeptFiles({
+    required Directory folder,
+    required super.pageId,
+    required Directory? recovery,
+    required bool Function() away,
+    required void Function(String message) say,
+  }) : super(
         pageFolder: folder,
         storage: () => AttachmentStorage.folder,
         recoveryDirectory: recovery,
+        folderAway: away,
         // An image keeps its smaller copy in the cache folder; under a file there
         // can be none.
         cacheDirectory: Directory(Platform.resolvedExecutable),

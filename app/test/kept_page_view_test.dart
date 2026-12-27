@@ -29,6 +29,7 @@ import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/counting_io.dart';
 import 'support/png_builder.dart';
 import 'support/real_io.dart';
 import 'support/settle_saves.dart';
@@ -287,6 +288,7 @@ void main() {
     await openLine(t);
     expect(shows('pack the tent'), findsWidgets);
     expect(shows('buy the rice'), findsWidgets);
+    expect(find.byKey(const ValueKey('kept-page-versions')), findsNothing, reason: 'no box has two versions');
     await close(t);
     await end(t);
   });
@@ -939,4 +941,138 @@ void main() {
       });
     }
   }
+
+  testWidgets('25 while the folder is away nothing is asked of it: a kept image shows, another says it waits', (t) async {
+    final png = buildPng(40, 20);
+    final name = attachmentFileName(contentHash(png), 'png');
+    await restartWithout(t, {
+      'Trip': [
+        boxOf<ImageData?>(
+          const ImageCodec(),
+          'i1',
+          ImageData(
+            ref: AttachmentRef(name: 'map.png', size: png.length, hash: contentHash(png), file: name),
+            width: 40,
+            height: 20,
+          ),
+          const Bounds(40, 40, 400, 200),
+        ),
+        missingImage('i2', const Bounds(40, 300, 400, 120)),
+      ],
+    }, between: () async {
+      final d = await Directory('${w.rec.path}/${assetsFolderName(pages.single)}').create(recursive: true);
+      await File('${d.path}/$name').writeAsBytes(png);
+    });
+    await show(t);
+    final io = IoLog();
+    // For every zone: a frame and what it starts don't run in this one.
+    final before = IOOverrides.current;
+    await countingIo(io, () async => IOOverrides.global = IOOverrides.current);
+    try {
+      await openLine(t);
+      for (var i = 0; i < 50 && inView(find.byType(Image)).evaluate().isEmpty; i++) {
+        await settle(t, 1);
+      }
+      await settle(t);
+      expect(inView(find.byType(Image)), findsOneWidget, reason: 'the kept image');
+      expect(shows('Available when the folder is back'), findsOneWidget);
+      expect(io.blockingIn('${w.rec.path}/${assetsFolderName(pages.single)}'), isNotEmpty, reason: 'the calls are seen');
+      expect(io.blockingIn(w.other.path), isEmpty);
+      expect(io.ops.where((o) => o.path.startsWith(w.other.path)), isEmpty);
+      await close(t);
+    } finally {
+      IOOverrides.global = before;
+    }
+    await end(t);
+  });
+
+  // Another entry of the one page kept, [after] the first, in which [change] gave
+  // the page its boxes.
+  Future<void> keepAnother(Duration after, NotedPage Function(NotedPage base) change) async {
+    final e = (await rec.list()).entries.first;
+    await rec.write(
+      folder: e.folder,
+      page: change(readPage(e.baseText!)),
+      baseText: e.baseText,
+      time: e.time.add(after),
+      freshSlot: true,
+    );
+  }
+
+  // [box] with its content of another revision.
+  BoxRecord revised(BoxRecord box, String rev, {String? text}) => BoxRecord.create(
+    id: box.id,
+    typeId: box.typeId,
+    dataVersion: box.dataVersion,
+    bounds: box.bounds,
+    data: box.data!,
+    snapshotText: text ?? box.snapshotText,
+    rev: rev,
+  );
+
+  final versions = find.byKey(const ValueKey('kept-page-versions'));
+
+  for (final (width, scale) in [(1200.0, 1.0), (390.0, 2.0)]) {
+    testWidgets('26 $width wide: two entries change one note: the view says there is another version, and Copy text has both', (t) async {
+      await restartWithout(
+        t,
+        {
+          'Trip': [noteBox('n1', 'pack the tent'), noteBox('n2', 'rice', at: const Bounds(40, 200, 320, 60))],
+        },
+        between: () => keepAnother(
+          const Duration(minutes: 5),
+          (base) => base.insertNode(revised(noteBox('n1', 'pack the rope'), 'r-newer')),
+        ),
+      );
+      expect(rec.indexEntries, hasLength(2));
+      await show(t, size: Size(width, 800), scale: scale);
+      if (width < 1000) {
+        t.state<ScaffoldState>(find.byType(Scaffold).first).openDrawer();
+        await settle(t);
+      }
+      final got = clipboard(t);
+      await t.ensureVisible(line);
+      await openLine(t);
+      expect(t.takeException(), isNull);
+      expect(shows('pack the rope'), findsWidgets);
+      expect(shows('pack the tent'), findsNothing);
+      await t.tap(find.byKey(const ValueKey('kept-page-copy')));
+      await settle(t, 2);
+      expect(got, ['Trip\npack the rope\nAnother kept version:\npack the tent\nrice']);
+      expect(t.widget<Text>(versions).data, 'Another version of a box is also kept. Copy text includes it.');
+      await close(t);
+      await end(t);
+    });
+  }
+
+  testWidgets('27 of an encrypted box with another version only the saved snapshots are copied', (t) async {
+    final sealed = encryptedBox('e1');
+    await restartWithout(
+      t,
+      {
+        // e2 was a note in the older entry.
+        'Trip': [revised(sealed, 'r-older', text: 'Older snapshot'), noteBox('e2', 'the secret text', at: const Bounds(40, 400, 360, 120))],
+      },
+      between: () => keepAnother(
+        const Duration(minutes: 5),
+        (base) => base.insertNode(sealed).insertNode(revised(encryptedBox('e2'), 'r-newer')),
+      ),
+    );
+    await show(t);
+    final got = clipboard(t);
+    await openLine(t);
+    final page = t.widget<PageCanvas>(inView(find.byType(PageCanvas))).controller.page;
+    for (final id in ['e1', 'e2']) {
+      final box = page.node(id)! as BoxRecord;
+      expect((box.typeId, box.isConflicted), (encryptedBoxTypeId, true), reason: id);
+    }
+    await t.tap(find.byKey(const ValueKey('kept-page-copy')));
+    await settle(t, 2);
+    final snapshot = sealed.snapshotText;
+    expect(got, ['Trip\n$snapshot\nAnother kept version:\nOlder snapshot\n$snapshot']);
+    expect(t.widget<Text>(versions).data, 'Other versions of boxes are also kept. Copy text includes their text.');
+    expect(shows('the secret text'), findsNothing);
+    await close(t);
+    await end(t);
+  });
 }
