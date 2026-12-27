@@ -107,6 +107,9 @@ final class Bench extends Site {
   /// Runs the server over the folders alone, as the executable does.
   bool shipped = false;
 
+  /// How long the server waits for a request's body.
+  Duration bodyTime = maxBodyTime;
+
   /// Works out project keys: quickly, where production takes a second.
   Future<Uint8List> Function(String phrase, String salt) derive = quickKey;
 
@@ -153,6 +156,7 @@ final class Bench extends Site {
       metadata: metadata,
       derive: (phrase, salt) => derive(phrase, salt),
       clock: () => now,
+      bodyTime: bodyTime,
     );
     authority = server.authority;
     sessions = server.sessions;
