@@ -401,6 +401,7 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_running_lock.dart' show WaitingForLockApp;
 import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/attachment_copy.dart' show attachmentAfterHashHook, attachmentBeforeSetAsideHook, attachmentAfterPublishHook, attachmentBeforeCreateHook, damagedCopyName, PutBackEnd;
+import 'package:noted/src/kept_versions.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/open_files.dart';
 import 'package:noted/src/recovery_store.dart';
@@ -1072,6 +1073,7 @@ class _Run {
     saveDelay: const Duration(hours: 1),
     bindersFile: settings,
     recoveryDirectory: rec,
+    versionsDirectory: versionsDirectoryBeside(rec),
     aiAccess: ai ? _ai : null,
     folderCheckInterval: Duration.zero,
     // Scaled on CI: a leave-save that outlasts it is detached and leaves a recovery entry
@@ -5308,7 +5310,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         if (e is Directory) e.path.split(RegExp(r'[\\/]')).last,
     };
     final known = {
-      'pages', 'Elsewhere', 'Alpha', 'Beta', 'rec', 'app', '.away', // (the last: see awayFrom)
+      'pages', 'Elsewhere', 'Alpha', 'Beta', 'rec', 'versions', 'app', '.away', // (the last: see awayFrom)
       for (final d in dirs.values) d.path.split(RegExp(r'[\\/]')).last, // (a binder folder a scenario renamed)
       for (final f in _devFolders.keys)
         if (_norm(File(f).parent.path) == _norm(root.path)) f.split('/').last,
@@ -5370,6 +5372,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
       saveDelay: const Duration(hours: 1),
       bindersFile: settings,
       recoveryDirectory: rec,
+      versionsDirectory: versionsDirectoryBeside(rec),
       folderCheckInterval: Duration.zero,
       readOnlyRoots: pullOnly ? [root.path] : const [],
     );
@@ -5443,6 +5446,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     final where = 'seed $seed, $when';
     await nb.discoveryIdle; // the pass at launch, and the binders it found
     await nb.flush(); // a merged-in change is saved once more, harmlessly
+    await nb.repairVersionsForTest(); // nothing here puts an older file back: no page changes
     String describe() => '\n--- trace of seed $seed ---\n${trace.join('\n')}\n';
     try {
       await _awaitRecoverySettled(where);
@@ -6765,6 +6769,7 @@ extension _XSteps on _Run {
   Future<String?> _xStamps(String kind) async {
     await _xFreshen();
     await _opRestart(); // the scan stamps every file
+    await nb.repairVersionsForTest(); // and each is compared with its older versions once
     final closed = [
       for (final p in model.keys)
         if (p != nb.currentId) p,

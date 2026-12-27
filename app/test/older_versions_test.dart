@@ -16,6 +16,7 @@ import 'package:noted_core/noted_core.dart';
 
 import '../../packages/boxes/encrypted/test/support.dart' show encryptedRecord, noteInner, sealedData;
 import 'support/counting_io.dart';
+import 'support/page_reads.dart';
 import 'support/versions_world.dart';
 
 const _second = Duration(seconds: 1);
@@ -63,6 +64,37 @@ void main() {
       await d.pass(_minute);
       expect(d.file.readAsStringSync(), newer);
       expect(d.time.next, isNull);
+    });
+
+    test('a file that is not downloaded is not read, at a start or by a repair, until it is', () async {
+      final reads = <String>[];
+      final read = storedReadObserver;
+      addTearDown(() {
+        storedReadObserver = read;
+        Notebook.placeholderMarksForTest = {};
+      });
+      Future<void> unread(Future<void> Function() job) async {
+        Notebook.placeholderMarksForTest = {fileStamp(d.file.path)!};
+        reads.clear();
+        storedReadObserver = pageReadsInto(reads);
+        await job();
+        storedReadObserver = read;
+        Notebook.placeholderMarksForTest = {};
+        expect(reads.where((r) => r.endsWith('${d.page}.canvas')), isEmpty);
+      }
+
+      await d.arrives(old);
+      await unread(() => d.pass(_minute));
+      expect(d.texts(), ['OLD']);
+      await d.quit();
+      await d.start();
+      await d.arrives(newer);
+      await d.quit();
+      File(d.file.path).writeAsStringSync(old);
+      await d.start();
+      await d.pass(_minute);
+      await d.check();
+      expect(d.texts(), ['NEW', 'OLD']);
     });
 
     test("a text another device wrote: after 60 s, as that one's own comes first", () async {
@@ -596,6 +628,28 @@ void main() {
       await d.saved();
       expect(d.file.readAsStringSync(), theirs);
     });
+  });
+
+  test('no file call of the store blocks the window', () async {
+    await d.close();
+    final log = IoLog();
+    await countingIo(log, () async {
+      await d.start();
+      await d.open();
+      await d.save('more');
+      await d.pass(_minute);
+      await d.arrives(old);
+      await d.leave();
+      await d.arrives(old);
+      await d.pass(_minute);
+      await d.check();
+      await d.restart();
+      await d.nb.delete(d.page);
+      await d.close();
+    });
+    expect(log.ops.where((o) => o.kind == 'write' && o.path.startsWith(d.versions.path)), isNotEmpty);
+    expect(log.ops.where((o) => o.kind == 'read' && o.path.startsWith(d.versions.path)), isNotEmpty);
+    expect(log.blockingIn(d.versions.path), isEmpty);
   });
 
   group('two devices:', () {

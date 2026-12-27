@@ -1839,6 +1839,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   Timer Function(Duration, void Function()) versionsTimer = Timer.new;
 
+  /// Test seam: the repairs that wait run now.
+  @visibleForTesting
+  Future<void> repairVersionsForTest() => _versions.runAllForTest();
+
   /// Test seam: nothing is known of any page, as on a device that never saved it.
   @visibleForTesting
   void forgetVersionsForTest() {

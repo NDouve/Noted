@@ -67,7 +67,11 @@ class _Versions {
 
   // Starting and ending ------------------------------------------------------------
 
-  Future<void> start() async {
+  Future<void>? _starting;
+
+  Future<void> start() => _starting = _start();
+
+  Future<void> _start() async {
     await store.start();
     _unseen.addAll(store.ids);
     await check();
@@ -373,10 +377,17 @@ class _Versions {
         return true;
       });
 
-  // The file of page [id], or null when it can't be read now.
+  // The file of page [id], or null when it can't be read now. Reading one that
+  // isn't downloaded would download it: that waits until something else does.
   Future<({String? text, NotedPage? page, int time})?> _read(String id, String loc) async {
+    final path = _nb._storeOf(loc).pathFor(id);
     try {
-      return await _nb._readClosedPage(id, _nb._storeOf(loc).pathFor(id));
+      if (Notebook.placeholderMarksForTest.isNotEmpty
+          ? Notebook._isPlaceholder(path)
+          : await compute(placeholderState, path) == PlaceholderState.placeholder) {
+        return null;
+      }
+      return await _nb._readClosedPage(id, path);
     } on Object {
       return null;
     }
@@ -399,6 +410,12 @@ class _Versions {
       Duration(milliseconds: later.reduce(min) - now),
       () => unawaited(_nb._inFlight('older versions', _runDue)),
     );
+  }
+
+  Future<void> runAllForTest() async {
+    await _starting;
+    _due.updateAll((_, _) => _now);
+    await _nb._inFlight('older versions', _runDue);
   }
 
   Future<void> _runDue() async {
