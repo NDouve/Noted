@@ -1001,8 +1001,19 @@ extension NotebookFolders on Notebook {
         for (final e in _loc.entries)
           if (e.value == from) e.key,
       });
-      if (open != null) _disposeCurrent(); // it has no edits but kept ones; it is opened again below
+      // The open page stays on screen, with its selection, caret and undo. A
+      // preview or a blocked file is opened again below.
+      final shown = open != null && _preview == null && _diskBlockId == null ? _current : null;
+      if (open != null && shown == null) _disposeCurrent(); // it has no edits but kept ones
+      // What the session kept has its new entries now: its next save retires those.
+      if (_session case final s? when shown != null) {
+        for (final k in carried) {
+          if (s.own.remove(k.old.gen) case final seq?) s.own[k.freshGen] = seq;
+        }
+      }
       _listAt(section, to, id, chosen: chosen);
+      // Read-only until it is listed in the new folder.
+      if (shown != null) _orphanLoc = to;
       _syncReadOnly();
       _rebuildTree();
       _syncWatchers();
@@ -1020,7 +1031,18 @@ extension NotebookFolders on Notebook {
       _holdPlaces(places, to);
       _cloudReleased(from);
       _endRelisting(); // it is listed: what waited may go, and the open below must not wait for itself
-      if (open != null) await _openAgainAt(open, to);
+      if (shown == null) {
+        if (open != null) await _openAgainAt(open, to);
+      } else if (identical(_current, shown)) {
+        if (_loc[open] == to) {
+          _attachments?.dispose();
+          _attachments = _makeAttachments(open!, to);
+        } else if (!(_binders[to]?.missing ?? false)) {
+          // The folder doesn't list it after all: as if it had been closed.
+          _disposeCurrent();
+          await _openAgainAt(open!, to);
+        }
+      }
     } finally {
       _endRelisting();
       claim.release();
