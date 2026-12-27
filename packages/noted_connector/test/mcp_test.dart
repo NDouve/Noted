@@ -394,6 +394,124 @@ void main() {
     expect((await c.call('read_box', {'box_id': missing.last, 'page_id': lisbon})).$2, contains('word5'));
   });
 
+  test('a page cut in a code block names it and the sheet, plan and code boxes after it, not those shown whole', () async {
+    Map<String, Object?> costs(String word) => {
+      'v': 1,
+      'sheets': [
+        {
+          'id': 's',
+          'name': 'Costs',
+          'rows': [
+            [word, 7],
+          ],
+        },
+      ],
+    };
+    Map<String, Object?> code(String text) => {'language': 'dart', 'text': text};
+    Bounds row(int i) => Bounds(0, i * 100, 100, 40);
+    Future<Map<String, Object?>> read(Client c, String long) async {
+      bench.putBinder(
+        'b1',
+        'Trips',
+        pages: [
+          page(
+            lisbon,
+            'Lisbon',
+            nodes: [
+              box('sheet1', 'noted.sheet', costs('Rent'), row(0)),
+              box('plan1', 'noted.plan', {'v': 1}, row(1), snapshot: 'Floor plan one'),
+              box('code1', 'noted.code', code('first();'), row(2)),
+              box('long', 'noted.code', code(long), row(3)),
+              box('sheet2', 'noted.sheet', costs('Food'), row(4)),
+              box('plan2', 'noted.plan', {'v': 1}, row(5), snapshot: 'Floor plan two'),
+              box('code2', 'noted.code', code('last();'), row(6)),
+            ],
+          ),
+        ],
+      );
+      final a = await c.send({
+        'id': 1,
+        'method': 'tools/call',
+        'params': {
+          'name': 'read_page',
+          'arguments': {'page_id': lisbon},
+        },
+      });
+      final content = (a.json['result']! as Map<String, Object?>)['content']! as List<Object?>;
+      return jsonDecode((content.single! as Map<String, Object?>)['text']! as String) as Map<String, Object?>;
+    }
+
+    give('b1', 'Trips');
+    final c = await connected();
+    final json = await read(c, 'x' * 200000);
+    expect(json['boxes'], ['long', 'sheet2', 'plan2', 'code2']);
+    expect(json['data'], allOf(contains('Rent\t7'), contains('Floor plan one'), contains('first();')));
+    expect(json['data'], allOf(isNot(contains('Food')), isNot(contains('Floor plan two')), isNot(contains('last();'))));
+    for (final (id, text) in [('sheet2', 'Food\t7'), ('plan2', 'Floor plan two'), ('code2', 'last();')]) {
+      expect((await c.call('read_box', {'box_id': id, 'page_id': lisbon})).$2, contains(text));
+    }
+    // A page that fits names none.
+    expect((await read(c, 'x')).keys, ['status', 'data']);
+  });
+
+  test('a range of a sheet: only its cells, and the log has the binder but no range and no sheet name', () async {
+    bench.putBinder(
+      'b1',
+      'Trips',
+      pages: [
+        page(
+          lisbon,
+          'Lisbon',
+          nodes: [
+            box('s1', 'noted.sheet', {
+              'v': 1,
+              'sheets': [
+                {
+                  'id': 's',
+                  'name': 'Salaries',
+                  'rows': [
+                    ['north', 'east'],
+                    ['south', 'west'],
+                  ],
+                },
+              ],
+            }, const Bounds(0, 0, 100, 40)),
+          ],
+        ),
+      ],
+    );
+    give('b1', 'Trips');
+    final c = await connected();
+    final log = File('${bench.dataPath}/access-log.jsonl');
+    Future<(String, Object?)> read(String range, String outcome) async {
+      final before = log.existsSync() ? log.readAsLinesSync().length : 0;
+      final answer = await c.call('read_box', {'box_id': 's1', 'range': range});
+      final line = log.readAsLinesSync().skip(before).single;
+      expect(jsonDecode(line), {
+        'v': 1,
+        'time': bench.now.toIso8601String(),
+        'connection': c.connectionId,
+        'tool': 'read_box',
+        'binder': 'b1',
+        'outcome': outcome,
+      });
+      expect(line, allOf(isNot(contains(range)), isNot(contains('Salaries'))));
+      return answer;
+    }
+
+    final (status, data) = await read('Salaries!B2', 'ok');
+    expect(status, 'ok');
+    expect(data, contains('Salaries!B2\n\tB\n2\twest\n'));
+    for (final other in ['north', 'east', 'south']) {
+      expect(data, isNot(contains(other)));
+    }
+    for (final bad in ['Secrets!A1', 'nonsense']) {
+      final (status, data) = await read(bad, 'invalid_arguments');
+      expect(status, 'invalid_arguments');
+      expect(data, startsWith('Give the range as '));
+    }
+  });
+
   group('the project phrase', () {
     late Map<String, Completer<void>> held;
     late List<String> derived;
