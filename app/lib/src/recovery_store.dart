@@ -3017,7 +3017,7 @@ class RecoveryStore {
       }
 
       if (goesFirst[f.path] case final old? when guardsHold()) {
-        await _deleteNow(old, tx);
+        await _deleteNow(old, tx, false, byUser);
         goesFirst.remove(f.path);
       }
       // A caller without a retire guard must not take a kept entry for a deleted one.

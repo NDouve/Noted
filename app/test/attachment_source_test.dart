@@ -1160,6 +1160,18 @@ void main() {
       expect(e.file.existsSync(), isFalse);
     });
 
+    test('a delete by the user takes the entry that goes before it too', () async {
+      final x = await forms();
+      final nb = make();
+      await nb.load();
+      final store = nb.recoveryStoreForTest!;
+      final old = await keep(x.e, null), copy = await keep(x.e, null);
+      store.goesFirst[copy.file.path] = old;
+      store.mayGo = (going, by, others, looks) async => () => false;
+      await store.delete(copy, byUser: true);
+      expect((old.file.existsSync(), copy.file.existsSync()), (false, false));
+    });
+
     test('a box deleted from the page never holds its entry back', () async {
       final x = await forms();
       pageFile(x.page).writeAsStringSync(writePage(x.f.removeNode(x.box)));
