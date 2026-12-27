@@ -76,6 +76,10 @@ final class ModuleRegistry {
     return best;
   }
 
+  /// The type of [defaultModule], or null if none was registered. Host-side, for
+  /// the canvas; not for box modules (not part of the Box API).
+  String? get defaultTypeId => _defaultTypeId;
+
   /// The module new boxes are created with.
   BoxModule<Object?> get defaultModule {
     final id = _defaultTypeId;

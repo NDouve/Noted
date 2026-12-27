@@ -483,9 +483,10 @@ class PageCanvasState extends State<PageCanvas>
   String? _pressedPreview;
 
   bool get _canTypeToStart {
-    final module = _c.modules.defaultModule;
-    final type = module.codec.typeId;
-    return !_readOnly &&
+    final type = _c.modules.defaultTypeId;
+    final module = type == null ? null : _c.modules.moduleFor(type);
+    return module != null &&
+        !_readOnly &&
         !_focusOn &&
         _tools.active == null &&
         module.hostDataForTypedText('') != null &&
@@ -1630,7 +1631,7 @@ class PageCanvasState extends State<PageCanvas>
     }
     final disallowedChanged = !setEquals(oldWidget.disallowedTypes, widget.disallowedTypes);
     // Of the types, only the one typing makes matters to it.
-    final typeGone = disallowedChanged && widget.disallowedTypes.contains(_c.modules.defaultModule.codec.typeId);
+    final typeGone = disallowedChanged && widget.disallowedTypes.contains(_c.modules.defaultTypeId);
     if (oldWidget.controller != widget.controller || (widget.readOnly && !oldWidget.readOnly) || typeGone) {
       _endTyping(keep: !widget.readOnly && !typeGone, later: true);
     }
