@@ -24,6 +24,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/real_io.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 // A synced binder that arrives in a folder recovery still keeps edits for: discovery
 // doesn't list it, says why, and leaves the two ways out to the user.
@@ -324,10 +325,10 @@ void main() {
   test('a listed binder whose folder comes back takes its kept edits in, unasked', () async {
     final nb = await started();
     final mine = (await nb.addBinder((Directory(at('Mine'))..createSync(recursive: true)).path)).path;
-    Directory(mine).renameSync('${root.path}${sep}away');
+    await userMove(Directory(mine), '${root.path}${sep}away');
     await nb.checkFolders();
     final e = await keep(nb, mine);
-    Directory('${root.path}${sep}away').renameSync(mine);
+    await userMove(Directory('${root.path}${sep}away'), mine);
     await nb.checkFolders();
     await nb.recoverNowForTest();
     expect(nb.keptEditsHolds, isEmpty);

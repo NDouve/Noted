@@ -20,6 +20,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 import 'support/settle_saves.dart';
+import 'support/user_move.dart';
 
 // What is on screen while a binder's folder takes its title (0280): the cover, the
 // sidebar and Binder settings stay the binder's.
@@ -233,7 +234,7 @@ void main() {
       await t.showKeyboard(title);
       await t.enterText(title, 'Typed title');
       final shown = nb.current;
-      Directory(path).renameSync(to);
+      await userMove(Directory(path), to);
       await during(t, nb.checkFolders, 'the folder check');
       await t.pump(const Duration(milliseconds: 50));
       expect(nb.current, same(shown));
@@ -285,7 +286,7 @@ void main() {
       await t.showKeyboard(title);
       if (typed) await t.enterText(title, 'Typed title');
       final gone = '${root.path}${sep}gone';
-      Directory(path).renameSync(gone);
+      await userMove(Directory(path), gone);
       await during(t, nb.checkFolders, 'the folder check');
       expect(nb.binders.single.missing, isTrue);
       if (renamed) {
@@ -293,7 +294,7 @@ void main() {
         final p = readPage(f.readAsStringSync());
         f.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Theirs'))));
       }
-      Directory(gone).renameSync(path);
+      await userMove(Directory(gone), path);
       await during(t, nb.checkFolders, 'the second folder check');
       await pumpUntil(t, () => nb.binders.single.available && nb.pageTitleOf(page) == (renamed ? 'Theirs' : 'First name'), 'the page');
       expect(t.widget<TextField>(title).focusNode!.hasFocus, isTrue);
@@ -330,7 +331,7 @@ void main() {
     await t.showKeyboard(title);
     await t.enterText(title, 'Typed title');
     final to = '${root.path}${sep}Shelf${sep}Theirs';
-    Directory(path).renameSync(to);
+    await userMove(Directory(path), to);
     await during(t, nb.checkFolders, 'the folder check');
     expect(nb.binders.single.missing, isTrue);
     // The other page is open, and no frame was drawn since: the field is still there.
@@ -378,7 +379,7 @@ void main() {
       final title = find.byKey(const ValueKey('page-title-field'));
       await t.showKeyboard(title);
       await t.enterText(title, 'Typed title');
-      Directory(path).renameSync('${root.path}${sep}gone');
+      await userMove(Directory(path), '${root.path}${sep}gone');
       await during(t, nb.checkFolders, 'the folder check');
       expect(nb.binders.single.missing, isTrue);
       expect(t.widget<TextField>(title).focusNode!.hasFocus, isTrue);

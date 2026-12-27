@@ -15,6 +15,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 // The turn check of a folder job: a job runs only while its folder is still
 // the one it was queued for.
@@ -81,7 +82,7 @@ void main() {
 
     test('$kind queued before the binder left its folder is refused at its turn, and makes no folder', () async {
       final ran = await queuedBehind(gate: gate, () async {
-        Directory(path).renameSync('${root.path}/Renamed');
+        await userMove(Directory(path), '${root.path}/Renamed');
         nb
           ..forgetBinderIdForTest(path) // as the listing moves on
           ..leaveFolderForTest(path, id);
@@ -117,13 +118,13 @@ void main() {
 
   test('the same binder back in a folder it left takes it again', () async {
     final to = '${root.path}/Renamed';
-    Directory(path).renameSync(to);
+    await userMove(Directory(path), to);
     nb.leaveFolderForTest(path, id);
     var runs = 0;
     Future<void> job() => nb.lockRunForTest(path, () async => runs++, gate: false);
     await expectLater(job(), throwsA(isA<NotebookException>()));
     expect(runs, 0);
-    Directory(to).renameSync(path);
+    await userMove(Directory(to), path);
     await job();
     expect(runs, 1);
     // The folder is this binder's again: nothing is refused after it either.
@@ -133,7 +134,7 @@ void main() {
   });
 
   test('another binder in a folder one left does not let a job in', () async {
-    Directory(path).renameSync('${root.path}/Renamed');
+    await userMove(Directory(path), '${root.path}/Renamed');
     nb.leaveFolderForTest(path, id);
     otherBinder();
     var ran = false;

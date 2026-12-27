@@ -398,7 +398,7 @@ void main() {
         if (how == 'renamed') {
           final to = '${folder.path}-renamed';
           File onDisk() => File('$to$sep$page.canvas');
-          folder.renameSync(to);
+          await userMove(folder, to);
           await nb.checkFolders();
           // Before anything else: this is what a crash now would leave.
           expect(typedIn(readPage(onDisk().readAsStringSync())), isTrue);

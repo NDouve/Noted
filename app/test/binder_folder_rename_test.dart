@@ -33,6 +33,7 @@ import 'support/alias_world.dart';
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 // A binder's folder takes the binder's title (0280): by itself while it has a
 // default name, and by the command in Binder settings.
@@ -1004,7 +1005,7 @@ void main() {
       // Another binder takes the old name: what the menu was opened for is still the first.
       final other = await nb.createBinder();
       final taken = Directory(old);
-      if (!taken.existsSync()) Directory(other.path).renameSync(old);
+      if (!taken.existsSync()) await userMove(Directory(other.path), old);
       await nb.checkFolders();
       expect(nb.binders.map((x) => x.path), unorderedEquals([at('Work'), old]));
       expect(nb.binderNow(b).path, at('Work'));
@@ -1179,7 +1180,7 @@ void main() {
       if (how == 'own') {
         await nb.updateBinder(path, title: 'Work');
       } else {
-        Directory(path).renameSync(at('Elsewhere'));
+        await userMove(Directory(path), at('Elsewhere'));
         look = nb.checkFolders();
       }
       await held.future;
@@ -1401,11 +1402,11 @@ void main() {
     final path = (await before.createBinder(name: 'Work')).path;
     await close(before);
     final away = '${root.path}${sep}away';
-    Directory(path).renameSync(away);
+    await userMove(Directory(path), away);
     final nb = await started(watch: true);
     await settleNotebooks(notebooks: [nb]);
     expect(nb.binders.single.missing, isTrue);
-    Directory(away).renameSync(at('Theirs'));
+    await userMove(Directory(away), at('Theirs'));
     await realIoUntil(() => last(nb.binders.single.path) == 'Theirs' && nb.binders.single.available, 'the look');
   });
 

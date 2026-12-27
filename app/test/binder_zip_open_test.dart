@@ -22,6 +22,7 @@ import 'support/crafted_zip.dart';
 import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
 import 'support/same_path.dart';
+import 'support/user_move.dart';
 
 const String _pageA = 'a1b2c3d4e5f60718';
 const String _pageB = 'b1b2c3d4e5f60718';
@@ -622,7 +623,7 @@ void main() {
           standardZip(),
           mover: (from, to, {beforeOsCall}) async {
             tries++;
-            Directory(from).renameSync(to);
+            await userMove(Directory(from), to);
             return MoveOutcome.unknown;
           },
         ).run(),

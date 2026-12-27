@@ -19,6 +19,7 @@ import 'package:noted_mcp/src/inbox_append.dart';
 
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 // The copies of `Inbox.md` and its clean-up in the running app (design
 // lane-binder-files-inbox). Every folder is a scratch one.
@@ -853,7 +854,7 @@ void main() {
       await settle(rounds: 2);
       expect(counts(main()).keys, contains(hashOf(e)), reason: 'published, and its text kept for ten minutes');
       final old = binderPath;
-      Directory(old).renameSync('${root.path}${sep}Moved');
+      await userMove(Directory(old), '${root.path}${sep}Moved');
       await nb.checkFolders();
       expect(nb.binders.single.path, '${root.path}${sep}Moved');
       await settle(rounds: 1, step: Duration.zero);
@@ -928,7 +929,7 @@ void main() {
           await nb.updateBinder(binderPath, title: 'Named');
           await nb.renameBinderFolderToTitle(binderPath);
         } else {
-          Directory(binderPath).renameSync(to);
+          await userMove(Directory(binderPath), to);
           await nb.checkFolders();
         }
         expect(nb.binders.single.path, binderPath = to);

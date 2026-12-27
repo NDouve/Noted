@@ -25,6 +25,7 @@ import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 import 'support/alias_world.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 // A binder whose folder got another name outside this notebook (another device,
 // or a rename of its own that was stopped after the move) is found again by id.
@@ -65,7 +66,7 @@ void main() {
   Map<String, Object?> saved() => jsonDecode(binders().readAsStringSync()) as Map<String, Object?>;
   List<String> listedOnDisk() => [for (final p in saved()['binders'] as List) last(p as String)];
   String at(String name) => '${root.path}${sep}Shelf$sep$name';
-  void renameOnDisk(String from, String to) => Directory(at(from)).renameSync(at(to));
+  Future<void> renameOnDisk(String from, String to) => userMove(Directory(at(from)), at(to));
 
   Notebook make() {
     final s = AppSettings(File('${root.path}${sep}app${sep}settings.json'));
@@ -119,7 +120,7 @@ void main() {
     final t = await started();
     final go = Completer<void>();
     final naming = t.nb.inNamingTurn(() => go.future);
-    renameOnDisk('Old', 'New');
+    await renameOnDisk('Old', 'New');
     await t.nb.checkFolders();
     expect(byId(t.nb, t.id).missing, isTrue);
     go.complete();
@@ -139,7 +140,7 @@ void main() {
       (nb, id) = (t.nb, t.id);
       clock = DateTime(2030);
       nb.now = () => clock;
-      Directory(at('Old')).renameSync('${root.path}${sep}gone');
+      await userMove(Directory(at('Old')), '${root.path}${sep}gone');
       looks = 0;
       nb.folderSeams.list = (d) {
         looks++;
@@ -167,12 +168,12 @@ void main() {
     test('is looked for at once when its shelf changed, on a check by hand and on resume', () async {
       await ticks(60);
       expect(await ticks(3), 0);
-      Directory('${root.path}${sep}gone').renameSync(at('New'));
+      await userMove(Directory('${root.path}${sep}gone'), at('New'));
       expect(await ticks(3), 1);
       expect((last(byId(nb, id).path), byId(nb, id).missing), ('New', false));
 
-      renameOnDisk('New', 'gone');
-      Directory(at('gone')).renameSync('${root.path}${sep}gone');
+      await renameOnDisk('New', 'gone');
+      await userMove(Directory(at('gone')), '${root.path}${sep}gone');
       await ticks(60);
       final before = looks;
       await nb.checkFolders();
@@ -186,7 +187,7 @@ void main() {
       nb.binderHook = (point, path) async {
         if (busy && point == 'candidate-read' && path.contains('New')) throw const FileSystemException('in use');
       };
-      Directory('${root.path}${sep}gone').renameSync(at('New'));
+      await userMove(Directory('${root.path}${sep}gone'), at('New'));
       expect(await ticks(3), 1);
       expect(await ticks(9), 1, reason: 'then not for 12 s');
       expect(byId(nb, id).missing, isTrue);
@@ -199,7 +200,7 @@ void main() {
       final newer = File('${root.path}${sep}app${sep}recovery${sep}eeeeeeeeeeeeeeee-0.entry')
         ..createSync(recursive: true)
         ..writeAsStringSync('{"format": 3}');
-      Directory('${root.path}${sep}gone').renameSync(at('New'));
+      await userMove(Directory('${root.path}${sep}gone'), at('New'));
       expect(await ticks(3), 1);
       expect(await ticks(9), 1, reason: 'then not for 12 s');
       expect(byId(nb, id).missing, isTrue);
@@ -217,7 +218,7 @@ void main() {
         time: DateTime.now(),
       );
       await keep(at('New'));
-      Directory('${root.path}${sep}gone').renameSync(at('New'));
+      await userMove(Directory('${root.path}${sep}gone'), at('New'));
       expect(await ticks(3), 1);
       expect(await ticks(9), 1, reason: 'then not for 12 s');
       expect(byId(nb, id).missing, isTrue);
@@ -233,8 +234,8 @@ void main() {
   group('a title kept for a page whose folder is away', () {
     Future<({Notebook nb, String page, String sub, String id})> kept() async {
       final t = await started();
-      renameOnDisk('Old', 'gone');
-      Directory(at('gone')).renameSync('${root.path}${sep}gone');
+      await renameOnDisk('Old', 'gone');
+      await userMove(Directory(at('gone')), '${root.path}${sep}gone');
       await t.nb.checkFolders();
       expect(t.nb.holdTitle(t.page, 'Typed', t.nb.pageTitleOf(t.page)!), isTrue);
       expect(t.nb.heldTitleOf(t.page), 'Typed');
@@ -245,14 +246,14 @@ void main() {
 
     test('it is given to it when the folder is back, and goes with the binder when that is removed', () async {
       final t = await kept();
-      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      await userMove(Directory('${root.path}${sep}gone'), at('Old'));
       await t.nb.checkFolders();
       await realIoUntil(() => t.nb.pageTitleOf(t.page) == 'Typed', 'the title');
-      Directory(at('Old')).renameSync('${root.path}${sep}gone');
+      await userMove(Directory(at('Old')), '${root.path}${sep}gone');
       await t.nb.checkFolders();
       expect(t.nb.holdTitle(t.page, 'Again', 'Typed'), isTrue);
       await t.nb.removeBinder(at('Old'));
-      Directory('${root.path}${sep}gone').renameSync(at('Copy'));
+      await userMove(Directory('${root.path}${sep}gone'), at('Copy'));
       await t.nb.addBinder(at('Copy'));
       expect(t.nb.heldTitleOf(t.page), isNull);
       await t.nb.checkFolders();
@@ -287,7 +288,7 @@ void main() {
         final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
         final text = file.readAsStringSync();
         late ? file.deleteSync() : file.writeAsStringSync('no page');
-        Directory('${root.path}${sep}gone').renameSync(at('Old'));
+        await userMove(Directory('${root.path}${sep}gone'), at('Old'));
         await t.nb.checkFolders();
         await realIoUntil(() => byId(t.nb, t.id).available, 'the folder');
         await t.nb.checkFolders();
@@ -316,7 +317,7 @@ void main() {
       final page = await t.nb.createPage(folderPath: path);
       await t.nb.flush();
       await t.nb.open(page); // stays on screen while its folder is away
-      Directory(path).renameSync('${root.path}${sep}loose');
+      await userMove(Directory(path), '${root.path}${sep}loose');
       await t.nb.checkFolders();
       expect(t.nb.holdTitle(page, 'Typed', t.nb.pageTitleOf(page) ?? ''), isTrue);
       await t.nb.removeStandaloneFolder(path);
@@ -337,7 +338,7 @@ void main() {
           final p = readPage(f.readAsStringSync());
           f.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Theirs'))));
         }
-        Directory('${root.path}${sep}gone').renameSync(at('Old'));
+        await userMove(Directory('${root.path}${sep}gone'), at('Old'));
         final asked = <String>[];
         t.nb.questioner = (q, title) async {
           asked.add(title);
@@ -360,7 +361,7 @@ void main() {
           return go.future;
         }),
       );
-      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      await userMove(Directory('${root.path}${sep}gone'), at('Old'));
       final asked = <String>[];
       t.nb.questioner = (q, title) async {
         asked.add(title);
@@ -406,7 +407,7 @@ void main() {
       await t.nb.open(t.page);
       final box = t.nb.current!.createBoxAt(const Bounds(10, 10, 0, 0)).id;
       await t.nb.flush();
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       expect(t.nb.binders.map((b) => last(b.path)), ['First', 'New', 'Third']);
       expect(byId(t.nb, t.id).available, isTrue);
@@ -426,7 +427,7 @@ void main() {
     test('while Noted is closed: it is found after the launch, without a folder check', () async {
       final t = await started();
       await close(t.nb);
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       final again = make();
       await again.load();
       await realIoUntil(() => again.binders[1].available, 'the binder to be found');
@@ -438,9 +439,9 @@ void main() {
 
     test('and back: A to B to A ends at A, where the binder is written again', () async {
       final t = await started();
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
-      renameOnDisk('New', 'Old');
+      await renameOnDisk('New', 'Old');
       await t.nb.checkFolders();
       expect(t.nb.binders.map((b) => last(b.path)), ['First', 'Old', 'Third']);
       final page = await t.nb.createPage(binderPath: at('Old'));
@@ -456,7 +457,7 @@ void main() {
         id: 'fromcopy', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'copy', rev: 'r-copy',
       );
       File('${at('Old')}$sep${t.page}-DESKTOP-4QK2N8L.canvas').writeAsStringSync(writePage(NotedPage.fromParts(page.top, page.meta, [...page.nodes, box])));
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       await t.nb.checkFolders();
       expect(File('${at('New')}$sep${t.page}-DESKTOP-4QK2N8L.canvas').existsSync(), isFalse);
@@ -475,7 +476,7 @@ void main() {
 
     test('two folders with the id: none is taken until one is left', () async {
       final t = await started();
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       final other = twin('Copy', t.id);
       await t.nb.checkFolders();
       stillAway(t.nb, t.id, 'two matches');
@@ -486,7 +487,7 @@ void main() {
 
     test('a neighbour whose binder file is a stub, or not downloaded', () async {
       final t = await started();
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       final other = twin('Maybe', 'ffffffffffffffff');
       final file = '${other.path}$sep$binderFileName';
       final stub = File('${other.path}$sep.$binderFileName.icloud');
@@ -505,7 +506,7 @@ void main() {
 
     test('a neighbour that can\'t be read now', () async {
       final t = await started();
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       twin('Held', 'ffffffffffffffff');
       t.nb.binderHook = (point, path) async {
         if (point == 'candidate-read' && path.contains('Held')) throw const FileSystemException('in use');
@@ -519,7 +520,7 @@ void main() {
 
     test('more folders than Noted looks at, or a parent that can\'t be listed', () async {
       final t = await started();
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       t.nb.setDiscoveryLimitsForTest(folders: 2);
       await t.nb.checkFolders();
       stillAway(t.nb, t.id, 'cut short');
@@ -573,7 +574,7 @@ void main() {
         await rec.write(folder: at('Old'), page: readPage(added), baseText: was, time: when, freshSlot: true);
         await rec.list(); // the order a start lists them in
         if (renamed) {
-          renameOnDisk('Old', 'New');
+          await renameOnDisk('Old', 'New');
           await t.nb.checkFolders();
         }
         await t.nb.recoverNowForTest();
@@ -588,7 +589,7 @@ void main() {
       final t = await started();
       await keep(t, t.page, 'Kept');
       await keep(t, t.sub, 'Kept below');
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       List<String>? both;
       t.nb.binderHook = (point, _) async {
         if (point == 'find-kept-carried') both = keptFor();
@@ -608,7 +609,7 @@ void main() {
       await t.nb.discoverBinders();
       expect(t.nb.binderAlsoIn(at('Old')), hasLength(1));
       await keep(t, t.page, 'Kept');
-      Directory(at('Old')).renameSync('${root.path}${sep}gone');
+      await userMove(Directory(at('Old')), '${root.path}${sep}gone');
       for (var i = 0; i < 2; i++) {
         await t.nb.checkFolders();
         await t.nb.discoverBinders(); // which no longer sees the folder it is a copy of
@@ -616,7 +617,7 @@ void main() {
       }
       expect(keptFor(), ['Old']);
       expect(copy.readAsStringSync(), was);
-      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      await userMove(Directory('${root.path}${sep}gone'), at('Old'));
       await t.nb.checkFolders();
       expect(readPage(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync()).meta.title, 'Kept');
       expect(entries(), isEmpty);
@@ -627,7 +628,7 @@ void main() {
       final t = await started();
       final gone = await keep(t, t.sub, 'New page');
       await keep(t, t.page, 'Kept');
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       final file = File('${at('New')}$sep${t.sub}.canvas');
       final text = file.readAsStringSync();
       for (final other in [null, 'not a page', File('${at('New')}$sep${t.page}.canvas').readAsStringSync()]) {
@@ -652,7 +653,7 @@ void main() {
         if (point == 'find-kept-carried') copied++;
       };
       final inside = await rec.write(folder: '${at('Old')}${sep}Inside', page: page, baseText: null, time: DateTime.now());
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       stillAway(t.nb, t.id, 'an edit for a folder in it');
       await rec.transaction((tx) => tx.delete(inside));
@@ -681,7 +682,7 @@ void main() {
       final t = await started();
       final sub = readPage(File('${at('Old')}$sep${t.sub}.canvas').readAsStringSync());
       await keep(t, t.page, 'Kept');
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       t.nb.binderHook = (point, _) async {
         if (point != 'find-kept-carried') return;
         t.nb.binderHook = null;
@@ -704,7 +705,7 @@ void main() {
     test('a stop after the copies were made and before the binder was listed there: made again, and landed once', () async {
       final t = await started();
       await keep(t, t.page, 'Kept');
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       t.nb.binderHook = (point, _) async {
         if (point == 'find-kept-carried') throw StateError('stop');
       };
@@ -724,7 +725,7 @@ void main() {
     test('a stop after the binder was listed there and before the old entries went: the edit lands once', () async {
       final t = await started();
       await keep(t, t.page, 'Kept');
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       final was = File('${at('New')}$sep${t.page}.canvas').readAsStringSync();
       final kept = <String, String>{};
       t.nb.binderHook = (point, _) async {
@@ -751,7 +752,7 @@ void main() {
       setUp(() async {
         t = await started();
         await keep(t, t.page, 'Kept');
-        renameOnDisk('Old', 'New');
+        await renameOnDisk('Old', 'New');
         refused = {'binders.json.tmp'};
         registerCoordinator(root.path, _Refuser((w) => w.intents.any((i) => refused.any(i.path.endsWith))));
       });
@@ -849,7 +850,7 @@ void main() {
       await t.nb.afterHoldForTest(at('Old'));
       expect(byId(t.nb, t.id).hold, BinderHold.missing);
       final e = await keep(t, t.page, 'Kept');
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       File('${root.path}${sep}aside').renameSync('${at('New')}$sep$binderFileName');
       await t.nb.checkFolders();
       stillAway(t.nb, t.id, 'a held folder\'s edits are never keyed to another');
@@ -863,7 +864,7 @@ void main() {
     test('text typed in the open page after the folder got another name: the page is open again there, with it', () async {
       final t = await started();
       await t.nb.open(t.page);
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       final box = t.nb.current!.createBoxAt(const Bounds(10, 10, 0, 0)).id;
       await t.nb.flush();
       await t.nb.checkFolders();
@@ -880,7 +881,7 @@ void main() {
       final page = readPage(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync());
       final theirs = page.withMeta(page.meta.withId('eeee000000000001').withTitle('Another binder'));
       final e = await rec.write(folder: at('New'), page: theirs, baseText: null, time: DateTime.now());
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       stillAway(t.nb, t.id, 'an edit kept for the new folder');
       await rec.transaction((tx) => tx.delete(e));
@@ -898,7 +899,7 @@ void main() {
       final rec = t.nb.recoveryStoreForTest!;
       final page = readPage(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync());
       final theirs = page.withMeta(page.meta.withId('eeee000000000001'));
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       var wrote = false;
       t.nb.binderHook = (point, path) async {
         if (point != 'find-kept-read' || wrote) return;
@@ -915,7 +916,7 @@ void main() {
       final rec = t.nb.recoveryStoreForTest!;
       final page = readPage(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync());
       await rec.write(folder: at('New'), page: page.withMeta(page.meta.withTitle('Kept there')), baseText: writePage(page), time: DateTime.now());
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       stillAway(t.nb, t.id, 'its own edit can\'t be told from another binder\'s');
       // What the user can do, as Open binder… says: remove it from the sidebar, then open it there.
@@ -936,7 +937,7 @@ void main() {
       await t.nb.open(t.page);
       final open = t.nb.current!;
       open.addEditorCommit(() {});
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       for (var i = 0; i < 2; i++) {
         await t.nb.checkFolders();
         stillAway(t.nb, t.id, 'a draft');
@@ -957,7 +958,7 @@ void main() {
       t.nb.binderHook = (point, _) async {
         if (point == 'find-kept-read' && !open.hasOpenEditorCommits) open.addEditorCommit(commit);
       };
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       stillAway(t.nb, t.id, 'a draft');
       expect(t.nb.current, same(open));
@@ -970,7 +971,7 @@ void main() {
       final t = await started();
       await t.nb.open(t.page);
       final open = t.nb.current!;
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       t.nb.binderHook = (point, _) async {
         if (point != 'find-kept-read') return;
         // What an editor gives the page as it turns read-only, with no save to come.
@@ -1001,7 +1002,7 @@ void main() {
       expect(t.nb.readOnlyReason, isNull);
       final before = f.readAsStringSync();
       expect(before, isNot(writePage(t.nb.current!.page)), reason: 'the file is not what Noted would write');
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       expect(last(byId(t.nb, t.id).path), 'New');
       expect(t.nb.currentId, t.page);
@@ -1016,7 +1017,7 @@ void main() {
       final box = t.nb.current!.createBoxAt(const Bounds(10, 10, 0, 0)).id;
       await t.nb.flush();
       unregisterCoordinator(root.path);
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       expect(last(byId(t.nb, t.id).path), 'New');
       expect(t.nb.currentId, t.page);
@@ -1033,11 +1034,11 @@ void main() {
       addTearDown(() => _Store.failNew = false);
       await expectLater(t.nb.undoDelete(d), throwsA(isA<PagesNotRestoredException>()), reason: was);
       expect(t.nb.isHeldDelete(d), isTrue);
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       stillAway(t.nb, t.id, 'a held delete');
       _Store.failNew = false;
-      renameOnDisk('New', 'Old');
+      await renameOnDisk('New', 'Old');
       await t.nb.checkFolders();
       await t.nb.undoDelete(d);
       expect(File('${at('Old')}$sep${t.page}.canvas').existsSync(), isTrue);
@@ -1053,7 +1054,7 @@ void main() {
       );
       final alt = File('${at('Old')}${sep}alternate.canvas')..writeAsStringSync(writePage(NotedPage.fromParts(page.top, page.meta, [...page.nodes, box])));
       await t.nb.adoptUnlistedPageFile(alt.path, t.page);
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       expect(t.nb.chosenFileForTest(t.page).path, '${at('New')}${sep}alternate.canvas');
       await t.nb.open(t.page);
@@ -1064,7 +1065,7 @@ void main() {
       final t = await started();
       final alt = File('${at('Old')}${sep}alternate.canvas')..writeAsStringSync(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync());
       await t.nb.adoptUnlistedPageFile(alt.path, t.page);
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       File('${at('New')}${sep}alternate.canvas').writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: 'dddddddddddddddd', title: 'Other', order: 9))));
       await t.nb.checkFolders();
       expect(t.nb.chosenFileForTest(t.page).path, isNull);
@@ -1087,7 +1088,7 @@ void main() {
       t.nb.discardDeleted(d);
       expect(t.nb.assetsOwedAtExit.single.inPlace, isTrue);
       unregisterCoordinator(root.path);
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       await t.nb.checkFolders();
       final back = File('${at('New')}$sep${assetsFolderName(t.sub)}$sep$name');
@@ -1106,7 +1107,7 @@ void main() {
       Notebook.placeholderMarksForTest = {fileStamp('${root.path}${sep}pages$sep$moved.canvas')!};
       expect(await t.nb.move(moved, parentId: t.page), isTrue);
       Notebook.placeholderMarksForTest = {};
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       await t.nb.open(moved);
       await t.nb.flush();
@@ -1119,7 +1120,7 @@ void main() {
       await t.nb.updateBinder(at('Old'), description: 'typed before');
       expect(t.nb.coverPendingCountForTest(at('Old')), 1);
       unregisterCoordinator(root.path);
-      renameOnDisk('Old', 'New');
+      await renameOnDisk('Old', 'New');
       await t.nb.checkFolders();
       await t.nb.flush();
       expect(Binder.parse(File('${at('New')}$sep$binderFileName').readAsStringSync()).description, 'typed before');
@@ -1135,7 +1136,7 @@ void main() {
     await w.nb.savePageAsTemplate(w.p2, name: 'T', inBinder: true);
     await w.nb.flush();
     final to = '${w.root.path}${sep}Renamed';
-    Directory(w.binderPath).renameSync(to);
+    await userMove(Directory(w.binderPath), to);
     await w.nb.checkFolders();
     final b = w.nb.binders.single;
     expect(b.path, to);

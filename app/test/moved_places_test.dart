@@ -107,7 +107,7 @@ void main() {
       await nb.open(p);
       await nb.flush();
       nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
-      Directory(work).renameSync(job);
+      await userMove(Directory(work), job);
       for (var i = 0; i < 3; i++) {
         await nb.checkFolders();
         await nb.flush();
@@ -237,7 +237,7 @@ void main() {
     await nb.addBinder(other);
     await nb.updateBinder(nb.binders.single.path, title: 'New one');
     await nb.removeBinder(nb.binders.single.path);
-    Directory(other).renameSync(work);
+    await userMove(Directory(other), work);
     await nb.addBinder(work);
     await nb.recoverNowForTest();
     expect(File('$work/$p.canvas').existsSync(), isFalse, reason: 'the other binder got the page');
