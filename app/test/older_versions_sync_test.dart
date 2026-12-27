@@ -30,7 +30,7 @@ void main() {
     for (final (what, fails) in [
       ('before the store is written', (String kind) => true),
       ('with a temporary file left', (String kind) => kind != 'write'),
-      ('as its file was replaced', (String kind) => false),
+      ('once it is written (control)', (String kind) => false),
     ]) {
       test(what, () async {
         final d = VersionsDevice(versionsFolder());

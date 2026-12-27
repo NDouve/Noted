@@ -6064,6 +6064,7 @@ extension _XSteps on _Run {
     await _xFreshen();
     if (scanned) {
       await _opRestart(); // every page is stamped by the scan only
+      await nb.repairVersionsForTest(); // and compared with its older versions once
     } else {
       for (final p in sub) {
         // read once and saved once since launch
