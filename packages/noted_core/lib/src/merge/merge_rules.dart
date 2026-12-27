@@ -53,8 +53,8 @@ void shareHashes(CanvasNode from, CanvasNode to) {
 }
 
 /// The later written of two versions of a box, the same one on every device. What a
-/// merge or a choice makes of the two names it as its base: who knows the base
-/// knows what came before it.
+/// merge makes of the two names it as its base: who knows the base knows what came
+/// before it.
 BoxRecord laterOf(BoxRecord a, BoxRecord b) {
   var order = (a.editedAt ?? 0).compareTo(b.editedAt ?? 0);
   if (order == 0) order = (a.device ?? '').compareTo(b.device ?? '');

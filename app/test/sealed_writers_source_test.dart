@@ -27,6 +27,7 @@ final Map<String, RegExp> _writers = {
   'withRawLabel': RegExp(r'\.withRawLabel\('),
   'spliceBoxLabel': RegExp(r'(^|[^A-Za-z_.])spliceBoxLabel\('),
   'withLayoutRestored': RegExp(r'(^|[^A-Za-z_])withLayoutRestored\('),
+  'withStamps': RegExp(r'(^|[^A-Za-z_.])withStamps\('),
   'spliceBoxRecord': RegExp(r'(^|[^A-Za-z_.])spliceBoxRecord\('),
 };
 
@@ -71,14 +72,22 @@ const Map<String, (int, String)> _callers = {
     'the declaration, and withLayoutChange, which keeps a sealed record\'s rev (the layout is geometry, the seal certifies the rev)',
   ),
   'packages/noted_core/lib/src/merge/page_merge.dart|withLayoutRestored': (
-    3,
-    '_mergeBox, where the revision goes with the layout: only when the result isn\'t sealed; _mergeFrame, called only then; _merged, only from _committed, which _mergeBox never reaches when either side is sealed',
+    1,
+    '_mergeFrame, called only when the result isn\'t sealed',
   ),
-  'packages/noted_core/lib/src/merge/page_issues.dart|withLayoutRestored': (
+  'packages/noted_core/lib/src/merge/merge_rules.dart|withStamps': (
+    1,
+    'the declaration: a sealed record throws SealedBoxError',
+  ),
+  'packages/noted_core/lib/src/merge/page_merge.dart|withStamps': (
+    2,
+    '_mergeBox, where the revision goes with the layout: only when the result isn\'t sealed; _merged, only from _mergeFrame (called only then) and _committed, which _mergeBox never reaches when either side is sealed',
+  ),
+  'packages/noted_core/lib/src/merge/page_issues.dart|withStamps': (
     1,
     '_settledRev returns a sealed kept record unchanged',
   ),
-  'packages/noted_core/lib/src/edit/page_history.dart|withLayoutRestored': (
+  'packages/noted_core/lib/src/edit/page_history.dart|withStamps': (
     2,
     '_again puts a sealed record back as recorded (and _Replaced drops a step that would put an unsealed one over a box sealed since); the settings graft skips a sealed record',
   ),
