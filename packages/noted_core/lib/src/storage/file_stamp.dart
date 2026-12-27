@@ -75,7 +75,7 @@ Object? publicationIdentity(String path) {
 ///
 /// Returns null when the path is missing, and on any error from the platform
 /// call or on a platform or file system that can't give the four fields (for
-/// example no file id on FAT, or a 32-bit ABI): a null stamp only means "read
+/// example no file id on FAT, or 32-bit Linux): a null stamp only means "read
 /// it".
 FileStamp? fileStamp(String path) {
   if (noFileStampsForTest || stampDoubtForTest) return null;
@@ -94,12 +94,17 @@ final class RawFileInfo {
     required this.isDirectory,
     required this.isLink,
     required this.placeholder,
+    this.reparse = false,
   });
 
   /// Null when the platform or file system can't give a complete stamp.
   final FileStamp? stamp;
   final bool isDirectory;
   final bool isLink;
+
+  /// Windows: the path is a reparse point of any kind (a link, a junction, a
+  /// cloud placeholder or another filter's stub). Always false elsewhere.
+  final bool reparse;
 
   /// The attributes say the data is not on this device (a cloud placeholder,
   /// or `SF_DATALESS` on Apple).
@@ -292,6 +297,7 @@ RawFileInfo? _winInfo(String path) {
         stamp: stamp,
         isDirectory: attrs & _attrDirectory != 0,
         isLink: isLink,
+        reparse: attrs & _attrReparse != 0,
         placeholder:
             attrs &
                 (_attrOffline | _attrRecallOnOpen | _attrRecallOnDataAccess) !=
@@ -311,7 +317,7 @@ RawFileInfo? _winInfo(String path) {
 typedef _LstatC = Int32 Function(Pointer<Uint8>, Pointer<Uint8>);
 typedef _LstatD = int Function(Pointer<Uint8>, Pointer<Uint8>);
 
-// `struct stat` field offsets for the 64-bit ABIs.
+// `struct stat` field offsets for the 64-bit ABIs and 32-bit Android.
 class _StatLayout {
   const _StatLayout({
     required this.dev,
@@ -322,6 +328,7 @@ class _StatLayout {
     required this.size,
     required this.mtime,
     required this.flags,
+    this.timeWide = true,
   });
   final int dev;
   final bool devWide; // 64-bit st_dev (Linux) or 32-bit (Apple)
@@ -329,8 +336,9 @@ class _StatLayout {
   final int mode;
   final bool modeWide; // 32-bit st_mode (Linux) or 16-bit (Apple)
   final int size;
-  final int mtime; // seconds, then nanoseconds 8 bytes on
+  final int mtime; // seconds, then nanoseconds 8 bytes on (4 when not timeWide)
   final int? flags; // st_flags (Apple), `SF_DATALESS` is bit 30
+  final bool timeWide; // 64-bit tv_sec and tv_nsec, or 32-bit (32-bit Android)
 }
 
 // x86-64 Linux and Android: st_mode after st_nlink (8 bytes).
@@ -366,6 +374,32 @@ const _apple = _StatLayout(
   mtime: 48,
   flags: 116,
 );
+// 32-bit Android (bionic's `struct stat`, the same as its `stat64`): a 64-bit
+// st_dev, a 32-bit st_mode, a 64-bit st_size, 32-bit timespecs and the full
+// 64-bit st_ino at the end (the 32-bit `__st_ino` at 12 is cut). ARM aligns a
+// 64-bit field to 8 bytes; x86 to 4, so its later fields sit 4 bytes earlier.
+const _androidArm = _StatLayout(
+  dev: 0,
+  devWide: true,
+  ino: 96,
+  mode: 16,
+  modeWide: true,
+  size: 48,
+  mtime: 80,
+  flags: null,
+  timeWide: false,
+);
+const _androidIA32 = _StatLayout(
+  dev: 0,
+  devWide: true,
+  ino: 88,
+  mode: 16,
+  modeWide: true,
+  size: 44,
+  mtime: 72,
+  flags: null,
+  timeWide: false,
+);
 
 /// The libc symbol that reads `struct stat` in the layout this file uses for
 /// [abi], or null for an ABI this file does not know. A seam for tests.
@@ -392,13 +426,20 @@ String? lstatSymbolFor(Abi abi) {
       return 'lstat';
     case Abi.androidArm64:
       return 'lstat';
+    case Abi.androidArm:
+      return 'lstat';
+    case Abi.androidIA32:
+      return 'lstat';
     default:
       return null;
   }
 }
 
-_StatLayout? _layout() {
-  final abi = Abi.current();
+_StatLayout? _layout() => _layoutFor(Abi.current());
+
+_StatLayout? _layoutFor(Abi abi) {
+  if (abi == Abi.androidArm) return _androidArm;
+  if (abi == Abi.androidIA32) return _androidIA32;
   if (abi == Abi.linuxX64 || abi == Abi.androidX64) return _linuxX64;
   if (abi == Abi.linuxArm64 ||
       abi == Abi.androidArm64 ||
@@ -432,34 +473,50 @@ RawFileInfo? _posixInfo(String path) {
   final buf = allocNative(256);
   try {
     if (lstat(p, buf) != 0) return null;
-    final d = ByteData.sublistView(buf.asTypedList(256));
-    final dev = layout.devWide
-        ? d.getInt64(layout.dev, Endian.little)
-        : d.getInt32(layout.dev, Endian.little);
-    final ino = d.getUint64(layout.ino, Endian.little);
-    final mode = layout.modeWide
-        ? d.getUint32(layout.mode, Endian.little)
-        : d.getUint16(layout.mode, Endian.little);
-    final size = d.getInt64(layout.size, Endian.little);
-    final sec = d.getInt64(layout.mtime, Endian.little);
-    final nsec = d.getInt64(layout.mtime + 8, Endian.little);
-    final flags = layout.flags == null
-        ? 0
-        : d.getUint32(layout.flags!, Endian.little);
-    final type = mode & 0xF000;
-    return RawFileInfo(
-      stamp: FileStamp(
-        volume: dev,
-        fileId: ino.toRadixString(16),
-        size: size,
-        modifiedNs: sec * 1000000000 + nsec,
-      ),
-      isDirectory: type == 0x4000,
-      isLink: type == 0xA000,
-      placeholder: flags & _sfDataless != 0,
-    );
+    return _fromStat(layout, ByteData.sublistView(buf.asTypedList(256)));
   } finally {
     freeNative(p);
     freeNative(buf);
   }
+}
+
+/// What a `struct stat` buffer [bytes] filled by `lstat` on [abi] says; null
+/// for an ABI this file does not know. A seam for tests (recorded buffers), not
+/// exported by the package's libraries.
+RawFileInfo? debugStatInfoFromBytes(Abi abi, Uint8List bytes) {
+  final layout = _layoutFor(abi);
+  if (layout == null) return null;
+  return _fromStat(layout, ByteData.sublistView(bytes));
+}
+
+RawFileInfo _fromStat(_StatLayout layout, ByteData d) {
+  final dev = layout.devWide
+      ? d.getInt64(layout.dev, Endian.little)
+      : d.getInt32(layout.dev, Endian.little);
+  final ino = d.getUint64(layout.ino, Endian.little);
+  final mode = layout.modeWide
+      ? d.getUint32(layout.mode, Endian.little)
+      : d.getUint16(layout.mode, Endian.little);
+  final size = d.getInt64(layout.size, Endian.little);
+  final sec = layout.timeWide
+      ? d.getInt64(layout.mtime, Endian.little)
+      : d.getInt32(layout.mtime, Endian.little);
+  final nsec = layout.timeWide
+      ? d.getInt64(layout.mtime + 8, Endian.little)
+      : d.getInt32(layout.mtime + 4, Endian.little);
+  final flags = layout.flags == null
+      ? 0
+      : d.getUint32(layout.flags!, Endian.little);
+  final type = mode & 0xF000;
+  return RawFileInfo(
+    stamp: FileStamp(
+      volume: dev,
+      fileId: ino.toRadixString(16),
+      size: size,
+      modifiedNs: sec * 1000000000 + nsec,
+    ),
+    isDirectory: type == 0x4000,
+    isLink: type == 0xA000,
+    placeholder: flags & _sfDataless != 0,
+  );
 }

@@ -306,7 +306,7 @@ extension NotebookTracker on Notebook {
     required String shown,
     bool fromBoxView = false,
     required String? Function(FlowData Function() live) commitDraft,
-  }) async {
+  }) => holdingFolderNames(() async {
     // The record as the binder file holds it now, not as the last reading
     // derived it: a rejection saved since (and not read yet) is not approved (H-1).
     // A copy's rejection is merged into the file by a reading; this asks the file.
@@ -371,7 +371,7 @@ extension NotebookTracker on Notebook {
     }
     final loc = _loc[pageId];
     if (loc != null) unawaited(_trackerRefreshNow(loc));
-  }
+  });
 
   /// Rejects proposal [proposalId] of binder [binderPath]: a change of the
   /// binder file only. Throws a [NotebookException] with the binder store's

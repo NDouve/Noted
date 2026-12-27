@@ -96,6 +96,7 @@ class Harness {
     void Function(String step)? onStep,
     String? root,
     RemoteDriver? driver,
+    Future<BinderFolderClaim?> Function(String path)? claimBinderFolder,
     bool binderRoot = false,
   }) =>
       PullEngine(
@@ -114,6 +115,7 @@ class Harness {
                 : newDavDriver()),
         clock: clock,
         onStep: onStep,
+        claimBinderFolder: claimBinderFolder,
         binderRoot: binderRoot,
       );
 

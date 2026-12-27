@@ -180,7 +180,9 @@ void main() {
     await end(t);
   });
 
-  testWidgets('a page title being typed stays in the page when its folder goes away, and lands when it is back', (t) async {
+  // Not put in the page while its folder is away: there it could go over a title
+  // given elsewhere meanwhile.
+  testWidgets('a page title being typed stays in its field when its folder goes away, and lands when it is back', (t) async {
     await start(t, binder: true);
     await run(t, () => nb.createPage(binderPath: nb.binders.single.path));
     await run(t, nb.flush);
@@ -189,9 +191,13 @@ void main() {
     await t.runAsync(() => work.rename('${root.path}${sep}Elsewhere'));
     await run(t, nb.checkFolders);
     expect(nb.readOnlyReason, isNotNull);
-    expect(nb.current!.page.meta.title, 'Alpha');
+    expect(nb.current!.page.meta.title, 'Untitled page');
     expect(shown(t, titleKey), 'Alpha');
     await t.runAsync(() => Directory('${root.path}${sep}Elsewhere').rename(work.path));
+    await run(t, nb.checkFolders);
+    // As closing or hiding the app takes the draft.
+    await run(t, nb.coverHidden);
+    // Typed while the folder was away: given by the next folder check.
     await run(t, nb.checkFolders);
     await run(t, nb.flush);
     expect(File('${work.path}$sep${nb.currentId}.canvas').readAsStringSync(), contains('Alpha'));

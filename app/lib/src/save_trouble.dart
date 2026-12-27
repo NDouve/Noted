@@ -412,6 +412,13 @@ enum UserQuestion {
   /// delete.
   discardHeldAiWrite,
 
+  /// Opening a binder whose folder recovery keeps edits for (the title says so). True: open
+  /// it, which puts them back into it.
+  openWithKeptEdits,
+
+  /// Discarding all the edits kept for a folder (the title says which). True: discard.
+  discardFolderEdits,
+
   /// Deleting a page save that was never finished, from its row under "Can't
   /// open". The question is given the title in quotes with the date and time,
   /// for two saves of one page can be listed. True: delete.
