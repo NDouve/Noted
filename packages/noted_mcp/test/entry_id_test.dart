@@ -368,7 +368,8 @@ void main() {
     // nothing was changed, and the answer says so.
     test('the move aside is refused by the system: nothing was changed, the try is void, and the retry lands once', () async {
       final before = page().readAsStringSync();
-      final page0 = page().path;
+      // By name: Windows may spell the folder's path in another way.
+      bool isPage(String p) => p.split(RegExp(r'[\\/]')).last == '${Ids.aiOpen}.canvas';
       var armed = false;
       DeniedFile.renames = 0;
       final out = await IOOverrides.runZoned(
@@ -378,7 +379,7 @@ void main() {
         ),
         createFile: (p) {
           final real = Zone.root.run(() => File(p));
-          return armed && p == page0 ? DeniedFile(real, 5) : real;
+          return armed && isPage(p) ? DeniedFile(real, 5) : real;
         },
       );
       expect(DeniedFile.renames, 1, reason: 'the move aside was tried');
