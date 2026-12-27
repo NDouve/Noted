@@ -63,11 +63,28 @@ const List<Duration> _publishDelays = [
 
 bool _sharing(FileSystemException e) => isSharingViolation(e, windows: debugSharingAsWindows);
 
+/// Whether the publish [e] failed on Windows with an error code that couldn't
+/// be read ([OSError.noErrorCode]: the runtime can overwrite it before the
+/// read): it may be a sharing violation. With the target's folder gone (told by
+/// looking) it is not.
+bool _codeLost(FileSystemException e) {
+  final path = e.path;
+  return (debugSharingAsWindows ?? Platform.isWindows) &&
+      e.osError?.errorCode == OSError.noErrorCode &&
+      path != null &&
+      File(path).parent.existsSync();
+}
+
 /// Waits and says true when [e] is a sharing violation and try number
 /// [attempt] (1 is the first) was not the last: the caller starts over. False:
 /// the caller rethrows [e] as it is.
 Future<bool> _waitToRetry(FileSystemException e, int attempt, List<Duration> schedule) async {
   if (!_sharing(e)) return false;
+  return _waitForTry(attempt, schedule);
+}
+
+/// The wait of [_waitToRetry] after try number [attempt]; false: it was the last.
+Future<bool> _waitForTry(int attempt, List<Duration> schedule) async {
   final delays = debugSharingRetryDelays ?? schedule;
   if (attempt > delays.length) return false;
   await Future<void>.delayed(delays[attempt - 1]);
@@ -1043,6 +1060,7 @@ bool _same(List<int> a, List<int> b) {
 /// A false result is final.
 /// A sharing violation ([isSharingViolation]: the fresh temporary file is held
 /// by a scanner, say) gets five tries in all, waiting 50, 100, 200 and 400 ms.
+/// So does a failure whose code was lost ([_codeLost]).
 Future<bool> _retry(Future<bool> Function() op) async {
   // Counted apart: a sharing violation never uses up the other errors' tries.
   var sharingTries = 0, otherTries = 0;
@@ -1052,8 +1070,8 @@ Future<bool> _retry(Future<bool> Function() op) async {
     } on PublishRefused {
       rethrow; // a refusal is final: asked again it would say no again
     } on FileSystemException catch (e) {
-      if (_sharing(e)) {
-        if (!await _waitToRetry(e, ++sharingTries, _publishDelays)) rethrow;
+      if (_sharing(e) || _codeLost(e)) {
+        if (!await _waitForTry(++sharingTries, _publishDelays)) rethrow;
         continue;
       }
       if (++otherTries >= 4) rethrow;

@@ -3421,6 +3421,28 @@ void main() {
       expect(t.file.readAsBytesSync(), t.bytes);
     });
 
+    test('1b. replay: one begun before it does not count, it runs one more', () async {
+      final t = await kept(backoff: const Duration(minutes: 1));
+      final reached = Completer<void>();
+      final go = Completer<void>();
+      t.nb.syncHook = (point, _) async {
+        if (point != 'recover-reread' || reached.isCompleted) return;
+        reached.complete();
+        await go.future;
+        throw const FileSystemException('the folder was away');
+      };
+      final back = folderBack(t.nb, t.file, null);
+      final older = t.nb.recoverNowForTest();
+      await reached.future;
+      final pass = replay(t.nb);
+      await t.nb.recoverNowForTest(); // a pass asked for after it has met the held page
+      go.complete();
+      await pass;
+      expect(reasons(t.nb), ['the page was deleted or moved']);
+      await back;
+      await older;
+    });
+
     test('2. a valid code: the entry replays and retires as before', () async {
       final t = await kept();
       await folderBack(t.nb, t.file, t.bytes);

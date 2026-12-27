@@ -82,6 +82,14 @@ File defaultBindersFile() {
   return File('${pages.parent.path}${Platform.pathSeparator}binders.json');
 }
 
+/// Whether [copy] is named as a conflict copy of the file at [path]. Only the
+/// names are compared, so the two paths may use different separators.
+@visibleForTesting
+bool namesConflictCopyOf(String copy, String path) {
+  String name(String p) => p.split(RegExp(r'[\\/]')).last;
+  return conflictCopyOriginalNames(name(copy)).contains(name(path));
+}
+
 /// An operation on the notebook failed; [message] is fit to show the user.
 class NotebookException implements Exception {
   const NotebookException(this.message, {this.needsAction = false});
@@ -2996,7 +3004,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     ];
     final open = _current?.page.id == id;
     return 'busy=${_busy[id]} detached=${_detached[id]} open=$open trouble=${_trouble.pageId == id ? _trouble.kind : 'none'} '
-        'unreadable=${unreadable.where((u) => u.path.contains(id)).map((u) => '${u.path.split(RegExp(r'[\/]')).last}: ${u.reason}').toList()} '
+        'unreadable=${unreadable.where((u) => u.path.contains(id)).map((u) => '${u.path.split(RegExp(r'[\\/]')).last}: ${u.reason}').toList()} '
         'marks=$marks entries=$entries';
   }
 
@@ -9683,7 +9691,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           case FileSystemEntityType.file:
             if (apple) {
               final stands = stubTargetName(name);
-              if (stands != null && stands != '.' && stands != '..' && !stands.contains(RegExp(r'[\/]'))) {
+              if (stands != null && stands != '.' && stands != '..' && !stands.contains(RegExp(r'[\\/]'))) {
                 holdBack(e, '${s.path}${Platform.pathSeparator}$stands'); // a stub is never moved
                 continue;
               }
@@ -25687,10 +25695,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   Future<void> _recheckCopiesWaitingForInner(String path) async {
-    final name = path.split(RegExp(r'[\/]')).last;
     final waiting = <String>[
       for (final e in _listedPending())
-        if (e.value.triggers.contains(RetryOn.originalChanged) && !_pendingHeld(e.value) && conflictCopyOriginalNames(e.value.ownedCopy.split(RegExp(r'[\/]')).last).contains(name)) e.value.ownedCopy,
+        if (e.value.triggers.contains(RetryOn.originalChanged) && !_pendingHeld(e.value) && namesConflictCopyOf(e.value.ownedCopy, path)) e.value.ownedCopy,
     ];
     await _recheckPaths(waiting);
   }
@@ -26362,6 +26369,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _usableAgain(path);
     _stewardCopiesListed(fresh); // rule 2: a counting copy is merged
     final changed = _recordBinderId(path, fresh.binder);
+    if (currentId case final id? when _loc[id] == path) _attachmentsFollow(id, path);
     _syncReadOnly();
     _rebuildTree();
     _syncWatchers();
@@ -30048,6 +30056,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _binders[path] = fresh;
     _stewardCopiesListed(fresh); // rule 2: a counting copy is merged
     final changed = _recordBinderId(path, fresh.binder);
+    if (currentId case final id? when _loc[id] == path) _attachmentsFollow(id, path);
     _syncReadOnly();
     _rebuildTree();
     _syncWatchers();
@@ -30123,6 +30132,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // Before the open page can be edited again: a file added then goes beside the
+  // page where it is now, not into the folder it was renamed from.
+  void _attachmentsFollow(String id, String loc) {
+    final made = _attachments;
+    if (made == null || made.pageFolder.path == _storeOf(loc).directory.path) return;
+    made.dispose();
+    _attachments = _makeAttachments(id, loc);
+  }
+
   // The open page was kept read-only while its folder was away: it is
   // writable again and merged with whatever its file holds now.
   //
@@ -30153,6 +30171,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             );
             _loc[id] = loc;
             _metas[id] = c.page.meta;
+            _attachmentsFollow(id, loc);
             _orphanLoc = null;
             _rebuildTree();
             await _blockOpen(loc, _key(path), downloading ? _downloadingWhy : await _whyUnreadable(path, id), id);
@@ -30164,6 +30183,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             // merged into it like any other change to the open page.
             _loc[id] = loc;
             _metas[id] = c.page.meta;
+            _attachmentsFollow(id, loc);
             _orphanLoc = null;
             _syncReadOnly();
             _rebuildTree();
@@ -30175,6 +30195,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       return (ran: false, theirs: null); // not in the folder any more
     }
+    _attachmentsFollow(id, loc);
     _orphanLoc = null;
     _syncReadOnly();
     try {
@@ -30193,7 +30214,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         case StoredFailed(:final error):
           throw error;
       }
-      final time = (await file.lastModified()).millisecondsSinceEpoch;
+      // Set aside since the read: the time of now.
+      final time = (await _modifiedOrNull(file) ?? DateTime.now()).millisecondsSinceEpoch;
       final page = readPage(text);
       if (page.id != id) {
         // A valid page, but not this one: nothing is merged, and the file is
@@ -30900,6 +30922,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw _AbsentFailure(inBinder ? 'That binder is not available.' : 'That folder is not available.', token);
     }
     final at = st.pathFor(id);
+    // A duplicate adopted inside the gap is registered before the scan that
+    // points the store at it: the registration already says the page moved.
+    // (A page in no place is forgotten: a file still mapped to it says nothing.)
+    if (_key(at) == _key(target) && _loc[id] != null && _pathId[_key(target)] != id && _pathId.containsValue(id)) {
+      throw _AbsentFailure('That page changed while it was opening. Try again.', token);
+    }
     if (_key(at) == _key(target)) return false;
     // Only the default path after a rescan in the gap (a scan forgets the
     // store's choices): when no other page is registered there, and the target

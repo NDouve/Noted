@@ -50,41 +50,79 @@ if [ "$DRY_RUN" = false ]; then
   fi
 fi
 
-# The newest CI run of exactly this commit, from a push or a manual run (a pull
-# request's run tests a merge, not the commit). For a release only main's own
-# run counts: another branch's run leaves jobs out.
+# The newest CI run and the newest Mac builds run (mac-builds.yml) of exactly
+# this commit, each from a push or a manual run (a pull request's run tests a
+# merge, not the commit). For a release only main's own runs count: another
+# branch's run leaves jobs out. A dry run asks for both too.
 on_main=''
 if [ "$DRY_RUN" = false ]; then on_main=' and .head_branch == "main"'; fi
-run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$COMMIT&per_page=100" \
-  --jq '[.workflow_runs[] | select((.event == "push" or .event == "workflow_dispatch")'"$on_main"')] | sort_by(.id) | last // empty | [.id, .status, (.conclusion // "none")] | @tsv')
+# newest <workflow file>: "id<TAB>status<TAB>conclusion", or nothing.
+newest() {
+  gh api "repos/$REPO/actions/workflows/$1/runs?head_sha=$COMMIT&per_page=100" \
+    --jq '[.workflow_runs[] | select((.event == "push" or .event == "workflow_dispatch")'"$on_main"')] | sort_by(.id) | last // empty | [.id, .status, (.conclusion // "none")] | @tsv'
+}
+# jobs <run id>: "id<TAB>name<TAB>conclusion<TAB>runner<TAB>steps" per job of
+# the latest attempt; "-" stands for no runner, so read never sees an empty field.
+jobs() {
+  gh api --paginate "repos/$REPO/actions/runs/$1/jobs?filter=latest&per_page=100" \
+    --jq '.jobs[] | [(.id // 0), .name, (.conclusion // "none"), ((.runner_name // "") | if . == "" then "-" else . end), (.steps | length)] | @tsv'
+}
+
+run=$(newest ci.yml)
 [ -n "$run" ] || refuse "CI has not run on $COMMIT."
 IFS=$'\t' read -r id state conclusion <<< "$run"
 [ "$state" = completed ] || refuse "CI run $id on $COMMIT is still $state."
-
 if [ "$conclusion" != success ]; then
-  # GitHub is short of Apple Silicon machines: that build may be cancelled when
-  # the Intel build of the same app passed. Nothing else may be missing.
-  jobs=$(gh api --paginate "repos/$REPO/actions/runs/$id/jobs?filter=latest&per_page=100" \
-    --jq '.jobs[] | [.name, (.conclusion // "none")] | @tsv')
-  intel=false
+  list=$(jobs "$id")
   bad=()
-  arm=false
-  while IFS=$'\t' read -r name result; do
-    [ -n "$name" ] || continue
-    if [ "$name" = "macOS release build (Intel fallback)" ] && [ "$result" = success ]; then intel=true; fi
+  while IFS=$'\t' read -r _ name result _ _; do
     case "$result" in
-      success | skipped) ;;
-      cancelled) if [ "$name" = "macOS release build" ]; then arm=true; else bad+=("$name: $result"); fi ;;
+      '' | success | skipped) ;;
       *) bad+=("$name: $result") ;;
     esac
-  done <<< "$jobs"
-  if [ ${#bad[@]} -gt 0 ] || [ "$arm" = false ] || [ "$intel" = false ]; then
-    refuse "CI run $id on $COMMIT ended '$conclusion'. ${bad[*]:-}"
-  fi
-  echo "CI run $id: only the Apple Silicon build is missing (cancelled); the Intel build passed." >&2
+  done <<< "$list"
+  refuse "CI run $id on $COMMIT ended '$conclusion'. ${bad[*]:-}"
 fi
 
-echo "Commit $COMMIT, version $version, CI run $id." >&2
+run=$(newest mac-builds.yml)
+[ -n "$run" ] || refuse "Mac builds has not run on $COMMIT: there is no green Mac build."
+IFS=$'\t' read -r mac state conclusion <<< "$run"
+[ "$state" = completed ] || refuse "Mac builds run $mac on $COMMIT is still $state: there is no green Mac build yet."
+if [ "$conclusion" != success ]; then
+  # GitHub is often short of Mac machines: one of the two builds of the same app
+  # is enough when no machine took the other (GitHub's annotation says so; a
+  # hand cancel and a timeout end cancelled too). A failed job never is.
+  list=$(jobs "$mac")
+  passed=0
+  starved=0
+  bad=()
+  while IFS=$'\t' read -r job name result runner steps; do
+    [ -n "$name" ] || continue
+    case "$name" in
+      'macOS release build' | 'macOS release build (Intel fallback)') ;;
+      *) bad+=("$name: $result"); continue ;;
+    esac
+    case "$result" in
+      success) passed=$((passed + 1)) ;;
+      cancelled)
+        said=0
+        if [ "$runner" = - ] && [ "$steps" = 0 ]; then
+          said=$(gh api "repos/$REPO/check-runs/$job/annotations?per_page=100" \
+            --jq '[.[] | select((.message // "") | startswith("The job was not acquired by Runner"))] | length') ||
+            refuse "Mac builds run $mac: why '$name' was cancelled could not be read."
+        fi
+        if [ "$said" -gt 0 ]; then starved=$((starved + 1)); else bad+=("$name: $result"); fi
+        ;;
+      *) bad+=("$name: $result") ;;
+    esac
+  done <<< "$list"
+  if [ ${#bad[@]} -gt 0 ] || [ "$passed" -ne 1 ] || [ "$starved" -ne 1 ]; then
+    refuse "No green Mac build: Mac builds run $mac on $COMMIT ended '$conclusion'. ${bad[*]:-}"
+  fi
+  echo "Mac builds run $mac: one build had no machine; the other passed." >&2
+fi
+
+echo "Commit $COMMIT, version $version, CI run $id, Mac builds run $mac." >&2
 echo "version=$version"
 echo "tag=$tag"
 echo "flutter=$flutter"

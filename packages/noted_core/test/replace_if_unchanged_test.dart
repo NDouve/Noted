@@ -10,7 +10,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
-import 'package:noted_core/src/storage/exclusive_publish.dart' show debugLinkErrno, debugPublishAsAndroid, nonLinkPublisher;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugLinkErrno, debugPublishAsAndroid, nonLinkPublisher, publishExclusiveUncoordinated;
 import 'package:noted_core/src/storage/exclusive_move.dart' show publishByRename;
 import 'support/coordination_support.dart';
 import 'support/page_save.dart';
@@ -1207,6 +1207,8 @@ void sharingTests() {
       for (final codes in <List<int?>>[
         for (final c in windows ? [2, 3, 17, 53, 59, 64, 65, 67, 121, 1117] : [2, 5, 18, 32, 110, 112]) [c],
         [null],
+        [OSError.noErrorCode],
+        [OSError.noErrorCode, one],
         [one, 64, one], // one unknown among definite ones, first, between, last
         [64, one],
         [one, one, one, 64],
@@ -1220,6 +1222,52 @@ void sharingTests() {
       }
     }
 
+    // GetLastError can read 0 after a failed move: the try has no code then.
+    test('Windows: a try without a code waits as a sharing violation does, and the fifth lands', () async {
+      debugSharingRetryDelays = null;
+      final waits = <int>[];
+      var tries = 0;
+      final e = await runZoned(
+        () => failure((from, to) {
+          if (++tries < 5) throw _busy(to, OSError.noErrorCode);
+        }),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, d, f) {
+            if (d > const Duration(seconds: 1)) return parent.createTimer(zone, d, f); // the coordinator's time limit
+            waits.add(d.inMilliseconds);
+            return parent.createTimer(zone, Duration.zero, f);
+          },
+        ),
+      );
+      expect(e, isA<ReplaceResult>().having((r) => r.replaced, 'replaced', isTrue));
+      expect(tries, 5);
+      expect(waits, [50, 100, 200, 400]);
+      expect(File(p('a.bin')).readAsBytesSync(), [7, 8]);
+    });
+
+    test('Windows: a try without a code with the target\'s folder gone gets the ordinary tries', () async {
+      var tries = 0;
+      final e = await failure((from, to) {
+        tries++;
+        throw _busy(p('gone/a.bin'), OSError.noErrorCode);
+      });
+      expect(e, isA<FileSystemException>());
+      expect(tries, 4);
+    });
+
+    test('Windows: installed, the code lost and the file taken away by sync, then refused for certain: still not said', () async {
+      var tries = 0;
+      final e = await failure((from, to) {
+        if (++tries > 1) throw _busy(to);
+        File(from).copySync(to);
+        File(to).deleteSync();
+        throw _busy(to, OSError.noErrorCode);
+      });
+      expect(tries, greaterThan(1));
+      expect(e, allOf(isA<FileSystemException>(), isNot(isA<PublishNotInstalled>())));
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+    });
+
     test('installed, reported as failed and taken away by sync before the tries end: not said', () async {
       final e = await failure((from, to) {
         File(from).copySync(to);
@@ -1230,7 +1278,7 @@ void sharingTests() {
       expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
     });
 
-    for (final (code, may) in [(32, false), (5, false), (64, true)]) {
+    for (final (code, may) in [(32, false), (5, false), (64, true), (OSError.noErrorCode, true)]) {
       test('a try failed ($code), the next refused by the caller: the result says whether the file may have been installed', () async {
         var asked = 0;
         final r = await failure((from, to) => throw _busy(to, code), stillAllowed: () => ++asked == 1);
@@ -1409,6 +1457,15 @@ void sharingTests() {
     expect(isSharingViolation(const FileSystemException('x'), windows: true), isFalse);
   });
 
+  test('a publish that fails without a code says so (noErrorCode), not 0', () async {
+    final tmp = File(p('a.tmp'))..writeAsBytesSync([7]);
+    await expectLater(
+      publishExclusiveUncoordinated(tmp, p('gone/a.bin')),
+      throwsA(isA<FileSystemException>().having((e) => e.osError?.errorCode, 'errorCode', OSError.noErrorCode)),
+    );
+    expect(tmp.readAsBytesSync(), [7]);
+  }, skip: Platform.isWindows);
+
   // Windows only: a real holder, in this process. Dart's open has no delete
   // sharing, so a rename of the held file fails with 32.
   group('a real holder (Windows)', () {
@@ -1421,11 +1478,15 @@ void sharingTests() {
       final tmp = File(p('a.tmp'))..writeAsBytesSync([7]);
       final raf = tmp.openSync();
       addTearDown(raf.closeSync);
+      // A code the runtime overwrote says nothing: the publish is asked again.
       Object? error;
-      try {
-        await publishExclusive(tmp, p('a.bin'));
-      } on FileSystemException catch (e) {
-        error = e;
+      for (var i = 0; i < 20; i++) {
+        try {
+          await publishExclusive(tmp, p('a.bin'));
+        } on FileSystemException catch (e) {
+          error = e;
+        }
+        if (error case FileSystemException(osError: OSError(errorCode: != OSError.noErrorCode))) break;
       }
       expect((error as FileSystemException?)?.osError?.errorCode, 32);
       expect(isSharingViolation(error!), isTrue);

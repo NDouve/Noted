@@ -32,6 +32,9 @@ case "$path" in
   */releases*) f=releases ;;
   */matching-refs/*) f=refs ;;
   */workflows/ci.yml/runs*) f=runs ;;
+  */workflows/mac-builds.yml/runs*) f=macruns ;;
+  */actions/runs/8/jobs* | */actions/runs/10/jobs*) f=macjobs ;;
+  */check-runs/*/annotations*) f=${path#*/check-runs/}; f=ann${f%%/*} ;;
   */jobs*) f=jobs ;;
   *) echo "unexpected call: $path" >&2; exit 9 ;;
 esac
@@ -54,6 +57,9 @@ reset() {
   echo '[]' > "$work/api/refs"
   echo '{"workflow_runs":[{"id":7,"event":"push","head_branch":"main","status":"completed","conclusion":"success"}]}' > "$work/api/runs"
   echo '{"jobs":[]}' > "$work/api/jobs"
+  echo '{"workflow_runs":[{"id":8,"event":"push","head_branch":"main","status":"completed","conclusion":"success"}]}' > "$work/api/macruns"
+  echo '{"jobs":[]}' > "$work/api/macjobs"
+  rm -f "$work/api"/ann*
 }
 failed=0
 # expect <name> <exit> <text in the output> [VAR=value ...]
@@ -74,8 +80,10 @@ expect() {
 run() { echo "{\"workflow_runs\":[$1]}" > "$work/api/runs"; }
 jobs() { echo "{\"jobs\":[$1]}" > "$work/api/jobs"; }
 red='{"id":7,"event":"push","head_branch":"main","status":"completed","conclusion":"failure"}'
-arm='{"name":"macOS release build","conclusion":"cancelled"}'
-intel='{"name":"macOS release build (Intel fallback)","conclusion":"success"}'
+arm='macOS release build'
+intel='macOS release build (Intel fallback)'
+# mac <job id> <name> <conclusion> [runner] [steps]
+mac() { echo "{\"id\":$1,\"name\":\"$2\",\"conclusion\":\"$3\",\"runner_name\":\"${4:-}\",\"steps\":[$(seq -s, 1 "${5:-0}")]}"; }
 
 reset; expect 'green commit on main' 0 'tag=v0.1.0-build1'
 expect 'flutter version' 0 'flutter=3.47.8'
@@ -112,16 +120,65 @@ expect 'CI still running' 1 'still in_progress'
 run '{"id":7,"event":"push","head_branch":"main","status":"completed","conclusion":"success"},{"id":9,"event":"push","head_branch":"main","status":"completed","conclusion":"failure"}'
 jobs '{"name":"Windows release build","conclusion":"failure"}'
 expect 'the newest run counts' 1 'run 9'
-run "$red"; jobs "$arm,$intel"
-expect 'Apple Silicon cancelled, Intel passed' 0 'tag='
-jobs "$arm"
-expect 'Apple Silicon cancelled, no Intel' 1 'ended'
-jobs "$arm,$intel,"'{"name":"Analyze and test (windows-latest, app-1)","conclusion":"cancelled"}'
+run "$red"; jobs '{"name":"Analyze and test (windows-latest, app-1)","conclusion":"cancelled"}'
 expect 'a cancelled test job' 1 'app-1'
-jobs '{"name":"macOS release build","conclusion":"failure"},'"$intel"
-expect 'Apple Silicon failed' 1 'macOS release build: failure'
-jobs "$intel"
+run "$red"; jobs ''
 expect 'red with no job to blame' 1 'ended'
+run "$red"; jobs "$(mac 1 "$arm" cancelled),$(mac 2 "$intel" success)"
+expect 'a cancelled Mac job in ci.yml is not excused' 1 "ended 'failure'"
+
+# The Mac builds have their own workflow.
+macrun() { echo "{\"workflow_runs\":[$1]}" > "$work/api/macruns"; }
+macjobs() { echo "{\"jobs\":[$1]}" > "$work/api/macjobs"; }
+# why <job id> <message>: the job's annotation.
+why() { echo "[{\"message\":\"$2\"}]" > "$work/api/ann$1"; }
+starved='The job was not acquired by Runner of type hosted even after multiple attempts'
+macred='{"id":8,"event":"push","head_branch":"main","status":"completed","conclusion":"failure"}'
+maccut='{"id":8,"event":"push","head_branch":"main","status":"completed","conclusion":"cancelled"}'
+
+for dry in false true; do
+  reset; macrun ''
+  expect "no Mac build, dry run $dry" 1 'Mac builds has not run' DRY_RUN=$dry
+  macrun "$maccut"; macjobs "$(mac 1 "$arm" cancelled),$(mac 2 "$intel" cancelled)"; why 1 "$starved"; why 2 "$starved"
+  expect "no Mac machine for either job, dry run $dry" 1 'No green Mac build' DRY_RUN=$dry
+  macrun "$macred"; macjobs "$(mac 1 "$arm" failure x 9),$(mac 2 "$intel" success)"
+  expect "Apple Silicon failed, dry run $dry" 1 'macOS release build: failure' DRY_RUN=$dry
+done
+reset; macrun '{"id":8,"event":"push","head_branch":"run/x","status":"completed","conclusion":"success"}'
+expect 'Mac green on another branch only' 1 'Mac builds has not run'
+expect 'Mac green on another branch only, dry run' 0 'tag=' DRY_RUN=true
+macrun '{"id":8,"event":"pull_request","head_branch":"main","status":"completed","conclusion":"success"}'
+expect 'only a pull request Mac build' 1 'Mac builds has not run'
+macrun '{"id":8,"event":"push","head_branch":"main","status":"queued","conclusion":null}'
+expect 'Mac build still queued' 1 'still queued'
+macrun '{"id":8,"event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"success"}'
+expect 'a manual Mac build' 0 'tag='
+macrun '{"id":8,"event":"push","head_branch":"main","status":"completed","conclusion":"success"},{"id":10,"event":"push","head_branch":"main","status":"completed","conclusion":"failure"}'
+macjobs "$(mac 1 "$intel" failure x 9)"
+expect 'the newest Mac run counts' 1 'run 10'
+reset; macrun "$maccut"; macjobs "$(mac 1 "$arm" cancelled),$(mac 2 "$intel" success)"; why 1 "$starved"
+expect 'Apple Silicon had no machine, Intel passed' 0 'tag='
+reset; macrun "$maccut"; macjobs "$(mac 1 "$arm" success),$(mac 2 "$intel" cancelled)"; why 2 "$starved"
+expect 'Intel had no machine, Apple Silicon passed' 0 'tag='
+reset; macrun "$maccut"; macjobs "$(mac 1 "$arm" cancelled),$(mac 2 "$intel" success)"; why 1 'The operation was canceled.'
+expect 'Apple Silicon cancelled by hand' 1 'macOS release build: cancelled'
+reset; macrun "$maccut"; macjobs "$(mac 1 "$arm" cancelled x 4),$(mac 2 "$intel" success)"; why 1 "$starved"
+expect 'Apple Silicon cancelled after it started' 1 'macOS release build: cancelled'
+reset; macrun "$maccut"; macjobs "$(mac 1 "$arm" cancelled),$(mac 2 "$intel" success)"
+expect 'why it was cancelled cannot be read' 1 'could not be read'
+reset; macrun "$macred"; macjobs "$(mac 1 "$arm" success),$(mac 2 "$intel" failure x 9)"
+expect 'Intel failed' 1 'macOS release build (Intel fallback): failure'
+reset; macrun "$maccut"; macjobs "$(mac 1 "$intel" success)"
+expect 'the other Mac job is not there' 1 'No green Mac build'
+reset; macrun "$macred"; macjobs "$(mac 1 "$arm" success),$(mac 2 "$intel" success)"
+expect 'Mac run red with no job to blame' 1 'No green Mac build'
+for name in "$arm" "$intel"; do
+  if tr -d '\r' < "$scripts/../workflows/mac-builds.yml" | grep -qxF "    name: $name"; then
+    echo "ok   mac-builds.yml has the job '$name'"
+  else
+    echo "FAIL mac-builds.yml has no job '$name'"; failed=1
+  fi
+done
 reset; printf 'version: 0.1.0\n' > app/pubspec.yaml
 expect 'no build number' 1 'not like 0.1.0+1'
 printf 'version: 0.1.0+1\n' > app/pubspec.yaml
@@ -167,7 +224,7 @@ gate 'no platforms value' 1 'PLATFORMS must be' '' success success success succe
 v=0.1.0-build1
 setup_exe="Noted-setup-$v.exe"
 zip="Noted-windows-x64-$v.zip"
-mac="Noted-macos-$v.zip"
+macfile="Noted-macos-$v.zip"
 apk="Noted-android-$v.apk"
 # files <name> <exit> <text> <platforms> <file ...>: the folder holds those.
 files() {
@@ -187,21 +244,21 @@ for f in "$setup_exe" "$zip"; do
   holds "windows: the sum of $f" files/SHA256SUMS.txt "  $f"
   holds "windows: a row for $f" notes.md "| \`$f\`"
 done
-for f in "$mac" "$apk"; do
+for f in "$macfile" "$apk"; do
   lacks "windows: no sum of $f" files/SHA256SUMS.txt "$f"
   lacks "windows: nothing of $f in the notes" notes.md "$f"
 done
 holds 'the sums are in the notes' notes.md "  $setup_exe"
 holds 'the notes name the commit' notes.md "$sha"
-files 'all: four files' 0 'Wrote' all "$setup_exe" "$zip" "$mac" "$apk"
-for f in "$setup_exe" "$zip" "$mac" "$apk"; do
+files 'all: four files' 0 'Wrote' all "$setup_exe" "$zip" "$macfile" "$apk"
+for f in "$setup_exe" "$zip" "$macfile" "$apk"; do
   holds "all: the sum of $f" files/SHA256SUMS.txt "  $f"
   holds "all: a row for $f" notes.md "| \`$f\`"
 done
 files 'windows: a file missing' 1 'not the ones asked for' windows "$setup_exe"
-files 'all: a file missing' 1 'not the ones asked for' all "$setup_exe" "$zip" "$mac"
+files 'all: a file missing' 1 'not the ones asked for' all "$setup_exe" "$zip" "$macfile"
 files 'windows: an extra file' 1 'not the ones asked for' windows "$setup_exe" "$zip" "$apk"
-files 'all: an extra file' 1 'not the ones asked for' all "$setup_exe" "$zip" "$mac" "$apk" notes.txt
+files 'all: an extra file' 1 'not the ones asked for' all "$setup_exe" "$zip" "$macfile" "$apk" notes.txt
 files 'a file in a folder' 1 'not the ones asked for' windows "$setup_exe" "$zip" "more/$zip"
 files 'another version' 1 'not the ones asked for' windows "$setup_exe" Noted-windows-x64-0.0.9-build1.zip
 
@@ -231,6 +288,7 @@ done
 says 'collect checks the files' collect 'release_collect.sh files'
 says 'a left out job does not skip the draft' draft '!cancelled() &&'
 says 'no draft without collect' draft "needs.collect.result == 'success' &&"
+if tr -d '\r' < "$workflow" | grep -q '^  checks: read'; then echo 'ok   the check can read annotations'; else echo 'FAIL release.yml has no checks: read'; failed=1; fi
 says 'no draft in a dry run' draft '!inputs.dry_run &&'
 says 'a draft only from main' draft "github.ref == 'refs/heads/main'"
 says 'macOS names the commit' macos 'release_commit.sh'

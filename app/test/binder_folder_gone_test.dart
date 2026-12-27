@@ -353,6 +353,37 @@ void main() {
     expect(nb.pageTitleOf(d.page), isNull);
   });
 
+  // No watcher here, as on a phone: no later event brings the change.
+  test('the open page absent as its time is read is merged when its folder is back', () async {
+    final d = await setUpBinder();
+    d.nb.dispose();
+    opened.clear();
+    final nb = make(watch: false);
+    await nb.load();
+    await nb.open(d.page);
+    await takeAway();
+    await nb.checkFolders();
+    expect(nb.binders.single.missing, isTrue);
+    await bringBack();
+    final other = make(watch: false);
+    await other.load();
+    await other.open(d.page);
+    other.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+    await other.flush();
+
+    var failed = false;
+    // The first read of the time is the binder's, the second the open page's.
+    _hookModified(pageFile(d.page).path, (n, read) {
+      if (n != 2) return read();
+      failed = true;
+      throw PathNotFoundException(pageFile(d.page).path, const OSError('', 2));
+    });
+    await nb.checkFolders();
+    expect(failed, isTrue);
+    expect(nb.binders.single.available, isTrue);
+    expect(nb.current!.page.nodes, hasLength(2));
+  });
+
   testWidgets('the sidebar says "On another device" and keeps the pages, greyed', (tester) async {
     tester.view.physicalSize = const Size(1200, 800);
     tester.view.devicePixelRatio = 1;
@@ -415,6 +446,38 @@ void main() {
       expect(b.lastEdited, isNotNull, reason: 'from the file that can be read');
     });
   }
+}
+
+typedef _ReadModified = Future<DateTime> Function(int n, Future<DateTime> Function() read);
+
+/// Until the test ends, reading the modified time of the file [path] goes
+/// through [onRead], which gets the number of the read, from 1.
+void _hookModified(String path, _ReadModified onRead) {
+  final previous = IOOverrides.current;
+  IOOverrides.global = _HookModified(path, onRead);
+  addTearDown(() => IOOverrides.global = previous);
+}
+
+base class _HookModified extends IOOverrides {
+  _HookModified(this.path, this.onRead);
+  final String path;
+  final _ReadModified onRead;
+  int _reads = 0;
+
+  @override
+  File createFile(String p) {
+    final real = IOOverrides.runWithIOOverrides(() => File(p), _PublishBeforeWatch._plain);
+    if (!samePath(p, path)) return real;
+    return _ModifiedHookFile(real, (read) => onRead(++_reads, read));
+  }
+}
+
+class _ModifiedHookFile extends TracingFile {
+  _ModifiedHookFile(File f, this.onRead) : super(f, IoTrace.instance);
+  final Future<DateTime> Function(Future<DateTime> Function() read) onRead;
+
+  @override
+  Future<DateTime> lastModified() async => onRead(super.lastModified);
 }
 
 /// File system overrides under which the folder [path]'s first `watch` runs

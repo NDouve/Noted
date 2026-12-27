@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: The full id of a commit whose CI is green
+        description: The full id of a commit whose CI and Mac builds are green
         required: true
         type: string
       platforms:
@@ -31,6 +31,7 @@ on:
 permissions:
   contents: read
   actions: read
+  checks: read # why a Mac job was cancelled
 
 concurrency:
   group: test-release
@@ -71,7 +72,7 @@ jobs:
       - name: Test the check itself
         run: bash tools/.github/scripts/test/release_check_test.sh
 
-      - name: Version, main and CI
+      - name: Version, main, CI and Mac builds
         id: check
         working-directory: commit
         env:

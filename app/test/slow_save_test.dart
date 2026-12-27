@@ -547,7 +547,7 @@ void main() {
       await realIoUntil(() => nb.inFlightForTest == null, 'the work to end');
       await clock.forward(const Duration(minutes: 1), ioOf(nb));
       final there = [for (final d in [w.pages, to]) if (w.pageFile(id, d).existsSync()) d];
-      printTable('move at the ${stop.name}: ${error ?? 'done'}; the page is in ${there.map((d) => d.path.split('/').last)}');
+      printTable('move at the ${stop.name}: ${error ?? 'done'}; the page is in ${there.map((d) => d.path.split(RegExp(r'[\\/]')).last)}');
       expect(there, hasLength(1), reason: 'one page');
       await realIoUntil(() => w.recFiles().isEmpty && nb.inFlightForTest == null, 'the edits to land');
       expectOnce(w.pageFile(id, there.single).readAsStringSync(), 4);

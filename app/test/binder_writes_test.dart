@@ -26,6 +26,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/binder_seams.dart';
 import 'support/real_io.dart';
+import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 
 void main() {
@@ -1347,11 +1348,7 @@ void main() {
           },
         ),
       );
-      for (var i = 0; i < 400 && !done; i++) {
-        await t.pump(const Duration(milliseconds: 25));
-        await t.runAsync(() => realIoPause(20));
-      }
-      expect(done, isTrue);
+      await pumpUntil(t, () => done, 'the call to end', step: const Duration(milliseconds: 25), pause: const Duration(milliseconds: 20));
       if (error != null) throw error!;
     }
 
@@ -1360,10 +1357,7 @@ void main() {
     Future<void> until(bool Function() done, String what) => fakeUntil(done, what);
 
     Future<void> drain(WidgetTester t) async {
-      for (var i = 0; i < 400 && nb.unsavedDescription != null; i++) {
-        await t.pump(const Duration(milliseconds: 25));
-        await t.runAsync(() => realIoPause(20));
-      }
+      await pumpUntil(t, () => nb.unsavedDescription == null, 'the saves to end', step: const Duration(milliseconds: 25), pause: const Duration(milliseconds: 20));
     }
 
     Future<void> begin(WidgetTester t) async {
@@ -1554,11 +1548,7 @@ void main() {
           done = true;
         }),
       );
-      for (var i = 0; i < 600 && !done; i++) {
-        await t.pump(const Duration(milliseconds: 25));
-        await t.runAsync(() => realIoPause(20));
-      }
-      expect(done, isTrue);
+      await pumpUntil(t, () => done, 'the call to end', step: const Duration(milliseconds: 25), pause: const Duration(milliseconds: 20));
       if (error != null) throw error!;
       return value as T;
     }
@@ -1572,10 +1562,7 @@ void main() {
 
     Future<void> end(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
-      for (var i = 0; i < 200 && nb.unsavedDescription != null; i++) {
-        await t.pump(const Duration(milliseconds: 25));
-        await t.runAsync(() => realIoPause(20));
-      }
+      await pumpUntil(t, () => nb.unsavedDescription == null, 'the saves to end', step: const Duration(milliseconds: 25), pause: const Duration(milliseconds: 20));
       await t.runAsync(stop);
     }
 

@@ -1,7 +1,7 @@
 # Nightly macOS and iOS build of main. GitHub often has no Mac runner free
 # during US daytime and cancels the Mac jobs of CI; this run happens when
 # runners are plentiful, so main always has a recent unsigned macOS app and
-# .ipa. Build steps match the macOS job in ci.yml.
+# .ipa. Build steps match the macOS job in mac-builds.yml.
 name: macOS nightly
 
 on:
@@ -21,7 +21,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
 
@@ -32,18 +32,21 @@ jobs:
           cache: true
 
       - name: Get dependencies (workspace root)
-        run: flutter pub get
+        shell: bash
+        run: bash .github/scripts/retry.sh flutter pub get
 
       # Unsigned: no team or certificate is configured.
       - name: Build macOS
         working-directory: app
-        run: flutter build macos --release --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" flutter build macos --config-only --release
+          flutter build macos --release --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
 
       - name: Zip Noted.app
         working-directory: app/build/macos/Build/Products/Release
         run: ditto -c -k --keepParent Noted.app "$GITHUB_WORKSPACE/Noted-macos.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Noted-macos-nightly
           path: Noted-macos.zip
@@ -52,7 +55,9 @@ jobs:
 
       - name: Build iOS (unsigned)
         working-directory: app
-        run: flutter build ipa --release --no-codesign --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" flutter build ios --config-only --release --no-codesign
+          flutter build ipa --release --no-codesign --dart-define=NOTED_MS_CLIENT_ID=${{ vars.NOTED_MS_CLIENT_ID }}
 
       # flutter build ipa --no-codesign leaves an .xcarchive; the app is the
       # one .app inside it.
@@ -70,7 +75,7 @@ jobs:
           ditto "${apps[0]}" "Payload/$(basename "${apps[0]}")"
           zip -qry Noted-unsigned.ipa Payload
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Noted-unsigned-ipa-nightly
           path: app/Noted-unsigned.ipa

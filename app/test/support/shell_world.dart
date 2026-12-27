@@ -211,8 +211,12 @@ extension ShellWorldOpen on ShellWorld {
         },
       ),
     );
-    for (var i = 0; i < 300 && !done; i++) {
-      await t.pump(const Duration(milliseconds: 50));
+    // Bounded by real time, not by a number of rounds: a slow disk needs more
+    // of them. The test clock is not run ahead of it, or the notebook's own
+    // limits (a leave waits 5 s for its save) would pass while the disk works.
+    final clock = Stopwatch()..start();
+    while (!done && clock.elapsed < const Duration(seconds: 20) * realIoScale) {
+      await t.pump(const Duration(milliseconds: 20));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     }
     if (error != null) throw error!;

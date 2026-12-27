@@ -18,7 +18,7 @@ import 'fake_store.dart';
 import 'text_test_support.dart';
 
 // The goldens are made on Linux with `flutter test --update-goldens`; the
-// package's flutter_test_config.dart lets 0.5 % of the pixels differ.
+// limits on what may differ are in noted_canvas's test/support/goldens.dart.
 
 const _sample =
     '# Notes\n\n- buy milk\n- call the office\n- write the report\n\nDone by Friday.';
