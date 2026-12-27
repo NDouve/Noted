@@ -213,6 +213,14 @@ const Map<String, (int, String)> _callers = {
     2,
     'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the editor says so and keeps the draft; a sealed box opens no draft (read-only binding)',
   ),
+  'packages/boxes/collection/lib/src/ui/collection_editor.dart|editBox': (
+    2,
+    'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the editor says so and keeps the draft, or offers its text to copy; a sealed box opens no draft (read-only binding)',
+  ),
+  'packages/boxes/collection/lib/src/ui/collection_editor.dart|commit': (
+    2,
+    'CollectionDraft.commit: works out an edit of the data and writes nothing; its editBox is listed above',
+  ),
   'packages/boxes/note/lib/src/note_module.dart|commit': (
     1,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',

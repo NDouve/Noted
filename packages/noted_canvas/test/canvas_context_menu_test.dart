@@ -224,6 +224,28 @@ void main() {
       expect(w.order, ['a', 'b', 'c']);
     });
 
+    testWidgets('a pointer resting on a list that scrolls does not take the highlight from the keyboard', (t) async {
+      await setUpWorld(t, size: const Size(1200, 260));
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      w.c.select('a');
+      await t.pump();
+      await w.shiftF10();
+      await mouse.moveTo(t.getCenter(w.menu));
+      await t.pump();
+      expect(w.focused(), isNull, reason: 'the pointer moved, so it has the highlight');
+      await t.sendKeyEvent(LogicalKeyboardKey.home);
+      final seen = <String?>[];
+      for (var i = 0; i < 4; i++) {
+        await t.pump();
+        await t.pump();
+        seen.add(w.focused());
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      }
+      expect(seen, ['Bring to front', 'Bring forward', 'Focus view', 'Label: None']);
+    });
+
     testWidgets('Pick overlapping box is off with one node at the point', (t) async {
       await setUpWorld(t);
       await w.rightClick(w.at(const Offset(120, 120)));

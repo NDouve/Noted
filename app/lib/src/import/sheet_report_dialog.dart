@@ -7,7 +7,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-/// What one file has that its Sheet box doesn't, a line for each kind.
+/// What one file has that its Sheet box or collection doesn't, a line for each kind.
 typedef SheetImportReport = ({String fileName, List<String> lines});
 
 /// Shows what didn't come over from the imported files.

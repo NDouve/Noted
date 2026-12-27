@@ -21,7 +21,7 @@ import 'support/zip_builder.dart';
 
 SheetData _read(Uint8List bytes) => sheetDataOf(importSheet('book.xlsx', bytes));
 
-ConvertedSheetBox _import(Uint8List bytes, {SheetLimits caps = const SheetLimits()}) =>
+ConvertedBox _import(Uint8List bytes, {SheetLimits caps = const SheetLimits()}) =>
     importSheet('book.xlsx', bytes, caps: caps);
 
 /// The cells of one sheet's `sheetData`.

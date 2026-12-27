@@ -48,6 +48,7 @@ enum ImportChoice {
   asText('As text', _note),
   asTable('As a table', _note),
   asSheet('As a sheet', _sheet),
+  asCollection('As a collection', _collection),
   asImage('As an image', _image),
   pagesAsImages('Pages as images', _image),
   slidesAsImages('Slides as images', _image),
@@ -68,6 +69,7 @@ const String _image = 'noted.image';
 const String _file = 'noted.file';
 const String _flow = 'noted.flow';
 const String _sheet = 'noted.sheet';
+const String _collection = 'noted.collection';
 const String _model = 'noted.model';
 
 /// What this device can render as images.
@@ -107,8 +109,9 @@ final class ImportOption {
 /// box type the page disallows is off with "Not allowed on this page". A CSV
 /// is offered "As a flow" only when [flowHeader] says its header, read before
 /// the dialog, has a name or title and a start or end column. [sheetBox]
-/// adds "As a sheet" to a spreadsheet and a CSV. [modelProblem] is why a model
-/// file can't be read as one.
+/// adds "As a sheet" to a spreadsheet and a CSV, and [collectionBox] "As a
+/// collection" to a CSV. [modelProblem] is why a model file can't be read as
+/// one.
 List<ImportOption> importOptions(
   ImportFormat format,
   ImportCapabilities caps, {
@@ -116,6 +119,7 @@ List<ImportOption> importOptions(
   Set<String> switchedOff = const {},
   bool flowHeader = false,
   bool sheetBox = false,
+  bool collectionBox = false,
   String? modelProblem,
 }) {
   ImportOption opt(ImportChoice c, [String? unavailable]) {
@@ -143,6 +147,7 @@ List<ImportOption> importOptions(
     ImportFormat.csv => [
       opt(ImportChoice.asTable),
       if (sheetBox) opt(ImportChoice.asSheet),
+      if (collectionBox) opt(ImportChoice.asCollection),
       if (flowHeader) opt(ImportChoice.asFlow),
       opt(ImportChoice.asImage, caps.sheetImages ? null : cant('sheets')),
       opt(ImportChoice.asFile),
@@ -170,6 +175,7 @@ bool importAsks(
   Set<String> switchedOff = const {},
   bool flowHeader = false,
   bool sheetBox = false,
+  bool collectionBox = false,
 ]) => importOptions(
   format,
   caps,
@@ -177,4 +183,5 @@ bool importAsks(
   switchedOff: switchedOff,
   flowHeader: flowHeader,
   sheetBox: sheetBox,
+  collectionBox: collectionBox,
 ).any((o) => o.enabled && o.choice != ImportChoice.asFile);
