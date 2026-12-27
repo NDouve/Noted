@@ -45,8 +45,17 @@ void main() {
     final caret = noteSelection(t);
 
     await t.runAsync(() => Directory(binder.path).rename('${w.dir.path}/New'));
+    // What a file pasted at that moment is stored in.
+    final stores = <Object?>{};
+    void watch() {
+      if (!w.nb.current!.readOnly && w.nb.binders.single.path.endsWith('New')) stores.add(w.nb.attachments);
+    }
+
+    w.nb.addListener(watch);
     await w.run(t, w.nb.checkFolders);
+    w.nb.removeListener(watch);
     await pumpFrames(t);
+    expect(stores, {same(w.nb.attachments)}, reason: 'editable before its files go to the new folder');
 
     expect(w.nb.currentId, page);
     expect(w.nb.current, same(controller), reason: 'the page was opened again: its undo is gone');
