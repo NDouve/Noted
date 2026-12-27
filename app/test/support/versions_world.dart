@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
+import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/kept_versions.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
@@ -153,10 +154,11 @@ class VersionsDevice {
   final PageStore Function(Directory) storeFactory;
   final Duration saveDelay;
   final Duration leaveLimit;
-  final Duration backoff;
+  Duration backoff;
   Duration copyRetire;
   List<String> readOnlyRoots = const [];
   RecoveryLock? lock;
+  AiAccessService? access;
   late Notebook nb;
   late String page;
   late String box;
@@ -173,7 +175,8 @@ class VersionsDevice {
   Future<void> start() async {
     nb = Notebook(
       storeFactory(pages),
-      buildModules(),
+      buildModules(aiAccess: access),
+      aiAccess: access,
       saveDelay: saveDelay,
       leaveSaveLimit: leaveLimit,
       backoffFirst: backoff,
@@ -188,6 +191,7 @@ class VersionsDevice {
       readOnlyRoots: readOnlyRoots,
     );
     nb.now = time.now;
+    nb.aiApprover = (_) async => true;
     nb.versionsTimer = time.timer;
     nb.versionsClock = () => time.ms;
     nb.attachmentNotices.listen(notices.add);

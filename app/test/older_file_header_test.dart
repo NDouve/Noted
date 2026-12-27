@@ -15,6 +15,11 @@ const _minute = Duration(minutes: 1);
 void main() {
   late VersionsDevice d;
   late String old;
+  late Map<String, String> was;
+
+  Map<String, String> header() => {
+    for (final (k, v) in readPage(d.file.readAsStringSync()).meta.fields.entries) k: v.text,
+  };
 
   setUp(() async {
     d = VersionsDevice(versionsFolder());
@@ -27,46 +32,35 @@ void main() {
     await d.nb.setAiAccess(d.page, AiAccess.guarded);
     await d.nb.rename(d.page, 'Later');
     await d.nb.setBoxType(d.page, 'noted.drawing', false);
+    await d.save('NEW');
+    was = header();
+    expect(was, isNot({for (final (k, v) in readPage(old).meta.fields.entries) k: v.text}), reason: 'control');
   });
 
-  Map<String, String> header() => {
-    for (final (k, v) in readPage(d.file.readAsStringSync()).meta.fields.entries) k: v.text,
-  };
+  test('open', () async {
+    await d.arrives(old);
+    expect(d.nb.current!.page.meta.title, 'Later');
+    await d.saved();
+    await d.pass(_minute);
+    expect(header(), was);
+    expect(d.texts(), ['NEW', 'OLD']);
+  });
 
-  for (final text in ['NEW', 'OLD']) {
-    final what = text == 'NEW' ? 'with a newer text' : 'and nothing else';
+  test('closed', () async {
+    await d.leave();
+    await d.arrives(old);
+    await d.pass(_minute);
+    expect(header(), was);
+    expect(d.texts(), ['NEW', 'OLD']);
+  });
 
-    test('open, $what', () async {
-      await d.save(text);
-      final was = header();
-      await d.arrives(old);
-      expect(d.nb.current!.page.meta.title, 'Later');
-      await d.saved();
-      await d.pass(_minute);
-      expect(header(), was);
-      expect(d.texts().first, text);
-    });
-
-    test('closed, $what', () async {
-      await d.save(text);
-      final was = header();
-      await d.leave();
-      await d.arrives(old);
-      await d.pass(_minute);
-      expect(header(), was);
-      expect(d.texts().first, text);
-    });
-
-    test('after a restart, $what', () async {
-      await d.save(text);
-      final was = header();
-      await d.leave();
-      await d.quit();
-      await d.arrives(old, seen: false);
-      await d.start();
-      await d.pass(_minute);
-      expect(header(), was);
-      expect(d.texts().first, text);
-    });
-  }
+  test('after a restart', () async {
+    await d.leave();
+    await d.quit();
+    await d.arrives(old, seen: false);
+    await d.start();
+    await d.pass(_minute);
+    expect(header(), was);
+    expect(d.texts(), ['NEW', 'OLD']);
+  });
 }

@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/counting_io.dart';
 import 'support/lost_publish.dart';
 import 'support/real_io.dart';
 import 'support/same_path.dart';
@@ -107,6 +108,55 @@ void main() {
     await d.arrives(old);
     await d.pass(const Duration(seconds: 10));
     expect(d.texts(), ['LAST', 'OLD']);
+  });
+
+  test('what a save without an answer did not write, and Discard threw away, does not come back', () async {
+    d.nb.questioner = (_, _) async => true;
+    loseNextPublish(
+      isAt(d.file.path),
+      Lost.replaced,
+      newer: (_) => newer,
+      then: () => store.failWith = const FileSystemException('The disk is full'),
+    );
+    d.type('LAST');
+    await d.nb.flush();
+    await untilTrue(() => d.nb.trouble.isTrouble, 'the trouble');
+    await d.nb.discardChanges();
+    store.failWith = null;
+    await d.settle();
+    expect(d.shown, ['NEW']);
+    await rest();
+    expect(d.texts(), ['NEW']);
+    expect(d.kept, isNot(contains('LAST')));
+  });
+
+  test('a repair is not tried while changes of the page wait in recovery', () async {
+    final log = IoLog();
+    await countingIo(log, () async {
+      await d.leave();
+      await d.quit();
+      await RecoveryStore(d.recovery).write(
+        folder: d.pages.path,
+        page: readPage(typedInto(newer, d.box, 'KEPT')),
+        baseText: newer,
+        time: DateTime.now(),
+      );
+      // The entry can't be put in the page: it waits.
+      d.backoff = const Duration(hours: 1);
+      log.failChange = (kind, path) => pathKey(path).startsWith(pathKey(d.pages.path));
+      await d.start();
+      await d.leave();
+      expect((await d.nb.pendingRecovery()).entries, isNotEmpty, reason: 'control');
+      await d.arrives(old);
+      final reads = log.ops.length;
+      await d.pass(const Duration(seconds: 10));
+      expect(log.ops.skip(reads).where((o) => o.kind == 'read' && samePath(o.path, d.file.path)), isEmpty);
+      log.failChange = null;
+      d.backoff = const Duration(milliseconds: 50);
+      await d.restart();
+      await rest();
+      expect(d.texts(), containsAll(['KEPT', 'OLD']));
+    });
   });
 
   test('a repair that gives no answer is worked out from the file at the next check', () async {
