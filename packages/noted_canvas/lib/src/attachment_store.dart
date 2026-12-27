@@ -193,7 +193,7 @@ abstract interface class PageFolderAttachmentStore implements VerifyingAttachmen
 }
 
 /// An [AttachmentStore] that knows a folder file's size without reading it (Box
-/// API 0.29). Optional: a module that must check a size before it reads treats
+/// API 0.32). Optional: a module that must check a size before it reads treats
 /// the files of a store without it as unavailable.
 abstract interface class SizedAttachmentStore implements AttachmentStore {
   /// The size in bytes of the folder file [AttachmentStore.read] would return
@@ -201,6 +201,17 @@ abstract interface class SizedAttachmentStore implements AttachmentStore {
   /// or [fileName] is no attachment name. The content is never read, so a file
   /// that turns out to be locked has a size all the same.
   Future<int?> length(String fileName);
+}
+
+/// An [AttachmentStore] that keeps a damaged folder file aside (0132) and can
+/// still say so after the file is gone from its name (Box API 0.33). Optional: a
+/// module that meets a missing file asks, so that one set aside isn't called
+/// still arriving.
+abstract interface class SetAsideAttachmentStore implements AttachmentStore {
+  /// The name of a damaged copy of the folder file [fileName] that is kept (in
+  /// the page's folder, then the recovery folder), or null. Nothing is read or
+  /// changed.
+  Future<String?> damagedCopy(String fileName);
 }
 
 /// Whether a folder file that is not here yet has been asked for (Box API 0.17).

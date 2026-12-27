@@ -3064,9 +3064,12 @@ class PageCanvasState extends State<PageCanvas>
                             // With a tool active, input goes to the tool only.
                             child: IgnorePointer(
                               ignoring: tool != null,
-                              child: Stack(
-                                clipBehavior: Clip.none,
-                                children: _boxHosts(g.child.topLeft, readOnly, fill),
+                              child: CanvasZoomStep(
+                                scale: view.scale,
+                                child: Stack(
+                                  clipBehavior: Clip.none,
+                                  children: _boxHosts(g.child.topLeft, readOnly, fill),
+                                ),
                               ),
                             ),
                           ),

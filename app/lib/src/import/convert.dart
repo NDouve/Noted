@@ -62,7 +62,7 @@ ConvertedNotes convertToNotesNow(ImportFormat format, String name, Uint8List byt
         result = xlsxToBlocks(bytes, limits, name);
       case ImportFormat.csv:
         result = csvToBlocks(bytes, limits, name, delimiter: csvDelimiters(name, bytes).first);
-      case ImportFormat.pdf || ImportFormat.slides || ImportFormat.image || ImportFormat.flow:
+      case ImportFormat.pdf || ImportFormat.slides || ImportFormat.image || ImportFormat.flow || ImportFormat.model:
         throw const ImportException('can’t be imported as text');
     }
     if (result.blocks.isEmpty) throw const ImportException('has no text to import');

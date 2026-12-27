@@ -19,7 +19,6 @@ import 'package:noted/src/save_trouble.dart' show KeptNotice;
 import 'package:noted_box_map/map_model.dart' show MapCodec;
 import 'package:noted_box_map/src/ui/map_box_view.dart';
 import 'package:noted_box_note/noted_box_note.dart';
-import 'package:noted_box_note/src/note_link.dart' show openLink;
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_box_view.dart';
 import 'package:noted_canvas/noted_canvas.dart';

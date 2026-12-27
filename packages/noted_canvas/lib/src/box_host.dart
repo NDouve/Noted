@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
@@ -331,6 +332,8 @@ class _BoxHostState extends State<BoxHost> {
           BoxRecord() => node.snapshotText,
           ForeignNode() => node.text ?? '',
         },
+        // Never for an encrypted box, whatever its header holds (invariant 3).
+        picture: node is BoxRecord && !isEncryptedBox(node) ? node.rawPicture : null,
         label: node is BoxRecord
             ? (widget.disallowedTypes.contains(node.typeId)
                   ? 'Not allowed on this page'
@@ -1123,20 +1126,79 @@ class DashedOutlinePainter extends CustomPainter {
 }
 
 /// A box shown from its saved snapshot because this device can't run it.
-class UnsupportedBoxView extends StatelessWidget {
+class UnsupportedBoxView extends StatefulWidget {
   const UnsupportedBoxView({
     super.key,
     required this.text,
     required this.label,
+    this.picture,
   });
 
   final String text;
   final String label;
 
+  /// The box's picture snapshot as stored ([BoxRecord.rawPicture]), shown instead
+  /// of [text], which then describes it. [text] shows when there is none or it
+  /// can't be shown.
+  final RawJson? picture;
+
+  @override
+  State<UnsupportedBoxView> createState() => _UnsupportedBoxViewState();
+}
+
+// [png], a picture snapshot, decoded no larger than [area] (in screen pixels)
+// needs: its longer side in steps of 64, and never more than it has. A picture
+// of 1 KB can hold a megapixel, and a page many such boxes.
+ImageProvider _sized(Uint8List png, Size area) {
+  final image = MemoryImage(png);
+  // The IHDR's sides, checked by decodeBoxPicture.
+  final d = ByteData.sublistView(png);
+  final width = d.getUint32(16), height = d.getUint32(20);
+  final longer = math.max(width, height);
+  final drawn = longer * math.min(area.width / width, area.height / height);
+  if (drawn >= longer) return image;
+  final side = math.max(1, (drawn / 64).ceil()) * 64;
+  return side >= longer ? image : ResizeImage(image, width: side, height: side, policy: ResizeImagePolicy.fit);
+}
+
+/// The canvas zoom rounded up to a power of two, for a box's content that is
+/// prepared at the size it is drawn at. Only what asks for it is built again,
+/// and only when the step changes, so zooming still rebuilds no box.
+class CanvasZoomStep extends InheritedWidget {
+  CanvasZoomStep({super.key, required double scale, required super.child})
+    : step = scale > 0 && scale.isFinite ? math.pow(2, (math.log(scale) / math.ln2).ceil()).toDouble() : 1;
+
+  final double step;
+
+  /// The step around [context], or 1 outside a canvas.
+  static double of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<CanvasZoomStep>()?.step ?? 1;
+
+  @override
+  bool updateShouldNotify(CanvasZoomStep old) => old.step != step;
+}
+
+class _UnsupportedBoxViewState extends State<UnsupportedBoxView> {
+  // Decoded once for each stored picture, not on every build: moving the box
+  // keeps the stored value.
+  late Uint8List? _png = decodeBoxPicture(widget.picture);
+
+  @override
+  void didUpdateWidget(UnsupportedBoxView old) {
+    super.didUpdateWidget(old);
+    if (widget.picture != old.picture) _png = decodeBoxPicture(widget.picture);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final metrics = NotedMetrics.of(context);
+    final png = _png;
+    final text = Text(
+      widget.text,
+      overflow: TextOverflow.fade,
+      style: theme.textTheme.bodyMedium,
+    );
     return DecoratedBox(
       // The frame (fill and border) comes from the host.
       decoration: BoxDecoration(
@@ -1148,7 +1210,7 @@ class UnsupportedBoxView extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              label,
+              widget.label,
               style: theme.textTheme.labelSmall?.copyWith(
                 fontStyle: FontStyle.italic,
                 color: theme.colorScheme.onSurfaceVariant,
@@ -1156,11 +1218,23 @@ class UnsupportedBoxView extends StatelessWidget {
             ),
             SizedBox(height: metrics.space1),
             Expanded(
-              child: Text(
-                text,
-                overflow: TextOverflow.fade,
-                style: theme.textTheme.bodyMedium,
-              ),
+              child: png == null
+                  ? text
+                  : LayoutBuilder(
+                      builder: (context, constraints) => SizedBox.expand(
+                        child: Image(
+                          image: _sized(
+                            png,
+                            constraints.biggest * MediaQuery.devicePixelRatioOf(context) * CanvasZoomStep.of(context),
+                          ),
+                          fit: BoxFit.contain,
+                          filterQuality: FilterQuality.medium,
+                          gaplessPlayback: true,
+                          semanticLabel: widget.text,
+                          errorBuilder: (_, _, _) => text,
+                        ),
+                      ),
+                    ),
             ),
           ],
         ),

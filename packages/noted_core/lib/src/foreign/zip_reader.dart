@@ -13,13 +13,16 @@ import 'foreign_limits.dart';
 /// inflated in memory, up to the limits, and counted while it inflates, so a
 /// zip bomb stops at the limit. Encrypted, zip64, truncated and inconsistent
 /// archives are refused with an [ImportException].
+///
+/// With `zip64` a small archive in the zip64 form is read too, as some programs
+/// write every file: its zip64 records are used only where a 32-bit field says
+/// so, and must agree with the fields that don't.
 final class ZipReader {
   ZipReader._(this._bytes, this._limits, this._entries, this.entries);
 
   /// Reads the central directory of [bytes].
-  factory ZipReader(Uint8List bytes, ZipLimits limits) {
+  factory ZipReader(Uint8List bytes, ZipLimits limits, {bool zip64 = false}) {
     const bad = ImportException('can’t be read');
-    const zip64 = ImportException('can’t be read');
     if (bytes.length < 22) throw bad;
     final d = ByteData.sublistView(bytes);
     // The end record is in the last 22 + 65,535 bytes.
@@ -33,13 +36,24 @@ final class ZipReader {
       }
     }
     if (eocd < 0) throw bad;
-    if (eocd >= 20 && d.getUint32(eocd - 20, Endian.little) == 0x07064b50) throw zip64;
     final disk = d.getUint16(eocd + 4, Endian.little);
     final cdDisk = d.getUint16(eocd + 6, Endian.little);
-    final count = d.getUint16(eocd + 10, Endian.little);
-    final cdSize = d.getUint32(eocd + 12, Endian.little);
-    final cdOffset = d.getUint32(eocd + 16, Endian.little);
-    if (count == 0xFFFF || cdSize == 0xFFFFFFFF || cdOffset == 0xFFFFFFFF) throw zip64;
+    var count = d.getUint16(eocd + 10, Endian.little);
+    var cdSize = d.getUint32(eocd + 12, Endian.little);
+    var cdOffset = d.getUint32(eocd + 16, Endian.little);
+    if (eocd >= 20 && d.getUint32(eocd - 20, Endian.little) == 0x07064b50) {
+      final wide = zip64 ? _Zip64End.read(d, eocd - 20) : null;
+      if (wide == null) throw bad;
+      // A field that isn't at its highest has to say the same.
+      if (count != 0xFFFF && count != wide.count) throw bad;
+      if (cdSize != 0xFFFFFFFF && cdSize != wide.size) throw bad;
+      if (cdOffset != 0xFFFFFFFF && cdOffset != wide.offset) throw bad;
+      count = wide.count;
+      cdSize = wide.size;
+      cdOffset = wide.offset;
+    } else if (count == 0xFFFF || cdSize == 0xFFFFFFFF || cdOffset == 0xFFFFFFFF) {
+      throw bad;
+    }
     if (disk != 0 || cdDisk != 0) throw bad;
     if (count > limits.entries) throw const ImportException('has too many parts to import');
     if (cdOffset + cdSize > eocd) throw bad;
@@ -52,14 +66,14 @@ final class ZipReader {
       final flags = d.getUint16(p + 8, Endian.little);
       final method = d.getUint16(p + 10, Endian.little);
       final crc = d.getUint32(p + 16, Endian.little);
-      final csize = d.getUint32(p + 20, Endian.little);
-      final usize = d.getUint32(p + 24, Endian.little);
+      var csize = d.getUint32(p + 20, Endian.little);
+      var usize = d.getUint32(p + 24, Endian.little);
       final nameLen = d.getUint16(p + 28, Endian.little);
       final extraLen = d.getUint16(p + 30, Endian.little);
       final commentLen = d.getUint16(p + 32, Endian.little);
       final diskStart = d.getUint16(p + 34, Endian.little);
       final external = d.getUint32(p + 38, Endian.little);
-      final local = d.getUint32(p + 42, Endian.little);
+      var local = d.getUint32(p + 42, Endian.little);
       if (p + 46 + nameLen + extraLen + commentLen > bytes.length) throw bad;
       final rawName = Uint8List.sublistView(bytes, p + 46, p + 46 + nameLen);
       // A name flagged UTF-8 must be valid UTF-8. One that isn't keeps its
@@ -73,7 +87,16 @@ final class ZipReader {
         invalidName = again.length != rawName.length || !_sameBytes(again, rawName);
       }
       final name = utf8.decode(rawName, allowMalformed: true);
-      if (csize == 0xFFFFFFFF || usize == 0xFFFFFFFF || local == 0xFFFFFFFF) throw zip64;
+      if (csize == 0xFFFFFFFF || usize == 0xFFFFFFFF || local == 0xFFFFFFFF) {
+        if (!zip64) throw bad;
+        final wide = _zip64Extra(d, p + 46 + nameLen, extraLen);
+        // Only the values whose field is at its highest are there, in this order.
+        var at = 0;
+        int next() => at < wide.length ? wide[at++] : throw bad;
+        if (usize == 0xFFFFFFFF) usize = next();
+        if (csize == 0xFFFFFFFF) csize = next();
+        if (local == 0xFFFFFFFF) local = next();
+      }
       if (!invalidName) entries[name] = _Entry(flags, method, csize, usize, local, crc);
       listed.add(
         ZipEntryInfo(
@@ -164,6 +187,55 @@ final class ZipReader {
     if (_crc32(inflated) != e.crc) throw bad;
     return inflated;
   }
+}
+
+/// The end record of a zip64 archive.
+final class _Zip64End {
+  const _Zip64End._(this.count, this.size, this.offset);
+
+  final int count;
+  final int size;
+  final int offset;
+
+  /// The record that the locator at [locator] names, or null when either isn't
+  /// well formed, or not of an archive in one piece.
+  static _Zip64End? read(ByteData d, int locator) {
+    final at = _wide(d, locator + 8);
+    if (d.getUint32(locator + 4, Endian.little) != 0 || d.getUint32(locator + 16, Endian.little) != 1) return null;
+    if (at == null || at + 56 > locator || d.getUint32(at, Endian.little) != 0x06064b50) return null;
+    // It ends where the locator begins.
+    if (_wide(d, at + 4) != locator - at - 12) return null;
+    if (d.getUint32(at + 16, Endian.little) != 0 || d.getUint32(at + 20, Endian.little) != 0) return null;
+    final here = _wide(d, at + 24), count = _wide(d, at + 32), size = _wide(d, at + 40), offset = _wide(d, at + 48);
+    if (count == null || here != count || size == null || offset == null || offset + size > at) return null;
+    return _Zip64End._(count, size, offset);
+  }
+}
+
+/// The 64-bit number at [at], or null for one of 4 GiB or more: nothing in an
+/// archive that is read whole is that large.
+int? _wide(ByteData d, int at) =>
+    d.getUint32(at + 4, Endian.little) == 0 ? d.getUint32(at, Endian.little) : null;
+
+/// The numbers in the one zip64 field among the [length] bytes of extra fields
+/// at [from]. Refuses fields that aren't well formed.
+List<int> _zip64Extra(ByteData d, int from, int length) {
+  const bad = ImportException('can’t be read');
+  List<int>? found;
+  final end = from + length;
+  var at = from;
+  while (at + 4 <= end) {
+    final id = d.getUint16(at, Endian.little), size = d.getUint16(at + 2, Endian.little);
+    at += 4;
+    if (at + size > end) throw bad;
+    if (id == 1) {
+      if (found != null) throw bad;
+      found = [for (var i = 0; i + 8 <= size && i < 24; i += 8) _wide(d, at + i) ?? (throw bad)];
+    }
+    at += size;
+  }
+  if (found == null) throw bad;
+  return found;
 }
 
 /// One central-directory entry as the archive states it (nothing is checked

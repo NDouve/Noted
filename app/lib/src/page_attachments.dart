@@ -114,7 +114,12 @@ const String overLimitNotice =
 /// from there until the notebook moves it into place with the recovered
 /// page.
 class PageAttachments extends ChangeNotifier
-    implements PageFolderAttachmentStore, DownloadingAttachmentStore, WorkingCopyStore, SizedAttachmentStore {
+    implements
+        PageFolderAttachmentStore,
+        DownloadingAttachmentStore,
+        WorkingCopyStore,
+        SizedAttachmentStore,
+        SetAsideAttachmentStore {
   PageAttachments({
     required this.pageFolder,
     required this.pageId,
@@ -743,6 +748,23 @@ class PageAttachments extends ChangeNotifier
       first ??= out;
     }
     return first ?? const VerifiedAttachment(AttachmentState.syncing);
+  }
+
+  @override
+  Future<String?> damagedCopy(String fileName) async {
+    if (!isAttachmentFileName(fileName)) return null;
+    for (final d in _places()) {
+      try {
+        if (!await d.exists()) continue;
+        await for (final e in d.list(followLinks: false)) {
+          final n = e.path.split(_sep).last;
+          if (e is File && n.startsWith('$fileName$damagedMarker') && isDamagedCopyName(n)) return n;
+        }
+      } on FileSystemException catch (e) {
+        debugPrint('Looking for a damaged copy of $fileName failed: $e');
+      }
+    }
+    return null;
   }
 
   // Where a folder file is looked for, in order.

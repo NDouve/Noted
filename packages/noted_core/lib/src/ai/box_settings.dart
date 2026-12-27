@@ -715,6 +715,7 @@ BoxRecord rawBoxForCopy(BoxRecord box) {
     data: next,
     dataVersion: box.dataVersion,
     snapshotText: box.snapshotText,
+    picture: box.rawPicture,
     newRev: newId(),
     device: box.device,
     at: box.editedAt,

@@ -15,6 +15,7 @@ void main() {
   late ValueNotifier<bool> sheet;
   late ValueNotifier<bool> plan;
   late ValueNotifier<bool> map;
+  late ValueNotifier<bool> model;
 
   Command cmd(
     String id, {
@@ -38,6 +39,7 @@ void main() {
     sheet = ValueNotifier(false);
     plan = ValueNotifier(false);
     map = ValueNotifier(false);
+    model = ValueNotifier(false);
     const view = {
       'canvas.zoomOut',
       'canvas.zoomReset',
@@ -76,6 +78,8 @@ void main() {
                 ? plan
                 : id.startsWith('noted.map.') && id != 'noted.map.insert'
                 ? map
+                : id.startsWith('noted.model.') && id != 'noted.model.insert'
+                ? model
                 : null,
             readOnly: view.contains(id),
           ),
@@ -90,6 +94,7 @@ void main() {
     sheet.dispose();
     plan.dispose();
     map.dispose();
+    model.dispose();
   });
 
   Future<void> pump(
@@ -274,6 +279,31 @@ void main() {
       await t.pump();
       expect(section, findsNothing);
       expect(shown('noted.map.insert'), isTrue);
+    });
+
+    testWidgets('the Model tab and section come with a model that is in Focus view, and go with it', (t) async {
+      await pump(t, tabbedToolbarLayout);
+      final tab = find.byKey(CommandToolbar.tabKey('model'));
+      expect(tab, findsNothing);
+      model.value = true;
+      await t.pump();
+      expect(tab, findsOneWidget);
+      expect(shown('noted.model.fit'), isTrue);
+      model.value = false;
+      await t.pump();
+      expect(tab, findsNothing);
+
+      await pump(t, contextualToolbarLayout);
+      final section = find.byKey(CommandToolbar.sectionKey('model'));
+      expect(section, findsNothing);
+      model.value = true;
+      await t.pump();
+      expect(section, findsOneWidget);
+      expect((shown('noted.model.fit'), shown('noted.model.insert')), (true, false));
+      model.value = false;
+      await t.pump();
+      expect(section, findsNothing);
+      expect(shown('noted.model.insert'), isTrue);
     });
 
     testWidgets('on a read-only page only View is left', (t) async {

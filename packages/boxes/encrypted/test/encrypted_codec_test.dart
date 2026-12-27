@@ -82,6 +82,17 @@ void main() {
       expect(codec.snapshotText(c), 'Encrypted box');
     });
 
+    test('no picture is ever stored, and one in its header goes with the next write (invariant 3)', () async {
+      final (a, _) = await sealedData(inner: noteInner('x'));
+      expect(codec.snapshotPicture(a), isNull);
+      final box = encryptedRecord('e', a);
+      expect(box.noted.containsKey('picture'), isFalse);
+      final fields = box.fields.set('noted', box.noted.set('picture', RawJson.encode('AAAA')).toRaw());
+      final odd = BoxRecord.tryRead(fields, fields.toRaw())!;
+      expect(odd.picture, 'AAAA');
+      expect(commitBox(odd, codec, a).noted.containsKey('picture'), isFalse);
+    });
+
     test('an AI sees a placeholder', () async {
       final (a, _) = await sealedData(inner: noteInner('x'));
       final exposure = codec.aiExposure(a);
