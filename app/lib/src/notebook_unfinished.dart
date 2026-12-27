@@ -832,9 +832,11 @@ extension NotebookUnfinishedSaves on Notebook {
         u,
         stillRedundant: () => rec.entryHoldsText(entry),
       )) {
-        // Not both: the entry goes again while the file still holds the text.
-        if (_fileHolds(path, u.identity) &&
-            await rec.transaction((tx) => _deleteExactly(rec, tx, entry))) {
+        // Not both: the entry goes again, only while the file holds the text at
+        // the unlink.
+        bool held() => _fileHolds(path, u.identity);
+        if (held() &&
+            await rec.transaction((tx) => _deleteExactly(rec, tx, entry, stillHeld: held))) {
           throw const NotebookException(
             "The unfinished save couldn't be removed, so it was left as it is. Try again in a moment.",
           );
