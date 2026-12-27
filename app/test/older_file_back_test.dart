@@ -148,6 +148,18 @@ void main() {
     await holds(['new']);
   });
 
+  test('put back after a newer version came from another computer: that one stays', () async {
+    final old = await save('old');
+    final codec = modules.codecs.codecFor('noted.note')!;
+    final file = readPage(old);
+    await arrives(
+      writePage(file.replaceNode(commitBox(file.node(box)! as BoxRecord, codec, codec.decode(_doc('theirs'), 1)))),
+    );
+    expect(texts(nb.current!.page), ['theirs'], reason: 'control');
+    await arrives(old);
+    await holds(['theirs', 'old']);
+  });
+
   test('put back after another page was open', () async {
     final id = nb.currentId!;
     final old = await save('old');

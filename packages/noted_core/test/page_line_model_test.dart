@@ -201,9 +201,9 @@ void main() {
             if (_Run(seed, setup, lines: false).run()?.isNotEmpty ?? true) before++;
           }
           // Files that overwrite each other lose text either way (a cloud that
-          // keeps the last): only fewer runs than before may.
+          // keeps the last), but in fewer runs than before.
           printOnFailure('runs that lost text: $lost, before $before');
-          expect(lost, lessThanOrEqualTo(before));
+          expect(lost, lessThan(before));
           // ignore: avoid_print
           if (const bool.fromEnvironment('LINE_COUNTS')) print('$name $type $twice: $lost of $_seeds, before $before');
         });

@@ -156,6 +156,15 @@ void main() {
       ]);
     });
 
+    test('recordLostEdits: an edit that is there under another revision records nothing', () {
+      final base = pageOf([para(['0'], rev: '0')]);
+      final mine = pageOf([edited(boxOf(base), ['x'], rev: 'm')]);
+      for (final (text, versions) in [('x', 1), ('q', 2)]) {
+        final now = pageOf([para([text], rev: 'n')]);
+        expect(texts(recordLostEdits(base, mine, mine, now, at: 9).page), hasLength(versions), reason: text);
+      }
+    });
+
     test('settledInFile: a box settled offline is the one the file learned something of', () {
       final other = para(['q'], rev: 'q');
       final theirs = pageOf([over(over(x, y), other)]);
