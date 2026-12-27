@@ -67,6 +67,10 @@ final class PageLine {
   final Map<String, String> _behind = {};
   final Set<String> _lacked = {};
 
+  // By box id, the oldest first: versions held here that are nowhere else any
+  // more ([setAside]). No rule reads it: it says nothing about any order.
+  final Map<String, List<_Version>> _aside = {};
+
   NotedPage? _newest;
   int _savedAt = 0;
 
@@ -75,6 +79,16 @@ final class PageLine {
 
   /// When this device last saved the page.
   int get savedAt => _savedAt;
+
+  /// The versions this device held that are neither on the page, nor recorded in a
+  /// box of it, nor known to come before what is there: a recorded one that went
+  /// with an arriving file, one the file replaced with another it wasn't made
+  /// from. Kept so that no text goes without a trace, within the same limits; no
+  /// merge reads them. By box, the oldest first.
+  List<SetAsideVersion> get setAside => List.unmodifiable([
+    for (final MapEntry(key: id, value: list) in _aside.entries)
+      for (final x in list) SetAsideVersion._(id, x),
+  ]);
 
   /// Whether the page's last save here is longer ago than [keepFor] at [now].
   bool expired(int now) => now - _savedAt > keepFor.inMilliseconds;
@@ -106,6 +120,7 @@ final class PageLine {
     final before = _newest;
     if (before == null) return false;
     final theirs = merge.theirs;
+    final held = _held([before, merge.mine]);
     // A box on screen that isn't made from the newest version here: the file it
     // is in was taken without telling this line.
     var newest = before;
@@ -116,6 +131,7 @@ final class PageLine {
       newest = newest.replaceNode(m);
       _take(m.id, _Version.of(m)!, at);
     }
+    _holdLines(held);
     // Without what is typed and not saved.
     final page = _sameNodes(merge.mine, newest)
         ? merge.page
@@ -151,7 +167,7 @@ final class PageLine {
     }
     _behind.clear();
     _lacked.clear();
-    return _settle(page, at) || forgot;
+    return _settle(page, at, held) || forgot;
   }
 
   // [v] was taken from the file: the newest one here joins the versions before it
@@ -377,6 +393,7 @@ final class PageLine {
   /// What is on screen always comes from the newest version here. Returns what
   /// [took] does.
   bool saved(NotedPage? base, NotedPage page, {required int at}) {
+    final held = _held([?_newest]);
     var forgot = false;
     for (final n in page.nodes) {
       if (n is BoxRecord) forgot = _saveBox(n, base?.node(n.id), _newest?.node(n.id), at) || forgot;
@@ -386,7 +403,7 @@ final class PageLine {
     _savedAt = at;
     _behind.clear();
     _lacked.clear();
-    return _settle(page, at) || forgot;
+    return _settle(page, at, held) || forgot;
   }
 
   // [n] was saved over [b]; [was] is the box in its newest version until now.
@@ -430,6 +447,7 @@ final class PageLine {
         if (!isNewest(id)) id,
     };
     if (late.isEmpty && _behind.isEmpty && _lacked.isEmpty) return saved(from, to, at: at);
+    final held = _held([newest]);
     var page = newest.withMeta(mergePage(from, newest, to, CodecRegistry(), theirsTime: at).page.meta);
     var forgot = false;
     for (final n in to.nodes) {
@@ -457,15 +475,76 @@ final class PageLine {
     // Not [to]: the repair has yet to take it in, as a file with something new.
     _see(from);
     _savedAt = at;
-    return _settle(page, at) || forgot;
+    return _settle(page, at, held) || forgot;
   }
 
   // ---------------------------------------------------------------------------
   // What is kept.
 
-  // [page] is the page in its newest versions now. Whether bytes went that may
-  // not stay: those of a box deleted, or of one encrypted since.
-  bool _settle(NotedPage page, int at) {
+  // The versions held here, by box id and key: those of the lines, and those
+  // recorded in the boxes of [pages].
+  Map<String, Map<String, _Version>> _held(List<NotedPage> pages) {
+    final held = <String, Map<String, _Version>>{};
+    for (final p in pages) {
+      for (final n in p.nodes) {
+        if (n is! BoxRecord) continue;
+        for (final r in _boxesIn(n)) {
+          final v = _Version.any(r);
+          (held[n.id] ??= {})[v.key] = v;
+        }
+      }
+    }
+    _holdLines(held);
+    return held;
+  }
+
+  void _holdLines(Map<String, Map<String, _Version>> held) {
+    for (final MapEntry(key: id, value: line) in _lines.entries) {
+      for (final x in [...line.past, ?line.now]) {
+        if (x.node != null) (held[id] ??= {})[x.key] = x;
+      }
+    }
+  }
+
+  // Sets aside what is left of [held] now that the lines are up to date and [page]
+  // is the page. Whether bytes went that may not stay, as in [_settle].
+  bool _putAside(NotedPage page, Map<String, Map<String, _Version>> held, int at) {
+    var forgot = false;
+    for (final id in {..._aside.keys, ...held.keys}) {
+      final box = page.node(id), line = _lines[id];
+      final had = _aside.remove(id) ?? const <_Version>[];
+      final there = {
+        if (box is BoxRecord) ...{
+          _Version.any(box).key,
+          for (final r in _boxesIn(box)) _Version.any(r).key,
+        },
+        for (final x in line?.past ?? const <_Version>[])
+          if (x.node != null) x.key,
+      };
+      // Deleted, sealed or without a revision: as the line, nothing stays.
+      if (box is! BoxRecord || line?.now == null) {
+        forgot = forgot || had.isNotEmpty || (held[id]?.keys.any((k) => !there.contains(k)) ?? false);
+        continue;
+      }
+      final list = <_Version>[];
+      for (final x in [...had, ...?held[id]?.values]) {
+        // Its bytes went with the line's.
+        if (x.node == null || !there.add(x.key)) continue;
+        if (isEncryptedBox(box) && !isEncryptedBox(x.node!)) {
+          forgot = true;
+          continue;
+        }
+        list.add(x.setAsideAt(x.replacedAt == 0 ? at : x.replacedAt));
+      }
+      if (list.isNotEmpty) _aside[id] = list;
+    }
+    return forgot;
+  }
+
+  // [page] is the page in its newest versions now; [held] is what was held before.
+  // Whether bytes went that may not stay: those of a box deleted, or of one
+  // encrypted since.
+  bool _settle(NotedPage page, int at, Map<String, Map<String, _Version>> held) {
     _newest = page;
     var forgot = false;
     for (final MapEntry(key: id, value: line) in _lines.entries) {
@@ -485,6 +564,7 @@ final class PageLine {
         forgot = true;
       }
     }
+    forgot = _putAside(page, held, at) || forgot;
     prune(at);
     return forgot;
   }
@@ -502,26 +582,36 @@ final class PageLine {
       held.addAll(past.where((x) => x.node != null));
     }
     _lines.removeWhere((_, line) => line.now == null && line.past.isEmpty);
+    // Those set aside have their own count, and go before any of a line's.
+    final aside = <_Version>[];
+    for (final MapEntry(key: id, value: list) in _aside.entries) {
+      final kept = _byAge(list.where((x) => x.replacedAt >= oldest));
+      _aside[id] = kept.sublist(kept.length > bytesLimit ? kept.length - bytesLimit : 0);
+      aside.addAll(_aside[id]!);
+    }
     var bytes = 0;
-    for (final x in held) {
+    for (final x in [...held, ...aside]) {
       bytes += x.bytes;
     }
-    if (bytes > pageBytesLimit) {
-      final order = [for (final (i, x) in held.indexed) (i, x)]
-        ..sort((a, b) {
-          final c = a.$2.replacedAt.compareTo(b.$2.replacedAt);
-          return c != 0 ? c : a.$1.compareTo(b.$1);
-        });
-      for (final (_, x) in order) {
-        if (bytes <= pageBytesLimit) break;
-        bytes -= x.bytes;
-        x.node = null;
-      }
+    for (final x in [..._byAge(aside), ..._byAge(held)]) {
+      if (bytes <= pageBytesLimit) break;
+      bytes -= x.bytes;
+      x.node = null;
     }
+    _aside.removeWhere((_, list) => (list..removeWhere((x) => x.node == null)).isEmpty);
     while (_seen.length > seenLimit) {
       _seen.remove(_seen.first);
     }
   }
+
+  // The oldest first; of one time, in the order given.
+  static List<_Version> _byAge(Iterable<_Version> versions) =>
+      ([for (final (i, x) in versions.indexed) (i, x)]..sort((a, b) {
+            final c = a.$2.replacedAt.compareTo(b.$2.replacedAt);
+            return c != 0 ? c : a.$1.compareTo(b.$1);
+          }))
+          .map((e) => e.$2)
+          .toList();
 
   void _see(NotedPage file) {
     for (final h in _hashesOf(file)) {
@@ -564,6 +654,20 @@ final class PageLine {
       'seen': [..._seen],
       if (_behind.isNotEmpty) 'behind': {..._behind},
       if (_lacked.isNotEmpty) 'lacked': [..._lacked],
+      if (_aside.isNotEmpty)
+        'aside': {
+          for (final MapEntry(key: id, value: list) in _aside.entries)
+            id: [
+              for (final x in list)
+                {
+                  'rev': x.rev,
+                  'hash': x.hash,
+                  'at': ?x.editedAt,
+                  'replaced': x.replacedAt,
+                  'node': x.node!.toRaw().text,
+                },
+            ],
+        },
     };
   }
 
@@ -592,6 +696,14 @@ final class PageLine {
       line._seen.addAll((o['seen']! as List<Object?>).cast<String>());
       line._behind.addAll((o['behind'] as Map<String, Object?>? ?? const {}).cast<String, String>());
       line._lacked.addAll((o['lacked'] as List<Object?>? ?? const []).cast<String>());
+      for (final MapEntry(key: id, :value) in (o['aside'] as Map<String, Object?>? ?? const {}).entries) {
+        final list = line._aside[id] = [];
+        for (final p in value! as List<Object?>) {
+          final x = _Version._readAside(p! as Map<String, Object?>);
+          if (x == null || list.any((y) => y.key == x.key)) return null;
+          list.add(x);
+        }
+      }
       return line;
     } on Object {
       // Any shape a damaged file can have: nothing is known then.
@@ -757,6 +869,25 @@ final class LineMerge {
   bool get differs => writePage(page) != writePage(theirs);
 }
 
+/// A version of a box that [PageLine.setAside] keeps.
+final class SetAsideVersion {
+  SetAsideVersion._(this.boxId, _Version x) : node = x.node!, replacedAt = x.replacedAt;
+
+  final String boxId;
+
+  /// The version as stored, without what was recorded in it.
+  final BoxRecord node;
+
+  /// When it was replaced on the page, in ms since the epoch.
+  final int replacedAt;
+
+  String? get rev => node.rev;
+
+  /// When and on which device it was written.
+  int? get editedAt => node.editedAt;
+  String? get device => node.device;
+}
+
 // One version of a box.
 final class _Version {
   _Version(this.rev, this.hash, this.ancestor, this.editedAt, this.node, this.replacedAt);
@@ -767,6 +898,19 @@ final class _Version {
     if (rev == null || b.isSealed) return null;
     return _Version(rev, contentHash(b), b.ancestorRev, b.editedAt, b, 0);
   }
+
+  // Of any box, also one [of] has no version for: to tell what is set aside apart,
+  // never for a line.
+  static _Version any(BoxRecord b) => _Version(b.rev ?? '', contentHash(b), b.ancestorRev, b.editedAt, b, 0);
+
+  static _Version? _readAside(Map<String, Object?> o) {
+    final node = readNode(RawJson.parse(o['node']! as String), fallbackId: '');
+    if (node is! BoxRecord) return null;
+    final v = any(node);
+    return v.rev == o['rev'] && v.hash == o['hash'] ? (v..replacedAt = o['replaced']! as int) : null;
+  }
+
+  _Version setAsideAt(int at) => _Version(rev, hash, ancestor, editedAt, node!.withoutConflicts(), at);
 
   static _Version? _read(Map<String, Object?> o, String id) {
     final rev = o['rev']! as String, hash = o['hash']! as String;

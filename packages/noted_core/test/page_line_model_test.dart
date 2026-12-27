@@ -6,12 +6,16 @@
 // PageLine: they type, get each other's files late or in the wrong order, get
 // older files back, settle conflicts and write to the page while it is closed.
 // Once nobody does anything they all hold one page, and PageLine loses no text
-// that today's merge of the same three pages keeps.
+// that today's merge of the same three pages keeps. Text no page holds any more
+// is in the line of a device, or set aside there, and what is set aside changes
+// no merge.
 
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/merge/merge_rules.dart' as rules;
 
 import 'support/line_support.dart';
 
@@ -55,7 +59,7 @@ class _Run {
 
   void save(_Open d) {
     if (writePage(d.page) == writePage(d.file)) return;
-    d.line.saved(d.file, d.page, at: clock * minute);
+    _change(d, () => d.line.saved(d.file, d.page, at: clock * minute));
     d.file = d.page = reread(d.page);
     files.add(d.file);
   }
@@ -81,6 +85,23 @@ class _Run {
         ? line.repair(file, codecs, fileTime: 7)!
         : line.merge(d.file, d.page, file, codecs, theirsTime: 7);
     expect(m.lost, isNull, reason: '$seed ${log.join('\n')}\n$before');
+    // The same without what is set aside, and with the very versions merged set
+    // aside too.
+    final others = line.newest == null
+        ? const <PageLine>[]
+        : [
+            if (line.setAside.isNotEmpty) _with(line, const []),
+            _with(line, {for (final p in [file, d.page, d.file]) boxOf(p).withoutConflicts()}),
+          ];
+    for (final other in others) {
+      final same = closed
+          ? other.repair(file, codecs, fileTime: 7)!
+          : other.merge(d.file, d.page, file, codecs, theirsTime: 7);
+      expect(writePage(same.page), writePage(m.page), reason: '$seed $before');
+      expect(same.conflictedIds, m.conflictedIds);
+      expect(same.lost, isNull);
+      other.took(same, at: clock * minute, written: closed);
+    }
     log.add('$before => ${show(m.page)}');
     final got = _all(m.page), today = _all(plain);
     final gone = {
@@ -90,7 +111,10 @@ class _Run {
     };
     gone.removeAll(dropped);
     if (gone.isNotEmpty) lostHere.add('$gone: ${log.last}');
-    line.took(m, at: clock * minute, written: closed);
+    _change(d, () => line.took(m, at: clock * minute, written: closed));
+    for (final other in others) {
+      expect(jsonEncode(_bareJson(other)), jsonEncode(_bareJson(line)), reason: '$seed $before');
+    }
     d.file = file;
     d.page = m.page;
     if (closed) {
@@ -100,12 +124,62 @@ class _Run {
     }
   }
 
+  // The versions [line] holds besides its page's, as text by version, and how
+  // many of them are the line's and how many set aside.
+  static (Map<String, Set<String>>, int, int) _kept(PageLine line) {
+    final past = [
+      for (final x in (((line.toJson()?['boxes'] as Map?)?['b'] as Map?)?['past'] as List?) ?? const [])
+        if ((x as Map)['node'] case final String node) readNode(RawJson.parse(node), fallbackId: '') as BoxRecord,
+    ];
+    final aside = [for (final x in line.setAside) x.node];
+    return ({for (final b in [...past, ...aside]) '${b.rev} ${b.data!.text}': linesOf(b).toSet()}, past.length, aside.length);
+  }
+
   // The text the devices still hold in their lines.
-  Set<String> held() => {
-    for (final d in devices)
-      for (final x in (((d.line.toJson()?['boxes'] as Map?)?['b'] as Map?)?['past'] as List?) ?? const [])
-        if ((x as Map)['node'] case final String node) ...linesOf(readNode(RawJson.parse(node), fallbackId: '') as BoxRecord),
-  };
+  Set<String> held() => {for (final d in devices) for (final t in _kept(d.line).$1.values) ...t};
+
+  // Text of versions that went because the box had as many as are kept.
+  final byLimit = <String>{};
+
+  // Does [change] to [d]'s line. A version kept there leaves only for the page
+  // or for the limit.
+  void _change(_Open d, void Function() change) {
+    final (before, _, _) = _kept(d.line);
+    change();
+    final (after, past, aside) = _kept(d.line);
+    final page = d.line.newest;
+    final onPage = {
+      if (page != null)
+        for (final b in [
+          boxOf(page),
+          for (final c in boxOf(page).conflicts)
+            if (c.node case final node?) readNode(node, fallbackId: '') as BoxRecord,
+        ])
+          '${b.rev} ${b.data!.text}',
+    };
+    for (final MapEntry(key: k, value: t) in before.entries) {
+      if (after.containsKey(k) || onPage.contains(k)) continue;
+      expect([past, aside], contains(PageLine.bytesLimit), reason: 'seed $seed: $k left ${d.name}:\n${log.join('\n')}');
+      byLimit.addAll(t);
+    }
+  }
+
+  // [line] with [aside] set aside in place of what is.
+  static PageLine _with(PageLine line, Iterable<BoxRecord> aside) => PageLine.tryRead({
+    ..._bareJson(line)!,
+    'aside': {
+      'b': [
+        for (final (rev, data) in {for (final b in aside) (b.rev, b.data!.text)})
+          {
+            'rev': rev,
+            'hash': rules.contentHash(aside.firstWhere((b) => b.rev == rev && b.data!.text == data)),
+            'replaced': 1,
+            'node': aside.firstWhere((b) => b.rev == rev && b.data!.text == data).toRaw().text,
+          },
+      ],
+    },
+  })!;
+  static Map<String, Object?>? _bareJson(PageLine line) => line.toJson()?..remove('aside');
 
   // The text lost at the end, or null when the devices never came to rest.
   Set<String>? run() {
@@ -146,7 +220,7 @@ class _Run {
           final from = files[r.nextInt(files.length)];
           final to = reread(from.replaceNode(edit(boxOf(from), d.skew)));
           log.add('${d.name} writes ${show(to)} from ${show(from)}');
-          if (lines) d.line.wrote(from, to, at: clock * minute);
+          if (lines) _change(d, () => d.line.wrote(from, to, at: clock * minute));
           files.add(to);
           take(d, to);
       }
@@ -198,25 +272,24 @@ void main() {
           final setup = (
             devices: devices, putBack: putBack, closed: closed, settles: settles, twice: twice, skew: skew, type: type, //
           );
-          var lost = 0, before = 0, untraced = 0;
+          var lost = 0, before = 0, byLimit = 0;
           for (var seed = 0; seed < _seeds; seed++) {
             final run = _Run(seed, setup, lines: true);
             final gone = run.run();
             expect(gone, isNotNull, reason: 'seed $seed never came to rest:\n${run.log.join('\n')}');
             expect(run.lostHere, isEmpty, reason: 'seed $seed:\n${run.log.join('\n')}');
             if (gone!.isNotEmpty) lost++;
-            if (gone.difference(run.held()).isNotEmpty) untraced++;
+            final untraced = gone.difference(run.held());
+            if (untraced.isNotEmpty) byLimit++;
+            expect(untraced.difference(run.byLimit), isEmpty, reason: 'seed $seed, without a trace:\n${run.log.join('\n')}');
             if (_Run(seed, setup, lines: false).run()?.isNotEmpty ?? true) before++;
           }
           // Files that overwrite each other lose text either way (a cloud that
           // keeps the last), but in fewer runs than before.
           printOnFailure('runs that lost text: $lost, before $before');
           expect(lost, lessThan(before));
-          // Without a trace: in no line either. Only counted: a version recorded in a
-          // box doesn't join the line when a file without the record is taken, so
-          // it goes as it does today.
           // ignore: avoid_print
-          if (const bool.fromEnvironment('LINE_COUNTS')) print('$name $type $twice: $lost of $_seeds, before $before, without a trace $untraced');
+          if (const bool.fromEnvironment('LINE_COUNTS')) print('$name $type $twice: $lost of $_seeds, before $before, by the limits $byLimit');
         });
       }
     }
