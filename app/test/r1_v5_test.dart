@@ -1344,6 +1344,56 @@ void main() {
       expect(textOf(w.pageFile(id)).contains(x) || files.any((f) => textOf(f).contains(x)), isTrue, reason: 'X was not lost');
     });
 
+    // 0156: a page changed outside drops the superseded mark, and the entry waits to be
+    // settled. It is not another window's, so the open page's next failed save is kept.
+    Future<void> failedSaveIsKept(Notebook nb, String id, String x) async {
+      final before = textOf(w.recFiles().single);
+      expect(before, contains(x));
+      expect(nb.supersededCountForTest, 1);
+      // Another device's version of the page, absorbed by the open page.
+      final p = readPage(textOf(w.pageFile(id)));
+      w.pageFile(id).writeAsStringSync(writePage(p.removeNode(x)));
+      await nb.checkFile(w.pageFile(id).path);
+      expect(nb.supersededCountForTest, 0, reason: 'the mark is dropped');
+      final store = w.storeFor(w.pages)..failWith = accessDenied(); // the page file can't be written
+      final had = {for (final n in nb.current!.page.nodes) n.id};
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      final y = nb.current!.page.nodes.map((n) => n.id).firstWhere((n) => !had.contains(n));
+      await nb.flush();
+      expect(w.recFiles().where((f) => textOf(f).contains(y)), hasLength(1), reason: 'the new edit is kept: ${nb.trouble.reason}');
+      expect(nb.trouble.kind, isNot(TroubleKind.recoveryFailing));
+      expect(w.recFiles().where((f) => textOf(f).contains(x) && !textOf(f).contains(y)), hasLength(1), reason: 'the settle entry is passed over, not replaced');
+      store.failWith = null;
+      w.crash(nb);
+      final again = w.make();
+      await again.load();
+      await again.checkFolders();
+      expect(textOf(w.pageFile(id)), contains(y), reason: 'and lands after a restart');
+    }
+
+    test('a failed save after a check of the file dropped the superseded mark is kept in recovery', () async {
+      final (nb, id, x) = await keptEdit();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      nb.recoveryStoreForTest!.hook = null; // recovery works from here on
+      await failedSaveIsKept(nb, id, x);
+    });
+
+    test('the same after the page was closed and opened again with its superseded entry', () async {
+      final (nb, id, x) = await keptEdit();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      await nb.createPage();
+      await nb.open(id);
+      expect(nb.trouble.kind, isNot(TroubleKind.preview), reason: 'the page opens editable');
+      nb.recoveryStoreForTest!.hook = null;
+      await failedSaveIsKept(nb, id, x);
+    });
+
     test('no recovery lock at the delete: the entry stays and is not marked landed', () async {
       final lock = _LostLock(File('${w.root.path}/app/recovery.lock'))..acquireSync(tries: 1);
       addTearDown(lock.releaseForTest);

@@ -17956,8 +17956,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (seq <= session.newestWritten) return KeepOutcome.dropped;
     // An AI-origin entry (held or pending) is never this window's to refuse
     // over: it is neither replaced nor deleted here, and the user's own keep
-    // goes on beside it.
-    final foreign = entries.where((e) => e.ai == null && !session.own.containsKey(e.gen) && _waitingEntry(rec, e));
+    // goes on beside it. Nor is a settle entry (a superseded mark dropped because
+    // the page changed outside): its text was in the page file, and the write
+    // below passes its slot over.
+    final foreign = entries.where(
+      (e) => e.ai == null && !session.own.containsKey(e.gen) && !_landedText.containsKey(e.gen) && _waitingEntry(rec, e),
+    );
     if (foreign.isNotEmpty) {
       // Only reachable after the lock was taken late: never replaced.
       return const KeepOutcome(
