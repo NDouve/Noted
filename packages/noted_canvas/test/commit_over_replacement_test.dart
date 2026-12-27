@@ -267,6 +267,14 @@ void main() {
   });
 
   group('editBox with data made from the box as it was before', () {
+    // Byte for byte, with a revision of its own made from the edit undone (0315).
+    void expectBack(BoxRecord theirs) {
+      final now = live();
+      expect(now.rev, isNot(theirs.rev));
+      expect(now.baseRev, isNotNull);
+      expect(now.toRaw(), theirs.withLayoutRestored(theirs.rawLayout, rev: now.rev, baseRev: now.baseRev).toRaw());
+    }
+
     BoxRecord? edit(String before, String data) => c.editBox(_id, data, undo: _SetText(before));
 
     testWidgets('a replacement of the same frame: both are kept, with one undo step', (t) async {
@@ -305,7 +313,7 @@ void main() {
       await t.pumpAndSettle();
       holdsBoth(c.page, 'one typed', theirs);
       c.undo();
-      expect(live().toRaw(), theirs.toRaw());
+      expectBack(theirs);
     });
 
     testWidgets('a write by whoever then edits, in one frame, is no conflict', (t) async {
@@ -333,7 +341,7 @@ void main() {
       edit('one', 'one typed');
       await t.pumpAndSettle();
       c.undo();
-      expect(live().toRaw(), theirs.toRaw());
+      expectBack(theirs);
       c.redo();
       holdsBoth(c.page, 'one typed', theirs);
     });

@@ -19,7 +19,7 @@ void main() {
   final page = pageOf([over(x, y)]);
 
   group('settling', () {
-    test('each choice gives a new revision made from the later of the two, and as late', () {
+    test('each choice gives a new revision made from the version kept, as late as the later of the two', () {
       for (final (name, settle, text) in [
         ('keepMine', keepMine, 'x'),
         ('keepOther', keepOther, 'y'),
@@ -28,7 +28,7 @@ void main() {
         final b = boxOf(settle(page, 'b'));
         expect(linesOf(b), [text], reason: name);
         expect(b.rev, isNot(anyOf('x', 'y')), reason: name);
-        expect((b.baseRev, b.editedAt), ('y', 2), reason: name);
+        expect((b.baseRev, b.editedAt), (text, 2), reason: name);
         expect(boxOf(settle(reread(page), 'b')).rev, b.rev, reason: '$name, on another device');
       }
       final copy = placeBoth(page, 'b').nodes.last as BoxRecord;
@@ -350,7 +350,9 @@ void main() {
 
     test('the re-check of a merged copy (0183): the chosen version holds it', () {
       expect(consumedCopyHeld(chosen, copy, topOfChain: true), isNull);
-      expect(consumedCopyHeld(keepMine(page, 'b'), copy, topOfChain: true), isNull, reason: 'it was not chosen');
+      expect(consumedCopyHeld(keepMine(page, 'b'), copy, topOfChain: true), isNotNull, reason: 'it was not chosen');
+      expect(consumedCopyHeld(placeBoth(page, 'b'), copy, topOfChain: true), isNull, reason: 'in the box beside it');
+      expect(consumedCopyHeld(pageOf([boxOf(placeBoth(page, 'b'))]), copy, topOfChain: true), isNotNull, reason: 'that box is gone');
       expect(consumedCopyHeld(pageOf([x]), copy, topOfChain: true), isNotNull, reason: 'control');
     });
 
@@ -411,10 +413,10 @@ void main() {
       expect(other.rev, isNot(one.rev), reason: 'its text is in another order');
       expect((one.baseRev, other.baseRev), ('rb', 'rb'), reason: 'the later, whichever side it is on');
       for (final m in [one, other]) {
-        for (final parent in [a, b]) {
-          // Its two parents are both held in it, one named and one by its hash.
-          expect(consumedCopyHeld(pageOf([m]), parent, topOfChain: true), isNull);
-        }
+        // The one it names. By its revision alone the other can't be told from one
+        // a choice was made against.
+        expect(consumedCopyHeld(pageOf([m]), b, topOfChain: true), isNull);
+        expect(consumedCopyHeld(pageOf([m]), a, topOfChain: true), isNotNull);
         expect(consumedCopyHeld(pageOf([m]), pageOf([p(['q'], 'rq')]), topOfChain: true), isNotNull, reason: 'control');
       }
     });

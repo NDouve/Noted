@@ -798,7 +798,10 @@ String? consumedCopyHeld(
     // The same content under another revision: a version chosen in a conflict.
     final same = sameBoxContent(d, c);
     final end = d.id == c.id ? ownEnds[c.id] : null;
-    final derived = _derivedFrom(d, c) || (end != null && d.rev == end.rev && sameBoxContent(d, end));
+    // By its base alone: a box settled against [c] says so in its revision, but
+    // doesn't hold it.
+    final edited = d.ancestorRev == c.rev && _derivedFrom(d, c);
+    final derived = edited || (end != null && d.rev == end.rev && sameBoxContent(d, end));
     return same || derived || _records(d, c) || _onlyDerivedText(d, c, codecs, onDisk, copy, asVersion: true);
   }
 

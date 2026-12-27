@@ -267,17 +267,18 @@ BoxRecord? _otherAs(BoxConflict c, String boxId) {
 // another device sees the choice as a change and not as an older file. The
 // revision ([mergedRev]) and the stamps follow from the version kept ([from]) and
 // the one [dropped]: the same choice made on two devices is one version, byte for
-// byte, whichever of the two each showed. The later of them is its base, and it is
-// as late as that one, or a device that never saw the choice made would take it
-// for something older than what it has. A sealed box, one without a revision and a
-// settled deletion keep theirs.
+// byte, whichever of the two each showed. The version kept is its base: one that
+// was dropped isn't in it ([consumedCopyHeld]). It is as late as the later of
+// them, or a device that never saw the choice made would take it for something
+// older than what it has. A sealed box, one without a revision and a settled
+// deletion keep theirs.
 BoxRecord _settledRev(BoxRecord box, BoxConflict c, BoxRecord kept, {required BoxRecord from, required CanvasNode? dropped}) {
   if (c.deleted || kept.isSealed || box.rev == null || kept.rev == null) return kept;
   final other = dropped is BoxRecord ? dropped : null;
   return withStamps(
     kept,
     rev: mergedRev(from.rev, other?.rev ?? hash128(dropped?.toRaw().text ?? ''), contentHash(kept)),
-    baseRev: other?.rev == null ? box.rev : laterOf(from, other!).rev,
+    baseRev: from.rev,
     device: from.device,
     at: laterTime(from.editedAt, other?.editedAt),
   );
