@@ -377,7 +377,10 @@ void main() {
     await s.w.close(t);
   });
 
-  testWidgets('the encrypted box, after its passphrase dialog, gets what is typed next', (t) async {
+  // A new note left empty goes as the dialog takes its focus: the user hasn't
+  // gone on.
+  for (final from in ['a note', 'a new note left empty']) {
+  testWidgets('the encrypted box, after its passphrase dialog from $from, gets what is typed next', (t) async {
     late final ShellWorld w;
     final access = EncryptedAccessService(
       currentPageId: () => w.nb.currentId,
@@ -399,16 +402,23 @@ void main() {
     await pumpFrames(t);
     final c = w.nb.current!;
     Set<String?> ids() => {for (final n in c.page.nodes) n.id};
-    final before = ids();
+    String? empty;
+    if (from != 'a note') {
+      empty = c.createBoxAt(const Bounds(400, 300, 360, 40)).id;
+      await pumpFrames(t);
+      expect(c.editingId, empty);
+    }
+    final before = ids()..remove(empty);
     unawaited(w.canvas(t).commands.invoke('noted.encrypted.insert'));
     final first = find.byKey(const ValueKey('enc-passphrase'));
-    for (var i = 0; i < 40 && first.evaluate().isEmpty; i++) {
+    // The key is derived in an isolate: a loaded machine takes its time.
+    for (var i = 0; i < 400 && first.evaluate().isEmpty; i++) {
       await pumpFrames(t, 2);
     }
     await t.enterText(first, 'correct horse battery');
     await t.enterText(find.byKey(const ValueKey('enc-passphrase-confirm')), 'correct horse battery');
     await t.tap(find.byKey(const ValueKey('enc-ok')));
-    for (var i = 0; i < 40 && ids().length == before.length; i++) {
+    for (var i = 0; i < 400 && ids().difference(before).difference({empty}).isEmpty; i++) {
       await pumpFrames(t, 2);
     }
     await pumpFrames(t);
@@ -425,6 +435,7 @@ void main() {
     access.dispose();
     await w.close(t);
   });
+  }
 
   testWidgets('a page that turns read-only while an insert waits gets nothing', (t) async {
     final s = await _open(t);
