@@ -35,6 +35,18 @@ void openDraft(CanvasController c, VoidCallback write, {String? boxId}) {
   c.addEditorCommit(commit, boxId: boxId);
 }
 
+// Undoes the last edit of [c] when the first recovery write starts: the page it
+// writes was taken before that.
+void undoInKeep(Notebook nb, CanvasController c) {
+  final store = nb.recoveryStoreForTest!, make = store.timerFactory;
+  store.timerFactory = (limit, over) {
+    store.timerFactory = make;
+    expect(c.readOnly, isFalse);
+    c.undo();
+    return make(limit, over);
+  };
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -243,19 +255,9 @@ void main() {
         await nb.flush();
         final was = pageFile().readAsStringSync();
         c.delete(box);
-        // Holds the write of the page without its box until the Undo.
-        final gate = Completer<void>();
-        final held = nb.recoveryStoreForTest!.transaction((_) => gate.future);
-        openDraft(c, () {});
-        final locking = lock(how);
-        await realIoUntil(() => !c.hasOpenEditorCommits, 'the keep to begin');
-        await realIoPause(50);
-        c.undo();
-        expect((c.readOnly, writePage(c.page) == was), (false, true));
-        gate.complete();
-        await held;
-        await locking;
-        expect((c.readOnly, writePage(c.page) == was), (true, true));
+        undoInKeep(nb, c);
+        await lock(how);
+        expect((c.canRedo, c.readOnly, writePage(c.page) == was), (true, true, true));
         final kept = nb.recoveryStoreForTest!.indexEntries.where((e) => e.pageId == page);
         expect([for (final e in kept) e.page.node(box) != null], [true], reason: 'the page as it locked');
         await nb.createPage();
@@ -365,19 +367,10 @@ void main() {
     await nb.flush();
     final file = w.pageFile(c.page.id), was = file.readAsStringSync();
     c.delete(c.page.nodes.single.id);
-    final gate = Completer<void>();
-    final held = nb.recoveryStoreForTest!.transaction((_) => gate.future);
-    openDraft(c, () {});
+    undoInKeep(nb, c);
     w.pages.renameSync('${w.pages.path}-away');
-    final checking = nb.checkFolders();
-    await realIoUntil(() => !c.hasOpenEditorCommits, 'the keep to begin');
-    await realIoPause(50);
-    c.undo();
-    expect((c.readOnly, writePage(c.page) == was), (false, true));
-    gate.complete();
-    await held;
-    await checking;
-    expect((c.readOnly, writePage(c.page) == was), (true, true));
+    await nb.checkFolders();
+    expect((c.canRedo, c.readOnly, writePage(c.page) == was), (true, true, true));
     expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [1]);
     Directory('${w.pages.path}-away').renameSync(w.pages.path);
     await nb.checkFolders();
