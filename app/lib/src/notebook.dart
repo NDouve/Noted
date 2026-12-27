@@ -12076,6 +12076,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // When [file] was last changed; null when that can't be read, as while another
+  // program's save has the file set aside.
+  static Future<DateTime?> _modifiedOrNull(File file) async {
+    try {
+      return await file.lastModified();
+    } on FileSystemException {
+      return null;
+    }
+  }
+
   // What a folder holds as its binder, read in one locked job (S, the read, the
   // id check and C).
   Future<BinderSection> _openBinder(
@@ -26360,7 +26370,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         case StoredFailed(:final error):
           throw error;
       }
-      final time = (await file.lastModified()).millisecondsSinceEpoch;
+      // Set aside since the read: the time of now.
+      final time = (await _modifiedOrNull(file) ?? DateTime.now()).millisecondsSinceEpoch;
       final page = readPage(text);
       if (page.id != id) {
         // A valid page, but not this one: nothing is merged, and the file is
