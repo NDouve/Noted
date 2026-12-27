@@ -16,6 +16,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 import 'support/alias_helpers.dart';
 import 'support/alias_world.dart';
 import 'support/counting_io.dart';
+import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 
 // What happens to an alias when its code changes, through a real notebook
@@ -332,6 +333,8 @@ void main() {
             file.writeAsStringSync(revoked);
           }
           expect(w.aliasNames(), {'Gone'});
+          // No reading of the steward is under way when the drive falls silent.
+          await settleNotebooks(notebooks: [w.nb]);
           final read = kind.contains('once');
           final answer = silence(after: read ? 1 : 0);
           io.blocking.clear();
@@ -343,6 +346,25 @@ void main() {
         });
       });
     }
+
+    test("the steward's own reading while its drive does not answer: no call there, and it is read once it answers (0316)", () async {
+      final io = IoLog();
+      await countingIo(io, () async {
+        w = await AliasWorld.boot();
+        await w.stewardCode('A');
+        await settleNotebooks(notebooks: [w.nb]);
+        final answer = silence();
+        io.blocking.clear();
+        expect(await w.nb.stewardView(w.binderPath, settle: false), isNull);
+        expect(io.blockingIn(w.binderPath), isEmpty);
+        NotebookSteward.refreshedForTest = [];
+        addTearDown(() => NotebookSteward.refreshedForTest = null);
+        answer();
+        await realIoUntil(() => NotebookSteward.refreshedForTest!.isNotEmpty, 'the reading after the answer');
+        await settleNotebooks(notebooks: [w.nb]);
+        expect(await w.nb.stewardView(w.binderPath, settle: false), isNotNull);
+      });
+    });
 
     test('a remote version with the revoke, merged by the sync, removes the alias', () async {
       w = await AliasWorld.boot();

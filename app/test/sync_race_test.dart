@@ -2633,8 +2633,7 @@ void main() {
       await recheck();
       expect(await entries(), isEmpty);
       expect(diskBox(box.id).conflicts, isEmpty);
-      expect(diskBox(box.id).data, mineEdit.data);
-      expect(diskBox(box.id).baseRev, mineEdit.rev);
+      expect(diskBox(box.id).rev, mineEdit.rev);
     });
 
     // A resolution that carries the copy's version forward doesn't settle it:

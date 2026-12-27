@@ -620,17 +620,15 @@ void main() {
     test('undo and redo go on across it', () async {
       final (nb, a, ids, notices) = await lost();
       final c = nb.current!;
-      // A step taken back or redone gives the box a revision of its own (0315).
-      String apartFromRev(String box) => box.replaceAll(RegExp(r'"(?:rev|baseRev)":"[0-9a-f]+"'), '');
       String shown() => c.page.node(ids.single)!.toRaw().text;
       final embedded = readPage(pageFile(a).readAsStringSync()).node(ids.single)!.toRaw().text;
       await nb.flush();
       final repaired = shown();
       c.undo(); // the move: not stale, though the save changed its box
-      expect((apartFromRev(shown()), embedded == repaired), (apartFromRev(embedded), false));
+      expect((shown(), embedded == repaired), (embedded, false));
       await nb.flush();
       c.redo(); // back to what was there before the undo
-      expect(apartFromRev(shown()), apartFromRev(repaired));
+      expect(shown(), repaired);
       expect(c.canUndo, isTrue);
       await nb.flush();
       expect(refs(nb)[ids.single]!.bytes, bytes);

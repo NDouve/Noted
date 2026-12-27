@@ -3181,9 +3181,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final CanvasToolSelection tools = CanvasToolSelection();
 
   final Map<String, PageMeta> _metas = {};
-  // The order of the box versions of the pages saved in this session, by page id:
-  // an older file put back doesn't take the newer text away (0315).
-  final Map<String, PageLine> _lines = {};
+  // What this session's saves of the open page replaced, by page id: an older
+  // file put back doesn't take the newer text away (S-2).
+  final Map<String, ReplacedVersions> _replacedHere = {};
   // Where each page's file lives: _standalone or a binder's path.
   final Map<String, String> _loc = {};
   // Where the pages were that left [_loc] because their folder went away.
@@ -14977,6 +14977,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A binder whose steward is in its file: only there (curator stage 1).
     final inFile = await _stewardFindInFile(codeId, persisted: persisted);
     if (inFile != null) return inFile;
+    final asked = <String, bool>{}; // the places a sweep reads in: whether they answer
     for (final e in _loc.entries.toList()) {
       final section = _binders[e.value];
       final binder = section?.binder;
@@ -14988,6 +14989,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!persisted && c != null && c.page.id == e.key) {
         page = c.page;
       } else {
+        if (persisted && !(asked[e.value] ??= await _sweepMayRead(e.value))) continue;
         try {
           page = await _stewardPageRead(() => _loadPage(_storeOf(e.value), e.key));
         } on Object {
@@ -15035,6 +15037,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
       }
     }
+    if (asked.containsValue(false)) throw const AiLookupBusy(); // it may be there
     return null;
   }
 
@@ -15374,6 +15377,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             if (binderFilePath != null) binderStamp = fileStamp(binderFilePath);
             final again = await _findStewardCode(hit.code.id); // no wait for a rename in a job (none begins)
             final box = again?.box;
+            // Its drive fell silent (0316): that says nothing of the code.
+            if (again?.blocked == binderUnreadableNowMessage) return AiLinkResponse.error(AiLinkCode.busy, _stewardBusyText);
             if (again == null || again.blocked != null || again.data.revoked.contains(hit.code.id) || (box != null && blocksAiWrite(box))) {
               return AiLinkResponse.error(AiLinkCode.badCode);
             }
@@ -20061,8 +20066,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (savedSeq >= session.touched) session.touched = 0;
       }
       if (_current?.page.id == toSave.id && (session == null || identical(session, _session))) {
-        _lines.removeWhere((id, _) => !_loc.containsKey(id));
-        (_lines[toSave.id] ??= PageLine()).saved(_base, toSave, at: now().millisecondsSinceEpoch);
+        _replacedHere.removeWhere((id, _) => !_loc.containsKey(id));
+        (_replacedHere[toSave.id] ??= ReplacedVersions()).saved(_base, toSave);
         _base = toSave;
         _baseMarked = _isMarked(_known[_key(st.pathFor(toSave.id))]);
         _showRepaired(repair);
@@ -22894,12 +22899,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final b = baseBoxes[n.id];
       if (b == null) continue;
       if (b.landed != null && n.landed == null) cleared.add(n.id);
-      // Only a plain "keep mine" settles a record: the box still has base's
-      // content (the choice gave it a revision of its own, so 0199's comparison
-      // doesn't tell), and no box of mine holds the recorded one (Place both, a
+      // Only a plain "keep mine" settles a record: the box is still base's
+      // version, and no box of mine holds the recorded one (Place both, a
       // merged result or Keep theirs carry it forward, so it stays required:
       // after a revert it may be recorded again, but it is never lost).
-      final kept = sameBoxContent(n, b);
+      final kept = sameBoxVersion(n, b);
       if (!kept) continue;
       settled[n.id] = [
         for (final k in b.conflicts)
@@ -22933,15 +22937,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // Whether [b] holds the content of the version recorded in [k], whatever the
-  // revision (a chosen one has its own): the user kept it, in that box.
+  // Whether [b] holds the version recorded in [k] (sameBoxVersion): the user kept it, in that box.
   static bool _recordIsVersion(BoxConflict k, BoxRecord b) {
     final node = k.node;
     if (node == null || !node.isObject) return false;
     try {
       final x = BoxRecord.tryRead(RawObject.parse(node.text), node);
       if (x == null) return false;
-      return sameBoxContent(x, b);
+      return sameBoxVersion(x, b);
     } on FormatException {
       return false;
     }
@@ -29017,8 +29020,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return true;
     }
     final NotedPage merged;
-    final line = c.readOnly || base == null ? null : _lines[theirs.id];
-    LineMerge? byLine;
     try {
       final loc = _loc[c.page.id] ?? _orphanLoc ?? _standalone;
       final top = _topOfChain(loc, theirs);
@@ -29032,20 +29033,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               topOfChain: top,
               forRecovery: true,
             ).page
-          : line == null
-          ? mergePage(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time).page
-          : (byLine = line.merge(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time)).page;
+          : ((c.readOnly ? null : _replacedHere[theirs.id]?.merge) ?? mergePage)(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time).page;
       final why = base == null
           ? verifyConflictCopyMerge(merged, theirs, c.page, topOfChain: top, forRecovery: true, codecs: copyCodecs)
-          : byLine != null
-          ? byLine.lost
           : mergeLosesRecord(base: base, mine: c.page, theirs: theirs, merged: merged);
       if (why != null) throw StateError(why);
     } on Object catch (e) {
       debugPrint('Merging the changed file of page ${c.page.id} failed: $e');
       return false;
     }
-    if (byLine != null) line!.took(byLine, at: now().millisecondsSinceEpoch);
     if (inDoubt) _tellGaveWay(before, c.page, theirs, merged);
     // Edits kept from the save in doubt go with the next landed save: without
     // one, a replay after a restart, which knows of no doubt, would write them
@@ -32513,6 +32509,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool get landedEntryLeft => _exitLandedLeft;
 
   void _rebuildTree() {
+    if (_disposed) return; // a change that was still being written has landed
     final groups = <String, List<PageMeta>>{};
     for (final e in _metas.entries) {
       (groups[_loc[e.key] ?? _standalone] ??= []).add(e.value);

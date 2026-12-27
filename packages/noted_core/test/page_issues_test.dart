@@ -547,13 +547,6 @@ void main() {
   });
 
   group('resolutions', () {
-    // [kept] as settling the conflict of [replaced] writes it: with [got]'s
-    // revision, made from [replaced]'s, and nothing else changed.
-    BoxRecord settledFrom(BoxRecord kept, BoxRecord replaced, BoxRecord got) {
-      expect(got.rev, isNot(anyOf(kept.rev, replaced.rev)));
-      return kept.withLayoutRestored(kept.rawLayout, rev: got.rev, baseRev: replaced.rev);
-    }
-
     final other = box(
       'a',
       'theirs',
@@ -577,7 +570,7 @@ void main() {
       final r = keepMine(page, 'a');
       final m = boxOf(r, 'a');
       expect(m.isConflicted, isFalse);
-      expect(m.toRaw().text, settledFrom(a, a, m).toRaw().text);
+      expect(m.toRaw().text, a.toRaw().text);
       expect(pageIssues(r, canOpen: (_) => true), isEmpty);
     });
 
@@ -590,21 +583,18 @@ void main() {
       final r = keepOther(p, 'a');
       final k = boxOf(r, 'a');
       expect(k.data!.text, other.data!.text);
-      expect(k.rev, isNot(anyOf(other.rev, a.rev)));
-      expect(k.baseRev, a.rev);
+      expect(k.rev, other.rev);
       expect(k.device, 'PC');
       expect(k.bounds, a.bounds);
       expect(k.fixedHeight, isTrue);
       expect(k.isConflicted, isFalse);
       expect([for (final n in r.nodes) n.id], ['z', 'a', 'y']);
-      // With the same bounds and no fixed height the node is the other's, byte for
-      // byte but for the revision.
+      // With the same bounds and no fixed height the node is the other's, byte for byte.
       final same = box('a', 'theirs', device: 'PC', time: 8);
       final q = pageOf([
         a.withConflict(BoxConflict.other(node: same.toRaw(), at: 8)),
       ]);
-      final taken = boxOf(keepOther(q, 'a'), 'a');
-      expect(taken.toRaw().text, settledFrom(same, a, taken).toRaw().text);
+      expect(keepOther(q, 'a').node('a')!.toRaw().text, same.toRaw().text);
     });
 
     test('otherPlaceable: true for a recorded box, false for a deletion or a foreign node', () {
@@ -630,7 +620,7 @@ void main() {
       final r = placeBoth(page, 'a');
       expect(r.nodes.length, 4);
       expect(boxOf(r, 'a').isConflicted, isFalse);
-      expect(boxOf(r, 'a').toRaw().text, settledFrom(a, a, boxOf(r, 'a')).toRaw().text);
+      expect(boxOf(r, 'a').toRaw().text, a.toRaw().text);
       final added = r.nodes[2] as BoxRecord;
       expect(added.id, isNot('a'));
       expect(added.data!.text, other.data!.text);
@@ -838,10 +828,11 @@ void main() {
         type: 'x.unknown',
       ).withConflict(BoxConflict.other(node: theirsU.toRaw(), at: 2));
       final p = pageOf([mineU]);
-      final mineKept = boxOf(keepMine(p, 'u'), 'u'), otherKept = boxOf(keepOther(p, 'u'), 'u');
-      final bare = box('u', 'mine', type: 'x.unknown');
-      expect(mineKept.toRaw().text, settledFrom(bare, bare, mineKept).toRaw().text);
-      expect(otherKept.toRaw().text, settledFrom(theirsU, bare, otherKept).toRaw().text);
+      expect(
+        boxOf(keepMine(p, 'u'), 'u').toRaw().text,
+        box('u', 'mine', type: 'x.unknown').toRaw().text,
+      );
+      expect(keepOther(p, 'u').node('u')!.toRaw().text, theirsU.toRaw().text);
       final both = placeBoth(p, 'u');
       expect(both.nodes.length, 2);
       final added = both.nodes[1] as BoxRecord;

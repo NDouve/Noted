@@ -257,6 +257,23 @@ extension NotebookSteward on Notebook {
     return out;
   }
 
+  // Whether [folder] answers a steward reading of binder [path] (0316). If not, the
+  // binder's steward is read again once it does.
+  Future<bool> _stewardMayRead(String folder, String path) async {
+    if (await _folderAnswers(folder)) return true;
+    if (_disposed) return false;
+    _spawnOutside(
+      () => unawaited(
+        _look('steward:${Notebook._key(path)}|${Notebook._key(folder)}', () => [if (_binders.containsKey(path)) folder], (look) async {
+          if (!_gate.turn(look)) return false;
+          if (_binders.containsKey(path)) _stewardRefreshSoon(path);
+          return true;
+        }, once: true),
+      ),
+    );
+    return false;
+  }
+
   // The binder file as saved now, the copies rule 2 counts and every page file
   // of every folder with its id.
   Future<
@@ -432,12 +449,18 @@ extension NotebookSteward on Notebook {
     ({Binder binder, List<StewardCopy> copies, List<StewardPageFile> files})?
   >
   _stewardInputsRead(BinderSection s) async {
+    if (!await _stewardMayRead(s.path, s.path)) return null;
     final read = await _stewardPageRead(() => _binderStore(Directory(s.path)).read());
     if (read is! BinderFound) return null;
     final binder = read.binder;
     final copies = <StewardCopy>[];
     final files = <StewardPageFile>[];
     for (final other in _stewardSectionsOf(binder.id)) {
+      if (!await _stewardMayRead(other.path, s.path)) {
+        if (identical(other, s)) return null;
+        copies.add(StewardCopy.unusable(other.path)); // it blocks, as one that can't be read
+        continue;
+      }
       if (!identical(other, s)) {
         // Its binder file as saved, not as remembered: one that can't be
         // used blocks (rule 2).
@@ -2750,6 +2773,8 @@ extension NotebookSteward on Notebook {
       if (persisted && !await _sweepMayRead(s.path)) throw const AiLookupBusy();
       final inputs = await _stewardInputs(s);
       if (inputs == null) {
+        // Silent since it was asked.
+        if (persisted && !await _sweepMayRead(s.path)) throw const AiLookupBusy();
         return StewardHit(
           binderId: b.id,
           binderTitle: s.title,

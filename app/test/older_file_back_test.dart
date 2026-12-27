@@ -4,7 +4,7 @@
 
 // A sync client puts an older version of the open page's file back over what
 // this computer saved (a stale upload that won, a restore). The rule itself is
-// tested in noted_core's page_line_test.dart and page_line_rule_test.dart.
+// tested in noted_core's replaced_versions_test.dart.
 
 import 'dart:io';
 
@@ -130,13 +130,13 @@ void main() {
     await holds(['typed 9', 'old']);
   });
 
-  test('put back twice: the newer text stays each time', () async {
+  test('put back twice: both texts are kept', () async {
     final old = await save('old');
     await save('new');
     await arrives(old);
     await nb.flush();
     await arrives(old);
-    await holds(['new', 'old']);
+    await holds(['old', 'new']);
   });
 
   test('the newer file comes back after it: no conflict is left (guard)', () async {
@@ -146,18 +146,6 @@ void main() {
     await nb.flush();
     await arrives(newer);
     await holds(['new']);
-  });
-
-  test('put back after a newer version came from another computer: that one stays', () async {
-    final old = await save('old');
-    final codec = modules.codecs.codecFor('noted.note')!;
-    final file = readPage(old);
-    await arrives(
-      writePage(file.replaceNode(commitBox(file.node(box)! as BoxRecord, codec, codec.decode(_doc('theirs'), 1)))),
-    );
-    expect(texts(nb.current!.page), ['theirs'], reason: 'control');
-    await arrives(old);
-    await holds(['theirs', 'old']);
   });
 
   test('put back after another page was open', () async {
