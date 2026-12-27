@@ -125,13 +125,17 @@ void main() {
     final second = await d.save('SECOND');
     await d.leave();
     await d.pass(_minute);
-    final before = d.kept;
-    for (final file in [first, second, first, second]) {
-      await d.arrives(file);
-      await d.pass(const Duration(seconds: 5));
-    }
-    await d.quit();
-    expect(d.kept, before);
+    final log = IoLog();
+    await countingIo(log, () async {
+      await d.restart();
+      log.clear();
+      for (final file in [first, second, first, second]) {
+        await d.arrives(file);
+        await d.pass(const Duration(seconds: 5));
+      }
+      await d.nb.coverHidden();
+    });
+    expect([for (final o in log.ops) if (o.kind != 'read' && d.isKept(o.path)) o], isEmpty);
   });
 
   group('no text of an encrypted box:', () {
@@ -196,10 +200,27 @@ void main() {
       () async {
         final starts = d.start();
         await untilTrue(() => held > 0, 'the read that hangs');
-        for (var i = 0; i < 6; i++) {
-          await d.time.pass(const Duration(seconds: 11), () => realIoPause(20));
+        bool repaired() {
+          try {
+            return d.texts(Directory(b)).first == 'NEW';
+          } on PathNotFoundException {
+            return false; // it is being replaced
+          }
         }
-        await untilTrue(() => d.texts(Directory(b)).first == 'NEW', 'the repair in the other folder');
+
+        await untilTrue(() {
+          unawaited(d.time.pass(const Duration(seconds: 2), () async {}));
+          return repaired();
+        }, 'the repair in the other folder');
+        // And one that is overdue, which a later check makes.
+        File('${at.path}.new')
+          ..writeAsStringSync(old)
+          ..renameSync(at.path);
+        await d.nb.filesChanged([at.path]);
+        expect(repaired(), isFalse, reason: 'control');
+        d.time.ms += _minute.inMilliseconds;
+        await d.nb.checkFolders();
+        await untilTrue(repaired, 'the repair at a later check');
         disk.complete();
         await starts;
         await d.settle();
