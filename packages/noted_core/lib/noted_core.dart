@@ -130,7 +130,7 @@ export 'src/storage/exclusive_publish.dart'
         publishExclusiveUncoordinated,
         publishForAnswerUncoordinated,
         windowsPath;
-export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, noFileStampsForTest, stampDoubtForTest;
+export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, fileStampSeenForTest, noFileStampsForTest, stampDoubtForTest;
 export 'src/storage/folder_locks.dart';
 export 'src/storage/folder_walk.dart' hide debugAppleMode, debugListDir;
 export 'src/storage/local_change.dart';

@@ -40,12 +40,15 @@ void main() {
     drive = '${root.path}/drive';
     work = (await Directory('$drive/Work').create(recursive: true)).path;
     hang = null;
-    io = IoLog()..hangs = hangs;
+    io = IoLog()
+      ..hangs = hangs
+      ..countStamps();
     Notebook.strayQuiet = Duration.zero;
   });
 
   tearDown(() async {
     Notebook.strayQuiet = const Duration(seconds: 30);
+    io.stopCountingStamps();
     if (hang case final h? when !h.isCompleted) h.complete();
     for (final nb in notebooksIn(root)) {
       nb.dispose();
@@ -67,7 +70,7 @@ void main() {
       if (hang == null &&
           io.ops.any((o) => o.kind == 'exists' && samePath(o.path, work))) {
         io.hangs = hangs;
-        fallSilent();
+        hang = Completer();
       }
       return hangs(p);
     };

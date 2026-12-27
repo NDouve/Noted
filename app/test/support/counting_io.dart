@@ -7,6 +7,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:noted_core/noted_core.dart' show fileStampSeenForTest;
+
 import 'same_path.dart';
 
 /// One file operation seen by [countingIo].
@@ -29,9 +31,13 @@ class IoLog {
 
   /// The path of every call that blocks the isolate (any `...Sync` call, and
   /// starting to watch), of files and folders and of [FileSystemEntity]'s own.
-  /// Native calls (file stamps, a rename that never replaces) aren't seen, and
-  /// the watcher's own of dart:io aren't noted ([isWatcherOfDartIo]).
+  /// File stamps are seen after [countStamps]. A rename that never replaces isn't,
+  /// and the watcher's own calls of dart:io aren't noted ([isWatcherOfDartIo]).
   final List<BlockingCall> blocking = [];
+
+  /// Notes each file stamp in [blocking] too, until [stopCountingStamps].
+  void countStamps() => fileStampSeenForTest = _blocks;
+  void stopCountingStamps() => fileStampSeenForTest = null;
 
   void _blocks(String path) =>
       blocking.add(BlockingCall(path, StackTrace.current));

@@ -310,6 +310,22 @@ void main() {
       expect(savedFlow(page, box).itemsById['s1']!.status, 'todo');
     });
 
+    test('open page: a drive that is silent refuses the write (busy) before any stamp of its files (0316)', () async {
+      final before = nb.current!.page.node(box)!.toRaw().text;
+      final answer = Completer<void>();
+      nb.driveGateForTest
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (_) => answer.future;
+      final stamps = <String>[];
+      fileStampSeenForTest = stamps.add;
+      addTearDown(() => fileStampSeenForTest = null);
+      final r = await tool(code, 'edit_flow_box', {'page_id': page, 'box_id': box, 'ops': rename}).timeout(const Duration(seconds: 20));
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      expect(stamps, isEmpty);
+      expect(nb.current!.page.node(box)!.toRaw().text, before);
+      answer.complete();
+    });
+
     test('closed page: a drive that falls silent refuses the write (busy), and nothing is written later (0316)', () async {
       final stewardPage = nb.currentId!;
       page = await nb.createPage(binderPath: binderPath);
