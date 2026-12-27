@@ -837,7 +837,6 @@ void main() {
       'Food': [noteBox('n2', 'buy the rice')],
     });
     await show(t);
-    final before = nb.currentId;
     await openLine(t);
     await t.tap(find.descendant(of: find.byKey(const ValueKey('kept-page-list')), matching: find.text('Trip')));
     await settle(t);
@@ -848,7 +847,19 @@ void main() {
       await nb.checkFolders();
     });
     expect(view, findsOneWidget);
-    expect(await openOutside(t, w.pageFile(pages.last, w.other).path), [before, pages.last]);
+    // The open takes a while (a save under way): the kept page must not open after it.
+    final slow = Completer<void>();
+    unawaited(
+      KeptPageView.openFromOutside(() async {
+        final opening = nb.open(pages.last);
+        await slow.future;
+        await opening;
+      }),
+    );
+    await settle(t, 8);
+    slow.complete();
+    await settle(t, 8);
+    expect(nb.currentId, pages.last);
     expect(view, findsNothing);
     await end(t);
   });
