@@ -607,6 +607,27 @@ void main() {
       await drain(t);
     });
 
+    testWidgets('revoking the last live code while the binder can not be read: the question says so and offers Replace (0316)', (t) async {
+      final a = await io(t, () => connect('A'));
+      await io(t, () => made(a));
+      await io(t, () => nb.prepareStewardSettings(binderPath));
+      await pump(t);
+      await settleNotebooks(tester: t, notebooks: [nb]);
+      final answer = Completer<void>();
+      nb.driveGateForTest
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) => f == binderPath ? answer.future : Future.value();
+      await t.tap(find.byKey(ValueKey('steward-revoke-${parseAiToken(a)!.id}')));
+      await waitFor(t, find.byKey(const ValueKey('steward-revoke-confirm')));
+      expect(find.textContaining(binderUnreadableNowMessage), findsOneWidget);
+      expect(find.byKey(const ValueKey('steward-revoke-replace')), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      answer.complete();
+      await t.pumpAndSettle();
+      expect(savedBinder().steward!.data.revoked, isEmpty);
+      await drain(t);
+    });
+
     testWidgets('the panel scans only after Check; it then says what it found, offers Check again, and rescans when a page file changes', (t) async {
       final a = await io(t, () => connect('A'));
       final boxes = await io(t, () => made(a));

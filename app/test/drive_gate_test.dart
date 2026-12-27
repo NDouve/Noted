@@ -684,6 +684,43 @@ void main() {
     expect(ends, 4);
   });
 
+  testWidgets('a question that was held back has the whole limit once it is sent: who joins it is not refused at once', (tester) async {
+    // Two folders that take turns at being late, so that the look holds questions back.
+    var a = const Duration(seconds: 4), b = a;
+    gate.question = (f) {
+      asked.add(f);
+      return Future<Object?>.delayed(f == '/a' ? a : b);
+    };
+    var turns = 0;
+    unawaited(
+      gate.look('tick', () => ['/a', '/b'], (l) async {
+        if (++turns == 1) unawaited(gate.answers('/b'));
+        await Future<void>.delayed(const Duration(seconds: 6)); // the queue is busy
+        gate.turn(l);
+      }),
+    );
+    await tester.pump(const Duration(seconds: 3));
+    a = const Duration(milliseconds: 5); // answers at once from here on
+    b = const Duration(seconds: 8);
+    await tester.pump(const Duration(milliseconds: 1001));
+    await tester.pump(const Duration(milliseconds: 6001));
+    await tester.pump(const Duration(seconds: 3));
+    expect(turns, 2, reason: 'set-up');
+    unawaited(gate.look('other', () => ['/a'], (l) async => gate.turn(l)));
+    final sent = times('/a');
+    await tester.pump(const Duration(milliseconds: 3100));
+    expect(times('/a'), sent, reason: 'held back');
+    bool? answer;
+    unawaited(gate.answers('/a', hold: false).then((v) => answer = v));
+    await tester.pump(Duration.zero);
+    expect(answer, isNull);
+    expect(times('/a'), sent + 1);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(answer, isTrue);
+    gate.dispose();
+    await tester.pump(const Duration(minutes: 3));
+  });
+
   testWidgets('a silent folder does not hold another one', (tester) async {
     unawaited(gate.answers('/a'));
     await tester.pump(const Duration(seconds: 4));

@@ -145,6 +145,95 @@ void main() {
     return nb.connectBinderSteward(binderPath, 'Mine');
   }
 
+  // The binder's drive answers after the limit (0316): one question is refused, the
+  // next is answered.
+  Future<void> answersLate() async {
+    await settleNotebooks(notebooks: [nb]);
+    var waits = true;
+    nb.driveGateForTest
+      ..limit = const Duration(milliseconds: 60)
+      ..question = (f) => waits && f == binderPath
+          ? Future<void>.delayed(const Duration(milliseconds: 100), () => waits = false)
+          : Future.value();
+  }
+
+  Future<void> answered() async {
+    await realIoUntil(() => !nb.driveGateForTest.isSilent(binderPath), 'the answer');
+    await settleNotebooks(notebooks: [nb]);
+  }
+
+  final cantRead = throwsA(isA<NotebookException>().having((e) => e.message, 'message', binderUnreadableNowMessage));
+
+  group('Connect on a drive that answers late is refused and writes nothing (0316)', () {
+    test('an older steward box: Connect later migrates it, with its codes, revocations, closed writes and rules', () async {
+      final (box, k1, k2) = await olderBox();
+      await answersLate();
+      final before = binderFile().readAsBytesSync();
+      await expectLater(nb.connectSteward(box, 'Mine'), cantRead);
+      expect(binderFile().readAsBytesSync(), before);
+      await answered();
+      await nb.connectSteward(box, 'Mine');
+      final st = savedBinder().steward!;
+      expect(st.id, box);
+      expect(st.migratedFrom!.box, box);
+      expect(st.data.code(k1), isNotNull);
+      expect(st.data.revoked, contains(k2));
+      expect(st.data.closedWrites, isTrue);
+      expect(st.data.codes, hasLength(3));
+      expect('${st.json}', contains('File decisions under Plans.'));
+    });
+
+    test('two steward boxes: Connect later says to delete one', () async {
+      await olderBox();
+      final page = nb.currentId!;
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(page);
+      await nb.flush();
+      final f = pageFile(away);
+      final second = BoxRecord.create(
+        id: newId(),
+        typeId: stewardBoxTypeId,
+        dataVersion: stewardBoxVersion,
+        bounds: const Bounds(0, 0, 100, 50),
+        data: RawJson.encode(StewardBoxData.empty().json),
+        snapshotText: '',
+        rev: 'r',
+      );
+      f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).insertNode(second)));
+      await answersLate();
+      await expectLater(nb.connectBinderSteward(binderPath, 'Mine'), cantRead);
+      expect(savedBinder().hasStewardMember, isFalse);
+      await answered();
+      await expectLater(
+        nb.connectBinderSteward(binderPath, 'Mine'),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Delete one first'))),
+      );
+      expect(savedBinder().hasStewardMember, isFalse);
+    });
+
+    test('steward boxes switched off: Connect later says so', () async {
+      await nb.setBinderBoxType(binderPath, stewardBoxTypeId, false);
+      await answersLate();
+      await expectLater(nb.connectBinderSteward(binderPath, 'Mine'), cantRead);
+      expect(savedBinder().hasStewardMember, isFalse);
+      await answered();
+      await expectLater(
+        nb.connectBinderSteward(binderPath, 'Mine'),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('not allowed'))),
+      );
+      expect(savedBinder().hasStewardMember, isFalse);
+    });
+
+    test('a binder with no steward: Connect works once it answers', () async {
+      await answersLate();
+      await expectLater(nb.connectBinderSteward(binderPath, 'Mine'), cantRead);
+      expect(savedBinder().hasStewardMember, isFalse);
+      await answered();
+      await nb.connectBinderSteward(binderPath, 'Mine');
+      expect(savedBinder().steward!.data.codes, hasLength(1));
+    });
+  });
+
   group('migration', () {
     test('a steward box migrates into the binder file; a second run writes nothing; the box never changes', () async {
       final (box, k1, k2) = await olderBox();
@@ -635,6 +724,26 @@ void main() {
       await nb.flush();
       final view = (await nb.stewardView(binderPath, settle: false))!;
       return (code, view.inbox!.data.entries.single.id, note.id);
+    }
+
+    for (final (what, act) in <(String, Future<void> Function(String entry, String note))>[
+      ('File', (entry, note) => nb.fileStewardEntry(binderPath, entry, page: nb.currentId, box: note)),
+      ('Route', (entry, note) => nb.routeStewardEntry(binderPath, entry, nb.currentId!)),
+      ('Create the inbox', (entry, note) => nb.createStewardInbox(binderPath)),
+      ('Delete on a request', (entry, note) => nb.deleteRequestedFromSettings(binderPath, entry, confirmBox: (_) async => true)),
+      ('Keep this one', (entry, note) => nb.keepStewardInbox(binderPath, nb.currentId!, boxOf(stewardInboxTypeId)!)),
+      ('Use its rules', (entry, note) => nb.useOlderStewardRules(binderPath)),
+    ]) {
+      test('$what on a drive that answers late: the binder can not be read now, and nothing changes (0316)', () async {
+        final (_, entry, note) = await withEntry();
+        await answersLate();
+        final page = nb.currentId!;
+        final before = [binderFile().readAsStringSync(), pageFile(page).readAsStringSync()];
+        await expectLater(act(entry, note), cantRead);
+        await answered();
+        await nb.flush();
+        expect([binderFile().readAsStringSync(), pageFile(page).readAsStringSync()], before);
+      });
     }
 
     int marked(String entry) {

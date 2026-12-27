@@ -446,7 +446,7 @@ void main() {
       expect(onDisk(w.top).meta.title, 'Typed');
     });
 
-    on('a steward inbox is refused as busy', () async {
+    on('a steward inbox is refused: the binder can not be read now', () async {
       final w = await world();
       fallSilent();
       Object? error;
@@ -459,7 +459,7 @@ void main() {
         isA<NotebookException>().having(
           (e) => e.message,
           'message',
-          contains('Try again in a moment'),
+          binderUnreadableNowMessage,
         ),
       );
       expect(onDisk(w.top).nodes, isEmpty);
