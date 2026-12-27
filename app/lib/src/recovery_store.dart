@@ -954,6 +954,27 @@ class RecoveryStore {
   /// Whether generation [gen] landed in its page but is still on disk.
   bool isLanded(String gen) => _landed.contains(gen);
 
+  /// Whether generation [gen] is one of a pair that does not agree: an old-form
+  /// file with a `landed` mark, and its copy in the current form without it,
+  /// because the mark could not be carried by the listing. Which of the two is
+  /// right is not known, so neither is replayed, and [delete] keeps both. The
+  /// next listing carries the mark again.
+  bool isUndecided(String gen) {
+    if (!isMobilePlatform) return false;
+    for (final old in _index) {
+      if (old.landed == null || !_isOldForm(old.storedFolder)) continue;
+      final twin = _currentCopyOf(old, _index);
+      if (twin != null && twin.landed == null && (old.gen == gen || twin.gen == gen)) return true;
+    }
+    return false;
+  }
+
+  // The entry of [among] in the current form that is the copy of [old], if any.
+  // Any of them may be it, not only the first of its text: one kept earlier and
+  // done says nothing of it.
+  RecoveryEntry? _currentCopyOf(RecoveryEntry old, List<RecoveryEntry> among) =>
+      among.where((e) => !_isOldForm(e.storedFolder) && _oneEntry(_envOf(e), _envOf(old))).firstOrNull;
+
   /// Whether the entry of generation [gen] still brings its edits back: it is in
   /// the index and did not land, and its file, read again now, holds exactly what
   /// the index has, marks included. Synchronous, for the guard of a delete that
@@ -2044,14 +2065,13 @@ class RecoveryStore {
       final current = [for (final e in g) if (!_isOldForm(e.storedFolder)) e];
       for (final other in g) {
         if (!_isOldForm(other.storedFolder)) continue;
-        // Any of them may be its copy, not only the first: one kept earlier and
-        // done says nothing of it.
-        final i = current.indexWhere((e) => _oneEntry(_envOf(e), _envOf(other)));
-        if (i < 0) continue;
-        var keep = current[i];
+        final copy = _currentCopyOf(other, current);
+        if (copy == null) continue;
+        final i = current.indexOf(copy);
+        var keep = copy;
         if (other.landed != null && keep.landed == null) {
           final m = await _markNow(keep, other.landed, tx);
-          if (m.outcome != LandedMarkOutcome.published) continue;
+          if (m.outcome != LandedMarkOutcome.published) continue; // undecided ([isUndecided])
           final marked = _withLanded(keep, other.landed);
           final at = entries.indexOf(keep);
           if (at >= 0) entries[at] = marked;
@@ -2726,6 +2746,13 @@ class RecoveryStore {
       if (_retireGuards.containsKey(entry.gen)) _retireOutcomes[entry.gen] = o;
     }
 
+    if (isUndecided(entry.gen)) {
+      note(RetireOutcome.kept);
+      if (!guarded) {
+        throw FileSystemException('the entry and its copy do not agree on whether it landed, so both are kept', entry.file.path);
+      }
+      return;
+    }
     // Only the generation that was listed: a newer one written since stays.
     final f = entry.file;
     List<int>? bytes;

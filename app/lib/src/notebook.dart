@@ -2082,7 +2082,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // An AI write held back (see [_isHeldAi]) is not waiting either: it doesn't
   // make its page a preview, block reopening or refuse a keep.
   bool _waitingEntry(RecoveryStore rec, RecoveryEntry e) =>
-      !rec.isLanded(e.gen) && !_superseded.containsKey(e.gen) && !_consumedCopies.containsKey(e.gen) && !_isHeldAi(e);
+      !rec.isLanded(e.gen) && !_superseded.containsKey(e.gen) && !_consumedCopies.containsKey(e.gen) && !_isHeldAi(e) && !rec.isUndecided(e.gen);
 
   // An AI write kept in recovery (0229, amended) --------------------------------
 
@@ -6545,7 +6545,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final preexisting = rec.entriesFor(toFolder, p).isNotEmpty;
       final olds = <RecoveryEntry>[];
       for (final e in rec.entriesFor(fromFolder, p)) {
-        if (rec.isLanded(e.gen)) {
+        if (rec.isUndecided(e.gen)) {
+          continue; // neither merged nor carried: a later listing settles it
+        } else if (rec.isLanded(e.gen)) {
           landed.add(e.gen);
         } else if (_superseded.containsKey(e.gen) || _unadoptable.contains(e.gen)) {
           // Superseded: neither merged nor carried to the new key (a copy would
@@ -17999,7 +18001,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final done = {for (final e in entries) if (e.isDone) e.gen};
     final consumed = {
       for (final e in entries)
-        if (_consumedCopies.containsKey(e.gen) || e.consumed != null || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || _unadoptable.contains(e.gen) || e.isDone || e.ai != null) e.gen,
+        if (_consumedCopies.containsKey(e.gen) || e.consumed != null || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || _unadoptable.contains(e.gen) || rec.isUndecided(e.gen) || e.isDone || e.ai != null) e.gen,
     };
     final replaceable = {
       ...session.own.keys.where((g) => !_superseded.containsKey(g)),
@@ -18017,7 +18019,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // is still there ([_deleteStoodFor]); one that can't be deleted is marked
     // landed (deleted, never merged, later).
     for (final e in rec.entriesFor(folder, page.id)) {
-      if (e.gen == written.gen) continue;
+      if (e.gen == written.gen || rec.isUndecided(e.gen)) continue;
       if (!session.own.containsKey(e.gen) && !rec.isLanded(e.gen)) continue;
       if (e.ai != null && !done.contains(e.gen)) continue; // an AI-origin entry is never deleted by a keep
       if (_superseded.containsKey(e.gen)) continue; // only its guarded delete removes it
@@ -18055,7 +18057,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final done = {for (final e in entries) if (e.isDone) e.gen};
     final consumed = {
       for (final e in entries)
-        if (_consumedCopies.containsKey(e.gen) || e.consumed != null || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || _unadoptable.contains(e.gen) || e.isDone || e.ai != null) e.gen,
+        if (_consumedCopies.containsKey(e.gen) || e.consumed != null || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || _unadoptable.contains(e.gen) || rec.isUndecided(e.gen) || e.isDone || e.ai != null) e.gen,
     };
     for (final e in sorted) {
       if (rec.isLanded(e.gen) || _superseded.containsKey(e.gen) || consumed.contains(e.gen)) continue; // deleted, never merged
@@ -18135,7 +18137,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       passOver: {...consumed, ...heldByCanvas},
     );
     for (final e in entries) {
-      if (e.gen == written.gen || e.file.path == written.file.path) continue;
+      if (e.gen == written.gen || e.file.path == written.file.path || rec.isUndecided(e.gen)) continue;
       if (consumed.contains(e.gen) && !done.contains(e.gen)) continue;
       await _deleteStoodFor(rec, tx, e, written.gen);
     }
@@ -18492,6 +18494,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // One entry through _recoverEntry, with its failure noted. True once it is
   // replayed and retired.
   Future<bool> _replayEntry(RecoveryStore rec, RecoveryEntry e, String loc) async {
+    if (rec.isUndecided(e.gen)) return false; // waits for a listing that can write its mark
     final key = _entryKey(e);
     final path = _entryPath(e);
     try {
@@ -18644,7 +18647,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // where [e] would be replayed. For an [e] that has such a mark, one with the
   // same mark stands, and one that waits. Synchronous: asked at the unlink.
   bool _standsFor(RecoveryStore rec, RecoveryEntry e, String survivor) {
-    if (!rec.holdsNow(survivor) || _unadoptable.contains(survivor)) return false;
+    if (!rec.holdsNow(survivor) || _unadoptable.contains(survivor) || rec.isUndecided(survivor)) return false;
     final o = rec.indexEntries.where((x) => x.gen == survivor).firstOrNull;
     if (o == null || (o.consumed != null && o.consumed != e.consumed)) return false;
     final mark = _clearedMarks.contains(e.gen) ? null : (_markOf(e.gen) ?? e.landed);
