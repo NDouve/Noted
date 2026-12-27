@@ -2849,6 +2849,7 @@ class RecoveryStore {
             final m = await _markNow(held, env.landed, tx, sweep: false);
             if (m.outcome != LandedMarkOutcome.published) continue;
           }
+          await hook?.call('leftover-carried');
           if (tx?.abandoned ?? false) return;
           // The slot is read again: it goes only while the text is still there, of
           // the generation the slot had, with the marks it had or was just given

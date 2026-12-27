@@ -2818,14 +2818,14 @@ void main() {
         final before = f.readAsStringSync();
         var ran = 0;
         final s = store(hook: (p) async {
-          if (p != 'mark-aside-delete') return;
-          ran++; // each time: a mark that is gone again is tried once more
+          if (p != 'leftover-carried') return;
+          ran++;
           final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
           expect(j[carried.keys.single], isNotNull, reason: 'the mark was carried');
           e.file.writeAsStringSync(jsonEncode({...j, ...change}));
         });
         await s.list();
-        expect(ran, greaterThan(0));
+        expect(ran, 1);
         expect(f.existsSync(), isTrue);
         expect(f.readAsStringSync(), before);
         await store().list();
