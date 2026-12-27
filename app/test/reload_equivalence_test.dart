@@ -419,7 +419,7 @@ import '../../packages/boxes/encrypted/test/support.dart'
 import '../../packages/noted_sync/test/helpers.dart' show FakeClock;
 import 'support/android_publish.dart';
 import 'support/binder_seams.dart';
-import 'support/real_io.dart' show realIoScale, realIoUntil;
+import 'support/real_io.dart' show realIoScale, realIoUntil, realIoPause;
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
@@ -2864,6 +2864,8 @@ class _Run {
     }
     await nb.open(id);
     expect(nb.current!.page.node(y.id), isNotNull, reason: 'the page shows the kept edit');
+    // A preview, which nobody can type in, until the entry's refused delete is tried again.
+    await _until(() => !nb.current!.readOnly, 'the page to be open for editing');
     _addBox(m, nb.current!);
     final st = storeOf(m.loc);
     st.publishFailures = 5000;
@@ -5510,7 +5512,11 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   /// is, while every pending entry belongs to a page for which a keep was
   /// announced since the last verify (`keptNotices`: a timed-out or failed
   /// leave-save, or a held-folder keep): the entry can stay until the first
-  /// backoff tick after the save ends. A pending entry of any other page fails
+  /// backoff tick after the save ends. It waits too while the notebook has work
+  /// in flight: a save slower than 3 s is kept while it runs, and once it has
+  /// landed a retire of more than half a second goes on after it. And while the
+  /// entry carries the mark that the page's file has it and its delete, refused
+  /// once, is to be tried again. A pending entry of any other page fails
   /// at once, as the check does (a scheduled backoff is not proof of active
   /// work). A wait adds a line to the trace; on the deadline it fails like that
   /// check, naming the entries and the outstanding work.
@@ -5530,18 +5536,36 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         return;
       }
       // Nothing tracked explains these entries: the check below reports them.
-      if (unsaved == null && (pending.isEmpty || pending.any((e) => !kept.contains(e.pageId)))) return;
-      final entries = [for (final e in pending) '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen}'];
+      bool goes(RecoveryEntry e) => kept.contains(e.pageId) || nb.inFlightForTest != null || e.landed != null && nb.backoffScheduledForTest;
+      if (unsaved == null && (pending.isEmpty || !pending.every(goes))) return;
+      final entries = _entryNotes(pending);
       first ??= 'unsaved: $unsaved; entries $entries';
       if (clock.elapsed > limit) {
         fail(
-          '$where: recovery entries are pending after $limit: entries $entries; unsaved: ${unsaved ?? 'nothing'}; '
-          'in flight: ${nb.inFlightForTest ?? 'nothing'}; busy pages: ${[for (final p in model.keys) if (nb.isBusy(p)) _short(p)]}',
+          '$where: recovery entries are pending after $limit: entries $entries; unsaved: ${unsaved ?? 'nothing'}; ${_workNote()}',
         );
       }
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
   }
+
+  // What is known of recovery [entries], for a message.
+  List<String> _entryNotes(List<RecoveryEntry> entries) => [
+    for (final e in entries)
+      '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen} of ${e.time.toIso8601String()}, '
+          '${e.baseText == null ? 'no base' : 'with its base'}, '
+          'mark: ${switch (e.landed) {
+            null => 'none',
+            final l when l.done => 'done',
+            final l when l.superseded => 'superseded',
+            _ => 'settled',
+          }}'
+          '${nb.recoveryStoreForTest!.isLanded(e.gen) ? ', landed' : ''}${e.consumed == null ? '' : ', a merged copy'}${e.ai == null ? '' : ', an AI write'}',
+  ];
+
+  String _workNote() =>
+      'in flight: ${nb.inFlightForTest ?? 'nothing'}; backoff ${nb.backoffScheduledForTest ? 'scheduled' : 'not scheduled'}; '
+      'busy pages: ${[for (final p in model.keys) if (nb.isBusy(p)) _short(p)]}; problems: ${nb.recoveryProblems}';
 
   Future<void> _verifyDisk(String where) async {
     for (final loc in _locs) {
@@ -5602,7 +5626,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
 
   Future<void> _verifyLive(String where) async {
     final recov = await nb.pendingRecovery();
-    expect(recov.entries, isEmpty, reason: '$where: recovery entries are pending');
+    expect(recov.entries, isEmpty, reason: '$where: recovery entries are pending: ${_entryNotes(recov.entries)}; ${_workNote()}');
     expect(recov.problems, isEmpty, reason: '$where: recovery problems');
     expect(nb.recoveryDamaged, isEmpty, reason: '$where: recovery damage');
     // Only the originals a copy-path move kept are listed, as duplicates.
@@ -9432,6 +9456,77 @@ void main() {
         staged.releaseRead.complete();
         await realIoUntil(() => !run.nb.isBusy(id), 'the old save to end');
         await run.verify('right after the old save ended');
+      } finally {
+        await run.stop();
+      }
+    });
+
+    // As on a slow machine (seed 3 on Windows): nothing is
+    // unsaved any more, and the entry goes once the page was read back.
+    test('verify waits for the entry of a slow save that is let go after the save has ended', () async {
+      final run = _Run(917);
+      final landing = Completer<void>(), readBack = Completer<void>();
+      try {
+        await run.start();
+        final id = run.model.keys.firstWhere((i) => run.model[i]!.loc == 'pages');
+        final store = run.storeOf('pages');
+        await run.nb.open(id);
+        await run.nb.flush();
+        store
+          ..stall = landing
+          ..stallId = id;
+        run._addBox(run.model[id]!, run.nb.current!);
+        final saving = run.nb.flush();
+        await realIoUntil(() => run.nb.recoveryStoreForTest!.indexEntries.isNotEmpty, 'the slow save to be kept');
+        store
+          ..stall = null
+          ..afterReadId = id
+          ..afterReadOnce = (_) => readBack.future;
+        landing.complete();
+        await saving;
+        await realIoUntil(() => run.nb.unsavedDescription == null, 'the save to end');
+        expect((await run.nb.pendingRecovery()).entries, hasLength(1), reason: 'set-up: its entry is still there');
+        final verifying = run.verify('after the slow save');
+        unawaited(realIoPause(300).then((_) => readBack.complete()));
+        await verifying;
+        await realIoUntil(() => run.nb.recoveryStoreForTest!.indexEntries.isEmpty, 'the entry to go');
+      } finally {
+        if (!landing.isCompleted) landing.complete();
+        if (!readBack.isCompleted) readBack.complete();
+        await run.stop();
+      }
+    });
+
+    test('reopen:entryThenFailIo types only once the page is open for editing, when the delete of its entry is refused', () async {
+      final run = _Run(919);
+      try {
+        await run.start();
+        final id = run.model.keys.firstWhere((i) => run.model[i]!.loc == 'pages');
+        var refused = false;
+        run.nb.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'delete' || refused) return;
+          refused = true;
+          throw const FileSystemException('Cannot delete file', '', OSError('Access is denied.', 5));
+        };
+        await run._reopenEntry(id, run.model.keys.firstWhere((i) => i != id), listFails: false);
+        expect(refused, isTrue, reason: 'set-up: the delete was refused');
+        await run._settle();
+        await run.verify('after the refused delete');
+      } finally {
+        await run.stop();
+      }
+    });
+
+    test('verify names an entry that nothing lets go, at once', () async {
+      final run = _Run(918);
+      try {
+        await run.start();
+        final page = run._disk(run.model.keys.first);
+        await run.nb.recoveryStoreForTest!.write(folder: run.dirs['x']!.path, page: page, baseText: null, time: DateTime.utc(2026));
+        await expectLater(
+          run.verify('a stray entry'),
+          throwsA(isA<TestFailure>().having((e) => e.message, 'message', allOf(contains('are pending: ['), contains('2026-01-01'), contains('mark: none'), contains('backoff not scheduled')))),
+        );
       } finally {
         await run.stop();
       }
