@@ -651,6 +651,7 @@ extension NotebookFolders on Notebook {
     }
     _goneChosen.removeWhere((_, path) => isIn(path));
     _forgetPagesAt(from);
+    _versions.moveFolder(from, to);
 
     final away = BinderSection._(to, BinderStatus.unavailable, binder: section.binder, missing: true, reason: section.reason)
       ..saved = section.saved

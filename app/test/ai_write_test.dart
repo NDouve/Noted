@@ -611,6 +611,77 @@ void main() {
       expect((await t.nb.handleAiLink(req('bs', code))).ok, isTrue);
     });
 
+    group('a write, and an older file of the page put back (0315):', () {
+      late ({Notebook nb, String a, String code}) t;
+      late File file;
+      late String older;
+      setUp(() async {
+        t = await withBox();
+        file = File('${pages.path}/${t.a}.canvas');
+        older = file.readAsStringSync();
+        t.nb.current!.editBox('ba', {'by': null, 'text': 'newer'});
+        await t.nb.flush();
+      });
+      Future<void> putBack() async {
+        file.writeAsStringSync(older);
+        await t.nb.filesChanged([file.path]);
+      }
+
+      List<String> texts() {
+        final b = readPage(file.readAsStringSync()).node('ba')! as BoxRecord;
+        return [b.snapshotText, for (final c in b.conflicts) (readNode(c.node!, fallbackId: '') as BoxRecord).snapshotText];
+      }
+
+      Future<void> write(String text) async =>
+          expect((await t.nb.handleAiLink(req('ba', t.code, content: text, mode: AiLinkMode.append))).ok, isTrue);
+
+      test('after a write to the open page: it stays', () async {
+        await write(' and more');
+        await putBack();
+        await t.nb.flush();
+        expect(texts(), ['newer and more', 'old']);
+      });
+
+      test('after a write to the closed page: it stays', () async {
+        await t.nb.createPage();
+        await write(' and more');
+        await putBack();
+        await t.nb.repairVersionsForTest();
+        expect(texts(), ['newer and more', 'old']);
+      });
+
+      test("a write over another device's newer file that nobody has looked at yet, and one more: no conflict", () async {
+        await t.nb.createPage();
+        final b = readPage(file.readAsStringSync()).node('ba')! as BoxRecord;
+        final theirs = b.withContent(
+          data: RawJson.encode({'by': null, 'text': 'theirs'}),
+          dataVersion: 1,
+          snapshotText: 'theirs',
+          newRev: 'r-theirs',
+          device: 'Other',
+          at: DateTime.now().millisecondsSinceEpoch,
+        );
+        file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).replaceNode(theirs)));
+        await write(' and more');
+        await write(' again');
+        await t.nb.repairVersionsForTest();
+        expect(texts(), ['theirs and more again']);
+        await t.nb.open(t.a);
+        expect(dataOf(t.nb, 'ba')['text'], 'theirs and more again');
+        await t.nb.flush();
+        expect(texts(), ['theirs and more again']);
+      });
+
+      test('before a write to the closed page, which is made from it: both texts stay', () async {
+        await t.nb.createPage();
+        await putBack();
+        await write(' and more');
+        expect(texts(), ['old and more']);
+        await t.nb.repairVersionsForTest();
+        expect(texts(), unorderedEquals(['newer', 'old and more']));
+      });
+    });
+
     test('a write to a closed page is on disk and survives a restart', () async {
       final t = await withBox();
       final other = await t.nb.createPage();

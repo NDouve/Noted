@@ -547,11 +547,16 @@ void main() {
   });
 
   group('resolutions', () {
-    // [kept] as settling the conflict of [replaced] writes it: with [got]'s
-    // revision, made from [replaced]'s, and nothing else changed.
-    BoxRecord settledFrom(BoxRecord kept, BoxRecord replaced, BoxRecord got) {
-      expect(got.rev, isNot(anyOf(kept.rev, replaced.rev)));
-      return kept.withLayoutRestored(kept.rawLayout, rev: got.rev, baseRev: replaced.rev);
+    // [kept] as settling its conflict with [dropped] writes it: with [got]'s
+    // revision, made from [dropped]'s, as late as the later of the two, and
+    // nothing else changed.
+    BoxRecord settledFrom(BoxRecord kept, BoxRecord dropped, BoxRecord got) {
+      expect(got.rev, isNot(anyOf(kept.rev, dropped.rev)));
+      final r = kept.withLayoutRestored(kept.rawLayout, rev: got.rev, baseRev: dropped.rev);
+      final at = [?kept.editedAt, ?dropped.editedAt].fold<int?>(null, (a, b) => a == null || b > a ? b : a);
+      if (at == null) return r;
+      final fields = r.fields.set('noted', r.noted.set('at', RawJson.encode(at)).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
     }
 
     final other = box(
@@ -577,7 +582,7 @@ void main() {
       final r = keepMine(page, 'a');
       final m = boxOf(r, 'a');
       expect(m.isConflicted, isFalse);
-      expect(m.toRaw().text, settledFrom(a, a, m).toRaw().text);
+      expect(m.toRaw().text, settledFrom(a, other, m).toRaw().text);
       expect(pageIssues(r, canOpen: (_) => true), isEmpty);
     });
 
@@ -630,7 +635,7 @@ void main() {
       final r = placeBoth(page, 'a');
       expect(r.nodes.length, 4);
       expect(boxOf(r, 'a').isConflicted, isFalse);
-      expect(boxOf(r, 'a').toRaw().text, settledFrom(a, a, boxOf(r, 'a')).toRaw().text);
+      expect(boxOf(r, 'a').toRaw().text, settledFrom(a, other, boxOf(r, 'a')).toRaw().text);
       final added = r.nodes[2] as BoxRecord;
       expect(added.id, isNot('a'));
       expect(added.data!.text, other.data!.text);
@@ -840,7 +845,7 @@ void main() {
       final p = pageOf([mineU]);
       final mineKept = boxOf(keepMine(p, 'u'), 'u'), otherKept = boxOf(keepOther(p, 'u'), 'u');
       final bare = box('u', 'mine', type: 'x.unknown');
-      expect(mineKept.toRaw().text, settledFrom(bare, bare, mineKept).toRaw().text);
+      expect(mineKept.toRaw().text, settledFrom(bare, theirsU, mineKept).toRaw().text);
       expect(otherKept.toRaw().text, settledFrom(theirsU, bare, otherKept).toRaw().text);
       final both = placeBoth(p, 'u');
       expect(both.nodes.length, 2);

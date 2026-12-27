@@ -140,6 +140,12 @@ const List<Site> deleteSites = [
     1,
     _private,
   ),
+  (
+    'app/lib/src/kept_versions.dart',
+    'if (await FileSystemEntity.type(path, followLinks: false) == FileSystemEntityType.file) await File(path).delete();',
+    1,
+    _private,
+  ),
   ('app/lib/src/recovery_store.dart', 'await f.delete();', 4, _private),
   (
     'app/lib/src/storage_check.dart',
@@ -401,6 +407,7 @@ final List<Site> renameSites = [
     1,
     _rename,
   ),
+  ('app/lib/src/kept_versions.dart', 'await temp.rename(target.path);', 1, _ownTemp),
   ('app/lib/src/recovery_store.dart', 'await tmp.rename(f.path);', 1, _ownTemp),
   (
     'app/lib/src/recovery_store.dart',
@@ -617,6 +624,8 @@ const List<Site> writeSites = [
   ('app/lib/src/install_id.dart', 'final out = tmp.openSync(mode: FileMode.write);', 1, _appState),
   ('app/lib/src/recovery_lock.dart', 'file.parent.createSync(recursive: true);', 1, _appState),
   ('app/lib/src/recovery_lock.dart', 'raf = file.openSync(mode: FileMode.append);', 1, _appState),
+  ('app/lib/src/kept_versions.dart', 'await dir.create(recursive: true);', 1, _appState),
+  ('app/lib/src/kept_versions.dart', 'await temp.writeAsBytes(bytes, flush: true);', 1, _appState),
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(text, flush: true);', 2, _appState),
   ('app/lib/src/recovery_store.dart', 'await directory.create(recursive: true);', 1, _appState),
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(jsonEncode(meta), flush: true);', 1, _appState),

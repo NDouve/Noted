@@ -164,8 +164,9 @@ void main() {
       await t.sendKeyEvent(LogicalKeyboardKey.enter);
       h.c.commitOpenEditors();
       expect((h.saved.text, _recorded(h.c, h.id), h.c.canUndo), ('start\n', 'other', true));
+      final typed = h.c.page.node(h.id)! as BoxRecord;
       h.c.undo();
-      expect(h.c.page.node(h.id)!.toRaw().text, theirs.toRaw().text);
+      expectBoxBack(h.c.page.node(h.id)! as BoxRecord, theirs, over: typed);
       await t.pump();
       expect(h.controllerIn(t).text, 'other');
       h.c.redo();
@@ -190,7 +191,11 @@ void main() {
           expect('${h.saved.text} ${_recorded(h.c, h.id)}', matches('^starta01?2? other\$'));
           await sendCtrl(t, LogicalKeyboardKey.keyZ);
         }
-        expect(h.c.page.node(h.id)!.toRaw().text, theirs.toRaw().text);
+        final now = h.c.page.node(h.id)! as BoxRecord;
+        // One press takes the editor's own steps back first, in a version of its own.
+        final before = [for (final p in h.pages) p.node(h.id)! as BoxRecord].lastWhere((b) => b.rev != now.rev);
+        expect(before.conflicts.single.node!.text, theirs.toRaw().text);
+        expectBoxBack(now, theirs, over: before);
         expect(h.controllerIn(t).text, 'other');
         await sendRedo(t);
         expect('${h.saved.text} ${_recorded(h.c, h.id)}', matches('^starta01?2? other\$'));

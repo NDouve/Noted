@@ -34,6 +34,7 @@ import 'package:noted_core/noted_core.dart';
 import 'src/ai/ai_access_service.dart';
 import 'src/ai/ai_approval_dialog.dart';
 import 'src/ai/ai_link_authority.dart' show AiLookupBusy;
+import 'src/kept_versions.dart';
 import 'src/known_folders.dart';
 import 'src/ai/ai_link_server.dart';
 import 'src/ai/ai_running_lock.dart';
@@ -512,6 +513,7 @@ Notebook buildAppNotebook({
     ),
     bindersFile: binders,
     recoveryDirectory: defaultRecoveryDirectory(binders),
+    versionsDirectory: versionsDirectoryBeside(defaultRecoveryDirectory(binders)),
     pickFolder: pickFolderFor(icloud),
     watchFiles: !isMobilePlatform,
     deviceName: computerName(),

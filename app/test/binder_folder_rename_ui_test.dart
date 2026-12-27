@@ -357,6 +357,8 @@ void main() {
     await pumpUntil(t, () => nb.pageTitleOf(page) == 'Typed title' && nb.heldTitleOf(page) == null, 'the title');
     await during(t, nb.flush, 'the save');
     expect(readPage(File('$to$sep$page.canvas').readAsStringSync()).meta.title, 'Typed title');
+    // The check began outside [during]: its last looks need frames too.
+    await pumpUntil(t, () => nb.inFlightForTest == null, 'the folder check');
     await end(t);
   });
 

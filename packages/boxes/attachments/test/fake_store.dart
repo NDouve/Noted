@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart' show anyOf, expect, isNot;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -77,6 +78,30 @@ final Uint8List redPng = Uint8List.fromList(const [
   0, //
   0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ]);
+
+/// Expects [now], the page after a step was undone or redone, to be [was] byte for
+/// byte but for the stamps of the boxes that the step put back over those of [over]:
+/// a revision made from the one there, and a time (0315).
+void expectPutBack(NotedPage now, NotedPage was, {required NotedPage over}) {
+  final put = <CanvasNode>[];
+  for (final n in was.nodes) {
+    final b = now.node(n.id), there = over.node(n.id);
+    if (n is! BoxRecord || b is! BoxRecord || there is! BoxRecord || there.toRaw() == n.toRaw()) {
+      put.add(n);
+      continue;
+    }
+    expect(b.rev, isNot(anyOf(n.rev, there.rev)), reason: n.id);
+    expect(b.baseRev, there.rev, reason: n.id);
+    var noted = n.noted;
+    for (final key in ['rev', 'baseRev', 'at']) {
+      final stamp = b.noted[key];
+      noted = stamp == null ? noted.remove(key) : noted.set(key, stamp);
+    }
+    final fields = n.fields.set('noted', noted.toRaw());
+    put.add(BoxRecord.tryRead(fields, fields.toRaw())!);
+  }
+  expect(writePage(now), writePage(NotedPage.fromParts(was.top, was.meta, put)));
+}
 
 /// An [AttachmentStore] that keeps the "folder" in memory.
 class FakeStore extends ChangeNotifier implements AttachmentStore {

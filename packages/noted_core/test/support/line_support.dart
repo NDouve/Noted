@@ -112,6 +112,14 @@ class Device {
   }
 }
 
+/// [b] with [lines] written into its file by another program: every stamp stays.
+BoxRecord unstamped(BoxRecord b, List<String> lines) {
+  final fields = b.fields
+      .set('text', RawJson.encode(lines.join('\n')))
+      .set('noted', b.noted.set('data', RawJson.encode(lines)).toRaw());
+  return BoxRecord.tryRead(fields, fields.toRaw())!;
+}
+
 /// Paragraphs: both sides' additions stay, and so do their removals.
 class ParagraphCodec extends BoxCodec<List<String>> {
   const ParagraphCodec();
