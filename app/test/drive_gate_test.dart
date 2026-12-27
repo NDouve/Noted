@@ -786,9 +786,17 @@ void main() {
       await tester.pump();
       expect(ran, isEmpty);
       expect(await gate.answers('/a'), isFalse);
-      expect(await gate.whenAnswered('/a'), isFalse);
       expect(await gate.look('x', () => ['/a'], (_) async {}), isNull);
       expect(asked, ['/a', '/b'], reason: 'nothing is asked after it');
+      // But for a save that was left behind and starts now: it waits for the drive.
+      open.clear();
+      bool? late;
+      unawaited(gate.whenAnswered('/a').then((v) => late = v));
+      await tester.pump(const Duration(minutes: 1));
+      expect(late, isNull);
+      reply('/a');
+      await tester.pump();
+      expect(late, isTrue);
     },
   );
 

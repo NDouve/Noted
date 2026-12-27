@@ -96,13 +96,15 @@ class DriveGate {
       _disposed ? Future.value(false) : _ask(folder, hold: hold).inTime.future;
 
   /// Completes with true when [folder] answers, however late; with false when
-  /// the gate is disposed first. Never held back: a save may wait for it, and
+  /// the gate is disposed first. Asked after that (a save left behind that starts
+  /// late), it still waits for the answer. Never held back: a save may wait for it, and
   /// the turn of a look can wait for the save. [ask] is the question, when this is
   /// the one that asks: about the file the caller goes on to, in [folder].
-  Future<bool> whenAnswered(String folder, [Future<Object?> Function()? ask]) =>
-      _disposed
-      ? Future.value(false)
-      : _ask(folder, hold: false, ask: ask).answered.future;
+  Future<bool> whenAnswered(String folder, [Future<Object?> Function()? ask]) {
+    if (!_disposed) return _ask(folder, hold: false, ask: ask).answered.future;
+    return Future.sync(ask ?? () => question(folder))
+        .then((_) => true, onError: (Object _) => true);
+  }
 
   /// Whether [folder] has a question that went unanswered for [limit], or work
   /// that hangs in it ([during]).
