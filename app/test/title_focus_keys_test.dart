@@ -319,15 +319,15 @@ void main() {
     final inTitle = t.widget<TextField>(title).focusNode!.hasFocus;
     await w.editNote(t, 'a');
     final editor = FocusManager.instance.primaryFocus;
-    c.insertBox(shellNote('c', 'three', at: const Bounds(100, 500, 300, 40)));
-    c.select('c');
+    // Not a new box: an insert that selects what it made takes the keyboard.
+    c.select('b');
     await w.settle(t);
     final kept = identical(FocusManager.instance.primaryFocus, editor);
     w.canvas(t).focusCanvas();
     await w.settle(t);
     unawaited(showDialog<void>(context: t.element(title), builder: (_) => Dialog(child: TextButton(autofocus: true, onPressed: () {}, child: const Text('Stay')))));
     await w.settle(t);
-    c.select('b');
+    c.select('a');
     await w.settle(t);
     final inDialog = FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<Dialog>() != null;
     Navigator.of(t.element(find.text('Stay'))).pop();
