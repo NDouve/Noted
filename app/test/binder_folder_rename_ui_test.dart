@@ -379,7 +379,7 @@ void main() {
       final title = find.byKey(const ValueKey('page-title-field'));
       await t.showKeyboard(title);
       await t.enterText(title, 'Typed title');
-      await userMove(Directory(path), '${root.path}${sep}gone');
+      await t.runAsync(() => userMove(Directory(path), '${root.path}${sep}gone'));
       await during(t, nb.checkFolders, 'the folder check');
       expect(nb.binders.single.missing, isTrue);
       expect(t.widget<TextField>(title).focusNode!.hasFocus, isTrue);
