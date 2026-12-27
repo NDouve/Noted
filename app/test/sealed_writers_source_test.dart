@@ -87,6 +87,10 @@ const Map<String, (int, String)> _callers = {
     1,
     '_settledRev returns a sealed kept record unchanged',
   ),
+  'packages/noted_core/lib/src/merge/page_line.dart|withStamps': (
+    1,
+    '_stamped: never when the box is sealed in the file or here',
+  ),
   'packages/noted_core/lib/src/edit/page_history.dart|withStamps': (
     2,
     '_again puts a sealed record back as recorded (and _Replaced drops a step that would put an unsealed one over a box sealed since); the settings graft skips a sealed record',

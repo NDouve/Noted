@@ -927,6 +927,18 @@ void main() {
       d.take(file);
       expect(writePage(d.page), writePage(today));
     });
+
+    test('sealed here or there since: as mergePage does it', () {
+      BoxRecord seal(BoxRecord b) => b.withSeal(BoxSeal(rev: b.rev, at: 5, by: 'steward'));
+      final here = Device(a.file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+      here.put(seal(here.box()));
+      final there = Device(a.file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+      for (final (d, file) in [(here, edit), (there, edit.replaceNode(seal(boxOf(edit))))]) {
+        final today = mergePage(d.file, d.page, file, d.codecs, theirsTime: 7).page;
+        d.take(file);
+        expect(writePage(d.page), writePage(today));
+      }
+    });
   });
 
   test('two recorded versions that read alike: settling one leaves the other', () {
