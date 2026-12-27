@@ -5632,6 +5632,24 @@ const _aiRetryKind = 'ai:appendRetriedAfterSaveFail';
 
 String _xName(String path) => path.split(RegExp(r'[\\/]')).last;
 
+/// Every file under [dir], listed a folder at a time: the app may be deleting
+/// there (the expiry of a set-aside), and what goes away meanwhile counts as
+/// gone. [listed] runs after a folder's listing, before its subfolders'.
+List<File> _filesStillThere(Directory dir, {void Function(Directory)? listed}) {
+  final List<FileSystemEntity> entries;
+  try {
+    entries = dir.listSync();
+  } on FileSystemException {
+    if (dir.existsSync()) rethrow;
+    return const [];
+  }
+  listed?.call(dir);
+  return [
+    for (final e in entries)
+      if (e is File) e else if (e is Directory) ..._filesStillThere(e, listed: listed),
+  ];
+}
+
 /// The folder at [path] holds exactly [files] (name to bytes).
 void _expectFolderFiles(String where, String path, Map<String, List<int>> files) {
   final d = Directory(path);
@@ -6742,14 +6760,10 @@ extension _XSteps on _Run {
     ];
   }
 
-  List<File> _xTrash(String id) {
-    final d = Directory('${root.path}${sep}app${sep}deleted-attachments');
-    if (!d.existsSync()) return const [];
-    return [
-      for (final e in d.listSync(recursive: true))
-        if (e is File && e.path.contains(id)) e,
-    ];
-  }
+  List<File> _xTrash(String id) => [
+    for (final f in _filesStillThere(Directory('${root.path}${sep}app${sep}deleted-attachments')))
+      if (f.path.contains(id)) f,
+  ];
 
   /// The files of page [id] kept in its set-aside, in place or in the trash.
   int _xKept(String id, String loc, {required bool inPlace}) => inPlace
@@ -7959,6 +7973,22 @@ void main() {
       timeout: const Timeout(Duration(minutes: 3)),
     );
   }
+
+  test('the listing of the trash counts a folder deleted while it runs as gone', () {
+    final d = Directory.systemTemp.createTempSync('noted_walk');
+    addTearDown(() => d.deleteSync(recursive: true));
+    final going = Directory('${d.path}${Platform.pathSeparator}a')..createSync();
+    File('${going.path}${Platform.pathSeparator}f').createSync();
+    final staying = Directory('${d.path}${Platform.pathSeparator}b')..createSync();
+    File('${staying.path}${Platform.pathSeparator}g').createSync();
+    var deleted = false;
+    final found = _filesStillThere(d, listed: (_) {
+      if (deleted) return;
+      deleted = true;
+      going.deleteSync(recursive: true);
+    });
+    expect([for (final f in found) _xName(f.path)], ['g']);
+  });
 
   test('the seeds reach every kind of step', () {
     if (_troubleOnly.isNotEmpty || _started < _seeds.length + _extraSeeds) {
