@@ -385,6 +385,7 @@ const List<Site> writeSites = [
     1,
     _private,
   ),
+  ('app/lib/src/kept_versions.dart', 'await temp.writeAsBytes(bytes, flush: true);', 1, _private),
   (
     'app/lib/src/recovery_store.dart',
     'await tmp.writeAsString(text, flush: true);',

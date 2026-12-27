@@ -63,6 +63,8 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_sync/lib/src/journal.dart::JournalStore.load::readAsString': (count: 1, reason: _appState),
   'packages/noted_sync/lib/src/journal.dart::BlobStore.put::copy': (count: 1, reason: _appState),
   'app/lib/src/working_copies.dart::WorkingCopies._nameOf::readAsString': (count: 1, reason: _appState),
+  'app/lib/src/kept_versions.dart::KeptVersions._headOf::openRead': (count: 1, reason: _appState),
+  'app/lib/src/kept_versions.dart::KeptVersions._readFile::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._deleteNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._listNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._holderStillHolds::readAsStringSync': (count: 1, reason: _appState),

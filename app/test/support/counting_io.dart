@@ -43,6 +43,14 @@ class IoLog {
   /// [FileSystemException] (no such file is missing: the read itself fails).
   bool Function(String path)? failRead;
 
+  /// While set, an asynchronous write, rename (of the path renamed to) or delete
+  /// it returns true for fails with a [FileSystemException] and does nothing.
+  bool Function(String kind, String path)? failChange;
+
+  void _change(String kind, String path) {
+    if (failChange?.call(kind, path) ?? false) throw FileSystemException('$kind failed (test)', path);
+  }
+
   /// Contents reads of the files whose path ends with [suffix].
   int reads(String suffix) =>
       ops.where((o) => o.kind == 'read' && o.path.endsWith(suffix)).length;
@@ -222,6 +230,7 @@ class _CountingFile implements File {
     bool flush = false,
   }) async {
     _note('write');
+    _log._change('write', _f.path);
     await _f.writeAsBytes(bytes, mode: mode, flush: flush);
     return this;
   }
@@ -238,6 +247,7 @@ class _CountingFile implements File {
 
   @override
   Future<File> rename(String newPath) async {
+    _log._change('rename', newPath);
     _log.ops.add(IoOp('rename', newPath));
     return _CountingFile(await _f.rename(newPath), _log);
   }
@@ -267,6 +277,7 @@ class _CountingFile implements File {
 
   @override
   Future<FileSystemEntity> delete({bool recursive = false}) async {
+    _log._change('delete', _f.path);
     await _f.delete(recursive: recursive);
     return this;
   }
