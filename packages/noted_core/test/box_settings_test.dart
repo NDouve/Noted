@@ -56,6 +56,28 @@ class _SettingsCodec extends BoxCodec<Map<String, Object?>> {
 
 const _codec = _SettingsCodec();
 
+class _StewardLikeCodec extends _SettingsCodec {
+  const _StewardLikeCodec();
+
+  @override
+  String get typeId => stewardBoxTypeId;
+}
+
+// Tells which boxes it decoded, by their text.
+class _CountingSettingsCodec extends _SettingsCodec {
+  _CountingSettingsCodec(this.typeId);
+
+  final decoded = <Object?>[];
+
+  @override
+  final String typeId;
+  @override
+  Map<String, Object?> decode(Object? json, int storedVersion) {
+    decoded.add((json! as Map)['text']);
+    return super.decode(json, storedVersion);
+  }
+}
+
 // A note codec that rejects data carrying a `bad` key.
 class _NoteCodecRejectingBad extends _SettingsCodec {
   const _NoteCodecRejectingBad();
@@ -390,6 +412,136 @@ void main() {
       expect(hit.isRevoked, isTrue);
       expect(hit.toAiCode(null).isRevoked, isTrue);
     });
+  });
+
+  // Discovery 2026-12-26, r3-nested R-2: settling leaves out a version found
+  // inside the settled one when another box holds it, but never what it revokes.
+  group('a version inside the settled one that another box holds', () {
+    final live = _settingsWith([_code(_a)], extra: {'closedWrites': true});
+    final revoked = _settingsWith([_code(_a), _code(_b)], revoked: [_a]);
+    BoxRecord recording(BoxRecord b, List<BoxRecord> versions) =>
+        b.withConflicts([for (final v in versions) BoxConflict.other(node: v.toRaw(), at: 1)]);
+    BoxRecord typed(BoxRecord b, String type) {
+      final fields = b.fields.set('noted', b.noted.set('type', RawJson.encode(type)).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    // `b1` with B recorded on it, C recorded on B, and box `y` with C's content.
+    NotedPage page({Object? mine, Object? inner, String type = aiBoxTypeId, BoxRecord Function(BoxRecord b)? as}) {
+      final c = typed(_box('b1', {'text': 'c', 'settings': inner ?? revoked}, rev: 'rc'), type);
+      final b = typed(_box('b1', {'text': 'b', 'settings': live}, rev: 'rb'), type);
+      final m = typed(_box('b1', {'text': 'm', 'settings': mine ?? live}, rev: 'rm'), type);
+      return _page([(as ?? (x) => x)(recording(m, [recording(b, [c])])), c.withId('y')]);
+    }
+
+    BoxRecord b1(NotedPage p) => readPage(writePage(p)).node('b1')! as BoxRecord;
+    final choices = <String, NotedPage Function(NotedPage p, BoxCodec<Object?>? codec)>{
+      'keepMine': (p, codec) => keepMine(p, 'b1', codec: codec),
+      'keepOther': (p, codec) => keepOther(p, 'b1', codec: codec),
+      'placeBoth': (p, codec) => placeBoth(p, 'b1', codec: codec),
+      'acceptMerged': (p, codec) => acceptMerged(p, 'b1', codec!, {'text': 'merged', 'settings': live}),
+    };
+
+    for (final MapEntry(key: name, value: choose) in choices.entries) {
+      test('$name: what it revokes stays revoked, nothing it grants is granted, and it isn\'t asked about', () {
+        final p = page();
+        expect(boxRefusesCode(b1(p), _a, _settingsOf), isTrue, reason: 'the control');
+        final r = b1(choose(p, _codec));
+        expect(r.conflicts, isEmpty);
+        expect(_access(_settingsOf(r)).revoked, {_a});
+        expect(_access(_settingsOf(r)).codes.map((c) => c.id), [_a]);
+        expect(_access(_settingsOf(r)).json['closedWrites'], isTrue, reason: 'only a steward\'s counts from a recorded version');
+        expect(boxRefusesCode(r, _a, _settingsOf), isTrue);
+      });
+
+      test('$name: one whose settings this build can\'t read waits on the box', () {
+        final p = page(inner: {'v': 2, 'access': {'revoked': [_a]}});
+        final r = b1(choose(p, _codec));
+        expect((r.conflicts.single.node!.decode()! as Map)['text'], 'c');
+      });
+
+      test('$name: a steward\'s closed writes off there stay off', () {
+        const codec = _StewardLikeCodec();
+        final p = page(type: stewardBoxTypeId, inner: _settingsWith([_code(_a)]));
+        final r = b1(choose(p, codec));
+        expect(r.conflicts, isEmpty);
+        expect(_access(_settingsOf(r)).json['closedWrites'], isNot(true));
+      });
+
+      if (name == 'acceptMerged') continue; // needs the codec
+      test('$name: not decoded here (the type is off), it waits on the box, so the code stays refused', () {
+        final r = b1(choose(page(), null));
+        expect((r.conflicts.single.node!.decode()! as Map)['text'], 'c');
+        expect(boxRefusesCode(r, _a, _settingsOf), isTrue);
+      });
+    }
+
+    test('on a sealed box, which takes no settings, it waits on the box', () {
+      final p = page(
+        as: (b) => b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'user', reason: 'x')),
+      );
+      expect(b1(p).isSealed, isTrue);
+      for (final choose in [choices['keepMine']!, choices['placeBoth']!]) {
+        final r = b1(choose(p, _codec));
+        expect((r.conflicts.single.node!.decode()! as Map)['text'], 'c');
+        expect(boxRefusesCode(r, _a, _settingsOf), isTrue);
+      }
+    });
+  });
+
+  // 0313: the settling choices are a reader of recorded versions too.
+  group('settling a box or version marked encrypted, its data readable-looking', () {
+    BoxRecord marked(BoxRecord b, String mark) {
+      final fields = b.fields.set('noted', b.noted.set(mark, const RawJson.trusted('true')).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    BoxRecord version(String text, {String type = aiBoxTypeId}) {
+      final b = _box('b1', {'text': text, 'settings': _settingsWith([_code(_a)])}, rev: 'r-$text');
+      final fields = b.fields.set('noted', b.noted.set('type', RawJson.encode(type)).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    BoxRecord recording(BoxRecord b, BoxRecord v) => b.withConflicts([BoxConflict.other(node: v.toRaw(), at: 1)]);
+
+    for (final mark in ['encrypted', 'cipher']) {
+      final cases = {
+        'the box': (marked(recording(version('m'), version('b')), mark), 'm'),
+        'the recorded version': (recording(version('m'), marked(version('b'), mark)), 'b'),
+      };
+      for (final MapEntry(key: name, value: (box, text)) in cases.entries) {
+        test('$name ($mark) is never decoded, and nothing is merged into it', () {
+          final codec = _CountingSettingsCodec(aiBoxTypeId);
+          final p = _page([box]);
+          keepMine(p, 'b1', codec: codec);
+          keepOther(p, 'b1', codec: codec);
+          final placed = placeBoth(p, 'b1', codec: codec);
+          expect(acceptMerged(p, 'b1', codec, {'text': 'merged'}), same(p));
+          expect(codec.decoded, isNot(contains(text)));
+          if (text == 'b') {
+            final copy = placed.nodes.singleWhere((n) => n.id != 'b1') as BoxRecord;
+            expect(copy.data, version('b').data, reason: 'as it was');
+          }
+        });
+      }
+
+      test('a steward with a version marked $mark inside the recorded one: none of it is decoded', () {
+        final codec = _CountingSettingsCodec(stewardBoxTypeId);
+        BoxRecord v(String text) => version(text, type: stewardBoxTypeId);
+        final p = _page([recording(v('m'), recording(v('b'), marked(v('c'), mark)))]);
+        keepMine(p, 'b1', codec: codec);
+        keepOther(p, 'b1', codec: codec);
+        placeBoth(p, 'b1', codec: codec);
+        expect(acceptMerged(p, 'b1', codec, {'text': 'merged'}), same(p));
+        expect(codec.decoded, isEmpty);
+      });
+
+      test('a box marked $mark is copied as it is, its data never read', () {
+        final box = marked(version('m'), mark);
+        expect(rawBoxForCopy(box), same(box));
+        expect(rawBoxForCopy(version('m')).data, isNot(version('m').data), reason: 'the control');
+      });
+    }
   });
 
   // Discovery 2026-12-22, R-4.

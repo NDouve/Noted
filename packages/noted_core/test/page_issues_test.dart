@@ -1101,6 +1101,12 @@ void main() {
       expect(recorded(keepOther(p(mine), 'a')), [entry(mine)]);
     });
 
+    test('without a codec, the version that stays holds what it revokes: not recorded again', () {
+      final note = version('A', type: 'noted.note');
+      final p = pageOf([recording(note, '[${entry(recording(b, '[${entry(note)}]'))}]')]);
+      expect(recorded(keepMine(p, 'a')), isEmpty);
+    });
+
     test('one placed as its own box before is not recorded again', () {
       final p = pageOf([recording(mine, '[${entry(c)},${entry(recording(b, '[${entry(c)}]'))}]')]);
       final placed = placeBoth(p, 'a');
