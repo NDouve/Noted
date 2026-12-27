@@ -28,7 +28,7 @@ base class HeldReads extends IOOverrides {
     final reads = HeldReads._(before);
     IOOverrides.global = reads;
     addTearDown(() {
-      reads._held.values.toList().forEach(_end);
+      reads._made.forEach(_end);
       IOOverrides.global = before;
     });
     return reads;
@@ -37,12 +37,19 @@ base class HeldReads extends IOOverrides {
   final IOOverrides? _before;
   final Map<String, HeldRead> _held = {};
 
+  // Every hold, also one whose read was asked, which [_held] lets go of.
+  final List<HeldRead> _made = [];
+
   static void _end(HeldRead h) {
     if (!h._over.isCompleted) h._over.complete();
   }
 
   /// Holds one read of the file at [path]: the next, or the one after [skip] more.
-  HeldRead hold(String path, {int skip = 0}) => _held[pathKey(path)] = HeldRead._(this, pathKey(path), skip);
+  HeldRead hold(String path, {int skip = 0}) {
+    final hold = _held[pathKey(path)] = HeldRead._(this, pathKey(path), skip);
+    _made.add(hold);
+    return hold;
+  }
 
   @override
   File createFile(String path) {

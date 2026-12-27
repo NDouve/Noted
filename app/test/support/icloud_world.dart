@@ -14,6 +14,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'fake_cloud_folder_channel.dart';
 import 'notebook_folder.dart';
+import 'real_io.dart';
 
 /// An iCloud root on a temp folder, the fake channel, and the folder access
 /// and notebooks of a test, cleaned up after it (cloud parity step 6).
@@ -171,11 +172,13 @@ class IcloudWorld {
   }
 }
 
-/// Waits until [done], or throws.
+/// Waits until [done], or throws. It may read a file that is being replaced
+/// ([Polled]).
 Future<void> waitFor(bool Function() done, {String? what, Duration within = const Duration(seconds: 10)}) async {
   final end = DateTime.now().add(within);
-  while (!done()) {
-    if (DateTime.now().isAfter(end)) throw StateError('timed out waiting for ${what ?? 'a condition'}');
+  final asked = Polled(done);
+  while (!asked.holds()) {
+    if (DateTime.now().isAfter(end)) throw StateError('timed out waiting for ${what ?? 'a condition'}${asked.lastError}');
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
 }

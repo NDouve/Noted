@@ -242,16 +242,17 @@ void main() {
       final theirs = encryptedRecord('e', data.withBody(sealBodyFor(dataKey, data, 'theirs')), rev: 'r-2');
       saved.clear();
       sync(c, theirs);
-      await editor.insertTextAtCurrentSelection('ONE');
-      await editor.insertTextAtCurrentSelection('TWO');
+      // With a sign that the sealed text can't have: 'ONE' turns up in it by chance.
+      await editor.insertTextAtCurrentSelection('ONE!');
+      await editor.insertTextAtCurrentSelection('TWO!');
       access.lockAllNow();
       await frames(t);
       final again = reread().node('e')! as BoxRecord;
-      expect(await textOf(again, _here), contains('mineONETWO'));
+      expect(await textOf(again, _here), contains('mineONE!TWO!'));
       expect(again.conflicts, hasLength(1));
       expect(recorded(again).data!.text, theirs.data!.text);
       for (final page in saved) {
-        expect(writePage(page), isNot(anyOf(contains('mine'), contains('ONE'), contains('theirs'))));
+        expect(writePage(page), isNot(anyOf(contains('mine'), contains('ONE!'), contains('TWO!'), contains('theirs'))));
       }
       expect(k('enc-locked'), findsOneWidget);
     });
