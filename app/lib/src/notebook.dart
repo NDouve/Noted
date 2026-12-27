@@ -1839,6 +1839,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   Timer Function(Duration, void Function()) versionsTimer = Timer.new;
 
+  /// Test seam: nothing is known of any page, as on a device that never saved it.
+  @visibleForTesting
+  void forgetVersionsForTest() {
+    for (final MapEntry(key: id, value: loc) in _loc.entries) {
+      _versions.end(loc, id);
+    }
+  }
+
   RecoveryStore? get _recovery => _recoveryStore;
 
   late final RecoveryStore? _recoveryStore = () {
@@ -5990,6 +5998,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (why == null && _busy[c.page.id] == _busyDiscarding) why = 'Noted is discarding the unsaved changes of this page.';
       if (why == null && _leaving > 0) why = 'Noted is saving this page before leaving it.';
       c.readOnly = why != null || _leaving > 0;
+      if (!c.readOnly) _versions.editable(c);
     }
     // After the read-only state, so the set's reflow never runs on a page that
     // is about to be read-only.
@@ -24453,6 +24462,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ownCopyRepointHookForTest?.call(originalPath);
       var applied = true;
       if (identical(c.page, snapshot)) {
+        _versions.saved(loc, snapshot, merged);
         _base = merged;
         _applyMerged(c, merged, save: false);
         // A save queued for the snapshot would put it over the merge it is older than.
@@ -25045,7 +25055,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return true;
     }
     final NotedPage merged;
-    final line = c.readOnly || base == null ? null : _versions.lineOf(theirs.id);
+    final shut = c.readOnly && _leaving == 0; // the file is shown as it is
+    final line = shut || base == null ? null : _versions.lineOf(theirs.id);
     LineMerge? byLine;
     try {
       final loc = _loc[c.page.id] ?? _orphanLoc ?? _standalone;
@@ -25073,6 +25084,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Merging the changed file of page ${c.page.id} failed: $e');
       return false;
     }
+    if (shut) _versions.tookReadOnly();
     final now = byLine == null || _versions.took(_loc[merged.id]!, byLine);
     final save = now && pageFileText(merged, text) != text || _pendingSave?.id == merged.id;
     _dropStaleSuperseded(merged.id, text);
@@ -27326,7 +27338,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Read-only first: the trouble notify can sync the disallowed set, whose reflow must find the page read-only.
     _syncReadOnly();
     _setTrouble(TroubleState.saved);
-    _versions.opened(controller, page, _fileStamps[fileKey]);
+    _versions.shown(controller, _fileStamps[fileKey]);
     // A managed page settles what a writer that doesn't reflow placed (the
     // steward through the link, the MCP server): a no-op when nothing moves,
     // and on a read-only page.

@@ -430,6 +430,9 @@ void main() {
       await w.nb.open(w.p2);
       await w.nb.flush();
       await w.settleSweeps();
+      // Another device made these versions: here none is known, or the revoke
+      // would stay over an older file (0315).
+      w.nb.forgetVersionsForTest();
       return (file: file, bare: bare, live: live, revoked: revoked, id: id);
     }
 

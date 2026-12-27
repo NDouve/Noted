@@ -34,7 +34,8 @@ class _Versions {
   static const Duration _firstPause = Duration(minutes: 5);
   static const Duration _longestPause = Duration(hours: 1);
 
-  // How long an open waits for the page's versions to be read.
+  // How long an open waits for the page's versions to be read. After that nothing
+  // is known of it: told later, they could be merged over what was typed meanwhile.
   static const Duration _readLimit = Duration(seconds: 2);
 
   // When each repair is due (ms), by page id. One that is overdue waits for the
@@ -61,7 +62,7 @@ class _Versions {
   // comes to its line through the page on screen.
   bool _edited(String id) {
     final c = _nb._current;
-    return c != null && c.page.id == id && !c.readOnly && _nb._preview == null;
+    return c != null && c.page.id == id && (!c.readOnly || _nb._leaving > 0) && _nb._preview == null;
   }
 
   // Starting and ending ------------------------------------------------------------
@@ -91,12 +92,21 @@ class _Versions {
       store.pin(folder, id);
     }
     final line = store.read(folder, id);
-    return line is Future<PageLine?> ? line.timeout(_readLimit, onTimeout: () => null) : null;
+    if (line is! Future<PageLine?>) return null;
+    return line.timeout(
+      _readLimit,
+      onTimeout: () {
+        debugPrint('Reading the older versions of page $id took too long');
+        store.end(folder, id);
+        return null;
+      },
+    );
   }
 
   // The open page was left.
   void closed() {
     final p = _pin;
+    _untold = false;
     if (p == null) return;
     _unpin();
     if (_putBack[p.id]?.until case final until?) _plan(p.id, until);
@@ -108,34 +118,47 @@ class _Versions {
     if (p != null) store.unpin(p.folder, p.id);
   }
 
-  // The page on screen in [c] was opened from [file], its file as it is. When
-  // its versions here are newer, they are merged in and saved like an edit.
-  void opened(CanvasController c, NotedPage file, FileStamp? stamp) {
-    final id = file.id, loc = _nb._loc[id];
-    if (loc == null || c.readOnly) return;
+  // The page in [c] is on screen as its file, dated by [stamp], has it, or as it
+  // was taken in while it was read-only. When its versions here are newer, they
+  // are merged in and saved like an edit. Called before anything can be typed: a
+  // version typed over that the line was never told of would take the newest
+  // one's place (0315).
+  void shown(CanvasController c, [FileStamp? stamp]) {
+    final page = c.page, id = page.id, loc = _nb._loc[id];
+    if (loc == null) return;
+    if (c.readOnly) {
+      _untold = true;
+      return;
+    }
+    _untold = false;
     final line = store.line(_folderOf(loc), id);
     final newest = line?.newest;
     if (newest == null) return;
     _unseen.remove(id);
-    if (writePage(newest) == writePage(file)) {
-      _due.remove(id);
-      return;
-    }
-    final LineMerge merge;
-    try {
-      merge = line!.repair(
-        file,
-        _nb._mergeCodecs(id, [newest, file]),
-        fileTime: stamp == null ? _now : stamp.modifiedNs ~/ 1000000,
-      )!;
-      if (merge.lost case final why?) throw StateError(why);
-    } on Object catch (e) {
-      debugPrint('Merging page $id with its newer versions failed: $e');
-      return;
-    }
     _due.remove(id);
-    final save = took(loc, merge);
-    if (merge.differs) _nb._applyMerged(c, merge.page, save: save);
+    if (writePage(newest) == writePage(page)) return;
+    try {
+      final time = stamp == null ? _now : stamp.modifiedNs ~/ Duration.microsecondsPerSecond;
+      final merge = line!.repair(page, _nb._mergeCodecs(id, [newest, page]), fileTime: time)!;
+      if (merge.lost case final why?) throw StateError(why);
+      final save = took(loc, merge);
+      if (_isWorthWriting(merge)) _nb._applyMerged(c, merge.page, save: save);
+    } on Object catch (e) {
+      // Nothing is known then, as for a page never saved here.
+      debugPrint('Merging page $id with its newer versions failed: $e');
+      store.end(_folderOf(loc), id);
+    }
+  }
+
+  // The open page took a file in while it was read-only: [shown] merges it once
+  // it can be typed in.
+  bool _untold = false;
+
+  void tookReadOnly() => _untold = true;
+
+  // The page in [c] can be typed in again.
+  void editable(CanvasController c) {
+    if (_untold) shown(c);
   }
 
   // The line that a file arriving at the open page [id] is merged by, or null.
@@ -148,7 +171,7 @@ class _Versions {
   // keeps putting this file back.
   bool took(String loc, LineMerge merge) {
     final id = merge.page.id, at = _now;
-    final pause = merge.differs ? _pauseOf(id, merge) : null;
+    final pause = _isWorthWriting(merge) ? _pauseOf(id, merge) : null;
     store.tell(_folderOf(loc), id, (line) => line.took(merge, at: at), own: merge.differs ? null : false);
     if (pause == null) return true;
     _plan(id, at + pause.inMilliseconds);
@@ -440,7 +463,7 @@ class _Versions {
       return;
     }
     final at = _now;
-    if (!merge.differs) {
+    if (!_isWorthWriting(merge)) {
       _due.remove(id);
       store.tell(folder, id, (line) => line.took(merge, at: at), own: false);
       return;
@@ -469,6 +492,24 @@ class _Versions {
   }
 
   // Sync that keeps doing it ------------------------------------------------------
+
+  // Whether [merge] has something its file lacks. Two devices that sealed one box
+  // each keep their own seal, and would write it over the other's without end; the
+  // format is told from the rest only by the next real save.
+  static bool _isWorthWriting(LineMerge merge) {
+    final file = merge.theirs;
+    var page = merge.page;
+    for (final n in page.nodes) {
+      final f = file.node(n.id);
+      if (n is BoxRecord && f is BoxRecord && n.isSealed && f.isSealed) page = page.replaceNode(f);
+    }
+    if (writePage(page.withMeta(file.meta)) != writePage(file)) return true;
+    Map<String, String> fields(PageMeta m) => {
+      for (final (k, v) in m.fields.entries)
+        if (k != 'format') k: v.text,
+    };
+    return !mapEquals(fields(page.meta), fields(file.meta));
+  }
 
   // How long the write of [merge] waits: null (it goes ahead) but for a file that
   // sync put back [_freeRepairs] times over the same page.

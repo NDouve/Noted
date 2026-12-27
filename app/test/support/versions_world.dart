@@ -9,7 +9,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/kept_versions.dart';
 import 'package:noted/src/notebook.dart';
-import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'busy_retry.dart';
