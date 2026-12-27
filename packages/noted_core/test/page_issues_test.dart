@@ -1223,19 +1223,26 @@ void main() {
       }
     });
 
-    test('two devices choose differently: both ways hold the inner version once, and no version is lost', () {
+    test('two devices choose differently: the versions shown and recorded, the same both ways', () {
       final base = viaFile(pageOf([recording(mine, '[${entry(recording(b, '[${entry(c)}]'))}]')]));
-      for (final (x, y) in [
-        (keepMine(base, 'a'), keepOther(base, 'a')),
-        (keepMine(base, 'a'), placeBoth(base, 'a')),
-        (keepOther(base, 'a'), placeBoth(base, 'a')),
-        (keepMine(base, 'a'), acceptMerged(base, 'a', _plain, 'merged')),
+      final keep = keepMine(base, 'a'), other = keepOther(base, 'a'), both = placeBoth(base, 'a');
+      final merge = acceptMerged(base, 'a', _plain, 'merged');
+      List<Object?> shown(NotedPage p) => [for (final n in p.nodes) (n as BoxRecord).data!.decode()];
+      // C, which neither device was shown, always waits, once. A version may go
+      // only when a device chose to: `gone` says which, and whose choice it was.
+      for (final (x, y, versions, gone) in [
+        (keep, other, ['B'], 'A: replaced on the second device, not edited on the first'),
+        (keep, both, ['A', 'B'], null),
+        (other, both, ['B', 'B'], 'A: replaced on the first device, not edited on the second'),
+        (keep, merge, ['merged'], 'A and B: merged on the second device, A not edited on the first'),
       ]) {
         final xy = viaFile(threeWay(base, viaFile(x), viaFile(y)));
         final yx = viaFile(threeWay(base, viaFile(y), viaFile(x)));
-        expect(recorded(xy).where((e) => e == entry(c)), hasLength(1));
-        expect(recorded(xy), recorded(yx));
-        expect([for (final n in xy.nodes) (n as BoxRecord).data!.text], [for (final n in yx.nodes) (n as BoxRecord).data!.text]);
+        for (final r in [xy, yx]) {
+          expect(shown(r), versions, reason: gone);
+          expect(recorded(r), [entry(c)], reason: gone);
+          expect([for (final n in r.nodes.skip(1)) (n as BoxRecord).conflicts], everyElement(isEmpty));
+        }
       }
     });
   });
