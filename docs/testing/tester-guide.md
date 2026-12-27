@@ -55,7 +55,7 @@ If Noted doesn't start, send a screenshot of what you see.
 ## Remove Noted
 
 1. Close Noted.
-2. Open **Settings > Apps > Installed apps**, find **Noted**, and choose **Uninstall**.
+2. Open **Settings > Apps > Installed apps** (on Windows 10, **Apps & features**), find **Noted**, and choose **Uninstall**.
 
 Your notes stay on your computer. To delete them too, first check that you don't need them, then press **Windows+R** and open each of these folders and delete it:
 

@@ -38,7 +38,12 @@ void main() {
     addTearDown(c.dispose);
     await t.pumpWidget(
       MaterialApp(
-        home: Scaffold(body: PageCanvas(controller: c)),
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: c,
+            builder: (_, _) => PageCanvas(controller: c, disallowedTypes: c.disallowedTypes),
+          ),
+        ),
       ),
     );
     await t.pump();
@@ -233,5 +238,61 @@ void main() {
     c.undo();
     expect(saved(c, id).itemsById['a']!.title, 'Design');
     expect(c.canUndo, isFalse);
+  });
+
+  group('a box that goes from outside, on the page, gets it first:', () {
+    // The data that shows each editor of the box, and what opens it and types.
+    final drafts = <String, (FlowData Function(), Future<void> Function(WidgetTester))>{
+      'a timeline cell': (
+        sampleFlow,
+        (t) async {
+          await doubleTap(t, t.getCenter(find.byKey(const ValueKey('flow-cell-a-title'))));
+          await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'Typed');
+        },
+      ),
+      'a flowchart title': (
+        () => sampleFlow().withTop({'view': 'flow'}),
+        (t) async {
+          final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+          final chart = t.renderObject<RenderBox>(find.byKey(const ValueKey('flow-flowchart')));
+          await doubleTap(t, chart.localToGlobal(s.flowchart.nodes['a']!.center - s.flowchartScroll));
+          await t.enterText(find.byKey(const ValueKey('flow-node-editor')), 'Typed');
+        },
+      ),
+      'a roadmap step': (
+        roadmapFlow,
+        (t) async {
+          final s = t.state<RoadmapViewState>(find.byType(RoadmapView));
+          final chart = t.renderObject<RenderBox>(find.byKey(const ValueKey('flow-roadmap')));
+          await t.tapAt(chart.localToGlobal(s.contentToLocal(s.layout.byPhase['p2']!.addRow.center)));
+          await t.pump(const Duration(milliseconds: 400));
+          await t.enterText(find.byKey(const ValueKey('flow-roadmap-editor')), 'Typed');
+        },
+      ),
+    };
+    Iterable<String> titles(CanvasController c, String id) => saved(c, id).items.map((i) => i.title);
+
+    drafts.forEach((name, draft) {
+      final (data, open) = draft;
+
+      testWidgets('$name, and the box is deleted', (t) async {
+        final (c, id) = await pump(t, data());
+        await open(t);
+        expect((c.focusViewId, titles(c, id).contains('Typed')), (null, false));
+        c.applyExternal(c.page.removeNode(id), save: false);
+        expect(c.page.node(id), isNotNull, reason: 'the draft wins over the delete');
+        expect(titles(c, id), contains('Typed'));
+        expect((c.page.node(id)! as BoxRecord).conflicts.single.deleted, isTrue);
+        await t.pump();
+      });
+
+      testWidgets('$name, and its type is disallowed', (t) async {
+        final (c, id) = await pump(t, data());
+        await open(t);
+        c.disallowedTypes = {codec.typeId};
+        expect(titles(c, id), contains('Typed'));
+        await t.pump();
+      });
+    });
   });
 }

@@ -77,10 +77,14 @@ final class SheetCommands {
   ///
   /// A [forced] commit is one the host asks for (a page switch, an exit, a
   /// lock): it takes the box over a cap before it loses a text.
-  SheetOutcome commitText(CellAddress at, String text, {bool forced = false}) {
+  ///
+  /// [edited] says the text was made from the cell's own, not typed anew: a
+  /// number with more than 15 digits stays a number then, unless it is a plain
+  /// run of digits, such as an account number.
+  SheetOutcome commitText(CellAddress at, String text, {bool forced = false, bool edited = false}) {
     final old = data.cell(at);
     if (text == editTextOf(old)) return const SheetUnchanged();
-    final read = readTyped(text);
+    final read = readTyped(text, long: edited && isLongNumber(old));
     if (!forced) {
       if (_overLength(read.content, old?.content) case final reason?) return _refused(reason);
     }
