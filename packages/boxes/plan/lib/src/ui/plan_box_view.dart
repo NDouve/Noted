@@ -74,6 +74,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   // The field that has got the keyboard, and the one that is about to: until
   // then the keys come here.
   PlanTextEntry? _entry, _coming;
+  late final PlanKeyQueue _early = PlanKeyQueue(_press);
 
   late final PlanViewController _view = PlanViewController(
     onMoved: (place) => widget.module.keepPlace(widget.box.boxId, place),
@@ -234,23 +235,33 @@ class PlanBoxViewState extends State<PlanBoxView> {
     return _keyBeside(event);
   }
 
-  // Whether a field is open that hasn't got the keyboard yet.
-  bool get _isFieldComing => (_coming != null && identical(_coming, _overlayText)) || (_plan?.asksScale ?? false);
+  // Whether a field is open that hasn't got the keyboard yet, or a key pressed
+  // before then isn't done.
+  bool get _isFieldComing =>
+      _early.isWaiting || (_coming != null && identical(_coming, _overlayText)) || (_plan?.asksScale ?? false);
 
   // Such a key does in the field what it does there.
   KeyEventResult _earlyKey(PlanFieldKey key) {
     if (!key.isForField) return KeyEventResult.ignored;
+    _early.add(key);
+    return KeyEventResult.handled;
+  }
+
+  Future<void>? _press(PlanFieldKey key) {
     final plan = _plan!, text = _overlayText;
-    if (text == null) {
+    if (plan.asksScale && text == null) {
       plan.keepScaleKey(key);
+    } else if (text == null) {
+      // One before it ended the field.
+      key.press(plan);
     } else if (key.isEnter || key.key == LogicalKeyboardKey.tab || key.key == LogicalKeyboardKey.escape) {
-      if (key.isRepeat) return KeyEventResult.handled;
+      if (key.isRepeat) return null;
       key.key == LogicalKeyboardKey.escape ? plan.escape() : plan.commitText();
       if (_overlayText == null) _surface.requestFocus();
     } else {
-      key.edit(text.controller);
+      return key.edit(text.controller, start: text.start, isOpen: () => identical(text, _overlayText));
     }
-    return KeyEventResult.handled;
+    return null;
   }
 
   KeyEventResult _keyBeside(KeyEvent event) {
@@ -290,6 +301,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   void _endPlan([PlanModule? module]) {
     final plan = _plan, active = (module ?? widget.module).active;
     if (plan == null) return;
+    _early.clear();
     _plan = null;
     _still = plan.scene;
     plan.removeListener(_planChanged);

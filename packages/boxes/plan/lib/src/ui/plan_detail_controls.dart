@@ -265,7 +265,7 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
   }
 
   // Does what the keys do that were pressed before the field had the keyboard.
-  void _pressEarly(List<PlanFieldKey> keys) {
+  Future<void> _pressEarly(List<PlanFieldKey> keys) async {
     for (final key in keys) {
       if (!mounted) return;
       if (key.isEnter) {
@@ -280,8 +280,8 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
         return;
       } else {
         final before = _text.text;
-        key.edit(_text);
-        if (_text.text != before) _onChanged(_text.text);
+        if (key.edit(_text, start: _entry?.start ?? _value, isOpen: () => mounted) case final pasted?) await pasted;
+        if (mounted && _text.text != before) _onChanged(_text.text);
       }
     }
   }
