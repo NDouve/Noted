@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
+import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/counting_io.dart';
@@ -175,6 +176,50 @@ void main() {
       expect(File(pathOf(w.top)).existsSync(), isTrue);
     });
 
+    on('an Undo of a page and its subpage, whose own folder is silent: both stay held, and each goes back to its own', () async {
+      final w = await world();
+      // A folder of pages on the drive, as it is silent with [work].
+      final loose = (await Directory('${work}Pages').create()).path;
+      await w.nb.addStandaloneFolder(loose);
+      final sub = await w.nb.createPage(folderPath: loose);
+      await w.nb.open(w.own);
+      final file = File('$loose/$sub.canvas');
+      final page = readPage(file.readAsStringSync());
+      file.writeAsStringSync(
+        writePage(
+          page.withMeta(page.meta.withPlacement(parentId: w.own, order: 0)),
+        ),
+      );
+      await w.nb.checkFile(file.path);
+      final deleted = await w.nb.delete(w.own);
+      expect(file.existsSync(), isFalse, reason: 'set-up');
+      fallSilent();
+      await expectLater(
+        w.nb.undoDelete(deleted),
+        throwsA(
+          isA<PagesNotRestoredException>().having(
+            (e) => e.message,
+            'message',
+            contains("The drive isn't responding."),
+          ),
+        ),
+      );
+      expect(io.blockingIn(loose), isEmpty);
+      final beside = File('${root.path}/pages/$sub.canvas');
+      final own = File('${root.path}/pages/${w.own}.canvas');
+      expect((beside.existsSync(), own.existsSync()), (false, false));
+      answer();
+      await realIoUntil(
+        () => !w.nb.driveGateForTest.isSilent(loose),
+        'the answer',
+      );
+      await w.nb.undoDelete(deleted);
+      expect(
+        (file.existsSync(), beside.existsSync(), own.existsSync()),
+        (true, false, true),
+      );
+    });
+
     for (final (name, change, isMade)
         in <
           (
@@ -297,6 +342,94 @@ void main() {
       await Future.wait([renamed, moved]);
       expect(error, isA<NotebookException>());
       expect(readPage(there.readAsStringSync()).meta.title, isNot('New'));
+    });
+
+    for (final (how, wait) in [
+      ('waits for the drive', false),
+      ('has a write that never returns', true),
+    ]) {
+      on(
+        'a second change while the first $how: the user is told of both at once, and neither passes the other',
+        () async {
+          final w = await world();
+          final at = Completer<void>(), hold = Completer<void>();
+          if (wait) {
+            store.beforeReplaceOnce = () {
+              at.complete();
+              return hold.future;
+            };
+          } else {
+            fallSilent();
+          }
+          final first = w.nb.rename(w.top, 'First');
+          if (wait) await at.future;
+          await realIoUntil(() => w.notices.length == 1, 'the first notice');
+          w.nb.driveGateForTest.limit = const Duration(minutes: 1);
+          final second = w.nb.rename(w.top, 'Second');
+          await realIoUntil(() => w.notices.length == 2, 'the second notice');
+          expect(
+            w.notices.last,
+            contains("still being saved: the drive isn't responding"),
+          );
+          await aWhile();
+          expect(onDisk(w.top).meta.title, isNot(anyOf('First', 'Second')));
+          wait ? hold.complete() : answer();
+          await Future.wait([first, second]);
+          expect(onDisk(w.top).meta.title, 'Second');
+          expect(w.notices, hasLength(2));
+        },
+      );
+    }
+
+    for (final leave in [true, false]) {
+      on(
+        'Noted is closed while changes wait: it asks, naming each, and ${leave ? 'closes' : 'stays, and they are saved'}',
+        () async {
+          final w = await world();
+          await w.nb.rename(w.top, 'Top');
+          final asked = <(UserQuestion, String)>[];
+          w.nb.questioner = (q, title) async {
+            asked.add((q, title));
+            return leave;
+          };
+          fallSilent();
+          final changes = [
+            w.nb.setBackground(w.top, PageBackground.dots),
+            w.nb.setManagedLayout(w.top, true),
+            w.nb.rename(w.top, 'Typed'),
+          ];
+          expect(await w.nb.prepareToExit(), leave);
+          expect(asked, [
+            (
+              UserQuestion.leaveAndLose,
+              'Top (background), Top (layout), Typed',
+            ),
+          ]);
+          expectNoCall();
+          answer();
+          await Future.wait(changes);
+          final meta = onDisk(w.top).meta;
+          expect(
+            (meta.background, meta.isManaged, meta.title),
+            (PageBackground.dots, true, 'Typed'),
+          );
+          // What was saved is no longer asked about.
+          expect(await w.nb.prepareToExit(), isTrue);
+          expect(asked, hasLength(1));
+        },
+      );
+    }
+
+    on('Noted is closed and the drive answers meanwhile: the change is saved, and nothing is asked', () async {
+      final w = await world();
+      w.nb.questioner = (q, title) async => fail('asked $q');
+      w.nb.driveGateForTest.limit = const Duration(minutes: 1);
+      fallSilent();
+      final changed = w.nb.rename(w.top, 'Typed');
+      Timer(const Duration(milliseconds: 50), answer);
+      expect(await w.nb.prepareToExit(), isTrue);
+      expect(onDisk(w.top).meta.title, 'Typed');
+      await changed;
     });
 
     on('a steward inbox is refused as busy', () async {

@@ -5402,7 +5402,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return;
     }
     NotedPage? read;
-    final next = await _updateClosedPage(loc, id, (page) {
+    final next = await _updateClosedPage(loc, id, what: _changeOf(id, 'AI access'), (page) {
       final meta = page.meta.withAiAccess(value);
       if (identical(meta, page.meta)) return null;
       read = page;
@@ -5697,7 +5697,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       notifyListeners();
       return;
     }
-    final next = await _updateClosedPage(loc, id, (page) {
+    final next = await _updateClosedPage(loc, id, what: _changeOf(id, 'box types allowed'), (page) {
       final meta = page.meta.withBoxType(typeId, allowed);
       return identical(meta, page.meta) ? null : page.withMeta(meta);
     });
@@ -5779,7 +5779,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       notifyListeners();
       return;
     }
-    final next = await _updateClosedPage(loc, id, (page) {
+    final next = await _updateClosedPage(loc, id, what: _changeOf(id, 'images and files'), (page) {
       final meta = page.meta.withAttachmentStorage(value);
       return identical(meta, page.meta) ? null : page.withMeta(meta);
     });
@@ -6894,7 +6894,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _noteTitleHere(id, title);
     } else {
       final loc = _loc[id] ?? _standalone;
-      final next = await _writeTitle(id, () => _updateClosedPage(loc, id, (page) {
+      final next = await _writeTitle(id, () => _updateClosedPage(loc, id, what: _titleOrUntitled(title), (page) {
         check(page);
         _noteTitleHere(id, title);
         return page.withMeta(page.meta.withTitle(title));
@@ -6945,7 +6945,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return;
     }
     final loc = _loc[id] ?? _standalone;
-    final next = await _updateClosedPage(loc, id, (page) {
+    final next = await _updateClosedPage(loc, id, what: _changeOf(id, 'background'), (page) {
       final meta = page.meta.withBackground(background);
       return identical(meta, page.meta) ? null : page.withMeta(meta);
     });
@@ -6975,7 +6975,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return;
     }
     final loc = _loc[id] ?? _standalone;
-    final next = await _updateClosedPage(loc, id, (page) {
+    final next = await _updateClosedPage(loc, id, what: _changeOf(id, 'layout'), (page) {
       final meta = page.meta.withManaged(managed);
       return identical(meta, page.meta) ? null : page.withMeta(meta);
     });
@@ -8245,7 +8245,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The folder page [id] of [d] goes back to: its own, or the root's where its
-  // own is no longer there (removed from Noted) or can't be written to.
+  // own is no longer there (removed from Noted) or can't be written to. Throws while
+  // its drive doesn't answer: it may be there.
   Future<String> _undoLoc(DeletedPages d, String id) async {
     final own = d._locationOfPage(id);
     if (own == d._location) return own;
@@ -8253,6 +8254,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await _assertThere(own);
       _assertSameBinder(d, own);
       return own;
+    } on _NoAnswer {
+      rethrow;
     } on NotebookException {
       return d._location;
     }
@@ -8265,9 +8268,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _assertWritable(loc);
     final dir = _storeOf(loc).directory;
     // Asked first (0316): what follows makes calls that wait for the drive.
-    if (!await _folderAnswers(dir.path)) throw const NotebookException("The drive isn't responding.");
+    if (!await _folderAnswers(dir.path)) throw const _NoAnswer();
     final there = await _readInTime(dir.path, () => dir.exists().onError<FileSystemException>((_, _) => false));
-    if (there == null) throw const NotebookException("The drive isn't responding.");
+    if (there == null) throw const _NoAnswer();
     if (!there) {
       throw NotebookException(_binders.containsKey(loc) ? 'That binder is not available.' : 'That folder is not available.');
     }
@@ -9582,6 +9585,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final next = await _updateClosedPage(
         loc,
         id,
+        what: _changeOf(id, 'place'),
         (page) => page.withMeta(page.meta.withPlacement(parentId: parentId, order: order)),
       );
       _touch(loc);
@@ -21015,7 +21019,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final repair = await _repairPage(loc, page, risk);
     if (repair == null) return held(risk);
     String? was;
-    final next = await _updateClosedPage(loc, id, (p) {
+    final next = await _updateClosedPage(loc, id, what: '', (p) {
       final back = repairAttachments(
         p,
         _attachmentRisk(older, [p], entry: true, under: [if (copy) p]),
@@ -24526,7 +24530,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // counts as unconfirmed and is never made again.
   //
   // The drive is asked before each try (0316). The user's change waits until it
-  // answers, and is told so. A steward's (one with [authorize], or [inTime]) doesn't:
+  // answers, and is told so; [what] names it in the question at exit (default: the
+  // page's title; '' for one that isn't the user's). A steward's (one with [authorize], or [inTime]) doesn't:
   // it is "busy", so a job on the save chain holds nothing up. The user's changes of a
   // page go one after the other: of two that waited, the last one stays.
   Future<NotedPage?> _updateClosedPage(
@@ -24539,23 +24544,39 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool Function()? stillRedundant,
     void Function(FileStamp?)? onPublishedStamp,
     bool inTime = false,
+    String? what,
   }) {
     Future<NotedPage?> now() => _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp, inTime: inTime);
     if (authorize != null || inTime) return _track('change of page $id', now());
-    final before = _changing[id], at = _loc[id];
+    final before = _changing[id]?.last, at = _loc[id];
+    final mine = _ClosedChange(what);
+    void tell() {
+      mine.told = true;
+      if (_notices.isClosed) return;
+      _notices.add('The change to "${_titleOrUntitled(_metas[id]?.title ?? '')}" is still being saved: the drive isn\'t responding.');
+    }
+
+    // One that waits for another the user was told of, or for a silent drive, is told at once.
+    final slow = Timer((before?.told ?? false) || _gate.isSilent(_storeOrFolder(loc).directory.path) ? Duration.zero : _gate.limit, tell);
     final run = before == null
         ? now()
-        : before.then((_) => _loc[id] == at ? now() : throw const NotebookException(_pageElsewhere));
-    final done = run.then<void>((_) {}, onError: (Object _) {});
-    _changing[id] = done;
-    unawaited(done.whenComplete(() {
-      if (identical(_changing[id], done)) _changing.remove(id);
-    }));
+        : before.done.then((_) => _loc[id] == at ? now() : throw const NotebookException(_pageElsewhere));
+    mine.done = run.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+      slow.cancel();
+      final all = _changing[id]!..remove(mine);
+      if (all.isEmpty) _changing.remove(id);
+    });
+    (_changing[id] ??= []).add(mine);
     return _track('change of page $id', run);
   }
 
-  // The user's last change of a page that isn't open, until it ends.
-  final Map<String, Future<void>> _changing = {};
+  // What a change of the [kind] of page [id] is called in the question at exit.
+  String _changeOf(String id, String kind) => '${_titleOrUntitled(_metas[id]?.title ?? '')} ($kind)';
+
+  // The user's changes of pages that aren't open, by page, each until it ends. One that
+  // waits for its drive is only here: recovery keeps whole pages, and this one's file
+  // can't be read. Exit asks about it; an app that a phone ends while hidden loses it.
+  final Map<String, List<_ClosedChange>> _changing = {};
 
   static const _pageElsewhere = 'That page is not available, so the change was not saved.';
 
@@ -24581,7 +24602,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (authorize != null) throw const _DriveSilent();
           throw const NotebookException(_stewardBusyText);
         }
-      } else if (!await _driveAnswersForChange(st, id)) {
+      } else if (!await _driveAnswers(st.pathFor(id))) {
         throw const NotebookException("The drive isn't responding, so the change was not saved.");
       }
       if (_loc[id] != at) throw const NotebookException(_pageElsewhere);
@@ -31296,20 +31317,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> _driveAnswers(String path) =>
       _gate.whenAnswered(File(path).parent.path, () => FileSystemEntity.type(path, followLinks: false));
 
-  // As [_driveAnswers], for a change of page [id] of [st], which isn't open: the user
-  // is told when it waits.
-  Future<bool> _driveAnswersForChange(PageStore st, String id) async {
-    final slow = Timer(_gate.limit, () {
-      if (_notices.isClosed) return;
-      _notices.add('The change to "${_titleOrUntitled(_metas[id]?.title ?? '')}" is still being saved: the drive isn\'t responding.');
-    });
-    try {
-      return await _driveAnswers(st.pathFor(id));
-    } finally {
-      slow.cancel();
-    }
-  }
-
   // The text of the file [path], as [PageStore.readText] reads it.
   Future<String> _readTextAt(String path) async {
     switch (await readStored(path)) {
@@ -32297,7 +32304,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final w in [..._settingsWaiting.values]) {
       if (!await w.done.timeout(left(), onTimeout: () => false)) lost.add(w.title);
     }
-    return lost.isEmpty || await _ask(UserQuestion.leaveAndLose, lost.join(', '));
+    // The changes of pages that aren't open too: each is only in memory until its
+    // drive answers (0316). A title kept for a folder that was away was asked about.
+    await Future.wait([for (final changes in _changing.values) changes.last.done]).timeout(left(), onTimeout: () => const []);
+    final asked = {for (final MapEntry(key: (_, id), value: h) in _heldTitles.entries) (id, h.title)};
+    for (final MapEntry(key: id, value: changes) in _changing.entries) {
+      for (final c in changes) {
+        final what = c.what ?? _titleOrUntitled(_metas[id]?.title ?? '');
+        if (what.isNotEmpty && !asked.contains((id, what))) lost.add(what);
+      }
+    }
+    return lost.isEmpty || await _ask(UserQuestion.leaveAndLose, {...lost}.join(', '));
   }
 
   // At exit, pages a failed delete left only in memory ([_held]) are written
@@ -32755,6 +32772,20 @@ class _StewardDenied implements Exception {
   const _StewardDenied(this.code);
 
   final AiLinkCode code;
+}
+
+// A drive gave no answer in time: whether a folder on it is there isn't known.
+class _NoAnswer extends NotebookException {
+  const _NoAnswer() : super("The drive isn't responding.");
+}
+
+// One change of a page that isn't open, until it ends (see [Notebook._updateClosedPage]).
+class _ClosedChange {
+  _ClosedChange(this.what);
+
+  final String? what;
+  late final Future<void> done;
+  bool told = false; // the user knows that it waits
 }
 
 // A rename that was only for the title [Notebook.rename] was told of.
