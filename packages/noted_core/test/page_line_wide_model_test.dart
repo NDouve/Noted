@@ -186,7 +186,9 @@ class _Run {
         for (final n in p.nodes)
           if (file.node(n.id) != null && m.page.node(n.id) != null && d.page.node(n.id) != null) n.id,
       ];
-      if (m.page.meta.fields.toRaw() != d.page.meta.fields.toRaw()) bad('the header went back');
+      // But for an AI access that is stricter there; one set here since stays.
+      final kept = stricterAiAccess(d.page.meta, file.meta, topOfChain: false);
+      if (![kept, d.page.meta].any((x) => m.page.meta.fields.toRaw() == x.fields.toRaw())) bad('the header went back');
       if ('${order(m.page)}' != '${order(d.page)}') bad('the order went back');
     } else if (isLooser(m.page, d.page.meta.aiAccess)) {
       // Its device was behind: a box is an earlier version, or made from one.
@@ -214,16 +216,7 @@ class _Run {
         if (!known.contains('${n.id} ${n.rev}')) ..._tokens(n.toRaw().text),
     };
     final hidden = _tokens(writePage(today)).intersection(fresh).difference(page).difference(everDropped);
-    // Two contents under one revision: which one another program wrote isn't known.
-    bool swapped(String text) => file.nodes.cast<BoxRecord>().any((n) {
-      final m = d.page.node(n.id);
-      return m is BoxRecord && m.rev == n.rev && !sameBoxContent(m, n) && _tokens(m.toRaw().text).contains(text);
-    });
-    if (setup.outside && hidden.isNotEmpty && hidden.every(swapped)) {
-      limit('replaced by the other content of its revision');
-    } else if (hidden.isNotEmpty) {
-      bad('$hidden is only in the line');
-    }
+    if (hidden.isNotEmpty) bad('$hidden is only in the line');
 
     // No text is in no place.
     for (final t in had.difference(page).difference(_tokens(line.toJson())).difference(dropped)) {
