@@ -214,6 +214,13 @@ void main() {
     expect(d.notices, hasLength(2), reason: 'one for each text');
   });
 
+  test('a quit waits until the store is written', () async {
+    await d.save('LAST');
+    expect(d.kept, isNot(contains('LAST')), reason: 'control: written every 30 s');
+    await d.nb.prepareToExit();
+    expect(d.kept, contains('LAST'));
+  });
+
   group('without what is known, the file is taken as it is:', () {
     Future<void> taken(void Function(File f) change) async {
       await d.leave();
@@ -319,6 +326,24 @@ void main() {
       d.type('typed');
       await d.arrives(newer, at: file());
       expect(d.shown, ['typed', 'NEW']);
+    });
+
+    test('an older file that came while the open page was read-only: shown as it is until it can be typed in', () async {
+      await d.open();
+      binderFile().copySync('${binderFile().path}.x');
+      binderFile().writeAsStringSync('{');
+      await d.nb.checkBinderFile(binderFile().path);
+      await d.check();
+      expect(d.nb.current!.readOnly, isTrue, reason: 'control');
+      await d.arrives(old, at: file());
+      expect(d.shown, ['OLD']);
+      File('${binderFile().path}.x').renameSync(binderFile().path);
+      await d.nb.checkBinderFile(binderFile().path);
+      await d.check();
+      expect(d.nb.current!.readOnly, isFalse, reason: 'control');
+      expect(d.shown, ['NEW', 'OLD']);
+      await d.saved();
+      expect(texts(), ['NEW', 'OLD']);
     });
 
     test('pull-only: the file is taken as it is', () async {

@@ -99,6 +99,16 @@ void main() {
     expect(d.texts(), ['MORE', 'LAST']);
   });
 
+  test('and is a text of this device: an older file after it is repaired in 10 s', () async {
+    loseNextPublish(isAt(d.file.path), Lost.landed);
+    d.type('LAST');
+    await d.nb.flush();
+    await d.leave();
+    await d.arrives(old);
+    await d.pass(const Duration(seconds: 10));
+    expect(d.texts(), ['LAST', 'OLD']);
+  });
+
   test('a repair that gives no answer is worked out from the file at the next check', () async {
     await d.leave();
     await d.arrives(old);
