@@ -116,10 +116,16 @@ final class ExportedPlanImages {
   ui.Image? operator [](PlanImage image) => _held[_hashOf(image)]?.$1;
 
   /// Loads [image] and holds its picture until [release]. False when it can't be
-  /// shown: nothing is held for it then.
+  /// shown: nothing is held for it then. A picture that is held already is
+  /// shared only while the file of [image] is there too (0132).
   Future<bool> hold(PlanImage image, AttachmentStore? store) async {
-    if (_retain(image)) return true;
-    final picture = (await loadPlanImage(imageRefOf(image), store)).picture;
+    final ref = imageRefOf(image);
+    if (_held.containsKey(_hashOf(image))) {
+      if (ref == null || attachmentNameInvalid(ref)) return false;
+      if (await _check(ref, store) != PlanImageState.shown) return false;
+      if (_retain(image)) return true;
+    }
+    final picture = (await loadPlanImage(ref, store)).picture;
     if (picture == null) return false;
     // Another export may have been faster.
     if (_retain(image)) {
