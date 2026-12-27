@@ -1454,6 +1454,7 @@ extension NotebookFolders on Notebook {
   // Renaming a binder's folder to its title (0280) ------------------------------
 
   static const _inUse = 'The folder is in use. Try again.';
+  static const _mayBeRenamed = 'The folder may have been renamed, but another one is there now. Check the folder before trying again.';
   static const _cantRename = "The drive or network folder it is on doesn't let Noted rename this folder, so it keeps its name.";
   static const _keptHere = "This binder has kept edits, so its folder can't be renamed yet.";
   static const _changesHere = 'This binder has unsaved changes. Try again.';
@@ -1824,6 +1825,8 @@ extension NotebookFolders on Notebook {
       });
       if (!moved) {
         if (outcome == MoveOutcome.targetExists) return null;
+        // Nothing is at the old name: the folder check looks for the binder by its id.
+        if (outcome == MoveOutcome.unknown) return const (reason: _mayBeRenamed, again: false);
         if (outcome == MoveOutcome.cannotRename) {
           _cantRenameAt.add(Notebook._key(from)); // not tried again by itself in this session
           return const (reason: _cantRename, again: false);
