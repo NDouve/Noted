@@ -297,9 +297,9 @@ void main() {
             snapshotText: codec.snapshotText(data),
             newRev: b.rev ?? 'r',
             device: 'PC-B',
-            at: 99,
+            at: DateTime.now().millisecondsSinceEpoch,
           )
-        : commitBox(b, codec, data, device: 'PC-B', at: 99);
+        : commitBox(b, codec, data, device: 'PC-B', at: DateTime.now().millisecondsSinceEpoch);
     return writePage(page.replaceNode(record));
   }
 
@@ -1181,7 +1181,7 @@ void main() {
       final b = page.node(box)! as BoxRecord;
       final d = (b.data!.decode()! as Map).cast<String, Object?>();
       edit(d);
-      final record = b.withContent(data: RawJson.encode(d), dataVersion: version ?? b.dataVersion, snapshotText: '', newRev: b.rev ?? 'r', device: 'PC-B', at: 99);
+      final record = b.withContent(data: RawJson.encode(d), dataVersion: version ?? b.dataVersion, snapshotText: '', newRev: b.rev ?? 'r', device: 'PC-B', at: DateTime.now().millisecondsSinceEpoch);
       return writePage(page.replaceNode(record));
     }
 

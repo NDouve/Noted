@@ -648,6 +648,28 @@ void main() {
         expect(texts(), ['newer and more', 'old']);
       });
 
+      test("a write over another device's newer file that nobody has looked at yet, and one more: no conflict", () async {
+        await t.nb.createPage();
+        final b = readPage(file.readAsStringSync()).node('ba')! as BoxRecord;
+        final theirs = b.withContent(
+          data: RawJson.encode({'by': null, 'text': 'theirs'}),
+          dataVersion: 1,
+          snapshotText: 'theirs',
+          newRev: 'r-theirs',
+          device: 'Other',
+          at: DateTime.now().millisecondsSinceEpoch,
+        );
+        file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).replaceNode(theirs)));
+        await write(' and more');
+        await write(' again');
+        await t.nb.repairVersionsForTest();
+        expect(texts(), ['theirs and more again']);
+        await t.nb.open(t.a);
+        expect(dataOf(t.nb, 'ba')['text'], 'theirs and more again');
+        await t.nb.flush();
+        expect(texts(), ['theirs and more again']);
+      });
+
       test('before a write to the closed page, which is made from it: both texts stay', () async {
         await t.nb.createPage();
         await putBack();

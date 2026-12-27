@@ -208,8 +208,16 @@ class _Versions {
     _putBack.remove(page.id);
     _due.remove(page.id); // now: the line may hear of it after the next file came
     store.tell(_folderOf(loc), page.id, (line) {
-      final isNext = madeFrom != null && line.newest != null && writePage(line.newest!) == writePage(madeFrom);
-      final must = from == null ? line.saved(null, page, at: at) : line.wrote(isNext ? madeFrom : from, page, at: at);
+      final was = line.newest;
+      final isNext = madeFrom != null && was != null && writePage(was) == writePage(madeFrom);
+      var must = false;
+      if (from != null && was != null && !isNext && writePage(was) != writePage(from)) {
+        // The file may be a newer one that nobody has looked at yet: taken in first,
+        // or this write would be of versions with no known origin.
+        final seen = line.repair(from, _nb._mergeCodecs(page.id, [was, from]), fileTime: at)!;
+        if (seen.lost == null && !_isWorthWriting(seen)) must = line.took(seen, at: at);
+      }
+      must = (from == null ? line.saved(null, page, at: at) : line.wrote(isNext ? madeFrom : from, page, at: at)) || must;
       // Made from a file without the newest versions: the repair merges it.
       if (line.newest case final newest? when writePage(newest) != writePage(page)) {
         _plan(page.id, at + _wait.inMilliseconds);
