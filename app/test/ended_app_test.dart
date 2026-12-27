@@ -10,6 +10,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/ended_app.dart';
@@ -153,4 +154,18 @@ void main() {
       expect(page.readAsBytesSync(), before);
     },
   );
+
+  test('an entry that is set aside while a mark is written into it is still there', () async {
+    final rec = nb.recoveryStoreForTest!;
+    final page = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Kept words', order: 0));
+    final entry = await rec.write(folder: w.other.path, page: page, baseText: null, time: DateTime.now());
+    final seen = <(bool, List<String>)>[];
+    debugAfterMoveAside = (_) async => seen.add((entry.file.existsSync(), w.keptTexts()));
+    addTearDown(() => debugAfterMoveAside = null);
+    await rec.transaction((tx) => tx.mark(entry, const RecoveryLanded.done()));
+    expect(seen, hasLength(1), reason: 'set-up');
+    expect(seen.single.$1, isFalse, reason: 'set-up');
+    expect(seen.single.$2.single, contains('Kept words'));
+    expect(w.keptTexts(), hasLength(1));
+  });
 }

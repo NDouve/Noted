@@ -186,15 +186,37 @@ class TroubleWorld {
   File pageFile(String id, [Directory? dir]) =>
       File('${(dir ?? pages).path}/$id.canvas');
 
-  List<File> recFiles() => rec.existsSync()
-      ? [
-          for (final f in rec.listSync())
-            if (f is File && f.path.endsWith('.entry')) f,
-        ]
-      : const [];
+  /// The entries recovery holds. One that is set aside for a moment, while a mark is
+  /// written into it, is there under its other name, as the next start would find it.
+  List<File> recFiles() {
+    if (!rec.existsSync()) return const [];
+    List<File> look() => [for (final f in rec.listSync()) if (f is File) f]..sort((a, b) => a.path.compareTo(b.path));
+    String names(List<File> l) => [for (final f in l) f.path].join('\n');
+    // Listed twice, the same: an entry on its way from one name to the other can be missed.
+    var files = look();
+    for (var again = look(); names(again) != names(files); again = look()) {
+      files = again;
+    }
+    final byEntry = <String, File>{
+      for (final f in files)
+        ?_entryAside.firstMatch(f.path)?.group(1): f,
+      for (final f in files)
+        if (f.path.endsWith('.entry')) f.path: f,
+    };
+    return byEntry.values.toList();
+  }
 
-  /// What the entries in [recFiles] hold. One that goes meanwhile isn't kept.
-  List<String> keptTexts() => textsStillThere(recFiles());
+  static final _entryAside = RegExp(r'^(.*\.entry)\.[^.]+\.cas-(?:old|verified)$');
+
+  /// What the entries in [recFiles] hold, all at one moment: when one goes before it is
+  /// read, they are listed again, as it may be back under its other name.
+  List<String> keptTexts() {
+    for (var tries = 0; ; tries++) {
+      final texts = [for (final f in recFiles()) textIfThere(f)];
+      if (!texts.contains(null)) return [for (final t in texts) t!];
+      if (tries == 1000) throw StateError('the recovery folder does not stand still');
+    }
+  }
 
   /// Quitting without a last save: nothing more is written.
   void crash(Notebook nb) {

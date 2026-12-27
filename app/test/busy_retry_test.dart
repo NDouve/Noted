@@ -179,19 +179,19 @@ void main() {
     );
   });
 
-  test('textsStillThere: a file that went after it was listed is left out, and one that is held is waited for', () {
-    final dir = Directory.systemTemp.createTempSync('noted-texts-there');
+  test('textIfThere: null for a file that went after it was listed, and one that is held is waited for', () {
+    final dir = Directory.systemTemp.createTempSync('noted-text-there');
     addTearDown(() => dir.deleteSync(recursive: true));
     File at(String name) => File('${dir.path}/$name');
     at('a').writeAsStringSync('stays');
     at('b').writeAsStringSync('goes');
-    final listed = [at('a'), at('b')];
-    listed.last.deleteSync();
-    expect(textsStillThere(listed), ['stays']);
+    final listed = [for (final f in dir.listSync()) f.path]..sort();
+    at('b').deleteSync();
+    expect([for (final p in listed) textIfThere(File(p))], ['stays', null]);
     final held = _HeldFor(at('a'), 2);
-    expect(textsStillThere([held], windows: true), ['stays']);
+    expect(textIfThere(held, windows: true), 'stays');
     expect(held.left, 0, reason: 'it was tried again');
-    expect(() => textsStillThere([_HeldFor(at('a'), 1)], windows: false), throwsA(isA<FileSystemException>()));
+    expect(() => textIfThere(_HeldFor(at('a'), 1), windows: false), throwsA(isA<FileSystemException>()));
   });
 
   test('textNow: a file moved aside for a moment is empty, not an error', () async {

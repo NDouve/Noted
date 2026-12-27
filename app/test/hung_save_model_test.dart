@@ -34,10 +34,13 @@ void main() {
 
   test('a job on the recovery folder that waits for the clock ends as the clock goes on', () => clock.run(() async {
     final nb = await start();
-    var ended = false;
-    unawaited(nb.recoveryStoreForTest!.transaction((tx) => Future<void>.delayed(const Duration(milliseconds: 400))).then((_) => ended = true));
+    var began = false, ended = false;
+    unawaited(nb.recoveryStoreForTest!.transaction((tx) {
+      began = true;
+      return Future<void>.delayed(const Duration(milliseconds: 400));
+    }).then((_) => ended = true));
     Timer(const Duration(milliseconds: 200), () {}); // due before it
-    await realIoPause(20);
+    await realIoUntil(() => began, 'the job to start');
     await forward(nb, const Duration(seconds: 1));
     expect(ended, isTrue);
   }), timeout: const Timeout(Duration(seconds: 30)));
