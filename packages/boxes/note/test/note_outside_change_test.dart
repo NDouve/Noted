@@ -166,7 +166,7 @@ void main() {
     outside(['first', 'second, newer']);
     await frames(t);
     final saved = c.page;
-    final memory = PageLine()..saved(old, saved, at: 9);
+    final memory = ReplacedVersions()..saved(old, saved);
     final merge = memory.merge(
       saved,
       c.page,

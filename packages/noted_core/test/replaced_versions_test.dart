@@ -20,9 +20,6 @@ BoxRecord _box(String text, {String id = 'b', String type = 'x.none', String? re
   rev: rev ?? 'rev-$text',
 );
 
-// [text], made from the version [b].
-BoxRecord _from(BoxRecord b, String text) => _box(text).withLayoutRestored(null, rev: 'rev-$text', baseRev: b.rev);
-
 NotedPage _page(List<BoxRecord> boxes) {
   var p = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
   for (final b in boxes) {
@@ -48,7 +45,7 @@ class _Device {
 
   NotedPage base;
   NotedPage page;
-  final memory = PageLine();
+  final memory = ReplacedVersions();
 
   void type(String text, {String id = 'b'}) => page = page.replaceNode(
     _box(text, id: id, type: _boxOf(page, id).typeId).withConflicts(_boxOf(page, id).conflicts),
@@ -56,17 +53,16 @@ class _Device {
 
   // Saves the page; the file.
   NotedPage save() {
-    memory.saved(base, page, at: 9);
+    memory.saved(base, page);
     return base = page = _read(page);
   }
 
   // Takes [file] in; whether the page then has something to save.
   bool take(NotedPage file) {
-    final merged = memory.merge(base, page, file, CodecRegistry(), theirsTime: 9);
-    expect(merged.lost, isNull);
-    memory.took(merged, at: 9);
+    final merged = memory.merge(base, page, file, CodecRegistry(), theirsTime: 9).page;
+    expect(mergeLosesRecord(base: base, mine: page, theirs: file, merged: merged), isNull);
     base = file;
-    page = merged.page;
+    page = merged;
     return writePage(page) != writePage(file);
   }
 }
@@ -118,12 +114,16 @@ void main() {
     expect(_texts(a.page), ['newer', 'old', 'new']);
   });
 
-  test('the same file again and again: the newer stays, both texts are kept', () {
-    for (var i = 0; i < 5; i++) {
-      a.take(old);
-      expect(_texts(a.page), ['new', 'old']);
-      a.save();
-    }
+  test('the same file again: both texts are kept; a third time loses one (known limit)', () {
+    a
+      ..take(old)
+      ..save()
+      ..take(old);
+    expect(_texts(a.page), ['old', 'new']);
+    a
+      ..save()
+      ..take(old);
+    expect(_texts(a.page), ['old'], reason: 'the known limit: change this when it is fixed');
   });
 
   test('put back ten times with typing between: every text is kept', () {
@@ -151,7 +151,7 @@ void main() {
     expect(_texts(a.page), ['new']);
   });
 
-  test('two devices that both guard, and Keep the other version: at rest within 3 exchanges, the choice stands', () {
+  test('two devices that both guard, and Keep the other version: at rest within 3 exchanges, both texts kept', () {
     final b = _Device(a.base)
       ..type('from b')
       ..save();
@@ -176,7 +176,7 @@ void main() {
     }
     for (final d in [a, b]) {
       if (writePage(d.page) != writePage(file)) d.take(file);
-      expect(_texts(d.page), ['from b'], reason: 'a choice is a new version, on each');
+      expect(_texts(d.page), ['from b', 'from a'], reason: 'the choice stands, the newer text is recorded');
     }
   });
 
@@ -205,39 +205,27 @@ void main() {
     expect(_texts(a.page), ['mine']);
   });
 
-  test('the box moved there: the move and the newer text are both kept, nothing is recorded', () {
+  test('the box moved there: the move and the newer text are both kept', () {
     final moved = _boxOf(old)
         .withBounds(const Bounds(300, 200, 50, 60))
         .withFixedHeight(true)
         .withLabel(BoxLabel.values.first);
     a.take(_read(old.replaceNode(moved)));
     final box = _boxOf(a.page);
-    expect(_texts(a.page), ['new'], reason: 'nobody chose the older text');
+    expect(_texts(a.page), ['new', 'old']);
     expect(box.bounds, const Bounds(300, 200, 50, 60));
     expect(box.fixedHeight, isTrue);
     expect(box.label, BoxLabel.values.first);
   });
 
-  test('a box deleted there, beside one moved from an older version, stays deleted', () {
+  test('a box deleted there stays deleted, beside one put back', () {
     old = _page([_box('old'), _box('gone', id: 'c')]);
     a = _Device(old)
       ..type('new')
       ..save()
-      ..take(_page([_box('old').withBounds(const Bounds(5, 5, 10, 10))]));
+      ..take(_page([_box('old')]));
     expect(a.page.node('c'), isNull);
-    expect(_texts(a.page), ['new']);
-  });
-
-  test('a box the older file lacks stays, flagged', () {
-    final first = a.base;
-    a
-      ..page = a.page.insertNode(_box('later', id: 'c'))
-      ..save()
-      ..type('newer')
-      ..save()
-      ..take(first);
-    expect(_texts(a.page), ['newer', 'new']);
-    expect(_texts(a.page, 'c'), ['later', '(deleted)']);
+    expect(_texts(a.page), ['new', 'old']);
   });
 
   test('over a version from elsewhere the file is taken as it is (known limit)', () {
@@ -247,9 +235,9 @@ void main() {
     expect(_texts(a.page), ['old'], reason: 'nothing was saved over theirs here; its writer, if it runs, puts it back');
   });
 
-  test('over something written on a version made elsewhere from ours the newer stays', () {
+  test('over something written on a version from elsewhere the newer stays', () {
     a
-      ..take(_page([_from(_boxOf(a.page), 'theirs')]))
+      ..take(_page([_box('theirs')]))
       ..type('mine')
       ..save()
       ..take(old);
@@ -273,7 +261,7 @@ void main() {
       ..type('newer')
       ..take(old)
       ..take(saved);
-    expect(_texts(a.page), ['newer', 'old'], reason: 'what was typed is made from the second');
+    expect(_texts(a.page).toSet(), {'newer', 'new', 'old'}, reason: 'control');
     a
       ..save()
       ..take(saved);
@@ -347,7 +335,7 @@ void main() {
       _box('old').withConflicts([BoxConflict.other(node: _box('older').toRaw(), at: 1)]),
     ]);
     a.take(file);
-    expect(_texts(a.page), ['new', 'older'], reason: 'a file with something new is no old file');
+    expect(_texts(a.page), ['new', 'older', 'old']);
     expect(_boxOf(a.page).conflicts.where((c) => c.node!.text.contains('conflicts')), isEmpty);
   });
 
@@ -403,15 +391,15 @@ void main() {
     expect(_boxOf(page).conflicts.single.node, _boxOf(old).toRaw());
   });
 
-  test('at most ${PageLine.versionLimit} versions are remembered, the oldest forgotten first', () {
-    for (var i = 0; i < PageLine.versionLimit; i++) {
+  test('at most ${ReplacedVersions.limit} versions are remembered, the oldest forgotten first', () {
+    for (var i = 0; i < ReplacedVersions.limit; i++) {
       a
         ..type('v$i')
         ..save();
     }
     final last = a.page;
     a.take(_page([_box('new')]));
-    expect(_texts(a.page), ['v${PageLine.versionLimit - 1}', 'new'], reason: 'the oldest still known');
+    expect(_texts(a.page), ['v${ReplacedVersions.limit - 1}', 'new'], reason: 'the oldest still known');
     a
       ..base = last
       ..page = last

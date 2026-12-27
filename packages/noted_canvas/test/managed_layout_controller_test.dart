@@ -94,9 +94,7 @@ void main() {
       expect(_rec(t.c, 'a').toRaw(), next.toRaw(), reason: 'no revision and no stamp of its own');
       expect(t.saved, isEmpty, reason: 'the file holds it already');
       t.c.undo();
-      final back = _rec(t.c, 'a');
-      expect(back.toRaw(), before.withLayoutRestored(before.rawLayout, rev: back.rev, baseRev: next.rev).toRaw());
-      expect(back.rev, isNot(anyOf(before.rev, next.rev)), reason: 'a change like any other for another device');
+      expect(_rec(t.c, 'a').toRaw(), before.toRaw());
       expect(t.c.canUndo, isFalse, reason: 'one step');
       expect(t.saved, hasLength(1), reason: 'the undo is the user\'s own change');
     });

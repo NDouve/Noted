@@ -5,30 +5,8 @@
 // The field and order rules of the page merge, shared by [mergePage] and by the
 // replay of a landed page (recordLostEdits). Not exported.
 
-import 'dart:convert';
-
-import 'package:crypto/crypto.dart' show sha256;
-
 import '../json/raw_json.dart';
-import '../model/ids.dart';
 import '../model/page.dart';
-
-/// 128 bits of [text]'s hash, in hex.
-String hash128(String text) => sha256.convert(utf8.encode(text)).toString().substring(0, 32);
-
-/// The hash of [b]'s content (0199): what `sameBoxContent` compares.
-String contentHash(BoxRecord b) =>
-    _contentHashes[b] ??= hash128(jsonEncode([b.typeId, b.dataVersion, b.data?.text, b.snapshotText]));
-
-// A box is the same object from save to save until it changes.
-final Expando<String> _contentHashes = Expando('content hash');
-
-/// The revision of a box merged from the revisions [a] and [b], whose content has
-/// the hash [content]. A box names one revision it was made from; that it was made
-/// from the other too can be told by asking this again with a revision one knows.
-/// Two devices that merge the same two versions into the same text get one version.
-String mergedRev(String? a, String? b, String content) =>
-    a == null || b == null ? newId() : hash128(jsonEncode(['merge', ...[a, b]..sort(), content])).substring(0, 16);
 
 /// Per field: theirs if mine is unchanged from base, else mine.
 RawObject mergeFields(

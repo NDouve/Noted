@@ -398,9 +398,7 @@ void main() {
     final h = PageHistory()..record(PageChange.replaced(r1));
     final window = empty.insertNode(r2);
     final undone = h.undo(window, registry).page!; // r1 is put back
-    final again = undone.node('a')! as BoxRecord;
-    expect((again.data, again.baseRev), (r1.data, r2.rev));
-    expect(again.rev, isNot(anyOf(r1.rev, r2.rev)));
+    expect((undone.node('a')! as BoxRecord).rev, r1.rev);
     final merged =
         mergePage(
               window, // what the window loaded

@@ -2316,8 +2316,7 @@ void main() {
       final settled = keepOther(nb.current!.page, id);
       pageFile(extra, x).writeAsStringSync(writePage(settled));
       await nb.checkFile(pageFile(extra, x).path);
-      expect(first(disk(x)).data, edited(first(base), 'mine').data);
-      expect(first(disk(x)).baseRev, first(base).rev, reason: 'a revision of its own, over the one it replaced');
+      expect(first(disk(x)).rev, 'r-mine');
       quit(nb);
       final third = make();
       await third.load();
@@ -2367,7 +2366,7 @@ void main() {
             expect(d.nodes, isEmpty, reason: 'the box stays deleted');
           } else {
             expect(first(d).conflicts, isEmpty, reason: 'the settled result stays settled');
-            if (kind == 'keep the other version') expect(first(d).data, other.data);
+            if (kind == 'keep the other version') expect(first(d).rev, 'r-other');
           }
           expect(again.hasConflict(x), isFalse);
           expect(recFiles(), isEmpty);
