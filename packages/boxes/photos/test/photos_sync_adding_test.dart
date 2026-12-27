@@ -84,8 +84,9 @@ final Map<String, (void Function(PhotosWorld w), bool isKept)> _syncs = {
   ),
 };
 
-Future<void> _wait(PhotosWorld w) async {
-  for (var i = 0; i < 40; i++) {
+Future<void> _until(PhotosWorld w, bool Function() done) async {
+  for (var i = 0; !done(); i++) {
+    expect(i, lessThan(1000), reason: 'the file is added, or the user told');
     await w.t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
     await w.t.pump();
   }
@@ -105,7 +106,7 @@ void main() {
           sync(w);
           await w.settle();
           gate.complete();
-          await _wait(w);
+          await _until(w, () => w.store!.notices.isNotEmpty || (w.record != null && w.saved.photos.length > 1));
           final record = w.record, told = w.store!.notices;
           if (isKept) {
             expect([for (final photo in w.saved.photos) photo.file['name']], hasLength(2));

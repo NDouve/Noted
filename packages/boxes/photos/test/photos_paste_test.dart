@@ -40,10 +40,15 @@ Future<PhotosWorld> _open(WidgetTester t, {bool details = false, bool enter = tr
   return w;
 }
 
-/// A picture and the text `wall` are on the clipboard.
-void _clipboard(WidgetTester t) {
+/// A picture and the text `wall` are on the clipboard. Gives how often the
+/// picture was asked for.
+int Function() _clipboard(WidgetTester t) {
   final picture = pngOf(40, 30, (x, y) => const Color(0xFF336699));
-  FileClipboard.read = () async => [IncomingFile('clipboard.png', picture)];
+  var reads = 0;
+  FileClipboard.read = () async {
+    reads++;
+    return [IncomingFile('clipboard.png', picture)];
+  };
   addTearDown(() => FileClipboard.read = () async => const []);
   final messenger = t.binding.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(
@@ -55,6 +60,7 @@ void _clipboard(WidgetTester t) {
     },
   );
   addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+  return () => reads;
 }
 
 Future<void> _paste(PhotosWorld w) async {
@@ -65,8 +71,12 @@ Future<void> _paste(PhotosWorld w) async {
   await w.t.sendKeyEvent(LogicalKeyboardKey.keyV);
   await w.t.sendKeyUpEvent(command);
   await w.settle();
-  // The photo is hashed and decoded in real time.
-  for (var i = 0; i < 40; i++) {
+}
+
+/// The photo is hashed and decoded in real time.
+Future<void> _added(PhotosWorld w) async {
+  for (var i = 0; _photos(w) < 2; i++) {
+    expect(i, lessThan(1000), reason: 'the picture is added');
     await w.t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
     await w.t.pump();
   }
@@ -84,6 +94,7 @@ void main() {
     final boxes = w.c.page.nodes.length;
     expect(w.hasFocus, isTrue);
     await _paste(w);
+    await _added(w);
     expect((_photos(w), w.c.page.nodes.length, w.c.focusViewId), (2, boxes, w.id));
   }, variant: TargetPlatformVariant.desktop());
 
@@ -94,37 +105,38 @@ void main() {
     await w.settle();
     expect(w.hasFocus, isFalse);
     await _paste(w);
+    await _added(w);
     expect(_photos(w), 2);
   });
 
   testWidgets('the field over the photo keeps its own paste', (t) async {
     final w = await _open(t);
-    _clipboard(t);
+    final reads = _clipboard(t);
     w.active.select(['pin']);
     w.active.editSelection();
     await w.settle();
     await _paste(w);
-    expect((_photos(w), _textOf(t, photosTextKey)), (1, 'wall'));
+    expect((reads(), _textOf(t, photosTextKey)), (0, 'wall'));
   });
 
   testWidgets('a field of the details keeps its own paste', (t) async {
     final w = await _open(t, details: true);
-    _clipboard(t);
+    final reads = _clipboard(t);
     final caption = find.byKey(photosFieldKey('caption'));
     await t.ensureVisible(caption);
     await t.tap(caption);
     await w.settle();
     await _paste(w);
-    expect((_photos(w), _textOf(t, photosFieldKey('caption'))), (1, 'wall'));
+    expect((reads(), _textOf(t, photosFieldKey('caption'))), (0, 'wall'));
   });
 
   testWidgets('on the page Ctrl+V with the box selected is the canvas\'s', (t) async {
     final w = await _open(t, enter: false);
-    _clipboard(t);
+    final reads = _clipboard(t);
     w.c.select(w.id);
     await w.settle();
     await _paste(w);
-    // Nothing is added to a box that isn't in Focus view.
-    expect(_photos(w), 1);
+    // Read once, by the canvas, and not by the box.
+    expect((reads(), _photos(w)), (1, 1));
   });
 }
