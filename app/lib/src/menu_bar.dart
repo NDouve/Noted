@@ -895,6 +895,7 @@ class AppMenuBarState extends State<AppMenuBar> {
     CanvasCommands.zoomOut => 'Zoom out',
     CanvasCommands.zoomReset => 'Zoom to 100%',
     CanvasCommands.fitAll => 'Fit all',
+    CanvasCommands.focusView => 'Focus view',
     CanvasCommands.exportBox => 'Export…',
     'canvas.showIssues' => 'Show page issues',
     _ => id,
@@ -932,6 +933,7 @@ class AppMenuBarState extends State<AppMenuBar> {
       CanvasCommands.zoomOut,
       CanvasCommands.zoomReset,
       CanvasCommands.fitAll,
+      CanvasCommands.focusView,
     ]),
     if (widget.settings != null) ...[
       const _Divider(),

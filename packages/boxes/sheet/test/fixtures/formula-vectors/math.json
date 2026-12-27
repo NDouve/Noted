@@ -1,0 +1,10103 @@
+[
+  {
+    "id": "sum-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUM(A1:A3)",
+    "expected": {
+      "type": "number",
+      "value": 6
+    },
+    "note": "Proposed number oracle: 6; compare typed output, not display formatting."
+  },
+  {
+    "id": "sum-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUM(A6)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "sum-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUM(A4)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "sum-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUM(A7)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "sum-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUM(\"3\",TRUE)",
+    "expected": {
+      "type": "number",
+      "value": 4
+    },
+    "note": "Proposed number oracle: 4; compare typed output, not display formatting."
+  },
+  {
+    "id": "sum-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUM(-2,2)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "sum-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUM(A1:A6)",
+    "expected": {
+      "type": "number",
+      "value": 6
+    },
+    "note": "Proposed number oracle: 6; compare typed output, not display formatting."
+  },
+  {
+    "id": "sumif-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIF(B1:B4,\"low\",A1:A4)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "sumif-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIF(B1:B4,\"none\",A1:A4)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "sumif-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIF(A1:A3,\">1\")",
+    "expected": {
+      "type": "number",
+      "value": 6
+    },
+    "note": "Proposed number oracle: 6; compare typed output, not display formatting."
+  },
+  {
+    "id": "sumif-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIF(B1:B4,\"low\",A1:A3)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "sumif-05",
+    "cells": {
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "A1": {
+        "type": "error",
+        "value": "#N/A"
+      }
+    },
+    "formula": "=SUMIF(B1:B4,\"low\",A1:A4)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "sumif-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIF(A6:A6,\"\")",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "sumif-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIF(B1:B4,\"l*\",A1:A4)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "sumifs-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIFS(A1:A3,B1:B3,\"low\",A1:A3,\">0\")",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "sumifs-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIFS(A1:A3,B1:B3,\"none\")",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "sumifs-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIFS(A1:A3,B1:B2,\"low\")",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "sumifs-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIFS(A7:A7,B1:B1,\"low\")",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "sumifs-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIFS(A4:A4,B1:B1,\"low\")",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "sumifs-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIFS(A6:A6,A6:A6,\"\")",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "sumifs-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SUMIFS(A1:A3,B1:B3,\"LOW\")",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "average-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGE(A1:A3)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "average-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGE(A6)",
+    "expected": {
+      "type": "error",
+      "value": "#DIV/0!"
+    },
+    "note": "Proposed error oracle: \"#DIV/0!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "average-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGE(A4)",
+    "expected": {
+      "type": "error",
+      "value": "#DIV/0!"
+    },
+    "note": "Proposed error oracle: \"#DIV/0!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "average-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGE(A7)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "average-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGE(\"4\",TRUE)",
+    "expected": {
+      "type": "number",
+      "value": 2.5
+    },
+    "note": "Proposed number oracle: 2.5; compare typed output, not display formatting."
+  },
+  {
+    "id": "average-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGE(-4,4)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "average-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGE(A1:A6)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "averageif-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGEIF(B1:B3,\"low\",A1:A3)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "averageif-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGEIF(B1:B3,\"x\",A1:A3)",
+    "expected": {
+      "type": "error",
+      "value": "#DIV/0!"
+    },
+    "note": "Proposed error oracle: \"#DIV/0!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "averageif-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGEIF(B1:B3,\"low\",A1:A2)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "averageif-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGEIF(B1:B1,\"low\",A7:A7)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "averageif-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGEIF(B1:B1,\"low\",A4:A4)",
+    "expected": {
+      "type": "error",
+      "value": "#DIV/0!"
+    },
+    "note": "Proposed error oracle: \"#DIV/0!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "averageif-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGEIF(A6:A6,\"\")",
+    "expected": {
+      "type": "error",
+      "value": "#DIV/0!"
+    },
+    "note": "Proposed error oracle: \"#DIV/0!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "averageif-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=AVERAGEIF(A1:A3,\">0\")",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "min-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MIN(A1:A3)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "min-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MIN(A6)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "min-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MIN(A4)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "min-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MIN(A7)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "min-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MIN(\"3\",TRUE)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "min-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MIN(-2,2)",
+    "expected": {
+      "type": "number",
+      "value": -2
+    },
+    "note": "Proposed number oracle: -2; compare typed output, not display formatting."
+  },
+  {
+    "id": "min-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MIN(A1:A6)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "max-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MAX(A1:A3)",
+    "expected": {
+      "type": "number",
+      "value": 4
+    },
+    "note": "Proposed number oracle: 4; compare typed output, not display formatting."
+  },
+  {
+    "id": "max-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MAX(A6)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "max-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MAX(A4)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "max-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MAX(A7)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "max-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MAX(\"3\",TRUE)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "max-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MAX(-2,2)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "max-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MAX(A1:A6)",
+    "expected": {
+      "type": "number",
+      "value": 4
+    },
+    "note": "Proposed number oracle: 4; compare typed output, not display formatting."
+  },
+  {
+    "id": "count-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNT(A1:A3)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "count-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNT(A6)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "count-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNT(A4)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "count-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNT(A7)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "count-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNT(\"3\",TRUE)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "count-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNT(-2,2)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "count-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNT(A1:A6)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "counta-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTA(A1:A6)",
+    "expected": {
+      "type": "number",
+      "value": 5
+    },
+    "note": "Proposed number oracle: 5; compare typed output, not display formatting."
+  },
+  {
+    "id": "counta-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTA(A6)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "counta-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTA(A4)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "counta-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTA(A7)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "counta-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTA(B5)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "counta-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTA(FALSE,0)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "counta-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTA(A6:B6)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "countblank-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTBLANK(A1:A6)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "countblank-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTBLANK(A6)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "countblank-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTBLANK(A4)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "countblank-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTBLANK(A7)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "countblank-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTBLANK(B5)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "countblank-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTBLANK(A3)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "countblank-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTBLANK(A6:B6)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "countif-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIF(B1:B4,\"low\")",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "countif-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIF(A6:A6,\"\")",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "countif-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIF(A4:A4,\"3\")",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "countif-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIF(A1:A3,A7)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "countif-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIF(A1:A7,\">1\")",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "countif-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIF(B1:B4,\"l?*\")",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "countif-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIF(B1:B4,\"x\")",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "countifs-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIFS(B1:B4,\"low\",A1:A4,\">0\")",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "countifs-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIFS(A6:A6,\"\")",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "countifs-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIFS(A4:A4,\"3\")",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "countifs-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIFS(A1:A3,A7)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "countifs-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIFS(A1:A3,\">0\",B1:B2,\"low\")",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "countifs-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIFS(B1:B3,\"LOW\")",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "countifs-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=COUNTIFS(B1:B3,\"x\")",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "round-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUND(1.25,1)",
+    "expected": {
+      "type": "number",
+      "value": 1.3
+    },
+    "note": "Proposed number oracle: 1.3; compare typed output, not display formatting."
+  },
+  {
+    "id": "round-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUND(-1.25,1)",
+    "expected": {
+      "type": "number",
+      "value": -1.3
+    },
+    "note": "Proposed number oracle: -1.3; compare typed output, not display formatting."
+  },
+  {
+    "id": "round-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUND(123,-1)",
+    "expected": {
+      "type": "number",
+      "value": 120
+    },
+    "note": "Proposed number oracle: 120; compare typed output, not display formatting."
+  },
+  {
+    "id": "round-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUND(A6,0)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "round-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUND(A4,0)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "round-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUND(A7,0)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "round-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUND(\"x\",0)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "round-08",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUND(1,309)",
+    "expected": {
+      "type": "error",
+      "value": "#NUM!"
+    },
+    "note": "Proposed error oracle: \"#NUM!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "roundup-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDUP(1.25,1)",
+    "expected": {
+      "type": "number",
+      "value": 1.3
+    },
+    "note": "Proposed number oracle: 1.3; compare typed output, not display formatting."
+  },
+  {
+    "id": "roundup-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDUP(-1.25,1)",
+    "expected": {
+      "type": "number",
+      "value": -1.3
+    },
+    "note": "Proposed number oracle: -1.3; compare typed output, not display formatting."
+  },
+  {
+    "id": "roundup-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDUP(123,-1)",
+    "expected": {
+      "type": "number",
+      "value": 130
+    },
+    "note": "Proposed number oracle: 130; compare typed output, not display formatting."
+  },
+  {
+    "id": "roundup-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDUP(A6,0)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "roundup-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDUP(A4,0)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "roundup-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDUP(A7,0)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "roundup-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDUP(\"x\",0)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "roundup-08",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDUP(1,309)",
+    "expected": {
+      "type": "error",
+      "value": "#NUM!"
+    },
+    "note": "Proposed error oracle: \"#NUM!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "rounddown-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDDOWN(1.25,1)",
+    "expected": {
+      "type": "number",
+      "value": 1.2
+    },
+    "note": "Proposed number oracle: 1.2; compare typed output, not display formatting."
+  },
+  {
+    "id": "rounddown-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDDOWN(-1.25,1)",
+    "expected": {
+      "type": "number",
+      "value": -1.2
+    },
+    "note": "Proposed number oracle: -1.2; compare typed output, not display formatting."
+  },
+  {
+    "id": "rounddown-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDDOWN(123,-1)",
+    "expected": {
+      "type": "number",
+      "value": 120
+    },
+    "note": "Proposed number oracle: 120; compare typed output, not display formatting."
+  },
+  {
+    "id": "rounddown-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDDOWN(A6,0)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "rounddown-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDDOWN(A4,0)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "rounddown-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDDOWN(A7,0)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "rounddown-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDDOWN(\"x\",0)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "rounddown-08",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ROUNDDOWN(1,309)",
+    "expected": {
+      "type": "error",
+      "value": "#NUM!"
+    },
+    "note": "Proposed error oracle: \"#NUM!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "abs-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ABS(-3)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "abs-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ABS(A6)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "abs-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ABS(A4)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "abs-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ABS(A7)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "abs-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ABS(\"x\")",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "abs-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ABS(0)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "abs-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=ABS(TRUE)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "mod-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MOD(7,3)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "mod-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MOD(A6,3)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "mod-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MOD(A4,2)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  },
+  {
+    "id": "mod-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MOD(A7,2)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "mod-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MOD(2,0)",
+    "expected": {
+      "type": "error",
+      "value": "#DIV/0!"
+    },
+    "note": "Proposed error oracle: \"#DIV/0!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "mod-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MOD(-7,3)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "mod-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=MOD(7,-3)",
+    "expected": {
+      "type": "number",
+      "value": -2
+    },
+    "note": "Proposed number oracle: -2; compare typed output, not display formatting."
+  },
+  {
+    "id": "int-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=INT(2.8)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Proposed number oracle: 2; compare typed output, not display formatting."
+  },
+  {
+    "id": "int-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=INT(A6)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "int-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=INT(A4)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "int-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=INT(A7)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "int-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=INT(\"x\")",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "int-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=INT(-2.1)",
+    "expected": {
+      "type": "number",
+      "value": -3
+    },
+    "note": "Proposed number oracle: -3; compare typed output, not display formatting."
+  },
+  {
+    "id": "int-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=INT(-2)",
+    "expected": {
+      "type": "number",
+      "value": -2
+    },
+    "note": "Proposed number oracle: -2; compare typed output, not display formatting."
+  },
+  {
+    "id": "power-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=POWER(2,3)",
+    "expected": {
+      "type": "number",
+      "value": 8
+    },
+    "note": "Proposed number oracle: 8; compare typed output, not display formatting."
+  },
+  {
+    "id": "power-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=POWER(A6,2)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "power-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=POWER(A4,2)",
+    "expected": {
+      "type": "number",
+      "value": 9
+    },
+    "note": "Proposed number oracle: 9; compare typed output, not display formatting."
+  },
+  {
+    "id": "power-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=POWER(A7,2)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "power-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=POWER(-2,0.5)",
+    "expected": {
+      "type": "error",
+      "value": "#NUM!"
+    },
+    "note": "Proposed error oracle: \"#NUM!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "power-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=POWER(0,0)",
+    "expected": {
+      "type": "error",
+      "value": "#NUM!"
+    },
+    "note": "Proposed error oracle: \"#NUM!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "power-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=POWER(0,-1)",
+    "expected": {
+      "type": "error",
+      "value": "#DIV/0!"
+    },
+    "note": "Proposed error oracle: \"#DIV/0!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "sqrt-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SQRT(9)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Proposed number oracle: 3; compare typed output, not display formatting."
+  },
+  {
+    "id": "sqrt-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SQRT(A6)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Proposed number oracle: 0; compare typed output, not display formatting."
+  },
+  {
+    "id": "sqrt-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SQRT(A4)",
+    "expected": {
+      "type": "number",
+      "value": 1.7320508075688772
+    },
+    "note": "Proposed number oracle: 1.7320508075688772; compare typed output, not display formatting."
+  },
+  {
+    "id": "sqrt-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SQRT(A7)",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Proposed error oracle: \"#N/A\"; verify explicit error or error handling."
+  },
+  {
+    "id": "sqrt-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SQRT(-1)",
+    "expected": {
+      "type": "error",
+      "value": "#NUM!"
+    },
+    "note": "Proposed error oracle: \"#NUM!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "sqrt-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SQRT(\"x\")",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Proposed error oracle: \"#VALUE!\"; verify explicit error or error handling."
+  },
+  {
+    "id": "sqrt-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=SQRT(TRUE)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Proposed number oracle: 1; compare typed output, not display formatting."
+  }
+]

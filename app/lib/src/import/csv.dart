@@ -17,39 +17,33 @@ import 'sheet_blocks.dart';
 BlocksResult csvToBlocks(Uint8List bytes, ImportLimits limits, String fileName, {required String delimiter}) =>
     sheetsToBlocks([csvSheet(utf8.decode(bytes, allowMalformed: true), limits, delimiter)], limits, fileName);
 
-/// The cells of [text] as one [SheetData] with no name.
-SheetData csvSheet(String text, ImportLimits limits, String delimiter) {
+/// Reads the fields of [text] (RFC 4180): [field] gets each with its line
+/// breaks as `\n`, and whether it was quoted; [endRow] ends a line, an empty
+/// one too. Reading stops when either gives false.
+void scanCsv(
+  String text,
+  String delimiter, {
+  required bool Function(String value, bool quoted) field,
+  required bool Function() endRow,
+}) {
   final d = delimiter.codeUnitAt(0);
-  final cells = <int, Map<int, String>>{};
-  var rowsCut = false, columnsCut = false;
-  var row = 0, col = 0;
   final cell = StringBuffer();
   var quoted = false; // inside quotes
   var wasQuoted = false; // the cell began with a quote
-  var any = false; // something in the row
+  var fields = false; // the line has a field already
 
-  void endCell() {
-    final v = cell.toString();
-    if (v.isNotEmpty || wasQuoted) any = true;
-    if (v.isNotEmpty) {
-      if (row >= limits.rows) {
-        rowsCut = true;
-      } else if (col >= limits.columns) {
-        columnsCut = true;
-      } else {
-        (cells[row] ??= {})[col] = cutUtf8(v, noteCellReadMax);
-      }
-    }
+  bool endCell() {
+    final more = field(cell.toString(), wasQuoted);
     cell.clear();
     wasQuoted = false;
-    col++;
+    fields = true;
+    return more;
   }
 
-  void endRow() {
-    endCell();
-    if (any || col > 1) row++;
-    col = 0;
-    any = false;
+  bool endLine() {
+    if (!endCell()) return false;
+    fields = false;
+    return endRow();
   }
 
   var i = text.isNotEmpty && text.codeUnitAt(0) == 0xFEFF ? 1 : 0;
@@ -74,20 +68,50 @@ SheetData csvSheet(String text, ImportLimits limits, String delimiter) {
       quoted = true;
       wasQuoted = true;
     } else if (c == d) {
-      endCell();
+      if (!endCell()) return;
     } else if (c == 0x0A || c == 0x0D) {
       if (c == 0x0D && i + 1 < n && text.codeUnitAt(i + 1) == 0x0A) i++;
-      endRow();
+      if (!endLine()) return;
     } else {
       cell.writeCharCode(c);
     }
     i++;
-    // Rows past the limit are only looked at for being non-empty.
-    if (row > limits.rows + 1 && !quoted) {
-      rowsCut = rowsCut || cells.isNotEmpty;
-      break;
-    }
   }
-  if (cell.isNotEmpty || wasQuoted || col > 0) endRow();
+  if (cell.isNotEmpty || wasQuoted || fields) endLine();
+}
+
+/// The cells of [text] as one [SheetData] with no name.
+SheetData csvSheet(String text, ImportLimits limits, String delimiter) {
+  final cells = <int, Map<int, String>>{};
+  var rowsCut = false, columnsCut = false;
+  var row = 0, col = 0;
+  var any = false; // something in the row
+  scanCsv(
+    text,
+    delimiter,
+    field: (v, quoted) {
+      if (v.isNotEmpty || quoted) any = true;
+      if (v.isNotEmpty) {
+        if (row >= limits.rows) {
+          rowsCut = true;
+        } else if (col >= limits.columns) {
+          columnsCut = true;
+        } else {
+          (cells[row] ??= {})[col] = cutUtf8(v, noteCellReadMax);
+        }
+      }
+      col++;
+      return true;
+    },
+    endRow: () {
+      if (any || col > 1) row++;
+      col = 0;
+      any = false;
+      // Rows past the limit are only looked at for being non-empty.
+      if (row <= limits.rows + 1) return true;
+      rowsCut = rowsCut || cells.isNotEmpty;
+      return false;
+    },
+  );
   return gridOf(null, cells, rowsCut: rowsCut, columnsCut: columnsCut);
 }

@@ -63,14 +63,15 @@ jobs:
     # per-process file locks, stop it too.
     #
     # Shards, on both OSes: the app's test files in six slices (app-1 .. app-6
-    # of APP_SHARDS, .github/scripts/shard_tests.dart) and every other package in one
-    # job (packages). The app took about 40 of the 54 test minutes. The packages
-    # job also runs analyze and the script tests, which need running once.
+    # of APP_SHARDS, .github/scripts/shard_tests.dart), the box packages
+    # (boxes: packages/boxes/*) and the other packages (packages: packages/*).
+    # Together those two had reached the 45 minutes on Windows. The packages job
+    # also runs analyze and the script tests, which need running once.
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
-        shard: [app-1, app-2, app-3, app-4, app-5, app-6, packages]
+        shard: [app-1, app-2, app-3, app-4, app-5, app-6, boxes, packages]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -214,11 +215,13 @@ jobs:
           first="$RUNNER_TEMP/annotations-first.txt"
           per_test="$RUNNER_TEMP/annotations-tests.txt"
           : > "$first"; : > "$per_test"
-          # An app shard runs its slice of app/test; the packages shard runs
-          # every package but the app, whole.
+          # An app shard runs its slice of app/test; boxes and packages run
+          # their packages whole.
           case "${{ matrix.shard }}" in
             app-*) dirs=app; shard_no="${{ matrix.shard }}"; shard_no="${shard_no#app-}" ;;
-            *) dirs=$(ls -d packages/* packages/boxes/*) ;;
+            boxes) dirs=$(ls -d packages/boxes/*) ;;
+            packages) dirs=$(ls -d packages/*) ;;
+            *) echo "::error title=Unknown shard::${{ matrix.shard }}"; exit 1 ;;
           esac
           for dir in $dirs; do
             if [ -d "$dir/test" ]; then

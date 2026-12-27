@@ -12,6 +12,7 @@ import 'package:noted_core/noted_core.dart' show AttachmentStorage, FlowFileRefu
 
 import '../device_storage.dart' show isMobilePlatform;
 import 'convert.dart';
+import 'csv_delimiter.dart';
 import 'csv_to_flow.dart';
 import 'folder_store.dart';
 import 'import_dialog.dart';
@@ -19,6 +20,8 @@ import 'import_format.dart';
 import 'import_images.dart';
 import 'import_limits.dart';
 import 'import_source.dart';
+import 'sheet_box_import.dart';
+import 'sheet_report_dialog.dart';
 
 export 'import_source.dart';
 
@@ -75,19 +78,23 @@ Future<List<ImportSource>> pickImportSources() async {
 /// each file that has a choice, converts, and adds the boxes through [canvas].
 /// The target is checked after each dialog, after each conversion and before
 /// each file and box; if it no longer holds, nothing more is stored or added
-/// and the user is told once.
+/// and the user is told once. What a sheet box doesn't have
+/// of its file is listed in a dialog once every file is done.
 Future<void> runImport(
   BuildContext context,
   PageCanvasState canvas,
   ImportTarget target,
   List<ImportSource> sources,
 ) async {
+  final reports = <SheetImportReport>[];
   importsRunning.value++;
   try {
-    await _runImport(context, canvas, target, sources);
+    await _runImport(context, canvas, target, sources, reports);
   } finally {
     importsRunning.value--;
   }
+  // A later file may have stopped the import; the boxes made have their report.
+  if (reports.isNotEmpty && context.mounted) await showSheetReportDialog(context, reports);
 }
 
 Future<void> _runImport(
@@ -95,6 +102,7 @@ Future<void> _runImport(
   PageCanvasState canvas,
   ImportTarget target,
   List<ImportSource> sources,
+  List<SheetImportReport> reports,
 ) async {
   if (sources.isEmpty) return;
   final store = target.store;
@@ -107,31 +115,40 @@ Future<void> _runImport(
       ImportChoice.asFile.typeId,
       ImportChoice.asText.typeId,
       ImportChoice.asFlow.typeId,
+      ImportChoice.asSheet.typeId,
     ])
       if (canvas.controller.modules.moduleFor(t) == null) t,
   };
 
   // The choice for each file that asks; the others take the usual path. A
-  // CSV's header is read first: "As a flow" is offered only when it fits.
+  // CSV is read first: "As a flow" is offered only when its header fits, and
+  // "As a sheet" asks for the delimiter when more than one fits.
   final formats = [for (final s in sources) ImportFormat.of(s.name)];
   final early = <int, Uint8List>{};
   final fits = <int, bool>{};
+  final delimiters = <int, List<CsvDelimiter>>{};
   for (var i = 0; i < sources.length; i++) {
     if (formats[i] != ImportFormat.csv) continue;
     final bytes = await _readWithin(sources[i], limits);
     if (bytes == null) continue;
     early[i] = bytes;
     fits[i] = csvFitsFlow(sources[i].name, bytes, limits);
+    delimiters[i] = csvDelimiters(sources[i].name, bytes);
   }
   final choice = <int, ImportChoice>{};
+  final delimiter = <int, CsvDelimiter>{};
   final sticky = <ImportFormat, ImportChoice>{};
   for (var i = 0; i < sources.length; i++) {
     final f = formats[i];
     final flowHeader = fits[i] ?? false;
-    if (f == null || !importAsks(f, caps, off, switchedOff, flowHeader)) continue;
+    if (f == null || !importAsks(f, caps, off, switchedOff, flowHeader, true)) continue;
+    final fitting = delimiters[i] ?? const <CsvDelimiter>[];
     final decided = sticky[f];
-    // A sticky "As a flow" meeting a CSV without the columns asks again.
-    if (decided != null && !(decided == ImportChoice.asFlow && f == ImportFormat.csv && !flowHeader)) {
+    // A sticky "As a flow" meeting a CSV without the columns asks again, and so
+    // does "As a sheet" when more than one delimiter fits.
+    final asksAgain = f == ImportFormat.csv &&
+        ((decided == ImportChoice.asFlow && !flowHeader) || (decided == ImportChoice.asSheet && fitting.length > 1));
+    if (decided != null && !asksAgain) {
       choice[i] = decided;
       continue;
     }
@@ -140,8 +157,16 @@ Future<void> _runImport(
     final d = await showImportDialog(
       context,
       fileName: sources[i].name,
-      options: importOptions(f, caps, disallowed: off, switchedOff: switchedOff, flowHeader: flowHeader),
+      options: importOptions(
+        f,
+        caps,
+        disallowed: off,
+        switchedOff: switchedOff,
+        flowHeader: flowHeader,
+        sheetBox: true,
+      ),
       more: more,
+      delimiters: fitting,
     );
     if (d == null) return;
     if (!target.holds) {
@@ -149,6 +174,7 @@ Future<void> _runImport(
       return;
     }
     choice[i] = d.choice;
+    if (d.delimiter case final chosen?) delimiter[i] = chosen;
     if (d.useForAll) sticky[f] = d.choice;
   }
 
@@ -177,6 +203,10 @@ Future<void> _runImport(
         stopped = await _importFlowFile(canvas, target, s, limits, notices, stopText);
       case ImportChoice.asFlow:
         stopped = await _importCsvFlow(canvas, target, s, early[i], limits, notices, stopText);
+      case ImportChoice.asSheet:
+        stopped = await _importSheet(
+          canvas, target, s, formats[i]!, early[i], delimiter[i], limits, notices, reports, stopText, //
+        );
       case ImportChoice.asImage || ImportChoice.slidesAsImages:
         // Word pages and slides as images stay off: no layout engine (design §4).
         throw StateError('${choice[i]} is not available for ${formats[i]}');
@@ -383,6 +413,48 @@ Future<bool> _importCsvFlow(
   }
   if (made.notice != null) notices.add(made.notice!);
   return _insertFlow(canvas, target, file, name, notices, stopText);
+}
+
+/// Converts a CSV or an `.xlsx` to a sheet box and adds it; what the box doesn't
+/// have goes in [reports]. [early] holds the bytes read before the dialog, if
+/// any. True if the import stopped.
+Future<bool> _importSheet(
+  PageCanvasState canvas,
+  ImportTarget target,
+  ImportSource s,
+  ImportFormat format,
+  Uint8List? early,
+  CsvDelimiter? delimiter,
+  ImportLimits limits,
+  List<String> notices,
+  List<SheetImportReport> reports,
+  String Function() stopText,
+) async {
+  final name = s.name;
+  final bytes = early ?? await _readWithin(s, limits);
+  if (bytes == null) {
+    notices.add('"$name" is too large to import or could not be read.');
+    return false;
+  }
+  if (!target.holds) {
+    target.store.notify(stopText());
+    return true;
+  }
+  final made = await convertToSheetBox(format, name, bytes, limits, delimiter: delimiter, run: importRunner);
+  if (!target.holds) {
+    target.store.notify(stopText());
+    return true;
+  }
+  final file = made.file;
+  if (file == null) {
+    notices.add('"$name" ${made.error}.');
+    return false;
+  }
+  final r = await canvas.insertImportInto(target, [file], module: ImportChoice.asSheet.typeId, stopNotice: stopText());
+  if (r.added > 0 && made.report.isNotEmpty) reports.add((fileName: name, lines: made.report));
+  if (r.stopped) return true;
+  _noteFailures(r, name, notices);
+  return false;
 }
 
 Future<bool> _insertFlow(

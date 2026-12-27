@@ -41,7 +41,8 @@ List<List<Command>> resolveToolbarLayout(
 /// - [TabbedToolbarLayout]: a row of tabs, with the layout's leading
 ///   commands left of them and its trailing commands at the right end, above
 ///   a bar with the chosen tab's commands. A tab with nothing to show (all
-///   its commands are left out on a read-only page) is hidden.
+///   its commands are left out on a read-only page) is hidden, and one that
+///   shows [ToolbarTab.whileEnabled] is chosen when it appears.
 /// - [ContextualToolbarLayout]: one bar; the leading commands at the left,
 ///   the trailing ones at the right, and between them a shaded section, the
 ///   first of the layout's sections whose condition holds.
@@ -94,6 +95,11 @@ class CommandToolbar extends StatefulWidget {
 class _CommandToolbarState extends State<CommandToolbar> {
   /// The chosen tab of a tabbed layout (null: the first shown).
   String? _tab;
+
+  /// The tab that shows for the box being worked in, if any, and whether the
+  /// user chose another one while it did.
+  String? _boxTab;
+  bool _leftBoxTab = false;
 
   /// The contextual section being shown, and the one kept while the More
   /// menu is open (so the menu's commands don't change under the pointer).
@@ -393,9 +399,18 @@ class _CommandToolbarState extends State<CommandToolbar> {
     final type = NotedTypography.of(context);
     final tabs = [
       for (final t in l.tabs)
-        if (_resolve(t.groups).isNotEmpty) t,
+        if (_resolve(t.groups) case final g
+            when g.isNotEmpty && (!t.whileEnabled || g.any((group) => group.any((c) => c.enabled))))
+          t,
     ];
-    final current = tabs.where((t) => t.id == _tab).firstOrNull ?? tabs.firstOrNull;
+    final boxTab = tabs.where((t) => t.whileEnabled).firstOrNull;
+    if (boxTab?.id != _boxTab) {
+      _boxTab = boxTab?.id;
+      _leftBoxTab = false;
+    }
+    final current = boxTab != null && !_leftBoxTab
+        ? boxTab
+        : tabs.where((t) => t.id == _tab).firstOrNull ?? tabs.firstOrNull;
     // On a phone-width window the tabs get the whole row; Undo, Redo and
     // Search join the commands of the bar below, which overflows into More.
     final leading = compact ? <Widget>[] : _groups(_resolve(l.leading));
@@ -405,7 +420,10 @@ class _CommandToolbarState extends State<CommandToolbar> {
         selected: selected,
         child: TextButton(
           key: CommandToolbar.tabKey(t.id),
-          onPressed: () => setState(() => _tab = t.id),
+          onPressed: () => setState(() {
+            _leftBoxTab = !t.whileEnabled;
+            if (!t.whileEnabled) _tab = t.id;
+          }),
           style: TextButton.styleFrom(
             minimumSize: Size(m.controlSize, m.controlSize),
             padding: EdgeInsets.symmetric(horizontal: compact ? m.space2 : m.space3),
@@ -560,6 +578,8 @@ class ToolbarEntry extends StatelessWidget {
     return PopupMenuButton<String>(
       tooltip: c.tooltip,
       enabled: c.enabled && items.isNotEmpty,
+      // A command of an editor is on only while the editor has the focus.
+      requestFocus: c.whileEditing ? false : null,
       iconSize: NotedMetrics.of(context).icon,
       icon: c.iconBuilder?.call(context, false) ?? Icon(c.icon),
       onSelected: (id) => r?.invoke(id),

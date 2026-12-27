@@ -26,6 +26,19 @@ const double boxHandleSize = 10;
 /// Height of the drag grip above a box.
 const double boxGripHeight = 14;
 
+/// How the canvas shows a box while Focus view is on (`normal` while it is
+/// off).
+enum BoxPresentation {
+  normal,
+
+  /// Another box is in Focus view: offstage, with no focus and no pointer, its
+  /// state kept.
+  hidden,
+
+  /// This box is in Focus view: no grip, handles or border.
+  focused,
+}
+
 enum _Edge { left, right, bottom, bottomLeft, bottomRight }
 
 /// One node on the canvas: its frame, drag grip and resize handles around
@@ -49,7 +62,15 @@ class BoxHost extends StatefulWidget {
     this.inkedBy,
     this.typeName,
     this.toolActive,
+    this.presentation = BoxPresentation.normal,
+    this.fillSize,
   });
+
+  final BoxPresentation presentation;
+
+  /// The size a focused box is laid out at, instead of its own; null keeps its
+  /// own size.
+  final Size? fillSize;
 
   /// The user-facing name of a box type, for the grip's accessible name.
   final String? Function(String typeId)? typeName;
@@ -215,6 +236,19 @@ class _BoxHostState extends State<BoxHost> {
     // delete: only its record can't change.
     final sealed = node is BoxRecord && node.isSealed;
     final editable = module != null && live != null && !readOnly;
+    final hidden = widget.presentation == BoxPresentation.hidden;
+    final focused = widget.presentation == BoxPresentation.focused;
+    final fill = focused ? widget.fillSize : null;
+    final conflicted = node is BoxRecord && node.isConflicted;
+    final landed = node is BoxRecord && node.landed != null;
+    final labelText = _labelText(node);
+    // Filling the area, the tags sit in a band above the content instead of on
+    // the box's top edge, which is the area's.
+    final chipShown = (conflicted || landed) && !readOnly && widget.onIssueTap != null;
+    final band = fill != null && (chipShown || labelText != null) ? _fillBand : 0.0;
+    final w = fill?.width ?? b.width;
+    final h = fill == null ? b.height : math.max(1.0, fill.height - band);
+    final tagTop = fill == null ? boxGripHeight - _badgeHeight / 2 : boxGripHeight + (_fillBand - _badgeHeight) / 2;
     final liveBox = live;
     // A box of a type the page disallows (not a switched-off module's box) can
     // be selected, for Delete only (0166): no grip, no handles, no editor.
@@ -247,12 +281,14 @@ class _BoxHostState extends State<BoxHost> {
           BoxBinding(
             boxId: node.id,
             data: liveBox.data,
-            bounds: b.rect,
+            bounds: Rect.fromLTWH(b.x, b.y, w, h),
             readOnly: readOnly || sealed,
-            autoHeight: c.isAutoHeight(node as BoxRecord),
+            focusView: focused,
+            autoHeight: fill == null && c.isAutoHeight(node as BoxRecord),
             autofocus: _autofocus,
             commit: (data) => _commit(node.id, liveBox.codec, data),
-            requestBounds: (r) => _requestBounds(node.id, r),
+            // A box that fills the area keeps its bounds in the page.
+            requestBounds: fill != null ? (_) {} : (r) => _requestBounds(node.id, r),
             find: widget.find?.boxFind,
             attachments: widget.attachments,
             insertFilesBeside: widget.insertFilesBeside == null
@@ -293,21 +329,24 @@ class _BoxHostState extends State<BoxHost> {
     final noted = NotedColors.of(context);
     final metrics = NotedMetrics.of(context);
     final type = NotedTypography.of(context);
-    final conflicted = node is BoxRecord && node.isConflicted;
-    final landed = node is BoxRecord && node.landed != null;
     final frameless = module?.frameStyle == BoxFrameStyle.framelessUntilSelected;
     final member = c.multiSelection.contains(node.id);
-    final lit = selected || editing || member;
+    final lit = !focused && (selected || editing || member);
     final showGrip = editable && (_hover || selected || editing);
-    final w = b.width;
-    final h = b.height;
+    final top = boxGripHeight + band;
 
     return Positioned(
       left: b.x - widget.childOrigin.dx - m,
       top: b.y - widget.childOrigin.dy - boxGripHeight,
       width: w + 2 * m,
-      height: h + boxGripHeight + m,
-      child: MouseRegion(
+      height: h + top + m,
+      // Always in the tree, so a change of presentation keeps every element
+      // (the editor's state is the one it had).
+      child: Offstage(
+        offstage: hidden,
+        child: ExcludeFocus(
+        excluding: hidden,
+        child: MouseRegion(
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: Stack(
@@ -320,13 +359,13 @@ class _BoxHostState extends State<BoxHost> {
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: DecoratedBox(
                     key: const ValueKey('box-frame-fill'),
                     decoration: BoxDecoration(
                       color: scheme.surface,
-                      borderRadius: metrics.borderLg,
+                      borderRadius: fill == null ? metrics.borderLg : null,
                       boxShadow: lit ? metrics.shadowSelected : null,
                     ),
                   ),
@@ -334,11 +373,11 @@ class _BoxHostState extends State<BoxHost> {
               ),
             Positioned(
               left: m,
-              top: boxGripHeight,
+              top: top,
               width: w,
               height: h,
               child: ClipRRect(
-                borderRadius: frameless
+                borderRadius: frameless || fill != null
                     ? BorderRadius.zero
                     : BorderRadius.circular(metrics.radiusLg - 1),
                 child: content,
@@ -352,7 +391,7 @@ class _BoxHostState extends State<BoxHost> {
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: DecoratedBox(
                     key: const ValueKey('conflict-frame'),
@@ -370,7 +409,7 @@ class _BoxHostState extends State<BoxHost> {
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: CustomPaint(
                     key: const ValueKey('box-frame-dashed'),
@@ -384,12 +423,12 @@ class _BoxHostState extends State<BoxHost> {
                   ),
                 ),
               )
-            else if (!frameless)
+            else if (!frameless && !focused)
               Positioned(
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: DecoratedBox(
                     key: const ValueKey('box-frame-border'),
@@ -409,7 +448,7 @@ class _BoxHostState extends State<BoxHost> {
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: DecoratedBox(
                     key: const ValueKey('landed-frame'),
@@ -429,7 +468,7 @@ class _BoxHostState extends State<BoxHost> {
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: ListenableBuilder(
                     listenable: widget.find!,
@@ -457,7 +496,7 @@ class _BoxHostState extends State<BoxHost> {
                   ),
                 ),
               ),
-            if (editable) ...[
+            if (editable && !focused) ...[
               Positioned(
                 left: m,
                 top: 0,
@@ -531,10 +570,10 @@ class _BoxHostState extends State<BoxHost> {
             ],
             // The box label: a small neutral tag on the top edge, left. It
             // takes no pointer, so the grip under it still moves the box.
-            if (_labelText(node) case final text?)
+            if (labelText case final text?)
               Positioned(
                 left: m + metrics.space2,
-                top: boxGripHeight - _badgeHeight / 2,
+                top: tagTop,
                 height: _badgeHeight,
                 child: IgnorePointer(
                   child: Semantics(
@@ -568,11 +607,13 @@ class _BoxHostState extends State<BoxHost> {
               ),
             // The warning in the box's place: a small red chip on its top
             // edge. It opens that box's issue only.
-            if ((conflicted || landed) && !readOnly && widget.onIssueTap != null)
+            if (chipShown)
               Positioned(
-                right: m + metrics.space2,
+                // Filling the area, it leaves the corner to the page's issues
+                // icon.
+                right: m + metrics.space2 + (fill == null ? 0 : _fillBand),
                 // Centered on the top edge of the frame.
-                top: boxGripHeight - _badgeHeight / 2,
+                top: tagTop,
                 height: _badgeHeight,
                 child: IssueTapTarget(
                   key: ValueKey('issue-chip-${node.id}'),
@@ -610,10 +651,15 @@ class _BoxHostState extends State<BoxHost> {
           ],
         ),
       ),
+      ),
+      ),
     );
   }
 
   static const double _badgeHeight = 20;
+
+  // Room for the page's issues icon, which sits in the same corner.
+  static const double _fillBand = 48;
 
   // The text of [node]'s label tag, or null for none: the label (a value this
   // build doesn't know shows none); a sealed box without one shows SNAPSHOT,

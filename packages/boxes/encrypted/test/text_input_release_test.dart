@@ -10,10 +10,21 @@
 
 import 'dart:convert';
 
+import 'package:appflowy_editor/appflowy_editor.dart' show AppFlowyEditor, EditorState;
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/non_delta_input_service.dart';
+import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_input_service.dart';
+import 'package:appflowy_editor/src/editor/editor_component/service/keyboard_service_widget.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:leak_tracker/leak_tracker.dart' show forceGC;
+import 'package:noted_box_encrypted/noted_box_encrypted.dart';
+import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+
+import 'support.dart';
+
+Object? _pinned; // the positive control of the Focus view cases
 
 // What a service was told, in order.
 final List<String> _told = [];
@@ -148,5 +159,93 @@ void main() {
     await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
     expect(weak.target, isNotNull);
     weak.target!.close();
+  });
+
+  // The same for the live editor of an unlocked box in Focus view: what the
+  // platform typed into it last must not keep its input service or its state.
+  group('from Focus view', () {
+    late FakeEncryptedAccess access;
+    late CanvasController c;
+
+    Future<void> frames(WidgetTester t) async {
+      for (var i = 0; i < 8; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    // Unlocks a box, shows it in Focus view and types in it through the platform.
+    Future<(WeakReference<TextInputService>, WeakReference<EditorState>)> typed(WidgetTester t, {bool pin = false}) async {
+      t.view.physicalSize = const Size(1400, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      debugAllowWeakKdf = true;
+      _pinned = null;
+      final key = GlobalKey<PageCanvasState>();
+      access = FakeEncryptedAccess(context: () => key.currentContext);
+      final modules = ModuleRegistry()
+        ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+        ..register(EncryptedModule(access: access, derive: fakeDerive));
+      final (data, _) = await sealedData(passphrase: 'first passphrase', inner: noteInner('SECRET'));
+      c = CanvasController(pageOf([encryptedRecord('e', data)]), modules);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light),
+          localizationsDelegates: noteLocalizationsDelegates,
+          home: Scaffold(body: PageCanvas(key: key, controller: c)),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(c.enterFocusView('e'), isTrue);
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('enc-unlock')));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const ValueKey('enc-passphrase')), 'first passphrase');
+      await t.tap(find.byKey(const ValueKey('enc-ok')));
+      await t.pumpAndSettle();
+      await t.tapAt(t.getTopLeft(find.textContaining('SECRET', findRichText: true)) + const Offset(20, 8));
+      await frames(t);
+      expect(c.focusViewId, 'e');
+      t.testTextInput.updateEditingValue(
+        const TextEditingValue(text: ' SECRETtyped', selection: TextSelection.collapsed(offset: 12)),
+      );
+      await frames(t);
+      final editor = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState;
+      expect(editor.document.root.children.first.delta!.toPlainText(), contains('typed'));
+      final service = t.state<KeyboardServiceWidgetState>(find.byType(KeyboardServiceWidget)).textInputService;
+      expect(service.attached, isTrue);
+      if (pin) _pinned = service;
+      return (WeakReference(service), WeakReference(editor));
+    }
+
+    Future<void> collect(WidgetTester t) async {
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 2));
+      expect(find.byType(AppFlowyEditor), findsNothing);
+      expect(t.testTextInput.hasAnyClients, isFalse);
+      await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+    }
+
+    for (final (how, end) in <(String, void Function(WidgetTester))>[
+      ('lock all', (t) => access.lockAllNow()),
+      ('the box\'s own Lock', (t) => t.widget<IconButton>(find.byKey(const ValueKey('enc-lock'))).onPressed!()),
+      ('the box deleted', (t) => c.delete('e')),
+    ]) {
+      testWidgets('the input service and the editor typed in are released after $how', (t) async {
+        final (service, editor) = await typed(t);
+        end(t);
+        await collect(t);
+        expect(service.target, isNull, reason: 'something still holds the input service');
+        expect(editor.target, isNull, reason: 'something still holds the editor state');
+      });
+    }
+
+    testWidgets('control: a pinned input service stays reachable, so the check can fail', (t) async {
+      final (service, _) = await typed(t, pin: true);
+      access.lockAllNow();
+      await collect(t);
+      expect(service.target, isNotNull);
+      expect(_pinned, isNotNull);
+      _pinned = null;
+    });
   });
 }

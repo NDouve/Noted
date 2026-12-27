@@ -412,7 +412,7 @@ void main() {
   test('both toolbars always show Search; Find on page is on View', () {
     expect(tabbedToolbarLayout.trailing.expand((g) => g), contains('app.search'));
     expect(
-      tabbedToolbarLayout.tabs.last.groups.expand((g) => g),
+      tabbedToolbarLayout.tabs.firstWhere((t) => t.id == 'view').groups.expand((g) => g),
       containsAll(['canvas.find', 'canvas.fitAll']),
     );
     expect(contextualToolbarLayout.trailing.expand((g) => g), containsAll(['app.search', 'canvas.fitAll']));

@@ -53,12 +53,14 @@ class PenSettings extends ChangeNotifier {
 /// A drawing box on the page with its decoded data and coordinate frame.
 typedef _Drawing = (BoxRecord box, DrawingData data, DrawingFrame frame);
 
-/// Drawing boxes this device can run, topmost first.
+/// Drawing boxes this device can run, topmost first. While Focus view is on,
+/// only the box it shows: the others are hidden, so no tool reaches them.
 Iterable<_Drawing> _drawings(DrawingModule module, CanvasController c) sync* {
   final nodes = c.page.nodes;
   for (var i = nodes.length - 1; i >= 0; i--) {
     final n = nodes[i];
     if (n is! BoxRecord || n.typeId != DrawingCodec.id) continue;
+    if (c.focusViewId != null && n.id != c.focusViewId) continue;
     if (c.disallowedTypes.contains(n.typeId)) continue; // never decoded (0111)
     // A sealed box takes no strokes and loses none (task 6): a stroke over
     // it makes a new box.
@@ -79,7 +81,8 @@ Iterable<_Drawing> _drawings(DrawingModule module, CanvasController c) sync* {
 
 /// The pen: ink anywhere (0016). A stroke goes into the drawing box it
 /// starts in or near, which grows to fit it; otherwise it starts a new
-/// drawing box, which may overlap other boxes (0024).
+/// drawing box, which may overlap other boxes (0024). In Focus view it always
+/// goes into the drawing shown, and nowhere if that one is sealed.
 class PenTool extends CanvasTool {
   PenTool(this.module);
 
@@ -99,8 +102,10 @@ class PenTool extends CanvasTool {
   @override
   ToolSession? start(ToolContext context, ToolPointer pointer) {
     String? target;
+    final focused = context.controller.focusViewId != null;
+    if (focused && _drawings(module, context.controller).isEmpty) return null;
     for (final (box, _, _) in _drawings(module, context.controller)) {
-      if (box.bounds.rect.inflate(joinDistance).contains(pointer.position)) {
+      if (focused || box.bounds.rect.inflate(joinDistance).contains(pointer.position)) {
         target = box.id;
         break;
       }

@@ -263,6 +263,45 @@ void main() {
       expect(module.session.isEmpty, isFalse);
     });
 
+    testWidgets('Focus view keeps the unlocked editor, and a lock closes it with nothing left', (t) async {
+      final c = await pump(t, pageOf([]));
+      final id = await create(t, c);
+      final editor = await edit(t);
+      await type(t, editor, marker);
+      final raw = rawOf(c, id);
+      final commits = saved.length;
+      for (final lock in [() => access.lockAllNow(), () => t.widget<IconButton>(k('enc-lock')).onPressed!()]) {
+        final now = find.byType(AppFlowyEditor).evaluate().isEmpty ? await edit(t) : editorOf(t);
+        expect(c.enterFocusView(id), isTrue);
+        await frames(t);
+        expect(editorOf(t), same(now), reason: 'entering asks for no passphrase and rebuilds no editor');
+        lock();
+        expect(encryptedBoxDebugState(id), (plain: false, lastJson: false, dataKey: false));
+        await t.pumpAndSettle();
+        expect(c.focusViewId, isNull);
+        expect(find.byType(AppFlowyEditor), findsNothing);
+        expect(noteLiveCount(id), 0);
+        expect(rawOf(c, id), raw);
+        await unlock(t, passphrase: module.session.isEmpty ? _p1 : null);
+      }
+      expect({...savedData(id)}.contains(raw), isTrue);
+      expect(saved.skip(commits).every((p) => (p.node(id)! as BoxRecord).data!.text == raw), isTrue);
+      expect(pageJson(c), isNot(contains(marker)));
+    });
+
+    testWidgets('a locked box can be shown in Focus view, and unlocking stays in it', (t) async {
+      final c = await pump(t, pageOf([]));
+      final id = await create(t, c);
+      await type(t, await edit(t), marker);
+      await t.tap(k('enc-lock'));
+      await t.pumpAndSettle();
+      expect(c.enterFocusView(id), isTrue);
+      await t.pumpAndSettle();
+      await unlock(t);
+      expect(c.focusViewId, id);
+      expect(encryptedBoxDebugState(id)!.plain, isTrue);
+    });
+
     testWidgets('committing the open editors while the box locks writes no plaintext and nothing at all', (t) async {
       final c = await pump(t, pageOf([]));
       final id = await create(t, c);

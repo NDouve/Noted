@@ -56,10 +56,18 @@ String boxTypeName(String typeId) => switch (typeId) {
   'noted.textfile' => 'Text files',
   aiBoxTypeId => 'AI boxes',
   'noted.flow' => 'Flow boxes',
+  'noted.sheet' => 'Sheet',
   'noted.encrypted' => 'Encrypted boxes',
   stewardBoxTypeId => 'Steward boxes',
   stewardInboxTypeId => 'Steward inbox boxes',
   _ => typeId,
+};
+
+/// What the list of box types says about one beside its name, or null.
+String? boxTypeNote(String typeId) => switch (typeId) {
+  // What its snapshot holds (sheet_snapshot.dart).
+  'noted.sheet' => 'Search finds only the first 60 rows and 20 columns of a sheet.',
+  _ => null,
 };
 
 /// What a box of this type is called in the list of boxes under a point
@@ -73,6 +81,7 @@ String? boxTypeSingularName(String typeId) => switch (typeId) {
   'noted.textfile' => 'Text file',
   aiBoxTypeId => 'AI box',
   'noted.flow' => 'Flow box',
+  'noted.sheet' => 'Sheet',
   'noted.encrypted' => 'Encrypted box',
   _ => null,
 };
@@ -684,7 +693,14 @@ class _SettingsPanelState extends State<SettingsPanel> {
         ),
         SizedBox(height: m.space2),
         if (types.isEmpty) _muted(context, 'No box types can be switched here.'),
-        for (final t in types) _typeRow(context, t),
+        for (final t in types) ...[
+          _typeRow(context, t),
+          if (boxTypeNote(t) case final note?)
+            Padding(
+              padding: EdgeInsets.only(bottom: m.space2),
+              child: _muted(context, note, key: ValueKey('settings-type-$t-note')),
+            ),
+        ],
       ],
     );
   }

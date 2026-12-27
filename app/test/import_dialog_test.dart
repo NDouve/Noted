@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/import/import_dialog.dart';
 import 'package:noted/src/import/import_format.dart';
+import 'package:noted_canvas/noted_canvas.dart' show notedThemeData;
 
 void main() {
   const none = ImportCapabilities();
@@ -118,6 +119,26 @@ void main() {
     expect(got!.choice, ImportChoice.asTable);
     expect(got!.useForAll, isTrue);
   });
+
+  for (final (size, touch) in [(const Size(1000, 700), false), (const Size(360, 700), false), (const Size(360, 700), true)]) {
+    testWidgets('Use for all is in line with the choices, ${size.width.round()} wide, touch $touch', (t) async {
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light, touch: touch),
+          home: ImportDialog(fileName: 'book.xlsx', options: importOptions(ImportFormat.sheet, none), more: 2),
+        ),
+      );
+      final choice = find.byKey(const ValueKey('import-choice-asTable'));
+      final all = find.byKey(const ValueKey('import-use-all'));
+      final icon = t.getCenter(find.descendant(of: choice, matching: find.byType(Icon)));
+      final box = t.getCenter(find.descendant(of: all, matching: find.byType(Checkbox)));
+      expect(box.dx, icon.dx);
+      expect(t.getTopLeft(find.text('Use for all')).dx, t.getTopLeft(find.text('As a table')).dx);
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.android}));
+  }
 
   testWidgets('Cancel gives null; with every choice off, Import is off', (t) async {
     var called = false;

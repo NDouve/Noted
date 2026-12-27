@@ -471,8 +471,35 @@ void main() {
     });
   });
 
-  // Flutter's last text input connection keeps the field that had the keyboard
-  // last, so the field itself must be empty.
+  testWidgets('control: a pinned editor state is still reachable after a lock from Focus view', (t) async {
+    final c = await open(t);
+    expect(c.enterFocusView('e'), isTrue);
+    await frames(t);
+    final weak = WeakReference<EditorState>(ed(t));
+    pinned = ed(t);
+    access.lockAllNow();
+    await expectReleased(t, weak, 'control', held: true);
+    expect(c.focusViewId, isNull);
+  });
+
+  // The same from Focus view, after typing in it: the shown box is the only one  // whose widgets are on stage, and nothing of the view may keep its editor.
+  ends.forEach((how, end) {
+    testWidgets('released after $how from Focus view', (t) async {
+      final c = await open(t);
+      expect(c.enterFocusView('e'), isTrue);
+      await frames(t);
+      expect(find.byType(AppFlowyEditor), findsOneWidget, reason: 'still unlocked');
+      final weak = WeakReference<EditorState>(ed(t));
+      await ed(t).insertTextAtCurrentSelection('TYPEDSECRET');
+      await frames(t);
+      await end(t, c);
+      await expectReleased(t, weak, how, held: false);
+      expect(c.focusViewId, how == 'a page switch' ? anything : isNull);
+      expect(t.takeException(), isNull);
+    });
+  });
+
+  // Flutter's last text input connection keeps the field that had the keyboard  // last, so the field itself must be empty.
   for (final (name, over, field) in [
     ('the link dialog', 'the link dialog (Ctrl+K)', 'link-address'),
     ('the equation dialog', 'the equation dialog', 'math-source'),

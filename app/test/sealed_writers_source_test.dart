@@ -169,13 +169,21 @@ const Map<String, (int, String)> _callers = {
     2,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',
   ),
+  'packages/boxes/flow/lib/src/flow_view.dart|commitBox': (
+    2,
+    '_commitOn, the two sides of a merge with newer data: _flowRecord is null for a sealed record first (a FlowOpError)',
+  ),
   'packages/boxes/flow/lib/src/flow_view.dart|commit': (
-    5,
+    4,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses. setLayoutMode (Auto to Manual) returns first unless widget.editable, which only the editable binding sets',
   ),
   'packages/boxes/flow/lib/src/flow_view.dart|editBox': (
     2,
     'editBox refuses a sealed record (null): commitFlowOps answers it as a FlowOpError; the draft saved at deactivate has no view left to tell, and a sealed box opens no draft (read-only binding)',
+  ),
+  'packages/boxes/sheet/lib/src/ui/sheet_box_view.dart|editBox': (
+    2,
+    'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the editor says so and keeps the draft; a sealed box opens no draft (read-only binding)',
   ),
   'packages/boxes/note/lib/src/note_module.dart|commit': (
     1,
