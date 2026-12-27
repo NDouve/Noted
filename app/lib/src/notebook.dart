@@ -78,6 +78,14 @@ File defaultBindersFile() {
   return File('${pages.parent.path}${Platform.pathSeparator}binders.json');
 }
 
+/// Whether [copy] is named as a conflict copy of the file at [path]. Only the
+/// names are compared, so the two paths may use different separators.
+@visibleForTesting
+bool namesConflictCopyOf(String copy, String path) {
+  String name(String p) => p.split(RegExp(r'[\\/]')).last;
+  return conflictCopyOriginalNames(name(copy)).contains(name(path));
+}
+
 /// An operation on the notebook failed; [message] is fit to show the user.
 class NotebookException implements Exception {
   const NotebookException(this.message, {this.needsAction = false});
@@ -2614,7 +2622,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     ];
     final open = _current?.page.id == id;
     return 'busy=${_busy[id]} detached=${_detached[id]} open=$open trouble=${_trouble.pageId == id ? _trouble.kind : 'none'} '
-        'unreadable=${unreadable.where((u) => u.path.contains(id)).map((u) => '${u.path.split(RegExp(r'[\/]')).last}: ${u.reason}').toList()} '
+        'unreadable=${unreadable.where((u) => u.path.contains(id)).map((u) => '${u.path.split(RegExp(r'[\\/]')).last}: ${u.reason}').toList()} '
         'marks=$marks entries=$entries';
   }
 
@@ -8612,7 +8620,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           case FileSystemEntityType.file:
             if (apple) {
               final stands = stubTargetName(name);
-              if (stands != null && stands != '.' && stands != '..' && !stands.contains(RegExp(r'[\/]'))) {
+              if (stands != null && stands != '.' && stands != '..' && !stands.contains(RegExp(r'[\\/]'))) {
                 holdBack(e, '${s.path}${Platform.pathSeparator}$stands'); // a stub is never moved
                 continue;
               }
@@ -22113,10 +22121,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   Future<void> _recheckCopiesWaitingForInner(String path) async {
-    final name = path.split(RegExp(r'[\/]')).last;
     final waiting = <String>[
       for (final e in _listedPending())
-        if (e.value.triggers.contains(RetryOn.originalChanged) && !_pendingHeld(e.value) && conflictCopyOriginalNames(e.value.ownedCopy.split(RegExp(r'[\/]')).last).contains(name)) e.value.ownedCopy,
+        if (e.value.triggers.contains(RetryOn.originalChanged) && !_pendingHeld(e.value) && namesConflictCopyOf(e.value.ownedCopy, path)) e.value.ownedCopy,
     ];
     await _recheckPaths(waiting);
   }

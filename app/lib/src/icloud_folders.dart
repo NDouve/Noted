@@ -1421,7 +1421,7 @@ class IcloudFolders extends ChangeNotifier {
       return;
     }
     record.cancelled = l.cancelled;
-    final name = path.split(RegExp(r'[\/]')).last;
+    final name = path.split(RegExp(r'[\\/]')).last;
     // A temp that was placed ends its file's row, once none of it is left.
     for (final p in l.placed) {
       if (isFolder || _k(p) != k) _clearIssue(p);

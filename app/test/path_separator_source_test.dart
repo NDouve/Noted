@@ -41,34 +41,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 const _self = 'app/test/path_separator_source_test.dart';
 
-/// Hits that stay: the file, and text of the line. The lib/ ones are still to
-/// be fixed; a fix removes its entry.
+/// Hits that stay: the file, and text of the line.
 const _known = <({String file, String text, String why})>[
-  (
-    file: 'app/lib/src/notebook.dart',
-    text: r"u.path.split(RegExp(r'[\/]')).last}: ${u.reason}",
-    why: 'a test-only diagnostic prints the whole path',
-  ),
-  (
-    file: 'app/lib/src/notebook.dart',
-    text: r"!stands.contains(RegExp(r'[\/]'))",
-    why: 'no effect: the name it comes from is already split on both',
-  ),
-  (
-    file: 'app/lib/src/notebook.dart',
-    text: r"final name = path.split(RegExp(r'[\/]')).last;",
-    why: 'a waiting copy is not retried when its original changes',
-  ),
-  (
-    file: 'app/lib/src/notebook.dart',
-    text: r"conflictCopyOriginalNames(e.value.ownedCopy.split(RegExp(r'[\/]')).last)",
-    why: 'the same match, the copy side',
-  ),
-  (
-    file: 'app/lib/src/icloud_folders.dart',
-    text: r"final name = path.split(RegExp(r'[\/]')).last;",
-    why: r'the name is the whole path for a \ path; iCloud runs only on Apple',
-  ),
   (
     file: 'app/test/support/io_trace.dart',
     text: r"e.path.startsWith('$r/') || r.startsWith('${e.path}/')",
