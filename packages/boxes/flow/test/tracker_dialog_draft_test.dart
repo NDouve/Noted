@@ -113,6 +113,34 @@ void main() {
     expect(t.widget<Text>(k('flow-item-error')).data, "Cap isn't a whole number, so it wasn't saved. Saved: Exit line.");
   });
 
+  testWidgets('a newer version of the box arrives over a refused cap: the dialog keeps it, and it can still be saved', (t) async {
+    final p = await pumpTracker(t, trackerFlow());
+    p.s.editItem('p1');
+    await t.pumpAndSettle();
+    await t.enterText(k('flow-phase-exit'), 'Typed exit');
+    await t.enterText(k('flow-phase-cap'), 'two');
+    final box = p.c.page.node(p.boxId)! as BoxRecord;
+    final newer = box.withContent(
+      device: 'other',
+      at: 1900000000000,
+      data: RawJson.encode({'items': 'x', 'more': 1}),
+      dataVersion: codec.dataVersion + 1,
+      snapshotText: 'theirs',
+      newRev: newId(),
+    );
+    p.c.applyExternal(p.c.page.replaceNode(newer), save: false);
+    await t.pumpAndSettle();
+    expect(p.c.page.nodes, hasLength(1), reason: 'the dialog has the text');
+    expect((p.c.page.node(p.boxId)! as BoxRecord).conflicts.single.node, newer.toRaw());
+    expect(p.saved.itemsById['p1']!.exit, 'Typed exit');
+    expect(find.widgetWithText(TextField, 'two'), findsOneWidget);
+    await t.enterText(k('flow-phase-cap'), '2');
+    await t.tap(k('flow-item-save'));
+    await t.pumpAndSettle();
+    expect(k('flow-item-dialog'), findsNothing);
+    expect(p.saved.itemsById['p1']!.fields['cap'], 2);
+  });
+
   testWidgets('the item is deleted elsewhere: the dialog shows what was typed', (t) async {
     final p = await typeGoal(t);
     await outside(t, p, [FlowWireOp.removeItem('b1')]);

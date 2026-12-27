@@ -4158,6 +4158,17 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** a choice could drop versions it had not shown, and with them revocations, so a revoked code could work again.
 - **Alternatives considered:** comparing by `rev` alone: two contents can have the same `rev` (0199).
 
+## 0331 — A draft over a newer version of its box stays in the box
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, `lane/ready-14-data-safety`). Not on `main` yet: there, and up to `lane/ready-15-tooling`, the newer version stayed as the box and the text went to a new box below. Extends 0051.
+- **Decision:** while an editor holds a draft, sync brings the box at a data version newer than this Noted reads. The draft is committed first. The box stays as this Noted has it, with what was typed, and the newer version is recorded as a conflict, byte for byte (`editor_commit_test.dart`, "at a newer data version, which is recorded as it is").
+  - **Flow, Sheet and Collection alike** (`flow_draft_commit_test.dart`, "a newer version, $name committed $frame: both are kept"; `sheet_drafts_test.dart` and `collection_drafts_test.dart`, "a newer version: the canvas takes the text first, and keeps both"). A draft that changed nothing records nothing: the newer version is the box.
+  - **Text a Flow box refuses** (a date that isn't one, a title over the limit) goes to a new box below ("$what, with text its column doesn't take: that is kept too", "$what, $name over the limit: the whole text is kept too"). The tracker's item dialog stays open with it (`tracker_dialog_draft_test.dart`, "a newer version of the box arrives over a refused cap: the dialog keeps it, and it can still be saved").
+  - **Unreadable data at a version this Noted knows** still stays as the box, with the text in a new box below ("$what, $name committed $frame: the text goes to a new box below it").
+  - **The other device**, once this page has synced, shows the box as this Noted wrote it, at the older data version, with a conflict. Its own newer version isn't shown as the box until someone settles that; *Keep the other version* brings it back whole.
+- **Rationale:** the text stays where it was typed, and both versions are in one place to settle, as for any other edit made on two devices.
+- **Alternatives considered:** the newer version as the box and the text beside it: the other device's page looks unchanged, but the typed text is out of its place, and nothing says what it belongs to.
+
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
 - **Equation block sourcing:** resolved (0048).

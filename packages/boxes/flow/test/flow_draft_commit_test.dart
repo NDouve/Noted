@@ -518,17 +518,23 @@ void main() {
           final theirs = arrive(c, id, change);
           await taken(t);
           expect((c.page.node(id)! as BoxRecord).toRaw(), theirs.toRaw());
-          if (what == 'a newer version') {
-            // The text was refused before that version arrived.
-            await t.pump(const Duration(seconds: 1));
-            expect(find.textContaining("What you typed isn't saved. "), findsOneWidget);
-            expect(find.textContaining('half'), findsOneWidget);
-            expect(find.text('Copy'), findsOneWidget);
-          } else {
-            expect(beside(c, id), ['half']);
-            await t.pump(const Duration(seconds: 1));
-            expect(find.textContaining("isn't saved"), findsNothing);
-          }
+          expect(beside(c, id), ['half']);
+          await t.pump(const Duration(seconds: 1));
+          expect(find.textContaining("isn't saved"), findsNothing);
+        });
+
+        drafts.forEach((name, draft) {
+          testWidgets('$what, $name over the limit: the whole text is kept too', (t) async {
+            final (data, open) = draft;
+            final (c, id) = await pump(t, data());
+            await open(t);
+            final long = 'Typed ' * FlowLimits.title;
+            await t.enterText(find.byType(EditableText), long);
+            final theirs = arrive(c, id, change);
+            await taken(t);
+            expect((c.page.node(id)! as BoxRecord).toRaw(), theirs.toRaw());
+            expect(beside(c, id), [long]);
+          });
         });
 
         testWidgets('$what, with a draft that changed nothing: no box is added', (t) async {

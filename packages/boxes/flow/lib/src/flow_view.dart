@@ -105,7 +105,8 @@ const String flowArrangeFlowchartOnly = 'Open the Flowchart to arrange it';
 ///
 /// Newer data this version can't read is never written: the change is refused,
 /// and [typed], the text the user typed for it (by default the titles in [ops]),
-/// goes to a new box below ([flowTypedBelow]).
+/// goes to a new box below ([flowTypedBelow]). So does text that is refused as
+/// such data arrives.
 ///
 /// [now] is that newer data when [ops] were made for it: they put back what it
 /// deletes, over the rest of it.
@@ -114,16 +115,17 @@ FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, Flow
 
 // [orElse] commits when there is no controller.
 FlowOpsResult _commitOn(CanvasController? c, String id, FlowData data, List<FlowOp> ops, {String? typed, FlowData? now, void Function(FlowData data)? orElse}) {
+  final text = typed ?? _titlesIn(ops);
   if (c != null) {
-    final why = _leaveUnreadable(c, id, typed ?? _titlesIn(ops));
+    final why = _leaveUnreadable(c, id, text);
     if (why != null) return why;
   }
   final r = applyFlowOps(now ?? data, ops);
-  if (r is! FlowOpsApplied) return r;
+  if (r is! FlowOpsApplied) return _keepRefused(c, id, text) ?? r;
   // Every user commit runs the tracker's rules first; undo and redo don't (0204
   // refuses a step over an outside change).
   final why = flowTrackerUserRefusal(now ?? data, r.data);
-  if (why != null) return FlowOpError(why);
+  if (why != null) return _keepRefused(c, id, text) ?? FlowOpError(why);
   if (c == null) {
     orElse?.call(r.data);
     return r;
@@ -160,6 +162,18 @@ FlowOpError? _leaveUnreadable(CanvasController c, String id, String typed) {
   final box = _flowRecord(c, id);
   if (box == null || _readFlow(c, box) != null) return null;
   if (typed.trim().isEmpty) return const FlowOpError('This box can\'t be changed now.');
+  return _putBelow(c, box, typed);
+}
+
+// Box [id] refused [typed] while a version newer than this one reads arrives: the
+// text goes to a new box below it. Null when it stays with the user.
+FlowOpError? _keepRefused(CanvasController? c, String id, String typed) {
+  if (c == null || !c.isBeingOutdated(id) || typed.trim().isEmpty) return null;
+  final box = _flowRecord(c, id);
+  return box == null ? null : _putBelow(c, box, typed);
+}
+
+FlowOpError _putBelow(CanvasController c, BoxRecord box, String typed) {
   const codec = FlowCodec();
   final data = FlowData.fromJson({
     ...FlowData.empty().toJson(),
@@ -1299,9 +1313,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   }
 
   // Says that [text], typed in a cell of box [id], isn't saved because of [why]. In a
-  // box this version can't read it goes to a new box instead ([_leaveUnreadable]).
+  // box this version can't read, or as one arrives, it goes to a new box instead.
   static void _refuseText(CanvasController? canvas, String id, ScaffoldMessengerState? messenger, FlowOpError why, String text) {
-    final moved = canvas == null || why.message == flowTypedBelow ? null : _leaveUnreadable(canvas, id, text);
+    final moved = canvas == null || why.message == flowTypedBelow ? null : _leaveUnreadable(canvas, id, text) ?? _keepRefused(canvas, id, text);
     showFlowRefusal(messenger, (moved ?? why).message, typed: text);
   }
 

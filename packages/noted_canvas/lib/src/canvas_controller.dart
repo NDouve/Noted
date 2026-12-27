@@ -1628,11 +1628,16 @@ class CanvasController extends ChangeNotifier {
     final before = _page;
     _holdChanged = true;
     _shutting = shutting;
+    _outdated = {
+      for (final id in shutting)
+        if (page.node(id) case final BoxRecord next when !next.isSealed && next.typeId == (_page.node(id)! as BoxRecord).typeId) id,
+    };
     try {
       _commitEditorsOf({...gone, ...shutting});
     } finally {
       _holdChanged = false;
       _shutting = const {};
+      _outdated = const {};
     }
     final shut = <({BoxRecord base, BoxRecord mine})>[];
     var mine = _page;
@@ -1686,6 +1691,13 @@ class CanvasController extends ChangeNotifier {
   // The boxes [_withDrafts] commits for although their next version takes no
   // edit: such a commit is no undo step, which could never be undone.
   Set<String> _shutting = const {};
+  Set<String> _outdated = const {};
+
+  /// Whether the editors of box [id] commit now because [applyExternal] brings a
+  /// version of it that is newer than its codec reads (for the box's own module,
+  /// not the Box API). Text the box refuses then can go in a box of its own: its
+  /// editor closes and doesn't come back to it.
+  bool isBeingOutdated(String id) => _outdated.contains(id);
 
   void _tellChanged() {
     if (!_holdChanged) onChanged?.call(_page);

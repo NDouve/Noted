@@ -195,6 +195,24 @@ void main() {
         expect(saved.last.node('a')!.toRaw(), box('a').toRaw());
       });
 
+      test('the box is told when that is a newer version, and what its commit adds beside it is kept', () {
+        open();
+        final told = <bool>[];
+        void beside(String id) {
+          told.add(c.isBeingOutdated(id));
+          if (told.last) c.insertBox(tbox('n', type, const Bounds(0, 400, 100, 40), 'refused'));
+        }
+
+        c.addEditorCommit(() => beside('a'), boxId: 'a');
+        c.addEditorCommit(() => beside('b'), boxId: 'b');
+        final v9 = newer('a'), sealed = box('b').withSeal(BoxSeal(rev: box('b').rev, at: 5, by: 'steward'));
+        c.applyExternal(c.page.replaceNode(v9).replaceNode(sealed), save: false);
+        expect(told, [true, false], reason: 'b came sealed');
+        expect(c.isBeingOutdated('a'), isFalse);
+        expect((textOf('n'), box('a').conflicts.single.node), ('refused', v9.toRaw()));
+        expect(saved.last.node('n')!.toRaw(), c.page.node('n')!.toRaw());
+      });
+
       test('while another box is deleted: both drafts are kept', () {
         open();
         final sealed = box('a').withSeal(BoxSeal(rev: box('a').rev, at: 5, by: 'steward'));
