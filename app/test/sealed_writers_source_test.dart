@@ -201,6 +201,10 @@ const Map<String, (int, String)> _callers = {
     1,
     'LiveMap.check refuses a gone, sealed, read-only or disallowed box first, and editBox refuses a sealed record too (null): the map says that it can\'t be changed',
   ),
+  'packages/boxes/plan/lib/src/ui/active_plan.dart|commitBox': (
+    2,
+    '_merge, the two sides of a merge with newer data: _edit returns before it when LiveRecord.check blocks a sealed record',
+  ),
   'packages/boxes/plan/lib/src/ui/active_plan.dart|editBox': (
     1,
     'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the plan says that it can\'t be changed; a sealed box has no active plan (read-only binding)',
