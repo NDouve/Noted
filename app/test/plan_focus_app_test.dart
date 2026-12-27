@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/menu_bar.dart';
 import 'package:noted_box_code/noted_box_code.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
+import 'package:noted_box_map/map_model.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_box_view.dart';
@@ -194,6 +195,7 @@ void main() {
       (t) => goRound(t, const TextFileCodec(), back: back),
     );
     testWidgets('$keys in a note in Focus view', variant: _desktop, (t) => goRound(t, const NoteCodec(), back: back));
+    testWidgets('$keys in a map in Focus view', variant: _desktop, (t) => goRound(t, const MapCodec(), back: back));
   }
 
   testWidgets('F10 still gives the menu bar the keyboard, and Escape gives it back', variant: _desktop, (t) async {
