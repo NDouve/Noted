@@ -425,6 +425,7 @@ void main() {
 
   testWidgets('a new encrypted box, where the caret is at once: refused without a click', (t) async {
     await open(t); // the key is held, so it isn't asked for
+    await click(t, const Offset(900, 600)); // after Unlock the caret is in that box
     unawaited(canvas(t).commands[EncryptedCommands.insert]!.run());
     await t.pumpAndSettle();
     final box = c.page.nodes.whereType<BoxRecord>().last;
@@ -440,9 +441,11 @@ void main() {
     expect(drawings(), hasLength(1), reason: 'locked');
 
     await open(t);
+    expect(c.openedPrivateBox, 'e', reason: 'after Unlock the caret is in it');
+    await click(t, const Offset(900, 600));
     expect(c.openedPrivateBox, isNull);
     await stroke(t);
-    expect(drawings(), hasLength(1), reason: 'unlocked, not clicked into');
+    expect(drawings(), hasLength(1), reason: 'unlocked, and left');
 
     await open(t);
     await click(t, _inside);
@@ -521,16 +524,6 @@ void main() {
     'Lock': (t) => t.tap(k('enc-lock'), kind: PointerDeviceKind.mouse),
     'Lock all': (t) async => canvas(t).commands[EncryptedCommands.lockAll]!.run(),
     'auto-lock': (t) async => access.pulse.fire(),
-    'a lock and an unlock again': (t) async {
-      await t.tap(k('enc-lock'), kind: PointerDeviceKind.mouse);
-      await t.pumpAndSettle();
-      await t.tap(k('enc-unlock').first, kind: PointerDeviceKind.mouse);
-      await t.pumpAndSettle();
-      if (k('enc-passphrase').evaluate().isNotEmpty) {
-        await t.enterText(k('enc-passphrase'), _passphrase);
-        await t.tap(k('enc-ok'), kind: PointerDeviceKind.mouse);
-      }
-    },
   };
   locks.forEach((name, lock) {
     testWidgets('$name ends it', (t) async {
@@ -574,6 +567,18 @@ void main() {
     expect(k('enc-lock'), findsOneWidget);
   }
 
+  testWidgets('unlocked again, with the caret in it: refused again', (t) async {
+    await open(t);
+    await t.tap(k('enc-lock'), kind: PointerDeviceKind.mouse);
+    await t.pumpAndSettle();
+    expect(c.openedPrivateBox, isNull);
+    await t.tap(k('enc-unlock').first, kind: PointerDeviceKind.mouse); // the key is held
+    await t.pumpAndSettle();
+    expect(c.openedPrivateBox, 'e');
+    await refuses(t, () => stroke(t));
+    await t.pumpAndSettle();
+  });
+
   for (final byLock in [false, true]) {
     testWidgets('deleted, everything locked, undone, Unlock: refused until ${byLock ? 'a lock with the box on the page' : 'a click outside'}', (t) async {
       await open(t);
@@ -588,9 +593,8 @@ void main() {
       await refuses(t, () => stroke(t));
       await t.pumpAndSettle();
       if (byLock) {
-        access.lockAllNow();
+        access.lockAllNow(); // an unlock would put the caret in it again
         await t.pumpAndSettle();
-        await unlockAgain(t);
       } else {
         await click(t, const Offset(900, 600));
       }
@@ -758,7 +762,8 @@ void main() {
 
   testWidgets('the eraser still erases over the opened box', (t) async {
     await open(t);
-    await stroke(t); // not opened yet
+    await click(t, const Offset(900, 600));
+    await stroke(t); // left
     expect(drawings(), hasLength(1));
     await click(t, const Offset(130, 140));
     expect(c.openedPrivateBox, 'e');
