@@ -257,6 +257,24 @@ void main() {
     expect(w.cell('B3'), '2');
   });
 
+  testWidgets('a paste of Noted\'s own copy for the same text from elsewhere: one Undo brings all back', (t) async {
+    final w = await open(t, cell: 'C2');
+    await w.run(SheetTool.bold.id);
+    await w.click('B4');
+    await w.run(SheetTool.alignRight.id);
+    await w.click('C2');
+    await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+    w.clipboard = '4\n'; // what another program shows as 4
+    await w.click('B4');
+    final before = w.json;
+    await w.key(LogicalKeyboardKey.keyV, ctrl: true);
+    expect((w.cell('B4'), cellOf(w.saved, 'B4')!.style!.bold), ('=A4*2', true));
+    w.c.undo();
+    await t.pump();
+    expect(w.json, before);
+    expect((w.cell('B4'), cellOf(w.saved, 'B4')!.style!.alignment), ('3', SheetAlignment.right));
+  });
+
   testWidgets('a paste from outside is typed input, and never a formula', (t) async {
     final w = await open(t, cell: 'A6');
     w.clipboard = '5%\t=1+1\n2024-02-29\t"two\nlines"';
