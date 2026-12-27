@@ -7,6 +7,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'same_path.dart';
+
 /// One file operation seen by [countingIo].
 class IoOp {
   const IoOp(this.kind, this.path);
@@ -36,7 +38,7 @@ class IoLog {
   /// The [blocking] calls on [path] or in it.
   List<String> blockingIn(String path) => [
     for (final p in blocking)
-      if (p == path || p.startsWith('$path/') || p.startsWith('$path\\')) p,
+      if (samePath(p, path) || pathKey(p).startsWith('${pathKey(path)}/')) p,
   ];
 
   /// While set, a read of a path it returns true for fails with a
