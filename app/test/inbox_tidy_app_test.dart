@@ -750,7 +750,13 @@ void main() {
       atStep('tidy-published', () => outsideAppend(e));
       await settle();
       expect(counts(main()), {hashOf(c): 1, hashOf(e): 1});
+      // What was published isn't what is there now, so the old text stays as a copy
+      // until that is a day old.
+      expect(names(), hasLength(2));
+      clock = clock.add(inboxTidyCopyAge);
+      await settle();
       expect(names(), {inboxFileName}, reason: 'the old text is accounted for, so it goes');
+      expect(counts(main()), {hashOf(c): 1, hashOf(e): 1});
     });
 
     test('T5 repeated entries, one handled twice and one handled later than its heading stay', () async {

@@ -365,7 +365,10 @@ void main() {
     await nb.recoverNowForTest();
     expect(strokes(boxOf(readFile(id))), ['s0', 's1', 's3']);
     expect(boxOf(readFile(id)).conflicts, isEmpty);
-    expect((await nb.recoveryStoreForTest!.list()).entries, isEmpty);
+    // What the page now turns off is never decoded, so no one can tell that the copy
+    // holds no file of its own: it stays as a kept copy, with nothing to land.
+    final left = (await nb.recoveryStoreForTest!.list()).entries.single;
+    expect((left.consumed, left.baseText == left.pageText, left.landed?.out == left.pageText), (null, true, true));
   });
 
   testWidgets('a half-typed Sheet cell is on the page and in the file', (t) async {

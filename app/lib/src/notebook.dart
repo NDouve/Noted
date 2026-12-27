@@ -21964,7 +21964,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (ex) {
       // A write failure; the reading failures are _ReplayFailures above.
       debugPrint('Recovering page ${e.pageId} failed: $ex');
-      if (!_disposed) _backoff.schedule();
       _replayProblems[key] = (
         path: path,
         why:
