@@ -1038,6 +1038,35 @@ void main() {
       expect(PlanScene(data).content, const Rect.fromLTRB(0, 0, 4, 3));
     });
 
+    test('a symbol and a door at the edge of the bounds are in the fit when they are accepted', () {
+      const most = PlanLimits.coordinate;
+      Map<String, Object?> sized(num x, num y, num width, num height, {num angle = 0}) => {
+        ...symbol('s', 'chair', 'furniture', x, y, angle: angle),
+        'size': [width, height],
+      };
+      for (final (json, content) in [
+        (sized(most, 0, 0.5, 0.5), const Rect.fromLTRB(most - 0.25, -0.25, most + 0.25, 0.25)),
+        (sized(0, -most, 2, 1), const Rect.fromLTRB(-1, -most - 0.5, 1, -most + 0.5)),
+        (sized(-most, most, 2, 1, angle: 90), const Rect.fromLTRB(-most - 0.5, most - 1, -most + 0.5, most + 1)),
+        (sized(most, 0, most, 1), const Rect.fromLTRB(most / 2, -0.5, most * 1.5, 0.5)),
+      ]) {
+        final data = planOf(symbols: [json]);
+        expect(data.analysis.problems, isEmpty);
+        expect(PlanScene(data).content, rectMoreOrLessEquals(content, epsilon: 1e-6));
+      }
+      // Its leaf opens past the bounds.
+      final doored = planOf(walls: [wall('w', most, 0, most, 3)], openings: [door('d', 'w', 1, 1, swing: 'right')]);
+      expect(doored.analysis.problems, isEmpty);
+      expect(PlanScene(doored).content!.right, closeTo(most + 1, 1e-6));
+
+      // What is out of them needs repair, and takes no fit with it.
+      for (final json in [sized(most + 1, 0, 0.5, 0.5), sized(0, 0, most + 1, 1)]) {
+        final data = planOf(symbols: [json]);
+        expect(data.analysis.problems.single.kind, PlanProblemKind.outOfBounds);
+        expect(PlanScene(data).content, isNull);
+      }
+    });
+
     testWidgets('50,000 items are drawn, with a bounded number of labels', (t) async {
       final many = planOf(
         walls: [for (var i = 0; i < 20000; i++) wall('w$i', i % 200, i ~/ 200, i % 200 + 0.9, i ~/ 200)],
