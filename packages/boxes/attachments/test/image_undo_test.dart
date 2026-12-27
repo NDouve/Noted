@@ -211,13 +211,14 @@ void main() {
       external(theirs);
       await type(t, 'A2');
       expect(now().isConflicted, isTrue);
-      final merged = now().toRaw().text;
+      final merged = c.page;
       await undo(t);
-      expect(now().toRaw().text, theirs.toRaw().text);
+      expectPutBack(c.page, merged.replaceNode(theirs), over: merged);
+      final undone = c.page;
       expect(field(t), 'B');
       c.redo();
       await t.pump();
-      expect(now().toRaw().text, merged);
+      expectPutBack(c.page, merged, over: undone);
       expect(field(t), 'A2');
     });
 
