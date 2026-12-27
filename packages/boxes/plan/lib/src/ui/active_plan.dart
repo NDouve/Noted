@@ -374,7 +374,7 @@ final class ActivePlan extends ChangeNotifier {
       _live.own = raw;
       return;
     }
-    if (_text case final entry? when _isTyped(entry) && !_isAsItWas(entry.target, data)) {
+    if (_text case final entry? when !entry.isNumber && _isTyped(entry) && !_isAsItWas(entry.target, data)) {
       // It is written over what it was typed in, which changes the page: not
       // while the tree is built.
       if (!_isHeld) {
@@ -387,19 +387,24 @@ final class ActivePlan extends ChangeNotifier {
     _loaded(data);
   }
 
-  // The page's data that [_text] was refused over: the plan stays as it was
+  // The page's data that a name was refused over: the plan stays as it was
   // while that is open, and the user isn't told again.
   RawJson? _heldOver;
   bool get _isHeld => _heldOver != null && identical(_heldOver, _record);
 
   /// The page has other data for the box. What is typed for something that is
-  /// as it was stays open, and goes in the new data; what is typed for something
-  /// else is written over the data it was typed in first, and merged (0020).
+  /// as it was stays open, and goes in the new data. For something else, a name
+  /// is written over the data it was typed in first, and merged (0020); a number,
+  /// which only the user submits, isn't used.
   void _loaded(PlanData data) {
     final entry = _text;
     var starts = false;
+    String? unused;
     if (entry != null && !_isAsItWas(entry.target, data)) {
-      if (_isTyped(entry)) {
+      if (_isTyped(entry) && entry.isNumber) {
+        unused = entry.controller.text;
+        _endText();
+      } else if (_isTyped(entry)) {
         if (_isHeld) return;
         final raw = _record;
         if (!commitText()) {
@@ -409,10 +414,11 @@ final class ActivePlan extends ChangeNotifier {
         // It changed nothing, unless this finds the page as it was left.
         if (_check() == LiveState.changed) _loaded(_live.outside!);
         return;
+      } else {
+        // The one over the drawing starts again with what is there now.
+        starts = !entry.isInPanel && _hasPlace(entry.target, data);
+        if (!starts) _endText();
       }
-      // The one over the drawing starts again with what is there now.
-      starts = !entry.isInPanel && _hasPlace(entry.target, data);
-      if (!starts) _endText();
     }
     final wasDrawing = input.isDrawing;
     _live.own = _record;
@@ -422,7 +428,11 @@ final class ActivePlan extends ChangeNotifier {
       _text = PlanTextEntry._(entry!.target, textOf(entry.target));
       _disposeAfterFrame(entry.controller);
     }
-    if (wasDrawing) _say(const PlanNotice('The plan changed, so what you were drawing was dropped.'));
+    if (unused != null) {
+      _say(PlanNotice('The plan changed, so what you typed wasn\'t used: $unused'));
+    } else if (wasDrawing) {
+      _say(const PlanNotice('The plan changed, so what you were drawing was dropped.'));
+    }
     _tell();
   }
 
@@ -473,12 +483,13 @@ final class ActivePlan extends ChangeNotifier {
           return null;
         case LiveState.changed:
           final now = _live.outside!, entry = _committing;
-          if (over == null && entry != null && !_isAsItWas(entry.target, now)) over = data;
+          if (over == null && entry != null && !entry.isNumber && !_isAsItWas(entry.target, now)) over = data;
           if (over == null) {
             // What is open is written first.
             _writing = entry != null;
             _loaded(now);
-            if (entry == null) {
+            // A number that [now] has no use for ended.
+            if (entry == null || !identical(_text, entry)) {
               if (_notice == null) _say(const PlanNotice('The plan changed. Try again.'));
               return null;
             }
@@ -1687,8 +1698,9 @@ final class ActivePlan extends ChangeNotifier {
 
   void _opened(PlanTextEntry entry) {
     _text = entry;
-    // What is typed must not be lost with the view, or with the box.
-    _canvas.addEditorCommit(_hostCommit, boxId: boxId);
+    // A name must not be lost with the view, or with the box; a number isn't
+    // written unasked.
+    if (!entry.isNumber) _canvas.addEditorCommit(_hostCommit, boxId: boxId);
     _tell();
   }
 
@@ -1732,7 +1744,7 @@ final class ActivePlan extends ChangeNotifier {
       _tell();
       return open;
     }
-    if (open != null && !commitText()) {
+    if (open != null && !commitText() && _text != null) {
       if (!open.isInPanel) return null;
       // The user went on to this one.
       dropText();
@@ -1748,14 +1760,17 @@ final class ActivePlan extends ChangeNotifier {
     _letGo();
   }
 
-  // The open field goes, by the user or with what it is in. The user who leaves
-  // a number doesn't write it, but one that another device's change takes away
-  // isn't left by the user.
+  // The open field goes, by the user or with what it is in. A number isn't
+  // written unasked.
   void _letGo() {
     final entry = _text;
     if (entry == null) return;
+    if (entry.isNumber) {
+      // The user learns of one that another device's change took away.
+      if (_isTyped(entry) && _isUnwritable) _kept = entry.controller.text;
+      return dropText();
+    }
     final state = _check();
-    if (state == LiveState.same && entry.isNumber) return dropText();
     if (commitText() || !identical(_text, entry)) return;
     final why = entry.problem;
     _endText();
@@ -1784,7 +1799,7 @@ final class ActivePlan extends ChangeNotifier {
   void _keepTyped(String typed) {
     const codec = PlanCodec();
     final node = _canvas.page.node(boxId);
-    final isLost = node is! BoxRecord || node.isSealed || !_isReadable(node);
+    final isLost = node == null || _isUnwritable;
     final canAdd =
         !_canvas.readOnly &&
         _canvas.modules.codecs.isEnabled(codec.typeId) &&
@@ -1821,6 +1836,13 @@ final class ActivePlan extends ChangeNotifier {
 
   // Where the box was last.
   Bounds _place = const Bounds(0, 0, 480, 360);
+
+  // Whether the box is there, but sealed or in a form this version can't write.
+  bool get _isUnwritable => switch (_canvas.page.node(boxId)) {
+    null => false,
+    final BoxRecord box => box.isSealed || !_isReadable(box),
+    _ => true,
+  };
 
   bool _isReadable(BoxRecord box) {
     if (box.typeId != _live.codec.typeId || box.dataVersion > _live.codec.dataVersion) return false;
@@ -1884,40 +1906,76 @@ final class ActivePlan extends ChangeNotifier {
     };
   }
 
-  // Whether what [target] is for is in [now] as it is in the plan, so what is
-  // typed for it says the same there.
+  // Whether the value that [target] edits is in [now] as it is in the plan, so
+  // what is typed for it says the same there, and writes over nothing.
   bool _isAsItWas(PlanTextTarget target, PlanData now) {
     if (!_hasPlace(target, now)) return false;
-    bool isSame(String id) => now[id] == data[id];
+    final units = now.units == data.units, image = data.image, newImage = now.image;
+    final isSameImage =
+        image != null &&
+        newImage != null &&
+        image.width == newImage.width &&
+        image.height == newImage.height &&
+        image.file['hash'] == newImage.file['hash'];
     return switch (target) {
       NewRoomName() => true,
       RoomName(:final id) => (now[id]! as PlanRoom).name == (data[id] as PlanRoom?)?.name,
       SymbolLabel(:final id) => (now[id]! as PlanSymbol).label == (data[id] as PlanSymbol?)?.label,
-      WallLength(:final id) => now.units == data.units && isSame(id),
-      ItemNumber(:final id, :final number) =>
-        now.units == data.units && numberOf(now[id], number) == numberOf(data[id], number),
-      SelectionNumber() => now.units == data.units && _selection.selected.every(isSame),
+      WallLength(:final id) =>
+        units && _isNear((now[id]! as PlanWall).length, (data[id] as PlanWall?)?.length),
+      ItemNumber(:final id, :final number) => units && _isNear(numberOf(now[id], number), numberOf(data[id], number)),
+      SelectionNumber() => units && _selection.selected.every((id) => _placeOf(now[id]) == _placeOf(data[id])),
       ImageNumber(:final number) =>
-        now.units == data.units && _isSamePlace(data.image, now.image) && switch (number) {
-          PlanImageNumber.opacity => now.image!.opacity == data.image!.opacity,
-          _ => true,
-        },
-      // It changes everything.
-      ScaleLength() =>
-        now.units == data.units && _isSamePlace(data.image, now.image) && _isEveryItemIn(now),
+        units &&
+            isSameImage &&
+            switch (number) {
+              PlanImageNumber.x => image.at.x == newImage.at.x,
+              PlanImageNumber.y => image.at.y == newImage.at.y,
+              PlanImageNumber.angle => image.angle == newImage.angle,
+              PlanImageNumber.opacity => image.opacity == newImage.opacity,
+            },
+      ScaleLength() => units && _isSamePlace(image, newImage) && _isScaleLineIn(now),
     };
   }
 
-  // Whether [now] has every item that can be changed as it is in the plan.
-  bool _isEveryItemIn(PlanData now) => PlanList.values.every(
-    (list) => data.itemsOf(list).whereType<UsableItem>().every((item) => now[item.id] == item),
-  );
+  // Whether the line that a typed length is for has the length in [now] that it
+  // has in the plan. A measured one is no item: it has when nothing it was
+  // measured beside has another place or size.
+  bool _isScaleLineIn(PlanData now) {
+    bool isIn(UsableItem item) =>
+        _placeOf(now[item.id]) == _placeOf(item) && _sizeOf(now[item.id]) == _sizeOf(item);
+    return input.measured != null
+        ? PlanList.values.every((list) => data.itemsOf(list).whereType<UsableItem>().every(isIn))
+        : switch (selectedWall) {
+            final wall? => isIn(wall),
+            null => false,
+          };
+  }
+
+  static Object? _placeOf(PlanItem? item) => switch (item) {
+    PlanWall(:final a, :final b) => (a, b),
+    PlanOpening(:final wall, :final offset) => (wall, offset),
+    PlanSymbol(:final at, :final angle) => (at, angle),
+    PlanRoom(:final at) || PlanPin(:final at) => at,
+    _ => null,
+  };
+
+  static Object? _sizeOf(PlanItem? item) => switch (item) {
+    PlanOpening(:final width) => width,
+    PlanSymbol(:final width, :final height) => (width, height),
+    _ => null,
+  };
+
+  // Saved places are rounded, so a wall that only moved has another length or
+  // angle in its last digits.
+  static bool _isNear(double? a, double? b) => a != null && b != null && (a - b).abs() < 1e-6;
 
   // What [commitText] writes.
   PlanTextEntry? _committing;
 
   /// Writes what is typed in the open field. False when it stays open, because
-  /// it was refused.
+  /// it was refused, or when it is a number for what another device changed,
+  /// which isn't used.
   bool commitText() {
     final entry = _text;
     if (entry == null) return true;
@@ -1961,7 +2019,7 @@ final class ActivePlan extends ChangeNotifier {
     } finally {
       _committing = null;
     }
-    if (!identical(_text, entry)) return _text == null;
+    if (!identical(_text, entry)) return outcome != null && _text == null;
     if (outcome != null && outcome is! PlanRefused) {
       dropText();
     } else if (entry.isInPanel && outcome is PlanRefused) {

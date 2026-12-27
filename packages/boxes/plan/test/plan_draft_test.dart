@@ -13,9 +13,10 @@ import 'package:noted_core/noted_core.dart';
 import 'plan_test_support.dart';
 import 'plan_ui_support.dart';
 
-// What is typed in a field of the plan and not submitted yet is a change of the
-// plan it was typed in: when another version comes, both land, or the box holds
-// the other one (0020, 0051).
+// What is typed in a field of the plan and not submitted yet, when another
+// version comes or the editing ends. A name or a label is a change of the plan it
+// was typed in: both land, or the box holds the other one (0020, 0051). A number
+// is written only when the user submits it.
 
 final PlanData _plan = planOf(
   walls: [
@@ -275,12 +276,118 @@ void _expectBoth(PlanWorld w, _Field field, PlanData theirs) {
   expect(w.plan.notice!.text, 'The plan changed elsewhere too. Both versions are kept.');
 }
 
+/// The number wasn't used, which is said, and the box has [theirs] alone.
+void _expectUnused(PlanWorld w, String typed, PlanData theirs) {
+  expect(w.saved, theirs, reason: 'nothing is written over it');
+  expect((w.plan.text, w.c.hasConflicts), (null, false));
+  expect(w.plan.notice!.text, 'The plan changed, so what you typed wasn\'t used: $typed');
+}
+
 /// What is typed in the boxes that came to the page since.
 List<String> _kept(PlanWorld w) => [
   for (final node in w.c.page.nodes)
     if (node is BoxRecord && node.id != w.id)
       for (final symbol in const PlanCodec().decode(node.data!.decode(), 1).symbols) symbol.label,
 ];
+
+void _otherChangeCase(_Field field) =>
+    testWidgets('something else is changed elsewhere: it stays open, and both land', (t) async {
+      final w = await _typed(t, field);
+      w.outside(_after(_plan, (c) => c.addPin(const PlanPoint(4.5, 1.5), pageLink)));
+      await w.settle();
+      expect(w.plan.text!.controller.text, field.typed);
+      expect(_shown(w, field), field.typed);
+      expect((w.saved.pins.length, w.plan.data.pins.length), (2, 2));
+      await _enter(w);
+      expect((field.has(w.saved), w.saved.pins.length, w.c.hasConflicts), (true, 2, false));
+      expect(w.plan.text, isNull);
+      w.c.undo();
+      await w.settle();
+      expect((field.has(w.saved), w.saved.pins.length, w.c.canUndo), (false, 2, false));
+    });
+
+void _numberCases(_Field field) {
+  _otherChangeCase(field);
+
+  for (final (what, change) in [('is changed', field.clash), ('is deleted', field.gone)]) {
+    for (final (how, text) in [('', field.typed), (' with a refused text in it', field.wrong)]) {
+      testWidgets('what it is for $what elsewhere$how: it ends, and that is said', (t) async {
+        final w = await _typed(t, field, text: text);
+        final theirs = _after(_plan, change);
+        w.outside(theirs);
+        await w.settle();
+        _expectUnused(w, text, theirs);
+        if (field.finder.evaluate().isNotEmpty) expect(_shown(w, field), isNot(text));
+        expect(t.takeException(), isNull);
+      });
+    }
+
+    testWidgets('what it is for $what elsewhere, and it is submitted before the next frame', (t) async {
+      final w = await _typed(t, field);
+      final theirs = _after(_plan, change);
+      w.outside(theirs);
+      expect(w.plan.commitText(), isFalse);
+      _expectUnused(w, field.typed, theirs);
+      await w.settle();
+      _expectUnused(w, field.typed, theirs);
+    });
+  }
+
+  testWidgets('the box is deleted elsewhere: it goes', (t) async {
+    final w = await _typed(t, field);
+    w.c.applyExternal(w.c.page.removeNode(w.id), save: false);
+    await w.settle();
+    expect(w.c.page.nodes, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
+  for (final (what, stop) in <(String, void Function(CanvasController))>[
+    ('the page is left', (c) => c.commitOpenEditors()),
+    ('the page turns read-only', (c) => c.readOnly = true),
+    ('the type is disallowed', (c) => c.disallowedTypes = const {PlanCodec.id}),
+    ('Focus view is left', (c) => c.leaveFocusView()),
+  ]) {
+    testWidgets('$what: it isn\'t written', (t) async {
+      final w = await _typed(t, field);
+      stop(w.c);
+      await w.settle();
+      expect((w.saved, w.c.canUndo, w.c.page.nodes.length), (_plan, false, 1));
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  for (final what in ['a newer version of Noted saved', 'the steward sealed']) {
+    testWidgets('$what the box: it isn\'t written anywhere', (t) async {
+      final w = await _typed(t, field);
+      final old = w.record!, next = _unwritable(old, isNewer: what.startsWith('a newer'));
+      w.c.applyExternal(w.c.page.replaceNode(next), save: false);
+      await w.settle();
+      expect(w.record!.toRaw(), next.toRaw());
+      expect(_kept(w), isEmpty);
+      // It is said when the plan can be changed again.
+      w.c
+        ..applyExternal(w.c.page.replaceNode(old), save: false)
+        ..leaveFocusView();
+      await w.settle();
+      await w.enter();
+      expect(w.plan.notice!.text, 'This wasn\'t saved: ${field.typed}');
+      expect(w.saved, _plan);
+      expect(t.takeException(), isNull);
+    });
+  }
+}
+
+BoxRecord _unwritable(BoxRecord old, {required bool isNewer}) => isNewer
+    ? BoxRecord.create(
+        id: old.id,
+        typeId: old.typeId,
+        dataVersion: 2,
+        bounds: old.bounds,
+        data: RawJson.encode({'v': 2, 'more': 'x'}),
+        snapshotText: '',
+        rev: 'newer',
+      )
+    : old.withSeal(BoxSeal(rev: old.rev, at: 5, by: 'steward'));
 
 void main() {
   for (final field in _fields) {
@@ -290,6 +397,8 @@ void main() {
         expect(field.has(_after(_plan, field.clash)), isFalse);
         expect(field.has(_after(_plan, field.gone)), isFalse);
       });
+
+      if (field.isNumber) return _numberCases(field);
 
       for (final (what, change) in [('is changed', field.clash), ('is deleted', field.gone)]) {
         testWidgets('what it is for $what elsewhere: both versions are kept', (t) async {
@@ -312,20 +421,7 @@ void main() {
         });
       }
 
-      testWidgets('something else is changed elsewhere: it stays open, and both land', (t) async {
-        final w = await _typed(t, field);
-        w.outside(_after(_plan, (c) => c.addPin(const PlanPoint(4.5, 1.5), pageLink)));
-        await w.settle();
-        expect(w.plan.text!.controller.text, field.typed);
-        expect(_shown(w, field), field.typed);
-        expect((w.saved.pins.length, w.plan.data.pins.length), (2, 2));
-        await _enter(w);
-        expect((field.has(w.saved), w.saved.pins.length, w.c.hasConflicts), (true, 2, false));
-        expect(w.plan.text, isNull);
-        w.c.undo();
-        await w.settle();
-        expect((field.has(w.saved), w.saved.pins.length, w.c.canUndo), (false, 2, false));
-      });
+      _otherChangeCase(field);
 
       testWidgets('the box is deleted elsewhere: it stays, with it', (t) async {
         final w = await _typed(t, field);
@@ -366,18 +462,7 @@ void main() {
       for (final what in ['a newer version of Noted saved', 'the steward sealed']) {
         testWidgets('$what the box: that isn\'t touched, and it is in a new box', (t) async {
           final w = await _typed(t, field);
-          final old = w.record!;
-          final BoxRecord next = what.startsWith('a newer')
-              ? BoxRecord.create(
-                  id: old.id,
-                  typeId: old.typeId,
-                  dataVersion: 2,
-                  bounds: old.bounds,
-                  data: RawJson.encode({'v': 2, 'more': 'x'}),
-                  snapshotText: '',
-                  rev: 'newer',
-                )
-              : old.withSeal(BoxSeal(rev: old.rev, at: 5, by: 'steward'));
+          final next = _unwritable(w.record!, isNewer: what.startsWith('a newer'));
           w.c.applyExternal(w.c.page.replaceNode(next), save: false);
           await w.settle();
           expect(w.record!.toRaw(), next.toRaw());
@@ -438,13 +523,53 @@ void main() {
     expect((w.plan.text, w.c.hasConflicts), (null, false));
   });
 
-  testWidgets('a number of a plan whose units changed elsewhere is in the units it was typed in', (t) async {
+  // What it says is something else there.
+  testWidgets('a number of a plan whose units changed elsewhere isn\'t used', (t) async {
     final field = _fields.firstWhere((field) => field.name == 'a wall\'s length');
     final w = await _typed(t, field);
     final theirs = _after(_plan, (c) => c.setUnits(PlanUnits.imperial));
     w.outside(theirs);
     await w.settle();
-    _expectBoth(w, field, theirs);
+    _expectUnused(w, field.typed, theirs);
+  });
+
+  for (final (name, change, has) in <(String, PlanOutcome Function(PlanCommands), bool Function(PlanData))>[
+    ('a wall\'s length', (c) => c.move(['s', 'e', 'n', 'w'], 0.1, 0.3), (data) => _isNear(_wall(data, 's').a.y, 1.3)),
+    ('a symbol\'s place', (c) => c.changeSymbol('chair', label: 'Stool'), (data) => _symbol(data, 'chair').label == 'Stool'),
+    ('a symbol\'s width', (c) => c.move(['chair'], 0.5, 0), (data) => _isNear(_symbol(data, 'chair').at.x, 2.5)),
+    (
+      'how far the selection moves',
+      (c) => c.changeSymbol('lamp', label: 'Reading lamp'),
+      (data) => _symbol(data, 'lamp').label == 'Reading lamp',
+    ),
+    ('the image\'s place', (c) => c.showImage(opacity: 0.2), (data) => _isNear(data.image!.opacity, 0.2)),
+    ('the image\'s opacity', (c) => c.changeImage(at: const PlanPoint(2, 3)), (data) => _isNear(data.image!.at.x, 2)),
+    ('the scale', (c) => c.changeSymbol('chair', label: 'Stool'), (data) => _symbol(data, 'chair').label == 'Stool'),
+    (
+      'the image\'s scale',
+      (c) => c.changeSymbol('chair', label: 'Stool'),
+      (data) => _symbol(data, 'chair').label == 'Stool',
+    ),
+  ]) {
+    testWidgets('$name stays open when something else of the same item is changed elsewhere', (t) async {
+      final field = _fields.firstWhere((field) => field.name == name);
+      final w = await _typed(t, field);
+      w.outside(_after(_plan, change));
+      await w.settle();
+      expect(_shown(w, field), field.typed);
+      expect(w.plan.text, isNotNull);
+      await _enter(w);
+      expect((field.has(w.saved), has(w.saved), w.c.hasConflicts), (true, true, false));
+    });
+  }
+
+  testWidgets('what is started before the next frame waits for a number that wasn\'t used', (t) async {
+    final field = _fields.firstWhere((field) => field.name == 'a wall\'s length');
+    final w = await _typed(t, field);
+    final theirs = _after(_plan, field.clash);
+    w.outside(theirs);
+    expect(w.plan.setUnits(PlanUnits.imperial), isFalse);
+    _expectUnused(w, field.typed, theirs);
   });
 
   testWidgets('a wall that moved elsewhere is turned where it is now', (t) async {
