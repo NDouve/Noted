@@ -1702,6 +1702,8 @@ final class ActivePlan extends ChangeNotifier {
 
   void _openText(PlanTextTarget target) {
     if (_text != null && !commitText()) return;
+    // The keyboard goes to this field, and not to the one for the scale.
+    takeScaleRequest();
     _opened(PlanTextEntry._(target, textOf(target)));
   }
 

@@ -74,7 +74,8 @@ class PlanBoxViewState extends State<PlanBoxView> {
   // The field that has got the keyboard, and the one that is about to: until
   // then the keys come here.
   PlanTextEntry? _entry, _coming;
-  late final PlanKeyQueue _early = PlanKeyQueue(_press);
+  late final PlanKeyQueue _early = PlanKeyQueue(_pressInTurn);
+  bool _isPressing = false;
 
   late final PlanViewController _view = PlanViewController(
     onMoved: (place) => widget.module.keepPlace(widget.box.boxId, place),
@@ -247,6 +248,15 @@ class PlanBoxViewState extends State<PlanBoxView> {
     return KeyEventResult.handled;
   }
 
+  Future<void>? _pressInTurn(PlanFieldKey key) {
+    _isPressing = true;
+    try {
+      return _press(key);
+    } finally {
+      _isPressing = false;
+    }
+  }
+
   Future<void>? _press(PlanFieldKey key) {
     final plan = _plan!, text = _overlayText;
     if (plan.asksScale && text == null) {
@@ -331,6 +341,9 @@ class PlanBoxViewState extends State<PlanBoxView> {
   void _planChanged() {
     setState(_syncImage);
     final text = _overlayText;
+    // The keys that wait are the field's: they end with it, unless one of them
+    // ended it.
+    if (!identical(text, _entry) && !_isPressing) _early.clear();
     if (text != null && !identical(text, _entry)) {
       _coming = text;
       _afterFrame(() {

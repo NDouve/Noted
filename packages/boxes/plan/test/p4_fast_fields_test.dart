@@ -336,6 +336,107 @@ void main() {
       expect(w.plan.tool, PlanTool.wall);
     });
 
+    // The chair's label is open and a paste in it waits for the clipboard, with
+    // the keys after it. The field ends, and they end with it.
+    final two = planOf(
+      symbols: [
+        {...symbol('chair', 'chair', 'furniture', 1, 1), 'label': 'Old'},
+        {...symbol('lamp', 'light', 'electrical', 4, 3), 'label': 'Lit'},
+      ],
+    );
+    final ends = <(String, Future<void> Function(PlanWorld), String?)>[
+      ('a click on another symbol', (w) => w.click(w.place(const PlanPoint(4, 3))), null),
+      (
+        'another field that opens',
+        (w) async {
+          w.plan.select(['lamp']);
+          expect(w.plan.editSelection(), isTrue);
+        },
+        'Lit',
+      ),
+      (
+        'a change of it elsewhere',
+        (w) async {
+          w.outside(changed(two, edit(two).changeSymbol('chair', label: 'Stool')).data);
+          await w.settle();
+        },
+        'Stool',
+      ),
+      ('its end', (w) async => w.plan.dropText(), null),
+    ];
+    for (final (how, end, shown) in ends) {
+      for (final key in [
+        _backspace,
+        LogicalKeyboardKey.delete,
+        _w,
+        _enter,
+        _escape,
+        _tab,
+        LogicalKeyboardKey.keyX,
+      ]) {
+        final isCut = key == LogicalKeyboardKey.keyX;
+        testWidgets('drops a waiting ${isCut ? 'Ctrl+X' : key.keyLabel} with its field: $how', (t) async {
+          final clipboard = _Clipboard(t, 'New')..wait = Completer();
+          final w = await _open(t, data: two, selected: ['chair']);
+          await _fast(t, [_enter]);
+          await withCommand(t, [_v]);
+          isCut ? await withCommand(t, [key]) : await _fast(t, [key]);
+          await end(w);
+          final saved = w.saved, selected = w.plan.selection.selected.toList(), open = w.plan.text;
+          expect(open?.controller.text, shown);
+          clipboard.wait!.complete();
+          await w.settle();
+          expect((w.saved, w.plan.tool, w.plan.text), (saved, PlanTool.select, open));
+          expect(w.plan.selection.selected, selected);
+          expect((open?.controller.text, clipboard.text), (shown, 'New'));
+        });
+      }
+
+      testWidgets('holds back no key pressed after its field: $how', (t) async {
+        final clipboard = _Clipboard(t, 'New')..wait = Completer();
+        final w = await _open(t, data: two, selected: ['chair']);
+        await _fast(t, [_enter]);
+        await withCommand(t, [_v]);
+        await _fast(t, [_backspace]);
+        await end(w);
+        await _fast(t, [shown == null ? _w : _escape]);
+        final tool = shown == null ? PlanTool.wall : PlanTool.select;
+        expect((w.plan.tool, w.plan.text), (tool, null));
+        clipboard.wait!.complete();
+        await w.settle();
+        expect((w.plan.tool, w.plan.text, w.saved.symbols.length), (tool, null, 2));
+      });
+    }
+
+    for (final (how, end) in <(String, Future<void> Function(PlanWorld))>[
+      ('a click on the drawing', (w) => w.click(w.place(const PlanPoint(3.5, 1)))),
+      ('another field that opens', (w) async => expect(w.plan.editSelection(), isTrue)),
+      (
+        'a change of the plan elsewhere',
+        (w) async => w.outside(changed(furnished, edit(furnished).setUnits(PlanUnits.imperial)).data),
+      ),
+    ]) {
+      testWidgets('drops the keys that wait with the scale\'s field: $how', (t) async {
+        final clipboard = _Clipboard(t, '5')..wait = Completer();
+        final w = await _open(t, selected: ['s'], details: true);
+        w.plan.askScale();
+        await _fast(t, [_four]);
+        await withCommand(t, [_v]);
+        await _fast(t, [_eight, _enter]);
+        await w.settle();
+        expect(_field(t, scaleKey).controller.text, '4');
+        await end(w);
+        await w.settle();
+        final saved = w.saved, open = w.plan.text, text = open?.controller.text;
+        clipboard.wait!.complete();
+        await w.settle();
+        expect((w.saved, w.plan.text, open?.controller.text), (saved, open, text));
+        for (final field in find.byKey(scaleKey).evaluate()) {
+          expect((field.widget as TextField).controller!.text, '');
+        }
+      });
+    }
+
     testWidgets('pastes a length for the scale', (t) async {
       _Clipboard(t, '8');
       final w = await _measuring(t);
@@ -392,6 +493,17 @@ void main() {
       expect((w.saved.scaled, (w.saved['s']! as PlanWall).length), (true, 8.0));
       expect(_field(t, scaleKey).focusNode.hasFocus, isFalse);
       expect(w.hasFocus, isFalse);
+    });
+
+    testWidgets('they aren\'t used when another field opens instead', (t) async {
+      final w = await _open(t, selected: ['s'], details: true);
+      w.plan.askScale();
+      await _fast(t, [_eight]);
+      expect(w.plan.editSelection(), isTrue);
+      await _fast(t, [_v]);
+      await w.settle();
+      _expectField(t, planTextKey, 'v');
+      expect(w.saved, furnished);
     });
 
     testWidgets('a field that doesn\'t come holds no key back, and isn\'t given the keyboard later', (t) async {

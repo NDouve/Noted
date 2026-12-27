@@ -279,9 +279,19 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
         key.isShift ? _focus.previousFocus() : _focus.nextFocus();
         return;
       } else {
-        final before = _text.text;
-        if (key.edit(_text, start: _entry?.start ?? _value, isOpen: () => mounted) case final pasted?) await pasted;
-        if (mounted && _text.text != before) _onChanged(_text.text);
+        final before = _text.text, open = identical(_plan.text, _entry) ? _entry : null;
+        // Whether what is typed in the field is still open, or none was and none
+        // is but this field's.
+        bool isOpen() =>
+            mounted &&
+            _focus.hasFocus &&
+            (open == null ? _plan.text == null || identical(_plan.text, _entry) : identical(_plan.text, open));
+        if (key.edit(_text, start: _entry?.start ?? _value, isOpen: isOpen) case final pasted?) {
+          await pasted;
+          // The keys that wait end with it.
+          if (!isOpen()) return;
+        }
+        if (_text.text != before) _onChanged(_text.text);
       }
     }
   }
