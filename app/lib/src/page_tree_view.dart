@@ -14,6 +14,7 @@ import 'binder_zip/binder_zip_flow.dart';
 import 'icloud_folders.dart' show keepInICloudText;
 import 'inbox_view.dart';
 import 'notebook.dart';
+import 'page_reason.dart';
 import 'settings_panel.dart';
 import 'sidebar_geometry.dart';
 import 'sidebar_palette.dart';
@@ -847,7 +848,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   Widget _cantOpenRow(BuildContext context, UnreadablePage u) {
     final issue = _nb.cloudVersionIssues.where((i) => i.path == u.path && i.text == u.reason).firstOrNull;
     final row = Tooltip(
-      message: u.reason,
+      message: plainPageReason(u.reason),
       child: SidebarRow(
         key: issue == null ? null : ValueKey('cloud-version-${u.path}'),
         title: issue == null ? u.path.split(RegExp(r'[\\/]')).last : issue.text,
