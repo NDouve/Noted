@@ -2981,6 +2981,37 @@ void main() {
       });
     }
 
+    // R-10, not fixed: settling F asks about the box as a version of itself. That
+    // costs one more Keep this version, and no version.
+    test('(f) Keep mine against F, recorded again with the box inside: one more leaves no conflict, also after a restart', () async {
+      await start();
+      await withCopy();
+      final mine = readPage(before).node(box.id)! as BoxRecord;
+      BoxConflict f(String noted) =>
+          BoxConflict.tryRead(RawJson.parse('{"node":{"id":"${box.id}","type":"file","file":"x.png","noted":{$noted"later":1.0}},"at":5}'))!;
+      final inside = f('"conflicts":[${BoxConflict.other(node: mine.toRaw(), at: 5).raw.text}],');
+      File(pathOf(id)).writeAsStringSync(writePage(readPage(before).replaceNode(mine.withConflicts([f(''), inside]))));
+      await nb.checkFile(pathOf(id));
+      await nb.checkFile(copy);
+      expect(diskBox(box.id).conflicts, [f(''), inside]);
+
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.resolveKeepMine(box.id, conflict: f(''));
+      await nb.flush();
+      await nb.open(away);
+      expect(diskBox(box.id).withoutConflicts().toRaw(), mine.toRaw());
+      expect(diskBox(box.id).conflicts.map((k) => k.node), [mine.toRaw()]);
+      await restart();
+      await settleIssue('conflict', box.id);
+      expect(diskBox(box.id).toRaw(), mine.toRaw());
+      await recheck();
+      expect(await entries(), isEmpty);
+      await restart();
+      expect(diskBox(box.id).toRaw(), mine.toRaw());
+      expect(onDisk(id).node(extra.id), isNotNull, reason: 'what the copy brought is there');
+    });
+
     test('(f) opened inside the window: editable; a box deleted there stays deleted after a revert', () async {
       await start();
       final more = noteBox('also from the copy', at: const Bounds(400, 100, 200, 40));

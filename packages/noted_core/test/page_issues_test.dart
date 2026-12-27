@@ -1363,6 +1363,21 @@ void main() {
         expect(recordsStillOpen([fc], recording(mine, '[${foreign('"more":1,').raw.text}]'), const []), isEmpty);
       });
 
+      // R-10, not fixed: settling F asks about the live box as a version of
+      // itself. That costs one more Keep this version, and no version.
+      test('F settled, and F again with the live box recorded inside: one more Keep this version leaves none', () {
+        BoxConflict foreign(String noted) => BoxConflict.tryRead(
+          RawJson.parse('{"node":{"id":"a","type":"file","file":"x.png","noted":{$noted"later":1.0}},"at":5}'),
+        )!;
+        final f = foreign(''), fa = foreign('"conflicts":[${entry(mine)}],');
+        final one = viaFile(keepMine(pageOf([recording(mine, '[${f.raw.text},${fa.raw.text},${entry(b)}]')]), 'a', conflict: f));
+        expect(boxOf(one, 'a').withoutConflicts().toRaw(), mine.toRaw());
+        expect(boxOf(one, 'a').conflicts, [record(mine), record(b)]);
+        final two = viaFile(keepMine(one, 'a', conflict: record(mine)));
+        expect(boxOf(two, 'a').withoutConflicts().toRaw(), mine.toRaw());
+        expect(boxOf(two, 'a').conflicts, [record(b)]);
+      });
+
       test('a version another box holds is asked for until this one holds what it revokes', () {
         BoxRecord note(String text) => version(text, type: 'noted.note');
         final n = note('C !1');
