@@ -19,17 +19,17 @@ import 'dart:io';
 /// seconds from a file's first line in the log to its last (from the CI run of
 /// 2026-12-27; the hung_* files were one file of 913 s there, and share the
 /// 1280 s it would take with the tests it got since; the box lanes' files are
-/// from run 52075036292). A rough figure is enough.
+/// from run 52075036292, hung_two_entries_move_test's from 52177230531). A rough figure is enough.
 /// Two files run at once, so a shard takes about two thirds of its files' sum
 /// (1073 s for 1620 in that run).
 /// Add a file that has become slow; a renamed or removed one fails
 /// .github/scripts/test/shard_tests_test.dart.
 const Map<String, int> slowFiles = {
   'test/reload_equivalence_test.dart': 780,
+  'test/hung_two_entries_move_test.dart': 630,
   'test/icloud_reload_equivalence_test.dart': 480,
   'test/hung_two_entries_ended_test.dart': 430,
   'test/insert_waiting_keyboard_test.dart': 410,
-  'test/hung_two_entries_move_test.dart': 370,
   'test/typed_leaves_noted_test.dart': 370,
   'test/hung_save_model_test.dart': 310,
   'test/newer_entry_lost_test.dart': 260,
