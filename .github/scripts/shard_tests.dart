@@ -25,7 +25,7 @@ import 'dart:io';
 /// Add a file that has become slow; a renamed or removed one fails
 /// .github/scripts/test/shard_tests_test.dart.
 const Map<String, int> slowFiles = {
-  'test/reload_equivalence_test.dart': 610,
+  'test/reload_equivalence_test.dart': 780,
   'test/icloud_reload_equivalence_test.dart': 480,
   'test/hung_two_entries_ended_test.dart': 430,
   'test/insert_waiting_keyboard_test.dart': 410,
