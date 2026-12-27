@@ -168,7 +168,8 @@ final class DocCodeHit {
   /// That box's `settings.access`.
   final AiAccessSettings access;
 
-  /// The tombstones of the box and of every version recorded in its conflicts.
+  /// The tombstones of the box and of every version recorded in its conflicts,
+  /// at any depth.
   final Set<String> revoked;
 
   /// Whether the code grants here: this record is its own box on its own page
@@ -189,16 +190,17 @@ final class DocCodeHit {
 }
 
 /// Whether [box] refuses the code [id], listed in its settings or not: a
-/// tombstone in the box or in a version recorded in its conflicts, or a version
-/// recorded at any depth with a field twice, whose tombstones can't be told.
+/// tombstone in the box or in a version recorded in its conflicts at any depth,
+/// or a version recorded there with a field twice, whose tombstones can't be
+/// told.
 bool boxRefusesCode(BoxRecord box, String id, Object? Function(BoxRecord box) settingsOf) =>
     box.hasRepeatingConflict || revokedOver(settingsVersions(box, settingsOf)).contains(id);
 
 /// The settings of [box] as stored, through [settingsOf], and of every version
-/// recorded in its conflicts.
+/// recorded in its conflicts at any depth. Only the first may grant.
 Iterable<Object?> settingsVersions(BoxRecord box, Object? Function(BoxRecord box) settingsOf) sync* {
   yield settingsOf(box);
-  for (final c in box.conflicts) {
+  for (final c in box.conflictsAtEveryDepth) {
     final raw = c.node;
     if (raw == null) continue;
     final CanvasNode other;

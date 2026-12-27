@@ -470,9 +470,26 @@ void main() {
       expect(boxRefusesCode(box, _a, _settingsOf), isTrue);
     });
 
+    // Review 2026-12-26, run-diff R-1.
+    test('a revocation in a version inside another recorded one refuses the code, at any depth', () {
+      for (final levels in [1, 2, 40]) {
+        final box = recorded('[${under('{"node":$node,"at":1}', levels)}]');
+        expect(box.hasRepeatingConflict, isFalse);
+        expect(boxRefusesCode(box, _a, _settingsOf), isTrue, reason: '$levels');
+        expect(boxRefusesCode(box, 'another', _settingsOf), isFalse, reason: '$levels');
+        expect(findDocCode(_page([box]), _a, _settingsOf).single.isRevoked, isTrue, reason: '$levels');
+      }
+    });
+
+    test('a code only a version inside another lists grants nothing', () {
+      final b = _box('b1', {'text': 'm', 'settings': _settingsWith([])});
+      final box = b.withConflict(BoxConflict.other(node: recorded('[{"node":${recorded('[]').toRaw().text},"at":1}]').toRaw(), at: 1));
+      expect(findDocCode(_page([box]), _a, _settingsOf), isEmpty);
+    });
+
     test('a readable version, or one of a newer format, inside another changes nothing', () {
       final plain = _box('b1', {'text': 't', 'settings': _settingsWith([_code(_a)])}, rev: 'r3').toRaw().text;
-      for (final entry in ['{"node":$plain,"at":1}', '{"node":$node,"at":1}', '{"at":5,"variant":{"text":"x"}}', '7', '{"node":7,"at":1}', '{"node":{"noted":7},"at":1}', '{"node":{"noted":{"conflicts":{"v":2}}},"at":1}']) {
+      for (final entry in ['{"node":$plain,"at":1}', '{"at":5,"variant":{"text":"x"}}', '7', '{"node":7,"at":1}', '{"node":{"noted":7},"at":1}', '{"node":{"noted":{"conflicts":{"v":2}}},"at":1}']) {
         final box = recorded('[${under(entry, 2)}]');
         expect(box.hasRepeatingConflict, isFalse, reason: entry);
         expect(boxRefusesCode(box, _a, _settingsOf), isFalse, reason: entry);
