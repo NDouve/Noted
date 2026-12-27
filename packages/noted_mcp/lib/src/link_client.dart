@@ -123,6 +123,13 @@ final class AiLinkClient {
       if (request is AiLinkWriteBox && request.expectRevision != null && !features.contains(aiLinkFeatureRevision)) {
         return revisionNotSupported;
       }
+      // An app without `revision2` ignores the key on an append.
+      if (request is AiLinkWriteBox &&
+          request.mode == AiLinkMode.append &&
+          request.expectRevision != null &&
+          !features.contains(aiLinkFeatureRevisionAppend)) {
+        return revisionNotSupported;
+      }
       if (request is AiLinkWriteBox && request.entryId != null && !features.contains(aiLinkFeatureEntry)) {
         return entryNotSupported;
       }

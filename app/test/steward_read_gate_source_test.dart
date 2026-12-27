@@ -62,6 +62,10 @@ const Map<String, (int, String)> _userPaths = {
     1,
     'inside a closed-page write, which holds its own ticket',
   ),
+  '_ancestorsChanged|readText': (
+    1,
+    'inside a conditional AI write, under its folder lock and its own ticket, which a gated read would wait for',
+  ),
   '_mergeRemoteClosed|readText': (1, 'sync merge of a remote copy'),
   '_restoreAside|sweepLeftovers': (1, 'sync restore'),
   '_mergeConflictCopy|readText': (1, 'sync conflict copy'),

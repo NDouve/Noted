@@ -496,23 +496,10 @@ class _PublishTries {
     } on PublishRefused {
       rethrow; // asked before the OS call: nothing was tried
     } on Object catch (e) {
-      if (e is! FileSystemException || !_definitelyRefused(e)) uncertain = true;
+      if (e is! FileSystemException || !definitelyRefused(e, windows: debugSharingAsWindows)) uncertain = true;
       rethrow;
     }
   }
-}
-
-/// Whether the OS said that this publish installed nothing. A short list, of
-/// codes only the local file system gives before it changes anything: on
-/// Windows access denied (5), write protected (19), sharing and lock violation
-/// (32, 33) and disk full (39, 112); elsewhere EPERM (1), EACCES (13), ENOSPC
-/// (28) and EROFS (30), the same numbers on Linux, Android and Apple. Network
-/// errors, any other code and an error without a code (the POSIX and Android
-/// publishers give none) say nothing.
-bool _definitelyRefused(FileSystemException e) {
-  final code = e.osError?.errorCode;
-  final codes = debugSharingAsWindows ?? Platform.isWindows ? const {5, 19, 32, 33, 39, 112} : const {1, 13, 28, 30};
-  return codes.contains(code);
 }
 
 Future<ReplaceResult> _replaceIfUnchanged(
@@ -1043,7 +1030,7 @@ Future<String?> _putBack(File aside, String target, void Function()? hook) async
 }
 
 /// A replace whose OS publish was definitely refused at every try
-/// ([_definitelyRefused]) with nothing at the target, and whose original was put
+/// ([definitelyRefused]) with nothing at the target, and whose original was put
 /// back there: the new file was never there. Any other failure of a replace, one
 /// that left the original under its set-aside name included, does not say whether
 /// the new file is or was at the target.

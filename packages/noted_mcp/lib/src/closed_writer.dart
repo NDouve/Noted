@@ -13,7 +13,7 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show publicationS
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show hasStub, isDataless;
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, verifiedSuffix;
+import 'package:noted_core/src/storage/drop_verified.dart' show definitelyRefused, dropVerified, isSharingViolation, verifiedSuffix;
 
 import 'running_probe.dart' show LockGate, LockIdentity;
 
@@ -202,6 +202,9 @@ final class ClosedWriter {
   /// successful publish it deletes the aside only if it still verifies. If publishing
   /// fails, the aside is put back the same exclusive way (kept as a conflict
   /// copy if that is not possible) and the answer is [PageReplace.refused].
+  /// [abandonCommit] takes back [mayCommit]'s yes when the page is known to be as
+  /// it was: the move aside failed, or the system refused the publish and the
+  /// aside is back at the page's path.
   ///
   /// [stillRedundant] (rollover, task 8) is asked synchronously right before the
   /// verified aside is unlinked; false or a throw keeps it as a conflict copy,
@@ -278,10 +281,12 @@ final class ClosedWriter {
           if (attempt > 1 && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
             return PageReplace.changed;
           }
-          if (!isSharingViolation(e, windows: sharingAsWindows) || attempt > sharingRetryDelays.length) rethrow;
+          if (!isSharingViolation(e, windows: sharingAsWindows)) rethrow;
           // The page did not change: the caller's commit is taken back before
-          // the wait and the reread, so its time limit applies again.
+          // the wait and the reread, so its time limit applies again; after the
+          // last try too, so the caller knows that nothing was written.
           abandonCommit?.call();
+          if (attempt > sharingRetryDelays.length) rethrow;
           await Future<void>.delayed(sharingRetryDelays[attempt - 1]);
         }
       }
@@ -300,8 +305,12 @@ final class ClosedWriter {
       final bool published;
       try {
         published = await publish(tmp, file.path);
-      } on Object {
-        await _putBack(aside, file);
+      } on Object catch (e) {
+        final nothingSeen =
+            e is FileSystemException && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound;
+        // The system refused the publish, nothing came to the page's path and the
+        // previous bytes are back there: the commit is taken back, as above.
+        if (await _putBack(aside, file) && nothingSeen && definitelyRefused(e, windows: sharingAsWindows)) abandonCommit?.call();
         return PageReplace.refused;
       }
       // A file is at the page's path: it stays, and so does the aside.

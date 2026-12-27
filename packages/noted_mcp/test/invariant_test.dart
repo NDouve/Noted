@@ -322,7 +322,7 @@ void main() {
     expect(count(RegExp(r'\btmp\.delete\(\)')), 2);
     expect(count(RegExp(r'\baside\.delete\(\)')), 0);
     expect(count(RegExp(r'\bdropVerified\(')), 1);
-    expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, verifiedSuffix;"));
+    expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show definitelyRefused, dropVerified, isSharingViolation, verifiedSuffix;"));
     final afterAside = src.substring(src.indexOf('await file.rename(aside.path);'), src.indexOf('Future<bool> _putBack'));
     // The aside is dropped only once the new text is published, never in a
     // changed or busy branch; the temporary file only in the final clause.
