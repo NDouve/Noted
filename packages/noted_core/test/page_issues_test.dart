@@ -961,4 +961,179 @@ void main() {
       expect(boxOf(clearLanded(p, 'a'), 'a').toRaw().text, a.toRaw().text);
     });
   });
+
+  // Review 2026-12-26, area R-1.
+  group('a version recorded inside the one that is settled', () {
+    BoxRecord version(String text, {String type = 'test.plain'}) => BoxRecord.create(
+      id: 'a',
+      typeId: type,
+      dataVersion: 1,
+      bounds: const Bounds(0, 0, 100, 50),
+      data: RawJson.encode(text),
+      snapshotText: 'snap:$text',
+      rev: 'r-$text',
+    );
+    BoxRecord recording(BoxRecord b, String entries) {
+      final fields = b.fields.set('noted', b.noted.set('conflicts', RawJson.trusted(entries)).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    String entry(BoxRecord b, [int at = 4]) => '{"node":${b.toRaw().text},"at":$at}';
+    final mine = version('A'), b = version('B'), c = version('C');
+    final choices = <String, NotedPage Function(NotedPage p, {BoxConflict? conflict})>{
+      'keepMine': (p, {conflict}) => keepMine(p, 'a', conflict: conflict, codec: _plain),
+      'keepOther': (p, {conflict}) => keepOther(p, 'a', conflict: conflict, codec: _plain),
+      'placeBoth': (p, {conflict}) => placeBoth(p, 'a', conflict: conflict, codec: _plain),
+      'acceptMerged': (p, {conflict}) => acceptMerged(p, 'a', _plain, 'merged', conflict: conflict),
+    };
+    List<String> recorded(NotedPage p) => [for (final k in boxOf(p, 'a').conflicts) k.raw.text];
+
+    for (final MapEntry(key: name, value: choose) in choices.entries) {
+      test('$name: is the next one to settle, also after a save and reopen', () {
+        final p = viaFile(pageOf([recording(mine, '[${entry(recording(b, '[${entry(c)}]'))}]')]));
+        final r = viaFile(choose(p));
+        expect(recorded(r), [entry(c)], reason: 'as written');
+        final issue = pageIssues(r, canOpen: (_) => true).single;
+        expect(issue.kind, PageIssueKind.conflict);
+        expect(issue.conflict!.node, c.toRaw());
+        expect(boxOf(viaFile(keepOther(r, 'a')), 'a').data!.decode(), 'C');
+      });
+
+      test('$name: one of a newer version, an unknown type or an encrypted box is carried byte for byte', () {
+        const header = '{ "id":"a","type":"text","text":"","x":0,"y":0,"width":100,"height":50,"later":[1.0], ';
+        for (final node in [
+          '$header"noted":{"type":"test.plain","v":99,"rev":"r9","data":{ "new" : 2e0 }}}',
+          '$header"noted":{"type":"x.unknown","v":1,"rev":"r9","data":{ "k" : 1.0 }}}',
+          '$header"noted":{"type":"noted.encrypted","v":1,"rev":"r9","data":{ "cipher" : "AAAA" }}}',
+          '{ "id":"a","type":"file", "file":"x.png" }',
+        ]) {
+          final inner = '{ "node": $node, "at":4, "later":{} }';
+          final p = viaFile(pageOf([recording(mine, '[${entry(recording(b, '[$inner]'))}]')]));
+          final r = viaFile(choose(p));
+          expect(recorded(r), [inner], reason: node);
+          expect(writePage(r), contains(inner));
+        }
+      });
+
+      test('$name: a plain deletion inside holds nothing and is dropped', () {
+        final p = pageOf([recording(mine, '[${entry(recording(b, '[{"deleted":true,"at":1}]'))}]')]);
+        expect(recorded(choose(p)), isEmpty);
+      });
+
+      test('$name: one this build can\'t read holds the choice back, at any depth', () {
+        for (final unread in [
+          '{"at":5,"variant":{"text":"only here"}}',
+          '7',
+          '{"node":7,"at":4}',
+          '{"deleted":true,"node":${c.toRaw().text},"at":4}',
+          '{"node":${c.toRaw().text},"at":4,"at":4}',
+        ]) {
+          final one = recording(b, '[$unread]');
+          for (final around in [one, recording(b, '[${entry(recording(c, one.noted['conflicts']!.text))}]')]) {
+            final p = viaFile(pageOf([recording(mine, '[${entry(around)}]')]));
+            expect(conflictsAllReadable(boxOf(p, 'a')), isFalse, reason: unread);
+            expect(choose(p), same(p), reason: unread);
+          }
+        }
+        final p = pageOf([recording(mine, '[${entry(recording(b, '{"v":2}'))}]')]);
+        expect(choose(p), same(p), reason: 'not an array');
+      });
+
+      test('$name: 64 levels are read, deeper is unreadable', () {
+        String levels(int n) {
+          var out = entry(version('v$n'));
+          for (var i = n - 1; i > 0; i--) {
+            out = entry(recording(version('v$i'), '[$out]'));
+          }
+          return '[$out]';
+        }
+
+        final read = pageOf([recording(mine, levels(64))]);
+        expect(boxOf(read, 'a').hasRepeatingConflict, isFalse);
+        expect(boxOf(choose(read), 'a').conflicts, hasLength(1));
+        final deep = pageOf([recording(mine, levels(65))]);
+        expect(choose(deep), same(deep));
+        expect(boxOf(deep, 'a').hasRepeatingConflict, isTrue, reason: 'its codes are refused');
+      });
+
+      test('$name: already recorded on the box: not added again; the same rev with other content is', () {
+        final other = BoxRecord.create(
+          id: 'a',
+          typeId: 'test.plain',
+          dataVersion: 1,
+          bounds: const Bounds(0, 0, 100, 50),
+          data: RawJson.encode('C2'),
+          snapshotText: 'snap:C2',
+          rev: c.rev!,
+        );
+        final outer = entry(recording(b, '[${entry(c, 1)},${entry(other)}]'));
+        final p = pageOf([recording(mine, '[$outer,${entry(c, 9)}]')]);
+        expect(recorded(choose(p)), [entry(other), entry(c, 9)]);
+      });
+
+      test('$name: what an already known version records itself is still carried', () {
+        final d = version('D');
+        final known = entry(recording(c, '[${entry(d)}]'));
+        final p = pageOf([recording(mine, '[${entry(recording(b, '[$known]'))},${entry(c, 9)}]')]);
+        expect(recorded(choose(p)), [entry(d), entry(c, 9)]);
+      });
+
+      test('$name: the carried ones take the settled one\'s place, so the order of settling doesn\'t matter', () {
+        final b2 = version('B2'), c2 = version('C2');
+        final p = pageOf([
+          recording(mine, '[${entry(recording(b, '[${entry(c)}]'))},${entry(recording(b2, '[${entry(c2)}]'))}]'),
+        ]);
+        final [first, second] = boxOf(p, 'a').conflicts;
+        expect(recorded(choose(p, conflict: first)).first, entry(c));
+        expect(recorded(keepMine(choose(p, conflict: first), 'a', conflict: second)), [entry(c), entry(c2)]);
+        expect(recorded(keepMine(choose(p, conflict: second), 'a', conflict: first)), [entry(c), entry(c2)]);
+      });
+    }
+
+    test('the version that stays or is placed is not recorded again', () {
+      NotedPage p(BoxRecord inner) => pageOf([recording(mine, '[${entry(recording(b, '[${entry(inner)}]'))}]')]);
+      expect(recorded(keepMine(p(mine), 'a')), isEmpty);
+      expect(recorded(placeBoth(p(mine), 'a')), isEmpty);
+      expect(recorded(placeBoth(p(b), 'a')), isEmpty);
+      expect(recorded(keepOther(p(b), 'a')), isEmpty);
+      expect(recorded(acceptMerged(p(mine), 'a', _plain, 'merged')), isEmpty);
+      // The one that goes is recorded only there now.
+      expect(recorded(keepOther(p(mine), 'a')), [entry(mine)]);
+    });
+
+    test('one placed as its own box before is not recorded again', () {
+      final p = pageOf([recording(mine, '[${entry(c)},${entry(recording(b, '[${entry(c)}]'))}]')]);
+      final placed = placeBoth(p, 'a');
+      expect(placed.nodes, hasLength(2));
+      expect(recorded(keepMine(placed, 'a')), isEmpty);
+      expect(recorded(keepOther(placed, 'a')), isEmpty);
+    });
+
+    for (final MapEntry(key: name, value: choose) in choices.entries) {
+      if (name == 'placeBoth' || name == 'acceptMerged') continue; // each makes a new box or revision
+      test('$name on two devices, saved both ways: the same page, the version there once', () {
+        final base = viaFile(pageOf([recording(mine, '[${entry(recording(b, '[${entry(c)}]'))}]')]));
+        final one = viaFile(choose(base)), two = viaFile(choose(base));
+        final ab = viaFile(threeWay(base, one, two)), ba = viaFile(threeWay(base, two, one));
+        expect(writePage(ab), writePage(ba));
+        expect(recorded(ab), [entry(c)]);
+      });
+    }
+
+    test('two devices choose differently: both ways hold the inner version once, and no version is lost', () {
+      final base = viaFile(pageOf([recording(mine, '[${entry(recording(b, '[${entry(c)}]'))}]')]));
+      for (final (x, y) in [
+        (keepMine(base, 'a'), keepOther(base, 'a')),
+        (keepMine(base, 'a'), placeBoth(base, 'a')),
+        (keepOther(base, 'a'), placeBoth(base, 'a')),
+        (keepMine(base, 'a'), acceptMerged(base, 'a', _plain, 'merged')),
+      ]) {
+        final xy = viaFile(threeWay(base, viaFile(x), viaFile(y)));
+        final yx = viaFile(threeWay(base, viaFile(y), viaFile(x)));
+        expect(recorded(xy).where((e) => e == entry(c)), hasLength(1));
+        expect(recorded(xy), recorded(yx));
+        expect([for (final n in xy.nodes) (n as BoxRecord).data!.text], [for (final n in yx.nodes) (n as BoxRecord).data!.text]);
+      }
+    });
+  });
 }

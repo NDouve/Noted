@@ -9,6 +9,7 @@ import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
+import 'conflict_copy.dart' show sameBoxVersion;
 
 /// Whether [a] and [b] share a rectangle of positive area. Edges that only
 /// touch don't overlap.
@@ -167,7 +168,8 @@ List<PageIssue> pageIssues(
 // (the same page) if the box or the conflict isn't there. They work on raw
 // nodes, so they never decode a box's data and are safe for unreadable boxes.
 // Only the resolved conflict record is removed: others recorded on the box
-// remain and show as the next issue.
+// remain, a version recorded inside the resolved one takes its place
+// ([_recordsOnceSettled]), and they show as the next issue.
 
 /// The gap placed between the two boxes by [placeBoth].
 const double placeBothGap = 24;
@@ -200,10 +202,52 @@ BoxConflict? _pick(BoxRecord box, BoxConflict? conflict) {
   return box.conflicts.contains(conflict) ? conflict : null;
 }
 
-List<BoxConflict> _without(BoxRecord box, BoxConflict c) => [
-  for (final x in box.conflicts)
-    if (x != c) x,
-];
+// The records of [box] on [page] once [c] is settled: the others as they were
+// and, in [c]'s place, those of the version [c] recorded, as written, so a
+// choice never drops one it didn't show. In [c]'s place, not at the end: the
+// result is then the same in whatever order two devices settle. [live]: the
+// versions the choice shows and keeps, as they were before it. Left out: a
+// plain deletion, which holds nothing, and a version already there
+// ([_isThere]), whose own records are carried all the same.
+List<BoxConflict> _recordsOnceSettled(NotedPage page, BoxRecord box, BoxConflict c, {required List<BoxRecord> live}) {
+  final there = <CanvasNode>[
+    ...live,
+    for (final n in page.nodes)
+      if (n.id != box.id) n,
+  ];
+  final all = box.conflicts;
+  final recorded = [
+    for (final x in all)
+      if (x != c) x,
+  ];
+  final carried = <BoxConflict>[];
+  void carry(BoxConflict from) {
+    for (final k in from.inner) {
+      final node = k.node;
+      if (node == null) continue;
+      if (_isThere(node, box.id, there, [...recorded, ...carried])) {
+        carry(k);
+      } else {
+        carried.add(k);
+      }
+    }
+  }
+
+  carry(c);
+  final at = all.indexOf(c);
+  return [...recorded.take(at), ...carried, ...recorded.skip(at)];
+}
+
+// Whether the version [node], recorded for box [boxId], is one of [nodes]
+// (live or placed) or [records] already: the same version for a Noted box
+// ([sameBoxVersion]: `rev` and content, 0199), the same bytes for any other.
+bool _isThere(RawJson node, String boxId, Iterable<CanvasNode> nodes, Iterable<BoxConflict> records) {
+  final version = readNode(node, fallbackId: boxId);
+  bool same(CanvasNode n) =>
+      n.toRaw() == node || version is BoxRecord && n is BoxRecord && sameBoxVersion(version, n);
+  return nodes.any(same) ||
+      records.any((k) => k.node != null && same(readNode(k.node!, fallbackId: boxId)));
+}
 
 // The decoded data of [box] through [codec], or null when it isn't decoded
 // here: another type, a newer data version, or data the codec can't read.
@@ -274,7 +318,8 @@ String? keepOtherRefusal(BoxRecord box, BoxConflict? conflict) {
   return other != null && other.isCertifiedSeal ? null : keepOtherSealedText;
 }
 
-/// Keep this version: the recorded other version is dropped. With [codec]
+/// Keep this version: the recorded other version is dropped, and the versions
+/// recorded inside it wait on the box, to be settled next. With [codec]
 /// (the box's, given only when this device decodes the box: its module is on
 /// and its type allowed, 0166) the kept version's settings become the merge of
 /// both versions' settings, so a revocation on the dropped side still holds.
@@ -293,13 +338,14 @@ NotedPage keepMine(
   final c = _pick(box, conflict);
   if (c == null) return page;
   final kept = _withSettled(box, _otherOf(c, boxId), codec, device: device, at: at);
-  return page.replaceNode(kept.withConflicts(_without(box, c)));
+  return page.replaceNode(kept.withConflicts(_recordsOnceSettled(page, box, c, live: [box])));
 }
 
 /// Keep the other version: the recorded other node's content replaces this
 /// box's, in the same place in the z-order, keeping this box's bounds and
 /// fixed height (the rest of the node is the other's as recorded). Conflicts recorded on the
-/// replaced box (apart from the resolved one) stay; a `landed` marker on this
+/// replaced box (apart from the resolved one) stay, and those recorded inside
+/// the other version join them; a `landed` marker on this
 /// box stays. Returns [page] if the record is a deletion or the other node is
 /// not a Noted box. With [codec] the kept version's settings become the
 /// merge of both versions' settings (see [keepMine]). Also returns [page]
@@ -323,7 +369,7 @@ NotedPage keepOther(
   // Only the content comes from the other node; where the box is and its
   // fixed height stay as this device has them.
   r = r.withBounds(box.bounds).withFixedHeight(box.fixedHeight);
-  r = r.withConflicts(_without(box, c));
+  r = r.withConflicts(_recordsOnceSettled(page, box, c, live: [r0]));
   // The landed state is this box's too: a marker the recorded other version
   // carried doesn't come back once this box's was cleared.
   final landed = box.landed;
@@ -334,7 +380,8 @@ NotedPage keepOther(
 /// Place both: keep this version and add the other as a new box with a fresh
 /// id, just above this one in the z-order. It goes to the right of this box
 /// with a [placeBothGap] gap, or below it if that would pass
-/// [placeBothMaxRight]. Its own conflicts and `landed` marker are cleared.
+/// [placeBothMaxRight]. Its `landed` marker is cleared, and the versions
+/// recorded inside it wait on the kept box, to be settled next.
 /// With [codec] the kept box's settings become the merge of both versions'
 /// settings (see [keepMine]), and the copy's lose their codes, owner and
 /// auto-commit and keep their tombstones ([boxSettingsForCopy]); without it (a
@@ -392,7 +439,7 @@ NotedPage placeBoth(
   final kept = _withSettled(box, other, codec, device: device, at: at);
   final i = page.indexOf(boxId);
   return page
-      .replaceNode(kept.withConflicts(_without(box, c)))
+      .replaceNode(kept.withConflicts(_recordsOnceSettled(page, box, c, live: [box, other])))
       .insertNode(added, i + 1);
 }
 
@@ -421,7 +468,8 @@ NotedPage deleteBox(NotedPage page, String boxId, {BoxConflict? conflict}) {
 }
 
 /// Accept merged content: commits [data] to the box through [codec] (a new
-/// revision, as an edit) and drops the resolved conflict record. Returns
+/// revision, as an edit) and drops the resolved conflict record; the versions
+/// recorded inside it wait on the box, to be settled next. Returns
 /// [page] if the box or record isn't there, the box is sealed, the codec is
 /// for another type or the box's data version is newer than the codec's.
 NotedPage acceptMerged(
@@ -457,7 +505,7 @@ NotedPage acceptMerged(
     kept,
     device: device,
     at: at,
-  ).withConflicts(_without(box, c));
+  ).withConflicts(_recordsOnceSettled(page, box, c, live: [box, ?otherBox]));
   return page.replaceNode(next);
 }
 
