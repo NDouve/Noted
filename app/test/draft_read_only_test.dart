@@ -26,13 +26,25 @@ import 'support/real_io.dart';
 import 'support/trouble_world.dart';
 
 /// Opens a draft in [c], as an editor does; it ends when it is committed.
-void openDraft(CanvasController c, VoidCallback write) {
+void openDraft(CanvasController c, VoidCallback write, {String? boxId}) {
   late final VoidCallback commit;
   commit = () {
     c.removeEditorCommit(commit);
     write();
   };
-  c.addEditorCommit(commit);
+  c.addEditorCommit(commit, boxId: boxId);
+}
+
+// Undoes the last edit of [c] when the first recovery write starts: the page it
+// writes was taken before that.
+void undoInKeep(Notebook nb, CanvasController c) {
+  final store = nb.recoveryStoreForTest!, make = store.timerFactory;
+  store.timerFactory = (limit, over) {
+    store.timerFactory = make;
+    expect(c.readOnly, isFalse);
+    c.undo();
+    return make(limit, over);
+  };
 }
 
 void main() {
@@ -47,16 +59,17 @@ void main() {
     File binderFile() => File('${folder.path}$sep$binderFileName');
     File pageFile() => File('${folder.path}$sep$page.canvas');
 
-    // A draft of [text] in the first row of the open page's sheet box.
-    void draft(String text, {int column = 0}) {
+    // Types [text] in the first row of the open page's sheet box.
+    void write(String text, {int column = 0}) {
       final c = nb.current!;
-      openDraft(c, () {
-        final data = const SheetCodec().decode((c.page.node(box)! as BoxRecord).data!.decode(), 1);
-        if (SheetCommands(data).commitText(CellAddress(0, 0, column), text) case SheetChanged(:final data, :final undo)) {
-          c.editBox(box, data, undo: undo);
-        }
-      });
+      final data = const SheetCodec().decode((c.page.node(box)! as BoxRecord).data!.decode(), 1);
+      if (SheetCommands(data).commitText(CellAddress(0, 0, column), text) case SheetChanged(:final data, :final undo)) {
+        c.editBox(box, data, undo: undo);
+      }
     }
+
+    // The same, as a draft.
+    void draft(String text, {int column = 0}) => openDraft(nb.current!, () => write(text, column: column));
 
     setUp(() async {
       root = await Directory.systemTemp.createTemp('noted_draft_read_only');
@@ -135,6 +148,38 @@ void main() {
       expect(typedIn(readPage(pageFile().readAsStringSync())), isTrue);
     });
 
+    for (final (name, moved) in [('itself', false), ('by the parent it is moved under', true)]) {
+      test('page is changed outside and disallows the type $name: it is typed first, and both are kept', () async {
+        var parent = '';
+        if (moved) {
+          parent = await nb.createPage(binderPath: nb.binders.single.path);
+          await nb.setBoxType(parent, SheetCodec.id, false);
+          await nb.open(page);
+        }
+        await nb.flush();
+        Set<String>? off;
+        openDraft(nb.current!, () {
+          off = nb.disallowedBoxTypesFor(page);
+          write('mine');
+        }, boxId: box);
+        final before = readPage(pageFile().readAsStringSync());
+        final record = before.node(box)! as BoxRecord;
+        final data = const SheetCodec().decode(record.data!.decode(), 1);
+        final other = SheetCommands(data).commitText(const CellAddress(0, 1, 0), 'theirs') as SheetChanged;
+        final theirs = commitBox(record, const SheetCodec(), other.data, device: 'other', at: 1900000000000);
+        var meta = moved ? PageMeta.tryRead(before.meta.fields.set('parentId', RawJson.encode(parent)))! : before.meta;
+        if (!moved) meta = meta.withBoxType(SheetCodec.id, false);
+        pageFile().writeAsStringSync(writePage(before.withMeta(meta).replaceNode(theirs)));
+        await nb.checkFile(pageFile().path);
+        expect(off, isEmpty, reason: 'the draft went in while its type was allowed');
+        expect(nb.disallowedBoxTypesFor(page), {SheetCodec.id});
+        await nb.flush();
+        final saved = readPage(pageFile().readAsStringSync());
+        expect(holds(saved, 'mine'), isTrue);
+        expect((saved.node(box)! as BoxRecord).conflicts.single.node, theirs.toRaw());
+      });
+    }
+
     // Each way the open page locks, by the check that finds it.
     Future<void> lock(String how) async {
       if (how == 'gone') {
@@ -173,6 +218,61 @@ void main() {
         expect(nb.current!.readOnly, isTrue);
         await nb.createPage();
         expect((keptWith('typed'), keptWith('later')), (1, 1));
+      });
+
+      test('$how, with an edit made while the first is kept: both are in recovery', () async {
+        final gate = Completer<void>();
+        final held = nb.recoveryStoreForTest!.transaction((_) => gate.future);
+        final locking = lock(how);
+        await realIoUntil(() => !nb.current!.hasOpenEditorCommits, 'the first draft to be committed');
+        write('later', column: 1);
+        gate.complete();
+        await held;
+        await locking;
+        expect((nb.current!.readOnly, holds(nb.current!.page, 'later')), (true, true));
+        expect((keptWith('typed'), keptWith('later')), (1, 1), reason: 'before the page is left');
+        await nb.createPage();
+        expect((keptWith('typed'), keptWith('later')), (1, 1));
+      });
+
+      test('$how, with something new at each commit: it locks, and what the page holds is in recovery', () async {
+        var times = 0;
+        nb.current!.addEditorCommit(() {
+          // A lock that never comes fails here and doesn't hang.
+          if (times < 100) write('typed ${++times}');
+        });
+        await lock(how);
+        expect(nb.current!.readOnly, isTrue);
+        expect(times, lessThan(100));
+        expect(holds(nb.current!.page, 'typed $times'), isTrue);
+        expect(keptWith('typed $times'), 1);
+      });
+    }
+
+    for (final how in ['gone', 'unreadable']) {
+      test('$how, with a deletion undone while it is kept: the box is there when the page is opened again', () async {
+        final c = nb.current!..commitOpenEditors();
+        await nb.flush();
+        final was = pageFile().readAsStringSync();
+        c.delete(box);
+        undoInKeep(nb, c);
+        await lock(how);
+        expect((c.canRedo, c.readOnly, writePage(c.page) == was), (true, true, true));
+        final kept = nb.recoveryStoreForTest!.indexEntries.where((e) => e.pageId == page);
+        expect([for (final e in kept) e.page.node(box) != null], [true], reason: 'the page as it locked');
+        await nb.createPage();
+        if (how == 'gone') {
+          Directory('${folder.path}-away').renameSync(folder.path);
+          await nb.checkFolders();
+        } else {
+          pageFile().writeAsStringSync(was);
+          await nb.checkFile(pageFile().path);
+        }
+        await nb.open(page);
+        await nb.flush();
+        expect(typedIn(nb.current!.page), isTrue);
+        expect(nb.current!.hasConflicts, isFalse);
+        expect(pageFile().readAsStringSync(), was, reason: 'nothing is replayed');
       });
     }
 
@@ -251,10 +351,98 @@ void main() {
     await held;
     await checking;
     expect((c.readOnly, boxCount(c.page)), (true, 2));
+    expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [2]);
     expect(nb.tree[c.page.id], isNull);
     await nb.flush();
     expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [2]);
   });
+
+  test('a page folder goes away with a deletion undone while it is kept: the box is there when it is back', () async {
+    final w = TroubleWorld();
+    await w.init();
+    addTearDown(w.dispose);
+    final nb = w.make();
+    await nb.load();
+    final c = nb.current!..createBoxAt(const Bounds(300, 300, 0, 0));
+    await nb.flush();
+    final file = w.pageFile(c.page.id), was = file.readAsStringSync();
+    c.delete(c.page.nodes.single.id);
+    undoInKeep(nb, c);
+    w.pages.renameSync('${w.pages.path}-away');
+    await nb.checkFolders();
+    expect((c.canRedo, c.readOnly, writePage(c.page) == was), (true, true, true));
+    expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [1]);
+    Directory('${w.pages.path}-away').renameSync(w.pages.path);
+    await nb.checkFolders();
+    await nb.flush();
+    expect((boxCount(nb.current!.page), file.readAsStringSync()), (1, was));
+  });
+
+  // A folder check is at another file when a page is opened, and its folder goes
+  // away. The check then waits for the open and for the write queued behind it
+  // (an AI's to another page, say), and the page is on screen, and typed in,
+  // before that is over.
+  for (final kind in ['page folder', 'binder']) {
+    test('a $kind goes away while a page of it is opened: a draft opened meanwhile is in recovery', () async {
+      final w = TroubleWorld();
+      await w.init();
+      addTearDown(w.dispose);
+      final nb = w.make();
+      await nb.load();
+      final a = nb.currentId!;
+      final held = w.pageFile(await nb.createPage());
+      await nb.flush();
+      if (kind == 'binder') {
+        await nb.addBinder(w.other.path);
+      } else {
+        await nb.addStandaloneFolder(w.other.path);
+      }
+      final path = kind == 'binder' ? nb.binders.single.path : nb.standaloneFolders.singleWhere((f) => f.path.endsWith('other')).path;
+      final b = await (kind == 'binder' ? nb.createPage(binderPath: path) : nb.createPage(folderPath: path));
+      await nb.flush();
+      await nb.open(a);
+      await nb.flush();
+      // Another program holds this file for a moment, so each check reads it again.
+      nb.syncHook = (point, file) async {
+        if (point == 'check-read') throw accessDenied(file);
+      };
+      held.writeAsStringSync('\n', mode: FileMode.append);
+      await nb.checkFile(held.path);
+      final look = Completer<void>(), looking = Completer<void>();
+      final read = Completer<void>(), reading = Completer<void>(), write = Completer<void>();
+      nb.syncHook = (point, file) async {
+        if (point == 'check-start' && File(file).uri.pathSegments.last == held.uri.pathSegments.last && !looking.isCompleted) {
+          looking.complete();
+          await look.future;
+        } else if (point == 'open-read' && file.contains(b) && !reading.isCompleted) {
+          reading.complete();
+          await read.future;
+        }
+      };
+      final checking = nb.checkFolders();
+      await looking.future.timeout(const Duration(seconds: 10));
+      final opening = nb.open(b);
+      await reading.future;
+      final writing = nb.runOnChainForTest(() => write.future);
+      w.other.renameSync('${w.other.path}-away');
+      look.complete();
+      await realIoPause(200); // the check waits for both now
+      read.complete();
+      await opening;
+      final c = nb.current!;
+      expect((c.page.id, c.readOnly), (b, false), reason: 'the check still waits for the write');
+      openDraft(c, () => c.createBoxAt(const Bounds(300, 300, 0, 0)));
+      write.complete();
+      await writing;
+      await checking;
+      expect((identical(nb.current, c), c.readOnly, boxCount(c.page)), (true, true, 1));
+      expect([
+        for (final e in nb.recoveryStoreForTest!.indexEntries)
+          if (e.pageId == b) boxCount(e.page),
+      ], [1]);
+      expect(w.other.existsSync(), isFalse);
+    });
+  }
 
   group('discardChanges', () {
     late TroubleWorld w;
@@ -362,6 +550,99 @@ void main() {
         await nb.createPage();
         expect(kept(), ['Typed draft']);
       });
+      await t.pumpWidget(const SizedBox());
+      await settleNotebooks(tester: t, notebooks: [nb]);
+      await t.runAsync(() async {
+        nb.dispose();
+        settings.dispose();
+        await deleteTestFolder(root);
+      });
+    });
+  }
+
+  for (final (name, moved) in [('itself', false), ('by the parent it is moved under', true)]) {
+    testWidgets('a flow title too long to take stays open when its page disallows the sheet beside it $name', (t) async {
+      t.view.physicalSize = const Size(1600, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      const codec = FlowCodec();
+      final sep = Platform.pathSeparator;
+      late Directory root;
+      late Notebook nb;
+      late AppSettings settings;
+      late File file;
+      late String page, box, sheet;
+      var parent = '';
+      await t.runAsync(() async {
+        root = await Directory.systemTemp.createTemp('noted_draft_flow');
+        final folder = await Directory('${root.path}${sep}Work').create();
+        settings = AppSettings(File('${root.path}${sep}settings.json'));
+        nb = Notebook(
+          PageStore(await Directory('${root.path}${sep}pages').create()),
+          buildModules(),
+          saveDelay: const Duration(minutes: 10),
+          bindersFile: File('${root.path}${sep}binders.json'),
+          recoveryDirectory: Directory('${root.path}${sep}recovery'),
+          backoffFirst: const Duration(minutes: 10),
+          settings: settings,
+        );
+        await nb.load();
+        await nb.addBinder(folder.path);
+        if (moved) {
+          parent = await nb.createPage(binderPath: nb.binders.single.path);
+          await nb.setBoxType(parent, SheetCodec.id, false);
+        }
+        page = await nb.createPage(binderPath: nb.binders.single.path);
+        file = File('${folder.path}$sep$page.canvas');
+        final flow = createBox(codec, const Bounds(20, 20, 1000, 400));
+        final other = createBox(const SheetCodec(), const Bounds(20, 440, 400, 200));
+        box = flow.id;
+        sheet = other.id;
+        final c = nb.current!..insertBox(flow)..insertBox(other);
+        final data = codec.decode((c.page.node(box)! as BoxRecord).data!.decode(), 1);
+        final r = applyFlowOps(data, [
+          FlowWireOp.addItem({'id': 'a', 'title': 'Design', 'start': '2026-12-01', 'end': '2026-12-05'}),
+        ]);
+        c.editBox(box, (r as FlowOpsApplied).data, undo: FlowEdit(r.inverse));
+        await nb.flush();
+      });
+      await t.pumpWidget(MaterialApp(home: Home(notebook: nb, settings: settings)));
+      final cell = find.byKey(const ValueKey('flow-cell-a-title'));
+      for (var i = 0; i < 100 && cell.evaluate().isEmpty; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+        await t.runAsync(() => realIoPause(10));
+      }
+      final at = t.getCenter(cell);
+      await t.tapAt(at);
+      await t.pump(const Duration(milliseconds: 50));
+      await t.tapAt(at);
+      await t.pump(const Duration(milliseconds: 400));
+      final typed = 'long ' * 101;
+      await t.enterText(find.byKey(flowCellEditorKey), typed);
+      final c = nb.current!;
+      expect(c.hasOpenEditorCommits, isTrue);
+      // A draft in the sheet, which goes in the page.
+      var inSheet = 0;
+      openDraft(c, () => inSheet++, boxId: sheet);
+      await t.runAsync(() async {
+        final before = readPage(file.readAsStringSync());
+        final meta = moved
+            ? PageMeta.tryRead(before.meta.fields.set('parentId', RawJson.encode(parent)))!
+            : before.meta.withBoxType(SheetCodec.id, false);
+        file.writeAsStringSync(writePage(before.withMeta(meta)));
+        await nb.checkFile(file.path);
+      });
+      expect(nb.disallowedBoxTypesFor(page), {SheetCodec.id});
+      expect(inSheet, 1);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(c.hasOpenEditorCommits, isTrue);
+      expect(t.widget<TextField>(find.byKey(flowCellEditorKey)).controller!.text, typed);
+      // Made shorter, it is taken.
+      await t.enterText(find.byKey(flowCellEditorKey), 'short');
+      c.commitOpenEditors();
+      expect(codec.decode((c.page.node(box)! as BoxRecord).data!.decode(), 1).itemsById['a']!.title, 'short');
+      await t.runAsync(nb.flush);
       await t.pumpWidget(const SizedBox());
       await settleNotebooks(tester: t, notebooks: [nb]);
       await t.runAsync(() async {
