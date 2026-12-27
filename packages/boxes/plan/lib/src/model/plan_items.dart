@@ -214,6 +214,10 @@ final class PlanSymbol extends UsableItem {
     final across = directionOf(angle) * (width / 2), up = directionOf(angle + 90) * (height / 2);
     return [at - across - up, at + across - up, at + across + up, at - across + up];
   }
+
+  /// What the bounds of a plan are for: the corners can reach past them. The
+  /// size is bounded like a coordinate.
+  List<PlanPoint> get bounded => [at, PlanPoint(width, height)];
 }
 
 final class PlanPin extends UsableItem {
