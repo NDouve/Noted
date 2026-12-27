@@ -131,7 +131,10 @@ void main() {
   });
 
   test('every listed log phrase starts a printed string', () {
-    final source = [for (final f in _sources()) _read(f)].join('\n');
+    // An apostrophe is written \' in most of the sources.
+    final source = [
+      for (final f in _sources()) _read(f),
+    ].join('\n').replaceAll(r"\'", "'");
     bool starts(String text) =>
         source.contains("'$text") ||
         source.contains('"$text') ||
