@@ -552,7 +552,8 @@ class RecoveryStore {
   /// (write: before anything is written; delete: before an entry is removed) or a
   /// migration, so tests can inject a failure there (`legacy-scan`: the scan for
   /// a legacy `.canvas` holding an entry starts, from a delete and from
-  /// [RecoveryTx.legacyCanvasHolds]; `tmp-written`: a new
+  /// [RecoveryTx.legacyCanvasHolds]; `tmp-settle`: a
+  /// leftover `.tmp` is about to be removed or put in place; `tmp-written`: a new
   /// generation is complete but not yet published; `envelope-published`: an
   /// old entry is converted but its old files are still there;
   /// `legacy-first-deleted`: the first of the old files is removed;
@@ -972,6 +973,16 @@ class RecoveryStore {
 
   /// Whether generation [gen] landed in its page but is still on disk.
   bool isLanded(String gen) => _landed.contains(gen);
+
+  /// Whether the entry of generation [gen] still brings its edits back: it is in
+  /// the index and did not land, and its file, read again now, holds exactly what
+  /// the index has, marks included. Synchronous, for the guard of a delete that
+  /// this entry justifies ([guardRetire]).
+  bool holdsNow(String gen) {
+    if (_landed.contains(gen)) return false;
+    final e = _index.where((x) => x.gen == gen).firstOrNull;
+    return e != null && !e.isDone && _stillHolds(e.file.path, _envOf(e));
+  }
 
   /// Marks [gen] as landed: open and replay delete it and merge nothing.
   void markLanded(String gen) {
@@ -1759,13 +1770,6 @@ class RecoveryStore {
         if (at >= 0) {
           final env = _parse(text);
           _checkIdentity(file.substring(0, at), _rawName(env.folder, env.id), env.id, readPage(env.text), env.base);
-          // Another slot of this page and location may already hold exactly
-          // this; the tmp must not be renamed over an older slot then.
-          envs ??= await _envelopes();
-          if (envs.any((e) => e.key == env.key && e.id == env.id && e.text == env.text && e.base == env.base && e.ai == env.ai && e.consumed == env.consumed)) {
-            await f.delete();
-            continue;
-          }
           // The same entry but for its merged-copy mark: a mark write that did not
           // finish. It settles into the slot that holds its generation, wherever
           // that is (a free slot 1 is no reason to start a second file), and only
@@ -1785,13 +1789,24 @@ class RecoveryStore {
             // whatever its time (an unmarked slot would replay what the mark drops).
             final older = e.consumed != null && tmpMicros != null && tmpMicros ~/ 1000 < (await File(target.path).lastModified()).millisecondsSinceEpoch;
             if (env.consumed != null && !older) {
-              await f.rename(target.path);
+              await _settleTmp(f, text, target.path, e, replace: true);
               envs = null;
             } else {
-              await f.delete();
+              await _settleTmp(f, text, target.path, e);
             }
           }
           if (markWrite) continue;
+          // Another slot of this page and location may already hold exactly
+          // this; the tmp must not be renamed over an older slot then. Only after
+          // the look for its own generation: another entry of the same text that
+          // got the mark first does not make this one's mark write redundant.
+          envs ??= await _envelopes();
+          final held = envs.where((e) => _sameContent(e, env) && !_doneBefore(e, env)).firstOrNull;
+          if (held != null) {
+            envs = null; // read again if the tmp stays
+            await _settleTmp(f, text, held.path!, held);
+            continue;
+          }
           // A tmp named for a `_dupN` slot was heading for a fresh slot: it
           // goes only into a free one, never over slot 1 or any entry there.
           final fresh = RegExp(r'_dup\d+\.entry\.').hasMatch(file);
@@ -1812,8 +1827,9 @@ class RecoveryStore {
             }
             final e = await _peek(target);
             if (e == null || e.key != env.key || e.id != env.id || e.ai != env.ai || e.consumed != env.consumed) continue;
+            if (_sameContent(e, env) && _doneBefore(e, env)) continue;
             if (_standsFrom(e, env.rawKey, env.text, env.base, env.timeOk ? env.time : null)) {
-              await f.delete();
+              await _settleTmp(f, text, target.path, e);
               break;
             }
             if (!env.timeOk) throw const FormatException('its time can\'t be read, so it is kept');
@@ -1821,7 +1837,7 @@ class RecoveryStore {
             // the temp takes the next free name and is offered.
             if (e.landed?.done ?? false) continue;
             if (e.rawKey == env.rawKey && e.timeOk && env.time.isAfter(e.time)) {
-              await f.rename(target.path);
+              await _settleTmp(f, text, target.path, e, replace: true);
               envs = null;
               break;
             }
@@ -1832,16 +1848,17 @@ class RecoveryStore {
           // An unfinished write of the old layout: removed when an entry
           // already holds what it holds.
           envs ??= await _envelopes();
-          var held = false;
+          final _Env? held;
           if (file.endsWith('.canvas.tmp')) {
             readPage(text);
-            held = envs.any((e) => e.text == text);
+            held = envs.where((e) => e.text == text).firstOrNull;
           } else {
             final m = _legacyMeta(jsonDecode(text));
-            held = envs.any((e) => _jsonHeld(e, m));
+            held = envs.where((e) => _jsonHeld(e, m)).firstOrNull;
           }
-          if (!held) throw const FormatException('an unfinished write was left here');
-          await f.delete();
+          if (held == null) throw const FormatException('an unfinished write was left here');
+          envs = null; // read again if the tmp stays
+          await _settleTmp(f, text, held.path!, held);
         } else {
           throw const FormatException('an unfinished write was left here');
         }
@@ -1849,6 +1866,22 @@ class RecoveryStore {
         if (e is RecoveryTimeout) rethrow;
         _report(problems, damaged, f.path, _why(e));
       }
+    }
+  }
+
+  // Removes the unfinished write [tmp], which held [text], because the entry at
+  // [path] (read as [seen]) makes it redundant or, with [replace], puts it in that
+  // entry's place. Both files are read again right before: one that changed
+  // since keeps the tmp, and it is reported.
+  Future<void> _settleTmp(File tmp, String text, String path, _Env seen, {bool replace = false}) async {
+    await hook?.call('tmp-settle');
+    if (!_stillHolds(path, seen) || tmp.readAsStringSync() != text) {
+      throw const FormatException('the entry it belongs to changed meanwhile, so it is kept');
+    }
+    if (replace) {
+      tmp.renameSync(path);
+    } else {
+      tmp.deleteSync();
     }
   }
 
@@ -1903,6 +1936,21 @@ class RecoveryStore {
     env.landed,
     env.ai,
     env.consumed,
+  );
+
+  // The envelope [e] was listed from.
+  _Env _envOf(RecoveryEntry e) => _Env(
+    e.storedFolder,
+    e.pageId,
+    e.time,
+    e.time.millisecondsSinceEpoch != 0,
+    e.baseText,
+    e.pageText,
+    _locKey(e.storedFolder),
+    _key(e.storedFolder),
+    landed: e.landed,
+    ai: e.ai,
+    consumed: e.consumed,
   );
 
   // [e] with another mark (the same file, the same generation).
@@ -1964,6 +2012,7 @@ class RecoveryStore {
     // Entries of an old app container are moved to the current key before the
     // index is built, so no replay ever sees both keys.
     await _rekeyPass(tx, problems, damaged);
+    final oldBytes = <String, List<int>>{};
     final names = <String>[];
     await for (final f in directory.list()) {
       if (f is File && f.path.endsWith('.entry')) {
@@ -1974,15 +2023,20 @@ class RecoveryStore {
       try {
         // A readable entry in a `_dup` slot is an entry like any other (a
         // fresh slot is written on purpose), so it is not reported.
-        final l = _listed('$base.entry', await File('$base.entry').readAsBytes());
-        if (l.entry != null) entries.add(l.entry!);
+        final bytes = await File('$base.entry').readAsBytes();
+        final l = _listed('$base.entry', bytes);
+        if (l.entry != null) {
+          entries.add(l.entry!);
+          // Only an old-form copy can be dropped as listed twice.
+          if (_isOldForm(l.entry!.storedFolder)) oldBytes[l.entry!.file.path] = bytes;
+        }
         if (l.damagedAi != null) damagedAi.add(l.damagedAi!);
       } on Object catch (e) {
         _report(problems, damaged, base, _why(e));
       }
     }
     if (tx.abandoned) throw const RecoveryTimeout();
-    await _listOnce(entries, tx);
+    await _listOnce(entries, oldBytes, tx);
     for (final e in entries) {
       if (_landedOld.contains(e.gen)) _landed.add(e.gen);
     }
@@ -1996,8 +2050,10 @@ class RecoveryStore {
   // unchanged. Copies of one form are left as they are.
   //
   // A mark the dropped copy carries and the kept one lacks is written to the
-  // kept one first (G); if that isn't published, the copy is not dropped.
-  Future<void> _listOnce(List<RecoveryEntry> entries, RecoveryTx tx) async {
+  // kept one first (G); if that isn't published, the copy is not dropped. It goes
+  // only by the bytes it was listed from ([oldBytes], by path), and while the
+  // kept one still holds the entry: a file that changed since stays listed.
+  Future<void> _listOnce(List<RecoveryEntry> entries, Map<String, List<int>> oldBytes, RecoveryTx tx) async {
     final groups = <String, List<RecoveryEntry>>{};
     for (final e in entries) {
       final id = contentHash(utf8.encode(jsonEncode([e.pageId, _locKey(e.storedFolder), e.baseText, e.pageText, e.ai?.toJson(), e.consumed?.toJson()])));
@@ -2005,21 +2061,28 @@ class RecoveryStore {
     }
     for (final g in groups.values) {
       if (g.length < 2) continue;
-      final first = g.where((e) => !_isOldForm(e.storedFolder)).firstOrNull;
-      if (first == null) continue;
-      var keep = first;
+      final current = [for (final e in g) if (!_isOldForm(e.storedFolder)) e];
       for (final other in g) {
-        if (identical(other, keep) || _key(other.storedFolder) == _key(keep.storedFolder)) continue;
+        if (!_isOldForm(other.storedFolder)) continue;
+        // Any of them may be its copy, not only the first: one kept earlier and
+        // done says nothing of it.
+        final i = current.indexWhere((e) => _oneEntry(_envOf(e), _envOf(other)));
+        if (i < 0) continue;
+        var keep = current[i];
         if (other.landed != null && keep.landed == null) {
           final m = await _markNow(keep, other.landed, tx);
           if (m.outcome != LandedMarkOutcome.published) continue;
           final marked = _withLanded(keep, other.landed);
           final at = entries.indexOf(keep);
           if (at >= 0) entries[at] = marked;
+          current[i] = marked;
           keep = marked;
         }
+        final bytes = oldBytes[other.file.path];
+        if (bytes == null) continue;
+        final kept = keep;
         try {
-          final r = await (deleteForTest ?? deleteFileIfUnchanged)(other.file.path, await other.file.readAsBytes());
+          final r = await _deleteCopy(other.file.path, bytes, () => _stillHolds(kept.file.path, _envOf(kept)));
           if (!r.deleted && r.outcome != DeleteOutcome.absent) continue; // changed: keep listing it
         } on FileSystemException {
           // Can't be deleted now: listed once all the same, and landed with its twin.
@@ -2038,6 +2101,50 @@ class RecoveryStore {
   /// throw a [FileSystemException], as a file held open does).
   @visibleForTesting
   Future<DeleteResult> Function(String path, List<int> expected)? deleteForTest;
+
+  // Deletes [path], a copy of an entry another file holds, while it still holds
+  // [bytes] and [stillHeld] (synchronous) finds the entry in that other file
+  // right before the unlink. Otherwise it stays.
+  Future<DeleteResult> _deleteCopy(String path, List<int> bytes, bool Function() stillHeld) async {
+    final test = deleteForTest;
+    if (test == null) {
+      return deleteFileIfMatches(
+        path,
+        bytes: bytes,
+        beforeDelete: () async => await hook?.call('copy-compared'),
+        stillRedundant: stillHeld,
+      );
+    }
+    if (!stillHeld()) return const DeleteResult(DeleteOutcome.changed);
+    return test(path, bytes);
+  }
+
+  // Whether [a] and [b] hold the same edits of one page and location, with the
+  // same AI origin and merged-copy mark (the time and the landed mark apart).
+  static bool _sameContent(_Env a, _Env b) =>
+      a.key == b.key && a.id == b.id && a.text == b.text && a.base == b.base && a.ai == b.ai && a.consumed == b.consumed;
+
+  // Whether [a] is done and [b], of the same text, is not and may have been kept
+  // later. The mark then says nothing of [b]: the two are never taken for one
+  // entry, and the mark is never carried to [b]. (Times that can't be read are
+  // one generation, so they compare as equal.)
+  static bool _doneBefore(_Env a, _Env b) =>
+      (a.landed?.done ?? false) && !(b.landed?.done ?? false) && (a.timeOk != b.timeOk || b.time.isAfter(a.time));
+
+  static bool _oneEntry(_Env a, _Env b) => _sameContent(a, b) && !_doneBefore(a, b) && !_doneBefore(b, a);
+
+  // Whether the entry file at [path] still holds what [seen] was read from it:
+  // the same content, generation and landed mark. Read again synchronously, for
+  // the guard of a delete that it justifies.
+  bool _stillHolds(String path, _Env seen) {
+    try {
+      final e = _parse(File(path).readAsStringSync());
+      _checkIdentity(_stemOf(path), _rawName(e.folder, e.id), e.id, readPage(e.text), e.base);
+      return _sameContent(e, seen) && e.rawKey == seen.rawKey && e.timeOk == seen.timeOk && e.time == seen.time && e.landed == seen.landed;
+    } on Object {
+      return false;
+    }
+  }
 
   // Moves the entries of an old app container to the current key (mobile only):
   // see the design note. Each step is safe to stop at; an old file is deleted
@@ -2120,17 +2227,19 @@ class RecoveryStore {
     final twin = _Env(newFolder, env.id, env.time, env.timeOk, env.base, env.text, _locKey(newFolder), _key(newFolder), landed: env.landed, ai: env.ai, consumed: env.consumed);
     final slot = await _publishOrHeld(tmp, twin, tx);
     if (slot == null) return; // abandoned or out of time: the old file stays
-    // Read back: only a twin that holds the page, base and text lets the old
-    // file go; one we published must be the same generation.
+    // Read back: only a twin that holds the page, base, text and marks lets the
+    // old file go; one we published must be the same generation.
     final back = await _peek(slot.file);
-    if (back == null) return;
+    if (back == null || !_oneEntry(back, twin)) return;
+    // The old file's mark too: without it the twin would be replayed again.
+    if (env.landed != null && (slot.published ? back.landed != env.landed : back.landed == null)) return;
     final newGen = _generationOf(back.folder, back.time, back.base, back.text);
     if (slot.published && newGen != _generationOf(newFolder, env.time, env.base, env.text)) return;
     if (tx.abandoned) return;
     await hook?.call('rekey-before-delete');
     if (tx.abandoned || tx.outOfTime) return;
     try {
-      final r = await (deleteForTest ?? deleteFileIfUnchanged)(old.path, bytes);
+      final r = await _deleteCopy(old.path, bytes, () => _stillHolds(slot.file.path, back));
       if (r.outcome == DeleteOutcome.changed || r.outcome == DeleteOutcome.changedKept) return;
     } on FileSystemException {
       // The twin exists: this generation is one, and lands once.
@@ -2176,7 +2285,7 @@ class RecoveryStore {
         continue; // taken meanwhile: the next slot, with the same temp
       }
       final e = await _peek(slot);
-      if (e != null && e.key == env.key && e.id == env.id && e.text == env.text && e.base == env.base && e.ai == env.ai && e.consumed == env.consumed) {
+      if (e != null && _oneEntry(e, env)) {
         // The temp's mark, if the slot lacks it, goes to the slot first (G).
         if (env.landed != null && e.landed == null) {
           final held = _entryOf(e, readPage(e.text), _stemOf(slot.path));
@@ -2414,13 +2523,17 @@ class RecoveryStore {
           final env = _parse(utf8.decode(bytes));
           final stem = _leftoverName.firstMatch(l.path.split(RegExp(r'[\\/]')).last)!.group(1)!;
           _checkIdentity(stem, _rawName(env.folder, env.id), env.id, readPage(env.text), env.base);
-          final slot = slots
+          // The slot of its own generation first: another entry of the same text
+          // must not get its mark.
+          final same = slots
               .where((s) => s.env.key == env.key && s.env.id == env.id && s.env.text == env.text && s.env.base == env.base && s.env.ai == env.ai)
-              .firstOrNull;
+              .where((s) => !_doneBefore(s.env, env) && !_doneBefore(env, s.env));
+          final slot = same.where((s) => s.env.rawKey == env.rawKey && s.env.timeOk == env.timeOk && s.env.time == env.time).firstOrNull ?? same.firstOrNull;
           if (slot == null) continue;
           // The merged-copy mark is not part of what the slot holds: one the
           // leftover has and the slot lacks is carried to the slot first.
-          if (env.consumed != null && slot.env.consumed == null && slot.env.landed == null && env.landed == null) {
+          final carriesConsumed = env.consumed != null && slot.env.consumed == null && slot.env.landed == null && env.landed == null;
+          if (carriesConsumed) {
             final held = _entryOf(slot.env, readPage(slot.env.text), slot.stem);
             final m = await _markNow(held, null, tx, sweep: false, consumed: env.consumed);
             if (m.outcome != LandedMarkOutcome.published) continue;
@@ -2431,7 +2544,17 @@ class RecoveryStore {
             if (m.outcome != LandedMarkOutcome.published) continue;
           }
           if (tx?.abandoned ?? false) return;
-          await deleteFileIfUnchanged(l.path, bytes);
+          // The slot is read again: it goes only while the text is still there, of
+          // the generation the slot had, with the marks it had or was just given
+          // (one it got since, for example from another leftover, is no loss).
+          final now = await _peek(File(slot.env.path!));
+          if (now == null || now.key != env.key || now.id != env.id || now.text != env.text || now.base != env.base || now.ai != env.ai) continue;
+          if (now.rawKey != slot.env.rawKey || now.timeOk != slot.env.timeOk || now.time != slot.env.time) continue;
+          final consumed = carriesConsumed ? env.consumed : slot.env.consumed;
+          if (consumed != null && now.consumed != consumed) continue;
+          if (now.landed == null && (env.landed ?? slot.env.landed) != null) continue;
+          if (_doneBefore(now, env)) continue;
+          await deleteFileIfMatches(l.path, bytes: bytes, stillRedundant: () => _stillHolds(slot.env.path!, now));
         } on Object {
           // Kept; the listing reports it.
         }

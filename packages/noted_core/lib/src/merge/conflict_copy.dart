@@ -399,6 +399,22 @@ BoxRecord withoutConflictRecords(BoxRecord b, Set<String> settled) {
   return BoxRecord.tryRead(fields, fields.toRaw()) ?? b;
 }
 
+/// Returns [b] with [more] after the entries of its `conflicts`, which stay as
+/// written, also one this build can't read. [b] itself when the field can't be
+/// split.
+BoxRecord withConflictRecords(BoxRecord b, List<BoxConflict> more) {
+  final raw = b.noted['conflicts'];
+  if (raw != null && _recordTexts(raw) == null) return b;
+  final all = [
+    if (raw != null)
+      for (final item in JsonSpanReader.readArray(raw.text)) item.text,
+    for (final k in more) k.raw.text,
+  ];
+  final noted = b.noted.set('conflicts', RawJson.trusted('[${all.join(',')}]'));
+  final fields = b.fields.set('noted', noted.toRaw());
+  return BoxRecord.tryRead(fields, fields.toRaw()) ?? b;
+}
+
 // [boxes] with those that hold the most records first, so a box without any
 // can't claim the node one with records needs.
 List<BoxRecord> _mostRecordsFirst(Iterable<BoxRecord> boxes) {
