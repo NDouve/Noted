@@ -13,7 +13,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
-import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind;
+import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind, UserQuestion;
 import 'package:noted_core/noted_core.dart';
 
 import 'support/trouble_world.dart';
@@ -558,6 +558,212 @@ void _notebookTests() {
     expect(alias.readAsBytesSync(), aliasBytes, reason: 'the alias is untouched');
     expect(twin.readAsBytesSync(), twinBytes, reason: 'the twin is still done');
   });
+
+  // R-9, deferred: the re-keyed twin of a landed entry lost its mark and it can't
+  // be written again, so the twin is merged again. What that costs: a box deleted
+  // since the landing is back, and deleting it once more is final. Every later
+  // change of the page stays, and nothing else is lost.
+  final modules = buildModules();
+  final note = modules.codecs.codecFor('noted.note')!;
+  BoxRecord written(BoxRecord b, String text) => commitBox(b, note, note.decode({
+    'document': {
+      'type': 'page',
+      'children': [
+        {'type': 'paragraph', 'data': {'delta': [{'insert': text}]}},
+      ],
+    },
+  }, 1));
+  BoxRecord noteBox(String text, double y) => written(createBox(note, Bounds(10, y, 200, 40)), text);
+
+  // A page file [later] and, in the form of the build before relative paths, a
+  // [landed] entry of [entry] over [base]; then the app is in a new container.
+  // Returns the page's id.
+  Future<String> landedInOldForm({
+    required NotedPage Function(NotedPage page) base,
+    required NotedPage Function(NotedPage base) entry,
+    required NotedPage Function(NotedPage entry) later,
+    required RecoveryLanded Function(String entryText, String laterText) landed,
+  }) async {
+    await container('c1');
+    final nb = build('c1');
+    await nb.load();
+    final id = nb.currentId!;
+    await nb.flush();
+    await nb.createPage(); // the page is closed
+    await nb.flush();
+    close(nb);
+    final pagesDir = Directory('${docs('c1').path}/Noted/pages').absolute.path;
+    final file = File('$pagesDir/$id.canvas');
+    final b = base(readPage(file.readAsStringSync()));
+    final e = entry(b);
+    final l = later(e);
+    file.writeAsStringSync(writePage(l));
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await RecoveryStore(Directory('${support('c1')}/Noted/recovery')).write(
+      folder: pagesDir,
+      page: e,
+      baseText: writePage(b),
+      time: DateTime.now(),
+      landed: landed(writePage(e), writePage(l)),
+    );
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    docs('c1').parent.renameSync(docs('c2').parent.path);
+    await container('c2');
+    return id;
+  }
+
+  List<File> entriesOfC2() => [
+    for (final f in Directory('${support('c2')}/Noted/recovery').listSync())
+      if (f is File && f.path.endsWith('.entry')) f,
+  ];
+
+  // The twin loses its mark as it is published, and no mark can be written while [failing].
+  Future<void> Function(String) losesMark(bool Function() failing, void Function() onLost) {
+    var lost = false;
+    return (p) async {
+      if (p == 'rekey-published' && !lost) {
+        lost = true;
+        final twin = entriesOfC2().singleWhere((f) => f.readAsStringSync().contains('@documents'));
+        twin.writeAsStringSync(jsonEncode(readJson(twin)..remove('landed')));
+        onLost();
+      }
+      if (p == 'mark-landed' && failing()) throw const FileSystemException('the mark fails');
+    };
+  }
+
+  for (final superseded in [false, true]) {
+    for (final stillFailing in [false, true]) {
+      test('R-9 deferred: a twin without the ${superseded ? 'superseded' : 'done'} mark brings a deleted box back and loses nothing; deleted again it stays away (marks ${stillFailing ? 'still fail' : 'work'} after the restart)', () async {
+        final a = noteBox('a', 10), b = noteBox('b', 60), c = noteBox('c', 110), d = noteBox('d', 160);
+        final x = noteBox('x', 210), n = noteBox('n', 260);
+        final a1 = written(a, 'a of the entry'), a2 = written(a1, 'a later'), b2 = written(b, 'b later');
+        final id = await landedInOldForm(
+          base: (p) => p.insertNode(a).insertNode(b).insertNode(c).insertNode(d),
+          entry: (p) => p.replaceNode(a1).removeNode(c.id).insertNode(x),
+          // After the landing: two boxes changed, one new, two deleted, a new title.
+          later: (p) {
+            final q = p.replaceNode(a2).replaceNode(b2).insertNode(n).removeNode(x.id).removeNode(d.id);
+            return q.withMeta(q.meta.withTitle('later title'));
+          },
+          landed: (_, later) => superseded ? RecoveryLanded.settle(out: later, superseded: true) : const RecoveryLanded.done(),
+        );
+        final file = File('${docs('c2').path}/Noted/pages/$id.canvas');
+        NotedPage onDisk() => readPage(file.readAsStringSync());
+        final before = {for (final node in onDisk().nodes) node.id};
+        String raw(String boxId) => (onDisk().node(boxId)! as BoxRecord).fields.toRaw().text;
+        void expectLaterEdits() {
+          expect(onDisk().meta.title, 'later title');
+          for (final box in [b2, n]) {
+            expect(raw(box.id), box.fields.toRaw().text, reason: 'a later edit is unchanged');
+          }
+          // Changed by both: the later version stands, or both are there.
+          final both = onDisk().node(a.id)! as BoxRecord;
+          final versions = [both.snapshotText, for (final v in both.conflicts) v.node?.text ?? ''];
+          expect(versions.where((t) => t.contains('a later')), isNotEmpty, reason: '$versions');
+        }
+
+        var lost = false, failing = true;
+        var nb = build('c2');
+        nb.recoveryStoreForTest!.hook = losesMark(() => failing, () => lost = true);
+        await nb.load();
+        await nb.recoverNowForTest();
+        expect(lost, isTrue);
+        expect({for (final node in onDisk().nodes) node.id}, {...before, x.id}, reason: 'only the deleted box is back');
+        expect((onDisk().node(x.id)! as BoxRecord).snapshotText, x.snapshotText);
+        expectLaterEdits();
+
+        // The user deletes it again.
+        await nb.open(id);
+        await nb.recoverNowForTest();
+        expect(nb.current!.readOnly, isFalse);
+        nb.current!.delete(x.id);
+        await nb.flush();
+        expect({for (final node in onDisk().nodes) node.id}, before);
+        expect(await nb.prepareToExit(), isTrue);
+        close(nb);
+
+        failing = stillFailing;
+        for (var start = 0; start < 2; start++) {
+          nb = build('c2');
+          nb.recoveryStoreForTest!.hook = (p) async {
+            if (p == 'mark-landed' && failing) throw const FileSystemException('the mark fails');
+          };
+          await nb.load();
+          await nb.recoverNowForTest();
+          expect({for (final node in onDisk().nodes) node.id}, before, reason: 'it stays away');
+          expectLaterEdits();
+          close(nb);
+        }
+        expect(entriesOfC2(), isEmpty);
+      });
+    }
+  }
+
+  // R-10: the page lacks the landed box X (overwritten before the upload), so the
+  // entry is all that has it. Its twin lost the settle mark. Deleting the page asks,
+  // or X is in the page that is deleted (and comes back with Undo).
+  for (final replayFails in [false, true]) {
+    test('R-10: a page deleted while the settle mark of its re-keyed entry is lost never takes the kept change unasked (${replayFails ? 'the page could not be written' : 'the page could be written'})', () async {
+      final x = noteBox('x', 210);
+      final id = await landedInOldForm(
+        base: (p) => p,
+        entry: (p) => p.insertNode(x),
+        later: (p) => p.removeNode(x.id),
+        landed: (entry, _) => RecoveryLanded.settle(out: entry),
+      );
+      final file = File('${docs('c2').path}/Noted/pages/$id.canvas');
+      bool inPage() => readPage(file.readAsStringSync()).node(x.id) != null;
+      bool inEntry() => entriesOfC2().any((f) => f.readAsStringSync().contains(x.id));
+      expect(inPage(), isFalse);
+
+      var lost = false, failing = true;
+      final store = FailStore(Directory('${docs('c2').path}/Noted/pages'));
+      if (replayFails) store.failWith = const FileSystemException('access denied');
+      settings = AppSettings(File('${support('c2')}/Noted/settings.json'));
+      final nb = Notebook(
+        store,
+        buildModules(),
+        saveDelay: const Duration(hours: 1),
+        bindersFile: File('${docs('c2').path}/Noted/binders.json'),
+        recoveryDirectory: Directory('${support('c2')}/Noted/recovery'),
+        settings: settings,
+        folderCheckInterval: Duration.zero,
+        backoffFirst: const Duration(hours: 1),
+        backoffMax: const Duration(hours: 1),
+      );
+      opened.add(nb);
+      nb.recoveryStoreForTest!.hook = losesMark(() => failing, () => lost = true);
+      await nb.load();
+      expect(lost, isTrue);
+      expect(inPage(), !replayFails);
+      failing = false;
+      store.failWith = null;
+
+      final asked = <UserQuestion>[];
+      var answer = false;
+      nb.questioner = (q, t) async {
+        asked.add(q);
+        return answer;
+      };
+      if (replayFails) {
+        expect(entriesOfC2(), hasLength(2), reason: 'the pair is there');
+        await expectLater(nb.delete(id), throwsA(isA<LeaveCancelled>()));
+        expect(asked, [UserQuestion.deleteKept]);
+        expect(file.existsSync(), isTrue);
+        expect(inEntry(), isTrue, reason: 'refused: the kept change is still there');
+        await nb.recoverNowForTest();
+        await nb.recoverNowForTest();
+        expect(readPage(file.readAsStringSync()).node(x.id), isNotNull, reason: 'and lands');
+        asked.clear();
+      }
+      // X is in the page now: it goes with it, and comes back with it.
+      answer = true;
+      final deleted = await nb.delete(id);
+      expect(file.existsSync(), isFalse);
+      await nb.undoDelete(deleted);
+      expect(inPage(), isTrue);
+    });
+  }
 
   test('Discard kept changes of a re-keyed entry fails when its done mark cannot be written, and the entry stays listed', () async {
     await container('c1');
