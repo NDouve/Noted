@@ -153,7 +153,12 @@ final class PageLine {
       final now = line?.now;
       final t = inFile[r.id];
       if (now == null) {
-        _lines[r.id] = _Line(v);
+        // Deleted here before: its text is forgotten, but its versions stay known.
+        final back = _lines[r.id] ??= _Line(null);
+        for (final x in back.past) {
+          x.apart = true;
+        }
+        back.newest(v);
       } else if (now.key == v.key) {
         line!.now = v;
       } else if (t is BoxRecord && _keyOf(t) == v.key) {
@@ -241,9 +246,11 @@ final class PageLine {
     // A box the file never had to lose isn't deleted there.
     final kept = <String>{};
     final behind = _behindOurs(theirs);
+    // One that is new as a whole was written by a device that deleted what it lacks.
+    final isWhole = old && _seen.contains(_pageHash(file));
     for (final m in mine.nodes) {
       if (m is! BoxRecord || there[m.id] != null) continue;
-      if (old ? before[m.id] == null && _lines[m.id]?.now == null : !_lacked.contains(m.id)) {
+      if (isWhole ? before[m.id] == null && _lines[m.id]?.now == null : !_lacked.contains(m.id)) {
         if (_isCopyOf(m, behind)) from[m.id] = null;
         continue;
       }
@@ -375,7 +382,10 @@ final class PageLine {
       return (from: _placedAs(t, box), finish: (r) => _record(r, other, theirsTime, also: t.conflicts));
     }
     final inLine = line.find(v.key);
-    if (old && inLine == null && _recorded(m).contains(v.key)) return (from: _placedAs(t, box), finish: (r) => r);
+    // Recorded here, and never the newest: it was shown there all along. A choice has
+    // a revision of its own.
+    final isUnchanged = box != null && mv == bv && _sameRecords(m, box) && line.parentsOf(v).isEmpty;
+    if (inLine == null && (old || isUnchanged) && _recorded(m).contains(v.key)) return (from: _placedAs(t, box), finish: (r) => r);
     // Recorded here, and now shown there: someone's choice.
     if (box != null && !old && inLine != null && mv == bv && _sameRecords(m, box) && _recorded(box).contains(v.key)) {
       return (from: null, finish: (r) => _record(r, [m, ..._boxesIn(m)], theirsTime, except: v.key, also: m.conflicts));
@@ -878,7 +888,7 @@ final class PageLine {
           .toList();
 
   void _see(NotedPage file) {
-    for (final h in [..._hashesOf(file), _accessOf(file)]) {
+    for (final h in [..._hashesOf(file), _accessOf(file), _pageHash(file)]) {
       _seen
         ..remove(h)
         ..add(h);
@@ -1121,6 +1131,9 @@ final class PageLine {
     yield* file.nodes.map(nodeHash);
     yield _headerHash(file);
   }
+
+  // The boxes of [file] together, in any order.
+  static String _pageHash(NotedPage file) => 'page ${hash128(jsonEncode([...file.nodes.map(nodeHash)]..sort()))}';
 
   static String _headerHash(NotedPage file) => hash128(
     jsonEncode([

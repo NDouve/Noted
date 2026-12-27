@@ -1155,6 +1155,60 @@ void main() {
     });
   });
 
+  test('recorded here, and live there all along: nobody chose it, both stay', () {
+    final start = pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'z', rev: 'z0', at: 0)]);
+    final a = Device(start)..save(), b = Device(start, name: 'B')..save();
+    b.saved('t4');
+    b.saved('t8');
+    a
+      ..put(edited(a.box(), ['0', 't2'], rev: 'a1', at: minute))
+      ..take(b.file)
+      ..save();
+    expect(texts(a.page).first, ['0', 't2'], reason: 'control');
+    a.take(b.saved('z1', id: 'z'));
+    expect(texts(a.page), [
+      ['0', 't2'],
+      ['0', 't4', 't8'],
+    ]);
+    expect(linesOf(a.box('z')), ['z', 'z1']);
+    b.take(a.save());
+    b.save();
+    expect(writePage(b.file), writePage(a.file));
+  });
+
+  test('a box deleted here that comes back: a file with the text of before the deletion is an old one', () {
+    final start = pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'z', rev: 'z0', at: 0)]);
+    final a = Device(start)..save(), d = Device(start, name: 'D')..save();
+    a.saved('t2');
+    a.saved('t4');
+    final own = d.saved('t6');
+    d.page = d.page.removeNode('b');
+    d
+      ..save()
+      ..take(a.file)
+      ..save();
+    expect(texts(d.page), [
+      ['0', 't2', 't4'],
+    ], reason: 'control');
+    d.take(own);
+    expect(texts(d.page), [
+      ['0', 't2', 't4'],
+      ['0', 't6'],
+    ]);
+  });
+
+  test('a box deleted by a device that is behind on another box: it goes', () {
+    final start = pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'z', rev: 'z0', at: 0)]);
+    final a = Device(start)..save(), b = Device(start, name: 'B')..save();
+    b.take(a.saved('1'));
+    b.save();
+    a.saved('z1', id: 'z');
+    b.page = b.page.removeNode('b');
+    a.take(b.save());
+    expect(a.page.node('b'), isNull);
+    expect(linesOf(boxOf(a.page, 'z')), ['z', 'z1']);
+  });
+
   group('choices made without knowing of each other, or of all here', () {
     test('an earlier text chosen again by someone who had more than is known here: taken', () {
       final p0 = pageOf([para(['0'], rev: 'r0', at: 0)]);

@@ -327,9 +327,11 @@ void main() {
             expect({for (final t in texts(d.page)) ...t}, {'a', 'A0', 'B0'}, reason: type);
           }
         }
-        // The cloud keeps one of the two.
+        // The cloud keeps one of the two. It may be one that this device had before:
+        // then both texts stay, and the other device follows.
         a.take(b.file);
-        expect(writePage(a.page), writePage(b.file));
+        b.take(a.save());
+        expect(writePage(b.page), writePage(a.file));
       }
     }
   });

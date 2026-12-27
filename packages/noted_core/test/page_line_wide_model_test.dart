@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/merge/merge_rules.dart' as rules show contentHash, mergedRev, unstampedRev;
 
 import 'support/line_support.dart';
+import 'support/replaced_versions.dart';
 
 const _seeds = int.fromEnvironment('WIDE_SEEDS', defaultValue: 60);
 const _from = int.fromEnvironment('WIDE_FROM');
@@ -40,6 +41,7 @@ class _Open {
   NotedPage file;
   NotedPage page;
   PageLine line = PageLine();
+  final guard = ReplacedVersions();
   PageHistory? history;
 
   // A save that gave no answer, and whether it is in the file.
@@ -123,10 +125,14 @@ class _Run {
       final landed = random.nextBool();
       d.sent = (page: d.page, landed: landed);
       d.line.saved(d.file, d.page, at: clock * minute);
-      if (landed) files.add(d.page);
+      if (landed) {
+        d.guard.saved(d.file, d.page);
+        files.add(d.page);
+      }
       return log.add('${d.name}: no answer, ${landed ? 'landed' : 'lost'}');
     }
     if (!d.older) d.line.saved(d.file, d.page, at: clock * minute);
+    d.guard.saved(d.file, d.page);
     files.add(d.file = d.page);
     d.had.add(writePage(d.file));
     d.sees(d.file);
@@ -148,6 +154,7 @@ class _Run {
     d.sent = null;
     final isKnown = !d.had.add(writePage(file));
     final today = mergePage(base, d.page, file, _codecs, theirsTime: 7).page;
+    final guarded = d.guard.merge(base, d.page, file, _codecs, theirsTime: 7).page;
     log.add('${d.name}: ${show(d.page)}\n   takes ${show(file)}');
     if (d.older) {
       d
@@ -162,7 +169,7 @@ class _Run {
     final m = closed
         ? line.repair(file, _codecs, fileTime: 7)!
         : line.merge(base, d.page, file, _codecs, theirsTime: 7);
-    log.add('   => ${show(m.page)}\n   today ${show(today)}');
+    log.add('   => ${show(m.page)}\n   today ${show(today)}\n   guarded ${show(guarded)}');
     if (m.lost case final why?) bad(why);
     final known = {
       for (final MapEntry(:key, :value) in (line.toJson()!['boxes']! as Map<String, Object?>).entries)
@@ -208,14 +215,15 @@ class _Run {
     line.took(m, at: clock * minute, written: closed);
     final page = _tokens(writePage(m.page));
 
-    // Text that today's merge shows isn't only in the line: not what was on screen,
+    // Text that today's merge shows, or the guard before PageLine, isn't only in the line: not what was on screen,
     // nor what the file has that isn't known here as older.
     final fresh = {
       ..._tokens(writePage(d.page)),
       for (final n in file.nodes.cast<BoxRecord>())
         if (!known.contains('${n.id} ${n.rev}')) ..._tokens(n.toRaw().text),
     };
-    final hidden = _tokens(writePage(today)).intersection(fresh).difference(page).difference(everDropped);
+    final hidden = {..._tokens(writePage(today)), ..._tokens(writePage(guarded))}
+        .intersection(fresh).difference(page).difference(everDropped);
     if (hidden.isNotEmpty) bad('$hidden is only in the line');
 
     // No text is in no place.
@@ -251,7 +259,9 @@ class _Run {
       ..file = file
       ..page = reread(m.page);
     if (!closed) return maybeSave(d);
-    if (m.differs) files.add(d.file = d.page);
+    if (!m.differs) return;
+    d.guard.saved(file, d.page);
+    files.add(d.file = d.page);
   }
 
   // Another program writes in the file of [d], or in one delivered before, and leaves
