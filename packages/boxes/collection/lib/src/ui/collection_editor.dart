@@ -9,7 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show RawJson;
+import 'package:noted_core/noted_core.dart' show Bounds, BoxRecord, RawJson, newId;
 
 import '../../collection_model.dart';
 import 'collection_module.dart';
@@ -658,7 +658,8 @@ final class CollectionEditor extends ChangeNotifier {
   }
 
   /// The box goes from the screen: an open draft is written once the frame is
-  /// over. When the box can't be written any more, [messenger] offers its text.
+  /// over. When the box can't be written any more, its text goes to a new box
+  /// below it, or where none can be made [messenger] offers it.
   void leave(ScaffoldMessengerState? messenger) {
     _hasLeft = true;
     final draft = _draft, canvas = this.canvas;
@@ -675,8 +676,38 @@ final class CollectionEditor extends ChangeNotifier {
         final outcome = draft.commit(commandsOn(now), typed, forced: true);
         if (outcome is! CollectionChanged || canvas.editBox(id, outcome.data, undo: outcome.undo) != null) return;
       }
-      if (typed != draft.startText && typed.isNotEmpty) _offerText(messenger, typed);
+      if (typed != draft.startText && typed.isNotEmpty && !_keepBeside(canvas, typed)) _offerText(messenger, typed);
     });
+  }
+
+  // Sync brought a box this version can't read, or not write, over the one with
+  // the open text: that box stays as it is, and the text goes to a "Recovered
+  // text" record of a new one below it. None beside a sealed box, whose text
+  // must not be written in the clear.
+  bool _keepBeside(CanvasController canvas, String typed) {
+    final codec = module.codec, box = canvas.page.node(boxId);
+    if (box is! BoxRecord || box.isSealed || box.typeId != codec.typeId) return false;
+    if (!canvas.modules.codecs.isEnabled(codec.typeId)) return false;
+    final text = CollectionField.of(CollectionFieldType.text, id: 'text', name: 'Text');
+    final empty = codec.create().withFields([
+      CollectionField.of(CollectionFieldType.text, id: 'name', name: 'Name'),
+      text,
+    ]);
+    final outcome = _commandsOn(empty).addRecovered(text.id, typed);
+    if (outcome is! CollectionChanged) return false;
+    final added = BoxRecord.create(
+      id: newId(),
+      typeId: codec.typeId,
+      dataVersion: codec.dataVersion,
+      bounds: Bounds(box.bounds.x, box.bounds.bottom + 16, newCollectionBoxSize.width, newCollectionBoxSize.height),
+      data: RawJson.encode(codec.encode(outcome.data)),
+      snapshotText: codec.snapshotText(outcome.data),
+      rev: newId(),
+      device: canvas.deviceName,
+    );
+    canvas.insertBox(added);
+    // Refused on a read-only page or for a disallowed type.
+    return canvas.page.node(added.id) != null;
   }
 
   @override
