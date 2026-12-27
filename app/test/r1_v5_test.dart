@@ -18,6 +18,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
 
 import 'support/page_reads.dart';
+import 'support/same_path.dart';
 import 'support/trouble_world.dart';
 
 void main() {
@@ -1374,6 +1375,7 @@ void main() {
     await nb.createPage();
     await nb.open(id);
     await until(() => nb.trouble.canDiscardKept, what: 'Discard kept changes');
+    await quiet(nb, id);
     final entry = w.recFiles().single;
     nb.questioner = (q, t) async {
       final json = jsonDecode(entry.readAsStringSync()) as Map<String, dynamic>;
@@ -1669,7 +1671,6 @@ void main() {
   );
 
   group('a page file that is not downloaded (R5.5)', () {
-    String slashes(String s) => s.replaceAll(r'\', '/');
     test('the save asks for the download, keeps the edit in recovery and says why; Retry lands it', () async {
       final nb = w.make();
       final asked = <String>[];
@@ -1705,7 +1706,7 @@ void main() {
       await nb.flush();
       expect(nb.trouble.kind, TroubleKind.failing);
       expect(nb.trouble.reason, 'the page file is still downloading');
-      expect(asked.map(slashes), contains(slashes(file.path)));
+      expect(asked.map(pathKey), contains(pathKey(file.path)));
       expect(nb.current!.readOnly, isFalse);
       expect(nb.currentId, id);
       expect((await nb.pendingRecovery()).entries, hasLength(1));
@@ -1734,7 +1735,7 @@ void main() {
       expect(reads, isEmpty, reason: 'nothing was read');
       expect(nb.trouble.kind, TroubleKind.failing);
       expect(nb.trouble.reason, 'the page file is still downloading');
-      expect(asked.map(slashes), contains(slashes(w.pageFile(id).path)));
+      expect(asked.map(pathKey), contains(pathKey(w.pageFile(id).path)));
       expect((await nb.pendingRecovery()).entries, hasLength(1));
       debugDatalessAbi = null;
       debugResetDataless();

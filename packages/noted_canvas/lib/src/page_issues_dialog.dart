@@ -13,6 +13,7 @@ import 'canvas_controller.dart';
 import 'noted_colors.dart';
 import 'noted_theme.dart';
 import 'page_ai_merge.dart';
+import 'typed_text_notice.dart';
 
 /// Formats [ms] (since the epoch) as local `YYYY-MM-DD HH:MM`.
 String formatConflictTime(int ms) {
@@ -46,6 +47,19 @@ enum IssueDialogEnd {
   silenced,
 }
 
+/// What [ConflictUnlock.unlock] found about the version about to be kept.
+enum ConflictUnlockResult {
+  /// A key that opens it is held, and its content is whole.
+  unlocked,
+
+  /// Cancelled or failed.
+  refused,
+
+  /// Its key opens, but its content is damaged: keeping it could drop the only
+  /// readable version.
+  damaged,
+}
+
 /// The host's unlock for an encrypted box, asked before one of its versions is
 /// kept (0020). Host-only: not part of the Box API.
 final class ConflictUnlock {
@@ -56,10 +70,11 @@ final class ConflictUnlock {
   final String? Function(BoxRecord? kept) blocker;
 
   /// Asks for the kept side's passphrase: [keepTheirs] is the other version,
-  /// else this device's. True once a key that opens the kept side is held, or
-  /// already was; false when cancelled or failed: nothing is then settled.
-  final Future<bool> Function(BoxRecord mine, BoxRecord? theirs, {required bool keepTheirs}) unlock;
+  /// else this device's. Only [ConflictUnlockResult.unlocked] settles a conflict
+  /// that drops a version.
+  final Future<ConflictUnlockResult> Function(BoxRecord mine, BoxRecord? theirs, {required bool keepTheirs}) unlock;
 }
+
 /// Shows the page's issues one after another (Next / Previous, "n of m"), or,
 /// with [onlyBox], just that box's (run 2026-11-01-04). Each issue has its
 /// explanation and its choices; each choice is one undo step.
@@ -224,6 +239,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     setState(() {
       _cancelAi();
       _note = null;
+      _damaged = null;
       _index = to;
     });
   }
@@ -236,6 +252,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     setState(() {
       _cancelAi();
       _note = null;
+      _damaged = null;
     });
     if (!_stillShown(issue, identity)) {
       setState(() => _note = _changedNote);
@@ -263,6 +280,17 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
 
   /// Shown under the buttons after an unlock whose box changed meanwhile.
   String? _note;
+
+  /// The choice refused because the version to keep is damaged, shown while the
+  /// box and the issue are the ones it was found on.
+  ({PageIssue issue, BoxIdentity identity, bool keepTheirs})? _damaged;
+
+  String? _damagedNote(BoxRecord box, PageIssue issue) {
+    final d = _damaged;
+    if (d == null || d.issue != issue || !d.identity.matches(box)) return null;
+    return '${d.keepTheirs ? 'The other version' : 'This version'} is damaged. Both versions are kept. '
+        '${issue.otherPlaceable ? 'Place both to settle this.' : 'If you need neither, delete the box from the page.'}';
+  }
 
   void _keepOne({
     required bool gated,
@@ -297,8 +325,8 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
   bool _disallows(BoxRecord b) => widget.disallowedTypes.contains(b.typeId) || _c.disallowedTypes.contains(b.typeId);
 
   /// Settles an encrypted box by keeping one version, only after the kept
-  /// side unlocks. A cancelled or failed unlock, or a box that changed
-  /// meanwhile, changes nothing.
+  /// side unlocks. A cancelled or failed unlock, a damaged version kept over
+  /// another, or a box that changed meanwhile, changes nothing.
   Future<void> _keepEncrypted(
     PageIssue issue,
     BoxRecord box,
@@ -314,17 +342,24 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     setState(() {
       _unlocking = true;
       _note = null;
+      _damaged = null;
       _cancelAi();
     });
-    var ok = false;
+    var result = ConflictUnlockResult.refused;
     try {
-      ok = await gate.unlock(box, other is BoxRecord ? other : null, keepTheirs: keepTheirs);
+      result = await gate.unlock(box, other is BoxRecord ? other : null, keepTheirs: keepTheirs);
     } catch (_) {
-      ok = false;
+      result = ConflictUnlockResult.refused;
     } finally {
       if (mounted) setState(() => _unlocking = false);
     }
-    if (!ok || !mounted || _closing || _c.readOnly) return;
+    if (result == ConflictUnlockResult.refused || !mounted || _closing || _c.readOnly) return;
+    // Keeping the box against a deletion drops no version.
+    final drops = !(issue.conflict?.deleted ?? false);
+    if (result == ConflictUnlockResult.damaged && drops && _stillShown(issue, identity)) {
+      setState(() => _damaged = (issue: issue, identity: identity, keepTheirs: keepTheirs));
+      return;
+    }
     // Only the box and issue that were unlocked for are settled (_resolve).
     _resolve(issue, identity, action);
   }
@@ -452,7 +487,12 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
           ),
           content: SizedBox(
             width: (showProposal ? 900.0 : 640.0).clamp(280.0, width < 280 ? 280.0 : width),
-            child: SingleChildScrollView(child: _body(context, box, issue, showProposal)),
+            // What a choice couldn't do is said above the buttons, never scrolled away.
+            child: DialogBodyWithNotice(
+              notice: _note ?? _damagedNote(box, issue),
+              noticeKey: const ValueKey('conflict-keep-note'),
+              child: _body(context, box, issue, showProposal),
+            ),
           ),
           actions: [
             TextButton(
@@ -598,6 +638,9 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               : deleted
               ? '${otherName ?? 'The other side'} deleted this box while it was '
                     'edited here. ${canDelete ? 'Keep it, or delete it too.' : 'Keep it to settle this record.'}'
+              : !placeable
+              ? 'This box was changed on both sides. The other version isn’t a Noted box, '
+                    'so it can’t be shown, merged or placed here.'
               : encrypted
               ? 'Both versions are encrypted, so they can’t be shown or merged here. '
                     'Place both to compare them unlocked, then delete the one you don’t want.'
@@ -803,14 +846,6 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               _settleBlocked,
               key: const ValueKey('conflict-settle-blocked'),
               style: theme.textTheme.bodySmall,
-            ),
-          ),
-        if (_note != null)
-          Padding(
-            padding: EdgeInsets.only(top: metrics.space2),
-            child: Semantics(
-              liveRegion: true,
-              child: Text(_note!, key: const ValueKey('conflict-keep-note'), style: theme.textTheme.bodySmall),
             ),
           ),
         if (blockedReason != null)

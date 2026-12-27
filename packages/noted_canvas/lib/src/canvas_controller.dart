@@ -4,12 +4,13 @@
 
 import 'dart:async' show scheduleMicrotask;
 import 'dart:collection' show UnmodifiableListView;
-import 'dart:ui' show Rect;
+import 'dart:ui' show AppLifecycleState, Rect;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:noted_core/noted_core.dart';
 
+import 'commit_over.dart';
 import 'editor_focus_hold.dart';
 import 'file_taker.dart';
 import 'editor_history.dart';
@@ -206,10 +207,10 @@ class CanvasController extends ChangeNotifier {
       _gestureId = null;
       _gestureStart = null;
       _closeGestureMark();
-      _closeToolMark(); // _toolSessions is left as it is
       _multi.clear();
     }
-    _notify();
+    _notify(); // the canvas ends a running tool here, which can still record its step
+    if (value) _closeToolMark(); // _toolSessions is left as it is
   }
 
   bool? _readOnlyNext;
@@ -356,6 +357,60 @@ class CanvasController extends ChangeNotifier {
   /// The box whose editor has keyboard focus.
   String? get editingId => _editingId;
 
+  // Each box with private text here, and what its own Lock button runs.
+  final Map<String, VoidCallback?> _privateBoxes = {};
+  final Set<String> _openedPrivateBoxes = {};
+  final ValueNotifier<int> _privateBoxChanges = ValueNotifier(0);
+
+  /// Tells that [openedPrivateBoxes] may have changed, in a build too: a listener
+  /// waits for the end of the frame. Host only.
+  Listenable get privateBoxChanges => _privateBoxChanges;
+
+  void _privateBoxesChanged() {
+    if (!_disposed) _privateBoxChanges.value++;
+  }
+
+  /// The boxes with private text (unlocked encrypted boxes) that the user is
+  /// working in: clicked or edited since they were unlocked, with no click
+  /// elsewhere after it. Only a lock ([privateBoxLocked]) and a click outside a box
+  /// ([leavePrivateBoxes]) end it: no key, tool or other box does, and a box that
+  /// comes back (an undo) is still opened. In memory only. Ink that starts in one
+  /// would be stored readable, so the canvas refuses it (0024). Host only.
+  Set<String> get openedPrivateBoxes => _openedPrivateBoxes.where(_privateBoxes.containsKey).toSet();
+
+  /// A module tells whether box [id] shows private text here. Only
+  /// [privateBoxChanges] tells of it, so it may be called in a build. [lock] is what
+  /// the box's own Lock button runs. Host only.
+  void setPrivateBox(String id, {required bool isPrivate, VoidCallback? lock}) {
+    if (isPrivate) {
+      _privateBoxes[id] = lock;
+    } else {
+      _privateBoxes.remove(id);
+    }
+    _privateBoxesChanged();
+  }
+
+  /// Box [id] was locked, not only taken off the screen. Host only.
+  void privateBoxLocked(String id) {
+    if (_openedPrivateBoxes.remove(id)) _privateBoxesChanged();
+  }
+
+  /// Presses the Lock button of box [id]: nothing if the box is locked or gone.
+  /// Host only.
+  void lockPrivateBox(String id) => _privateBoxes[id]?.call();
+
+  /// The user clicked into box [id]: nothing if it has no private text. Host only.
+  void openPrivateBox(String id) {
+    if (_privateBoxes.containsKey(id)) _openedPrivateBoxes.add(id);
+  }
+
+  /// The user clicked where only [except] are. A box that still has the caret isn't
+  /// left. Host only.
+  void leavePrivateBoxes({required Set<String> except}) {
+    _openedPrivateBoxes.removeWhere((id) => !except.contains(id) && id != _editingId);
+    _privateBoxesChanged();
+  }
+
   /// A box being dragged or resized. Page bounds don't change until the
   /// gesture ends (0016).
   bool get isInteracting => _gestureId != null || _toolSessions > 0;
@@ -424,6 +479,7 @@ class CanvasController extends ChangeNotifier {
       if (id != _focusViewId) _focusViewId = null;
       _editingId = id;
       _selectedId = id;
+      openPrivateBox(id);
       _multi.clear();
       _notify();
       return;
@@ -449,19 +505,298 @@ class CanvasController extends ChangeNotifier {
   /// Saves new content for box [id] through its codec. Returns the updated
   /// record, or null if the box is gone, sealed or saved at a newer data
   /// version than its codec reads (nothing changes).
-  BoxRecord? commit(String id, Object? data) {
+  ///
+  /// A box that an outside change took off the page in this frame is put back
+  /// with [data], flagged as an edit against a deletion ([applyExternal]).
+  ///
+  /// An edit ends Redo of the steps on the box's content. [isEdit] false: what the
+  /// box says stays the same (the text file's save). A module that commits through
+  /// its box context tells of it with [committedView].
+  BoxRecord? commit(String id, Object? data, {bool isEdit = true}) {
+    _lastCommit = null;
     if (_readOnly) return null;
     final box = _page.node(id);
+    if (box == null) return _commitRemoved(id, data);
     if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null || box.dataVersion > codec.dataVersion) return null;
     final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
     _boxes?.handOver(next, codec, data);
+    _replacedOutside.remove(id);
+    moduleEditsOf(this)[id] = next;
+    if (isEdit && next.data != box.data) {
+      _history.endRedo(id);
+    } else {
+      _history.keptRedo();
+      if (!isEdit) _history.reworked(box, next);
+    }
+    _lastCommit = (was: box, now: next);
     _page = _page.replaceNode(next);
     _boxes?.changedHere();
     _tellChanged();
     return next;
+  }
+
+  // Null once its module has told what it was.
+  ({BoxRecord was, BoxRecord now})? _lastCommit;
+
+  /// For a module, right after a commit of box [id] that was no edit of its content
+  /// (the view it shows, a zoom, a measurement): Redo stays as it was. [show] makes
+  /// the same change in other data of the box, so a redo doesn't bring the old view
+  /// back.
+  void committedView(String id, {Object? Function(Object? data)? show}) {
+    final last = _lastCommit;
+    _lastCommit = null;
+    if (last == null || !identical(last.now, _page.node(id))) return;
+    _history
+      ..resumeRedo()
+      ..reworked(last.was, last.now);
+    if (show != null) _history.reshown(id, (box) => _shownAs(box, last.now, show));
+  }
+
+  BoxRecord _shownAs(BoxRecord box, BoxRecord now, Object? Function(Object? data) show) {
+    if (box.isSealed || box.typeId != now.typeId || _blocked.contains(box.typeId)) return box;
+    final live = modules.codecs.resolve(box);
+    if (live is! LiveBox) return box;
+    final next = commitBox(box, live.codec, show(live.data));
+    return next.data == box.data ? box : next;
+  }
+
+  /// For a module with an undo history of its own (the note), after each of its
+  /// commits: whether that commit was made before the module was built with an
+  /// outside change of box [id]. Then one undo step gives the other version back
+  /// exactly, as after an [editBox], and the module drops its own steps, which were
+  /// made before that change. The step isn't undone over anything typed since: a
+  /// later commit that is no edit (a measurement) is told with [isEdit] false.
+  bool recordEditOver(String id, {bool isEdit = true}) {
+    final over = editsOverOf(this)[id];
+    final now = _page.node(id);
+    if (over == null || now is! BoxRecord || now.isSealed || !over.isOpen) {
+      if (!isEdit) committedView(id);
+      _lastCommit = null;
+      return false;
+    }
+    _lastCommit = null;
+    over.result = now;
+    final step = over.step;
+    if (step != null) _history.forget(step);
+    // Refused once a version was recorded in between, which it would drop.
+    final left = over.hasMoreVersions ? now.withoutConflicts() : now;
+    _history.record(over.step = PageChange.replaced(over.theirs, over: left, same: _isSameVersion));
+    return true;
+  }
+
+  // Whether two versions of a box say the same, recorded versions included. Its
+  // settings are never an undo step (0239), nor is where it is.
+  bool _isSameVersion(BoxRecord a, BoxRecord b) {
+    if (a.typeId != b.typeId || a.isSealed != b.isSealed || a.noted['conflicts']?.text != b.noted['conflicts']?.text) return false;
+    bool sameData(BoxRecord x) => x.data == b.data || jsonSame(x.data?.decode(), b.data?.decode());
+    if (sameData(a)) return true;
+    final grafted = _history.settings?.graft(a, b);
+    return grafted != null && sameData(grafted);
+  }
+
+  // [page] is about to replace the page. A box typed in over an outside change
+  // that its module isn't built with yet: what changed around its content since is
+  // the other device's too, so an undo gives it back with that.
+  void _noteAroundEdits(NotedPage page) {
+    editsOverOf(this).forEach((id, over) {
+      final was = _page.node(id), next = page.node(id);
+      if (!over.isOpen || was is! BoxRecord || next is! BoxRecord || identical(was, next)) return;
+      if (was.data != next.data) return; // the next key is typed over this one
+      if (was.noted['conflicts']?.text != next.noted['conflicts']?.text) over.hasMoreVersions = true;
+      if (was.bounds != next.bounds || was.fixedHeight != next.fixedHeight) {
+        over.theirs = over.theirs.withBounds(next.bounds).withFixedHeight(next.fixedHeight);
+      }
+      if (was.rawLayout != next.rawLayout) over.theirs = over.theirs.withRawLayout(next.rawLayout);
+      if (was.rawLabel != next.rawLabel && !over.theirs.isSealed) over.theirs = over.theirs.withRawLabel(next.rawLabel);
+    });
+  }
+
+  // The boxes [applyExternal] took off the page, each with the page that had it,
+  // until the frame that stops showing them ends, or the app is hidden. A module
+  // still on screen until then can commit what was typed. A box deleted here is
+  // never among them.
+  final Map<String, NotedPage> _removedOutside = {};
+
+  static bool get _isAppHidden => switch (SchedulerBinding.instance.lifecycleState) {
+    AppLifecycleState.hidden || AppLifecycleState.paused || AppLifecycleState.detached => true,
+    AppLifecycleState.resumed || AppLifecycleState.inactive || null => false,
+  };
+
+  void _noteRemoved(NotedPage before, NotedPage after) {
+    if (!hasListeners) return; // no canvas shows the page
+    final gone = [
+      for (final n in before.nodes)
+        if (n is BoxRecord && after.node(n.id) == null) n.id,
+    ];
+    // Hidden: nobody types, and the open drafts were committed.
+    if (gone.isEmpty || _isAppHidden) return;
+    for (final id in gone) {
+      _removedOutside[id] = before;
+    }
+    void forget(Duration _) {
+      for (final id in gone) {
+        if (identical(_removedOutside[id], before)) _removedOutside.remove(id);
+      }
+    }
+
+    final binding = SchedulerBinding.instance;
+    // Called during a build, the canvas may drop the box only in the next frame.
+    if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      binding.addPostFrameCallback((_) => binding.addPostFrameCallback(forget));
+    } else {
+      binding.addPostFrameCallback(forget);
+    }
+  }
+
+  // The versions of a box replaced other than by its module in this frame, oldest
+  // first, for an [editBox] made from one of them. The module's next build, in the
+  // frame, hands it the new one.
+  final Map<String, List<BoxRecord>> _replacedOutside = {};
+
+  /// How many versions of replaced boxes are remembered.
+  @visibleForTesting
+  int get debugReplacedVersions => _replacedOutside.values.fold(0, (sum, was) => sum + was.length);
+
+  void _noteReplaced(NotedPage before, NotedPage after) {
+    if (!hasListeners) return; // no canvas shows the page
+    final noted = <String, List<BoxRecord>>{};
+    for (final n in before.nodes) {
+      if (n is! BoxRecord || n.isSealed) continue;
+      final now = after.node(n.id);
+      if (identical(now, n) || now is! BoxRecord) continue;
+      if (!now.isSealed && now.typeId == n.typeId && now.dataVersion == n.dataVersion && now.data == n.data) continue;
+      // Hidden, no frame ends the memory: the first version, which the module
+      // still shows, is enough.
+      if (_isAppHidden && _replacedOutside.containsKey(n.id)) continue;
+      noted[n.id] = (_replacedOutside[n.id] ??= [])..add(n);
+    }
+    // A box that is back may have been deleted here in this frame: its module, still
+    // on screen, shows a version no page holds now ([_madeFrom]).
+    for (final n in after.nodes) {
+      if (n is! BoxRecord || n.isSealed || before.node(n.id) != null) continue;
+      if (_isAppHidden && _replacedOutside.containsKey(n.id)) continue;
+      noted[n.id] = (_replacedOutside[n.id] ??= [])..add(n);
+    }
+    if (noted.isEmpty) return;
+    void forget(Duration _) => scheduleMicrotask(() {
+      // Not while the callbacks after this frame run: a view it took away writes
+      // its open editor's text in one.
+      noted.forEach((id, was) {
+        if (identical(_replacedOutside[id], was)) _replacedOutside.remove(id);
+      });
+    });
+
+    final binding = SchedulerBinding.instance;
+    if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      binding.addPostFrameCallback((_) => binding.addPostFrameCallback(forget));
+    } else {
+      binding.addPostFrameCallback(forget);
+    }
+  }
+
+  // The version of a box replaced in this frame that [data] was made from, or
+  // null when it was made from [now], the box as it is: [undo] tells what [data]
+  // was before. When that is none of [_replacedOutside] (an undo came between), it
+  // is a version made of it, so that [data] is never written over [now].
+  BoxRecord? _madeFrom(BoxRecord now, Object? data, BoxEdit? undo) {
+    final was = _replacedOutside[now.id];
+    if (was == null || undo == null) return null;
+    Object? before;
+    var isKnown = true;
+    try {
+      before = undo.apply(data).$1;
+    } on Object {
+      isKnown = false;
+    }
+    bool holds(BoxRecord r, Object? data) {
+      if (_disallowed.contains(r.typeId)) return false;
+      final live = modules.codecs.resolve(r);
+      if (live is! LiveBox) return false;
+      try {
+        return jsonSame(live.codec.encode(data), live.codec.encode(live.data));
+      } on Object {
+        return false; // another module's data
+      }
+    }
+
+    if (isKnown) {
+      if (!now.isSealed && holds(now, before)) return null;
+      final from = was.reversed.where((r) => holds(r, before)).firstOrNull;
+      if (from != null) return from;
+    }
+    if (!now.isSealed && holds(now, data)) return null;
+    for (final r in was.reversed) {
+      final codec = modules.codecs.codecFor(r.typeId);
+      if (codec == null || r.dataVersion > codec.dataVersion || _disallowed.contains(r.typeId)) continue;
+      try {
+        codec.encode(data);
+        return commitBox(r, codec, isKnown ? before : codec.create());
+      } on Object {
+        continue; // another module's data
+      }
+    }
+    return null;
+  }
+
+  // [editBox] with [data] made from [base], which box [id] no longer holds.
+  BoxRecord? _editOver(String id, BoxRecord base, Object? data, {Bounds? bounds, BoxEdit? undo}) {
+    final codec = modules.codecs.codecFor(base.typeId)!;
+    final now = _clock();
+    var mine = commitBox(base, codec, data, device: deviceName, at: _stampTime);
+    if (bounds != null) mine = mine.withBounds(bounds);
+    final page = _page;
+    final copy = commitOver(this, base, mine, codec, now: now);
+    moduleEditsOf(this)[id] = mine;
+    // The caller's next edit may be made from this one. The same list, which the
+    // end of the frame forgets.
+    _replacedOutside[id]!
+      ..clear()
+      ..add(mine);
+    final live = _page.node(id);
+    if (live is! BoxRecord) return null;
+    if (undo != null && !identical(_page, page) && !live.isSealed && live.typeId == mine.typeId) {
+      // Undo takes back this edit only: the box is as the other change left it, or
+      // the copy placed beside it is gone.
+      _history.record(copy == null ? PageChange.replaced(page.node(id)!) : PageChange.added(copy.id));
+      _notify();
+    }
+    return live;
+  }
+
+  // Puts box [id], which an outside change removed, back with the edit [data]:
+  // merged as an edit here against a deletion there (0020, 0051). Null, with
+  // nothing changed, when it wasn't removed so, can't be written here, or [data]
+  // is what it held.
+  BoxRecord? _commitRemoved(String id, Object? data, {Bounds? bounds, BoxEdit? undo}) {
+    final before = _removedOutside[id];
+    final box = before?.node(id);
+    if (before == null || box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
+    final codec = modules.codecs.codecFor(box.typeId);
+    final live = modules.codecs.resolve(box);
+    if (codec == null || live is! LiveBox) return null;
+    var next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
+    // The stored text may be written another way than the codec writes it.
+    if (next.data == box.data || next.data == commitBox(box, codec, live.data).data) return null;
+    if (bounds != null) next = next.withBounds(bounds);
+    final edited = before.replaceNode(next);
+    final merged = _withRecordsOf(
+      {id},
+      before,
+      edited,
+      _page,
+      mergePage(before, edited, _page, modules.codecs, theirsTime: _clock(), markLanded: false).page,
+    );
+    _removedOutside.remove(id);
+    commitMerged(merged);
+    if (undo != null) {
+      _history.record(PageChange.content(id, undo, boundsBefore: bounds == null ? null : box.bounds));
+      _notify();
+    }
+    final back = _page.node(id);
+    return back is BoxRecord ? back : null;
   }
 
   /// A module asks for new bounds, for example to grow with its content.
@@ -651,6 +986,7 @@ class CanvasController extends ChangeNotifier {
   void addEditorCommit(VoidCallback commit, {String? boxId}) {
     if (_editorCommits.containsKey(commit)) return;
     _editorCommits[commit] = boxId;
+    _openedMeanwhile?.add(commit);
     if (_editorCommits.length == 1) _notify();
   }
 
@@ -715,7 +1051,12 @@ class CanvasController extends ChangeNotifier {
   /// it before it captures the page for saving and closes the page (a
   /// keyboard page switch, a close, an exit), so a draft typed and not yet
   /// submitted isn't lost with the view.
-  void commitOpenEditors() => _runCommits(List.of(_editorCommits.keys));
+  void commitOpenEditors() {
+    _runCommits(List.of(_editorCommits.keys));
+    // The app was hidden, which commits the drafts first: nothing typed before it
+    // is left, and no frame would end the memory until it is shown again.
+    if (_removedOutside.isNotEmpty && _isAppHidden) _removedOutside.clear();
+  }
 
   /// The same for the editors of box [id] only (host only): called before a
   /// step that replaces or removes the box, so what was typed is the step
@@ -729,17 +1070,30 @@ class CanvasController extends ChangeNotifier {
       if (boxes.contains(id ?? _focusViewId)) commit,
   ]);
 
+  // Registered while [_runCommits] runs.
+  Set<VoidCallback>? _openedMeanwhile;
+
   void _runCommits(List<VoidCallback> commits) {
     if (_disposed || _readOnly) return;
-    for (final c in commits) {
-      // One module's throwing commit loses only its own draft; it never stops
-      // the others, nor the page switch or exit that asked.
-      try {
-        c();
-      } on Object catch (e) {
-        debugPrint('Editor commit failed: ${e.runtimeType}');
+    void run(Iterable<VoidCallback> commits) {
+      for (final c in commits) {
+        // One module's throwing commit loses only its own draft; it never stops
+        // the others, nor the page switch or exit that asked.
+        try {
+          c();
+        } on Object catch (e) {
+          debugPrint('Editor commit failed: ${e.runtimeType}');
+        }
       }
     }
+
+    final outer = _openedMeanwhile;
+    final opened = _openedMeanwhile = {};
+    run(commits);
+    _openedMeanwhile = outer;
+    // A draft put in an editor (a formula from its dialog) begins an editing
+    // session there: that ends too.
+    run([...opened.where(_editorCommits.containsKey)]);
   }
 
   /// Host only. Where [insertBox] puts a box: the canvas showing this page moves
@@ -827,16 +1181,24 @@ class CanvasController extends ChangeNotifier {
   /// content. Returns the updated record, or null if the box is gone, sealed
   /// or saved at a newer data version than its codec reads (nothing changes,
   /// no undo step).
+  /// A box an outside change removed in this frame is put back, as in [commit].
+  /// One it replaced or sealed in this frame is merged with [data] when that was
+  /// made from the box as it was, which [undo] shows: the record returned then
+  /// holds other data than [data].
   BoxRecord? editBox(String id, Object? data, {Bounds? bounds, BoxEdit? undo}) {
     if (_readOnly) return null;
     final box = _page.node(id);
-    if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
+    if (box == null) return _commitRemoved(id, data, bounds: bounds, undo: undo);
+    if (box is! BoxRecord || _disallowed.contains(box.typeId)) return null;
+    final base = _madeFrom(box, data, undo);
+    if (base != null) return _editOver(id, base, data, bounds: bounds, undo: undo);
+    if (box.isSealed) return null;
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null || box.dataVersion > codec.dataVersion) return null;
     var next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
     if (bounds != null) next = next.withBounds(bounds);
-    if (undo != null) {
+    if (undo != null && !_shutting.contains(id)) {
       _history.record(
         PageChange.content(
           id,
@@ -846,6 +1208,7 @@ class CanvasController extends ChangeNotifier {
       );
     }
     _boxes?.handOver(next, codec, data);
+    moduleEditsOf(this)[id] = next;
     _set(_page.replaceNode(next));
     return next;
   }
@@ -854,8 +1217,8 @@ class CanvasController extends ChangeNotifier {
   /// step, for example when their attachments are embedded or moved to the
   /// folder. Boxes that are gone, sealed or of a newer data version than their
   /// codec reads are skipped. Returns how many
-  /// changed.
-  int replaceBoxData(Map<String, Object?> dataById) {
+  /// changed. [keepStored]: as in [commitBox].
+  int replaceBoxData(Map<String, Object?> dataById, {bool keepStored = false}) {
     if (_readOnly) return 0;
     var page = _page;
     final before = <PageChange>[];
@@ -867,7 +1230,7 @@ class CanvasController extends ChangeNotifier {
       // A record from a newer data version stays byte for byte (invariant 2).
       if (box.dataVersion > codec.dataVersion) return;
       before.add(PageChange.replaced(box));
-      final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
+      final next = commitBox(box, codec, data, device: deviceName, at: _stampTime, keepStored: keepStored);
       page = page.replaceNode(next);
       _boxes?.handOver(next, codec, data);
       _mayShrink.add(id);
@@ -878,6 +1241,8 @@ class CanvasController extends ChangeNotifier {
           ? before.single
           : PageChange.group(before, independent: true),
     );
+    // The writer is seldom the box's module, which may not be built with it yet.
+    _noteReplaced(_page, page);
     _set(page);
     return before.length;
   }
@@ -895,9 +1260,32 @@ class CanvasController extends ChangeNotifier {
     _history.record(PageChange.replaced(box));
     _mayShrink.add(record.id);
     final page = _page.replaceNode(record);
+    _noteReplaced(_page, page);
     final shown = _reflowed(page);
     _page = shown;
     if (!identical(shown, page)) _tellChanged();
+    _notify();
+    return true;
+  }
+
+  /// Puts [boxes], as the page file holds them after a save embedded their
+  /// files again, in place of the boxes with their ids. Host only. Not an undo
+  /// step, and no step goes stale: it is this window's own unrecorded change, as
+  /// [commit] is (0204). An [editBox] of the same frame, made from the box
+  /// before, is written over it with no conflict: the next save embeds the file
+  /// again. Nothing is left to save, so [onChanged] is not called.
+  /// False when nothing was applied: a read-only page, or no such box.
+  bool putRepairedBoxes(Iterable<BoxRecord> boxes) {
+    if (_readOnly || _disposed) return false;
+    var page = _page;
+    for (final b in boxes) {
+      final now = page.node(b.id);
+      if (now is! BoxRecord || now.isSealed || b.isSealed) continue;
+      page = page.replaceNode(b);
+      _mayShrink.add(b.id);
+    }
+    if (identical(page, _page)) return false;
+    _page = page;
     _notify();
     return true;
   }
@@ -921,8 +1309,22 @@ class CanvasController extends ChangeNotifier {
     final next = commitBox(box, live.codec, data, device: deviceName, at: _stampTime);
     final page = _page.replaceNode(next);
     _history.changedElsewhere(_page, page);
+    _noteReplaced(_page, page);
     _set(page);
     return next;
+  }
+
+  /// The settings of box [id], which was deleted here, become [change] of what
+  /// they are when an undo brings it back. Not an undo step, and the page stays
+  /// as it is. Host only (see [commitBoxSettings]).
+  void changeRemovedBoxSettings(String id, Object? Function(Object? settings) change) {
+    _history.changeRemoved(id, (box) {
+      if (box.isSealed) return null;
+      final live = modules.codecs.resolve(box);
+      if (live is! LiveBox) return null;
+      final data = live.codec.withBoxSettings(live.data, change(live.codec.boxSettings(live.data)));
+      return data == null ? null : commitBox(box, live.codec, data, device: deviceName, at: _stampTime);
+    });
   }
 
   /// The decoded settings of box [id] as stored (null: none), or null when the
@@ -939,9 +1341,10 @@ class CanvasController extends ChangeNotifier {
   ///
   /// Inside a tool session the change's "before" was captured earlier, so it
   /// is recorded stale if an outside change altered what it expects since the
-  /// session began.
+  /// session began. A session that ends because the page turned read-only can
+  /// record what it had already changed.
   void recordChange(PageChange change) {
-    if (!_readOnly) _history.record(change, since: _toolMark);
+    if (!_readOnly || _toolMark != null) _history.record(change, since: _toolMark);
   }
 
   /// A tool is about to start (host only: the canvas calls it before
@@ -981,11 +1384,15 @@ class CanvasController extends ChangeNotifier {
   bool canDelete(String id) {
     if (_disposed || _readOnly) return false;
     final box = _page.node(id);
-    return box is BoxRecord && modules.codecs.codecFor(box.typeId) != null;
+    if (box is! BoxRecord) return false;
+    final codec = modules.codecs.codecFor(box.typeId);
+    if (codec == null) return false;
+    return box.dataVersion <= codec.dataVersion || _disallowed.contains(box.typeId);
   }
 
   /// Deletes box [id]. Only boxes this device can run can be deleted;
-  /// unsupported and foreign nodes are left alone (0035).
+  /// unsupported ones (saved at a newer data version too) and foreign nodes are
+  /// left alone (0035), except one of a type the page disallows (0166).
   ///
   /// Undo puts the box back as it is now, or as [undoTo] if given: a tool
   /// that emptied a box before deleting it passes the box as it was before,
@@ -1008,19 +1415,56 @@ class CanvasController extends ChangeNotifier {
     );
     if (_selectedId == id) _selectedId = null;
     if (_editingId == id) _editingId = null;
+    _removedOutside.remove(id);
     _set(_page.removeNode(id));
+  }
+
+  /// Deletes the boxes [undoTo] names, each as [delete] with that `undoTo`, and
+  /// records it with [also], changes of the same tool session that are already
+  /// applied, as one undo step whose parts are independent (0204). A box that
+  /// [canDelete] refuses is left alone. Only a tool session calls it.
+  void deleteBoxes(Map<String, BoxRecord> undoTo, {List<PageChange> also = const []}) {
+    assert(undoTo.isEmpty || _toolMark != null, 'deleteBoxes is for a tool session');
+    // The topmost first, so each box's place is the one it had among them all,
+    // also when a part is refused later.
+    final gone = [
+      for (final n in _page.nodes.reversed)
+        if (undoTo.containsKey(n.id) && canDelete(n.id)) n.id,
+    ];
+    final changes = [
+      ...also,
+      for (final id in gone) PageChange.removed(undoTo[id]!, _page.indexOf(id)),
+    ];
+    if (changes.isEmpty) return;
+    recordChange(PageChange.group(changes, independent: true));
+    if (gone.isEmpty) return;
+    var page = _page;
+    for (final id in gone) {
+      if (_selectedId == id) _selectedId = null;
+      if (_editingId == id) _editingId = null;
+      _removedOutside.remove(id);
+      page = page.removeNode(id);
+    }
+    _set(page);
   }
 
   /// Undoes the last step. Open editors commit first ([commitOpenEditors]),
   /// so a draft or editing session still open becomes the step that is
   /// undone.
-  void undo() {
+  ///
+  /// [redone], from a module with an undo history of its own whose steps are all
+  /// undone: its box as it was before that. Redo gives it back after this step.
+  void undo({BoxRecord? redone}) {
     if (_readOnly) return;
     commitOpenEditors();
-    _applyStep(
-      _history.undo(_page, modules.codecs, blockedTypes: _blocked),
-      redo: false,
-    );
+    final now = redone == null ? null : _page.node(redone.id);
+    final after = now is BoxRecord && !_isSameVersion(now, redone!)
+        ? PageChange.replaced(redone, over: now, same: _isSameVersion)
+        : null;
+    if (after != null) _history.keepRedo(after);
+    final step = _history.undo(_page, modules.codecs, blockedTypes: _blocked);
+    if (after != null && step.page == null) _history.dropRedo(after);
+    _applyStep(step, redo: false);
   }
 
   void redo() {
@@ -1045,6 +1489,8 @@ class CanvasController extends ChangeNotifier {
       // change is seen.
       final shown = _focusViewId;
       if (shown != null && identical(_page.node(shown), next.node(shown))) _focusViewId = null;
+      // A key typed before the next build is made from the box as it was.
+      _noteReplaced(_page, next);
       _set(next);
     } else if (step.isChangedElsewhere) {
       // The stacks changed (Undo or Redo may now be off): listeners, no save.
@@ -1087,12 +1533,16 @@ class CanvasController extends ChangeNotifier {
   /// When [page] no longer has a box in which an editor holds a draft
   /// ([addEditorCommit] with its id, or the box in Focus view), the draft is
   /// committed first and merged with [page], so the box is kept with what was
-  /// typed and flagged (0020).
+  /// typed and flagged (0020). What a module commits to a box that is gone from
+  /// [page] before the next frame ends is kept the same way ([commit]). A draft
+  /// in a box that [page] has sealed, of another type or at a newer data version
+  /// than its codec reads is committed too, and recorded with it (0051): its
+  /// editor could write nothing after.
   void applyExternal(NotedPage page, {bool save = true}) {
     if (_disposed) return;
-    final kept = _withDrafts(page);
-    if (kept != null) {
-      page = kept;
+    final (:kept, :shut) = _withDrafts(page);
+    if (kept != null || shut.isNotEmpty) {
+      page = kept ?? page;
       save = true;
       // The notebook marks the page's tab from the page it passed in, right
       // after this call: told again after it, it reads the mark from this one.
@@ -1101,7 +1551,10 @@ class CanvasController extends ChangeNotifier {
       });
     }
     _history.changedElsewhere(_page, page);
+    _noteAroundEdits(page);
     _noteTakenIn(_page, page);
+    _noteRemoved(_page, page);
+    _noteReplaced(_page, page);
     final shown = _reflowed(page);
     // The reflow moved something the file doesn't have: it is saved too.
     save = save || !identical(shown, page);
@@ -1113,39 +1566,91 @@ class CanvasController extends ChangeNotifier {
       _editingId = null;
     }
     _pruneMulti();
+    for (final (:base, :mine) in shut) {
+      commitOver(this, base, mine, modules.codecs.codecFor(base.typeId)!, now: _clock());
+    }
     if (save && !_readOnly) _tellChanged();
     _notify();
   }
 
-  // [page] merged with the drafts open in the boxes it deletes; null when there
-  // is nothing to keep.
-  NotedPage? _withDrafts(NotedPage page) {
-    if (_readOnly || !hasOpenEditorCommits) return null;
-    final gone = {
-      for (final id in _draftBoxes)
-        if (_page.node(id) != null && page.node(id) == null) id,
-    };
-    if (gone.isEmpty) return null;
+  // Commits the drafts open in the boxes [page] deletes or shuts to their
+  // editors. `kept` is [page] merged with those of the deleted ones, null when
+  // there is nothing to keep; `shut` are the others that a draft changed, each
+  // before and after it.
+  ({NotedPage? kept, List<({BoxRecord base, BoxRecord mine})> shut}) _withDrafts(NotedPage page) {
+    if (_readOnly || !hasOpenEditorCommits) return (kept: null, shut: const []);
+    final gone = <String>{}, shutting = <String>{};
+    for (final id in _draftBoxes) {
+      final box = _page.node(id), next = page.node(id);
+      if (box == null) continue;
+      if (next == null) {
+        gone.add(id);
+      } else if (box is BoxRecord && !box.isSealed && _isShutBy(box, next)) {
+        shutting.add(id);
+      }
+    }
+    if (gone.isEmpty && shutting.isEmpty) return (kept: null, shut: const []);
     final before = _page;
     _holdChanged = true;
+    _shutting = shutting;
     try {
-      _commitEditorsOf(gone);
+      _commitEditorsOf({...gone, ...shutting});
     } finally {
       _holdChanged = false;
+      _shutting = const {};
     }
-    if (identical(_page, before)) return null;
+    final shut = <({BoxRecord base, BoxRecord mine})>[];
+    var mine = _page;
+    for (final id in shutting) {
+      final was = before.node(id)! as BoxRecord, now = mine.node(id);
+      if (now is! BoxRecord) continue;
+      if (now.data != was.data) shut.add((base: was, mine: now));
+      mine = mine.replaceNode(was);
+    }
+    return (kept: _keepingGone(gone, before, mine, page), shut: shut);
+  }
+
+  // Whether an editor of [box] can write nothing once [next] is in its place.
+  bool _isShutBy(BoxRecord box, CanvasNode next) {
+    final codec = modules.codecs.codecFor(box.typeId);
+    if (codec == null || next is! BoxRecord) return false;
+    return next.isSealed || next.typeId != box.typeId || next.dataVersion > codec.dataVersion;
+  }
+
+  // [page] merged with what the drafts of [mine] changed in [before], the boxes
+  // [gone] deleted by [page] among it; null when that is nothing.
+  NotedPage? _keepingGone(Set<String> gone, NotedPage before, NotedPage mine, NotedPage page) {
+    if (mine.nodes.length == before.nodes.length && before.nodes.every((n) => identical(mine.node(n.id), n))) return null;
     // A type either page disallows is never decoded (0166).
     final off = {..._blocked, ...fileDisallowedBoxTypes([_page.meta]), ...fileDisallowedBoxTypes([page.meta])};
     final codecs = CodecRegistry();
     for (final c in modules.codecs.codecs) {
       codecs.register(c, enabled: modules.codecs.isEnabled(c.typeId) && !off.contains(c.typeId));
     }
-    return mergePage(before, _page, page, codecs, theirsTime: _clock()).page;
+    final merged = mergePage(before, mine, page, codecs, theirsTime: _clock()).page;
+    return _withRecordsOf(gone, before, mine, page, merged);
+  }
+
+  // [merged], with the boxes [ids] that [mine] edited and [theirs] deleted as
+  // they are in [mine] when the merge would drop a recorded version this build
+  // can't read (invariant 2): marking the deletion writes their records again.
+  NotedPage _withRecordsOf(Set<String> ids, NotedPage before, NotedPage mine, NotedPage theirs, NotedPage merged) {
+    if (mergeLosesRecord(base: before, mine: mine, theirs: theirs, merged: merged) == null) return merged;
+    for (final id in ids) {
+      final box = mine.node(id);
+      if (box is! BoxRecord || merged.node(id) is! BoxRecord || !box.hasRecordedConflicts) continue;
+      merged = merged.replaceNode(box);
+    }
+    return merged;
   }
 
   // True while [_withDrafts] commits: the page it makes is told, not the
   // one in between.
   bool _holdChanged = false;
+
+  // The boxes [_withDrafts] commits for although their next version takes no
+  // edit: such a commit is no undo step, which could never be undone.
+  Set<String> _shutting = const {};
 
   void _tellChanged() {
     if (!_holdChanged) onChanged?.call(_page);
@@ -1207,7 +1712,8 @@ class CanvasController extends ChangeNotifier {
 
   // Each resolution below is one undo step and uses the core helper of the
   // same name; [conflict] picks the recorded other version it is about
-  // ([nextBoxConflict] if null).
+  // ([nextBoxConflict] if null). An edit made in the same frame from the box as it
+  // was is merged into what was chosen, not written over it ([_noteReplaced]).
 
   BoxRecord? _boxFor(String id) {
     final box = _page.node(id);
@@ -1234,6 +1740,7 @@ class CanvasController extends ChangeNotifier {
     );
     if (identical(next, _page)) return;
     _history.record(PageChange.replaced(box));
+    _noteReplaced(_page, next);
     _set(next);
   }
 
@@ -1251,6 +1758,7 @@ class CanvasController extends ChangeNotifier {
     );
     if (identical(next, _page)) return;
     _history.record(PageChange.replaced(box));
+    _noteReplaced(_page, next);
     _set(next);
   }
 
@@ -1269,6 +1777,7 @@ class CanvasController extends ChangeNotifier {
           if (!known.contains(n.id)) PageChange.added(n.id),
       ]),
     );
+    _noteReplaced(_page, next);
     _set(next);
   }
 
@@ -1299,6 +1808,7 @@ class CanvasController extends ChangeNotifier {
     );
     if (identical(next, _page)) return false;
     _history.record(PageChange.replaced(box));
+    _noteReplaced(_page, next);
     _set(next);
     return true;
   }
@@ -1617,6 +2127,7 @@ class CanvasController extends ChangeNotifier {
     editorFocusHold.dispose();
     _boxes?.dispose();
     editorHistory.dispose();
+    _privateBoxChanges.dispose();
 
     super.dispose();
   }

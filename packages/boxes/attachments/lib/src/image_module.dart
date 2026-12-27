@@ -459,14 +459,16 @@ class _ImageBoxState extends State<_ImageBox> {
     final v = _alt.value;
     if (v.text == alt) return;
     final s = v.selection;
-    _alt.value = TextEditingValue(
-      text: alt,
-      selection: s.isValid
-          ? TextSelection(
-              baseOffset: math.min(s.baseOffset, alt.length),
-              extentOffset: math.min(s.extentOffset, alt.length),
-            )
-          : TextSelection.collapsed(offset: alt.length),
+    _history.restart(
+      () => _alt.value = TextEditingValue(
+        text: alt,
+        selection: s.isValid
+            ? TextSelection(
+                baseOffset: math.min(s.baseOffset, alt.length),
+                extentOffset: math.min(s.extentOffset, alt.length),
+              )
+            : TextSelection.collapsed(offset: alt.length),
+      ),
     );
   }
 
@@ -553,11 +555,16 @@ class _ImageBoxState extends State<_ImageBox> {
     }
   }
 
+  // The field's Undo and Redo.
+  late final BoxFieldHistory _history = BoxFieldHistory(_alt, onEdit: () => _commitAlt(_alt.text));
+
   // Writes [value] as the alt text of the version shown. If the box changed
   // since (a merge landed before this box rebuilt), the edit is merged into
   // it like another device's change: an identical edit keeps the box as
-  // received, others keep both versions (0051). A box that is gone, read-only
-  // or no longer this image takes nothing, and the field shows the box again.
+  // received, others keep both versions (0051). So is an edit typed in the frame
+  // in which the box was deleted, sealed or replaced by one this build can't
+  // edit ([_commitOver]). On a read-only page, or for a type that is off, nothing
+  // is written and the field shows the box again.
   void _commitAlt(String value) {
     final shown = _shown;
     if (!mounted || shown == null || shown.alt == value) return;
@@ -582,15 +589,19 @@ class _ImageBoxState extends State<_ImageBox> {
     final base = _shownRecord;
     final now = _record(c);
     if (!identical(c, _canvas) || !widget.editable || c.readOnly) return _showBox(c);
-    if (base == null || now == null || now.typeId != base.typeId || now.isSealed || base.isSealed) {
-      return _showBox(c);
+    if (base == null || base.isSealed) return _showBox(c);
+    bool isOff(BoxRecord r) => c.disallowedTypes.contains(r.typeId) || c.modules.moduleFor(r.typeId) == null;
+    if (isOff(base) || (now != null && isOff(now))) return _showBox(c);
+    final codec = c.modules.codecs.codecFor(base.typeId);
+    if (codec == null || base.dataVersion > codec.dataVersion) return _showBox(c);
+    if (now == null || now.isSealed || now.typeId != base.typeId || now.dataVersion > codec.dataVersion) {
+      return _commitOver(c, next);
     }
-    if (c.disallowedTypes.contains(now.typeId) || c.modules.moduleFor(now.typeId) == null) return _showBox(c);
-    final codec = c.modules.codecs.codecFor(now.typeId);
-    if (codec == null || now.dataVersion > codec.dataVersion) return _showBox(c);
     if (BoxIdentity.of(base).matches(now)) {
       if (!_sessionHolds) _dropSession();
-      widget.box.commit(next);
+      // Not through the box context: the page holds just what this edit is made
+      // of, also after a merge above, which the box host hasn't built yet.
+      c.commit(widget.box.boxId, next);
       final after = _record(c);
       if (after == null || identical(after, now)) return _showBox(c);
       _shown = next;
@@ -637,8 +648,26 @@ class _ImageBoxState extends State<_ImageBox> {
     // Undo gives back the box as it was received (recorded after the merge is
     // applied, which would make the step stale).
     c.recordChange(PageChange.replaced(now));
+    // The field's own steps go back behind the change.
+    _history.typedOver();
     // The field shows what the box holds now.
     _showBox(c);
+  }
+
+  // Commits [next] over a box that was deleted, sealed or replaced by one this
+  // build can't edit since the last build: the box host puts the box back with it
+  // or records it, and the replacement is never decoded. The field keeps what is
+  // typed until the next build.
+  void _commitOver(CanvasController c, ImageData next) {
+    _dropSession();
+    widget.box.commit(next);
+    final after = _record(c);
+    if (after == null) return;
+    _shown = next;
+    // Recorded beside what the box holds, the next edit is still one of the
+    // version that was shown.
+    final holds = !after.isSealed && after.typeId == ImageCodec.id && after.dataVersion <= const ImageCodec().dataVersion;
+    if (holds) _shownRecord = after;
   }
 
   // Whether the page still holds the record the open session last wrote (true
@@ -716,6 +745,7 @@ class _ImageBoxState extends State<_ImageBox> {
     _dropSession();
     _changes?.removeListener(_filesChanged);
     _altFocus.dispose();
+    _history.dispose();
     _alt.dispose();
     super.dispose();
   }
@@ -783,24 +813,28 @@ class _ImageBoxState extends State<_ImageBox> {
     if (data == null) {
       caption = const SizedBox.shrink();
     } else if (widget.editable) {
-      caption = TextField(
-        key: const ValueKey('image-alt-text'),
-        controller: _alt,
-        focusNode: _altFocus,
-        style: type.small,
-        maxLines: 1,
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: 'Alt text',
-          border: InputBorder.none,
-          contentPadding: EdgeInsets.symmetric(
-            horizontal: m.space2,
-            vertical: m.space1,
+      caption = _history.wrap(
+        context,
+        widget.box.boxId,
+        TextField(
+          key: const ValueKey('image-alt-text'),
+          controller: _alt,
+          focusNode: _altFocus,
+          style: type.small,
+          maxLines: 1,
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: 'Alt text',
+            border: InputBorder.none,
+            contentPadding: EdgeInsets.symmetric(
+              horizontal: m.space2,
+              vertical: m.space1,
+            ),
           ),
+          // Every change is written as it is typed; Enter only ends the session.
+          onChanged: _commitAlt,
+          onSubmitted: (_) => _endSession(),
         ),
-        // Every change is written as it is typed; Enter only ends the session.
-        onChanged: _commitAlt,
-        onSubmitted: (_) => _endSession(),
       );
     } else {
       caption = Padding(

@@ -54,6 +54,21 @@ final class ModelCodec extends BoxCodec<ModelData> {
   @override
   List<String> folderFiles(ModelData data) => data.folderFiles;
 
+  /// The files as stored, also of what this version can't use.
+  @override
+  List<BoxAttachment> attachments(ModelData data) => attachmentsInJson(data.json);
+
+  @override
+  ModelData? embedAttachment(ModelData data, String hash, Uint8List bytes) {
+    final next = data.isWritable ? embedInJson(data.json, hash, bytes) : null;
+    if (next == null) return null;
+    try {
+      return ModelData.read(next);
+    } on FormatException {
+      return null;
+    }
+  }
+
   /// Reads and writes the page's assets folder.
   @override
   Set<BoxPermission> get permissions => {const BoxPermission('attachments')};

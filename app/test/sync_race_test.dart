@@ -23,6 +23,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, d
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
+import 'support/same_path.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -1691,7 +1692,7 @@ void main() {
       };
       await nb.checkFile(path);
       expect(File(path).existsSync(), isTrue);
-      expect(nb.unreadable.map((u) => u.path), [path]);
+      expect(nb.unreadable.map((u) => u.path), [isPath(path)]);
       // Once it settles, the next pass merges and removes it.
       nb.syncHook = null;
       await nb.checkFile(path);
@@ -1990,7 +1991,7 @@ void main() {
       lock.broken = true;
       await nb.checkFile(copy);
       expect(File(copy).existsSync(), isTrue);
-      expect(nb.unreadable.map((u) => u.path), [copy]);
+      expect(nb.unreadable.map((u) => u.path), [isPath(copy)]);
       expect(ids(), {box.id, extra.id}, reason: 'the merge itself landed; nothing was lost');
       lock.broken = false;
       revertAt('copy-merged');
@@ -2552,7 +2553,7 @@ void main() {
       final files = [for (final f in rec.listSync().whereType<File>()) if (f.path.endsWith('.entry')) f];
       final dup = files.firstWhere((f) => f.path.contains('_dup'));
       for (final f in files) {
-        if (f.path != dup.path) f.deleteSync(); // slot 1's entry is retired
+        if (!samePath(f.path, dup.path)) f.deleteSync(); // slot 1's entry is retired
       }
       // The user deleted the copy's box; the mark write that records it crashed
       // after its tmp was flushed.
@@ -2676,6 +2677,78 @@ void main() {
         expect(held, isTrue, reason: 'the copy\'s version is in the file');
         await recheck();
         expect(await entries(), isEmpty);
+      });
+    }
+
+    // Area-data-integrity 2026-12-16, R-5.
+    for (final again in [false, true]) {
+      test('(f) the merge\'s conflict resolved by Place both, no revert${again ? ', after a restart' : ''}: it stays settled and the entry retires', () async {
+        await start();
+        final codec = modules.codecs.codecFor('noted.note')!;
+        late BoxRecord theirs;
+        await withCopy(
+          shape: (c) {
+            theirs = commitBox(c.node(box.id)! as BoxRecord, codec, codec.decode(doc('edited in the copy'), 1));
+            return c.replaceNode(theirs);
+          },
+        );
+        final mineEdit = commitBox(box, codec, codec.decode(doc('edited here'), 1));
+        File(pathOf(id)).writeAsStringSync(writePage(readPage(before).replaceNode(mineEdit)));
+        await nb.checkFile(pathOf(id));
+        await nb.checkFile(copy);
+        final away = nb.currentId!;
+        await nb.open(id);
+        nb.current!.resolveKeepBoth(box.id);
+        await nb.flush();
+        await nb.open(away);
+        final placed = File(pathOf(id)).readAsStringSync();
+        expect(diskBox(box.id).conflicts, isEmpty);
+        expect(onDisk(id).nodes.whereType<BoxRecord>().map((b) => b.snapshotText), containsAll([mineEdit.snapshotText, theirs.snapshotText]));
+        if (again) await restart();
+        await recheck();
+        expect(diskBox(box.id).conflicts, isEmpty, reason: 'the settled conflict is not recorded again');
+        expect(File(pathOf(id)).readAsStringSync(), placed);
+        expect(await entries(), isEmpty);
+      });
+    }
+
+    // Area-data-integrity 2026-12-16, R-2.
+    for (final again in [false, true]) {
+      test('a sealed box: an older build\'s edit put back before the re-check${again ? ' and a restart' : ''}: the certified version is kept', () async {
+        await start();
+        final codec = modules.codecs.codecFor('noted.note')!;
+        late BoxRecord certified;
+        await withCopy(
+          shape: (c) {
+            final b = c.node(box.id)! as BoxRecord;
+            final sealed = b.noted.set('seal', RawJson.trusted('{"box":"${b.id}","rev":"${b.rev}","at":1000,"by":"steward","reason":"Stage 1"}'));
+            final fields = b.fields.set('noted', sealed.toRaw());
+            certified = BoxRecord.tryRead(fields, fields.toRaw())!;
+            expect(certified.isCertifiedSeal, isTrue);
+            // The box is the copy's only difference: nothing else sends the merge round again.
+            return c.replaceNode(certified).removeNode(extra.id);
+          },
+        );
+        // The older build's edit: made from the certified version, the seal kept.
+        final edit = commitBox(box, codec, codec.decode(doc('edited by an older build'), 1));
+        final edited = edit.withSealOf(certified);
+        expect((edited.baseRev, edited.isSealed, edited.isCertifiedSeal), (certified.rev, true, false));
+        final preMerge = writePage(readPage(before).replaceNode(edited));
+        File(pathOf(id)).writeAsStringSync(preMerge);
+        await nb.checkFile(pathOf(id));
+        await nb.checkFile(copy);
+        expect(diskBox(box.id).rev, certified.rev, reason: 'the merge keeps the certified version');
+        expect(File(copy).existsSync(), isFalse);
+        File(pathOf(id)).writeAsStringSync(preMerge); // sync puts back the pre-merge original
+        if (again) await restart();
+        await recheck();
+        final onPage = [
+          for (final b in onDisk(id).nodes.whereType<BoxRecord>()) ...[b.snapshotText, for (final k in b.conflicts) k.node?.text ?? ''],
+        ];
+        final inRecovery = [for (final e in await entries()) for (final b in e.page.nodes.whereType<BoxRecord>()) b.snapshotText];
+        final text = '"text":"${certified.snapshotText}"';
+        expect(onPage.contains(certified.snapshotText) || onPage.any((t) => t.contains(text)) || inRecovery.contains(certified.snapshotText), isTrue, reason: 'the certified text is on disk');
+        expect(diskBox(box.id).rev, certified.rev);
       });
     }
 
@@ -3417,7 +3490,6 @@ void main() {
         return () => debugUnmarkDataless(path);
       }
 
-      String slashes(String s) => s.replaceAll(r'\', '/');
 
       setUp(() {
         addTearDown(() {
@@ -3451,7 +3523,7 @@ void main() {
           expect(back, isNotNull);
           expect(await entries(), hasLength(1), reason: 'the entry holds the only kept boxes');
           expect(reads, isEmpty, reason: 'nothing was read');
-          expect(asked.map(slashes), contains(slashes(pathOf(id))));
+          expect(asked, contains(isPath(pathOf(id))));
           back!();
           await recheck();
           await recheck();
@@ -3571,7 +3643,7 @@ void main() {
           expect(back, isNotNull);
           final copyFile = File(stub ? '${dir.path}$sep.${copy.split(sep).last}.icloud' : copy);
           expect(copyFile.existsSync(), isTrue, reason: 'the copy is kept');
-          expect(asked.map(slashes), contains(slashes(copy)));
+          expect(asked, contains(isPath(copy)));
           expect(await entries(), isEmpty, reason: 'nothing was kept or retired for a copy that was not read');
           back!();
           await nb.checkFile(copy);
@@ -4236,7 +4308,7 @@ void main() {
       final error = await startDelete();
       expect(error, isNotNull);
       expect(File(pathOf(parent)).readAsStringSync(), text);
-      expect(entryFiles().map((f) => f.path), [a.file.path]);
+      expect(entryFiles().map((f) => f.path), [isPath(a.file.path)]);
       expect(a.file.readAsBytesSync(), aBytes);
     });
 

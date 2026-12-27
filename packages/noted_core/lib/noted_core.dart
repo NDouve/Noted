@@ -27,6 +27,7 @@ export 'src/binder/binder_store.dart';
 export 'src/box_api/box_codec.dart';
 export 'src/box_api/box_find.dart';
 export 'src/box_api/codec_registry.dart';
+export 'src/box_api/stored_attachments.dart';
 export 'src/edit/page_history.dart';
 export 'src/edit/stacking.dart';
 export 'src/format/flow/flow_csv.dart';
@@ -57,6 +58,7 @@ export 'src/format/page_format.dart'
     hide pageParseCount, resetPageParseCount;
 export 'src/format/page_splice.dart';
 export 'src/format/snapshot_box_text.dart';
+export 'src/json/keep_stored.dart' show encodeKeepingStored;
 export 'src/json/raw_json.dart';
 export 'src/merge/conflict_copy.dart' hide recordedForm;
 export 'src/merge/page_issues.dart';
@@ -101,6 +103,7 @@ export 'src/storage/exclusive_move.dart'
         createFolderExclusiveUncoordinated,
         debugNoFolderIdentity,
         debugCreateFolderErrno,
+        debugMoveAnswer,
         debugMoveStrategy,
         debugMoveVolumeOf,
         debugNoReplaceErrno,
@@ -117,11 +120,15 @@ export 'src/storage/exclusive_publish.dart'
         debugLinkCalls,
         debugLinkErrno,
         debugPublishAsAndroid,
+        definitelyRefused,
         fileIdUnsupported,
         PublishRefused,
         nonLinkPublisher,
+        nonLinkPublisherInDoubt,
         publicationStamp,
+        publishAnswerOf,
         publishExclusiveUncoordinated,
+        publishForAnswerUncoordinated,
         windowsPath;
 export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, noFileStampsForTest, stampDoubtForTest;
 export 'src/storage/folder_locks.dart';

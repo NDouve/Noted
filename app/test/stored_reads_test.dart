@@ -47,6 +47,9 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/install_id.dart::InstallId.load::readAsStringSync': (count: 1, reason: _cache),
   'app/lib/src/notebook.dart::Notebook._readSettingsBytesInner::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/icloud_folders.dart::IcloudFolders._readList::readAsBytes': (count: 2, reason: _appState),
+  'app/lib/src/icloud_folders.dart::IcloudFolders._mutate::readAsBytes': (count: 1, reason: _appState),
+  'app/lib/src/icloud_folders.dart::IcloudFolders._retireKept::readAsBytes': (count: 1, reason: _appState),
+  'app/lib/src/icloud_folders.dart::IcloudFolders._retireKept::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService._rawLog::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService.mcpLogEntries::readAsBytesSync': (count: 1, reason: _appState),
   // The log of entry_id appends and the MCP server's log: in app data, never synced.
@@ -66,7 +69,10 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/recovery_store.dart::RecoveryStore._deleteNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._listNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._holderStillHolds::readAsStringSync': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._baseOf::readAsStringSync': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._slotStillHolds::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._entryStillHasText::readAsStringSync': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._othersOf::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._legacyCanvasHolds::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._markNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._listOnce::readAsBytes': (count: 1, reason: _appState),
@@ -87,6 +93,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/icloud_folders.dart::IcloudFolders._landAttachmentVersion::readAsBytes': (count: 1, reason: _ownTemp),
   'app/lib/src/notebook.dart::Notebook.putBackBinderCopy::readAsBytes': (count: 1, reason: _ownTemp),
   'app/lib/src/attachment_copy.dart::copyAttachmentFile::openRead': (count: 1, reason: _ownTemp),
+  'app/lib/src/attachment_copy.dart::writeAttachmentTemp::openRead': (count: 1, reason: _ownTemp),
   'app/lib/src/attachment_copy.dart::_createExclusive::openRead': (count: 2, reason: _ownTemp),
 
   // A source the user or the OS picked (the OS downloads it first).
@@ -145,6 +152,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_core/lib/src/ai/locked_file.dart::withFileLock::openSync': (count: 1, reason: _writeOnly),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.appendLog::open': (count: 1, reason: _writeOnly),
   'app/lib/src/attachment_copy.dart::_streamCopy::open': (count: 1, reason: _writeOnly),
+  'app/lib/src/attachment_copy.dart::writeAttachmentTemp::open': (count: 1, reason: _writeOnly),
   'app/lib/src/attachment_copy.dart::_createExclusive::open': (count: 1, reason: _writeOnly),
   'app/lib/src/working_copies.dart::WorkingCopies.create::open': (count: 1, reason: _writeOnly),
 
