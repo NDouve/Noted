@@ -551,6 +551,39 @@ void main() {
     List<String> keptFor() => [for (final f in entries()) last((jsonDecode(f.readAsStringSync()) as Map)['folder'] as String)]..sort();
     String titleNow(String page) => readPage(File('${at('New')}$sep$page.canvas').readAsStringSync()).meta.title;
 
+    for (final renamed in [false, true]) {
+      test('two kept edits of one page keep their order${renamed ? ' when the folder got another name' : ' (folder back as it was)'}', () async {
+        final t = await started();
+        final was = File('${at('Old')}$sep${t.page}.canvas').readAsStringSync();
+        final read = readPage(was);
+        final box = BoxRecord.create(
+          id: 'typedthendeleted',
+          typeId: 'test.other',
+          dataVersion: 1,
+          bounds: const Bounds(300, 300, 100, 40),
+          data: RawJson.encode({'n': 1}),
+          snapshotText: 'x',
+          rev: 'r-x',
+        );
+        final added = writePage(NotedPage.fromParts(read.top, read.meta, [...read.nodes, box]));
+        final rec = t.nb.recoveryStoreForTest!;
+        final when = DateTime.now().subtract(const Duration(minutes: 1));
+        // The newer one (the box deleted again) holds the first slot, the older one (added) another.
+        await rec.write(folder: at('Old'), page: read, baseText: added, time: when.add(const Duration(seconds: 1)));
+        await rec.write(folder: at('Old'), page: readPage(added), baseText: was, time: when, freshSlot: true);
+        await rec.list(); // the order a start lists them in
+        if (renamed) {
+          renameOnDisk('Old', 'New');
+          await t.nb.checkFolders();
+        }
+        await t.nb.recoverNowForTest();
+        await t.nb.recoverNowForTest();
+        final name = renamed ? 'New' : 'Old';
+        final now = readPage(File('${at(name)}$sep${t.page}.canvas').readAsStringSync());
+        expect(now.node('typedthendeleted'), isNull, reason: 'the newer edit deleted it');
+      });
+    }
+
     test('edits kept for pages that are in the folder it is in now go with it, and land there once', () async {
       final t = await started();
       await keep(t, t.page, 'Kept');

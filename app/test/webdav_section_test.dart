@@ -14,6 +14,7 @@ import 'package:noted/src/webdav_sync.dart';
 import 'package:noted_sync/noted_sync.dart' show SyncIssue;
 
 import '../../packages/noted_sync/test/fake_webdav.dart';
+import 'support/notebook_folder.dart';
 import 'support/webdav_world.dart';
 
 void main() {
@@ -56,7 +57,7 @@ void main() {
           } on Object {
             // A request cut off by the close is not what the test is about.
           }
-          await w.top.delete(recursive: true);
+          await deleteTestFolder(w.top);
         });
       }
     });
@@ -270,7 +271,7 @@ void main() {
       failing.dispose();
       await t.runAsync(() async {
         w.nb.dispose();
-        await w.top.delete(recursive: true);
+        await deleteTestFolder(w.top);
       });
     },
   );

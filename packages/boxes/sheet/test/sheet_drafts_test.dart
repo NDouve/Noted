@@ -207,7 +207,7 @@ void main() {
     );
 
     const newer = {'v': 99, 'cells': 'x'}, unreadable = {'v': 1, 'sheets': 'x'};
-    for (final (name, version, data) in [('a newer version', 99, newer), ('unreadable', 1, unreadable)]) {
+    for (final (name, version, data) in [('unreadable', 1, unreadable)]) {
       testWidgets('$name: the text goes to a new box below it', (t) async {
         final w = await typing(t, text: '=1+2');
         outside(w, version, data);
@@ -225,6 +225,22 @@ void main() {
       });
     }
 
+    // The edit goes into the sheet it was typed in, and the version from sync is
+    // kept beside it as a conflict.
+    void keptBeside(SheetWorld w) {
+      expect(w.c.page.nodes, hasLength(1));
+      expect(w.record.conflicts.single.node!.text, contains('"v":99'));
+    }
+
+    testWidgets('a newer version: the text is in the sheet, and that version is kept', (t) async {
+      final w = await typing(t, text: '=1+2');
+      outside(w, 99, newer);
+      await t.pump();
+      await t.pump();
+      expect(w.cell('B2'), '=1+2');
+      keptBeside(w);
+    });
+
     testWidgets('a sheet name that is typed is kept too', (t) async {
       final w = SheetWorld(t, start);
       await w.pump();
@@ -234,8 +250,8 @@ void main() {
       outside(w, 99, newer);
       await t.pump();
       await t.pump();
-      final added = w.c.page.nodes.last as BoxRecord;
-      expect(contentAt(const SheetCodec().decode(added.data!.decode(), 1), 'A1'), 'TextValue(Costs)');
+      expect(const SheetCodec().decode(w.record.data!.decode(), 1).sheets.single.name, 'Costs');
+      keptBeside(w);
     });
 
     testWidgets('a draft that changed nothing adds no box', (t) async {

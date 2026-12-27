@@ -349,6 +349,7 @@ extension NotebookInbox on Notebook {
     _stewardViews.remove(path);
     _stewardBadges.remove(path);
     _stewardSkipped.remove(path);
+    NotebookSteward.settleUnsureForget(this, path);
     _stewardRefreshTimers.remove(path)?.cancel();
     _stewardRefreshTimers.remove('defer:$path')?.cancel();
   }
@@ -1494,6 +1495,10 @@ extension NotebookInbox on Notebook {
       if (refusal != null) return onDisk;
       return onDisk.withInboxStateChange(change(onDisk.inboxState));
     }, stillAllowed: () => !_disposed && (stillAllowed?.call() ?? true), expect: expect);
+    // Published by an earlier try: never told as not saved.
+    if (r is BinderRefused && r.kind == BinderRefusal.unconfirmed || refusal != null && r is BinderUpdated && r.wrote) {
+      throw const NotebookException('$binderUnconfirmedText.');
+    }
     if (refusal != null) throw NotebookException(refusal!);
     if (r is BinderRefused) throw NotebookException(r.reason);
   }
@@ -2077,7 +2082,11 @@ extension NotebookInbox on Notebook {
   Future<void> _inboxTidyAll() async {
     for (final b in binders.toList()) {
       if (_disposed) return;
-      if (!b.available || b.missing || b.other != null || _isLocked(b.path)) {
+      if (!b.available ||
+          b.missing ||
+          b.other != null ||
+          _gate.isSilent(b.path) ||
+          _isLocked(b.path)) {
         continue;
       }
       await _inboxTidy(b.path);

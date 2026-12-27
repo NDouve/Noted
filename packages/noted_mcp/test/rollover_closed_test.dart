@@ -359,6 +359,37 @@ void main() {
       expect(texts(liveBox()), ['']);
     }, skip: !Platform.isWindows);
 
+    test('a resumed rollover whose clear is tried again after the limit passed is busy: nothing had changed yet', () async {
+      await expectLater(
+        roll(
+          seam: (step, w) async {
+            if (step == 'copied') throw StateError('the server ends here');
+          },
+        ),
+        throwsStateError,
+      );
+      expect(copies(), hasLength(1));
+      const limit = Duration(seconds: 3);
+      final clock = Stopwatch()..start();
+      var clears = 0;
+      final out = await roll(
+        limit: limit,
+        seam: (step, w) async {
+          if (step == 'beforeClear' && ++clears == 2) {
+            await Future<void>.delayed(limit + const Duration(milliseconds: 300) - clock.elapsed);
+          }
+          // The live page changes after its first look: the move aside is
+          // committed, then put back.
+          if (step == 'live-writer' && clears == 1) w.beforeAside = () async => appendLive('late');
+        },
+      );
+      expect(clears, 2, reason: 'the clear was tried again');
+      expect(out.isError, isTrue);
+      expect(out.text, contains('Nothing was changed'));
+      expect(texts(liveBox()), ['one', 'two', 'three', 'late'], reason: 'nothing written after the limit');
+      expect(copies(), hasLength(1));
+    });
+
     test('an entry appended while the live publish prepares (the file changes under it) is retried', () async {
       var appended = false;
       final out = await roll(

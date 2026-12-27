@@ -750,7 +750,13 @@ void main() {
       atStep('tidy-published', () => outsideAppend(e));
       await settle();
       expect(counts(main()), {hashOf(c): 1, hashOf(e): 1});
-      expect(names(), {inboxFileName}, reason: 'the old text is accounted for, so it goes');
+      // Inbox.md isn't what was published any more, so what was set aside stays as a
+      // copy (0128). All of it is accounted for: it goes a day later, as any copy does.
+      expect(names().difference({inboxFileName}).single, startsWith('Inbox-conflict-'));
+      clock = clock.add(inboxTidyCopyAge);
+      await settle();
+      expect(names(), {inboxFileName});
+      expect(counts(main()), {hashOf(c): 1, hashOf(e): 1});
     });
 
     test('T5 repeated entries, one handled twice and one handled later than its heading stay', () async {

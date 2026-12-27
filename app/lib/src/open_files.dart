@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'kept_page_view.dart' show KeptPageView;
 import 'notebook.dart';
 
 // Opening an existing page or binder from the file system (a double-click on
@@ -197,12 +198,17 @@ class OpenFileService {
 
   Future<void> _open(String path) async {
     try {
-      await openExistingFile(notebook, path);
+      await KeptPageView.openFromOutside(() => openExistingFile(notebook, path));
     } on NotebookException catch (e) {
-      notify?.call(e.message);
+      _say(e.message);
     } on Object catch (e) {
-      notify?.call("Noted can't open that file (${e.runtimeType}).");
+      _say("Noted can't open that file (${e.runtimeType}).");
     }
+  }
+
+  // Over a kept page, which hides the window's own notices.
+  void _say(String message) {
+    if (!KeptPageView.say(message)) notify?.call(message);
   }
 
   /// Opens the files named by the launch [args], then listens on [channel]

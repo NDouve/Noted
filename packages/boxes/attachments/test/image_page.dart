@@ -73,3 +73,14 @@ Future<void> settleReal(WidgetTester t, {Finder? until}) async {
     await t.pump();
   }
 }
+
+/// Real time, with frames, until [done]. Fails after 20 s, saying [what] it
+/// waited for.
+Future<void> realUntil(WidgetTester t, bool Function() done, String what) async {
+  final end = DateTime.now().add(const Duration(seconds: 20));
+  while (!done()) {
+    if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await t.pump();
+  }
+}

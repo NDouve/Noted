@@ -365,6 +365,16 @@ void main() {
     await nb.recoverNowForTest();
     expect(strokes(boxOf(readFile(id))), ['s0', 's1', 's3']);
     expect(boxOf(readFile(id)).conflicts, isEmpty);
+    // With its type off, nothing can tell whether the copy's box holds a file that is
+    // nowhere else: the copy waits, marked as landed, until the type is on again.
+    expect((await nb.recoveryStoreForTest!.list()).entries.single.landed, isNotNull);
+    await nb.open(id);
+    nb.current!.updateMeta(nb.current!.page.meta.withBoxType(spyDrawing, true));
+    await nb.flush();
+    await nb.open(away);
+    now = now.add(const Duration(hours: 2));
+    await nb.recoverNowForTest();
+    expect(strokes(boxOf(readFile(id))), ['s0', 's1', 's3']);
     expect((await nb.recoveryStoreForTest!.list()).entries, isEmpty);
   });
 

@@ -4,9 +4,12 @@
 
 import 'dart:math' as math;
 
+import 'dart:async' show unawaited;
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
-import 'package:noted_canvas/noted_canvas.dart' show DesignType, NotedMetrics;
+import 'package:noted_canvas/noted_canvas.dart' show CanvasController, DesignType, DialogBodyWithNotice, NotedMetrics, showTypedTextNotice;
+import 'package:noted_core/noted_core.dart' show BoxRecord, LiveBox;
 import 'package:flutter_math_fork/flutter_math.dart';
 
 import 'note_codec.dart';
@@ -119,13 +122,23 @@ class MathErrorPlaceholder extends StatelessWidget {
 /// With [copyHandler] and [lockSignal] (an encrypted box's), copy and cut in
 /// the field go to the handler, and the dialog closes with the formula
 /// cleared when the signal fires. [editor]'s options give both.
+///
+/// [store] puts a formula in the note now; false when the note can't take it any
+/// more (it was changed elsewhere, its page was locked or left) or no longer
+/// holds the last one stored. While the dialog holds a changed one it is
+/// registered with the page's canvas ([NoteEditorState.drafts], never in an
+/// encrypted box): a page that saves, closes or locks stores it first, and the
+/// dialog stays open. Cancel puts [initial] back when one was stored; if it can't,
+/// a notice says so.
 Future<String?> showMathDialog(
   BuildContext context, {
   required String initial,
   required bool block,
   EditorState? editor,
+  bool Function(String formula)? store,
 }) {
   final options = editor is NoteEditorState ? editor.options : null;
+  final drafts = store != null && editor is NoteEditorState ? editor.drafts?.call() : null;
   final hold = DialogHold(
     initial: initial,
     copyHandler: options?.copyHandler,
@@ -134,7 +147,11 @@ Future<String?> showMathDialog(
   return showDialog<String>(
     context: context,
     useRootNavigator: true,
-    builder: (_) => _MathDialog(hold: hold, block: block),
+    builder: (_) => _MathDialog(
+      hold: hold,
+      block: block,
+      draft: drafts == null ? null : (canvas: drafts.canvas, boxId: drafts.boxId, store: store!),
+    ),
   ).whenComplete(hold.answered);
 }
 
@@ -181,12 +198,16 @@ Future<void> givingCaretBack(
 }
 
 class _MathDialog extends StatefulWidget {
-  const _MathDialog({required this.hold, required this.block});
+  const _MathDialog({required this.hold, required this.block, this.draft});
 
   /// The formula, the secure copy and the lock signal: emptied when the dialog
   /// closes (see [DialogHold]).
   final DialogHold hold;
   final bool block;
+
+  /// Where the formula is registered as a draft; null for a dialog without a
+  /// page, or in an encrypted box.
+  final ({CanvasController canvas, String boxId, bool Function(String formula) store})? draft;
 
   @override
   State<_MathDialog> createState() => _MathDialogState();
@@ -197,8 +218,130 @@ class _MathDialogState extends State<_MathDialog> {
     text: widget.hold.initial,
   );
 
+  // The formula as the note has it.
+  late String _stored = widget.hold.initial.trim();
+  bool _closed = false;
+
+  // The formula typed last, for the notice of [_takeBack]: the field is empty by
+  // then. Kept only with a draft, so never in an encrypted box.
+  String _typed = '';
+
+  // For Cancel, once a draft was stored: the formula from before, and the box
+  // from before the first one and after the last.
+  String? _first;
+  BoxRecord? _before, _after;
+
+  // Whether the page was locked while the dialog is open.
+  bool _locked = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.draft == null) return;
+    _controller.addListener(_register);
+    widget.draft!.canvas.addListener(_canvasChanged);
+    _canvasChanged();
+  }
+
+  void _canvasChanged() => _locked = _locked || widget.draft!.canvas.readOnly;
+
+  BoxRecord? get _box => switch (widget.draft!.canvas.page.node(widget.draft!.boxId)) {
+    final BoxRecord box => box,
+    _ => null,
+  };
+
+  // Registers the formula while it is another than the note has. An emptied field
+  // is no text to keep.
+  void _register() {
+    final canvas = widget.draft!.canvas;
+    final text = _controller.text.trim();
+    if (text.isNotEmpty) _typed = text;
+    if (_closed || canvas.isDisposed || text.isEmpty || text == _stored) return canvas.removeEditorCommit(_commitDraft);
+    canvas.addEditorCommit(_commitDraft, boxId: widget.draft!.boxId);
+  }
+
+  void _commitDraft() {
+    _store();
+  }
+
+  // Puts the formula in the note. False, said in the dialog, when it can't be.
+  bool _store() {
+    final text = _controller.text.trim();
+    final before = _box;
+    final isStored = !widget.draft!.canvas.readOnly && widget.draft!.store(text);
+    if (isStored) {
+      _stored = text;
+      _first ??= widget.hold.initial;
+      _before ??= before;
+      _after = _box;
+      widget.draft!.canvas.removeEditorCommit(_commitDraft);
+    }
+    if (mounted) setState(() => _refused = !isStored);
+    return !_refused;
+  }
+
+  bool _refused = false;
+
+  void _done() {
+    final text = _controller.text.trim();
+    if (widget.draft != null && (text != _stored || _isGone(text)) && (text.isNotEmpty || _first != null) && !_store()) return;
+    _isDone = true;
+    Navigator.of(context).pop(text);
+  }
+
+  // Whether [text], stored as a draft, was taken out of the note elsewhere since.
+  bool _isGone(String text) {
+    final data = _box?.data;
+    if (_first == null || text.isEmpty || data == _after?.data) return false;
+    bool holds(Object? json) => switch (json) {
+      final Map<Object?, Object?> map => map[NoteFormat.formulaKey] == text || map.values.any(holds),
+      final List<Object?> list => list.any(holds),
+      _ => false,
+    };
+    return !holds(data?.decode());
+  }
+
+  bool _isDone = false;
+
+  // Closed by Cancel, Escape or a click outside: what the drafts stored is taken
+  // back, if the note still holds it.
+  void _takeBack() {
+    final first = _first;
+    if (_isDone || first == null || first.trim() == _stored) return;
+    final canvas = widget.draft!.canvas;
+    if (!canvas.readOnly && (widget.draft!.store(first) || _putBoxBack(canvas))) return;
+    // Said to be in the note only while the box holds just what the drafts made.
+    final isLocked = canvas.readOnly && !canvas.isDisposed && _box != null && _box?.data == _after?.data;
+    showTypedTextNotice(
+      ScaffoldMessenger.maybeOf(context),
+      message: isLocked
+          ? 'This page is locked, so the equation you cancelled is still in the note:'
+          : 'This note was changed elsewhere, so cancelling left it as it is now. You typed:',
+      text: isLocked ? _stored : _typed,
+    );
+  }
+
+  // The note's editor is gone (its page was locked meanwhile): the box goes back
+  // to what it held, only if it holds just what the drafts made of it.
+  bool _putBoxBack(CanvasController canvas) {
+    final before = _before;
+    final now = _box;
+    if (canvas.isDisposed || before == null || now == null || now.data != _after?.data) return false;
+    final was = canvas.modules.codecs.resolve(before);
+    return was is LiveBox && canvas.replaceBoxData({now.id: was.data}) == 1;
+  }
+
+  void _endDraft() {
+    _closed = true;
+    if (widget.draft == null) return;
+    _controller.removeListener(_register);
+    widget.draft!.canvas.removeListener(_canvasChanged);
+    widget.draft!.canvas.removeEditorCommit(_commitDraft);
+  }
+
   @override
   void dispose() {
+    _endDraft();
     _controller.clear();
     _controller.dispose();
     widget.hold.release();
@@ -211,7 +354,14 @@ class _MathDialogState extends State<_MathDialog> {
     return SecureFieldScope(
       controller: _controller,
       hold: widget.hold,
-      child: emptiedOnPop([_controller], _dialog(context, style)),
+      child: PopScope(
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop || _closed) return;
+          _endDraft();
+          _takeBack();
+        },
+        child: emptiedOnPop([_controller], _dialog(context, style)),
+      ),
     );
   }
 
@@ -220,43 +370,51 @@ class _MathDialogState extends State<_MathDialog> {
       title: Text(widget.block ? 'Equation' : 'Inline equation'),
       content: SizedBox(
         width: 420,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TextField(
-              key: const ValueKey('math-source'),
-              autofillHints: null,
-              controller: _controller,
-              autofocus: true,
-              minLines: 1,
-              maxLines: widget.block ? 5 : 2,
-              // In an encrypted box the keyboard learns and suggests nothing
-              // from it.
-              enableIMEPersonalizedLearning: widget.hold.copyHandler == null,
-              enableSuggestions: widget.hold.copyHandler == null,
-              autocorrect: widget.hold.copyHandler == null,
-              contextMenuBuilder: SecureFieldScope.menuBuilder(
-                widget.hold.copyHandler != null,
-              ),
-              decoration: const InputDecoration(
-                labelText: 'LaTeX',
-                hintText: r'x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}',
-              ),
-            ),
-            SizedBox(height: NotedMetrics.of(context).space4),
-            ListenableBuilder(
-              listenable: _controller,
-              builder: (_, _) => SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: MathView(
-                  formula: _controller.text,
-                  display: widget.block,
-                  style: style,
+        child: DialogBodyWithNotice(
+          notice: _refused
+              ? "${_locked ? 'This page was locked while you typed' : 'This note was changed elsewhere'}, so the equation can't go in the note. "
+                    'Copy it before you close this.'
+              : null,
+          noticeKey: const ValueKey('math-refused'),
+          noticeStyle: TextStyle(color: Theme.of(context).colorScheme.error),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                key: const ValueKey('math-source'),
+                autofillHints: null,
+                controller: _controller,
+                autofocus: true,
+                minLines: 1,
+                maxLines: widget.block ? 5 : 2,
+                // In an encrypted box the keyboard learns and suggests nothing
+                // from it.
+                enableIMEPersonalizedLearning: widget.hold.copyHandler == null,
+                enableSuggestions: widget.hold.copyHandler == null,
+                autocorrect: widget.hold.copyHandler == null,
+                contextMenuBuilder: SecureFieldScope.menuBuilder(
+                  widget.hold.copyHandler != null,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'LaTeX',
+                  hintText: r'x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}',
                 ),
               ),
-            ),
-          ],
+              SizedBox(height: NotedMetrics.of(context).space4),
+              ListenableBuilder(
+                listenable: _controller,
+                builder: (_, _) => SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: MathView(
+                    formula: _controller.text,
+                    display: widget.block,
+                    style: style,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
       actions: [
@@ -265,7 +423,7 @@ class _MathDialogState extends State<_MathDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          onPressed: _done,
           child: const Text('Done'),
         ),
       ],
@@ -294,27 +452,45 @@ Future<void> _editMathBlock(
 }) async {
   final caret = editor.selection;
   final inserted = isNew ? editor.undoManager.undoStack.last : null;
-  Future<void> apply(Transaction tx) async {
+  Future<void> apply(Transaction tx, {bool isDraft = false}) async {
     final undo = editor.undoManager.undoStack;
     if (inserted == null || undo.isEmpty || !identical(undo.last, inserted)) {
-      return editor.apply(tx);
+      return editor.apply(tx, withUpdateSelection: !isDraft);
     }
-    inserted
-      ..addAll(tx.operations)
-      ..afterSelection = tx.afterSelection;
+    inserted.addAll(tx.operations);
+    if (!isDraft) inserted.afterSelection = tx.afterSelection;
     await editor.apply(
       tx,
       options: const ApplyOptions(source: TransactionSource.none),
+      withUpdateSelection: !isDraft,
     );
   }
 
-  final current = node.attributes[NoteFormat.formulaKey];
+  Object? now() => node.attributes[NoteFormat.formulaKey];
+  // The dialog is still open when it is a draft: a moved selection takes the
+  // keyboard from it.
+  Future<void> put(String formula, {bool isDraft = false}) {
+    final tx = editor.transaction
+      ..updateNode(node, {NoteFormat.formulaKey: formula});
+    if (!isDraft) tx.afterSelection = caret;
+    return apply(tx, isDraft: isDraft);
+  }
+
+  final initial = now();
+  var last = initial;
   final formula = await showMathDialog(
     context,
-    initial: current is String ? current : '',
+    initial: initial is String ? initial : '',
     block: true,
     editor: editor,
+    store: (formula) {
+      if (node.parent == null || editor.isDisposed || now() != last) return false;
+      last = formula;
+      unawaited(put(formula, isDraft: true)); // applied at once
+      return true;
+    },
   );
+  final current = now();
   // The block may have been deleted, or the editor dropped (the box locked),
   // while the dialog was open.
   if (node.parent == null || editor.isDisposed) return;
@@ -333,11 +509,7 @@ Future<void> _editMathBlock(
     return;
   }
   if (formula == null || formula == current) return;
-  await apply(
-    editor.transaction
-      ..updateNode(node, {NoteFormat.formulaKey: formula})
-      ..afterSelection = caret,
-  );
+  await put(formula);
 }
 
 /// Lets the user edit the inline equation at [index] in [node]; an emptied
@@ -369,23 +541,43 @@ Future<void> _editMathInline(
     return f is String ? f : null;
   }
 
-  final current = formulaAt();
+  var current = formulaAt();
   if (current == null) return;
+  // Edits made while the dialog was open may have moved or removed the run.
+  bool there() => !editor.isDisposed && formulaAt() == current;
+  Future<void> put(String formula) async {
+    if (!there() || formula == current) return;
+    current = formula;
+    final tx = editor.transaction;
+    if (formula.isEmpty) {
+      tx.deleteText(node, index, 1);
+    } else {
+      tx.formatText(node, index, 1, {NoteFormat.formulaKey: formula});
+    }
+    // The dialog is still open when it is a draft: a moved selection takes the
+    // keyboard from it.
+    await editor.apply(tx, withUpdateSelection: false);
+  }
+
   final formula = await showMathDialog(
     context,
-    initial: current,
+    initial: current!,
     block: false,
     editor: editor,
+    store: (formula) {
+      if (!there()) return false;
+      unawaited(put(formula)); // applied at once
+      return true;
+    },
   );
-  // Edits made while the dialog was open may have moved or removed the run.
-  if (formula == null || editor.isDisposed || formulaAt() != current) return;
-  final tx = editor.transaction;
-  if (formula.isEmpty) {
-    tx.deleteText(node, index, 1);
-  } else {
-    tx.formatText(node, index, 1, {NoteFormat.formulaKey: formula});
+  if (formula == null) return;
+  await put(formula);
+  // Emptied, it is gone: the caret goes where it was.
+  if (current!.isEmpty && node.parent != null && !editor.isDisposed) {
+    await editor.updateSelectionWithReason(
+      Selection.collapsed(Position(path: node.path, offset: math.min(index, node.delta?.length ?? 0))),
+    );
   }
-  await editor.apply(tx);
 }
 
 /// Renders inline equations. Everything else goes to [fallback] (Noted's

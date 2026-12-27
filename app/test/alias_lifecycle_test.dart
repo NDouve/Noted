@@ -199,6 +199,89 @@ void main() {
       await realIoUntil(() => w.aliasNames().isEmpty, 'the alias of the synced revoke to go');
     });
 
+    // The binder's folder doesn't answer (0316) until the returned function is called.
+    void Function() silence() {
+      final answer = Completer<Object?>();
+      var silent = true;
+      w.nb.driveGateForTest
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) => silent && f == w.binderPath ? answer.future : Future.value();
+      return () {
+        silent = false;
+        answer.complete(null);
+      };
+    }
+
+    test('a page file synced to a silent drive: a sweep is asked for when it is looked at, as filesChanged does', () async {
+      w = await AliasWorld.boot();
+      await w.issueWithAlias('Stays');
+      await w.nb.open(w.p2);
+      await w.nb.flush();
+      final answer = silence();
+      // The file is as it was, so the look itself lands nothing and asks for no sweep.
+      await w.nb.filesChanged(['${w.binderPath}/${w.p1}.canvas']);
+      await w.settleSweeps(); // the one filesChanged asked for at once
+      final runs = w.service.aliasSweepRuns;
+      answer();
+      await realIoUntil(() => w.service.aliasSweepRuns > runs, 'the sweep after the look');
+    });
+
+    test('a binder file synced to a silent drive with a steward code revoked: the alias goes when it is read', () async {
+      w = await AliasWorld.boot();
+      final token = await w.stewardCode('A');
+      final file = File('${w.binderPath}/$binderFileName');
+      final live = file.readAsStringSync();
+      await w.nb.revokeBinderSteward(w.binderPath, parseAiToken(token)!.id);
+      await w.nb.flush();
+      final revoked = file.readAsStringSync();
+      file.writeAsStringSync(live); // as it was before the other device revoked
+      await w.nb.filesChanged([file.path]);
+      expect(w.service.aliases!.save('Steward', token), AiAliasSave.saved);
+      await w.settleSweeps();
+      expect(w.aliasNames(), {'Steward'});
+
+      final answer = silence();
+      await w.nb.filesChanged([file.path]);
+      // The sweep filesChanged asks for at once can't read a drive that hangs: here it
+      // reads the file as it was.
+      await w.settleSweeps();
+      expect(w.aliasNames(), {'Steward'});
+      file.writeAsStringSync(revoked); // what the sync brought
+      answer();
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias of the synced revoke to go');
+    });
+
+    test('a binder file whose look is put off again: a sweep only when it is read', () async {
+      w = await AliasWorld.boot();
+      await w.issueWithAlias('Stays');
+      final gate = w.nb.driveGateForTest;
+      final answers = <Completer<Object?>>[];
+      gate
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) {
+          if (f != w.binderPath) return Future.value();
+          answers.add(Completer());
+          return answers.last.future;
+        };
+      await w.nb.checkBinderFile('${w.binderPath}/$binderFileName');
+      await w.settleSweeps();
+      final runs = w.service.aliasSweepRuns;
+      // Its folder answers, and is silent again when its turn comes.
+      final hold = Completer<void>();
+      final saving = w.nb.runOnChainForTest(() => hold.future);
+      answers.single.complete(null);
+      await realIoUntil(() => !w.nb.checkQueueIdleForTest, 'the look to be queued');
+      while (await gate.answers(w.binderPath)) {}
+      hold.complete();
+      await saving;
+      await realIoUntil(() => w.nb.checkQueueIdleForTest, 'its turn');
+      await w.settleSweeps();
+      expect(w.service.aliasSweepRuns, runs);
+      expect(answers, hasLength(2));
+      answers.last.complete(null);
+      await realIoUntil(() => w.service.aliasSweepRuns > runs, 'the sweep after the look');
+    });
+
     test('a sync that brings no revoke leaves the alias', () async {
       w = await AliasWorld.boot();
       await w.issueWithAlias('Stays');
@@ -734,6 +817,23 @@ class _FlakyHost implements AiBoxSettingsHost {
   Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change) => inner.aiCommitBoxSettings(boxId, change);
 
   @override
+  Future<BoxSettingsSave> aiChangeBoxSettings(
+    String boxId,
+    Object? Function(Object? current) change, {
+    required bool withdrawal,
+    void Function()? inForce,
+  }) => inner.aiChangeBoxSettings(boxId, change, withdrawal: withdrawal, inForce: inForce);
+
+  @override
+  Object? aiSettledBoxSettings(String boxId) => inner.aiSettledBoxSettings(boxId);
+
+  @override
+  bool aiBoxSettingsLate(String boxId) => inner.aiBoxSettingsLate(boxId);
+
+  @override
+  ({Object? settings})? aiUnsavedBoxFile(String boxId) => inner.aiUnsavedBoxFile(boxId);
+
+  @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);
 }
 
@@ -785,6 +885,23 @@ class _HoldHost implements AiBoxSettingsHost {
 
   @override
   Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change) => inner.aiCommitBoxSettings(boxId, change);
+
+  @override
+  Future<BoxSettingsSave> aiChangeBoxSettings(
+    String boxId,
+    Object? Function(Object? current) change, {
+    required bool withdrawal,
+    void Function()? inForce,
+  }) => inner.aiChangeBoxSettings(boxId, change, withdrawal: withdrawal, inForce: inForce);
+
+  @override
+  Object? aiSettledBoxSettings(String boxId) => inner.aiSettledBoxSettings(boxId);
+
+  @override
+  bool aiBoxSettingsLate(String boxId) => inner.aiBoxSettingsLate(boxId);
+
+  @override
+  ({Object? settings})? aiUnsavedBoxFile(String boxId) => inner.aiUnsavedBoxFile(boxId);
 
   @override
   bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);

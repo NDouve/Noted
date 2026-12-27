@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:convert' show JsonUnsupportedObjectError;
+import 'dart:typed_data';
 
 import 'package:noted_core/noted_core.dart';
 
@@ -55,6 +56,21 @@ final class PhotosCodec extends BoxCodec<PhotosData> {
   /// the page needs is copied and moved with it.
   @override
   List<String> folderFiles(PhotosData data) => data.folderFiles;
+
+  /// The files as stored, also of what this version can't use.
+  @override
+  List<BoxAttachment> attachments(PhotosData data) => attachmentsInJson(data.json);
+
+  @override
+  PhotosData? embedAttachment(PhotosData data, String hash, Uint8List bytes) {
+    final next = data.isWritable ? embedInJson(data.json, hash, bytes) : null;
+    if (next == null) return null;
+    try {
+      return PhotosData.read(next);
+    } on FormatException {
+      return null;
+    }
+  }
 
   /// Reads and writes the page's assets folder.
   @override

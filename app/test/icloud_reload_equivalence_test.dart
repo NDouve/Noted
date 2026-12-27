@@ -64,7 +64,9 @@ import 'support/icloud_world.dart';
 import 'support/io_trace.dart' show IoTrace, TracingIoOverrides, listOrderForTest;
 import 'support/pending_excuse.dart';
 import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
+import 'support/real_io.dart' show realIoUntil;
 import 'support/preservation.dart';
+import 'support/same_path.dart';
 
 const int _extraSeeds = int.fromEnvironment('ICLOUD_SEEDS', defaultValue: 0);
 const int _fixedSeeds = 40;
@@ -783,7 +785,11 @@ class _Sim {
         final live = Directory('${w.root.path}/$name');
         if (live.existsSync()) {
           for (final e in live.listSync(followLinks: false)) {
-            await busyRetry(() => e.delete(recursive: true));
+            try {
+              await busyRetry(() => e.delete(recursive: true));
+            } on PathNotFoundException {
+              // The killed app's own last unlink, already under way, ended first.
+            }
           }
         }
         final saved = Directory('${s.dir.path}/$name');
@@ -2525,7 +2531,7 @@ class _Sim {
       // stub's event nor a folder check (it does not rescan the pages) makes the
       // app list the page or a "Still downloading" row: that waits for the next
       // scan. Reported with the t3a review; the scenario is about the entry.
-      if (evictMode == 'stub' && p == consumedPath) continue;
+      if (evictMode == 'stub' && consumedPath != null && samePath(p, consumedPath!)) continue;
       if (listed.contains(id) || unreadable.contains(_norm(_base(p)))) continue;
       violations.add(
         '${_base(p)} is only a stub, and the app lists neither the page nor the file',
@@ -2658,6 +2664,9 @@ class _Sim {
 
   Future<void> settle() async {
     phase = 'settle';
+    // The looks the last events started ask the folder first (0316): they end, and meet
+    // the first-look fault, before it is healed below.
+    await realIoUntil(() => nb.checkQueueIdleForTest, "the last events' looks");
     for (final p in evicted.keys.toList()) {
       await daemonMaterialize(path: p, told: true); // its own event
     }

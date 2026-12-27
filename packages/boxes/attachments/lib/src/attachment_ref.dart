@@ -150,6 +150,20 @@ final class AttachmentRef {
     extra: extra,
   );
 
+  /// This reference as a codec lists it ([BoxCodec.attachments]).
+  BoxAttachment get asBoxAttachment {
+    final name = file;
+    return BoxAttachment(hash: hash, file: name != null && isAttachmentFileName(name) ? name : null, bytes: bytes);
+  }
+
+  /// This reference with [data] embedded, for [BoxCodec.embedAttachment]: null
+  /// if it is embedded already, is to another file than [hash], [data] doesn't
+  /// have that hash, or a stored value would be dropped.
+  AttachmentRef? embeddedAgain(String hash, Uint8List data) =>
+      isEmbedded || hash != this.hash || damagedData != null || moveLosesStored || contentHash(data) != hash
+      ? null
+      : embedded(data).withSize(data.length);
+
   // `file` and `data` are replaced, every other stored value stays.
   AttachmentRef _moved({String? file, Uint8List? bytes}) => AttachmentRef(
     name: name,

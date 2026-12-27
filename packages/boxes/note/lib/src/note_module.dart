@@ -18,6 +18,7 @@ import 'package:noted_core/noted_core.dart';
 import 'math_blocks.dart';
 import 'math_input.dart';
 import 'note_caret.dart';
+import 'note_clipboard.dart';
 import 'note_codec.dart';
 import 'note_commands.dart';
 import 'note_editor_state.dart';
@@ -44,6 +45,24 @@ final class NoteModule extends BoxModule<NoteData> {
 
   @override
   BoxCodec<NoteData> get codec => const NoteCodec();
+
+  @override
+  NoteData dataForTypedText(String text) => NoteData({
+    'document': {
+      'type': 'page',
+      'children': [
+        for (final line in text.split('\n'))
+          {
+            'type': 'paragraph',
+            'data': {
+              'delta': [
+                if (line.isNotEmpty) {'insert': line},
+              ],
+            },
+          },
+      ],
+    },
+  });
 
   @override
   Widget buildEditor(BuildContext context, BoxContext<NoteData> box) =>
@@ -116,6 +135,17 @@ final class NoteModule extends BoxModule<NoteData> {
     });
     return (data, Size(width, 40));
   }
+}
+
+/// Copies what is selected in a note on the page of [canvas], as Ctrl+C in that note
+/// does: for a button, where there is no keyboard. False when nothing is selected.
+bool copySelectedNoteText(CanvasController canvas) {
+  for (final s in _NoteEditorState._live.values.expand((l) => l)) {
+    final editor = s._editor;
+    if (editor == null || editor.isDisposed || !identical(_NoteEditorState._canvasOf(s), canvas)) continue;
+    if (NoteClipboard.copySelection(editor)) return true;
+  }
+  return false;
 }
 
 /// The note box's editor and read-only view for a [NoteData] box, for box
@@ -389,11 +419,12 @@ class _NoteEditorState extends State<_NoteEditor>
   };
 
   // A change was committed over [before], the page's data until then.
-  void _sessionChange(RawJson? before, TransactionSource source) {
+  // [isOver]: the page has a step for it already ([CanvasController.recordEditOver]).
+  void _sessionChange(RawJson? before, TransactionSource source, {required bool isOver}) {
     final own = _own;
     final now = _own = _pageData();
-    if (widget.options.pageUndo == null) return;
-    if (before == null || now == null || identical(now, before) || before != own) {
+    if (widget.options.pageUndo == null && !isOver) return;
+    if (isOver || before == null || now == null || identical(now, before) || before != own) {
       // Refused, or made over a change from outside: undoing it would take that
       // change back too (0204).
       _dropSession();
@@ -424,6 +455,30 @@ class _NoteEditorState extends State<_NoteEditor>
     editor.undoManager.undoStack.clear();
     editor.undoManager.redoStack.clear();
     _canvas?.editorHistory.changed();
+  }
+
+  // A note made by typing (0318) holds its text already. Once its editor has
+  // the keyboard (after appflowy has opened its own text input), the text is
+  // put again as a step of the editor's, so Undo takes it, with the caret after.
+  void _takeTypedSoon() => scheduleMicrotask(_takeTyped);
+
+  void _takeTyped() {
+    final editor = _editor;
+    if (!mounted || editor == null || editor.isDisposed || !_focus.hasFocus) return;
+    if (editor.selection == null || editor.document.root.children.isEmpty) return;
+    final text = _canvas?.takeTypedText(widget.box.boxId);
+    if (text == null || text.isEmpty) return;
+    final lines = text.split('\n');
+    final clear = editor.transaction
+      ..deleteNodes([...editor.document.root.children])
+      ..insertNode([0], paragraphNode());
+    unawaited(editor.apply(clear, options: const ApplyOptions(source: TransactionSource.none), withUpdateSelection: false));
+    final put = editor.transaction..insertText(editor.getNodeAtPath([0])!, 0, lines.first);
+    if (lines.length > 1) {
+      put.insertNodes([1], [for (final line in lines.skip(1)) paragraphNode(text: line)]);
+    }
+    put.afterSelection = Selection.collapsed(Position(path: [lines.length - 1], offset: lines.last.length));
+    unawaited(editor.apply(put));
   }
 
   // The canvas's Undo and Redo use the editor's own steps first, as Ctrl+Z and
@@ -635,7 +690,10 @@ class _NoteEditorState extends State<_NoteEditor>
       this,
       focused: widget.editable && _focus.hasFocus,
     );
-    if (_focus.hasFocus) _restoreSelection();
+    if (_focus.hasFocus) {
+      _restoreSelection();
+      _takeTypedSoon();
+    }
     _offerHistory();
     if (!_focus.hasFocus) {
       _scheduleDemote();
@@ -673,7 +731,10 @@ class _NoteEditorState extends State<_NoteEditor>
   @override
   EditorState? get commandEditor => canInsert ? _editor : null;
 
-  void _selectionChanged() => NoteCommandFocus.edited(this);
+  void _selectionChanged() {
+    NoteCommandFocus.edited(this);
+    _takeTypedSoon();
+  }
 
   @override
   Future<void> editLink() async {
@@ -710,7 +771,31 @@ class _NoteEditorState extends State<_NoteEditor>
         ? c.canRedo && !c.hasOpenEditorCommits
         : c.canUndo || (start != null && !sameNoteDocument(start, _shown));
     if (!can) return false;
-    redo ? c.redo() : c.undo();
+    if (redo) {
+      c.redo();
+      return true;
+    }
+    // The session's end records what this editor could still redo.
+    if (widget.options.pageUndo != null) {
+      c.undo();
+      return true;
+    }
+    // This editor goes with the page's step: what it can redo comes after that.
+    final own = _editor!.undoManager;
+    BoxRecord? redone;
+    var steps = 0;
+    while (own.redoStack.isNonEmpty) {
+      own.redo();
+      steps++;
+    }
+    if (steps > 0) {
+      final box = c.page.node(widget.box.boxId);
+      if (box is BoxRecord) redone = box;
+    }
+    for (; steps > 0; steps--) {
+      own.undo();
+    }
+    c.undo(redone: redone);
     return true;
   }
 
@@ -759,6 +844,13 @@ class _NoteEditorState extends State<_NoteEditor>
       options: widget.options,
     );
     _editor = editor;
+    final o = widget.options;
+    if (o.copyHandler == null && o.lockSignal == null && !o.privateInput) {
+      editor.drafts = () {
+        final canvas = mounted ? context.findAncestorStateOfType<PageCanvasState>()?.controller : null;
+        return canvas == null ? null : (canvas: canvas, boxId: widget.box.boxId);
+      };
+    }
     _lightDoc = null;
     _scroll = EditorScrollController(editorState: editor, shrinkWrap: true);
     _formulas = TableFormulas(editor);
@@ -978,8 +1070,19 @@ class _NoteEditorState extends State<_NoteEditor>
     final next = NoteData({..._shown.document, ...doc});
     _shown = next;
     final before = _pageData();
+    final canvas = mounted ? context.findAncestorStateOfType<PageCanvasState>()?.controller : null;
+    final was = canvas?.page.node(widget.box.boxId);
     widget.box.commit(next);
-    _sessionChange(before, options.resolvedSource);
+    final isEdit = options.resolvedSource != TransactionSource.none;
+    final page = _editor!.drafts?.call();
+    // An encrypted box's note has no drafts: its measurements are no edits either.
+    if (page == null && !isEdit && !identical(canvas?.page.node(widget.box.boxId), was)) {
+      canvas?.committedView(widget.box.boxId);
+    }
+    // Made over an outside change this note isn't built with yet: the page undoes
+    // it with a step of its own.
+    final isOver = page != null && page.canvas.recordEditOver(page.boxId, isEdit: isEdit);
+    _sessionChange(before, options.resolvedSource, isOver: isOver);
     // Find on page: the highlights follow what was typed.
     if (widget.box.find.value != null) _findChanged();
     // The light view shows the editor's document.

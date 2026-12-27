@@ -52,7 +52,9 @@ final class AttachmentConversion {
 /// holding the bytes the conversion stored (it returns the names that
 /// don't). A box whose files fail is converted once more, then left
 /// embedded and counted in [AttachmentConversion.failed]; without
-/// [failedDestinations] no box is moved to the folder.
+/// [failedDestinations] no box is moved to the folder. [sourceSaved], asked in
+/// the same step, says whether a box's embedded copy is in the saved page: one
+/// that isn't stays embedded and counts as failed too.
 Future<AttachmentConversion> convertPageAttachments(
   CanvasController controller,
   AttachmentStore store,
@@ -60,6 +62,7 @@ Future<AttachmentConversion> convertPageAttachments(
   Set<String> skipTypes = const {},
   bool Function()? stillCurrent,
   Set<String> Function(Map<String, ContentIdentity> expected)? failedDestinations,
+  bool Function(String id)? sourceSaved,
 }) async {
   const none = AttachmentConversion(changed: 0, overLimit: []);
   bool owned() => stillCurrent?.call() ?? true;
@@ -274,7 +277,11 @@ Future<AttachmentConversion> convertPageAttachments(
   }
   // The last check of the folder files, just before the embedded copies go.
   if (toFolder) {
-    for (final id in unverified()) {
+    final unsaved = [
+      for (final id in next.keys)
+        if (!(sourceSaved?.call(id) ?? true)) id,
+    ];
+    for (final id in {...unsaved, ...unverified()}) {
       fail(id, next[id]!.$1);
     }
   }

@@ -80,10 +80,14 @@ class PageTitleField extends StatefulWidget {
     required this.notebook,
     required this.pageId,
     this.highlight,
+    this.onNamed,
   });
 
   final Notebook notebook;
   final String pageId;
+
+  /// Enter was pressed in the title.
+  final VoidCallback? onNamed;
 
   /// The range of the title to mark, if it is for this page. Cleared when
   /// the title is edited and when the field goes away.
@@ -130,7 +134,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
     _highlightChanged();
     _focus.addListener(_onFocus);
     _nb.addListener(_sync);
-    _nb.registerTitleTyping(widget.pageId, _typing, _commit);
+    _nb.registerTitleTyping(widget.pageId, _typing, _commit, commit: _commitTyped);
     WidgetsBinding.instance.addPostFrameCallback((_) => _takeFocusIfAsked());
   }
 
@@ -232,6 +236,21 @@ class _PageTitleFieldState extends State<PageTitleField> {
     _holdDraft();
   }
 
+  // For an export of the page: the title is set now, and the field stays open.
+  // An empty one is no title yet. False when the page didn't take it.
+  bool _commitTyped() {
+    final t = _text.text.trim();
+    // Not typed: the page may have been renamed elsewhere since.
+    if (t.isEmpty || t == _title || t == _known) return true;
+    if (_nb.readOnlyReason != null || _nb.currentId != widget.pageId) return false;
+    // The open page has it before the first wait.
+    _nb.rename(widget.pageId, t).ignore();
+    if (_title != t) return false;
+    _known = t;
+    _holdDraft(); // taken: no draft any more
+    return true;
+  }
+
   Future<void> _commit() async {
     final awayIn = _awayIn;
     if (!_focus.hasFocus) _awayIn = null;
@@ -289,6 +308,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
         onSubmitted: (_) {
           _commit();
           _focus.unfocus();
+          widget.onNamed?.call();
         },
       ),
     );
