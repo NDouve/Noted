@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
@@ -53,8 +54,35 @@ late TroubleWorld w;
 late TestClock clock;
 late StopStore store;
 
-/// Whether the test keeps recovery from answering now.
-bool recoveryStopped = false;
+/// Whether the test keeps recovery from answering now. Its limits run only then.
+bool get recoveryStopped => _stoppedAt != null;
+set recoveryStopped(bool on) {
+  if (_stoppedAt case final at? when !on) _stoppedFor += clock.now - at;
+  _stoppedAt = on ? _stoppedAt ?? clock.now : null;
+}
+
+Duration? _stoppedAt;
+Duration _stoppedFor = Duration.zero;
+
+/// How long the recovery disk takes for each step of its work, in real time. Then the first
+/// save is slow as well, by the clock: recovery keeps it, and lets go of it behind the rest.
+Duration recoverySlow = Duration.zero;
+Future<void> _recoveryDisk() => recoverySlow == Duration.zero ? Future.value() : realIoPause(recoverySlow.inMilliseconds);
+
+// The first save of a run, with nothing left of it in recovery.
+Future<void> _firstSave(Notebook nb) async {
+  if (recoverySlow > Duration.zero) store.slow = const Duration(seconds: 4);
+  await over(nb.flush());
+  store.slow = Duration.zero;
+}
+
+// Recovery has let go of all it kept: what is kept from now on is of the save that stops.
+Future<void> _recoveryEmpty(Notebook nb) async {
+  for (var i = 0; nb.recoveryStoreForTest!.indexEntries.isNotEmpty || nb.inFlightForTest != null; i++) {
+    if (i == 100) fail('timed out waiting for recovery to let go: ${nb.inFlightForTest}');
+    await forward(nb, const Duration(seconds: 1));
+  }
+}
 
 /// Sets the model up for each test of the file.
 void useHungModel() {
@@ -62,6 +90,7 @@ void useHungModel() {
     w = TroubleWorld();
     await w.init();
     clock = TestClock();
+    recoverySlow = Duration.zero;
     recoveryStopped = false;
     store = StopStore(w.pages);
     w.stores[w.pages.path] = store;
@@ -87,27 +116,60 @@ Future<Notebook> start([String? id]) async {
   nb.questioner = (q, title) async => q != UserQuestion.leaveAndLose; // a delete is meant, a loss is not
   final rec = nb.recoveryStoreForTest!;
   rec
-    ..uptime = (() => clock.now)
-    ..timerFactory = (d, f) => d < rec.transactionLimit ? Timer(d, f) : _RecoveryLimit(d, f);
+    ..uptime = (() => _stoppedFor + (_stoppedAt == null ? Duration.zero : clock.now - _stoppedAt!))
+    ..timerFactory = (d, f) => _isLook(rec, d) ? _Look(d, f) : _RecoveryLimit(f, d);
+  if (recoverySlow > Duration.zero) rec.hook = (_) => _recoveryDisk();
   await nb.load();
   if (id != null) await nb.open(id).then<void>((_) {}, onError: (Object _) {});
   return nb;
 }
 
-// The limit of a job on the recovery folder. The clock here runs many times faster than real
-// time, so on a slow machine a job of 20 ms would be over it: Noted would then act as if recovery
-// didn't answer, and rightly leave a copy unmerged, a binder unmade or an entry unlisted. By
-// the clock it ends only a job that the test stops; any other has the limit in real time.
-class _RecoveryLimit implements Timer {
-  _RecoveryLimit(this._limit, this._over) {
-    _timer = Timer(_limit, _due);
+// Whether [d] is how long recovery waits for a look at a page's folder, which the test may
+// have stopped: more than it has for kept copies, and less than for a whole job.
+bool _isLook(RecoveryStore rec, Duration d) => d > rec.transactionLimit ~/ 5 && d < rec.transactionLimit;
+
+// A look at a page's folder ends by the clock. While one runs, recovery waits for the clock.
+class _Look implements Timer {
+  _Look(Duration d, void Function() over) {
+    running++;
+    _timer = Timer(d, () {
+      _ended();
+      over();
+    });
   }
-  final Duration _limit;
+  static int running = 0;
+  late final Timer _timer;
+  bool _over = false;
+
+  void _ended() {
+    if (!_over) running--;
+    _over = true;
+  }
+
+  @override
+  void cancel() {
+    _ended();
+    _timer.cancel();
+  }
+
+  @override
+  bool get isActive => _timer.isActive;
+  @override
+  int get tick => 0;
+}
+
+// The limit of a job on the recovery folder, or of its kept copies. The clock here runs many
+// times faster than real time, so on a slow machine a job of 20 ms would be over it: Noted
+// would then act as if recovery didn't answer, and rightly leave a copy unmerged, a binder
+// unmade or an entry unlisted. It ends only a job that the test stops.
+class _RecoveryLimit implements Timer {
+  _RecoveryLimit(this._over, Duration limit) {
+    _timer = Timer(limit, _due);
+  }
   final void Function() _over;
-  final Stopwatch _real = Stopwatch()..start();
   late Timer _timer;
 
-  void _due() => recoveryStopped || _real.elapsed >= _limit ? _over() : _timer = Timer(const Duration(seconds: 1), _due);
+  void _due() => recoveryStopped ? _over() : _timer = Timer(const Duration(seconds: 1), _due);
 
   @override
   void cancel() => _timer.cancel();
@@ -117,6 +179,17 @@ class _RecoveryLimit implements Timer {
   int get tick => 0;
 }
 
+// Whether the jobs on the recovery folder end by themselves now, as [recoveryEnds] says, with
+// the time a slow disk needs: only one that the test stops, or that waits for a page's folder
+// or for the clock, does not.
+Future<bool> _jobsEnd(RecoveryStore rec) async {
+  for (var i = 0; i < 15; i++) {
+    if (await recoveryEnds(rec)) return true;
+    if (recoveryStopped || _Look.running > 0) return false;
+  }
+  return false;
+}
+
 // Lets [d] pass. The file work ends between two timers, up to where a save or
 // recovery stops: that is seen, not timed, so a slow machine changes nothing.
 Future<void> forward(Notebook nb, Duration d) => clock.forward(d, () async {
@@ -124,11 +197,11 @@ Future<void> forward(Notebook nb, Duration d) => clock.forward(d, () async {
   if (rec == null) return;
   for (var i = 0; i < 100; i++) {
     await realIoPause(4);
-    if (rec.hook != null || rec.hasAbandonedJob) {
+    if (rec.hook != null && recoverySlow == Duration.zero || recoveryStopped || rec.hasAbandonedJob) {
       if (i >= 4) return;
       continue;
     }
-    if (!await recoveryEnds(rec)) return;
+    if (!await _jobsEnd(rec)) return;
     final busy = nb.inFlightForTest;
     if (i < 2) continue;
     if (busy == null || busy == nb.unsavedDescription) return;
@@ -168,7 +241,7 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
   final id = nb.currentId!;
   final page = w.pageFile(id);
   nb.current!.insertBox(box('word 99.', 9900));
-  await over(nb.flush());
+  await _firstSave(nb);
   final other = await over(nb.createPage());
   final to = Directory('${w.root.path}/binder')..createSync();
   await over(nb.addBinder(to.path));
@@ -176,8 +249,9 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
   final note = box('note 0.', -100);
   nb.current!.insertBox(note);
   await over(nb.flush());
+  await _recoveryEmpty(nb);
   store.stopAt(nb, stop);
-  debugAfterMoveAside = (_) => store.pause(Stop.publish);
+  debugAfterMoveAside = store.pauseAtPublish;
   nb.syncHook = (point, path) => point == 'check-start' && samePath(path, page.path) ? store.pause(Stop.read) : Future.value();
 
   final told = <String>['${stop.name} ${end.name}'];
@@ -190,7 +264,7 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
   void attempt(String what, Future<void> work) =>
       unawaited(work.then<void>((_) => told.add('($what done)'), onError: (Object e) => told.add('($what: $e)')));
   void answer() {
-    nb.recoveryStoreForTest!.hook = null;
+    nb.recoveryStoreForTest!.hook = recoverySlow > Duration.zero ? (_) => _recoveryDisk() : null;
     recoveryStopped = false;
     recovery?.complete();
     recovery = null;
@@ -235,7 +309,7 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
       case ['recovery', 'hangs'] when recovery == null:
         final gate = recovery = Completer<void>();
         recoveryStopped = true;
-        nb.recoveryStoreForTest!.hook = (p) => p == 'write' ? gate.future : Future.value();
+        nb.recoveryStoreForTest!.hook = (p) => p == 'write' ? gate.future : _recoveryDisk();
       case ['recovery', 'answers'] when recovery != null:
         answer();
       case ['folder', 'away'] when w.pages.existsSync() && !away.existsSync():
@@ -376,14 +450,15 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
   var nb = await start();
   final id = nb.currentId!, page = w.pageFile(id);
   nb.current!.insertBox(box('word 99.', 9900));
-  await over(nb.flush());
+  await _firstSave(nb);
   final other = await over(nb.createPage());
   final to = Directory('${w.root.path}/binder');
   if (then.startsWith('move')) await over(nb.addBinder((to..createSync()).path));
   await over(nb.open(id));
   final saved = live(nb.current!.page);
+  await _recoveryEmpty(nb);
   store.stopAt(nb, stop);
-  debugAfterMoveAside = (_) => store.pause(Stop.publish);
+  debugAfterMoveAside = store.pauseAtPublish;
   nb.syncHook = (point, path) => point == 'check-start' && samePath(path, page.path) ? store.pause(Stop.read) : Future.value();
   nb.current!.insertBox(box('word 0.'));
   final older = live(nb.current!.page);
@@ -445,6 +520,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
   void watch(Notebook nb) {
     nb.recoveryStoreForTest!.hook = (point) async {
       see(point);
+      await _recoveryDisk();
       if (left == 0 || refused != 'both' && point != refused || point != 'delete' && point != 'mark-landed') return;
       if (work-- > 0) return;
       left--;
@@ -534,6 +610,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
   await gone(nb);
   see('the end');
   w.crash(nb);
+  recoverySlow = Duration.zero; // the states are started from on a disk as fast as it is
 
   final bad = <String>[];
   var last = nb;

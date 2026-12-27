@@ -129,7 +129,7 @@ void main() {
     w.stores[w.pages.path] = store;
     final nb = w.make();
     await w.editedPage(nb);
-    debugAfterMoveAside = (_) => store.pause(Stop.publish);
+    debugAfterMoveAside = store.pauseAtPublish;
     addTearDown(() {
       debugAfterMoveAside = null;
       store.at = null;

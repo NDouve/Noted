@@ -242,7 +242,7 @@ void main() {
       add(10);
       add(20);
       await nb.flush();
-      debugAfterMoveAside = (_) => store.pause(Stop.publish);
+      debugAfterMoveAside = store.pauseAtPublish;
       addTearDown(() => debugAfterMoveAside = null);
       store.at = Stop.publish;
       final box = add(100);
@@ -308,7 +308,7 @@ void main() {
     add(10);
     add(20);
     await nb.flush();
-    debugAfterMoveAside = (_) => store.pause(Stop.publish);
+    debugAfterMoveAside = store.pauseAtPublish;
     addTearDown(() => debugAfterMoveAside = null);
     store.at = Stop.publish;
     final box = add(100);
@@ -360,7 +360,7 @@ void main() {
           add(10);
           add(20);
           await nb.flush();
-          debugAfterMoveAside = (_) => store.pause(Stop.publish);
+          debugAfterMoveAside = store.pauseAtPublish;
           addTearDown(() => debugAfterMoveAside = null);
           store.at = Stop.publish;
           final box = add(100);

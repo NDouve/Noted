@@ -53,6 +53,12 @@ class StopStore extends FailStore {
   @override
   Directory get directory => _failed ? _StoppedFolder(super.directory, this) : super.directory;
 
+  /// For [debugAfterMoveAside]: a page's save stops at its publish. That hook is asked for
+  /// every file that is replaced: recovery's own, as when it marks an entry, never stops.
+  Future<void> pauseAtPublish(String target) async {
+    if (File(target).parent.uri.pathSegments.lastWhere((s) => s.isNotEmpty) != 'recovery') await pause(Stop.publish);
+  }
+
   Future<void> pause(Stop s) async {
     if (at != s) return;
     stopped++;

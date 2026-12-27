@@ -7,6 +7,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/recovery_store.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'support/hung_save_model.dart';
 import 'support/real_io.dart';
@@ -44,6 +45,62 @@ void main() {
     await forward(nb, const Duration(seconds: 1));
     expect(ended, isTrue);
   }), timeout: const Timeout(Duration(seconds: 30)));
+
+  test('nor is it out of time for its kept copies, or for the rest, before that', () => clock.run(() async {
+    final nb = await start();
+    final rec = nb.recoveryStoreForTest!;
+    rec.hook = (_) => Future.value();
+    final late = await over(rec.transaction((tx) async {
+      await tx.copying((stillWanted) async {
+        await realIoPause(800);
+        expect(stillWanted(), isTrue);
+      });
+      return tx.outOfTime;
+    }));
+    expect(late, isFalse);
+  }), timeout: const Timeout(Duration(seconds: 60)));
+
+  test('a save that stops at its publish does not stop the mark that recovery is writing', () => clock.run(() async {
+    final nb = await start();
+    final rec = nb.recoveryStoreForTest!;
+    final marking = Completer<void>(), stopped = Completer<void>();
+    rec.hook = (point) async {
+      if (point != 'mark-landed' || marking.isCompleted) return;
+      marking.complete();
+      await stopped.future;
+    };
+    nb.current!.insertBox(box('word 0.'));
+    store.slow = const Duration(seconds: 4); // so recovery keeps it, and marks it once it has landed
+    await over(nb.flush());
+    store.slow = Duration.zero;
+    await over(marking.future);
+    store.stopAt(nb, Stop.publish);
+    debugAfterMoveAside = store.pauseAtPublish;
+    stopped.complete();
+    await realIoUntil(() => rec.indexEntries.every((e) => e.landed != null), 'the mark to be written');
+    expect(store.stopped, 0);
+    store.at = null;
+    await settle(nb, const Duration(seconds: 4));
+  }), timeout: const Timeout(Duration(seconds: 60)));
+
+  // Recovery is only slow, not stopped, however far the clock goes meanwhile.
+  for (final then in ['killed', 'typed, returns', 'typed, fails', 'left, returns', 'move', 'moved elsewhere', 'discard', 'discard kept']) {
+    for (final stop in [Stop.write, Stop.publish]) {
+      if (stop != Stop.write && (then.startsWith('move') || then.startsWith('discard'))) continue;
+      test('two entries, ${stop.name}, then $then, on a recovery disk that takes 200 ms for each step', () => clock.run(() async {
+        recoverySlow = const Duration(milliseconds: 200);
+        final r = await killedAnywhere(stop, ['undo', 'delete', 'word 1.'], then, 'delete', (0, 1));
+        expect(r.bad, isEmpty);
+      }), timeout: const Timeout(Duration(minutes: 3)));
+    }
+  }
+  for (final stop in [Stop.write, Stop.publish, Stop.read]) {
+    test('a run, ${stop.name}, on a recovery disk that takes 200 ms for each step', () => clock.run(() async {
+      recoverySlow = const Duration(milliseconds: 200);
+      final r = await play((stop: stop, end: End.returns, steps: ['word', '+6000', 'delete word 99.', '+3500', 'switch', '+6000', 'recovery hangs', '+1500', 'recovery answers', '+100']));
+      expect(r.bad, isEmpty, reason: r.told);
+    }), timeout: const Timeout(Duration(minutes: 3)));
+  }
 
   // Runs in which something went wrong once.
   final scripts = <String, Script>{
