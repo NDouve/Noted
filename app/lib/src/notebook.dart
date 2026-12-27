@@ -2518,9 +2518,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Deletes the file of [e] in [tx]. False: the file is there and holds
-  // something else, or can't be read or removed now, and is kept.
-  Future<bool> _deleteExactly(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e) async {
-    rec.guardRetire(e.gen, () => true);
+  // something else, or can't be read or removed now, and is kept. [stillHeld]:
+  // asked at the unlink; false keeps the file.
+  Future<bool> _deleteExactly(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e, {bool Function()? stillHeld}) async {
+    rec.guardRetire(e.gen, stillHeld ?? () => true);
     RetireOutcome? outcome;
     try {
       await tx.delete(e, guarded: true);
