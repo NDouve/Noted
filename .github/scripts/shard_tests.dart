@@ -17,21 +17,26 @@ import 'dart:io';
 
 /// The test files that take 40 s or more of a shard's time on Windows, in
 /// seconds from a file's first line in the log to its last (from the CI run of
-/// 2026-12-27; hung_save_model_test took 913 s there, and is counted with the
-/// tests it got since). A rough figure is enough.
+/// 2026-12-27; the hung_* files were one file of 913 s there, and share the
+/// 1280 s it would take with the tests it got since). A rough figure is enough.
+/// Two files run at once, so a shard takes about two thirds of its files' sum
+/// (1073 s for 1620 in that run).
 /// Add a file that has become slow; a renamed or removed one fails
 /// .github/scripts/test/shard_tests_test.dart.
 const Map<String, int> slowFiles = {
-  'test/hung_save_model_test.dart': 1280,
   'test/reload_equivalence_test.dart': 610,
   'test/icloud_reload_equivalence_test.dart': 480,
+  'test/hung_two_entries_move_test.dart': 370,
   'test/typed_leaves_noted_test.dart': 370,
+  'test/hung_save_model_test.dart': 310,
+  'test/hung_two_entries_ended_test.dart': 310,
   'test/newer_entry_lost_test.dart': 260,
   'test/slow_save_test.dart': 240,
   'test/steward_issue_publish_test.dart': 240,
   'test/unreadable_page_open_test.dart': 230,
   'test/working_copy_import_test.dart': 200,
   'test/ai_write_test.dart': 180,
+  'test/hung_two_entries_typed_test.dart': 180,
   'test/sidebar_tree_test.dart': 180,
   'test/title_notice_test.dart': 160,
   'test/binder_writes_test.dart': 150,
@@ -41,6 +46,7 @@ const Map<String, int> slowFiles = {
   'test/steward_ownership_recover_test.dart': 120,
   'test/context_panel_test.dart': 110,
   'test/import_images_test.dart': 110,
+  'test/hung_two_entries_discard_test.dart': 100,
   'test/menu_focus_hold_test.dart': 100,
   'test/settings_save_failed_test.dart': 100,
   'test/templates_test.dart': 100,
