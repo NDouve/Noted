@@ -25728,11 +25728,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Saves what is unsaved, or puts it in recovery, before [loc] locks. If the
   // open page is in [loc], or was when that went away, its open drafts go with
   // it, and so does what is edited meanwhile: what goes in the page only as it
-  // turns read-only is not saved, nor kept in recovery.
+  // turns read-only is not saved, nor kept in recovery. A page of [loc] that is
+  // opened while this waits is covered as well.
   Future<void> _flushAt(String loc) async {
-    final c = _current;
-    if (c == null || (_loc[c.page.id] ?? _orphanLoc) != loc) return flush();
-    await _untilCovered(c, flush);
+    bool isAt(CanvasController? c) => c != null && (_loc[c.page.id] ?? _orphanLoc) == loc;
+    if (!isAt(_current)) await flush();
+    CanvasController? covered;
+    while (!_disposed && isAt(_current) && !identical(_current, covered)) {
+      covered = _current!;
+      await _untilCovered(covered, flush);
+    }
   }
 
   Future<void> _folderGone(String loc) async {

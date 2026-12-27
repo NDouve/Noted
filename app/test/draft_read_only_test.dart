@@ -318,6 +318,72 @@ void main() {
     expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [2]);
   });
 
+  // A folder check is at another file when a page is opened, and its folder goes
+  // away. The check then waits for the open and for the write queued behind it
+  // (an AI's to another page, say), and the page is on screen, and typed in,
+  // before that is over.
+  for (final kind in ['page folder', 'binder']) {
+    test('a $kind goes away while a page of it is opened: a draft opened meanwhile is in recovery', () async {
+      final w = TroubleWorld();
+      await w.init();
+      addTearDown(w.dispose);
+      final nb = w.make();
+      await nb.load();
+      final a = nb.currentId!;
+      final held = w.pageFile(await nb.createPage());
+      await nb.flush();
+      if (kind == 'binder') {
+        await nb.addBinder(w.other.path);
+      } else {
+        await nb.addStandaloneFolder(w.other.path);
+      }
+      final path = kind == 'binder' ? nb.binders.single.path : nb.standaloneFolders.singleWhere((f) => f.path.endsWith('other')).path;
+      final b = await (kind == 'binder' ? nb.createPage(binderPath: path) : nb.createPage(folderPath: path));
+      await nb.flush();
+      await nb.open(a);
+      await nb.flush();
+      // Another program holds this file for a moment, so each check reads it again.
+      nb.syncHook = (point, file) async {
+        if (point == 'check-read') throw accessDenied(file);
+      };
+      held.writeAsStringSync('\n', mode: FileMode.append);
+      await nb.checkFile(held.path);
+      final look = Completer<void>(), looking = Completer<void>();
+      final read = Completer<void>(), reading = Completer<void>(), write = Completer<void>();
+      nb.syncHook = (point, file) async {
+        if (point == 'check-start' && File(file).uri.pathSegments.last == held.uri.pathSegments.last && !looking.isCompleted) {
+          looking.complete();
+          await look.future;
+        } else if (point == 'open-read' && file.contains(b) && !reading.isCompleted) {
+          reading.complete();
+          await read.future;
+        }
+      };
+      final checking = nb.checkFolders();
+      await looking.future.timeout(const Duration(seconds: 10));
+      final opening = nb.open(b);
+      await reading.future;
+      final writing = nb.runOnChainForTest(() => write.future);
+      w.other.renameSync('${w.other.path}-away');
+      look.complete();
+      await realIoPause(200); // the check waits for both now
+      read.complete();
+      await opening;
+      final c = nb.current!;
+      expect((c.page.id, c.readOnly), (b, false), reason: 'the check still waits for the write');
+      openDraft(c, () => c.createBoxAt(const Bounds(300, 300, 0, 0)));
+      write.complete();
+      await writing;
+      await checking;
+      expect((identical(nb.current, c), c.readOnly, boxCount(c.page)), (true, true, 1));
+      expect([
+        for (final e in nb.recoveryStoreForTest!.indexEntries)
+          if (e.pageId == b) boxCount(e.page),
+      ], [1]);
+      expect(w.other.existsSync(), isFalse);
+    });
+  }
+
   group('discardChanges', () {
     late TroubleWorld w;
     late Notebook nb;
