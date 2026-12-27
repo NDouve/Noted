@@ -179,6 +179,32 @@ void main() {
       },
     );
 
+    testWidgets(
+      'left behind: the looks go on once the folder answers, and more work can hang',
+      (tester) async {
+        unawaited(gate.during('/a', () => Completer<void>().future));
+        await tester.pump(const Duration(seconds: 3));
+        unawaited(look('tick', () => ['/a']));
+        reply('/a'); // of the look: it stays put off
+        await tester.pump();
+        gate.leftBehind('/a');
+        await tester.pump(const Duration(minutes: 1));
+        expect(gate.isSilent('/a'), isTrue, reason: 'no answer yet');
+        expect(ran, isEmpty);
+        reply('/a');
+        await tester.pump();
+        expect(gate.isSilent('/a'), isFalse);
+        reply('/a');
+        await tester.pump();
+        expect(ran, ['tick']);
+
+        unawaited(gate.during('/a', () => Completer<void>().future));
+        await tester.pump(const Duration(seconds: 3));
+        expect(gate.isSilent('/a'), isTrue);
+        gate.dispose();
+      },
+    );
+
     testWidgets('disposed meanwhile: no timer is left', (tester) async {
       unawaited(gate.during('/a', () => Completer<void>().future));
       gate.dispose();
@@ -514,7 +540,7 @@ void main() {
   );
 
   testWidgets(
-    'a turn that comes 2 minutes after an answer: it is asked again',
+    'a turn that comes 4 minutes after an answer: it is asked again',
     (tester) async {
       final turns = <bool>[];
       late DriveLook mine;
@@ -524,7 +550,7 @@ void main() {
             .then((l) => mine = l!),
       );
       reply('/a');
-      await tester.pump(const Duration(minutes: 2));
+      await tester.pump(const Duration(minutes: 4));
       expect(gate.turn(mine, more: true), isTrue);
       await tester.pump(const Duration(milliseconds: 1));
       expect(gate.turn(mine), isFalse);
@@ -548,7 +574,7 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
       reply('/a');
       await tester.pump();
-      await tester.pump(const Duration(minutes: 2));
+      await tester.pump(const Duration(minutes: 4));
       unawaited(gate.answers('/a'));
       reply('/a');
       await tester.pump(const Duration(minutes: 1));

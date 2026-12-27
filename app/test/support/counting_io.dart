@@ -54,6 +54,10 @@ class IoLog {
   /// Called with the path after a file was read whole, before the reader goes on.
   void Function(String path)? afterRead;
 
+  /// A drive that doesn't answer: a question about the type of a path that doesn't
+  /// block waits for the future this gives for it.
+  Future<void>? Function(String path)? hangs;
+
   /// Contents reads of the files whose path ends with [suffix].
   int reads(String suffix) =>
       ops.where((o) => o.kind == 'read' && o.path.endsWith(suffix)).length;
@@ -113,6 +117,12 @@ base class _CountingOverrides extends IOOverrides {
   FileStat statSync(String path) {
     log._blocks(path);
     return super.statSync(path);
+  }
+
+  @override
+  Future<FileSystemEntityType> fseGetType(String path, bool followLinks) async {
+    await log.hangs?.call(path);
+    return super.fseGetType(path, followLinks);
   }
 
   @override

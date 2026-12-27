@@ -18,15 +18,15 @@ import 'package:noted/src/drive_gate.dart';
 
 const _slowest = 119; // seconds a question takes at most
 const _tick = 10;
-const _oldest = Duration(minutes: 2);
+const _oldest = Duration(minutes: 4);
 
 // The longest wait for the queue in this model while nothing blocks it.
 const _queue = 60;
 
 // The longest from one turn of the tick to the next while nothing blocks the
-// queue and the machine doesn't sleep. Measured: 936 s is the worst of 2400 seeds.
+// queue and the machine doesn't sleep. Measured: 592 s is the worst of 2400 seeds.
 // It rests on short waits for the queue, as an answer ages while its look waits.
-const _bound = 960;
+const _bound = 620;
 
 class _Model {
   _Model(int seed, this.now) : r = Random(seed) {

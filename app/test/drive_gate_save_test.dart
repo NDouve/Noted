@@ -310,8 +310,13 @@ void main() {
     final deleted = await w.nb.delete(w.top);
     File(pathOf(w.top)).writeAsStringSync(theirs);
     looks.clear();
-    silent = true;
+    final hook = w.nb.syncHook!;
+    w.nb.syncHook = (point, path) async {
+      if (point == 'undo-copy-before-publish') silent = true;
+      await hook(point, path);
+    };
     await w.nb.undoDelete(deleted).catchError((Object _) {});
+    expect(silent, isTrue, reason: 'set-up: the copy went out');
     expect(File(pathOf(w.top)).readAsStringSync(), theirs);
     final copy = Directory(work)
         .listSync()

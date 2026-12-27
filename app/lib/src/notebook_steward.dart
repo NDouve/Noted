@@ -1576,6 +1576,7 @@ extension NotebookSteward on Notebook {
       change,
       adoptMeta: false,
       authorize: authorize,
+      inTime: true,
     );
     if (published == null) return null;
     final c = _current;
@@ -1783,7 +1784,7 @@ extension NotebookSteward on Notebook {
           at: at,
         ),
       );
-    }, adoptMeta: false);
+    }, adoptMeta: false, inTime: true);
     if (made == null) {
       throw const NotebookException("The inbox couldn't be made.");
     }
@@ -2213,6 +2214,7 @@ extension NotebookSteward on Notebook {
           authorize: samePage
               ? null
               : () => destHolds(source) ? null : AiLinkCode.busy,
+          inTime: true,
         );
         if (removed == null && notHeld) {
           throw const NotebookException(
