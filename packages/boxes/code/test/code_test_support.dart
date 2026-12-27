@@ -15,25 +15,43 @@ import 'package:re_editor/re_editor.dart';
 
 const codec = CodeCodec();
 
+/// Expects [now], a box that a step was undone in, to be [was] byte for byte but for
+/// its stamps: a new revision, made from the version undone, [over], and as late as
+/// the later of the two (0315).
+void expectBoxBack(BoxRecord now, BoxRecord was, {required BoxRecord over}) {
+  expect(now.rev, isNot(anyOf(isNull, was.rev, over.rev)));
+  expect(now.baseRev, over.rev);
+  final times = [?was.editedAt, ?over.editedAt]..sort();
+  expect(now.editedAt, times.lastOrNull);
+  var noted = was.noted.set('rev', now.noted['rev']!).set('baseRev', now.noted['baseRev']!);
+  if (now.noted['at'] case final at?) noted = noted.set('at', at);
+  expect(now.toRaw().text, was.fields.set('noted', noted.toRaw()).toRaw().text);
+}
+
 /// A page canvas with one code block holding [data], opened for editing.
 final class CodeHarness {
-  CodeHarness._(this.c, this.id);
+  CodeHarness._(this.c, this.id, this.pages);
 
   final CanvasController c;
   final String id;
+
+  /// The pages given to be saved, the newest last.
+  final List<NotedPage> pages;
 
   static Future<CodeHarness> pump(WidgetTester t, {CodeData data = const CodeData(), bool autofocus = false}) async {
     t.view.physicalSize = const Size(1000, 700);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     final box = commitBox(createBox(codec, const Bounds(40, 40, 480, 240)), codec, data);
+    final pages = <NotedPage>[];
     final c = CanvasController(
       NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box),
       ModuleRegistry()..register(const CodeModule()),
+      onChanged: pages.add,
     );
     await t.pumpWidget(MaterialApp(home: Scaffold(body: PageCanvas(controller: c))));
     await t.pump();
-    return CodeHarness._(c, box.id);
+    return CodeHarness._(c, box.id, pages);
   }
 
   /// The page's data for the box.

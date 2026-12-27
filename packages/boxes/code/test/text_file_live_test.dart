@@ -125,8 +125,9 @@ void main() {
       h.controllerIn(t).replaceSelection('K');
       final typed = h.controllerIn(t).text;
       await t.pump();
+      final over = h.c.page.node(h.id)! as BoxRecord;
       await sendCtrl(t, LogicalKeyboardKey.keyZ);
-      expect(h.c.page.node(h.id)!.toRaw(), theirs.toRaw());
+      expectBoxBack(h.c.page.node(h.id)! as BoxRecord, theirs, over: over);
       await h.settle(t);
       expect(h.controllerIn(t).text, 'other');
       // Loading the other file took the editor, and the focus, away: the page redoes.

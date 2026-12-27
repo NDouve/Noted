@@ -140,6 +140,19 @@ BoxRecord _box(String data, String rev, {int version = 1, String type = 'test.no
   fallbackId: id,
 ) as BoxRecord;
 
+/// Expects [now], a box that a step was undone in, to be [was] byte for byte but for
+/// its stamps: a new revision, made from the version undone, [over], and as late as
+/// the later of the two (0315).
+void expectBoxBack(BoxRecord now, BoxRecord was, {required BoxRecord over}) {
+  expect(now.rev, isNot(anyOf(isNull, was.rev, over.rev)));
+  expect(now.baseRev, over.rev);
+  final times = [?was.editedAt, ?over.editedAt]..sort();
+  expect(now.editedAt, times.lastOrNull);
+  var noted = was.noted.set('rev', now.noted['rev']!).set('baseRev', now.noted['baseRev']!);
+  if (now.noted['at'] case final at?) noted = noted.set('at', at);
+  expect(now.toRaw().text, was.fields.set('noted', noted.toRaw()).toRaw().text);
+}
+
 void main() {
   late CanvasController c;
   late List<NotedPage> saved;
@@ -267,14 +280,6 @@ void main() {
   });
 
   group('editBox with data made from the box as it was before', () {
-    // Byte for byte, with a revision of its own made from the edit undone (0315).
-    void expectBack(BoxRecord theirs) {
-      final now = live();
-      expect(now.rev, isNot(theirs.rev));
-      expect(now.baseRev, isNotNull);
-      expect(now.toRaw(), theirs.withLayoutRestored(theirs.rawLayout, rev: now.rev, baseRev: now.baseRev).toRaw());
-    }
-
     BoxRecord? edit(String before, String data) => c.editBox(_id, data, undo: _SetText(before));
 
     testWidgets('a replacement of the same frame: both are kept, with one undo step', (t) async {
@@ -312,8 +317,9 @@ void main() {
       edit('one', 'one typed');
       await t.pumpAndSettle();
       holdsBoth(c.page, 'one typed', theirs);
+      final typed = live();
       c.undo();
-      expectBack(theirs);
+      expectBoxBack(live(), theirs, over: typed);
     });
 
     testWidgets('a write by whoever then edits, in one frame, is no conflict', (t) async {
@@ -340,8 +346,9 @@ void main() {
       replace(theirs);
       edit('one', 'one typed');
       await t.pumpAndSettle();
+      final typed = live();
       c.undo();
-      expectBack(theirs);
+      expectBoxBack(live(), theirs, over: typed);
       c.redo();
       holdsBoth(c.page, 'one typed', theirs);
     });
