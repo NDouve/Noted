@@ -120,7 +120,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   String? _collapsedHost() {
     final id = _nb.coverPath == null ? _nb.currentId : null;
     if (id == null) return null;
-    final tree = _nb.treeOfPage(id);
+    final tree = _treeFor(id);
     final chain = <String>[];
     for (var up = tree.parentIdOf(id); up != null; up = tree.parentIdOf(up)) {
       chain.add(up);
@@ -135,10 +135,16 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     return null;
   }
 
+  // The rows of folders that are away, by folder (null: the default one).
+  Map<String?, PageTree> _away = const {};
+
+  // The tree [id] is listed in: of a folder that is away, or the notebook's.
+  PageTree _treeFor(String id) => _away.values.where((t) => t[id] != null).firstOrNull ?? _nb.treeOfPage(id);
+
   // The nearest of [id]'s ancestors that is on screen.
   String? _visibleAncestor(String id, Set<String> shown) {
     if (id.startsWith('binder:')) return null;
-    final tree = _nb.treeOfPage(id);
+    final tree = _treeFor(id);
     for (var up = tree.parentIdOf(id); up != null; up = tree.parentIdOf(up)) {
       if (shown.contains(up)) return up;
     }
@@ -148,7 +154,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
 
   // Lists the rows the tree shows, in order: the standalone pages, then each
   // binder's header and pages.
-  (List<_Entry>, List<_Entry>, Map<String, List<_Entry>>, Map<String, _Entry>) _collectEntries() {
+  (List<_Entry>, List<_Entry>, Map<String?, List<_Entry>>, Map<String, List<_Entry>>, Map<String, _Entry>) _collectEntries() {
     final all = <_Entry>[];
     final standalone = <_Entry>[];
     final pagesOf = <String, List<_Entry>>{};
@@ -160,8 +166,9 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       int depth,
       String? parentId,
       BinderSection? binder,
-      List<_Step> steps,
-    ) {
+      List<_Step> steps, [
+      String? away,
+    ]) {
       final kids = tree.childrenOf(p.id);
       final expanded = !_collapsed.contains(p.id);
       final e = _Entry(
@@ -173,17 +180,31 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         hasChildren: kids.isNotEmpty,
         expanded: expanded,
         steps: steps,
+        away: away,
       );
       into.add(e);
       all.add(e);
       if (!expanded) return;
       for (var i = 0; i < kids.length; i++) {
-        walk(into, tree, kids[i], depth + 1, p.id, binder, [...steps, _Step(depth, i == kids.length - 1)]);
+        walk(into, tree, kids[i], depth + 1, p.id, binder, [...steps, _Step(depth, i == kids.length - 1)], away);
       }
     }
 
     for (final r in _nb.tree.roots) {
       walk(standalone, _nb.tree, r, 0, null, null, const []);
+    }
+    final awayOf = <String?, List<_Entry>>{};
+    _away = {
+      if (!_nb.defaultFolderAvailable) null: _nb.pagesAway(),
+      for (final f in _nb.standaloneFolders)
+        if (!f.available) f.path: _nb.pagesAway(f.path),
+    };
+    for (final MapEntry(key: folder, value: tree) in _away.entries) {
+      final why = _nb.standaloneFolders.where((f) => f.path == folder).firstOrNull?.reason ?? _folderNotFound;
+      final list = awayOf[folder] = <_Entry>[];
+      for (final r in tree.roots) {
+        walk(list, tree, r, 0, null, null, const [], why);
+      }
     }
     for (final b in _nb.binders) {
       final collapsed = _collapsed.contains(_binderKey(b));
@@ -207,14 +228,14 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         walk(list, b.tree, r, 0, b.available ? _binderKey(b) : null, b.available ? b : null, const []);
       }
     }
-    return (all, standalone, pagesOf, headerOf);
+    return (all, standalone, awayOf, pagesOf, headerOf);
   }
 
   Widget _buildTree(BuildContext context, double width) {
     final theme = Theme.of(context);
     final palette = SidebarPalette.of(theme.brightness);
     final header = pagesHeaderCommands(_nb, this);
-    final (entries, standalone, pagesOf, headerOf) = _collectEntries();
+    final (entries, standalone, awayOf, pagesOf, headerOf) = _collectEntries();
     _entries = entries;
     final shown = {for (final e in entries) e.id};
     if (_focusId != null && !shown.contains(_focusId)) {
@@ -245,12 +266,15 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           context,
           const ValueKey('folder-header-default'),
           'Default pages folder',
-          'Folder not found. It may be on another device.',
+          _folderNotFound,
         ),
       );
+      rows.addAll([for (final e in awayOf[null] ?? const <_Entry>[]) _row(context, e, look)]);
     }
     for (final f in _nb.standaloneFolders) {
-      if (!f.available) rows.add(_folderHeader(context, f));
+      if (f.available) continue;
+      rows.add(_folderHeader(context, f));
+      rows.addAll([for (final e in awayOf[f.path] ?? const <_Entry>[]) _row(context, e, look)]);
     }
     if (_nb.binders.isNotEmpty) {
       rows.add(SidebarGroupRule(palette: palette));
@@ -418,6 +442,9 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   // Opens page [id], as a click on its row does.
   void _openPage(String id) {
     _guard(() async {
+      // A page of a folder that is away can't be read; the open one is still shown.
+      final away = _entries.where((e) => e.id == id).firstOrNull?.away;
+      if (away != null && id != _nb.currentId) throw NotebookException(away);
       await _nb.open(id);
       widget.onPageChosen?.call();
     });
@@ -542,7 +569,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     final at = box.localToGlobal(box.size.center(Offset.zero));
     if (e.binder != null) {
       _binderContextMenu(context, e.binder!, at);
-    } else if (!_nb.isReadOnlyPage(e.id)) {
+    } else if (e.away == null && !_nb.isReadOnlyPage(e.id)) {
       _contextMenu(context, e.page!, at);
     }
   }
@@ -1216,9 +1243,9 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     // Pages of a binder whose file can't be read: greyed, to view only. A
     // pull-only page (OneDrive) is just as unchangeable but is not greyed: it
     // is there to be read, so it has no drag or edit menu and no more.
-    final locked = _nb.isReadOnlyPage(p.id);
+    final locked = e.away != null || _nb.isReadOnlyPage(p.id);
     final roles = look.rolesFor(e);
-    final tree = _nb.treeOfPage(p.id);
+    final tree = _treeFor(p.id);
     String? path;
     if (visual < e.depth) {
       final names = <String>[];
@@ -1265,6 +1292,11 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       },
       onDoubleTap: locked ? null : () => _guard(() => _rename(context, p)),
     );
+
+    // Listed only: nothing can be dragged from it or dropped on it.
+    if (e.away != null) {
+      return KeyedSubtree(key: ValueKey('page-row-${p.id}'), child: KeyedSubtree(key: key, child: content));
+    }
 
     final line = Container(
       height: 2,
@@ -1732,9 +1764,13 @@ class _Step {
   final bool childIsLast;
 }
 
+// Why the rows under an unavailable folder can't be opened.
+const String _folderNotFound = 'Folder not found. It may be on another device.';
+
 /// A row the keyboard can reach: a binder's header or a page.
 class _Entry {
   const _Entry({
+    this.away,
     required this.id,
     this.page,
     this.binder,
@@ -1745,6 +1781,9 @@ class _Entry {
     required this.expanded,
     this.steps = const [],
   });
+
+  /// For a page of a standalone folder that is away: why; the row is only listed.
+  final String? away;
 
   /// The page id, or the binder's key.
   final String id;

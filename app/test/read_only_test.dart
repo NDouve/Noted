@@ -261,6 +261,9 @@ void main() {
       expect(f.missing, isTrue);
       expect(nb.tree[x], isNull);
       expect(nb.tree[y], isNull);
+      // Both stay listed (0064), apart from the pages that can be used.
+      expect(nb.pagesAway(f.path)[x], isNotNull);
+      expect(nb.pagesAway(f.path)[y], isNotNull);
       // The open page stays open, read-only.
       expect(nb.currentId, x);
       expect(nb.current!.readOnly, isTrue);
@@ -277,6 +280,7 @@ void main() {
       expect(f.available, isFalse); // the old object is replaced
       final back = nb.standaloneFolders.single;
       expect(back.available, isTrue);
+      expect(nb.pagesAway(back.path).roots, isEmpty);
       expect(nb.tree[x], isNotNull);
       expect(nb.tree[y], isNotNull);
       expect(nb.currentId, x);

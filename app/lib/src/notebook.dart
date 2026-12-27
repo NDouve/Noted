@@ -3024,6 +3024,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Timer? _folderTimer;
   // The default folder disappeared while the app was running.
   bool _defaultGone = false;
+  // The pages a standalone folder held when it went, only to list them (0027, 0064).
+  final Map<String, List<PageMeta>> _away = {};
   // The location of the open page when that folder went away: the page stays
   // open, read-only, although it is no longer in the tree. And why the open
   // page is read-only now.
@@ -3243,6 +3245,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// False if the default folder of standalone pages disappeared while the app
   /// was running. Its pages are gone from the tree until it comes back.
   bool get defaultFolderAvailable => !_defaultGone;
+
+  /// The pages the standalone [folder] (null: the default one) held when it went
+  /// away: titles and nesting to list, not pages that can be opened or changed.
+  /// Empty while the folder is there.
+  PageTree pagesAway([String? folder]) {
+    final loc = folder ?? _standalone;
+    final gone = loc == _standalone ? _defaultGone : _folders[loc]?.available == false;
+    return PageTree.build([for (final m in (gone ? _away[loc] : null) ?? const <PageMeta>[]) if (!_loc.containsKey(m.id)) m]);
+  }
 
   /// Why the open page can't be edited, or null if it can. The page is shown
   /// read-only when its binder's file can't be read or its folder isn't
@@ -3617,6 +3628,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _binders.clear();
     _folders.clear();
     _defaultGone = false;
+    _away.clear();
     _realKeys.clear();
     _adoptDefault(entries);
     _binderIds.clear();
@@ -10397,6 +10409,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     _folders.remove(path);
+    _away.remove(path);
     _dropLastDeletedIn(path);
     _rebuildTree();
     _syncWatchers();
@@ -25570,6 +25583,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _orphanLoc = loc;
       _orphanFile = _registeredKeyOf(currentId!);
     }
+    // A page is listed under one folder: the one it was last in.
+    for (final listed in _away.values) {
+      listed.removeWhere((m) => ids.contains(m.id));
+    }
+    _away[loc] = [for (final id in ids) ?_metas[id]];
     for (final id in ids) {
       _forgetPage(id);
     }
@@ -25679,6 +25697,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _folders[loc] = fresh;
     }
     _usableAgain(loc);
+    _away.remove(loc);
     _syncReadOnly();
     _rebuildTree();
     _syncWatchers();
