@@ -154,6 +154,18 @@ class _VanishingStore extends PageStore {
   }
 }
 
+/// Completes [tried] when the entry log's lock file is about to be opened: a row
+/// is then being written, and waits while the lock can't be taken.
+base class _EntryLockWatch extends IOOverrides {
+  final Completer<void> tried = Completer<void>();
+
+  @override
+  File createFile(String path) {
+    if (path.endsWith('ai-entries.jsonl.lock') && !tried.isCompleted) tried.complete();
+    return super.createFile(path);
+  }
+}
+
 /// A store that runs [beforeWrite] once, right before the next compare-and-swap
 /// replace: a sync client landing a newer version of the file at that moment.
 class _SyncingStore extends PageStore {
@@ -6215,8 +6227,11 @@ void main() {
         final way = Directory('${appLog().path}.lock');
         File(way.path).deleteSync();
         way.createSync();
-        final r = append(t.nb, t.code);
-        await Future<void>.delayed(const Duration(milliseconds: 300));
+        final lock = _EntryLockWatch();
+        final r = IOOverrides.runWithIOOverrides(() => append(t.nb, t.code), lock);
+        // Past the code check, at the started row. The row is tried for
+        // AiEntryLog.patience: the revocation and the release come within it.
+        await lock.tried.future.timeout(const Duration(seconds: 30));
         await service.revoke(parseAiToken(t.code)!.id);
         way.deleteSync();
         expectError(await r, AiLinkCode.badCode);
