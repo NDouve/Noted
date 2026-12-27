@@ -18,6 +18,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, d
 import 'support/busy_retry.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart' show Polled;
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -114,8 +115,9 @@ Future<void> until(
   Duration limit = const Duration(seconds: 10),
 }) async {
   final clock = Stopwatch()..start();
-  while (!ok()) {
-    if (clock.elapsed > limit) fail('the condition did not hold within $limit');
+  final asked = Polled(ok);
+  while (!asked.holds()) {
+    if (clock.elapsed > limit) fail('the condition did not hold within $limit${asked.lastError}');
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
 }

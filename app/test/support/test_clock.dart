@@ -12,6 +12,10 @@ class TestClock {
   /// Set: it stands still then as well.
   bool held = false;
   Duration _until = Duration.zero;
+
+  /// Called before a timer ends, with the time that it is then: what is not so yet
+  /// was not so at any time before.
+  void Function(Duration to)? onMove;
   bool _running = false;
   final List<TestClockTimer> _timers = [];
 
@@ -56,6 +60,7 @@ class TestClock {
       _running = false;
       return;
     }
+    onMove?.call(due.first.at > now ? due.first.at : now);
     if (due.first.at > now) now = due.first.at;
     _timers.remove(due.first);
     due.first.end();

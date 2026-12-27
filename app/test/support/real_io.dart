@@ -22,32 +22,64 @@ Future<void> realIoPause(int ms) async {
   }
 }
 
+/// A condition that is asked until it holds, and may read a file that Noted is
+/// writing: for a moment that file is not there (a save has it aside), or Windows
+/// refuses it. That counts as not yet; every other error goes through at once.
+class Polled {
+  Polled(this._done, {bool? windows}) : _windows = windows ?? Platform.isWindows;
+  final bool Function() _done;
+  final bool _windows;
+  FileSystemException? _last;
+
+  /// Whether the condition holds now.
+  bool holds() {
+    try {
+      return _done();
+    } on FileSystemException catch (e) {
+      if (!_forNow(e.osError?.errorCode)) rethrow;
+      _last = e;
+      return false;
+    }
+  }
+
+  // 2: no such file. On Windows also 3: no such folder; 5: access denied; 32 and
+  // 33: another has it open, or a part of it locked.
+  bool _forNow(int? code) => code == 2 || _windows && const {3, 5, 32, 33}.contains(code);
+
+  /// For the message when time runs out: the last read that failed, if one did.
+  String get lastError => _last == null ? '' : ' (the last read that failed: $_last)';
+}
+
 /// Real time until [done], polled every 10 ms: waits on the condition itself
 /// rather than a delay that is long enough on one machine. Fails after
-/// [limit] (scaled by [realIoScale]) saying what it waited for.
+/// [limit] (scaled by [realIoScale]) saying what it waited for. [done] may read a
+/// file that is being replaced ([Polled]).
 Future<void> realIoUntil(
   bool Function() done,
   String what, {
   Duration limit = const Duration(seconds: 10),
 }) async {
   final end = DateTime.now().add(limit * realIoScale);
-  while (!done()) {
-    if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
+  final asked = Polled(done);
+  while (!asked.holds()) {
+    if (DateTime.now().isAfter(end)) fail('timed out waiting for $what${asked.lastError}');
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
 }
 
 /// Test-clock time until [done], polled every 10 ms, for a widget test whose
 /// caller pumps the clock while real IO runs between pumps. Fails after
-/// [limit] of test-clock time, which does not shrink on a loaded machine.
+/// [limit] of test-clock time, which does not shrink on a loaded machine. [done]
+/// may read a file that is being replaced ([Polled]).
 Future<void> fakeUntil(
   bool Function() done,
   String what, {
   Duration limit = const Duration(seconds: 10),
 }) async {
   const step = Duration(milliseconds: 10);
-  for (var waited = Duration.zero; !done(); waited += step) {
-    if (waited >= limit) fail('timed out waiting for $what');
+  final asked = Polled(done);
+  for (var waited = Duration.zero; !asked.holds(); waited += step) {
+    if (waited >= limit) fail('timed out waiting for $what${asked.lastError}');
     await Future<void>.delayed(step);
   }
 }
