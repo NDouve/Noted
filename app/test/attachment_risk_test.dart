@@ -70,6 +70,59 @@ void main() {
     expect([refOf(back, 'b').bytes, refOf(back, 'c').bytes], [bytes, bytes]);
   });
 
+  group('the repair changes only where the file is:', () {
+    // The box as saved: a number too long to decode exactly, and a picture.
+    BoxRecord saved(BoxRecord b, {String text = 'its text'}) => b.withContent(
+      data: RawJson.parse('${b.data!.text.substring(0, b.data!.text.length - 1)},"later":12345678901234567890.5}'),
+      dataVersion: 1,
+      snapshotText: text,
+      picture: RawJson.encode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='),
+      newRev: 'r2',
+    );
+
+    BoxRecord repaired(BoxRecord older, BoxRecord now) =>
+        repairAttachments(page([now]), attachmentsAtRisk(older: [page([older])], remaining: [page([now])], codecs: codecs()), {name}, codecs()).node('a')! as BoxRecord;
+
+    test('a very long number stays as it is written', () {
+      final back = repaired(box('a', embedded), saved(box('a', folder)));
+      expect(refOf(page([back]), 'a').bytes, bytes);
+      expect(back.data!.text, contains('"later":12345678901234567890.5'));
+    });
+
+    test('the saved text and the picture stay', () {
+      final now = saved(box('a', folder));
+      final back = repaired(box('a', embedded), now);
+      expect((back.snapshotText, back.rawPicture), ('its text', now.rawPicture));
+      expect(now.rawPicture, isNotNull, reason: 'set-up');
+    });
+
+    test('the rows in the saved text of a chart stay', () {
+      BoxRecord chart(AttachmentRef ref) => BoxRecord.create(
+        id: 'a',
+        typeId: 'noted.visual',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 100, 50),
+        data: RawJson.encode({
+          'v': 1,
+          'source': {'kind': 'file', 'format': 'csv', 'file': ref.toJson()},
+        }),
+        snapshotText: 'Month, Sales\nMay, 12',
+        rev: 'r',
+      );
+      final back = repaired(chart(embedded), chart(folder));
+      expect(back.data!.text, contains(base64Encode(bytes)));
+      expect(back.snapshotText, 'Month, Sales\nMay, 12');
+    });
+
+    test('a box that can\'t be decoded gets its picture back too', () {
+      final was = saved(box('a', embedded)), now = box('a', folder, rev: 'r3');
+      final off = codecs(file: false);
+      final r = risk([was], [now], by: off, moves: [AttachmentMove(embedded: was, folder: now, name: name, identity: identity)]);
+      final back = repairAttachments(page([now]), r, {name}, off).node('a')! as BoxRecord;
+      expect((back.data, back.rawPicture), (was.data, was.rawPicture));
+    });
+  });
+
   test('nothing is at risk for a deleted box, another file, the same box, or a copy that stays embedded', () {
     final other = AttachmentRef(name: 'b.txt', size: 1, hash: contentHash([1]), file: '${contentHash([1])}.txt');
     expect(risk([box('a', embedded)], []).isEmpty, isTrue);

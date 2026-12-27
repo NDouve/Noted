@@ -153,13 +153,9 @@ const Map<String, (int, String)> _callers = {
     'sealed boxes are skipped; replaceBoxData refuses them too',
   ),
   // --- the app -------------------------------------------------------------
-  'app/lib/src/attachment_risk.dart|commitBox': (
-    1,
-    'repairAttachments: a sealed box is skipped before it',
-  ),
   'app/lib/src/attachment_risk.dart|withContent': (
-    1,
-    'repairAttachments, a box that can\'t be decoded: a sealed one is skipped before it',
+    2,
+    'repairAttachments, a box that can be decoded and one that can\'t: a sealed one is skipped before each',
   ),
   // --- box modules (through their read-only binding and the controller) ----
   'packages/boxes/ai/lib/src/ai_module.dart|commit': (

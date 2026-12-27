@@ -265,7 +265,20 @@ NotedPage repairAttachments(
       for (final f in missing) {
         data = r.codec.embedAttachment(data ?? r.data, f.hash, f.bytes) ?? data;
       }
-      if (data != null) out = out.replaceNode(commitBox(n, r.codec, data, device: device, at: at));
+      if (data == null) continue;
+      // Only where the file is changes: numbers stay as they are written, and the
+      // saved text and picture are of the same content.
+      out = out.replaceNode(
+        n.withContent(
+          data: encodeKeepingStored(r.codec.encode(data), n.data!),
+          dataVersion: r.codec.dataVersion,
+          snapshotText: n.snapshotText,
+          picture: n.rawPicture,
+          newRev: newId(),
+          device: device,
+          at: at,
+        ),
+      );
     }
   }
   for (final o in risk._opaque) {
@@ -274,7 +287,7 @@ NotedPage repairAttachments(
     if (now is! BoxRecord || now.isSealed || AttachmentMove._formOf(now) != o.move._folder) continue;
     final was = o.older;
     out = out.replaceNode(
-      now.withContent(data: was.data!, dataVersion: was.dataVersion, snapshotText: was.snapshotText, newRev: newId(), device: device, at: at),
+      now.withContent(data: was.data!, dataVersion: was.dataVersion, snapshotText: was.snapshotText, picture: was.rawPicture, newRev: newId(), device: device, at: at),
     );
   }
   return out;
