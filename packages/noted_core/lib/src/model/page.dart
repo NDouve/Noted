@@ -209,10 +209,17 @@ final class BoxRecord extends CanvasNode {
 
   /// Whether an entry of the `conflicts` field, or of a recorded version's own
   /// `conflicts` at any depth, can't be read because a field is there twice
-  /// ([BoxConflict.repeatsField]), or because it is nested deeper than the
-  /// reader goes. A merge records the other version whole, so an entry that
+  /// ([BoxConflict.repeatsField]), or because it is nested deeper than
+  /// [recordedVersionLevels]. A merge records the other version whole, so an entry that
   /// version carried is then one level deeper.
-  bool get hasRepeatingConflict => BoxConflict._anyRepeats(noted['conflicts']);
+  bool get hasRepeatingConflict => BoxConflict._anyRepeats(noted['conflicts'], 1);
+
+  /// The records of [conflicts] and, at any depth, those a recorded version
+  /// holds itself, each before the ones inside it. An entry that can't be read
+  /// is left out ([conflictsAllReadable]), and so is one deeper than
+  /// [recordedVersionLevels] ([hasRepeatingConflict] then holds). Box data is
+  /// never looked into.
+  Iterable<BoxConflict> get conflictsAtEveryDepth => _recordedVersions(noted['conflicts']).records;
 
   /// Whether the box carries any recorded `conflicts` field, readable or not
   /// (a newer format's entry too). Such a box is never removed automatically.
@@ -562,16 +569,31 @@ final class BoxConflict {
   }
 
   /// Whether [repeatsField] holds for an entry of [conflicts] or, at any
-  /// depth, of the `conflicts` of a node recorded there. Box data is never
-  /// looked into.
-  static bool _anyRepeats(RawJson? conflicts) {
+  /// depth, of the `conflicts` of a node recorded there, or one is deeper than
+  /// [recordedVersionLevels]. Box data is never looked into.
+  static bool _anyRepeats(RawJson? conflicts, int level) {
     if (conflicts == null || !conflicts.isArray) return false;
     try {
-      return JsonSpanReader.readArray(conflicts.text)
-          .any((e) => repeatsField(e) || _anyRepeats(_member(_member(_member(e, 'node'), 'noted'), 'conflicts')));
+      final entries = JsonSpanReader.readArray(conflicts.text);
+      if (level > recordedVersionLevels) return entries.isNotEmpty;
+      return entries.any((e) => repeatsField(e) || _anyRepeats(_inside(_member(e, 'node')), level + 1));
     } on FormatException catch (e) {
       return e.message == JsonSpanReader.tooDeep;
     }
+  }
+
+  /// The `conflicts` the recorded [node] holds itself, whatever kind of node
+  /// it is.
+  static RawJson? _inside(RawJson? node) => _member(_member(node, 'noted'), 'conflicts');
+
+  /// The records the version recorded here holds itself, in stored order.
+  /// Only complete when [conflictsAllReadable] holds for the box.
+  List<BoxConflict> get inner {
+    final raw = _inside(node);
+    if (raw == null || !raw.isArray) return const [];
+    return [
+      for (final e in JsonSpanReader.readArray(raw.text)) ?BoxConflict.tryRead(e),
+    ];
   }
 
   static RawJson? _member(RawJson? o, String name) =>
@@ -663,22 +685,53 @@ bool conflictEntryReadable(RawJson entry) {
   return c.deleted ? node == null : node != null && node.isObject;
 }
 
-/// Whether every entry of [box]'s recorded `conflicts` reads on this build as
-/// exactly one thing the dialog shows (true when none is recorded): a plain
-/// deletion, or another version as a node object. Settling rewrites the array
+/// How many levels of versions recorded inside one another are read. A box with
+/// a deeper one counts as holding a version that can't be read.
+const int recordedVersionLevels = 64;
+
+// The one walk over the versions recorded in [conflicts], a box's field, and
+// inside them: the records in stored order, each before those inside it, and
+// whether every entry reads ([conflictEntryReadable]) within
+// [recordedVersionLevels].
+({List<BoxConflict> records, bool readable}) _recordedVersions(RawJson? conflicts) {
+  final records = <BoxConflict>[];
+  var readable = true;
+  void walk(RawJson? raw, int level) {
+    if (raw == null) return;
+    if (!raw.isArray) {
+      readable = false;
+      return;
+    }
+    try {
+      final entries = JsonSpanReader.readArray(raw.text);
+      if (level > recordedVersionLevels) {
+        if (entries.isNotEmpty) readable = false;
+        return;
+      }
+      for (final e in entries) {
+        if (!conflictEntryReadable(e)) readable = false;
+        final c = BoxConflict.tryRead(e);
+        if (c == null) continue;
+        records.add(c);
+        walk(BoxConflict._inside(c.node), level + 1);
+      }
+    } on FormatException {
+      readable = false;
+    }
+  }
+
+  walk(conflicts, 1);
+  return (records: records, readable: readable);
+}
+
+/// Whether every entry of [box]'s recorded `conflicts`, and of those a recorded
+/// version holds itself, at any depth to [recordedVersionLevels], reads on this
+/// build as exactly one thing the dialog shows (true when none is recorded): a
+/// plain deletion, or another version as a node object. Settling rewrites the array
 /// from the entries read, so while one doesn't read, or is ambiguous (a
 /// deletion that also carries a node), no choice settles anything: it would
 /// be dropped unseen (invariant 2, storage R-2).
-bool conflictsAllReadable(BoxRecord box) {
-  final raw = box.noted['conflicts'];
-  if (raw == null) return true;
-  if (!raw.isArray) return false;
-  try {
-    return JsonSpanReader.readArray(raw.text).every(conflictEntryReadable);
-  } on FormatException {
-    return false;
-  }
-}
+bool conflictsAllReadable(BoxRecord box) => _recordedVersions(box.noted['conflicts']).readable;
 
 /// Whether the conflicts recorded on [box] keep an AI and the steward from
 /// writing it: it is conflicted, or a recorded version can't be read here (a
