@@ -8,12 +8,12 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:noted_canvas/editor_helpers.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show Bounds, BoxRecord, RawJson, newId;
 
 import '../../collection_model.dart';
 import 'collection_module.dart';
-import 'live_record.dart';
 import 'table_selection.dart';
 
 /// Said when a write can't reach the page now.
@@ -64,7 +64,7 @@ final class CollectionEditor extends ChangeNotifier {
 
   final CollectionModule module;
   final String boxId;
-  late final LiveRecord _live = LiveRecord(module.codec);
+  late final LiveRecord<CollectionData> _live = LiveRecord(module.codec);
 
   /// The page the box is on; null in a picture.
   CanvasController? canvas;

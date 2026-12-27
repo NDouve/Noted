@@ -12,11 +12,11 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
+import 'package:noted_canvas/editor_helpers.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show BoxRecord, Bounds, RawJson, newId;
 
 import '../../sheet_model.dart';
-import 'live_record.dart';
 import 'sheet_calculator.dart';
 import 'sheet_geometry.dart';
 import 'sheet_module.dart';
@@ -69,7 +69,7 @@ class SheetBoxView extends StatefulWidget {
 
 class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderStateMixin implements SheetToolTarget {
   late SheetData _data = widget.box.data;
-  late final LiveRecord _live = LiveRecord(widget.module.codec);
+  late final LiveRecord<SheetData> _live = LiveRecord(widget.module.codec);
   CanvasController? _canvas;
   SheetCalculator? _calculator;
 
@@ -700,21 +700,10 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     // The cell's field has the keyboard only some time after its draft opens.
     if (_draft != null && !_inBar) return _earlyKey(event, keys);
     if (_gridKey(event.logicalKey, keys.isShiftPressed, command)) return KeyEventResult.handled;
-    final typed = _characterOf(event, keys);
+    final typed = characterOf(event, keys);
     if (typed == null || !_canEdit) return KeyEventResult.ignored;
     _beginDraft(text: typed);
     return KeyEventResult.handled;
-  }
-
-  // The character [event] types, if it types one.
-  static String? _characterOf(KeyEvent event, HardwareKeyboard keys) {
-    final typed = event.character;
-    // AltGr is Ctrl and Alt on Windows.
-    final plain = keys.isControlPressed == keys.isAltPressed || (_mac && !keys.isControlPressed);
-    if (typed == null || typed.isEmpty || !plain || keys.isMetaPressed || typed.codeUnitAt(0) < 32 || typed == '\x7f') {
-      return null;
-    }
-    return typed;
   }
 
   // A key for the draft that the grid still gets: it does what it does in the
@@ -743,56 +732,8 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   }
 
   // Does in [field] what [event] would do there.
-  KeyEventResult _editEarly(TextEditingController field, KeyEvent event, HardwareKeyboard keys) {
-    final value = field.value, selection = value.selection, text = value.text;
-    final at = selection.extentOffset, shift = keys.isShiftPressed;
-    final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
-    void replace(int start, int end, String by) => field.value = TextEditingValue(
-      text: text.replaceRange(start, end, by),
-      selection: TextSelection.collapsed(offset: start + by.length),
-    );
-    void moveTo(int to) =>
-        field.selection = TextSelection(baseOffset: shift ? selection.baseOffset : to, extentOffset: to);
-    int before() => at == 0 ? 0 : at - text.substring(0, at).characters.last.length;
-    int after() => at == text.length ? at : at + text.substring(at).characters.first.length;
-    if (_characterOf(event, keys) case final typed?) {
-      replace(selection.start, selection.end, typed);
-      return KeyEventResult.handled;
-    }
-    switch (event.logicalKey) {
-      case LogicalKeyboardKey.backspace:
-        replace(selection.isCollapsed ? before() : selection.start, selection.end, '');
-      case LogicalKeyboardKey.delete:
-        replace(selection.start, selection.isCollapsed ? after() : selection.end, '');
-      case LogicalKeyboardKey.arrowLeft:
-        moveTo(shift || selection.isCollapsed ? before() : selection.start);
-      case LogicalKeyboardKey.arrowRight:
-        moveTo(shift || selection.isCollapsed ? after() : selection.end);
-      case LogicalKeyboardKey.arrowUp:
-        moveTo(0);
-      case LogicalKeyboardKey.arrowDown:
-        moveTo(text.length);
-      case LogicalKeyboardKey.home:
-        moveTo(at == 0 ? 0 : text.lastIndexOf('\n', at - 1) + 1);
-      case LogicalKeyboardKey.end:
-        final end = text.indexOf('\n', at);
-        moveTo(end < 0 ? text.length : end);
-      case LogicalKeyboardKey.keyA when command:
-        field.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
-      // Not for the cells or the page while a cell or a name is typed in.
-      case LogicalKeyboardKey.keyC ||
-              LogicalKeyboardKey.keyX ||
-              LogicalKeyboardKey.keyV ||
-              LogicalKeyboardKey.keyZ ||
-              LogicalKeyboardKey.keyY
-          when command:
-      case LogicalKeyboardKey.pageUp || LogicalKeyboardKey.pageDown:
-        break;
-      default:
-        return KeyEventResult.ignored;
-    }
-    return KeyEventResult.handled;
-  }
+  KeyEventResult _editEarly(TextEditingController field, KeyEvent event, HardwareKeyboard keys) =>
+      editEarly(field, event, keys) ? KeyEventResult.handled : KeyEventResult.ignored;
 
   KeyEventResult _draftKey(KeyEvent event, HardwareKeyboard keys) {
     // Enter and the arrows are the input method's while it composes.
