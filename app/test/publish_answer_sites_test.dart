@@ -1196,7 +1196,7 @@ void main() {
           await nb.rename(id, 'Newer');
           final text = File(path).readAsStringSync();
           await nb.rename(id, 'Newest');
-          putTheirs(path, text);
+          await putTheirsWhenFree(path, text);
         },
         'The page has the title "Newer" now. You had also typed "Newest".',
       ),
@@ -1204,7 +1204,7 @@ void main() {
         'then another device does: the newer one of the two is offered',
         (nb, id, path) async {
           await nb.rename(id, 'Newer');
-          putTheirs(path, writePage(titled(readPage(File(path).readAsStringSync()), 'Third')));
+          await putTheirsWhenFree(path, writePage(titled(readPage(File(path).readAsStringSync()), 'Third')));
         },
         'The title of "Third" was changed elsewhere. Yours was "Newer".',
       ),
@@ -1232,7 +1232,7 @@ void main() {
         final o = await open();
         await keep(o.nb, o.path, (p) => titled(at(at(p, 'a', 400), 'enc', 400), 'Mine'));
         final text = File(o.path).readAsStringSync();
-        putTheirs(o.path, writePage(titled(at(at(readPage(text), 'a', 700), 'enc', 700), 'Theirs')));
+        await putTheirsWhenFree(o.path, writePage(titled(at(at(readPage(text), 'a', 700), 'enc', 700), 'Theirs')));
         final their = File(o.path).readAsStringSync();
         if (again != null) loseNextPublish(isAt(o.path), again, newer: (_) => their.replaceFirst('"text"', '"text 2"'));
         final r = await restarted(o.nb);
@@ -1263,7 +1263,7 @@ void main() {
         final o = await open();
         await keep(o.nb, o.path, (p) => at(p, 'a', 400).insertNode(box('ours')));
         final text = File(o.path).readAsStringSync();
-        putTheirs(o.path, writePage(both ? at(readPage(text), 'a', 700) : titled(at(readPage(text), 'enc', 700), 'Theirs')));
+        await putTheirsWhenFree(o.path, writePage(both ? at(readPage(text), 'a', 700) : titled(at(readPage(text), 'enc', 700), 'Theirs')));
         final r = await restarted(o.nb);
         await r.nb.recoverNowForTest();
         await settle(r.nb, o.path);
@@ -1283,7 +1283,7 @@ void main() {
         if (answered) {
           nb.asideFinalReadHookForTest = (_) async {
             nb.asideFinalReadHookForTest = null;
-            putTheirs(o.path, newer(File(o.path).readAsStringSync()));
+            await putTheirsWhenFree(o.path, newer(File(o.path).readAsStringSync()));
             o.extra.renameSync(away);
           };
         } else {
@@ -1369,7 +1369,7 @@ void main() {
             await nb.flush();
             await nb.recoveryStoreForTest!.write(folder: o.extra.path, page: ours, baseText: text, time: DateTime.now().toUtc());
           }
-          if (before) putTheirs(o.path, their);
+          if (before) await putTheirsWhenFree(o.path, their);
           for (final (i, how) in answers.indexed) {
             var n = 0;
             loseNextPublish(isAt(o.path), how, newer: (_) => i == 0 ? their : their.replaceFirst('"text"', '"text $i ${n++}"'));

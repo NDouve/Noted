@@ -16,37 +16,46 @@
 import 'dart:io';
 
 /// The test files that take 40 s or more of a shard's time on Windows, in
-/// seconds (the mean of three CI runs, 2026-12-26). A rough figure is enough.
+/// seconds (from the CI runs of 2026-12-26). A rough figure is enough.
 /// Add a file that has become slow; a renamed or removed one fails
 /// .github/scripts/test/shard_tests_test.dart.
 const Map<String, int> slowFiles = {
-  'test/reload_equivalence_test.dart': 440,
-  'test/icloud_reload_equivalence_test.dart': 250,
-  'test/steward_issue_publish_test.dart': 200,
-  'test/unreadable_page_open_test.dart': 150,
-  'test/sidebar_tree_test.dart': 140,
-  'test/search_ui_test.dart': 130,
-  'test/ai_write_test.dart': 120,
-  'test/binder_writes_test.dart': 110,
+  'test/reload_equivalence_test.dart': 490,
+  'test/typed_leaves_noted_test.dart': 360,
+  'test/icloud_reload_equivalence_test.dart': 230,
+  'test/hung_save_model_test.dart': 210,
+  'test/unreadable_page_open_test.dart': 200,
+  'test/steward_issue_publish_test.dart': 190,
+  'test/slow_save_test.dart': 140,
+  'test/search_ui_test.dart': 120,
+  'test/working_copy_import_test.dart': 120,
+  'test/ai_write_test.dart': 100,
   'test/page_tree_view_test.dart': 100,
-  'test/menu_focus_hold_test.dart': 70,
+  'test/sidebar_tree_test.dart': 100,
+  'test/binder_writes_test.dart': 90,
+  'test/title_notice_test.dart': 90,
+  'test/menu_focus_hold_test.dart': 80,
+  'test/steward_ownership_recover_test.dart': 80,
   'test/noted_link_open_test.dart': 70,
-  'test/steward_ownership_recover_test.dart': 70,
-  'test/working_copy_import_test.dart': 70,
+  'test/templates_test.dart': 70,
+  'test/context_panel_test.dart': 60,
   'test/export_flow_test.dart': 60,
+  'test/import_flow_test.dart': 60,
+  'test/import_images_test.dart': 60,
+  'test/plan_registration_test.dart': 60,
+  'test/alias_lifecycle_test.dart': 50,
   'test/binder_ui_test.dart': 50,
-  'test/import_flow_test.dart': 50,
-  'test/import_images_test.dart': 50,
-  'test/plan_registration_test.dart': 50,
-  'test/templates_test.dart': 50,
-  'test/alias_lifecycle_test.dart': 40,
-  'test/encrypted_ink_random_test.dart': 40,
-  'test/new_page_binder_test.dart': 40,
-  'test/sync_race_test.dart': 40,
+  'test/focus_view_bands_test.dart': 50,
+  'test/plan_image_app_test.dart': 50,
+  'test/settings_save_failed_test.dart': 50,
+  'test/sync_race_test.dart': 50,
+  'test/encrypted_slow_save_test.dart': 40,
+  'test/files_elsewhere_test.dart': 40,
+  'test/plan_pins_app_test.dart': 40,
 };
 
 /// What any other file counts for: their mean.
-const int otherFile = 5;
+const int otherFile = 4;
 
 List<String> testFiles(String dir) {
   final root = Directory('$dir/test');
