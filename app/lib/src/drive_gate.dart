@@ -95,22 +95,24 @@ class DriveGate {
 
   /// Completes with true when [folder] answers, however late; with false when
   /// the gate is disposed first. Never held back: a save may wait for it, and
-  /// the turn of a look can wait for the save.
-  Future<bool> whenAnswered(String folder) => _disposed
+  /// the turn of a look can wait for the save. [ask] is the question, when this is
+  /// the one that asks: about the file the caller goes on to, in [folder].
+  Future<bool> whenAnswered(String folder, [Future<Object?> Function()? ask]) =>
+      _disposed
       ? Future.value(false)
-      : _ask(folder, hold: false).answered.future;
+      : _ask(folder, hold: false, ask: ask).answered.future;
 
   /// Whether [folder] has a question that went unanswered for [limit], or work
   /// that hangs in it ([during]).
-  bool isSilent(String folder) => _isSilent(_keyOf(folder));
-
-  bool _isSilent(String key) =>
-      (_out[key]?.silent ?? false) || _hung.containsKey(key);
+  bool isSilent(String folder) {
+    final key = _keyOf(folder);
+    return (_out[key]?.silent ?? false) || _hung.containsKey(key);
+  }
 
   /// Runs [work], a save in [folder]. When it takes longer than [limit] the
   /// folder counts as silent for the looks until it returns, whatever the folder
-  /// answers. [answers] and [whenAnswered] still go by the answer: what the user
-  /// does is not stopped by a save that hangs.
+  /// answers. [answers], [whenAnswered] and a look `pastHung` still go by the
+  /// answer: what the user does is not stopped by a save that hangs.
   Future<T> during<T>(String folder, Future<T> Function() work) async {
     if (_disposed) return work();
     final key = _keyOf(folder);
@@ -157,6 +159,7 @@ class DriveGate {
   /// of a look that still waits. From its first turn on it may have missed what
   /// the caller knows of, so asking again is a new look. With [once] nothing is
   /// done either while one of the same key asks, or while one that was kept runs.
+  /// With [pastHung] work that hangs in a folder ([during]) doesn't stop the look.
   ///
   /// [folders] is read again as the look goes on (see [listed]).
   Future<DriveLook?> look(
@@ -165,9 +168,10 @@ class DriveGate {
     Future<void> Function(DriveLook look) run, {
     int rank = 0,
     bool once = false,
+    bool pastHung = false,
   }) async {
     if (_disposed || (once && _asking.any((l) => l.key == key))) return null;
-    final look = DriveLook._(key, folders, run, rank, once);
+    final look = DriveLook._(key, folders, run, rank, once, pastHung);
     if (_takenBy(look)) return null;
     _asking.add(look);
     await Future.wait([for (final q in _askMissing(look)) q.inTime.future]);
@@ -185,7 +189,12 @@ class DriveGate {
   bool turn(DriveLook look, {bool more = false}) {
     if (_disposed) return false;
     final folders = look._read();
-    look._answers.removeWhere((f, a) => _isSilent(f) || _isOld(a));
+    look._answers.removeWhere(
+      (f, a) =>
+          (_out[f]?.silent ?? false) ||
+          (_hung.containsKey(f) && !look._pastHung) ||
+          _isOld(a),
+    );
     final go = folders.keys.every(look._answers.containsKey);
     if (!go || !look._once) _leaveDue(look);
     if (!go || !more) _release(look);
@@ -333,9 +342,13 @@ class DriveGate {
 
   // The question to [folder] that is out, or a new one. Unless [hold] is false
   // it isn't sent while a look holds questions to the folder back.
-  _Question _ask(String folder, {bool hold = true}) {
+  _Question _ask(
+    String folder, {
+    bool hold = true,
+    Future<Object?> Function()? ask,
+  }) {
     final key = _keyOf(folder);
-    final q = _out[key] ??= _Question(folder);
+    final q = _out[key] ??= _Question(folder, ask);
     if (!q.sent && !(hold && _isHeld(key))) _send(key, q);
     q.wait(limit);
     return q;
@@ -349,9 +362,10 @@ class DriveGate {
       _heard.add(key);
       q.silent ? _late.add(key) : _late.remove(key);
       q.end(true);
-      if (_hung.containsKey(key)) return; // looks ask again when that returns
       final a = _Answer(_clock(), _wall());
       for (final look in [..._asking, ..._kept.values, ..._due.values]) {
+        // The others ask again when what hangs there returns.
+        if (_hung.containsKey(key) && !look._pastHung) continue;
         if (look._folders.contains(key)) look._answers[key] = a;
         look._waits.remove(key);
       }
@@ -361,20 +375,29 @@ class DriveGate {
     }
 
     unawaited(
-      Future.sync(() => question(q.folder)).then(answered, onError: answered),
+      Future.sync(q.ask ?? () => question(q.folder))
+          .then(answered, onError: answered),
     );
   }
 }
 
 /// One look at some folders, see [DriveGate.look].
 class DriveLook {
-  DriveLook._(this.key, this._list, this._run, this._rank, this._once);
+  DriveLook._(
+    this.key,
+    this._list,
+    this._run,
+    this._rank,
+    this._once,
+    this._pastHung,
+  );
 
   final String key;
   final List<String> Function() _list;
   Future<void> Function(DriveLook look) _run;
   int _rank;
   final bool _once;
+  final bool _pastHung;
   Set<String> _folders = {}; // the keys of the list when it was last read
   final Map<String, _Answer> _answers = {};
   final Set<String> _waits = {};
@@ -402,9 +425,10 @@ class _Answer {
 
 // One question that is out, or held back.
 class _Question {
-  _Question(this.folder);
+  _Question(this.folder, this.ask);
 
   final String folder;
+  final Future<Object?> Function()? ask;
   final Completer<bool> inTime = Completer();
   final Completer<bool> answered = Completer();
   Timer? _silence;

@@ -117,6 +117,15 @@ void main() {
   String pathOf(String id) => '$work/$id.canvas';
   bool lookedAt(String path) => looks.any((p) => samePath(p, path));
   NotedPage onDisk(String id) => readPage(File(pathOf(id)).readAsStringSync());
+  // The boxes in its file; it is briefly absent while it is replaced.
+  int? boxesNow(String id) {
+    try {
+      return onDisk(id).nodes.length;
+    } on PathNotFoundException {
+      return null;
+    }
+  }
+
   int boxes(Notebook nb) => nb.current!.page.nodes.length;
   void addBox(Notebook nb) =>
       nb.current!.createBoxAt(Bounds(40, 100.0 * boxes(nb), 0, 0));
@@ -181,10 +190,7 @@ void main() {
         drive.answer();
         await Future.wait(waits);
         await realIoUntil(() => w.nb.currentId == w.top, 'the page to open');
-        await realIoUntil(
-          () => onDisk(w.top).nodes.length == 10,
-          'the boxes to be saved',
-        );
+        await realIoUntil(() => boxesNow(w.top) == 10, 'the boxes to be saved');
       }, drive);
     },
   );
@@ -390,20 +396,26 @@ void main() {
   });
 
   test("a silent drive: the bar says that it isn't responding", () async {
-    final w = await world();
-    await w.nb.open(w.top);
-    silent = true;
-    addBox(w.nb);
-    final save = w.nb.flush();
-    await realIoUntil(() => w.nb.trouble.isTrouble, 'the bar');
-    expect(w.nb.trouble.kind, TroubleKind.failing);
-    expect(w.nb.trouble.reason, "the drive isn't responding");
-    await realIoUntil(() => w.nb.trouble.kept == true, 'the edits to be kept');
-    expect(w.nb.trouble.reason, "the drive isn't responding");
-    answer();
-    await save;
-    expect(w.nb.trouble.isTrouble, isFalse);
-    expect(onDisk(w.top).nodes, hasLength(1));
+    final drive = _HungDrive(work);
+    await IOOverrides.runWithIOOverrides(() async {
+      final w = await world();
+      await w.nb.open(w.top);
+      drive.hangs = true;
+      addBox(w.nb);
+      final save = w.nb.flush();
+      await realIoUntil(() => w.nb.trouble.isTrouble, 'the bar');
+      expect(w.nb.trouble.kind, TroubleKind.failing);
+      expect(w.nb.trouble.reason, "the drive isn't responding");
+      await realIoUntil(
+        () => w.nb.trouble.kept == true,
+        'the edits to be kept',
+      );
+      expect(w.nb.trouble.reason, "the drive isn't responding");
+      drive.answer();
+      await save;
+      expect(w.nb.trouble.isTrouble, isFalse);
+      expect(onDisk(w.top).nodes, hasLength(1));
+    }, drive);
   });
 
   test("the folder of a page's own file, on a silent drive, is not looked at when another folder is added", () async {

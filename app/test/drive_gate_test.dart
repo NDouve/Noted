@@ -123,6 +123,20 @@ void main() {
       expect(ran, ['tick']);
     });
 
+    testWidgets('leaves a look at one file alone', (tester) async {
+      unawaited(gate.during('/a', () => Completer<void>().future));
+      await tester.pump(const Duration(seconds: 3));
+      unawaited(
+        gate
+            .look('file', () => ['/a'], (l) async {}, pastHung: true)
+            .then((l) => ran.add('${gate.turn(l!)}')),
+      );
+      reply('/a');
+      await tester.pump();
+      expect(ran, ['true']);
+      gate.dispose();
+    });
+
     testWidgets('puts off a look whose folders had answered', (tester) async {
       final work = Completer<void>();
       DriveLook? got;
@@ -620,6 +634,28 @@ void main() {
     unawaited(gate.answers('/b').then(answers.add));
     await tester.pump();
     expect(answers, [true, true]);
+  });
+
+  testWidgets('a question of the caller is the one question of its folder', (
+    tester,
+  ) async {
+    final mine = Completer<void>();
+    var times = 0;
+    Future<void> ask() {
+      times++;
+      return mine.future;
+    }
+
+    var ends = 0;
+    for (var i = 0; i < 3; i++) {
+      unawaited(gate.whenAnswered('/a', ask).then((_) => ends++));
+    }
+    unawaited(gate.answers('/a').then((_) => ends++));
+    expect(times, 1);
+    expect(asked, isEmpty);
+    mine.complete();
+    await tester.pump();
+    expect(ends, 4);
   });
 
   testWidgets('a silent folder does not hold another one', (tester) async {

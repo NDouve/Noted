@@ -29770,6 +29770,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Future<bool> Function(DriveLook look) run, {
     int rank = 0,
     bool once = false,
+    bool pastHung = false,
     void Function()? after,
   }) => _inFlight(
     'check queue',
@@ -29781,6 +29782,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }),
       rank: rank,
       once: once,
+      pastHung: pastHung,
     ),
   );
 
@@ -29792,16 +29794,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Future<bool> Function(DriveLook look) run, {
     int rank = 0,
     bool once = false,
+    bool pastHung = false,
     void Function()? after,
   }) async {
-    final look = await _asks(key, folders, run, rank: rank, once: once, after: after);
+    final look = await _asks(key, folders, run, rank: rank, once: once, pastHung: pastHung, after: after);
     if (look != null) await run(look);
   }
 
   // As [_look], at the file [path]: kept once per path ([rank]: which of two looks
-  // at it does more).
+  // at it does more). It goes on while a save hangs in the folder, as a save itself.
   Future<void> _fileLook(String path, Future<bool> Function(DriveLook look) run, {int rank = 0, void Function()? after}) =>
-      _look(_key(path), () => [File(path).parent.path], run, rank: rank, after: after);
+      _look(_key(path), () => [File(path).parent.path], run, rank: rank, pastHung: true, after: after);
 
   // Whether [folder] answers in time, for work that is under way: it waits for no look.
   Future<bool> _folderAnswers(String folder) => _gate.answers(folder, hold: false);
@@ -31187,15 +31190,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Ends when the drive of [path] answers. A save and an open wait here first: the
   // file calls after it that don't return a future would freeze the window on a
-  // drive that hangs. (One that stops answering in between still can.) The folder is
-  // asked once for all that wait for it (0316), then the file, which can be a link.
+  // drive that hangs. (One that stops answering in between still can.) One question
+  // at a time is asked in a folder, for all that wait for it (0316).
   Future<void> _driveAnswers(String path) async {
-    await _gate.whenAnswered(File(path).parent.path);
-    try {
-      await FileSystemEntity.type(path, followLinks: false);
-    } on FileSystemException {
-      // It answered; what follows meets the same error.
-    }
+    await _gate.whenAnswered(File(path).parent.path, () => FileSystemEntity.type(path, followLinks: false));
   }
 
   // The text of the file [path], as [PageStore.readText] reads it.
