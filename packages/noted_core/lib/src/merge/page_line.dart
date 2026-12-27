@@ -4,8 +4,6 @@
 
 import 'dart:convert';
 
-import 'package:crypto/crypto.dart' show sha256;
-
 import '../box_api/codec_registry.dart';
 import '../format/page_format.dart';
 import '../json/raw_json.dart';
@@ -13,6 +11,7 @@ import '../model/box_types.dart';
 import '../model/page.dart';
 import 'conflict_copy.dart';
 import 'conflict_records.dart';
+import 'merge_rules.dart';
 import 'page_merge.dart';
 
 /// What this device knows of the order of one page's box versions (0315), so a
@@ -62,9 +61,9 @@ final class PageLine {
   // The nodes and headers this page's file has held, by hash, in order.
   final Set<String> _seen = {};
 
-  // Since a write made from a file without the newest versions ([wrote]), until
-  // a merge of that file stands: the versions it left, by box id, and the boxes
-  // that file lacked.
+  // Since a write made from a file without the newest versions, or without what
+  // is recorded in them ([wrote]), until a merge of that file stands: the versions
+  // it left, by box id, and the boxes that file lacked.
   final Map<String, String> _behind = {};
   final Set<String> _lacked = {};
 
@@ -162,7 +161,7 @@ final class PageLine {
     final line = _lines[id]!;
     final now = line.now!;
     final all = [...line.past, now];
-    final known = v.ancestor != null && all.any((x) => x.rev == v.ancestor);
+    final known = all.any(v.isFrom);
     final later =
         v.editedAt != null &&
         now.editedAt != null &&
@@ -170,6 +169,12 @@ final class PageLine {
         !all.any((x) => x.ancestor == v.rev);
     if (known || later) {
       line.join(now, at);
+      // Only the later one: its text wasn't made from any of these.
+      if (!known) {
+        for (final x in line.past) {
+          x.apart = true;
+        }
+      }
       line.newest(v);
     } else {
       _lines[id] = _Line(v);
@@ -251,12 +256,20 @@ final class PageLine {
     final box = b as BoxRecord?;
     final bv = box == null ? null : _keyOf(box);
     if (_untold(now, b, m)) return null;
+    // Written by this app over a file without the records of the box here: their
+    // absence settles nothing.
+    final unsettled = _behind[t.id] == v.key;
     // The version the file had.
-    if (v.key == bv) return null;
+    if (v.key == bv) return unsettled ? (from: box!.withoutConflicts(), finish: (r) => r) : null;
     // Its device saw ours: its choice counts, or two devices would swap their
     // versions without end.
     final seenThere = _recorded(t);
     if (seenThere.contains(mv) || seenThere.contains(bv)) return null;
+    // Two merges of the same two versions, in another order: every device keeps
+    // the same one.
+    if (mv == now.key && v.key != mv && line.madeOfSame(v, now) && v.rev.compareTo(now.rev) > 0) {
+      return (from: _placedAs(t, box), finish: (r) => _record(r, const [], theirsTime, also: t.conflicts));
+    }
     final inLine = line.find(v.key);
     // Recorded here, and now shown there: someone's choice.
     if (box != null && !old && inLine != null && mv == bv && _sameRecords(m, box) && _recorded(box).contains(v.key)) {
@@ -264,7 +277,7 @@ final class PageLine {
     }
     if (inLine != null) {
       final isNow = v.key == now.key;
-      final from = _seen.contains(_hash(t.toRaw().text)) ? t : _placedAs(t, isNow ? now.node : box);
+      final from = _seen.contains(hash128(t.toRaw().text)) ? t : _placedAs(t, isNow ? now.node : box);
       final List<BoxConflict> records;
       if (isNow) {
         records = t.conflicts.toSet().containsAll(m.conflicts)
@@ -299,12 +312,23 @@ final class PageLine {
     if (sameBoxContent(t, m)) return null;
     final ancestors = [
       for (final x in [...line.past, now])
-        if (v.ancestor != null && x.rev == v.ancestor) x,
+        if (v.isFrom(x)) x,
     ];
-    if (ancestors.length == 1) {
-      final a = ancestors.single;
-      if (a.key == bv) return (from: null, finish: (r) => r);
-      final node = a.key == now.key ? now.node : a.node;
+    // Two of one revision say nothing. A merge has two: it is merged from the merge
+    // made here of the same two, else from the later one.
+    if (ancestors.map((x) => x.rev).toSet().length == ancestors.length && ancestors.isNotEmpty) {
+      final a = [
+        ancestors.last,
+        if (ancestors.length > 1)
+          for (final x in [...line.past, now])
+            if (ancestors.every(x.isFrom)) x,
+      ].last;
+      if (a.key == bv) return (from: unsettled ? box!.withoutConflicts() : null, finish: (r) => r);
+      final node = a.key == now.key
+          ? now.node
+          : a.apart
+          ? null
+          : a.node;
       if (node != null) {
         final placed = a.key == now.key || box == null ? node : _placedAs(node, box);
         // Records settled since that version say nothing about the ones there.
@@ -312,7 +336,7 @@ final class PageLine {
         return (from: placed.withConflicts(earlier ? box!.conflicts : const []), finish: (r) => r);
       }
     }
-    if (ancestors.isNotEmpty || _behind[t.id] == v.key) {
+    if (ancestors.isNotEmpty || unsettled) {
       return (
         from: _placedAs(t, box),
         finish: (r) => _record(r, [t], theirsTime, also: t.conflicts),
@@ -386,7 +410,7 @@ final class PageLine {
   }
 
   /// This app wrote [to] to the file of a page that isn't open, made from the file
-  /// [from]. A box that wasn't in its newest version there never takes the
+  /// [from]. A box that wasn't there as it is here never takes the
   /// newest one's place: it stays for [repair] to merge, and a box [from] lacked
   /// isn't deleted by that write. Returns what [took] does.
   bool wrote(NotedPage from, NotedPage to, {required int at}) {
@@ -395,8 +419,8 @@ final class PageLine {
     bool isNewest(String id) {
       final now = _lines[id]?.now;
       if (now == null) return true;
-      final f = from.node(id);
-      return f is BoxRecord && _keyOf(f) == now.key;
+      final f = from.node(id), n = newest.node(id);
+      return f is BoxRecord && _keyOf(f) == now.key && n is BoxRecord && _sameRecords(f, n);
     }
 
     final late = {
@@ -409,8 +433,9 @@ final class PageLine {
     for (final n in to.nodes) {
       final f = from.node(n.id), was = newest.node(n.id);
       if (late.contains(n.id)) {
-        final key = n is BoxRecord ? _keyOf(n) : null;
-        if (key != null && key != _lines[n.id]!.now!.key) _behind[n.id] = key;
+        if (n is BoxRecord) {
+          if (_keyOf(n) case final key?) _behind[n.id] = key;
+        }
         continue;
       }
       // One deleted here that the older file still had: the repair decides.
@@ -427,8 +452,8 @@ final class PageLine {
         page = page.removeNode(n.id);
       }
     }
+    // Not [to]: the repair has yet to take it in, as a file with something new.
     _see(from);
-    _see(to);
     _savedAt = at;
     return _settle(page, at) || forgot;
   }
@@ -528,6 +553,7 @@ final class PageLine {
                   'base': ?x.ancestor,
                   'at': ?x.editedAt,
                   'replaced': x.replacedAt,
+                  if (x.apart) 'apart': true,
                   'node': ?x.node?.toRaw().text,
                 },
             ],
@@ -679,9 +705,9 @@ final class PageLine {
 
   static Iterable<String> _hashesOf(NotedPage file) sync* {
     for (final n in file.nodes) {
-      yield _hash(n.toRaw().text);
+      yield hash128(n.toRaw().text);
     }
-    yield _hash(
+    yield hash128(
       jsonEncode([
         file.meta.fields.toRaw().text,
         for (final (k, v) in file.top.entries)
@@ -689,9 +715,6 @@ final class PageLine {
       ]),
     );
   }
-
-  // 128 bits.
-  static String _hash(String text) => sha256.convert(utf8.encode(text)).toString().substring(0, 32);
 }
 
 /// What [PageLine.merge] and [PageLine.repair] make of a page.
@@ -740,14 +763,14 @@ final class _Version {
   static _Version? of(BoxRecord b) {
     final rev = b.rev;
     if (rev == null || b.isSealed) return null;
-    final hash = _hashes[b] ??= PageLine._hash(jsonEncode([b.typeId, b.dataVersion, b.data?.text, b.snapshotText]));
-    return _Version(rev, hash, b.ancestorRev, b.editedAt, b, 0);
+    return _Version(rev, contentHash(b), b.ancestorRev, b.editedAt, b, 0);
   }
 
   static _Version? _read(Map<String, Object?> o, String id) {
     final rev = o['rev']! as String, hash = o['hash']! as String;
     final text = o['node'] as String?;
-    final v = _Version(rev, hash, o['base'] as String?, o['at'] as int?, null, o['replaced']! as int);
+    final v = _Version(rev, hash, o['base'] as String?, o['at'] as int?, null, o['replaced']! as int)
+      ..apart = o['apart'] as bool? ?? false;
     if (text == null) return v;
     // Never a node that isn't the version it says.
     final parsed = readNode(RawJson.parse(text), fallbackId: id);
@@ -755,13 +778,9 @@ final class _Version {
     return v..node = parsed;
   }
 
-  // A box is the same object from save to save until it changes.
-  static final Expando<String> _hashes = Expando('box version');
-
   final String rev;
 
-  // Of the content (0199).
-  final String hash;
+  final String hash; // [contentHash]
   final String? ancestor;
   final int? editedAt;
 
@@ -769,6 +788,13 @@ final class _Version {
   // before it.
   BoxRecord? node;
   int replacedAt;
+
+  // Seen before the newest one, which wasn't made from it: no version to merge
+  // from.
+  bool apart = false;
+
+  // Whether this version was made from [x], by an edit or by a merge.
+  bool isFrom(_Version x) => ancestor != null && (x.rev == ancestor || mergedRev(ancestor, x.rev, hash) == rev);
 
   late final String key = '$rev $hash';
   late final int bytes = utf8.encode(node?.toRaw().text ?? '').length;
@@ -797,6 +823,10 @@ final class _Line {
     final i = at(a);
     return i >= 0 && i < at(b);
   }
+
+  // Whether [a] and [b] are merges of the same two versions, both in the line.
+  bool madeOfSame(_Version a, _Version b) =>
+      {for (final x in past) if (a.isFrom(x) && b.isFrom(x)) x.rev}.length > 1;
 
   void join(_Version v, int at) {
     past

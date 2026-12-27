@@ -5,8 +5,6 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:crypto/crypto.dart' show sha256;
-
 import '../ai/box_settings.dart';
 import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
@@ -14,6 +12,7 @@ import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
+import 'merge_rules.dart';
 
 /// Whether [a] and [b] share a rectangle of positive area. Edges that only
 /// touch don't overlap.
@@ -274,13 +273,12 @@ BoxRecord? _otherAs(BoxConflict c, String boxId) {
 // without a revision and a settled deletion keep theirs.
 BoxRecord _settledRev(BoxRecord box, BoxConflict c, BoxRecord kept, {required BoxRecord from, required CanvasNode? dropped}) {
   if (c.deleted || kept.isSealed || box.rev == null || kept.rev == null) return kept;
-  List<Object?> content(BoxRecord b) => [b.typeId, b.dataVersion, b.data?.text, b.snapshotText];
   final versions = [
-    [from.rev, ...content(from)],
-    if (dropped is BoxRecord) [dropped.rev, ...content(dropped)] else dropped?.toRaw().text,
-    content(kept),
+    [from.rev, contentHash(from)],
+    if (dropped is BoxRecord) [dropped.rev, contentHash(dropped)] else dropped?.toRaw().text,
+    contentHash(kept),
   ];
-  final rev = sha256.convert(utf8.encode(jsonEncode(versions))).toString().substring(0, 16);
+  final rev = hash128(jsonEncode(versions)).substring(0, 16);
   return kept.withLayoutRestored(kept.rawLayout, rev: rev, baseRev: box.rev);
 }
 

@@ -418,7 +418,11 @@ BoxRecord _mergeFrame(
       // A revision this merge minted was never saved: the base stays the one
       // it was minted from.
       if (r.rev != m.rev && r.rev != t.rev) {
-        out = out.withLayoutRestored(out.rawLayout, rev: out.rev, baseRev: r.baseRev);
+        out = out.withLayoutRestored(
+          out.rawLayout,
+          rev: r.baseRev == m.rev ? mergedRev(m.rev, t.rev, contentHash(out)) : out.rev,
+          baseRev: r.baseRev,
+        );
       }
     }
     // While the box still fits its columns, the layout places it.
@@ -443,9 +447,9 @@ BoxRecord _committed(BoxRecord m, BoxRecord t, BoxCodec<Object?> codec, Object? 
     for (final x in [m, t])
       if (x.dataVersion == codec.dataVersion && x.data == raw) x,
   ];
-  if (same.isEmpty) return commitBox(m, codec, data);
+  if (same.isEmpty) return _merged(m, t, commitBox(m, codec, data));
   final side = same.reduce(laterSavedText);
-  return m.withContent(
+  return _merged(m, t, m.withContent(
     data: raw,
     dataVersion: codec.dataVersion,
     snapshotText: side.snapshotText,
@@ -453,8 +457,12 @@ BoxRecord _committed(BoxRecord m, BoxRecord t, BoxCodec<Object?> codec, Object? 
     newRev: newId(),
     device: side.device,
     at: side.editedAt,
-  );
+  ));
 }
+
+// [r], merged from [m] and [t], under the revision that says so ([mergedRev]).
+BoxRecord _merged(BoxRecord m, BoxRecord t, BoxRecord r) =>
+    r.withLayoutRestored(r.rawLayout, rev: mergedRev(m.rev, t.rev, contentHash(r)), baseRev: m.rev);
 
 /// Merges the content of a box both sides changed, through its codec; null
 /// if this device can't or the codec reports a conflict.
