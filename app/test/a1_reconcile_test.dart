@@ -23,6 +23,7 @@ import 'support/icloud_world.dart';
 import 'support/notebook_folder.dart';
 import 'support/pending_excuse.dart';
 import 'support/raw_fields.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -1186,7 +1187,7 @@ void main() {
       final text = File(pathOf(id)).readAsStringSync();
       final chosen = '${dir.path}$sep$id 2.canvas';
       final dupe = '${dir.path}${sep}dupe.canvas';
-      File(pathOf(id)).renameSync(dupe);
+      await userMove(File(pathOf(id)), dupe);
       await nb.checkFile(pathOf(id));
       await nb.checkFile(dupe);
       File(chosen).writeAsStringSync(text);
@@ -1202,7 +1203,7 @@ void main() {
       final text = File(pathOf(id)).readAsStringSync();
       final chosen = '${dir.path}$sep$id 2.canvas';
       final dupe = '${dir.path}${sep}dupe.canvas';
-      File(pathOf(id)).renameSync(dupe);
+      await userMove(File(pathOf(id)), dupe);
       await nb.checkFile(pathOf(id));
       await nb.checkFile(dupe);
       File(chosen).writeAsStringSync(text);
@@ -1624,7 +1625,7 @@ void main() {
       nb.dispose();
       // The page's file is named Foo.canvas, not <id>.canvas.
       final foo = '${dir.path}${sep}Foo.canvas';
-      File(pathOf(id)).renameSync(foo);
+      await userMove(File(pathOf(id)), foo);
       nb = makeNotebook();
       await nb.load();
       await nb.open(id);

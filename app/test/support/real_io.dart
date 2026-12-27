@@ -22,6 +22,18 @@ Future<void> realIoPause(int ms) async {
   }
 }
 
+/// [done], or false when a file it reads is being replaced: absent for a moment, or
+/// refused by Windows. Asked again, it can be read.
+bool holdsNow(bool Function() done) {
+  try {
+    return done();
+  } on PathNotFoundException {
+    return false;
+  } on PathAccessException {
+    return false;
+  }
+}
+
 /// Real time until [done], polled every 10 ms: waits on the condition itself
 /// rather than a delay that is long enough on one machine. Fails after
 /// [limit] (scaled by [realIoScale]) saying what it waited for.
@@ -31,7 +43,7 @@ Future<void> realIoUntil(
   Duration limit = const Duration(seconds: 10),
 }) async {
   final end = DateTime.now().add(limit * realIoScale);
-  while (!done()) {
+  while (!holdsNow(done)) {
     if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }

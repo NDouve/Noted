@@ -18,6 +18,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/same_path.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 // A page folder whose drive stops answering whether it is there.
 class _HungStore extends FailStore {
@@ -109,7 +110,7 @@ void main() {
 
   test('the default folder goes away while a page of a binder is deleted: Undo is offered', () async {
     attach(page);
-    at('delete-before-unlink', () => w.pages.renameSync(away.path));
+    at('delete-before-unlink', () => userMove(w.pages, away.path));
     await deletedAndBack([page]);
   });
 
@@ -117,7 +118,7 @@ void main() {
     final children = [for (var i = 0; i < 2; i++) await nb.createPage(parentId: page)];
     await nb.flush();
     [page, ...children].forEach(attach);
-    at('delete-before-unlink', () => w.pages.renameSync(away.path));
+    at('delete-before-unlink', () => userMove(w.pages, away.path));
     await deletedAndBack([page, ...children]);
   });
 
@@ -144,13 +145,13 @@ void main() {
 
   test('the page\'s own folder goes away before the file is deleted: nothing is deleted, and it says so', () async {
     final was = read(other, w.pages);
-    at('delete-before-unlink', () => w.pages.renameSync(away.path));
+    at('delete-before-unlink', () => userMove(w.pages, away.path));
     await expectLater(
       nb.delete(other),
       throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('nothing was deleted'))),
     );
     nb.syncHook = null;
-    away.renameSync(w.pages.path);
+    await userMove(away, w.pages.path);
     await nb.checkFolders();
     expect(read(other, w.pages), was);
     expect([for (final p in nb.tree.roots) p.id], [other]);
@@ -231,12 +232,12 @@ void main() {
         ..writeAsStringSync('attachment of $id');
       final was = read(id, dir);
       final d = await nb.delete(id);
-      dir.renameSync(away.path);
+      await userMove(dir, away.path);
       await refused(d);
       await nb.checkFolders();
       await refused(d);
       expect(place.existsSync(), isFalse, reason: 'nothing is made in its place');
-      away.renameSync(dir.path);
+      await userMove(away, dir.path);
       await nb.checkFolders();
       await nb.undoDelete(d);
       expect(read(id, dir), was);
@@ -257,7 +258,7 @@ void main() {
   // 0216: a folder that is seen to be gone ends the hold, and the delete with it.
   test('the place is seen to be gone before Undo is pressed: Undo says that it is too late', () async {
     final d = await nb.delete(page);
-    binder.renameSync(away.path);
+    await userMove(binder, away.path);
     await nb.checkFolders();
     await expectLater(
       nb.undoDelete(d),
@@ -273,12 +274,12 @@ void main() {
     final d = await nb.delete(page);
     var writes = 0;
     nb.syncHook = (p, path) async {
-      if (p == 'new-before-publish' && ++writes == 2) binder.renameSync(away.path);
+      if (p == 'new-before-publish' && ++writes == 2) await userMove(binder, away.path);
     };
     await expectLater(nb.undoDelete(d), throwsA(isA<PagesNotRestoredException>()));
     nb.syncHook = null;
     expect(nb.isHeldDelete(d), isTrue);
-    away.renameSync(binder.path);
+    await userMove(away, binder.path);
     await nb.checkFolders();
     await nb.undoDelete(d);
     expect({for (final id in ids) id: read(id)}, was);
@@ -340,7 +341,7 @@ void main() {
 
   test('another binder takes the folder while Undo is offered: the page is never put into it', () async {
     final d = await nb.delete(page);
-    binder.renameSync(away.path);
+    await userMove(binder, away.path);
     await refused(d);
     await nb.checkFolders();
     final was = File('${away.path}/$binderFileName').readAsStringSync();
@@ -370,7 +371,7 @@ void main() {
       attach(page);
       was = read(page);
       d = await nb.delete(page);
-      binder.renameSync(away.path);
+      await userMove(binder, away.path);
       await refused(d);
       await nb.checkFolders();
       asked = [];
@@ -391,7 +392,7 @@ void main() {
       nb = w.make();
       await nb.load();
       expect(binder.existsSync(), isFalse);
-      away.renameSync(binder.path);
+      await userMove(away, binder.path);
       await nb.checkFolders();
       await until(() => w.pageFile(page, binder).existsSync(), what: 'the page to be written back');
       expect(read(page), was);
@@ -405,7 +406,7 @@ void main() {
       expect(await saveBeforeExit(nb), isFalse);
       expect(asked, [UserQuestion.leaveAndLose]);
       nb.recoveryStoreForTest!.hook = null;
-      away.renameSync(binder.path);
+      await userMove(away, binder.path);
       await nb.checkFolders();
       await nb.undoDelete(d);
       expect(read(page), was);
@@ -442,7 +443,7 @@ void main() {
   group('removing a place whose page was open, with no page left to open', () {
     test('a binder: it is removed, and the message says so', () async {
       await nb.open(page);
-      w.pages.renameSync(away.path);
+      await userMove(w.pages, away.path);
       await expectLater(
         nb.removeBinder(binder.path),
         throwsA(isA<NotebookException>().having((e) => e.message, 'message', startsWith('The binder was removed from Noted, but'))),
@@ -454,7 +455,7 @@ void main() {
       final id = await nb.createPage(folderPath: w.other.path);
       await nb.flush();
       await nb.open(id);
-      w.pages.renameSync(away.path);
+      await userMove(w.pages, away.path);
       await expectLater(
         nb.removeStandaloneFolder(w.other.path),
         throwsA(isA<NotebookException>().having((e) => e.message, 'message', startsWith('The folder was removed from Noted, but'))),

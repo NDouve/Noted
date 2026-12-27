@@ -1234,6 +1234,8 @@ void main() {
           await realIoUntil(() => refs(nb)[x.box]?.bytes != null, 'the page to embed it again');
           await nb.flush();
           await realIoUntil(() => rec.listSync().where((f) => f.path.contains('.entry')).isEmpty, 'the kept copy to go');
+          // A listing can miss a file that is being renamed: its delete is over as well.
+          await nb.recoveryStoreForTest!.transaction((_) async {});
         }
         opened.remove(nb);
         nb.dispose();

@@ -19,6 +19,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/io_trace.dart' show TracingIoOverrides, listOrderForTest;
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -157,9 +158,9 @@ void main() {
   test('(b) the folder going away and coming back keeps P at X', () async {
     await begin();
     final away = '${root.path}${sep}pages-away';
-    dir.renameSync(away);
+    await userMove(dir, away);
     await nb.checkFolders();
-    Directory(away).renameSync(dir.path);
+    await userMove(Directory(away), dir.path);
     await nb.checkFolders();
     await nb.checkFolders();
     await expectStays();

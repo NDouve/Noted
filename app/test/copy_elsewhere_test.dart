@@ -58,7 +58,7 @@ void main() {
   Future<Notebook> restarted({
     List<String> binders = const [],
     List<String> folders = const [],
-    void Function()? then,
+    FutureOr<void> Function()? then,
   }) async {
     final first = w.make();
     await first.load();
@@ -72,7 +72,7 @@ void main() {
     }
     await first.flush();
     w.crash(first);
-    then?.call();
+    await then?.call();
     final nb = w.make();
     await nb.load();
     return nb;
@@ -192,14 +192,14 @@ void main() {
     late File own, copy;
     final nb = await restarted(
       folders: ['f1'],
-      then: () {
+      then: () async {
         own = put('f1', '$id.canvas', 'own');
         copy = put('pages', copyName, 'copy');
-        takeOut(Directory(at('f1')));
+        await takeOut(Directory(at('f1')));
       },
     );
     expect(nb.pageTitleOf(id), 'copy');
-    putBack(Directory(at('f1')));
+    await putBack(Directory(at('f1')));
     await nb.checkFolders();
     shownFromOwn(nb, own, [copy]);
   });
@@ -439,21 +439,21 @@ void main() {
           if (two) second = put('pages', '$id-LAPTOP.canvas', 'second');
         }
 
-        void leave() => takeOut(Directory(at('own')));
+        Future<void> leave() => takeOut(Directory(at('own')));
         final said = <String>[];
         w.onMake = (nb) => nb.attachmentNotices.listen(said.add);
         final nb = await restarted(
           binders: [if (kind == 'binder') 'own'],
           folders: ['f1', if (kind == 'folder') 'own'],
-          then: () {
+          then: () async {
             lay();
-            if (!live) leave();
+            if (!live) await leave();
           },
         );
         final copies = [copy, ?second];
         if (live) {
           shownFromOwn(nb, own, copies);
-          leave();
+          await leave();
           await nb.checkFolders();
           await nb.checkFolders();
           for (final c in copies) {
@@ -493,7 +493,7 @@ void main() {
 
         // Back while the copy is open: that stays, and nothing else is claimed.
         said.clear();
-        putBack(Directory(at('own')));
+        await putBack(Directory(at('own')));
         await nb.checkFolders();
         await nb.checkFolders();
         expect(nb.currentId, id);
@@ -560,13 +560,13 @@ void main() {
         put('pages', copyName, 'copy');
       },
     );
-    takeOut(Directory(at('f1')));
+    await takeOut(Directory(at('f1')));
     // The watcher may name the file before the folder is seen to be gone.
     await nb.checkFile(own.path);
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), isNull);
     File('${outOfReach(Directory(at('f1'))).path}/$id.canvas').deleteSync();
-    putBack(Directory(at('f1')));
+    await putBack(Directory(at('f1')));
     await nb.checkFolders();
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), 'copy');
@@ -594,7 +594,7 @@ void main() {
           await nb.open(nb.tree.roots.firstWhere((r) => r.id != id).id);
         }
         expect(nb.pageTitleOf(id), 'shown', reason: 'set-up');
-        takeOut(Directory(at('f1')));
+        await takeOut(Directory(at('f1')));
         if (gone) await nb.checkFile(shown.path);
         await nb.checkFolders();
         await nb.checkFolders();
@@ -654,7 +654,7 @@ void main() {
     own.writeAsStringSync('{"damaged');
     await nb.checkFile(own.path);
     expect(nb.otherVersion(row(nb, copy))!.title, 'own');
-    takeOut(Directory(at('f1')));
+    await takeOut(Directory(at('f1')));
     await nb.checkFolders();
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), isNull);
@@ -665,7 +665,7 @@ void main() {
     await nb.openOtherVersion(row(nb, copy));
     await nb.open(nb.tree.roots.firstWhere((r) => r.id != id).id);
     // Back, and still damaged: what the user opened stays.
-    putBack(Directory(at('f1')));
+    await putBack(Directory(at('f1')));
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), 'copy');
     own.writeAsStringSync(text('own'));

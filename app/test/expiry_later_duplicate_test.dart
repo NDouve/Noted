@@ -18,6 +18,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -134,7 +135,7 @@ void main() {
     final canonical = '${dir.path}$sep$p.canvas';
     final pText = File(canonical).readAsStringSync();
     final b = '${dir.path}${sep}chosen.canvas';
-    File(canonical).renameSync(b);
+    await userMove(File(canonical), b);
     await nb.checkFile(canonical);
     await nb.checkFile(b);
     await nb.adoptUnlistedPageFile(b, p);

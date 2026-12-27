@@ -19,6 +19,7 @@ import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 import 'support/same_path.dart';
+import 'support/user_move.dart';
 
 // The binder inbox through the running app (design 2026-12-17-01-t4-inbox-part1):
 // Create Inbox.md, Use Inbox.md as the inbox, File to page… and Dismiss, what
@@ -1202,7 +1203,7 @@ void main() {
 
     test('binder folder renamed outside Noted at the seam: box, no record at either path (the rehome is the pull-only group)', () async {
       final to = '${root.path}${sep}Work-renamed';
-      await fileDuring(() => Directory(binderPath).renameSync(to));
+      await fileDuring(() => userMove(Directory(binderPath), to));
       expect(File('$to$sep$pageId.canvas').existsSync(), isTrue);
       expect(state(to).record(h), isNull, reason: 'no record at the new path');
       expect(Directory(binderPath).existsSync(), isFalse, reason: 'and none at the old one');
@@ -1393,7 +1394,7 @@ void main() {
         expect((await nb2.refreshInbox(old)).items, hasLength(1));
         expect(nb2.inboxData(old), isNotNull);
         final moved = '${ro.path}${sep}Work-renamed';
-        Directory(old).renameSync(moved);
+        await userMove(Directory(old), moved);
         await nb2.discoverBinders();
         await nb2.discoveryIdle;
         expect(nb2.binders.map((b) => b.path), [moved], reason: 'Noted followed the folder');
@@ -2025,7 +2026,7 @@ void main() {
         if (mode == 'dataless') {
           debugMarkDataless(pagePath);
         } else {
-          File(pagePath).renameSync('$binderPath$sep.$pageId.canvas.icloud');
+          await userMove(File(pagePath), '$binderPath$sep.$pageId.canvas.icloud');
         }
         final asked = <String>[];
         final n = await startFresh(asked);
@@ -2097,11 +2098,11 @@ void main() {
       test('R-1 remainder, $mode: the target page exists only under a copy-shaped name: held, the download asked once, the copy not read, File to another page refused', () async {
         final other = await nb.createPage(binderPath: binderPath);
         await nb.flush();
-        File(pagePath).renameSync(copyPath());
+        await userMove(File(pagePath), copyPath());
         if (mode == 'dataless') {
           debugMarkDataless(copyPath());
         } else {
-          File(copyPath()).renameSync('$binderPath$sep.${copyName()}.icloud');
+          await userMove(File(copyPath()), '$binderPath$sep.${copyName()}.icloud');
         }
         final asked = <String>[];
         final n = await startFresh(asked);
@@ -2156,7 +2157,7 @@ void main() {
     });
 
     test('R-1 remainder: the signature covers the copy: its download is seen by an automatic refresh with nothing else changed', () async {
-      File(pagePath).renameSync(copyPath());
+      await userMove(File(pagePath), copyPath());
       debugMarkDataless(copyPath());
       addTearDown(() => debugUnmarkDataless(copyPath()));
       final n = await startFresh([]);
@@ -2241,12 +2242,11 @@ void main() {
       final n = await startFresh([]);
       File(pagePath).writeAsBytesSync(bytes);
       var renamed = false;
-      NotebookSteward.stewardPageReadHookForTest = (phase) {
+      NotebookSteward.stewardPageReadHookForTest = (phase) async {
         if (phase == 'reading' && !renamed) {
           renamed = true;
-          File(pagePath).renameSync(copyPath());
+          await userMove(File(pagePath), copyPath());
         }
-        return null;
       };
       addTearDown(() => NotebookSteward.stewardPageReadHookForTest = null);
       await expectLater(n.inboxFileToPage(binderPath, h, other), throwsA(isA<NotebookException>()));
@@ -2288,11 +2288,11 @@ void main() {
     test('D-1 (R-1): the page opened under a copy-shaped name, the copy then replaced by the original\'s stub: held, the original\'s download asked, File to another page refused', () async {
       final other = await nb.createPage(binderPath: binderPath);
       await nb.flush();
-      File(pagePath).renameSync(copyPath());
+      await userMove(File(pagePath), copyPath());
       final asked = <String>[];
       final n = await startFresh(asked);
       // Sync removes the copy and supplies the original's stub; the removal is processed.
-      File(copyPath()).renameSync('$binderPath$sep.$pageId.canvas.icloud');
+      await userMove(File(copyPath()), '$binderPath$sep.$pageId.canvas.icloud');
       await n.checkFile(copyPath());
       asked.clear();
       final d = await n.refreshInbox(binderPath);
@@ -2305,7 +2305,7 @@ void main() {
     });
 
     test('D-1 (R-1): the original\'s stub arriving is seen by an automatic refresh with the other files unchanged', () async {
-      File(pagePath).renameSync(copyPath());
+      await userMove(File(pagePath), copyPath());
       final n = await startFresh([]);
       File(copyPath()).deleteSync();
       await n.checkFile(copyPath());

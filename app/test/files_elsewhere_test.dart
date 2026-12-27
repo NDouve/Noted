@@ -21,9 +21,11 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 
 import 'support/io_trace.dart';
+import 'support/real_io.dart';
 import 'support/same_path.dart';
 import 'support/scripted_coordinator.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 const codec = FileCodec();
 Uint8List bytesOf(String s) => Uint8List.fromList(utf8.encode(s));
@@ -113,7 +115,7 @@ void main() {
       bindersFile: File('${w.root.path}/$k/binders.json'),
       recoveryDirectory: Directory('${w.root.path}/$k/recovery'),
       folderCheckInterval: Duration.zero,
-      leaveSaveLimit: const Duration(seconds: 1),
+      leaveSaveLimit: const Duration(seconds: 1) * realIoScale, // the limits of file work follow it
       readOnlyRoots: readOnly,
     )..questioner = (q, t) async => true;
     nb.syncHook = (point, path) async => hook?.call(point, path);
@@ -286,7 +288,7 @@ void main() {
     beside(id, picture, pages: [w.pages]);
     a.dispose();
     Directory('${binder.path}/$id.assets').deleteSync(recursive: true);
-    Directory('${w.pages.path}/$id.assets').renameSync('${w.pages.path}/$id.deleted-0123456789ab.assets');
+    await userMove(Directory('${w.pages.path}/$id.assets'), '${w.pages.path}/$id.deleted-0123456789ab.assets');
     a = await start('a', id);
     expect(await shown(a, picture), AttachmentState.ok);
     beside(id, picture, pages: [w.pages]);
@@ -344,13 +346,13 @@ void main() {
     final check = a.checkFolders();
     await until(() => stuck.begun > 0, what: 'the read');
     await savesInBinder(a);
-    await check.timeout(const Duration(seconds: 6));
+    await check.timeout(const Duration(seconds: 6) * realIoScale);
     expect(fileIn(binder, id, picture).existsSync(), isFalse, reason: 'set-up: it was the only place');
     final aside = File('${w.pages.path}/$id.deleted-0123456789ab.assets/${nameOf(picture)}')
       ..parent.createSync()
       ..writeAsBytesSync(picture);
     expect(aside.existsSync(), isTrue);
-    await a.checkFolders().timeout(const Duration(seconds: 6));
+    await a.checkFolders().timeout(const Duration(seconds: 6) * realIoScale);
     await until(() => fileIn(binder, id, picture).existsSync(), what: 'the copy from the other place');
     expect(stuck.begun, 1, reason: 'not read again while it hangs');
     stuck.gate.complete();
@@ -392,7 +394,7 @@ void main() {
     IOOverrides.global = stuck;
     final time = Stopwatch()..start();
     await a.checkFolders();
-    expect(time.elapsed, lessThan(const Duration(milliseconds: 2500)));
+    expect(time.elapsed, lessThan(const Duration(milliseconds: 2500) * realIoScale));
     stuck.gate.complete();
     await until(() => a.inFlightForTest == null, what: 'the check to end');
     await a.checkFolders();
@@ -411,8 +413,8 @@ void main() {
     final check = a.checkFolders();
     await until(() => tries > 0, what: 'the publish');
     await savesInBinder(a);
-    await check.timeout(const Duration(seconds: 6));
-    await a.checkFolders().timeout(const Duration(seconds: 6));
+    await check.timeout(const Duration(seconds: 6) * realIoScale);
+    await a.checkFolders().timeout(const Duration(seconds: 6) * realIoScale);
     expect(tries, 1, reason: 'not begun again while it runs');
     expect(fileIn(binder, id, picture).existsSync(), isFalse);
     gate.complete();
@@ -582,10 +584,10 @@ void main() {
       await a.openOtherVersion([...a.unreadable, for (final b in a.binders) ...b.unreadable].firstWhere((u) => u.duplicateOf == id));
     }
     expect(samePath(a.attachments!.pageFolder.path, w.pages.path), isTrue, reason: 'set-up');
-    w.pages.renameSync('${w.pages.path}2');
+    await userMove(w.pages, '${w.pages.path}2');
     expect(await shown(a, picture), isNot(AttachmentState.ok));
     expect(w.pages.existsSync(), isFalse);
-    Directory('${w.pages.path}2').renameSync(w.pages.path);
+    await userMove(Directory('${w.pages.path}2'), w.pages.path);
   });
 
   test('a copy that takes long does not hold up the save', () async {
@@ -637,7 +639,7 @@ void main() {
       await attach(a, picture);
       await a.flush();
       final d = await a.delete(id);
-      away.renameSync('${away.path}2');
+      await userMove(away, '${away.path}2');
       await a.checkFolders();
       a.discardDeleted(d);
       await Future<void>.delayed(const Duration(milliseconds: 600));

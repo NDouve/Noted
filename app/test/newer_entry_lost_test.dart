@@ -17,6 +17,7 @@ import 'package:noted/src/recovery_store.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/ended_app.dart';
 import 'support/trouble_world.dart';
 
 /// Refuses each page that [refuses] says, as a locked file would.
@@ -396,6 +397,7 @@ void main() {
             expect(await all(), contains(each));
           }
           w.crash(nb);
+          await endedWork(nb);
           if (lost) {
             for (final f in w.recFiles()) {
               if (((jsonDecode(f.readAsStringSync()) as Map)['page'] as String).contains('newer-box')) f.deleteSync();

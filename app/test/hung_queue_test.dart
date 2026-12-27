@@ -45,11 +45,13 @@ void main() {
       return false;
     }
   });
-  // The page file is briefly absent while it is replaced.
+  // The page file is briefly absent while it is replaced; Windows refuses the read as it is renamed.
   String titleInFile() {
     try {
       return readPage(w.pageFile(id).readAsStringSync()).meta.title;
     } on PathNotFoundException {
+      return '';
+    } on PathAccessException {
       return '';
     }
   }

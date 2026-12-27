@@ -21,6 +21,7 @@ import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -980,7 +981,7 @@ void main() {
       final (a, assets) = await appTemplate(nb);
       final b = await nb.savePageAsTemplate(nb.currentId!, name: 'B');
       final other = File('${appTemplates().path}/Other.notedtemplate');
-      File('${appTemplates().path}/${b.id}.notedtemplate').renameSync(other.path);
+      await userMove(File('${appTemplates().path}/${b.id}.notedtemplate'), other.path);
       final items = (await nb.listTemplates(TemplateKind.page)).items;
       final item = items.firstWhere((i) => i.template.id == a.id);
       final text = File(item.path).readAsStringSync();

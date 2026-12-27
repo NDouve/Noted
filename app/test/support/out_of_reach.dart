@@ -4,6 +4,8 @@
 
 import 'dart:io';
 
+import 'user_move.dart';
+
 /// Where [folder] is while a test has it out of reach, as on a drive that was taken
 /// out. A folder that gets another name beside its old place is followed by Noted
 /// (a binder's), so this is never beside it.
@@ -11,10 +13,10 @@ Directory outOfReach(Directory folder) =>
     Directory('${folder.parent.path}/out of reach/${folder.uri.pathSegments.lastWhere((s) => s.isNotEmpty)}');
 
 /// Puts [folder] there.
-void takeOut(Directory folder) {
+Future<void> takeOut(Directory folder) {
   final to = outOfReach(folder)..parent.createSync(recursive: true);
-  folder.renameSync(to.path);
+  return userMove(folder, to.path);
 }
 
 /// Puts [folder] back in its place.
-void putBack(Directory folder) => outOfReach(folder).renameSync(folder.path);
+Future<void> putBack(Directory folder) => userMove(outOfReach(folder), folder.path);
