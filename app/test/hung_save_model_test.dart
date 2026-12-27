@@ -2,9 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'support/hung_save_model.dart';
 import 'support/stop_store.dart';
@@ -58,6 +61,15 @@ void main() {
       final r = await play(script);
       expect(r.bad, isEmpty, reason: r.told);
     }));
+  });
+
+  test('a save that stops as it puts the page in place does not stop recovery', () async {
+    store.at = Stop.publish;
+    debugAfterMoveAside = store.pausePublish;
+    final entry = File('${w.root.path}/a.entry')..writeAsStringSync('old');
+    final tmp = File('${w.root.path}/a.entry.tmp')..writeAsStringSync('marked');
+    final r = await replaceIfUnchanged(tmp, entry.path, utf8.encode('old')).timeout(const Duration(seconds: 10));
+    expect((r.replaced, store.stopped), (true, 0));
   });
 
   // The weaker group.

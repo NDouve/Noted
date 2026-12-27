@@ -160,7 +160,7 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
   nb.current!.insertBox(note);
   await over(nb.flush());
   store.stopAt(nb, stop);
-  debugAfterMoveAside = (_) => store.pause(Stop.publish);
+  debugAfterMoveAside = store.pausePublish;
   nb.syncHook = (point, path) => point == 'check-start' && samePath(path, page.path) ? store.pause(Stop.read) : Future.value();
 
   final told = <String>['${stop.name} ${end.name}'];
@@ -352,7 +352,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
   await over(nb.open(id));
   final saved = live(nb.current!.page);
   store.stopAt(nb, stop);
-  debugAfterMoveAside = (_) => store.pause(Stop.publish);
+  debugAfterMoveAside = store.pausePublish;
   nb.syncHook = (point, path) => point == 'check-start' && samePath(path, page.path) ? store.pause(Stop.read) : Future.value();
   nb.current!.insertBox(box('word 0.'));
   final older = live(nb.current!.page);

@@ -110,7 +110,7 @@ void main() {
       if (point == 'write') writes++;
     };
     store.stopAt(nb, at);
-    debugAfterMoveAside = (_) => store.pause(Stop.publish);
+    debugAfterMoveAside = store.pausePublish;
     nb.syncHook = (point, path) => point == 'check-start' && samePath(path, w.pageFile(id).path) ? store.pause(Stop.read) : Future.value();
     return nb;
   }
