@@ -5,6 +5,8 @@
 // The table on the page: selection, keys, editors of every type, records,
 // fields, views, search and the clipboard.
 
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -799,6 +801,36 @@ void main() {
       expect((w.cell('r1', 'text'), w.cell('r1', 'number')), ('', '?'));
       await w.key(LogicalKeyboardKey.delete);
       expect(w.cell('r1', 'number'), '');
+    });
+
+    testWidgets('a cut the clipboard refuses clears nothing, and says so', (t) async {
+      final w = await open(t, one(CollectionFieldType.number, 5));
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') throw PlatformException(code: 'busy');
+        return null;
+      });
+      await w.clickAt(w.rowHeading('r1'));
+      await w.key(LogicalKeyboardKey.keyX, ctrl: true);
+      await w.settle();
+      expect((w.cell('r1', 'text'), w.cell('r1', 'number')), ('First', '5'));
+      expect(w.notice, 'The clipboard didn\'t take the text. Try again.');
+    });
+
+    testWidgets('a cut of cells that changed while the clipboard took them only copies', (t) async {
+      final w = await open(t, one(CollectionFieldType.number, 5));
+      final answer = Completer<void>();
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') await answer.future;
+        return null;
+      });
+      await w.clickAt(w.rowHeading('r1'));
+      await w.key(LogicalKeyboardKey.keyX, ctrl: true);
+      expect(w.cell('r1', 'number'), '5', reason: 'nothing goes before the clipboard has it');
+      w.outsideEdit((c) => c.commitText('r1', 'number', '7'));
+      await t.pump();
+      answer.complete();
+      await w.settle();
+      expect((w.cell('r1', 'text'), w.cell('r1', 'number')), ('First', '7'));
     });
 
     testWidgets('refuses a text no box holds before it parses it, in a new box too', (t) async {
