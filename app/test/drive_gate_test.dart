@@ -102,6 +102,25 @@ void main() {
     },
   );
 
+  testWidgets(
+    'an answer after an hour is trusted for 2 minutes and no longer, beside a slower folder too',
+    (tester) async {
+      unawaited(gate.silentOf(['/a', '/b']));
+      await tester.pump(const Duration(hours: 1));
+      open['/a']!.complete(null);
+      await tester.pump(const Duration(minutes: 2));
+      expect(await soon(tester, gate.answers('/a')), isTrue);
+      open['/b']!.complete(null); // it took longer than /a did
+      await tester.pump(const Duration(milliseconds: 1));
+      List<String>? silent;
+      unawaited(gate.silentOf(['/a', '/b']).then((v) => silent = v));
+      expect(asked, ['/a', '/b', '/a']);
+      await tester.pump(const Duration(seconds: 3));
+      expect(silent, ['/a'], reason: 'the hang is noticed');
+      gate.dispose();
+    },
+  );
+
   testWidgets('a barely late answer is good for the limit', (tester) async {
     unawaited(gate.answers('/a'));
     await tester.pump(const Duration(seconds: 3));
@@ -167,6 +186,7 @@ void main() {
     [30, 10, 29],
     [29, 30, 10],
     [1, 5, 20, 0],
+    [100, 110, 119],
   ]) {
     testWidgets(
       'slow folders ($speeds s) that always answer: the look at all of them runs',

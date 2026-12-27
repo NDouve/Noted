@@ -15,7 +15,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 /// unanswered for [limit] until its answer comes. Silence says nothing of
 /// whether the folder exists.
 ///
-/// A late answer stays good for as long as it took to come: whoever waited for it
+/// A late answer stays good for as long as it took to come, up to [longestGood]: whoever waited for it
 /// asks again and must not find the folder silent once more. An answer in time
 /// is never reused: the next question notices a folder that fell silent since.
 class DriveGate {
@@ -40,6 +40,10 @@ class DriveGate {
   /// How long a question may take before its folder is silent.
   Duration limit;
 
+  /// The longest a late answer counts, a slower neighbour's time included (see
+  /// [silentOf]). Folders that each take longer count as drives that don't answer.
+  Duration longestGood = const Duration(minutes: 2);
+
   static Future<Object?> _typeOf(String folder) =>
       FileSystemEntity.type(folder);
 
@@ -62,12 +66,13 @@ class DriveGate {
   }
 
   // Whether the last answer of [key] came late and still counts: for as long as it
-  // took, or for [longest] if that is longer. Not once a newer question shows that
+  // took, or for [longest] if that is longer, and never past [longestGood]. Not once a newer question shows that
   // the folder is silent now.
   bool _good(String key, [Duration longest = Duration.zero]) {
     final a = _late[key];
     if (a == null || (_out[key]?.silent ?? false)) return false;
-    return clock() - a.at <= (a.took > longest ? a.took : longest);
+    final counts = a.took > longest ? a.took : longest;
+    return clock() - a.at <= (counts < longestGood ? counts : longestGood);
   }
 
   /// True when [folder] answers within [limit], and at once while a late answer
@@ -82,7 +87,7 @@ class DriveGate {
   }
 
   /// Asks all of [folders] at once: those that don't answer (see [answers]). The
-  /// late answers among them count for as long as the slowest took, so that
+  /// late answers among them count for as long as the slowest took (up to [longestGood]), so that
   /// folders of different speeds are all good at one time.
   Future<List<String>> silentOf(List<String> folders) async {
     var longest = Duration.zero;
