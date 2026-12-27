@@ -1652,6 +1652,29 @@ void main() {
       await stop();
     });
 
+    test('after it was published, while the set-aside goes, and a new change typed: the new one lands', () async {
+      await start();
+      final reached = Completer<void>();
+      final go = Completer<void>();
+      seams.beforeFinalCheck = (path) async {
+        seams.beforeFinalCheck = null;
+        reached.complete();
+        await go.future;
+      };
+      final change = nb.updateBinder(section.path, title: 'Draft');
+      await reached.future;
+      expect(fileText(), contains('Draft'), reason: 'published');
+      final discard = nb.discardCoverChanges(section.path);
+      final newer = nb.updateBinder(section.path, title: 'Newer');
+      go.complete();
+      await Future.wait([change, newer, discard]);
+      await idle();
+      expect(Binder.parse(fileText()).title, 'Newer', reason: 'lost without a word');
+      expect(section.title, 'Newer');
+      expect(nb.coverPendingFor(section.path), isEmpty);
+      await stop();
+    });
+
     test('not discarded (guard): it lands, and a newer change of the same field after it', () async {
       await start();
       final (held, change) = await stalled();

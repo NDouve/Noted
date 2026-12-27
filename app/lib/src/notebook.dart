@@ -11892,7 +11892,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             // One synchronous step: the change leaves the pending list as the
             // saved copy takes its result.
             list.remove(c);
-            if (list.isEmpty) _coverPending.remove(key);
+            // (After a discard the key may hold a newer list, which stays.)
+            if (list.isEmpty && identical(_coverPending[key], list)) _coverPending.remove(key);
             if (s.available) {
               s.saved = r.binder;
               _recompute(s);
