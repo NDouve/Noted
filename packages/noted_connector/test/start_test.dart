@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/command_line.dart';
 import 'package:noted_connector/src/data_folder.dart';
 import 'package:noted_connector/src/microsoft.dart' show MicrosoftAddresses;
+import 'package:noted_connector/src/onedrive.dart';
 import 'package:noted_connector/src/store.dart';
 import 'package:noted_connector/src/tokens.dart';
 import 'package:noted_core/noted_core_read.dart' show binderFileName, inboxNewFileBytes;
@@ -315,6 +316,10 @@ void main() {
         [...start(), '--onedrive-filing'],
         [...start({'binder-root': null, 'storage': 'onedrive'}), '--onedrive-filing', 'yes'],
         [...start({'binder-root': null, 'storage': 'onedrive'}), '--onedrive-filing', '--onedrive-filing'],
+        [...start({'binder-root': null, 'storage': 'onedrive'}), '--onedrive-filing-account', 'a' * 64],
+        [...start(), '--onedrive-filing-account', 'a' * 64],
+        for (final mark in ['', 'a', 'A' * 64, 'a' * 65, 'yes'])
+          ['--onedrive-filing', ...start({'binder-root': null, 'storage': 'onedrive'}), '--onedrive-filing-account', mark],
         ['health', '--onedrive-filing'],
         ['init', '--data-dir', '$data-2', '--onedrive-filing'],
       ]) {
@@ -323,20 +328,31 @@ void main() {
       DataFolder.open(data).close();
     });
 
-    for (final isFilingOn in [false, true]) {
-      test('with OneDrive and ${isFilingOn ? '' : 'without '}--onedrive-filing, an AI that may file ${isFilingOn ? 'files' : 'sends Microsoft no write'}', () async {
+    for (final (how, options, isFiled, line) in [
+      ('without --onedrive-filing', (String _) => <String>[], false, 'off'),
+      ('with --onedrive-filing', (String _) => ['--onedrive-filing'], true, 'on'),
+      ('with --onedrive-filing for this account', (String mark) => ['--onedrive-filing', '--onedrive-filing-account', mark], true, 'on'),
+      (
+        'with --onedrive-filing for another account',
+        (String _) => ['--onedrive-filing', '--onedrive-filing-account', 'a' * 64],
+        false,
+        'on, but not for the account that is chosen',
+      ),
+    ]) {
+      test('with OneDrive and $how, an AI that may file ${isFiled ? 'files' : 'sends Microsoft no write'}', () async {
         final drive = await DriveBench.start(holding: inboxNewFileBytes());
         addTearDown(drive.close);
         drive.bench.now = DateTime.now().toUtc();
         await drive.restart();
         final ai = await drive.connect();
+        final mark = OneDriveStorage.markOf(drive.bench.store.state.oneDrive!.account);
         await drive.bench.stop();
         drive.graph.requests.clear();
 
         final err = StringBuffer(), stop = Completer<void>();
         final graph = drive.graph.origin;
         final ended = runConnector(
-          [if (isFilingOn) '--onedrive-filing', ...start({'data-dir': drive.bench.dataPath, 'binder-root': null, 'storage': 'onedrive'})],
+          [...options(mark), ...start({'data-dir': drive.bench.dataPath, 'binder-root': null, 'storage': 'onedrive'})],
           out: StringBuffer(),
           err: err,
           stop: stop.future,
@@ -352,9 +368,10 @@ void main() {
         expect(await ended, 0);
 
         // Nothing but a filing writes.
-        expect(status, isFilingOn ? 'filed' : 'not_filed');
-        expect([for (final r in drive.graph.requests) if (r.method != 'GET') r.path], isFilingOn ? isNotEmpty : isEmpty);
-        expect(drive.graph.writes(WriteStep.commit), hasLength(isFilingOn ? 1 : 0));
+        expect('$err', contains('filing to inboxes $line\n'));
+        expect(status, isFiled ? 'filed' : 'not_filed');
+        expect([for (final r in drive.graph.requests) if (r.method != 'GET') r.path], isFiled ? isNotEmpty : isEmpty);
+        expect(drive.graph.writes(WriteStep.commit), hasLength(isFiled ? 1 : 0));
       });
     }
 
