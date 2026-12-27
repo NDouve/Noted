@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -961,7 +962,7 @@ class AiLinkAuthority {
         req.args,
         h,
         recheck: recheck,
-        confirmAutoCommit: (name, level) => _askAutoCommit(_appName(req), code, name, level, deadline),
+        confirmAutoCommit: (name, level) => _askAutoCommit(_appName(req), code, name, level, deadline, key: _boxKey(req.args['page_id'], req.args['box_id'])),
       ),
     );
   }
@@ -1074,6 +1075,7 @@ class AiLinkAuthority {
           target: stewardCode.target,
           autoCommitName: _cleanField(p.boxName).isEmpty ? 'empty' : _cleanField(p.boxName, ellipsis: true),
           autoCommitLevel: StewardLevel.organize,
+          missedKey: _boxKey(p.ask.page, p.ask.box),
           cut: cut.future,
           cutoffAt: deadline.subtract(cutoffMargin),
           shown: shown,
@@ -1122,6 +1124,9 @@ class AiLinkAuthority {
         target: stewardCode.target,
         stewardBinder: hit.binderTitle,
         writerCodes: rows,
+        missedKey: jsonEncode([
+          for (final p in mine) jsonEncode([p.ask.page, p.ask.box, p.ask.permission.name, p.ask.closedWrites]),
+        ]..sort()),
         cut: cut.future,
         cutoffAt: deadline.subtract(cutoffMargin),
         shown: shown,
@@ -1387,7 +1392,7 @@ class AiLinkAuthority {
   // whose auto-commit was set on another computer (B8). [AiConfirmAnswer.missed]:
   // a displayed question nobody answered; [AiConfirmAnswer.unshown]: no room or time
   // to ask (busy, not a refusal).
-  Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {bool closedApp = false}) async {
+  Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {required String key, bool closedApp = false}) async {
     if (!_canWait(code.id)) return AiConfirmAnswer.unshown;
     _enter(code.id);
     try {
@@ -1402,6 +1407,7 @@ class AiLinkAuthority {
         target: code.target,
         autoCommitName: name,
         autoCommitLevel: level,
+        missedKey: key,
       );
       return switch (answer) {
         _Answer.allowed => AiConfirmAnswer.allowed,
@@ -1471,7 +1477,7 @@ class AiLinkAuthority {
         }
       }
       for (final b in await host.aiUnconfirmedAutoCommits(hit)) {
-        if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), closedApp: true) == AiConfirmAnswer.allowed) {
+        if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), key: _boxKey(b.page, b.box), closedApp: true) == AiConfirmAnswer.allowed) {
           try {
             service.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: b.page, box: b.box, level: b.level);
           } on Object {
@@ -1883,6 +1889,9 @@ class AiLinkAuthority {
     String? autoCommitName,
     StewardLevel autoCommitLevel = StewardLevel.write,
     List<AiWriterCodeRow>? writerCodes,
+    // Exactly what is asked about, where the missed line can read the same for
+    // another box or permission.
+    String? missedKey,
     Future<void>? cut,
     DateTime? cutoffAt,
     _AskInfo? shown,
@@ -1929,6 +1938,7 @@ class AiLinkAuthority {
             autoCommitName: autoCommitName,
             writerCodes: writerCodes,
           ),
+          key: missedKey,
         );
       }
       attention.ended(missed: missed);
@@ -2111,6 +2121,9 @@ class AiLinkAuthority {
     );
   }
 
+  // A box, as part of a missed question's key.
+  String _boxKey(Object? page, Object? box) => jsonEncode([page, box]);
+
   // The mode as the missed-approval line words it (never content).
   String _modeWords(AiLinkMode mode) => switch (mode) {
         AiLinkMode.append => 'append',
@@ -2188,7 +2201,8 @@ class AiLinkAuthority {
   }
 
   // What a question asked, as one line for the missed-approval record: the kind
-  // of thing and the box name, never what would have been written (invariant 3).
+  // of thing, the box names and the permissions asked, never what would have been
+  // written (invariant 3).
   String _askedText({
     required bool perWrite,
     int? writeLength,
@@ -2200,7 +2214,15 @@ class AiLinkAuthority {
   }) {
     final String text;
     if (writerCodes != null) {
-      text = 'Writer codes for ${writerCodes.length == 1 ? 'one box' : '${writerCodes.length} boxes'}';
+      // Sorted, so the same boxes asked in another order read the same; each name
+      // is already cleaned and cut, so the line as a whole isn't. The permission
+      // comes first and a name holds no double quote, so a box's text can't pass
+      // for one.
+      final boxes = [
+        for (final r in writerCodes)
+          '(${r.permissionText}${r.closedWrites ? ', also while Noted is closed' : ''}) ${r.box == 'empty' ? 'an empty box' : '"${r.box.replaceAll('"', "'")}"'}',
+      ]..sort();
+      return 'Writer codes for ${writerCodes.length == 1 ? 'one box' : '${writerCodes.length} boxes'}: ${boxes.join(', ')}';
     } else if (autoCommitName != null) {
       text = 'confirm settings for ${_cleanField(autoCommitName)}';
     } else if (stewardBinder != null) {
@@ -2217,10 +2239,15 @@ class AiLinkAuthority {
 
   static const Duration _mergeMissedWithin = Duration(minutes: 10);
 
+  // The exact question behind a record of this run, by the record's id, where the
+  // line alone doesn't tell (Writer codes, level confirms). Not saved: after a restart it is
+  // unknown, and such a record is merged with nothing.
+  final Map<String, String> _missedKeys = {};
+
   // Records a displayed question nobody answered: one `approval_missed` entry
   // in the device-local activity log. A repeat of the same code and question
   // within ten minutes raises the count of the last one instead. Never throws.
-  void _recordMissed({required String codeId, required AiCodeTarget target, required String app, required String label, required String asked}) {
+  void _recordMissed({required String codeId, required AiCodeTarget target, required String app, required String label, required String asked, String? key}) {
     try {
       final now = DateTime.now().toUtc();
       final prior = service.log.entries().where((e) {
@@ -2229,6 +2256,7 @@ class AiLinkAuthority {
             e.extra['asked'] == asked &&
             e.extra['dismissed'] != true &&
             e.extra['id'] is String &&
+            (key == null || _missedKeys[e.extra['id']] == key) &&
             now.difference(e.time) < _mergeMissedWithin;
       }).lastOrNull;
       if (prior != null) {
@@ -2249,6 +2277,7 @@ class AiLinkAuthority {
       } else {
         final r = Random.secure();
         final id = [for (var i = 0; i < 8; i++) r.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
+        if (key != null) _missedKeys[id] = key;
         service.log.append(
           AiActivityEntry(
             time: now,
