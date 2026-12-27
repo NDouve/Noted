@@ -6,8 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:noted_core/noted_core.dart' show CodecRegistry, mergePage;
-import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/noted_core.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'closed_test.dart' show readLog, token;
@@ -32,6 +31,37 @@ Map<String, Object?> _code(String id, {String role = 'writer', String box = 'aiA
     page: page,
   ),
 };
+
+// The settings side of an AI box's codec, as the app gives it when a conflict
+// is settled.
+class _AiSettingsCodec extends BoxCodec<Map<String, Object?>> {
+  const _AiSettingsCodec();
+
+  @override
+  String get typeId => aiBoxTypeId;
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  Map<String, Object?> create() => {};
+  @override
+  Map<String, Object?> decode(Object? json, int storedVersion) => (json! as Map).cast<String, Object?>();
+  @override
+  Object? encode(Map<String, Object?> data) => data;
+  @override
+  String snapshotText(Map<String, Object?> data) => '';
+  @override
+  AiExposure aiExposure(Map<String, Object?> data) => const AiText('');
+  @override
+  bool get hasBoxSettings => true;
+  @override
+  Object? boxSettings(Map<String, Object?> data) => settingsOfData(data);
+  @override
+  Map<String, Object?>? withBoxSettings(Map<String, Object?> data, Object? settings) => dataWithSettings(data, settings);
+}
 
 void main() {
   late Directory root;
@@ -175,6 +205,46 @@ void main() {
     expect(out.isError, isTrue);
     expect(out.text, startsWith('The code or alias is not valid'));
   });
+
+  // Discovery 2026-12-26, r3-nested R-2: another box holds the version that
+  // revokes the code, so settling doesn't ask about it.
+  for (final (name, settle) in <(String, NotedPage Function(NotedPage p))>[
+    ('Keep this version', (p) => keepMine(p, 'aiA', codec: const _AiSettingsCodec())),
+    ('Keep the other version', (p) => keepOther(p, 'aiA', codec: const _AiSettingsCodec())),
+    ('Place both', (p) => placeBoth(p, 'aiA', codec: const _AiSettingsCodec())),
+    ('an accepted merge', (p) {
+      final box = p.node('aiA')! as BoxRecord;
+      return acceptMerged(p, 'aiA', const _AiSettingsCodec(), dataOf(box));
+    }),
+    ('Keep this version, the type off here', (p) => keepMine(p, 'aiA')),
+  ]) {
+    test('$name: a code revoked only in a version inside the settled one still can\'t write', () async {
+      setSettings(settingsWith());
+      writeRows([approvedRow()]);
+      final page = readPage(File(path()).readAsStringSync());
+      final box = page.node('aiA')! as BoxRecord;
+      BoxRecord version(String rev, {List<String> revoked = const []}) => box.withContent(
+        data: RawJson.encode({...dataOf(box), 'settings': settingsWith(revoked: revoked)}),
+        dataVersion: box.dataVersion,
+        snapshotText: box.snapshotText,
+        newRev: rev,
+      );
+      final c = version('r-c', revoked: [_id]);
+      final b = version('r-b').withConflicts([BoxConflict.other(node: c.toRaw(), at: 1)]);
+      final conflicted = page
+          .replaceNode(box.withConflicts([BoxConflict.other(node: b.toRaw(), at: 1)]))
+          .insertNode(c.withId('sibling'));
+      File(path()).writeAsStringSync(writePage(conflicted));
+      expect((await write()).isError, isTrue, reason: 'the control: refused while it is recorded');
+
+      File(path()).writeAsStringSync(writePage(settle(readPage(File(path()).readAsStringSync()))));
+      final before = File(path()).readAsStringSync();
+      final out = await write();
+      expect(out.isError, isTrue, reason: out.text);
+      expect(out.text, startsWith('The code or alias is not valid'));
+      expect(File(path()).readAsStringSync(), before);
+    });
+  }
 
   // Puts the raw `conflicts` [field] on box aiA.
   void setRecords(String field) {

@@ -20,6 +20,20 @@ void main() {
     expect(encodeTextFile(d.text, d.format), raw);
   });
 
+  // Review 2026-12-26, area R-3.
+  test('a U+FEFF after the BOM is text, kept through a read and an edit', () {
+    final raw = Uint8List.fromList([0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, 0x61, 0x62, 0x63]);
+    final d = decodeTextFile(raw)!;
+    expect(d.format.bom, isTrue);
+    expect(d.text, '\uFEFFabc');
+    expect(encodeEditedTextFile(d, d.text), raw);
+    expect(encodeEditedTextFile(d, '\uFEFFabX'), [0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, 0x61, 0x62, 0x58]);
+    expect(encodeTextFile(d.text, d.format), raw);
+    // The first one is the file's mark alone; one later in the text stays too.
+    expect(decodeTextFile(Uint8List.sublistView(raw, 3))!.text, 'abc');
+    expect(decodeTextFile(b('a\uFEFFb'))!.text, 'a\uFEFFb');
+  });
+
   test('LF without a final break is kept too', () {
     final raw = b('one\ntwo');
     final d = decodeTextFile(raw)!;
