@@ -216,6 +216,22 @@ extension NotebookFolders on Notebook {
     }
   }
 
+  // Runs [make], which makes a binder in the folder of [claim] that the user picked. It is
+  // refused when anything in recovery changed since that was read, also when Noted itself
+  // let go of the entry of a page that is saved now: a landed save does that in the
+  // background, in more than one step. Then recovery is read again and [make] runs again. An
+  // edit kept for the folder, or a file that can't be read, refuses it for good.
+  Future<T> _whileKeptHolds<T>(FolderClaim claim, Future<T> Function() make) async {
+    for (var again = 3; ; again--) {
+      try {
+        return await make();
+      } on NotebookException catch (e) {
+        if (again == 0 || !identical(e, Notebook._keptEditsRefusal) || claim._refusal != null) rethrow;
+        await _readKeptFor(claim);
+      }
+    }
+  }
+
   // What recovery keeps, for a new folder's name (0300). Null when this
   // notebook has no recovery store. Refused while the recovery lock is not held
   // or when a file can't be read now. Waits for the recovery chain, never under

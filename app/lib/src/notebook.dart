@@ -11806,7 +11806,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       if (only || read is! BinderMissing) making = null; // a file that goes from here on is not replaced
       if (making != null) await _readKeptFor(making);
-      final section = await _openBinder(path, making: making, createFolder: !only, sweep: !only, expectId: want);
+      Future<BinderSection> openIt() => _openBinder(path, making: making, createFolder: !only, sweep: !only, expectId: want);
+      final section = making == null ? await openIt() : await _whileKeptHolds(making, openIt);
       final id = section.binder?.id;
       if (only && (!section.available || id != want)) {
         _undoOpen(path);
@@ -12922,7 +12923,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await _flushSaves();
       claim._endTurn = await _namingTurn();
       await _readKeptFor(claim);
-      if (claim.problem() case final no?) throw no;
+      await _whileKeptHolds(claim, () async {
+        if (claim.problem() case final no?) throw no;
+      });
       return await _createFromTemplate(template, claim, openCover: openCover);
     } finally {
       claim.release();
@@ -12983,7 +12986,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (inNew) {
         await _publishFirst(claim, made.binder, expect: folderCheck);
       } else {
-        await _publishBinderFile(claim, made.binder, expect: folderCheck);
+        await _whileKeptHolds(claim, () => _publishBinderFile(claim, made.binder, expect: folderCheck));
       }
       binderWritten = true;
       await _binderSeam('claimed', path);
