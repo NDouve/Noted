@@ -18,7 +18,8 @@ import 'dart:io';
 /// The test files that take 40 s or more of a shard's time on Windows, in
 /// seconds from a file's first line in the log to its last (from the CI run of
 /// 2026-12-27; the hung_* files were one file of 913 s there, and share the
-/// 1280 s it would take with the tests it got since). A rough figure is enough.
+/// 1280 s it would take with the tests it got since; the box lanes' files are
+/// from run 52075036292). A rough figure is enough.
 /// Two files run at once, so a shard takes about two thirds of its files' sum
 /// (1073 s for 1620 in that run).
 /// Add a file that has become slow; a renamed or removed one fails
@@ -26,10 +27,11 @@ import 'dart:io';
 const Map<String, int> slowFiles = {
   'test/reload_equivalence_test.dart': 610,
   'test/icloud_reload_equivalence_test.dart': 480,
+  'test/hung_two_entries_ended_test.dart': 430,
+  'test/insert_waiting_keyboard_test.dart': 410,
   'test/hung_two_entries_move_test.dart': 370,
   'test/typed_leaves_noted_test.dart': 370,
   'test/hung_save_model_test.dart': 310,
-  'test/hung_two_entries_ended_test.dart': 310,
   'test/newer_entry_lost_test.dart': 260,
   'test/slow_save_test.dart': 240,
   'test/steward_issue_publish_test.dart': 240,
@@ -42,21 +44,29 @@ const Map<String, int> slowFiles = {
   'test/binder_writes_test.dart': 150,
   'test/page_tree_view_test.dart': 150,
   'test/search_ui_test.dart': 150,
+  'test/binder_two_devices_test.dart': 140,
   'test/export_flow_test.dart': 130,
   'test/steward_ownership_recover_test.dart': 120,
   'test/context_panel_test.dart': 110,
+  'test/getting_started_test.dart': 110,
   'test/import_images_test.dart': 110,
   'test/hung_two_entries_discard_test.dart': 100,
   'test/menu_focus_hold_test.dart': 100,
+  'test/model_import_test.dart': 100,
   'test/settings_save_failed_test.dart': 100,
   'test/templates_test.dart': 100,
+  'test/keyboard_box_test.dart': 90,
   'test/noted_link_open_test.dart': 90,
   'test/recovery_test.dart': 90,
   'test/sync_race_test.dart': 80,
+  'test/tracker_proposals_test.dart': 80,
   'test/alias_lifecycle_test.dart': 70,
+  'test/autosave_while_typing_test.dart': 70,
   'test/import_flow_test.dart': 70,
   'test/late_save_delete_test.dart': 70,
+  'test/map_registration_test.dart': 70,
   'test/new_page_binder_test.dart': 70,
+  'test/photos_drop_test.dart': 70,
   'test/plan_registration_test.dart': 70,
   'test/attachment_source_test.dart': 60,
   'test/binder_ui_test.dart': 60,
@@ -66,11 +76,18 @@ const Map<String, int> slowFiles = {
   'test/plan_pins_app_test.dart': 60,
   'test/steward_binder_review_test.dart': 60,
   'test/focus_view_bands_test.dart': 50,
+  'test/inbox_tidy_app_test.dart': 50,
+  'test/insert_later_keyboard_test.dart': 50,
+  'test/model_registration_test.dart': 50,
   'test/publish_answer_sites_test.dart': 50,
   'test/steward_binder_settings_test.dart': 50,
+  'test/title_focus_keys_test.dart': 50,
+  'test/attachment_download_test.dart': 40,
+  'test/binder_folder_rename_ui_test.dart': 40,
   'test/encrypted_slow_save_test.dart': 40,
   'test/inbox_app_test.dart': 40,
   'test/recovery_hung_folder_test.dart': 40,
+  'test/tracker_join_test.dart': 40,
 };
 
 /// What any other file counts for: their mean.
