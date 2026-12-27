@@ -932,6 +932,83 @@ void main() {
       });
     });
 
+    // A keep deletes the older entries of the page once it wrote one that holds
+    // their edits: that one is looked at again right before each unlink.
+    group('a keep deletes an older entry only while the one it wrote is still there:', () {
+      // At the first delete, the entry just written (the first slot) is removed,
+      // or replaced by one without the edits.
+      void lostAtDelete(Notebook nb, File written, String how) {
+        var ran = false;
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'delete') return;
+          if (!ran) {
+            ran = true;
+            final m = jsonDecode(written.readAsStringSync()) as Map<String, dynamic>;
+            written.deleteSync();
+            if (how == 'replaced') {
+              written.writeAsStringSync(jsonEncode({...m, 'page': m['base'], 'time': DateTime.now().toUtc().toIso8601String()}));
+            }
+          }
+          if (how == 'removed, and the delete fails') throw accessDenied();
+        };
+      }
+
+      for (final how in ['removed', 'replaced', 'removed, and the delete fails']) {
+        test('the open page ($how)', () async {
+          final nb = w.make();
+          await w.editedPage(nb);
+          w.storeFor(w.pages).failWith = accessDenied();
+          await nb.flush();
+          final first = w.recFiles().single;
+          final kept = first.readAsStringSync();
+          // This window's entry is in the second slot, so the next goes to the first.
+          final older = first.renameSync(first.path.replaceFirst('.entry', '_dup2.entry'));
+          await nb.refreshRecoveryIndexForTest();
+          lostAtDelete(nb, first, how);
+          nb.current!.createBoxAt(const Bounds(200, 200, 0, 0));
+          await nb.flush();
+          expect(older.existsSync(), isTrue, reason: 'the last entry with the edits');
+          expect(older.readAsStringSync(), kept, reason: 'and it is not marked');
+          expect(nb.trouble.kind, TroubleKind.recoveryFailing, reason: 'the edits on screen are not said to be kept');
+          nb.recoveryStoreForTest!.hook = null;
+          await nb.retrySave();
+          if (how == 'replaced') {
+            expect(w.recFiles(), hasLength(2), reason: 'an entry this window did not write is not replaced, and none is added');
+          } else {
+            expect(w.recFiles(), hasLength(1), reason: 'the next keep replaces it');
+            expect(readPage((jsonDecode(w.recFiles().single.readAsStringSync()) as Map<String, dynamic>)['page'] as String).nodes, hasLength(nb.current!.page.nodes.length));
+            expect(nb.trouble.kind, TroubleKind.failing);
+          }
+        });
+
+        test('a closed page ($how)', () async {
+          final nb = w.make();
+          final id = await w.editedPage(nb);
+          await nb.flush();
+          await nb.createPage();
+          final text = w.pageFile(id).readAsStringSync();
+          final base = readPage(text);
+          NotedPage withBox(String box) => base.insertNode(
+            BoxRecord.create(id: box, typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: box, rev: 'r-$box'),
+          );
+          final s = RecoveryStore(w.rec);
+          final first = await s.write(folder: w.pages.path, page: withBox('added1'), baseText: text, time: DateTime.now());
+          final older = await s.write(folder: w.pages.path, page: withBox('added2'), baseText: text, time: DateTime.now(), freshSlot: true);
+          final kept = older.file.readAsStringSync();
+          await nb.refreshRecoveryIndexForTest();
+          lostAtDelete(nb, first.file, how);
+          final out = await nb.keepClosedForTest(withBox('added3'), base, w.pages.path);
+          expect(older.file.existsSync(), isTrue, reason: 'the last entry with the edit');
+          expect(older.file.readAsStringSync(), kept, reason: 'and it is not marked');
+          expect(out.safe, isFalse, reason: 'nothing holds the writer\'s edits');
+          nb.recoveryStoreForTest!.hook = null;
+          final again = await nb.keepClosedForTest(withBox('added3'), base, w.pages.path);
+          expect(again.kind, KeepKind.kept, reason: again.why);
+          expect(w.recFiles().single.readAsStringSync(), allOf(contains('added2'), contains('added3')), reason: 'one entry, with both');
+        });
+      }
+    });
+
     test('quit: a landed entry whose done mark could not be written is left unmarked, so the notice warns', () async {
       final nb = w.make();
       await nb.load();

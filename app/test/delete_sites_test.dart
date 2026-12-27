@@ -83,8 +83,8 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e);',
-    2,
-    'a recovery-store transaction (app-private)',
+    1,
+    'a recovery-store transaction (app-private): a keep removes an entry that is done or landed',
   ),
   (
     'app/lib/src/notebook.dart',
@@ -101,8 +101,8 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e, guarded: true);',
-    1,
-    'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation',
+    2,
+    'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation; a keep deletes an older entry only while the one it wrote is read again and holds',
   ),
   (
     'app/lib/src/recovery_store.dart',

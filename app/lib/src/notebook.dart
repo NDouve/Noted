@@ -18013,24 +18013,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       replaceable: replaceable,
       passOver: consumed,
     );
-    session.newestWritten = seq;
-    // Older generations in other slots go; one that can't be deleted is marked
+    // Older generations in other slots go, each only while the one just written
+    // is still there ([_deleteStoodFor]); one that can't be deleted is marked
     // landed (deleted, never merged, later).
+    var stands = true;
     for (final e in rec.entriesFor(folder, page.id)) {
       if (e.gen == written.gen) continue;
       if (!session.own.containsKey(e.gen) && !rec.isLanded(e.gen)) continue;
       if (e.ai != null && !done.contains(e.gen)) continue; // an AI-origin entry is never deleted by a keep
       if (_superseded.containsKey(e.gen)) continue; // only its guarded delete removes it
       if ((_landedText.containsKey(e.gen) || _unadoptable.contains(e.gen)) && !done.contains(e.gen)) continue; // a settle entry is kept
-      try {
-        await tx.delete(e);
-      } on Object catch (ex) {
-        debugPrint('Deleting an older kept generation failed: $ex');
-        rec.markLanded(e.gen);
-        await _markDone(tx, e);
+      if (!await _deleteStoodFor(rec, tx, e, written.gen)) {
+        stands = false;
+        continue; // still this window's: the next keep replaces or deletes it
       }
       session.own.remove(e.gen);
     }
+    if (!stands) return _keptCopyGone();
+    session.newestWritten = seq;
     // A generation the write replaced is gone from the disk (a tmp left by an
     // earlier failed rename is older than this one and is deleted at the next
     // listing), so only the new one is still ours.
@@ -18137,18 +18137,63 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       replaceable: {for (final e in entries) if (!consumed.contains(e.gen)) e.gen},
       passOver: {...consumed, ...heldByCanvas},
     );
+    var stands = true;
     for (final e in entries) {
       if (e.gen == written.gen || e.file.path == written.file.path) continue;
       if (consumed.contains(e.gen) && !done.contains(e.gen)) continue;
+      if (!await _deleteStoodFor(rec, tx, e, written.gen)) stands = false;
+    }
+    if (!stands) return _keptCopyGone();
+    return KeepOutcome(KeepKind.kept, gen: written.gen);
+  }
+
+  // Deletes [e] in the transaction that wrote [survivor], the entry that holds
+  // its edits as well: the rule of [_deleteTwin]. False if [survivor] doesn't
+  // hold at the unlink: [e] stays, unmarked. An entry that landed or is done
+  // needs no survivor. A delete that fails otherwise marks [e] landed.
+  Future<bool> _deleteStoodFor(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e, String survivor) async {
+    if (e.isDone || rec.isLanded(e.gen)) {
       try {
         await tx.delete(e);
       } on Object catch (ex) {
-        debugPrint('Deleting a merged kept generation failed: $ex');
+        debugPrint('Deleting a landed kept generation failed: $ex');
         rec.markLanded(e.gen);
         await _markDone(tx, e);
       }
+      return true;
     }
-    return KeepOutcome(KeepKind.kept, gen: written.gen);
+    bool held() => rec.holdsNow(survivor);
+    RetireOutcome? outcome;
+    try {
+      rec.guardRetire(e.gen, held);
+      await tx.delete(e, guarded: true);
+    } on Object catch (ex) {
+      debugPrint('Deleting an older kept generation failed: $ex');
+    } finally {
+      outcome = rec.takeRetire(e.gen);
+    }
+    if (outcome == RetireOutcome.deleted || outcome == RetireOutcome.gone || outcome == RetireOutcome.newer) return true;
+    var stands = held();
+    if (stands) {
+      try {
+        final m = await tx.mark(e, const RecoveryLanded.done(), stillAllowed: held);
+        stands = m == LandedMarkOutcome.published || held();
+      } on Object catch (ex) {
+        debugPrint('Marking a recovery entry done failed: $ex');
+        stands = held();
+      }
+    }
+    if (stands) rec.markLanded(e.gen);
+    return stands;
+  }
+
+  // The outcome of a keep whose entry was removed or changed from outside before
+  // the older ones were deleted: the edits are not known to be kept. The folder
+  // is listed again before the next keep.
+  KeepOutcome _keptCopyGone() {
+    debugPrint('A kept entry stays: the entry that was to replace it is not there any more');
+    _relist = true;
+    return const KeepOutcome(KeepKind.failed, why: 'the kept copy was removed or changed by another program');
   }
 
   // Step E: a delete that threw with the lock held leaves the entry marked done
