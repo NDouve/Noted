@@ -7752,7 +7752,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final p in ids) {
       final preexisting = rec.entriesFor(toFolder, p).isNotEmpty;
       final olds = <RecoveryEntry>[];
-      for (final e in rec.entriesFor(fromFolder, p)) {
+      // The older first: a copy has the time it is written at, and the newer stays the newer.
+      for (final e in _byTime(rec.entriesFor(fromFolder, p))) {
         if (rec.isLanded(e.gen)) {
           landed.add(e.gen);
         } else if (_superseded.containsKey(e.gen) || _unadoptable.contains(e.gen) || _isKeptCopy(e)) {
@@ -31342,22 +31343,35 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final problem = _lockProblem(); // without the recovery lock nothing is deleted
       if (problem != null) throw StateError(problem);
       final deleted = <String>[];
+      Object? failed;
       await rec.transaction((tx) async {
-        for (final e in p.entries) {
+        // The older first, and no newer edits of the user's once an older one stays
+        // ([_olderFirst]). An AI write still goes: it must not publish.
+        var stays = false;
+        for (final e in _byTime(p.entries)) {
           // A held AI write keeps its own row (the user deletes it there);
           // the pending ones shown here go with the rest, so none can publish
           // after the discard.
           if (_isHeldAi(e)) continue;
-          if (await _deleteExactly(rec, tx, e)) {
-            deleted.add(e.gen);
-          } else {
+          if (stays && e.ai == null) continue;
+          try {
+            if (await _deleteExactly(rec, tx, e)) {
+              deleted.add(e.gen);
+              continue;
+            }
             kept = true;
+          } on RecoveryTimeout {
+            rethrow;
+          } on Object catch (ex) {
+            failed ??= ex;
           }
+          if (e.ai == null) stays = true;
         }
       });
       deleted.forEach(_forgetAi);
+      if (failed case final ex?) throw ex;
     } on Object catch (e) {
-      throw NotebookException("Couldn't remove the changes kept for this page: ${e is StateError ? e.message : describeError(e)}", needsAction: true);
+      throw NotebookException("Couldn't remove the changes kept for this page: ${e is StateError ? e.message : e is RecoveryTimeout ? '$e' : describeError(e)}", needsAction: true);
     } finally {
       _free(p.id, _busyDiscarding);
     }
@@ -31500,6 +31514,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _pendingSave = null;
     _busy[id] = _busyDiscarding;
     _syncReadOnly(); // typing while Discard waits would be dropped: the page is read-only
+    var some = false; // of what is kept has gone
     try {
       // A save already running (a retry in file I/O) finishes first. It never
       // publishes anything newer than the floor; one that was already writing
@@ -31512,10 +31527,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (problem != null) throw StateError(problem);
         final gens = {...s.own.keys};
         await rec.transaction((tx) async {
-          for (final e in rec.indexEntries.where((e) => gens.contains(e.gen)).toList()) {
+          // The older first: alone, it would bring back what was undone since.
+          for (final e in _byTime(rec.indexEntries.where((e) => gens.contains(e.gen)))) {
             if (!await _deleteExactly(rec, tx, e)) {
               throw StateError("they have changed or can't be read now, so they were kept.");
             }
+            some = true;
           }
         });
         s.own.clear();
@@ -31524,12 +31541,33 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (e) {
       _free(id, _busyDiscarding);
       _syncReadOnly();
+      // What is left of the kept changes may lack the older edits, or the newest.
+      final lacks = some || s.seq > s.newestWritten && s.seq > s.landed;
+      var onlyHere = false;
       s.floor = oldFloor; // nothing was discarded: later snapshots are kept again
       s.landedPastFloor = false;
-      if (identical(_current, c)) _pageChanged(c.page); // and saved again
+      if (identical(_current, c)) {
+        _pageChanged(c.page); // and saved again
+        // Before the user hears that they are kept.
+        if (lacks && identical(_session, s)) onlyHere = !await _keepAgain(c.page, s).timeout(_replayWait, onTimeout: () => false);
+      }
+      if (onlyHere && identical(_session, s) && _trouble.kind == TroubleKind.failing && _trouble.pageId == id) {
+        _setTrouble(
+          TroubleState(
+            TroubleKind.failing,
+            pageId: id,
+            title: _trouble.title,
+            reason: _trouble.reason,
+            advice: _trouble.advice,
+            canSaveCopy: _trouble.canSaveCopy,
+            kept: false,
+          ),
+        );
+      }
       if (e is NotebookException) rethrow;
+      final why = (e is StateError ? e.message : e is RecoveryTimeout ? '$e' : describeError(e)).replaceAll(RegExp(r'[.\s]+$'), '');
       throw NotebookException(
-        "Couldn't remove the changes kept for this page: ${e is StateError ? e.message : describeError(e)}",
+        "Couldn't remove the changes kept for this page: $why.${onlyHere ? ' $latestOnlyHere' : ''}",
         needsAction: true,
       );
     }
@@ -31560,6 +31598,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _notices.add("The last save gave no answer, so some of the discarded changes may be in the page's file.");
         }
       }
+    }
+  }
+
+  // What the page on screen holds that isn't saved is kept now, not with its next save.
+  // True when it is.
+  Future<bool> _keepAgain(NotedPage page, SaveSession session) async {
+    try {
+      final loc = _loc[page.id] ?? _orphanLoc ?? _standalone;
+      final st = _storeOrFolder(loc);
+      final ({String? text}) base = (text: _knownWithPage(_key(st.pathFor(page.id)), session, page.id) ?? _baseTextIfOpen(session));
+      return (await _keepForRecovery(loc, st, page, session: session, seq: session.seq, snapshotBase: base)).safe;
+    } on Object catch (e) {
+      debugPrint('Keeping page ${page.id} again failed: $e');
+      return false;
     }
   }
 

@@ -14,6 +14,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_save.dart';
+import 'support/user_move.dart';
 
 // The notebook's link host without the screen: what a link to a page that is
 // away, a page that won't open, or a box id on two pages does.
@@ -119,7 +120,7 @@ void main() {
     final moved = awayFrom(binder.path);
     for (var i = 0; i < 200; i++) {
       try {
-        dir.renameSync(moved);
+        await userMove(dir, moved);
         break;
       } on FileSystemException {
         await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -132,7 +133,7 @@ void main() {
     expect(await host.open(const NotedLink(NotedLinkKind.page, _away)), NotedLinkResult.pageUnavailable);
     expect(nb.currentId, _a);
     expect(await host.open(const NotedLink(NotedLinkKind.page, 'ffffffffffffffff')), NotedLinkResult.pageGone);
-    Directory(moved).renameSync(binder.path);
+    await userMove(Directory(moved), binder.path);
   });
 
   test('a page that fails to open shows the notebook\'s message and reveals nothing', () async {

@@ -24,6 +24,7 @@ import 'support/io_trace.dart';
 import 'support/same_path.dart';
 import 'support/scripted_coordinator.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 const codec = FileCodec();
 Uint8List bytesOf(String s) => Uint8List.fromList(utf8.encode(s));
@@ -286,7 +287,7 @@ void main() {
     beside(id, picture, pages: [w.pages]);
     a.dispose();
     Directory('${binder.path}/$id.assets').deleteSync(recursive: true);
-    Directory('${w.pages.path}/$id.assets').renameSync('${w.pages.path}/$id.deleted-0123456789ab.assets');
+    await userMove(Directory('${w.pages.path}/$id.assets'), '${w.pages.path}/$id.deleted-0123456789ab.assets');
     a = await start('a', id);
     expect(await shown(a, picture), AttachmentState.ok);
     beside(id, picture, pages: [w.pages]);
@@ -582,10 +583,10 @@ void main() {
       await a.openOtherVersion([...a.unreadable, for (final b in a.binders) ...b.unreadable].firstWhere((u) => u.duplicateOf == id));
     }
     expect(samePath(a.attachments!.pageFolder.path, w.pages.path), isTrue, reason: 'set-up');
-    w.pages.renameSync('${w.pages.path}2');
+    await userMove(w.pages, '${w.pages.path}2');
     expect(await shown(a, picture), isNot(AttachmentState.ok));
     expect(w.pages.existsSync(), isFalse);
-    Directory('${w.pages.path}2').renameSync(w.pages.path);
+    await userMove(Directory('${w.pages.path}2'), w.pages.path);
   });
 
   test('a copy that takes long does not hold up the save', () async {
@@ -637,7 +638,7 @@ void main() {
       await attach(a, picture);
       await a.flush();
       final d = await a.delete(id);
-      away.renameSync('${away.path}2');
+      await userMove(away, '${away.path}2');
       await a.checkFolders();
       a.discardDeleted(d);
       await Future<void>.delayed(const Duration(milliseconds: 600));

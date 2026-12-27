@@ -24,6 +24,7 @@ import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
 import 'support/same_path.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -505,11 +506,11 @@ void main() {
       nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
       final file = File('${extra.path}$sep$x.canvas');
       final newer = file.readAsStringSync().replaceFirst(RegExp(r'"format"\s*:\s*1'), '"format":99');
-      await extra.rename(away.path);
+      await userMove(extra, away.path);
       await nb.checkFolders();
       expect((await nb.pendingRecovery()).entries, hasLength(1));
       File('${away.path}$sep$x.canvas').writeAsStringSync(newer);
-      await away.rename(extra.path);
+      await userMove(away, extra.path);
       await nb.checkFolders();
       await nb.flush();
       expect(file.readAsStringSync(), newer);
@@ -1029,13 +1030,13 @@ void main() {
         // The folder goes away, so no copy can be written.
         final held = (error! as PagesNotRestoredException).deleted;
         final gone = Directory('${dir.path}-gone');
-        dir.renameSync(gone.path);
+        await userMove(dir, gone.path);
 
         expect(await nb.prepareToExit(), isFalse);
 
         expect(asked, contains(UserQuestion.leaveAndLose));
         expect(nb.isPendingDelete(held), isTrue, reason: 'staying keeps the pages');
-        gone.renameSync(dir.path);
+        await userMove(gone, dir.path);
       });
 
       test('Undo of a held delete that cannot write offers Undo again', () async {
@@ -1050,7 +1051,7 @@ void main() {
         final held = (error! as PagesNotRestoredException).deleted;
         // Undo finds the folder unusable.
         final gone = Directory('${dir.path}-gone');
-        dir.renameSync(gone.path);
+        await userMove(dir, gone.path);
         counting.failNew.clear();
         Object? again;
         try {
@@ -1058,7 +1059,7 @@ void main() {
         } on Object catch (e) {
           again = e;
         }
-        gone.renameSync(dir.path);
+        await userMove(gone, dir.path);
         expect(again, isA<PagesNotRestoredException>(), reason: 'the pages are held again, with Undo offered');
         expect(nb.isPendingDelete(held), isTrue);
       });
@@ -1306,7 +1307,7 @@ void main() {
       expect(nb.currentId, isNull, reason: 'the fallback really failed');
       expect((error! as NotebookException).message, contains('No page could be opened'));
 
-      gone.renameSync(dir.path);
+      await userMove(gone, dir.path);
       counting.failDelete.clear();
       await nb.undoDelete(held);
       expect(idsOf(pathOf(parent)), contains(mine.id));
@@ -2111,7 +2112,7 @@ void main() {
         await withCopy();
         await nb.checkFile(copy);
         final chosen = '${dir.path}${sep}renamed.canvas';
-        File(pathOf(id)).renameSync(chosen);
+        await userMove(File(pathOf(id)), chosen);
         await nb.checkFile(pathOf(id)); // seen missing
         await nb.checkFile(chosen);
         await nb.adoptUnlistedPageFile(chosen, id);
@@ -2400,9 +2401,9 @@ void main() {
         await nb.checkFile(copy);
         // Make the page's file a chosen one: it arrives unlisted and is adopted.
         final aside = File('${root.path}$sep$id.canvas');
-        File(pathOf(id)).renameSync(aside.path);
+        await userMove(File(pathOf(id)), aside.path);
         await nb.checkFile(pathOf(id));
-        aside.renameSync(pathOf(id));
+        await userMove(aside, pathOf(id));
         await nb.adoptUnlistedPageFile(pathOf(id), id);
         expect(await entries(), hasLength(1));
         File(pathOf(id)).deleteSync();
@@ -3176,10 +3177,10 @@ void main() {
       await nb.checkFile(copy);
       await nb.delete(id);
       final gone = '${root.path}${sep}gone';
-      dir.renameSync(gone);
+      await userMove(dir, gone);
       await nb.discardPendingDelete();
       expect(await entries(), hasLength(1), reason: 'the entry waits for the folder');
-      Directory(gone).renameSync(dir.path);
+      await userMove(Directory(gone), dir.path);
       await restart();
       await recheck();
       expect(File(pathOf(id)).existsSync(), isFalse);
@@ -3622,10 +3623,10 @@ void main() {
         await withCopy();
         await nb.checkFile(copy);
         final away = '${root.path}${sep}away';
-        dir.renameSync(away);
+        await userMove(dir, away);
         await recheck();
         expect(await entries(), hasLength(1), reason: 'a folder that is not there says nothing about the page');
-        Directory(away).renameSync(dir.path);
+        await userMove(Directory(away), dir.path);
         await recheck();
         await recheck();
         expect(await entries(), isEmpty);

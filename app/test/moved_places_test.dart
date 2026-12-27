@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
 import 'support/same_path.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root, pages, rec;
@@ -64,7 +65,7 @@ void main() {
     await nb.open(p);
     await nb.flush();
     nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
-    Directory(work).renameSync(job);
+    await userMove(Directory(work), job);
     await nb.flush();
     await nb.checkFolders();
     await nb.flush();
@@ -162,7 +163,7 @@ void main() {
     test('its drive is taken out: a copy of the binder gets nothing', () async {
       final p = await renamed(work, job);
       final far = '${root.path}/farther';
-      Directory(job).renameSync(far);
+      await userMove(Directory(job), far);
       Directory('${root.path}/app/binders').deleteSync();
       final nb = await start();
       final made = Directory('${root.path}/app/binders');
@@ -181,7 +182,7 @@ void main() {
       Directory(work).createSync();
       File('$job/$p.canvas').copySync('$work/$p.canvas');
       final far = '${root.path}/farther';
-      Directory(job).renameSync(far);
+      await userMove(Directory(job), far);
       final nb = await start();
       await nb.removeBinder(nb.binders.single.path);
       await nb.addBinder(far);
@@ -208,7 +209,7 @@ void main() {
       time: DateTime.utc(2026),
     );
     await nb.removeBinder(nb.binders.single.path);
-    Directory(work).renameSync(far);
+    await userMove(Directory(work), far);
     // Noted makes no new binder where edits are kept, so this one came with its file.
     Directory(work).createSync();
     await expectLater(nb.addBinder(work), throwsA(isA<NotebookException>()));
@@ -328,10 +329,10 @@ void main() {
       time: DateTime.utc(2026),
     );
     // Its folder is away, and comes back while the page of One is open.
-    Directory('${root.path}/Two').renameSync('${root.path}/away');
+    await userMove(Directory('${root.path}/Two'), '${root.path}/away');
     await nb.checkFolders();
     await nb.open('same');
-    Directory('${root.path}/away').renameSync('${root.path}/Two');
+    await userMove(Directory('${root.path}/away'), '${root.path}/Two');
     await nb.checkFolders();
     await nb.recoverNowForTest();
     expect(kept(), 1, reason: 'the page of One is shown');

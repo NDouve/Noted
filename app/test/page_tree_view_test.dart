@@ -19,6 +19,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/busy_retry.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 /// A store that runs [beforeDelete] once, right before the next
 /// compare-and-delete: a sync client landing a newer version of the file.
@@ -1004,7 +1005,7 @@ void main() {
       await nb.flush();
       try {
         // A file in it can be open for a moment.
-        await busyRetry(() async => folder.renameSync(awayFrom(folder.path)));
+        await userMove(folder, awayFrom(folder.path));
       } on FileSystemException catch (e) {
         fail('the folder could not be renamed: $e');
       }

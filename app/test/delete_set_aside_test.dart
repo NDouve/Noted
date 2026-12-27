@@ -21,6 +21,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
+import 'support/user_move.dart';
 
 class _Refuser implements StorageCoordinator {
   _Refuser(this.refuse);
@@ -577,12 +578,12 @@ void main() {
       final deleted = await nb.delete(a);
       final away = Directory('${root.path}/pages-away');
       hook = (point, path) async {
-        if (point == 'expiry-final-check') pages.renameSync(away.path);
+        if (point == 'expiry-final-check') await userMove(pages, away.path);
       };
       nb.discardDeleted(deleted);
       await quiet();
       hook = null;
-      if (away.existsSync()) away.renameSync(pages.path);
+      if (away.existsSync()) await userMove(away, pages.path);
       expect(trashFiles(), hasLength(1), reason: 'kept');
     });
   });
@@ -694,7 +695,7 @@ void main() {
     final a = await nb.createPage();
     final sub = await nb.createPage(parentId: a);
     await nb.flush();
-    File('${pages.path}/$sub.canvas').renameSync('${extra.path}/$sub.canvas');
+    await userMove(File('${pages.path}/$sub.canvas'), '${extra.path}/$sub.canvas');
     await nb.checkFile('${pages.path}/$sub.canvas');
     await nb.checkFile('${extra.path}/$sub.canvas');
     expect(nb.tree.childrenOf(a).map((m) => m.id), [sub], reason: 'the subpage is still under a');

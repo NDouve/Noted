@@ -15,6 +15,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -51,10 +52,10 @@ void main() {
 
   // A box that is not saved yet; then another binder, with a page of the same id,
   // is in the folder, and the first one is in [far].
-  String boxThenSwap() {
+  Future<String> boxThenSwap() async {
     final box = nb.current!.createBoxAt(const Bounds(40, 40, 0, 0)).id;
     final text = File('$work/$page.canvas').readAsStringSync();
-    Directory(work).renameSync(far);
+    await userMove(Directory(work), far);
     Directory(work).createSync();
     File('$work/$binderFileName').writeAsStringSync(Binder.create(title: 'Other', color: binderPalette[2]).write());
     File('$work/$page.canvas').writeAsStringSync(text);
@@ -82,7 +83,7 @@ void main() {
   };
   for (final MapEntry(key: what, value: act) in writers.entries) {
     test('$what after the swap: the unsaved box is kept, not written into the other binder', () async {
-      final box = boxThenSwap();
+      final box = await boxThenSwap();
       await act();
       expect(inFolder(work, box), isFalse, reason: 'the other binder got the box');
       expect(await isKept(box), isTrue);
@@ -94,7 +95,7 @@ void main() {
     final release = Completer<void>();
     final holding = nb.folderLocks.run(Directory(work), () => release.future);
     await nb.removeBinder(nb.binders.single.path); // leaves the save behind
-    Directory(work).renameSync(far);
+    await userMove(Directory(work), far);
     Directory(work).createSync();
     File('$work/$binderFileName').writeAsStringSync(Binder.create(title: 'Other', color: binderPalette[2]).write());
     File('$far/$page.canvas').copySync('$work/$page.canvas');
@@ -128,7 +129,7 @@ void main() {
   });
 
   test('removed after the swap, and the folder added again: the other binder gets nothing, its own gets the box', () async {
-    final box = boxThenSwap();
+    final box = await boxThenSwap();
     await nb.removeBinder(nb.binders.single.path);
     await nb.addBinder(work);
     await nb.recoverNowForTest();
@@ -145,7 +146,7 @@ void main() {
 
   for (final (what, thenOther) in [('only its own binder', false), ('its own binder, then the other one', true)]) {
     test('removed after the swap, then $what opened where it is now: the kept box is saved there', () async {
-      final box = boxThenSwap();
+      final box = await boxThenSwap();
       // Changed there meanwhile: both changes are in it afterwards.
       final file = File('$far/$page.canvas'), theirs = readPage(file.readAsStringSync());
       file.writeAsStringSync(writePage(theirs.withMeta(theirs.meta.withTitle('Theirs'))));
@@ -164,7 +165,7 @@ void main() {
   }
 
   test('removed after the swap was shown: its own binder opened elsewhere takes nothing, the folder added again gets the box (0184)', () async {
-    final box = boxThenSwap();
+    final box = await boxThenSwap();
     await nb.checkBinderFile('$work/$binderFileName');
     await nb.afterHoldForTest(work);
     expect(nb.binders.single.hold, BinderHold.otherBinder, reason: 'set-up');
@@ -213,7 +214,7 @@ void main() {
   });
 
   test('its own binder opened while the old folder can not be told: the box is saved there once it can', () async {
-    final box = boxThenSwap();
+    final box = await boxThenSwap();
     final file = File('$work/$binderFileName'), other = file.readAsStringSync();
     await nb.removeBinder(nb.binders.single.path);
     file.writeAsStringSync('{ not json');
@@ -246,12 +247,12 @@ void main() {
   });
 
   test('Use this binder after an earlier removal: the kept box is saved there, as the user chose', () async {
-    final box = boxThenSwap();
+    final box = await boxThenSwap();
     await nb.removeBinder(nb.binders.single.path);
     // Its own binder is back at the folder, away for writing, then swapped again.
-    Directory(work).renameSync('${root.path}/other');
-    Directory(far).renameSync(work);
-    File('$work/$page.canvas').renameSync('${root.path}/aside');
+    await userMove(Directory(work), '${root.path}/other');
+    await userMove(Directory(far), work);
+    await userMove(File('$work/$page.canvas'), '${root.path}/aside');
     final own = File('$work/$binderFileName').readAsStringSync();
     nb.syncHook = (what, path) async {
       if (what == 'recover-reread') File('$work/$binderFileName').writeAsStringSync(own.replaceFirst(Binder.parse(own).id, newId()));
@@ -259,7 +260,7 @@ void main() {
     await nb.addBinder(work);
     await nb.recoverNowForTest();
     nb.syncHook = null;
-    File('${root.path}/aside').renameSync('$work/$page.canvas');
+    await userMove(File('${root.path}/aside'), '$work/$page.canvas');
     await nb.checkFolders();
     await nb.afterHoldForTest(work);
     expect(nb.binders.single.hold, BinderHold.otherBinder, reason: 'set-up');
@@ -348,7 +349,7 @@ Future<void> _randomSwaps(int seed) async {
     await nb!.addBinder(path);
     await settle();
     await nb!.removeBinder(path);
-    Directory(path).renameSync('${root.path}/spare/$b');
+    await userMove(Directory(path), '${root.path}/spare/$b');
     spare.add(b);
   }
   for (var step = 0; step < 18; step++) {
@@ -376,7 +377,7 @@ Future<void> _randomSwaps(int seed) async {
           final free = names.where((n) => !onDisk.containsKey(n)).toList();
           if (free.isNotEmpty) {
             moved = free[r.nextInt(free.length)];
-            Directory(at.path).renameSync('$base/$moved');
+            await userMove(Directory(at.path), '$base/$moved');
             onDisk[moved] = onDisk.remove(nameOf(at.path))!;
             if (copies.remove(nameOf(at.path))) copies.add(moved);
           }
@@ -392,7 +393,7 @@ Future<void> _randomSwaps(int seed) async {
         if (free.isEmpty) break;
         final z = free[r.nextInt(free.length)];
         trail.add('rename $a->$z');
-        Directory('$base/$a').renameSync('$base/$z');
+        await userMove(Directory('$base/$a'), '$base/$z');
         onDisk[z] = onDisk.remove(a)!;
         if (copies.remove(a)) copies.add(z);
       case 4: // remove a missing binder
@@ -414,10 +415,10 @@ Future<void> _randomSwaps(int seed) async {
         final z = free[r.nextInt(free.length)];
         final other = spare.removeLast();
         await guard('flush', () => nb!.flush());
-        Directory('$base/$a').renameSync('$base/$z');
+        await userMove(Directory('$base/$a'), '$base/$z');
         onDisk[z] = onDisk.remove(a)!;
         if (copies.remove(a)) copies.add(z);
-        Directory('${root.path}/spare/$other').renameSync('$base/$a');
+        await userMove(Directory('${root.path}/spare/$other'), '$base/$a');
         onDisk[a] = other;
         trail.add('swap: $a->$z, binder $other at $a');
       case 8: // a swap Noted hasn't seen, the binder removed, and opened where it is now
@@ -426,10 +427,10 @@ Future<void> _randomSwaps(int seed) async {
         if (here.isEmpty || spare.isEmpty || room.isEmpty) break;
         final a = here[r.nextInt(here.length)], z = room[r.nextInt(room.length)], other = spare.removeLast();
         final thenOther = r.nextBool();
-        Directory('$base/$a').renameSync('$base/$z');
+        await userMove(Directory('$base/$a'), '$base/$z');
         onDisk[z] = onDisk.remove(a)!;
         if (copies.remove(a)) copies.add(z);
-        Directory('${root.path}/spare/$other').renameSync('$base/$a');
+        await userMove(Directory('${root.path}/spare/$other'), '$base/$a');
         onDisk[a] = other;
         trail.add('swap: $a->$z, binder $other at $a; removed, $z opened${thenOther ? ', then $a' : ''}');
         await guard('remove', () => remove('$base/$a'));

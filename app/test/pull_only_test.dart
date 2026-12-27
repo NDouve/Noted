@@ -23,6 +23,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> _doc(String text) => {
   'document': {
@@ -635,7 +636,7 @@ void main() {
 
   group('G6: a pull-only binder that moved', () {
     Future<Directory> rename(String from, String to) async {
-      await busyRetry(() async => Directory(from).renameSync(to));
+      await userMove(Directory(from), to);
       return Directory(to);
     }
 
@@ -665,8 +666,8 @@ void main() {
       await nb.open(w.pB);
       // The binder file and one page move; the open page's file stays.
       final moved = Directory('${w.acct.path}/Work moved')..createSync();
-      File('${w.work.path}/$binderFileName').renameSync('${moved.path}/$binderFileName');
-      File(w.path(w.work, w.pB2)).renameSync(w.path(moved, w.pB2));
+      await userMove(File('${w.work.path}/$binderFileName'), '${moved.path}/$binderFileName');
+      await userMove(File(w.path(w.work, w.pB2)), w.path(moved, w.pB2));
       await nb.discoverBinders();
       expect(nb.binders.single.path.endsWith('Work moved'), isTrue);
       expect(nb.currentId, isNot(w.pB));
@@ -718,7 +719,7 @@ void main() {
 
   group('review follow-ups', () {
     Future<Directory> rename(String from, String to) async {
-      await busyRetry(() async => Directory(from).renameSync(to));
+      await userMove(Directory(from), to);
       return Directory(to);
     }
 
@@ -736,7 +737,7 @@ void main() {
         // Only the copy holds the page when the notebook loads.
         final orig = w.path(w.work, w.pB2);
         final copyPath = '${w.work.path}/${w.pB2}-DESKTOP-9.canvas';
-        File(orig).renameSync(copyPath);
+        await userMove(File(orig), copyPath);
         final nb = w.pull();
         await nb.load();
         expect(nb.binderOfPage(w.pB2), w.work.path);
@@ -965,8 +966,8 @@ void main() {
       await nb.load();
       await nb.open(w.pB);
       final moved = Directory('${w.acct.path}/Work moved')..createSync();
-      File('${w.work.path}/$binderFileName').renameSync('${moved.path}/$binderFileName');
-      File(w.path(w.work, w.pB2)).renameSync(w.path(moved, w.pB2));
+      await userMove(File('${w.work.path}/$binderFileName'), '${moved.path}/$binderFileName');
+      await userMove(File(w.path(w.work, w.pB2)), w.path(moved, w.pB2));
       await nb.discoverBinders();
       expect(nb.discoveryNotes.map((n) => n.reason), contains(contains('stayed in the old folder')));
       await busyRetry(() async => w.work.deleteSync(recursive: true));

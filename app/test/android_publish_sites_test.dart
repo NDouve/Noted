@@ -32,6 +32,7 @@ import '../../packages/noted_sync/test/helpers.dart' show FakeClock;
 import 'support/android_publish.dart';
 import 'support/binder_seams.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 NotedPage _page(String id, String title) => NotedPage.create(PageMeta.create(id: id, title: title, order: 0));
 
@@ -183,12 +184,12 @@ void main() {
       await store.saveNew(_page('p1', 'One'));
       final text = pageFile.readAsStringSync();
       final left = File('${pageFile.path}.123-a-b$verifiedSuffix');
-      pageFile.renameSync(left.path);
+      await userMove(pageFile, left.path);
       expect(await sweepAsideFiles(dir), [pageFile.path]);
       expect(pageFile.readAsStringSync(), text);
       expect(names(dir), ['p1.canvas']);
       // A newer file is at the name: the leftover is kept as a conflict copy.
-      pageFile.renameSync(left.path);
+      await userMove(pageFile, left.path);
       pageFile.writeAsStringSync('newer');
       final kept = await sweepAsideFiles(dir);
       expect(kept, hasLength(1));

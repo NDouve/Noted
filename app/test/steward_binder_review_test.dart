@@ -19,6 +19,7 @@ import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 // The steward in Binder settings, review round of run 2026-12-08-02 task 4:
 // Keep this one against a source that changes (Codex R-1), the controls after
@@ -832,7 +833,7 @@ void main() {
       final f = pageFile(home);
       final aside = File('${f.path}.1-00000000-00000000.cas-verified');
       final tmp = File('${f.path}.1-0.tmp');
-      f.renameSync(aside.path);
+      await userMove(f, aside.path);
       aside.copySync(tmp.path);
       final done = Future<void>.delayed(const Duration(milliseconds: 30), () {
         tmp.renameSync(f.path);
@@ -1251,11 +1252,11 @@ void main() {
       final f = pageFile(home);
       final away = '${root.path}/away.bin';
       NotebookSteward.filesListedHookForTest = (folder) async {
-        if (f.existsSync()) f.renameSync(away);
+        if (f.existsSync()) await userMove(f, away);
       };
       final r = await tool(code, 'steward_info');
       NotebookSteward.filesListedHookForTest = null;
-      File(away).renameSync(f.path);
+      await userMove(File(away), f.path);
       expect(r, isA<AiLinkError>());
       expect((r as AiLinkError).code, isNot(AiLinkCode.badCode), reason: 'blocked while unreadable, never every code refused');
       expect((await tool(code, 'steward_info')).ok, isTrue);

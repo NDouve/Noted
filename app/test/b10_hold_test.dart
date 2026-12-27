@@ -25,6 +25,7 @@ import 'support/held_reads.dart';
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 const markP = 'MARK_P_pre_delete';
 const markA = 'MARK_A_duplicate_content';
@@ -235,7 +236,7 @@ void main() {
     final String a, b;
     if (chosen) {
       b = '${dir.path}${sep}chosen.canvas';
-      File(canonical).renameSync(b);
+      await userMove(File(canonical), b);
       await nb.checkFile(canonical);
       await nb.checkFile(b);
       await nb.adoptUnlistedPageFile(b, p);
@@ -334,9 +335,9 @@ void main() {
       expect(w.nb.tree[w.p], isNull, reason: 'A in a joined folder is not P');
       expect(w.nb.deleteHoldsForTest(w.p), isTrue);
       final away = '${xdir.path}_away';
-      xdir.renameSync(away);
+      await userMove(xdir, away);
       await w.nb.checkFolders();
-      Directory(away).renameSync(xdir.path);
+      await userMove(Directory(away), xdir.path);
       await w.nb.checkFolders(); // _folderBack -> _openFolder
       await w.nb.checkFolders();
       expect(
@@ -428,9 +429,9 @@ void main() {
       );
       expect(w.nb.isHeldDelete(d), isTrue);
       final away = '${dir.path}_away';
-      dir.renameSync(away);
+      await userMove(dir, away);
       await w.nb.checkFolders();
-      Directory(away).renameSync(dir.path);
+      await userMove(Directory(away), dir.path);
       await w.nb.checkFolders();
       await w.nb.checkFolders();
       await w.nb.checkFolders();
@@ -729,7 +730,7 @@ void main() {
       await nb.createPage(); // another page stays open
       await nb.flush();
       final b = '${x.path}${sep}chosen_sub.canvas';
-      File('${dir.path}$sep$sub.canvas').renameSync(b);
+      await userMove(File('${dir.path}$sep$sub.canvas'), b);
       await nb.checkFile('${dir.path}$sep$sub.canvas');
       await nb.checkFile(b);
       expect(nb.tree.childrenOf(a).map((m) => m.id), [sub]);
@@ -1197,9 +1198,9 @@ void main() {
         reason: 'the copy is deferred first',
       );
       final away = '${dir.path}_away';
-      dir.renameSync(away);
+      await userMove(dir, away);
       await w.nb.checkFolders();
-      Directory(away).renameSync(dir.path);
+      await userMove(Directory(away), dir.path);
       await w.nb.checkFolders();
       await w.nb.checkFolders();
       await w.nb.checkFile(aPath);

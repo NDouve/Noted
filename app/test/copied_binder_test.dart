@@ -28,6 +28,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, d
 import 'support/real_io.dart';
 import 'support/same_path.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 // Page files that were copied in the file manager, with both folders open: two
 // pages have one id, and only one of them is listed. (The folder of a listed binder
@@ -146,7 +147,7 @@ void main() {
     w.crash(nb);
     // At the next start the first binder's folder is away (a drive that was taken
     // out), so the copy's page is listed. An edit there can't be saved.
-    b1.renameSync(away(b1));
+    await userMove(b1, away(b1));
     nb = await start();
     expect(nb.binderOfPage(id), b2.path, reason: 'set-up');
     w.storeFor(b2).failWith = accessDenied();
@@ -157,7 +158,7 @@ void main() {
     expect(await nb.prepareToExit(), isTrue);
     w.crash(nb);
     // The next day the drive is back, and the first binder's page is listed.
-    Directory(away(b1)).renameSync(b1.path);
+    await userMove(Directory(away(b1)), b1.path);
     w.storeFor(b2).failWith = null;
     nb = await start();
     await tries(nb);
@@ -385,7 +386,7 @@ void main() {
     if (closed) await nb.removeBinder(b1.path);
     expect(await nb.prepareToExit(), isTrue);
     w.crash(nb);
-    if (!closed) b1.renameSync(away(b1));
+    if (!closed) await userMove(b1, away(b1));
     nb = await start(backoff: const Duration(hours: 1));
     await tries(nb);
     expect(nb.binderOfPage(id), b2.path, reason: 'set-up');
@@ -449,7 +450,7 @@ void main() {
   test('the folder comes back: the row says so, and the edits land once their page is the only one', () async {
     final (nb, row) = await firstAway(blank());
     await nb.openKept(row);
-    Directory(away(b1)).renameSync(b1.path);
+    await userMove(Directory(away(b1)), b1.path);
     await nb.checkFolders();
     await tries(nb);
     expect(nb.recoveryProblems.join(), isNot(contains("isn't available")));
@@ -466,7 +467,7 @@ void main() {
     final page = blank();
     final nb = await both(page, backoff: const Duration(hours: 1));
     await keep(nb, b2, page.insertNode(words('of the copy')), page);
-    b2.renameSync(away(b2));
+    await userMove(b2, away(b2));
     for (final looked in [false, true]) {
       if (looked) await nb.checkFolders();
       await tries(nb);
@@ -479,7 +480,7 @@ void main() {
 
   test('the folder comes back with a page that is not downloaded, and is the only one: the row does not stay', () async {
     final (nb, _) = await firstAway(blank());
-    Directory(away(b1)).renameSync(b1.path);
+    await userMove(Directory(away(b1)), b1.path);
     debugMarkDataless(pageIn(b1).path);
     await nb.checkFolders();
     await tries(nb);
