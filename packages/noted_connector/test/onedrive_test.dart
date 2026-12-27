@@ -820,6 +820,51 @@ void main() {
         expect(mirror.copy!.files.first.path, at);
       }
     });
+
+    // Reads the copy after [change], and again after the refresh [number]: whether the page is there.
+    Future<bool> heals(int number) async {
+      change();
+      final first = await mirror.read(mirror.copy!);
+      await mirror.refresh(number);
+      if (first != null) {
+        expect(first['$lisbon.canvas'], isNull);
+        return false;
+      }
+      return (await mirror.read(mirror.copy!))!['$lisbon.canvas'] != null;
+    }
+
+    test('is made anew a second time too, and then once an hour for a disk that damages it each time', () async {
+      mirror = await mirrored();
+      expect(await heals(2), isTrue);
+      expect(await heals(3), isTrue, reason: 'as the first time');
+      final before = microsoft.graph.requests.where((r) => r.path.endsWith('/content')).length;
+      for (var i = 4; i < 8; i++) {
+        expect(await heals(i), isFalse);
+      }
+      expect(microsoft.graph.requests.where((r) => r.path.endsWith('/content')).length, before);
+      clock.time = clock.time.add(const Duration(hours: 1));
+      expect(await heals(8), isTrue);
+      expect(await heals(9), isFalse);
+    });
+
+    test('and was never read whole since it was made anew, is made anew again after an hour, but not twice at once', () async {
+      mirror = await mirrored();
+      change();
+      expect(await mirror.read(mirror.copy!), isNull);
+      await mirror.refresh(2);
+      expect(await heals(3), isFalse);
+      clock.time = clock.time.add(const Duration(hours: 1));
+      goOffline();
+      change();
+      expect(await mirror.read(mirror.copy!), isNull);
+      await mirror.refresh(4);
+      clock.time = clock.time.add(const Duration(hours: 1));
+      // The new copy is still on its way: the old one is served without the file.
+      expect(await mirror.read(mirror.copy!), {binderFileName: isNotNull, '$lisbon.canvas': isNull, '$form.canvas': isNotNull});
+      microsoft.graph.failNoMore();
+      await mirror.refresh(5);
+      expect((await mirror.read(mirror.copy!))!['$lisbon.canvas'], isNotNull);
+    });
   });
 
   test('a file that a running round has just replaced isn\'t taken for damage', () async {
