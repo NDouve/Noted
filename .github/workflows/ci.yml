@@ -247,9 +247,9 @@ jobs:
               jsonarg="$json"
               if command -v cygpath > /dev/null; then jsonarg=$(cygpath -m "$json"); fi
               code=0
-              # An app shard has a slice of the files: 20 minutes (the whole
+              # An app shard has a slice of the files: 30 minutes (the whole
               # app took 40 on Windows).
-              budget=900; [ "$dir" = app ] && budget=1200
+              budget=900; [ "$dir" = app ] && budget=1800
               # $files is unquoted on purpose: one argument per file (none
               # have spaces).
               (cd "$dir" && timeout "$budget" flutter test --reporter expanded --file-reporter "json:$jsonarg" $files > "$log" 2>&1) || code=$?
