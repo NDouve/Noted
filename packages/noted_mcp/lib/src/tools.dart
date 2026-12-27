@@ -43,9 +43,9 @@ const String noRangesText = 'This box has no ranges.';
 /// own cap.
 const int sheetReadMaxLength = 4 * 1024 * 1024;
 
-/// The most UTF-16 units of Sheet box data that one search decodes. A sheet it
-/// has no room for is searched by its stored snapshot.
-const int sheetSearchMaxLength = 32 * 1024 * 1024;
+/// The most UTF-16 units of Sheet box data that one search decodes: four boxes at
+/// their own cap. A sheet it has no room for is searched by its stored snapshot.
+const int sheetSearchMaxLength = 8 * 1024 * 1024;
 
 /// The most characters of cells that one search looks at in all its sheets. One
 /// that may take [sheetSearchCharacters] and has no room for them is searched by

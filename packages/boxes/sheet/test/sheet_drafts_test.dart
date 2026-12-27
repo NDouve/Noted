@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
+import 'package:noted_box_sheet/src/ui/sheet_tabs.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'model_test_support.dart';
@@ -372,6 +373,65 @@ void main() {
       expect(w.c.hasOpenEditorCommits, isFalse);
       w.c.commitOpenEditors();
       expect(w.saved.sheets.single.name, isNot('Costs'));
+    });
+  });
+
+  group('a sheet name nobody typed in, and a rename from sync:', () {
+    final formulas = boxOf([
+      sheetJson([
+        ['1'],
+      ], name: 'Main'),
+      sheetJson([
+        [
+          {'f': '=Main!A1'},
+        ],
+      ], name: 'Other'),
+    ]);
+
+    Future<SheetWorld> renamed(WidgetTester t) async {
+      final w = SheetWorld(t, formulas);
+      await w.pump();
+      await w.click('A1');
+      await w.run(SheetTool.renameSheet.id);
+      w.outside(edited(w.saved, (c) => c.renameSheet(0, 'Budget')));
+      await t.pump();
+      await t.pump();
+      expect(find.byKey(sheetNameFieldKey), findsOneWidget);
+      return w;
+    }
+
+    void expectTheirs(SheetWorld w) {
+      expect(w.saved.sheets.first.name, 'Budget');
+      expect(w.cell('Other!A1'), '=Budget!A1');
+      expect(w.c.canUndo, isFalse, reason: 'nothing is written');
+    }
+
+    testWidgets('a click on a cell leaves theirs', (t) async {
+      final w = await renamed(t);
+      await w.click('B2');
+      expect(find.byKey(sheetNameFieldKey), findsNothing);
+      expectTheirs(w);
+    });
+
+    testWidgets('so does commitOpenEditors', (t) async {
+      final w = await renamed(t);
+      w.c.commitOpenEditors();
+      expectTheirs(w);
+      await t.pump();
+    });
+
+    testWidgets('so does a box that is taken away', (t) async {
+      final w = await renamed(t);
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+      expectTheirs(w);
+    });
+
+    testWidgets('a name that is typed is still written', (t) async {
+      final w = await renamed(t);
+      await t.enterText(find.byKey(sheetNameFieldKey), 'Costs');
+      await w.click('B2');
+      expect((w.saved.sheets.first.name, w.cell('Other!A1')), ('Costs', '=Costs!A1'));
     });
   });
 
