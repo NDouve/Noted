@@ -132,13 +132,18 @@ void main() {
       await tester.pump(const Duration(seconds: 20));
       open['/b']!.complete(null);
       await tester.pump();
-      expect(await both(), isEmpty);
+      List<String>? silent;
+      unawaited(both().then((v) => silent = v));
+      await tester.pump();
+      expect(silent, isEmpty);
       expect(asked, ['/a', '/b']);
       unawaited(
         gate.answers('/a'),
       ); // by itself: a new question, and the folder hangs
       await tester.pump(const Duration(seconds: 3));
-      expect(await both(), ['/a']);
+      unawaited(both().then((v) => silent = v));
+      await tester.pump();
+      expect(silent, ['/a']);
       gate.dispose();
     },
   );
