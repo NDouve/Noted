@@ -257,6 +257,9 @@ void main() {
     // What has no editor on the page is selected: a file, and the boxes that are
     // edited in Focus view.
     const selectedOnly = {'noted.file.insert', 'noted.plan.insert', 'noted.map.insert', 'noted.model.insert'};
+    // A new chart gives its first choice of data the keyboard. Later it is edited
+    // in Focus view, so Enter selects it.
+    const opensOnceOnly = {'noted.visual.insert'};
     final wrong = <String>[];
     // Where the focus is, by the labels from the focused node up to the box.
     String at() {
@@ -314,7 +317,7 @@ void main() {
         await w.settle(t);
       }
       if (c.selectedId != box) wrong.add('$id: Enter never reached it');
-      if (at() != added) wrong.add('$id: $added, with Enter ${at()}');
+      if (at() != added && !opensOnceOnly.contains(id)) wrong.add('$id: $added, with Enter ${at()}');
       w.canvas(t).focusCanvas();
       await w.settle(t);
       if (c.page.node(box) != null) c.delete(box);
