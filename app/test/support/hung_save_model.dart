@@ -209,12 +209,16 @@ Future<void> forward(Notebook nb, Duration d) => clock.forward(d, () async {
   }
 });
 
+// How long work may take, in real time: a recovery disk can take that ([recoverySlow]).
+final Duration _workLimit = const Duration(seconds: 60) * realIoScale;
+
 // [work] is over; the clock goes on for it.
 Future<T> over<T>(Future<T> work) async {
   var done = false;
   unawaited(work.then<void>((_) => done = true, onError: (Object _) => done = true));
-  for (var i = 0; !done; i++) {
-    if (i == 1000) fail('timed out waiting for the work to end');
+  final end = DateTime.now().add(_workLimit);
+  while (!done) {
+    if (DateTime.now().isAfter(end)) fail('timed out waiting for the work to end');
     await clock.forward(const Duration(milliseconds: 200), () => realIoPause(5));
     await realIoPause(5);
   }
@@ -226,8 +230,9 @@ Future<void> settle(Notebook nb, Duration d) async {
     await forward(nb, const Duration(seconds: 2));
     await realIoPause(5);
   }
-  for (var i = 0; nb.inFlightForTest != null; i++) {
-    if (i == 1000) fail('timed out waiting for the work to end: ${nb.inFlightForTest}');
+  final end = DateTime.now().add(_workLimit);
+  while (nb.inFlightForTest != null) {
+    if (DateTime.now().isAfter(end)) fail('timed out waiting for the work to end: ${nb.inFlightForTest}');
     await clock.forward(const Duration(milliseconds: 100), () => realIoPause(5));
     await realIoPause(5);
   }
@@ -498,8 +503,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
   Future<void> gone(Notebook nb) async {
     for (var i = 0; i < 60; i++) {
       await clock.forward(const Duration(seconds: 2), () => realIoPause(4));
-      // In real time, as the recovery disk may take that ([recoverySlow]).
-      final end = DateTime.now().add(const Duration(seconds: 60) * realIoScale);
+      final end = DateTime.now().add(_workLimit);
       while (nb.inFlightForTest != null) {
         if (DateTime.now().isAfter(end)) fail('timed out waiting for the work to end: ${nb.inFlightForTest}');
         await clock.forward(const Duration(milliseconds: 100), () => realIoPause(4));
