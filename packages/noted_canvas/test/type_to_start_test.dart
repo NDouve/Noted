@@ -31,6 +31,18 @@ class _Codec extends BoxCodec<String> {
   AiExposure aiExposure(String data) => AiText(data);
 }
 
+class _Other extends _Codec {
+  const _Other();
+  @override
+  String get typeId => 'test.other';
+}
+
+class _OtherModule extends _Module {
+  _OtherModule() : super(false);
+  @override
+  BoxCodec<String> get codec => const _Other();
+}
+
 class _Module extends BoxModule<String> {
   _Module(this.takes);
   final bool takes;
@@ -50,9 +62,10 @@ void main() {
     bool takes = true,
     bool readOnly = false,
     Set<String> disallowed = const {},
-    bool alwaysOn = false,
   }) async {
-    final modules = ModuleRegistry()..register(_Module(takes), isDefault: true, alwaysOn: alwaysOn);
+    final modules = ModuleRegistry()
+      ..register(_Module(takes), isDefault: true)
+      ..register(_OtherModule());
     final c = CanvasController(NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)), modules)
       ..disallowedTypes = disallowed;
     addTearDown(c.dispose);
@@ -86,6 +99,36 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pump();
     expect((c.page.nodes.single as BoxRecord).data!.decode(), 'ni');
+    c.undo();
+    expect(c.page.nodes, isEmpty);
+  });
+
+  testWidgets('another type being disallowed leaves a composition alone', (t) async {
+    final c = await pump(t);
+    t.testTextInput.updateEditingValue(const TextEditingValue(text: 'ni', composing: TextRange(start: 0, end: 2)));
+    await t.pump();
+    const off = {'test.other'};
+    c.disallowedTypes = off;
+    await t.pumpWidget(
+      MaterialApp(home: Scaffold(body: PageCanvas(controller: c, disallowedTypes: off))),
+    );
+    await t.pump();
+    expect(find.text('ni'), findsOneWidget);
+    t.testTextInput.updateEditingValue(const TextEditingValue(text: 'ni'));
+    await t.pump();
+    expect((c.page.nodes.single as BoxRecord).data!.decode(), 'ni');
+  });
+
+  testWidgets('an editor that never asks for the text leaves it in the box, once', (t) async {
+    final c = await pump(t);
+    t.testTextInput.updateEditingValue(const TextEditingValue(text: 'ab'));
+    for (var i = 0; i < 8; i++) {
+      await t.pump();
+    }
+    expect(t.testTextInput.hasAnyClients, isFalse);
+    final box = c.page.nodes.single as BoxRecord;
+    expect(box.data!.decode(), 'ab');
+    expect(c.takeTypedText(box.id), isNull);
     c.undo();
     expect(c.page.nodes, isEmpty);
   });

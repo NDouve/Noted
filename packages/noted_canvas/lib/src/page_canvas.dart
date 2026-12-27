@@ -434,12 +434,11 @@ class PageCanvasState extends State<PageCanvas>
 
   // A new note in the middle of the view, or the nearest free place, open for
   // typing.
-  BoxRecord? _insertNote() {
+  void _insertNote() {
     final (at, free) = _newNotePlace();
-    if (at == null || free == null || _readOnly) return null;
+    if (at == null || free == null || _readOnly) return;
     final box = _c.createBoxAt(free);
     if (free != at) _panTo(box.id);
-    return box;
   }
 
   // Where a new note was meant to go (the middle of the view) and where it goes.
@@ -471,6 +470,9 @@ class PageCanvasState extends State<PageCanvas>
 
   // A press that made a note of a composition makes no second note.
   bool _keptByPress = false;
+
+  // The note that press was on, as its preview: a click opens it.
+  String? _pressedPreview;
 
   bool get _canTypeToStart {
     final module = _c.modules.defaultModule;
@@ -638,7 +640,13 @@ class PageCanvasState extends State<PageCanvas>
 
   void _pressedWhileTyping(PointerEvent event) {
     if (event is! PointerDownEvent) return;
-    _keptByPress = _typedPreview != null;
+    final box = _typedPreview;
+    final area = _areaKey.currentContext?.findRenderObject();
+    final v = _view;
+    _keptByPress = box != null;
+    if (box != null && v != null && area is RenderBox) {
+      if (box.bounds.rect.contains(v.toWorld(area.globalToLocal(event.position)))) _pressedPreview = box.id;
+    }
     _endTypingUnmade();
   }
 
@@ -1613,8 +1621,10 @@ class PageCanvasState extends State<PageCanvas>
       _tools.addListener(_toolChanged);
     }
     final disallowedChanged = !setEquals(oldWidget.disallowedTypes, widget.disallowedTypes);
-    if (oldWidget.controller != widget.controller || (widget.readOnly && !oldWidget.readOnly) || disallowedChanged) {
-      _endTyping(keep: !widget.readOnly && !disallowedChanged, later: true);
+    // Of the types, only the one typing makes matters to it.
+    final typeGone = disallowedChanged && widget.disallowedTypes.contains(_c.modules.defaultModule.codec.typeId);
+    if (oldWidget.controller != widget.controller || (widget.readOnly && !oldWidget.readOnly) || typeGone) {
+      _endTyping(keep: !widget.readOnly && !typeGone, later: true);
     }
     if (disallowedChanged) {
       _hostsRevision++;
@@ -2554,6 +2564,11 @@ class PageCanvasState extends State<PageCanvas>
     if (d.kind == PointerDeviceKind.touch && _upWasPalm) return;
     // An Alt click that picks among boxes (or finds none) makes no box.
     if (d.kind == PointerDeviceKind.mouse && pickModifierHeld(HardwareKeyboard.instance)) return;
+    if (_pressedPreview case final id?) {
+      _c.select(id);
+      openBox(id);
+      return;
+    }
     final world = v.toWorld(d.localPosition);
     // A click that lands on a box's chrome or snapshot isn't a canvas click.
     if (nodesAtPoint(_c.page, world).isNotEmpty) return;
@@ -3301,6 +3316,7 @@ class PageCanvasState extends State<PageCanvas>
       onPointerDown: (_) {
         _toolLetters = true;
         _keptByPress = false;
+        _pressedPreview = null;
       },
       child: _canvasLayout(scheme),
     );
