@@ -230,7 +230,7 @@ void main() {
 
   // Invariants 2026-12-23, R-2.
   for (final migrated in [true, false]) {
-    for (final where in ['the box', 'a recorded version', 'a version inside a recorded one']) {
+    for (final where in ['the box', 'a recorded version', 'a version inside a recorded one', 'a version inside a foreign one']) {
       for (final mark in ['encrypted', 'cipher']) {
         test('$where marked $mark, its data readable-looking: never decoded, every tool refused (settings in the ${migrated ? 'binder file' : 'box'})', () async {
           final d = boxData();
@@ -248,6 +248,12 @@ void main() {
           final box = switch (where) {
             'the box' => noted(stewardBox(d), mark, 'true'),
             'a recorded version' => noted(stewardBox(d), 'conflicts', entry(revoking)),
+            // Discovery 2026-12-26, r3-nested R-1: a node Noted doesn't own (no x).
+            'a version inside a foreign one' => noted(
+              stewardBox(d),
+              'conflicts',
+              '[{"node":${noted(stewardBox(d, rev: 'r3'), 'conflicts', entry(revoking)).fields.remove('x').toRaw().text},"at":1}]',
+            ),
             _ => noted(stewardBox(d), 'conflicts', entry(noted(stewardBox(d, rev: 'r3'), 'conflicts', entry(revoking)))),
           };
           final file = File(pagePath(Ids.binderPage));
@@ -281,6 +287,37 @@ void main() {
       }
     }
   }
+
+  // Review 2026-12-26, run-diff R-1.
+  test('rule 3: a revocation, or closed writes off, only in a version inside a recorded one counts', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    approve();
+    expect((await call('list_binder')).isError, isFalse, reason: 'the control');
+    void record(StewardBoxData inner) {
+      final file = File(pagePath(Ids.binderPage));
+      final other = stewardBox(d, rev: 'r2').withConflicts([
+        BoxConflict.other(node: stewardBox(inner, rev: 'r3').toRaw(), at: 1),
+      ]);
+      final box = stewardBox(d).withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]);
+      file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).replaceNode(box)));
+    }
+
+    record(d.withClosedWrites(false));
+    expect((await call('list_binder')).isError, isFalse);
+    final off = await call('create_page', {'title': 'Fresh'});
+    expect(off.isError, isTrue, reason: off.text);
+    expect(off.text, contains("doesn't write while Noted is closed"));
+    record(d.withRevoked([_id]));
+    for (final (op, args) in [
+      ('list_binder', const <String, Object?>{}),
+      ('create_page', const <String, Object?>{'title': 'Fresh'}),
+    ]) {
+      final r = await call(op, args);
+      expect(r.isError, isTrue, reason: '$op: ${r.text}');
+    }
+  });
 
   // Review 2026-12-25, steward R-1.
   for (final migrated in [true, false]) {
