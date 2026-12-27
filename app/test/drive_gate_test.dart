@@ -534,6 +534,7 @@ void main() {
   testWidgets('one folder under two spellings is asked once', (tester) async {
     unawaited(gate.answers('/a/b'));
     unawaited(gate.answers('/a/b/'));
+    if (Platform.isWindows) unawaited(gate.answers(r'\A\b'));
     expect(asked, ['/a/b']);
     gate.dispose();
   });

@@ -22125,10 +22125,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   Future<void> _recheckCopiesWaitingForInner(String path) async {
-    final name = path.split(RegExp(r'[\/]')).last;
+    final name = _folderName(path); // a watcher on Windows gives `\`
     final waiting = <String>[
       for (final e in _listedPending())
-        if (e.value.triggers.contains(RetryOn.originalChanged) && !_pendingHeld(e.value) && conflictCopyOriginalNames(e.value.ownedCopy.split(RegExp(r'[\/]')).last).contains(name)) e.value.ownedCopy,
+        if (e.value.triggers.contains(RetryOn.originalChanged) && !_pendingHeld(e.value) && conflictCopyOriginalNames(_folderName(e.value.ownedCopy)).contains(name)) e.value.ownedCopy,
     ];
     await _recheckPaths(waiting);
   }

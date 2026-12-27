@@ -285,6 +285,39 @@ void main() {
     });
   });
 
+  test('a call that blocks names its caller; only the one the Windows watcher makes itself is left out', () async {
+    await countingIo(io, () async {
+      File('$work/a').existsSync();
+      FileSystemEntity.typeSync('$drive\\Work\\b');
+      FileSystemEntity.typeSync('${work}2');
+      expect(io.blockingIn(work), hasLength(2), reason: 'either separator');
+      expect('${io.blockingIn(work)}', contains('drive_gate_notebook_test'));
+    });
+    StackTrace stack(String caller) => StackTrace.fromString(
+      '#0      _CountingOverrides.fseGetTypeSync (file:///t/support/counting_io.dart:108:14)\n'
+      '#1      FileSystemEntity._getTypeSync (dart:io/file_system_entity.dart:852:22)\n'
+      '#2      $caller\n'
+      '#3      _WatchedPath.addEvent (dart:io-patch/file_patch.dart:252:34)\n',
+    );
+    expect(
+      isWatcherOfDartIo(
+        stack(
+          '_NativeFSEvent.isDirectory (dart:io-patch/file_patch.dart:695:31)',
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      isWatcherOfDartIo(
+        stack(
+          'Notebook._onFileEvent (package:noted/src/notebook.dart:21865:5)',
+        ),
+      ),
+      isFalse,
+      reason: 'a call of the app in the same event',
+    );
+  });
+
   test('a save in another folder lands while the drive is silent', () async {
     await countingIo(io, () async {
       final w = await world();
@@ -467,10 +500,10 @@ void main() {
       silent = (f) => f == parent;
       await w.nb.addBinder(away.path);
       await idle(w.nb);
-      expect(io.blocking.where((p) => p == parent), isEmpty);
+      expect(io.blocking.where((c) => c.path == parent), isEmpty);
       answer(parent);
       await realIoUntil(
-        () => io.blocking.contains(parent),
+        () => io.blocking.any((c) => c.path == parent),
         'the parent to be watched',
       );
     });
@@ -889,7 +922,7 @@ void main() {
         'the event to ask the drive',
       );
       await idle(nb);
-      expect(io.blocking.where((p) => p == page.path), isEmpty);
+      expect(io.blocking.where((c) => c.path == page.path), isEmpty);
       answer(cloud.drive.path);
       await realIoUntil(
         () => metaOf(nb, 'ext1') != null,
