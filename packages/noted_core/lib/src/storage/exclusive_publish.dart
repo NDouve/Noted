@@ -220,11 +220,12 @@ bool _publishExclusiveSync(
       FileSystemEntityType.notFound) {
     return false;
   }
-  // The code is only so messages and [isSharingViolation] can tell why.
+  // The code is only so messages and [isSharingViolation] can tell why; a code
+  // that couldn't be read is [OSError.noErrorCode].
   throw FileSystemException(
     'Could not publish the file',
     target,
-    errorCode == 0 ? null : OSError('Could not publish the file.', errorCode),
+    OSError('Could not publish the file.', errorCode == 0 ? OSError.noErrorCode : errorCode),
   );
 }
 
@@ -240,8 +241,10 @@ typedef _FreeD = Pointer<Void> Function(Pointer<Void>);
 typedef _LastErrorC = Uint32 Function();
 typedef _LastErrorD = int Function();
 
-// The move's result, with GetLastError read right after the call (both are
-// leaf calls, so nothing runs in between and clobbers it); 0 when it worked.
+// The move's result, with GetLastError read right after the call; 0 when it
+// worked. Both are leaf calls, but the runtime can still overwrite the code in
+// between: a failure with 0 says nothing of what happened. The move is made
+// once, so the caller knows of every try.
 ({bool ok, int error}) _moveWindows(String from, String to, void Function()? hook) {
   final k32 = DynamicLibrary.open('kernel32.dll');
   final move = k32.lookupFunction<_MoveFileExC, _MoveFileExD>('MoveFileExW', isLeaf: true);
@@ -250,6 +253,7 @@ typedef _LastErrorD = int Function();
   final free = k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
   final a = _wide(alloc, from);
   final b = _wide(alloc, to);
+  lastError(); // warm up the call, so nothing is compiled between move and read
   try {
     // Flags 0: no MOVEFILE_REPLACE_EXISTING, so an existing target fails.
     hook?.call();
