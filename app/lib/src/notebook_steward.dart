@@ -260,13 +260,15 @@ extension NotebookSteward on Notebook {
   // Whether [folder] answers a steward reading of binder [path] (0316). If not, the
   // binder's steward is read again once it does.
   Future<bool> _stewardMayRead(String folder, String path) async {
-    if (await _folderAnswers(folder)) return true;
+    if (await _inFlight('steward reading question', () => _folderAnswers(folder))) return true;
     if (_disposed) return false;
     _spawnOutside(
       () => unawaited(
         _look('steward:${Notebook._key(path)}|${Notebook._key(folder)}', () => [if (_binders.containsKey(path)) folder], (look) async {
           if (!_gate.turn(look)) return false;
-          if (_binders.containsKey(path)) _stewardRefreshSoon(path);
+          if (!_binders.containsKey(path)) return true;
+          _stewardRefreshSoon(path, 'answered $path', true);
+          if (currentId case final id? when _loc[id] == path) _stewardAfterOpen(id); // a box that waits to be migrated
           return true;
         }, once: true),
       ),
@@ -580,13 +582,13 @@ extension NotebookSteward on Notebook {
     return view;
   }
 
-  // A page file's known text changed (a save, a publish, a link write, a
-  // reading after sync): when it held or holds an inbox, a binder whose steward
   // [stewardView] for what the user does: a binder that can't be read now (its drive
   // is silent, 0316) is refused, never taken for one that has no steward or inbox.
   Future<StewardView> _stewardViewNow(String binderPath) async =>
       await stewardView(binderPath, settle: false) ?? (throw const NotebookException(binderUnreadableNowMessage));
 
+  // A page file's known text changed (a save, a publish, a link write, a
+  // reading after sync): when it held or holds an inbox, a binder whose steward
   // was read is read again, so the badge and Binder settings follow it.
   void _stewardFileChanged(String key) {
     if (_disposed || _stewardViews.isEmpty) return;
@@ -607,7 +609,8 @@ extension NotebookSteward on Notebook {
   static List<String>? refreshedForTest;
 
   // Binder [path]'s steward read again shortly, once for a burst of changes.
-  void _stewardRefreshSoon(String path, [String? slot]) {
+  // [settle]: what it finds owed is landed too.
+  void _stewardRefreshSoon(String path, [String? slot, bool settle = false]) {
     refreshedForTest?.add(path);
     final k = slot ?? path;
     _stewardRefreshTimers.remove(k)?.cancel();
@@ -618,7 +621,7 @@ extension NotebookSteward on Notebook {
         () => unawaited(
           _track('steward reading of $path', () async {
             try {
-              await stewardView(path, settle: false);
+              await stewardView(path, settle: settle);
             } on Object catch (e) {
               debugPrint('Reading the steward of $path failed: $e');
             }
@@ -1366,8 +1369,8 @@ extension NotebookSteward on Notebook {
   /// "Use its rules": the rules an older build wrote in the migrated box
   /// become the settings' rules.
   Future<void> useOlderStewardRules(String binderPath) async {
-    final view = await stewardView(binderPath, settle: false);
-    final d = view?.inBinder?.boxData;
+    final view = await _stewardViewNow(binderPath);
+    final d = view.inBinder?.boxData;
     if (d == null) {
       throw const NotebookException("The steward box can't be read.");
     }
@@ -1770,8 +1773,8 @@ extension NotebookSteward on Notebook {
   /// binder and allows the type, else on the first top-level page that does.
   Future<void> createStewardInbox(String binderPath) async {
     final s = _stewardWritable(binderPath);
-    final view = await stewardView(binderPath, settle: false);
-    if (view != null && view.inboxes.isNotEmpty) {
+    final view = await _stewardViewNow(binderPath);
+    if (view.inboxes.isNotEmpty) {
       throw const NotebookException('This binder has an inbox.');
     }
     final ic = modules.codecs.codecFor(stewardInboxTypeId);
@@ -1839,8 +1842,8 @@ extension NotebookSteward on Notebook {
     StewardInboxData? Function(StewardInboxData d) change,
   ) async {
     _stewardWritable(binderPath);
-    final view = await stewardView(binderPath, settle: false);
-    final inbox = view?.inbox;
+    final view = await _stewardViewNow(binderPath);
+    final inbox = view.inbox;
     if (inbox == null) {
       throw const NotebookException('This binder has no inbox.');
     }
@@ -1983,8 +1986,8 @@ extension NotebookSteward on Notebook {
     String? page,
     String? box,
   }) => holdingFolderNames(() async {
-    final view = await stewardView(binderPath, settle: false);
-    final entry = view?.inbox?.data.findEntry(entryId);
+    final view = await _stewardViewNow(binderPath);
+    final entry = view.inbox?.data.findEntry(entryId);
     if (entry == null) {
       throw const NotebookException('That entry is not there any more.');
     }
@@ -2160,8 +2163,8 @@ extension NotebookSteward on Notebook {
     String page,
     String box,
   ) async {
-    final view = await stewardView(binderPath, settle: false);
-    if (view == null || view.inboxes.length < 2) return;
+    final view = await _stewardViewNow(binderPath);
+    if (view.inboxes.length < 2) return;
     final s = _stewardSection(binderPath)!;
     final inputs = await _stewardInputs(s);
     if (inputs == null) {
@@ -2370,9 +2373,11 @@ extension NotebookSteward on Notebook {
   // id their name shows (empty: unknown).
   Future<List<String>> _stewardUnreadablePages(String binderPath) async {
     final s = _stewardSection(binderPath);
-    final inputs = s == null ? null : await _stewardInputs(s);
+    if (s == null) return const [];
+    final inputs = await _stewardInputs(s);
+    if (inputs == null) return const ['']; // none of them can be read
     return [
-      for (final f in inputs?.files ?? const <StewardPageFile>[])
+      for (final f in inputs.files)
         if (!f.readable) f.mayBe.firstOrNull ?? '',
     ];
   }
@@ -2513,12 +2518,12 @@ extension NotebookSteward on Notebook {
   /// note, flow and AI boxes resolve to the steward ([atLeast] when a page
   /// couldn't be checked). Null when no warning is due: the code is not the
   /// steward's last live one (revoking one of several orphans nothing), or
-  /// the steward owns nothing.
+  /// the steward owns nothing. Throws when the binder can't be read now.
   Future<({int count, bool atLeast})?> stewardRevokeWarning(
     String binderPath,
     String codeId,
   ) async {
-    final view = await stewardView(binderPath, settle: false);
+    final view = await _stewardViewNow(binderPath);
     final ref = _stewardOwnerRef(view);
     if (ref == null || ref.live.length != 1 || !ref.live.contains(codeId)) {
       return null;
@@ -2888,9 +2893,9 @@ extension NotebookSteward on Notebook {
     String entryId, {
     required Future<bool> Function(String what) confirmBox,
   }) async {
-    final view = await stewardView(binderPath, settle: false);
-    final inbox = view?.inbox;
-    final e = inbox?.data.findEntry(entryId);
+    final view = await _stewardViewNow(binderPath);
+    final inbox = view.inbox;
+    final e =inbox?.data.findEntry(entryId);
     if (inbox == null ||
         e == null ||
         e.type != 'delete_request' ||
@@ -2900,7 +2905,7 @@ extension NotebookSteward on Notebook {
     final source = '${e.json['source'] ?? ''}';
     final page = RegExp(r'page:([0-9a-zA-Z]+)').firstMatch(source)?.group(1);
     final box = RegExp(r'box:([0-9a-zA-Z]+)').firstMatch(source)?.group(1);
-    if (page == null || !_stewardReaches(page, view!.binderId)) {
+    if (page == null || !_stewardReaches(page, view.binderId)) {
       throw const NotebookException(
         'The request names a page this steward does not reach, so nothing was deleted.',
       );

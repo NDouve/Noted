@@ -726,6 +726,26 @@ void main() {
       return (code, view.inbox!.data.entries.single.id, note.id);
     }
 
+    for (final (what, act) in <(String, Future<void> Function(String entry, String note))>[
+      ('File', (entry, note) => nb.fileStewardEntry(binderPath, entry, page: nb.currentId, box: note)),
+      ('Route', (entry, note) => nb.routeStewardEntry(binderPath, entry, nb.currentId!)),
+      ('Create the inbox', (entry, note) => nb.createStewardInbox(binderPath)),
+      ('Delete on a request', (entry, note) => nb.deleteRequestedFromSettings(binderPath, entry, confirmBox: (_) async => true)),
+      ('Keep this one', (entry, note) => nb.keepStewardInbox(binderPath, nb.currentId!, boxOf(stewardInboxTypeId)!)),
+      ('Use its rules', (entry, note) => nb.useOlderStewardRules(binderPath)),
+    ]) {
+      test('$what on a drive that answers late: the binder can not be read now, and nothing changes (0316)', () async {
+        final (_, entry, note) = await withEntry();
+        await answersLate();
+        final page = nb.currentId!;
+        final before = [binderFile().readAsStringSync(), pageFile(page).readAsStringSync()];
+        await expectLater(act(entry, note), cantRead);
+        await answered();
+        await nb.flush();
+        expect([binderFile().readAsStringSync(), pageFile(page).readAsStringSync()], before);
+      });
+    }
+
     int marked(String entry) {
       var n = 0;
       for (final b in nb.current!.page.nodes.whereType<BoxRecord>()) {
