@@ -214,6 +214,10 @@ BoxConflict? _pick(BoxRecord box, BoxConflict? conflict) {
 // records are carried all the same: one recorded on the box, or one a box of
 // the page holds ([_isThere]) once [settled] has what it revokes. That box may
 // have another id, and its settings then say nothing about this one's.
+//
+// [c]'s version is settled wherever it is recorded, so it goes from the others
+// too ([_withoutVersion]): a merge records it beside a version that records it
+// itself. Not when [settled] can't take in what it revokes: that stays there.
 List<BoxConflict> _recordsOnceSettled(
   NotedPage page,
   BoxRecord box,
@@ -247,7 +251,64 @@ List<BoxConflict> _recordsOnceSettled(
 
   carry(c);
   final at = all.indexOf(c);
-  return [...recorded.take(at), ...carried, ...recorded.skip(at)];
+  final records = [...recorded.take(at), ...carried, ...recorded.skip(at)];
+  return c.node == null || !settled.restrict(_otherOf(c, box.id)) ? records : _withoutVersion(records, c, box.id);
+}
+
+// [records] of box [boxId] without the version [c] recorded, at any depth. In
+// its place are the versions it records itself, unless they are there already.
+// Every other byte is as written. The entries all read ([_pick]).
+List<BoxConflict> _withoutVersion(List<BoxConflict> records, BoxConflict c, String boxId) {
+  bool gone(BoxConflict k) => k.node != null && _isThere(k.node!, boxId, const [], [c]);
+  final rest = [
+    for (final k in records)
+      if (!gone(k)) k,
+  ];
+  final out = <BoxConflict>[];
+  void add(BoxConflict k) {
+    final inner = k.inner;
+    final next = _withoutVersion(inner, c, boxId);
+    final same = next.length == inner.length && inner.indexed.every((e) => next[e.$1] == e.$2);
+    out.add(same ? k : _withInner(k, next));
+  }
+
+  void promote(BoxConflict from) {
+    for (final k in from.inner) {
+      if (k.node == null) continue;
+      if (gone(k) || _isThere(k.node!, boxId, const [], [...rest, ...out])) {
+        promote(k);
+      } else {
+        add(k);
+      }
+    }
+  }
+
+  for (final k in records) {
+    gone(k) ? promote(k) : add(k);
+  }
+  return out;
+}
+
+// The entry [k] with [inner] as the records of the version it holds.
+BoxConflict _withInner(BoxConflict k, List<BoxConflict> inner) {
+  // [object] with [change] made to the text of its member [name].
+  String within(String object, String name, String Function(String) change) {
+    final (_, start, end) = JsonSpanReader.objectEntrySpans(object).firstWhere((m) => m.$1 == name);
+    return object.replaceRange(start, end, change(object.substring(start, end)));
+  }
+
+  String records(String noted) {
+    if (inner.isNotEmpty) return within(noted, 'conflicts', (_) => '[${inner.map((e) => e.raw.text).join(',')}]');
+    // The member goes, with the comma beside it.
+    final members = JsonSpanReader.objectMemberSpans(noted);
+    final i = members.indexWhere((m) => m.$1 == 'conflicts');
+    final (_, start, end) = members[i];
+    if (i > 0) return noted.replaceRange(members[i - 1].$3, end, '');
+    return noted.replaceRange(start, members.length > 1 ? members[1].$2 : end, '');
+  }
+
+  final text = within(k.raw.text, 'node', (node) => within(node, 'noted', records));
+  return BoxConflict.tryRead(RawJson.trusted(text))!;
 }
 
 // Whether the version [node], recorded for box [boxId], is one of [nodes]

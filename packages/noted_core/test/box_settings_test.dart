@@ -468,6 +468,22 @@ void main() {
         expect(_access(_settingsOf(r)).json['closedWrites'], isNot(true));
       });
 
+      test('$name: settled beside a version that records it too, it is taken out there and stays revoked', () {
+        final b = recording(_box('b1', {'text': 'b', 'settings': live}, rev: 'rb'), [
+          _box('b1', {'text': 'c', 'settings': revoked}, rev: 'rc'),
+        ]);
+        final p = _page([
+          _box('b1', {'text': 'm', 'settings': live}, rev: 'rm').withConflicts([
+            ...b.conflicts,
+            BoxConflict.other(node: b.toRaw(), at: 9),
+          ]),
+        ]);
+        final r = b1(choose(p, _codec));
+        expect(r.conflicts.single.inner, isEmpty);
+        expect(_access(_settingsOf(r)).revoked, contains(_a));
+        expect(boxRefusesCode(b1(keepMine(_page([r]), 'b1', codec: _codec)), _a, _settingsOf), isTrue);
+      });
+
       if (name == 'acceptMerged') continue; // needs the codec
       test('$name: not decoded here (the type is off), it waits on the box, so the code stays refused', () {
         final r = b1(choose(page(), null));
