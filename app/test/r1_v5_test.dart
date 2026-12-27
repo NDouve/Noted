@@ -707,6 +707,46 @@ void main() {
       expect(w.recFiles(), isEmpty, reason: 'deleted, not merged');
       expect(w.pageFile(id).existsSync(), isFalse, reason: 'the deleted page did not come back');
     });
+    // The page is listed in one folder, an edit of it waits in another, and the
+    // page's own folder has an entry of the same text and base that stands for
+    // something else: the edit is never dropped for it.
+    for (final (name, landed, own) in [
+      ('a done entry kept before it', const RecoveryLanded.done(), false),
+      ('the entry of a merged copy, whose box the user deleted', null, true),
+    ]) {
+      test('an edit waiting for a page that moved is not dropped for $name', () async {
+        final nb = w.make();
+        await nb.load();
+        final id = nb.currentId!;
+        await nb.flush();
+        final text = w.pageFile(id).readAsStringSync();
+        await nb.addStandaloneFolder(w.other.path);
+        await nb.createPage(); // the page is not open
+        final edited = readPage(text).insertNode(
+          BoxRecord.create(id: 'added1', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'added', rev: 'r-added1'),
+        );
+        final t = DateTime.now();
+        final s = RecoveryStore(w.rec);
+        await s.write(
+          folder: w.pages.path,
+          page: edited,
+          baseText: text,
+          time: t.subtract(const Duration(minutes: 5)),
+          landed: landed,
+          consumed: own ? RecoveryConsumed(copyTime: 1, deleted: {'added1'}) : null,
+        );
+        await s.write(folder: w.other.path, page: edited, baseText: text, time: t);
+        await nb.refreshRecoveryIndexForTest();
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw accessDenied(); // the other entry stays for the pass
+        };
+        await nb.recoverNowForTest();
+        nb.recoveryStoreForTest!.hook = null;
+        await nb.recoverNowForTest();
+        expect(w.pageFile(id).readAsStringSync(), contains('added1'));
+      });
+    }
+
     test('quit: a landed entry whose done mark could not be written is left unmarked, so the notice warns', () async {
       final nb = w.make();
       await nb.load();

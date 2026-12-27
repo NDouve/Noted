@@ -19337,8 +19337,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final toFolder = _normalizePath(toSt.directory.path);
     // Recheck the current index right before acting (build note 9).
-    // (two files are the same only if their AI origins are equal as well)
-    final kept = rec.entriesFor(toFolder, id).where((o) => o.pageText == e.pageText && o.baseText == e.baseText && o.ai == e.ai).firstOrNull;
+    // (two files are the same only if their AI origins and merged-copy marks are
+    // equal as well, and a done one never stands for an edit kept after it)
+    final kept = rec
+        .entriesFor(toFolder, id)
+        .where((o) => o.pageText == e.pageText && o.baseText == e.baseText && o.ai == e.ai && o.consumed == e.consumed && !(o.isDone && !e.isDone && e.time.isAfter(o.time)))
+        .firstOrNull;
     if (kept != null) {
       // The mark of the dropped copy goes to the kept one first (H); if that
       // isn't published the copy stays.
