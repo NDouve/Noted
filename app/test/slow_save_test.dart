@@ -11,6 +11,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/ended_app.dart';
 import 'support/real_io.dart';
 import 'support/same_path.dart';
 import 'support/stop_store.dart';
@@ -166,11 +167,7 @@ void main() {
     debugAfterMoveAside = null;
     store.returns.future.ignore(); // when no save has got there
     store.returns.completeError(const FileSystemException('killed'));
-    await untilStopped(nb);
-    for (final f in w.root.listSync(recursive: true).whereType<File>()) {
-      if (!files.containsKey(f.path)) f.deleteSync();
-    }
-    files.forEach((path, bytes) => File(path).writeAsBytesSync(bytes));
+    await putDiskBack(files, [w.root], nb: nb);
     then?.call();
     return reopen();
   }

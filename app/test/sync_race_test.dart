@@ -21,6 +21,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_mcp/noted_mcp.dart' show NotedToolbox, ToolOutput, aiRunningLockFileName;
+import 'support/ended_app.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
@@ -635,6 +636,7 @@ void main() {
       expect(entry.page.node(mine.id), isNotNull);
       expect(entry.baseText, atSnapshot);
       nb.dispose();
+      await endedWork(nb);
       File(path).writeAsStringSync(newer);
       nb = makeNotebook();
       await nb.load();

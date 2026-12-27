@@ -18,6 +18,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
+import 'support/ended_app.dart';
 import 'support/page_save.dart';
 import 'support/same_path.dart';
 import 'support/scripted_coordinator.dart';
@@ -1673,6 +1674,7 @@ void main() {
         final copy = extra.listSync().whereType<File>().firstWhere((f) => f.path.contains('$x-undo-'));
         final copyText = copy.readAsStringSync();
         quit(nb);
+        await endedWork(nb);
 
         // The entry is back (the delete never happened). The original is still
         // unreadable and the copy is not found: the entry stays, listed.
