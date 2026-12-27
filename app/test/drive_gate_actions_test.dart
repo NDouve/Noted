@@ -252,6 +252,11 @@ void main() {
 
     on('two renames that wait: the last one stays', () async {
       final w = await world();
+      var reads = 0;
+      w.nb.syncHook = (point, path) async {
+        // The first is slow after its read: the second must not go in between.
+        if (point == 'closed-update-read' && ++reads == 1) await aWhile();
+      };
       fallSilent();
       final both = [w.nb.rename(w.top, 'First'), w.nb.rename(w.top, 'Second')];
       await aWhile();
