@@ -64,6 +64,7 @@ import 'support/icloud_world.dart';
 import 'support/io_trace.dart' show IoTrace, TracingIoOverrides, listOrderForTest;
 import 'support/pending_excuse.dart';
 import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
+import 'support/real_io.dart' show realIoUntil;
 import 'support/preservation.dart';
 
 const int _extraSeeds = int.fromEnvironment('ICLOUD_SEEDS', defaultValue: 0);
@@ -2658,6 +2659,9 @@ class _Sim {
 
   Future<void> settle() async {
     phase = 'settle';
+    // The looks the last events started ask the folder first (0316): they end, and meet
+    // the first-look fault, before it is healed below.
+    await realIoUntil(() => nb.checkQueueIdleForTest, "the last events' looks");
     for (final p in evicted.keys.toList()) {
       await daemonMaterialize(path: p, told: true); // its own event
     }
