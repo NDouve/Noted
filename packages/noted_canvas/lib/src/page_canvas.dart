@@ -90,6 +90,7 @@ class PageCanvas extends StatefulWidget {
     this.unlockToKeep,
     this.issueSilence,
     this.boxTypeName,
+    this.snapshotLabel,
     this.onCommandsChanged,
     this.sidePanel,
     this.overlayPanel,
@@ -145,6 +146,11 @@ class PageCanvas extends StatefulWidget {
   /// or null for a type the app has no name for (it then reads "Unsupported
   /// box", or "Box" for a registered type).
   final String? Function(String typeId)? boxTypeName;
+
+  /// Host only. The label over the saved snapshot of a box this canvas has no
+  /// module for, by type; null (also from the function) keeps "Editable on other
+  /// devices".
+  final String? Function(String typeId)? snapshotLabel;
 
   /// The page AI's help with conflicts; null never shows the option.
   final PageAiMerge? aiMerge;
@@ -3105,6 +3111,7 @@ class PageCanvasState extends State<PageCanvas>
               attachments: widget.attachments,
               insertFilesBeside: _readOnly ? null : _insertFilesBeside,
               disallowedTypes: _off,
+              snapshotLabel: widget.snapshotLabel,
               onIssueTap: (id) => unawaited(openIssues(onlyBox: id)),
               presentation: presentation,
               fillSize: size,
