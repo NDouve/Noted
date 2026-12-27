@@ -954,6 +954,16 @@ class RecoveryStore {
   /// Whether generation [gen] landed in its page but is still on disk.
   bool isLanded(String gen) => _landed.contains(gen);
 
+  /// Whether the entry of generation [gen] still brings its edits back: it is in
+  /// the index and did not land, and its file, read again now, holds exactly what
+  /// the index has, marks included. Synchronous, for the guard of a delete that
+  /// this entry justifies ([guardRetire]).
+  bool holdsNow(String gen) {
+    if (_landed.contains(gen)) return false;
+    final e = _index.where((x) => x.gen == gen).firstOrNull;
+    return e != null && !e.isDone && _stillHolds(e.file.path, _envOf(e));
+  }
+
   /// Marks [gen] as landed: open and replay delete it and merge nothing.
   void markLanded(String gen) {
     _landed.add(gen);

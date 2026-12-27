@@ -748,6 +748,190 @@ void main() {
       });
     }
 
+    // Deletes of an entry whose edits another entry holds as well: each looks at
+    // that entry again right before the unlink.
+    group('an entry goes only while the other copy of its edits is still there:', () {
+      late String text;
+      late String id;
+      late NotedPage edited;
+
+      List<File> entriesIn(Directory d) => [
+        for (final f in w.recFiles())
+          if ('${(jsonDecode(f.readAsStringSync()) as Map<String, dynamic>)['folder']}'.split(RegExp(r'[\\/]')).last == d.path.split(RegExp(r'[\\/]')).last) f,
+      ];
+
+      // The page is listed in `pages` and is not open; `added1` is in no file.
+      Future<Notebook> start({RecoveryLock? lock}) async {
+        final nb = w.make(lock: lock);
+        await nb.load();
+        id = nb.currentId!;
+        await nb.flush();
+        text = w.pageFile(id).readAsStringSync();
+        await nb.addStandaloneFolder(w.other.path);
+        await nb.createPage();
+        edited = readPage(text).insertNode(
+          BoxRecord.create(id: 'added1', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'added', rev: 'r-added1'),
+        );
+        return nb;
+      }
+
+      Future<void> keepIn(Directory d, {RecoveryLanded? landed, NotedPage? page, DateTime? time}) => RecoveryStore(w.rec).write(
+        folder: d.path,
+        page: page ?? edited,
+        baseText: text,
+        time: time ?? DateTime.now(),
+        landed: landed,
+      );
+
+      // Another program removes the entries of [d] when the first delete begins;
+      // from there on no page can be saved, so only an entry can hold the edit.
+      void removedAtDelete(Notebook nb, Directory d) {
+        var ran = false;
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'delete' || ran) return;
+          ran = true;
+          final there = entriesIn(d);
+          expect(there, isNotEmpty);
+          for (final f in there) {
+            f.deleteSync();
+          }
+          for (final s in [w.pages, w.other]) {
+            w.storeFor(s).failWith = accessDenied();
+          }
+        };
+      }
+
+      void expectKept() => expect(w.recFiles().map((f) => f.readAsStringSync()).join('\n'), contains('added1'), reason: 'the last entry with the edit');
+
+      test('an identical entry where the page is listed', () async {
+        final nb = await start();
+        await keepIn(w.pages);
+        await keepIn(w.other);
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.pages);
+        await nb.recoverNowForTest();
+        expectKept();
+      });
+
+      test('an identical entry, when the delete fails: the entry is not marked done', () async {
+        final nb = await start();
+        await keepIn(w.pages);
+        await keepIn(w.other);
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.pages);
+        final remove = nb.recoveryStoreForTest!.hook!;
+        nb.recoveryStoreForTest!.hook = (p) async {
+          await remove(p);
+          if (p == 'delete') throw accessDenied();
+        };
+        await nb.recoverNowForTest();
+        expectKept();
+        expect(entriesIn(w.other).single.readAsStringSync(), isNot(contains('"done":true')));
+      });
+
+      test('a marked copy written where the page is listed', () async {
+        final nb = await start();
+        await keepIn(w.other, landed: RecoveryLanded.settle(out: writePage(edited)));
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.pages);
+        await nb.recoverNowForTest();
+        expectKept();
+      });
+
+      test('an entry the edits were folded into where the page is listed', () async {
+        final nb = await start();
+        await keepIn(w.other);
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.pages);
+        await nb.recoverNowForTest();
+        expectKept();
+      });
+
+      test('a marked copy that does not read back: the entry it was made from', () async {
+        void Function()? onCheck;
+        final nb = await start(lock: _CheckedLock(File('${w.root.path}/app/recovery.lock'), () => onCheck?.call()));
+        await keepIn(w.other, landed: RecoveryLanded.settle(out: writePage(edited)));
+        await nb.refreshRecoveryIndexForTest();
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'verify' || onCheck != null) return;
+          final copy = entriesIn(w.pages).single;
+          final bytes = copy.readAsBytesSync();
+          copy.writeAsStringSync('{'); // unreadable for the read-back only
+          onCheck = () {
+            onCheck = () {};
+            copy.writeAsBytesSync(bytes);
+            removedAtDelete(nb, w.other);
+          };
+        };
+        await nb.recoverNowForTest();
+        expect(onCheck, isNotNull);
+        expect(entriesIn(w.other), isEmpty, reason: 'the entry was removed');
+        expectKept();
+      });
+
+      test('the entry of the target folder after a move', () async {
+        final nb = await start();
+        await keepIn(w.pages);
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.other);
+        await nb.moveToFolder(id, w.other.path);
+        expectKept();
+      });
+
+      test('an entry of the target folder the edits were folded into by a move', () async {
+        final nb = await start();
+        await keepIn(w.pages);
+        await keepIn(w.other, page: readPage(text).withMeta(readPage(text).meta.withTitle('Kept')));
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.other);
+        await nb.moveToFolder(id, w.other.path);
+        expectKept();
+      });
+
+      test('the entry of the source folder after a move that failed', () async {
+        final nb = await start();
+        await keepIn(w.pages);
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.pages);
+        nb.syncHook = (p, _) async {
+          if (p == 'move-rekeyed') throw accessDenied();
+        };
+        await expectLater(nb.moveToFolder(id, w.other.path), throwsA(isA<NotebookException>()));
+        nb.syncHook = null;
+        expectKept();
+      });
+
+      // The copy at the target could not be deleted, so it is marked done. Nothing
+      // landed from it: it never stands for the edit that still waits.
+      test('not the done copy of a move that failed, once sync moves the page', () async {
+        final nb = await start();
+        await keepIn(w.pages, time: DateTime.now().subtract(const Duration(minutes: 5)));
+        await nb.refreshRecoveryIndexForTest();
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw accessDenied();
+        };
+        nb.syncHook = (p, _) async {
+          if (p == 'move-rekeyed') throw accessDenied();
+        };
+        await expectLater(nb.moveToFolder(id, w.other.path), throwsA(isA<NotebookException>()));
+        nb.syncHook = null;
+        expect(entriesIn(w.other).single.readAsStringSync(), contains('"landed":{"done":true}'));
+        w.crash(nb);
+        final from = w.pageFile(id);
+        final to = File('${w.other.path}/${from.path.split(RegExp(r'[\\/]')).last}');
+        from.renameSync(to.path);
+        final nb2 = w.make();
+        nb2.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw accessDenied();
+        };
+        await nb2.load();
+        await nb2.recoverNowForTest();
+        nb2.recoveryStoreForTest!.hook = null;
+        await nb2.recoverNowForTest();
+        expect(to.readAsStringSync(), contains('added1'));
+      });
+    });
+
     test('quit: a landed entry whose done mark could not be written is left unmarked, so the notice warns', () async {
       final nb = w.make();
       await nb.load();
@@ -1861,4 +2045,17 @@ class _LostLock extends RecoveryLock {
 
   @override
   bool ensure() => !lost && super.ensure();
+}
+
+/// A lock that is always there and says when it is asked for.
+class _CheckedLock extends RecoveryLock {
+  _CheckedLock(super.file, this.asked);
+
+  final void Function() asked;
+
+  @override
+  bool check() {
+    asked();
+    return true;
+  }
 }
