@@ -18,7 +18,7 @@ typedef Handler = FutureOr<Reply?> Function(WebRequest request);
 /// The one HTTP server: OAuth, the owner's pages and `/mcp`. It speaks plain HTTP
 /// behind the owner's tunnel or proxy, and believes no forwarded header.
 final class ConnectorServer {
-  ConnectorServer._(this._server, this._origin, this._routes, this._problem) {
+  ConnectorServer._(this._server, this._origin, this._routes, this._problem, this._bodyTime) {
     _server.listen((r) {
       late final Future<void> one;
       one = _handle(r).whenComplete(() => _running.remove(one));
@@ -38,6 +38,7 @@ final class ConnectorServer {
     required void Function(String text) problem,
     String address = '127.0.0.1',
     int port = 0,
+    Duration bodyTime = maxBodyTime,
   }) async {
     final origin = authority.origin;
     final oauth = _OAuth(store, authority);
@@ -54,13 +55,14 @@ final class ConnectorServer {
       '/authorize': {'GET': consent.show, 'POST': (r) => _ownForm(r, origin, consent.answer)},
       '/setup': {'GET': setup.show, 'POST': (r) => _ownForm(r, origin, setup.answer)},
       '/mcp': {'*': mcp},
-    }, problem);
+    }, problem, bodyTime);
   }
 
   final HttpServer _server;
   final String _origin;
   final Map<String, Map<String, Handler>> _routes;
   final void Function(String text) _problem;
+  final Duration _bodyTime;
 
   // The requests being answered.
   final Set<Future<void>> _running = {};
@@ -82,7 +84,7 @@ final class ConnectorServer {
   Future<void> _handle(HttpRequest raw) async {
     Reply? reply;
     try {
-      reply = _stopping ? Reply.error(503, 'unavailable') : await _answer(WebRequest(raw));
+      reply = _stopping ? Reply.error(503, 'unavailable') : await _answer(WebRequest(raw, bodyTime: _bodyTime));
     } on Refusal catch (e) {
       reply = e.reply;
     } on StoreUnavailable catch (e) {
