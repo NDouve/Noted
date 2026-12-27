@@ -69,6 +69,8 @@ final Random _nameRandom = Random.secure();
 ///   so the copy's box is taken.
 /// - the original's `baseRev` is the copy's `rev`: the original is newer and
 ///   kept.
+/// - the content is the same under another revision: one is kept, the same on
+///   every device ([laterSavedText]).
 /// - only the saved text differs, with what is written with it
 ///   ([differOnlyInSavedText]) of a type whose text is derived
 ///   ([BoxCodec.savedTextIsDerived], see [_onlyDerivedText]): one is kept, the
@@ -240,8 +242,10 @@ bool _records(BoxRecord d, CanvasNode x) {
     // the original is newer
   } else if (!bothRev && sameBoxContent(o, c)) {
     // No revisions to go by, but the content is the same.
-  } else if (onlyDerivedText(o, c)) {
-    r = laterSavedText(o, c); // nobody edited it: no conflict
+  } else if (sameBoxContent(o, c) || onlyDerivedText(o, c)) {
+    // The same content under another revision (a version chosen in a conflict has
+    // one of its own, 0120), or a text nobody edited: no conflict.
+    r = laterSavedText(o, c);
   } else {
     // Also two versions that name each other as base: neither is newer.
     isConflict = true;
@@ -730,10 +734,10 @@ String? verifyConflictCopyMerge(
   return pageReadProblem(onDisk);
 }
 
-/// Whether the box [d] on disk holds [x]'s version: it is that version, records
+/// Whether the box [d] on disk holds [x]'s version: it has its content, records
 /// it, or was edited from it.
 bool _holdsVersion(BoxRecord d, BoxRecord x) =>
-    sameBoxVersion(d, x) || _records(d, x) || directlyDescends(d, x);
+    sameBoxContent(d, x) || _records(d, x) || directlyDescends(d, x);
 
 /// Checks, on the page file read again some time after a conflict [copy] was
 /// merged into it, that the file still holds what the copy held: the copy half
@@ -742,7 +746,8 @@ bool _holdsVersion(BoxRecord d, BoxRecord x) =>
 ///
 /// Disk nodes are claimed one to one. Each copy box needs a disk box, found by
 /// its id or, for a box that took a new id, by revision, then by content, that
-/// is the same version, was edited from it (`baseRev`), or records it in its
+/// is the same version, or its content under another revision (chosen in a
+/// conflict, 0120), was edited from it (`baseRev`), or records it in its
 /// `conflicts`; in each case the disk box also holds every one of the copy
 /// box's own `conflicts`, and a landed marker when the copy box has one. A
 /// version that isn't in the box at its id is held too when a box with an id the
@@ -785,7 +790,8 @@ String? consumedCopyHeld(
   }
 
   String? holds(BoxRecord c, BoxRecord d) {
-    final same = sameBoxVersion(d, c);
+    // The same content under another revision: a version chosen in a conflict.
+    final same = sameBoxContent(d, c);
     final end = d.id == c.id ? ownEnds[c.id] : null;
     final derived = directlyDescends(d, c) || (end != null && d.rev == end.rev && sameBoxContent(d, end));
     final recorded = _records(d, c);
@@ -861,7 +867,8 @@ String? consumedCopyHeld(
 ///
 /// Never call it for a change that came from a file: a revision can claim any
 /// base there. For the same reason a version taken from [from]'s recorded
-/// conflicts is no edit of this app's.
+/// conflicts, under its own revision or the one the choice gave it, is no edit of
+/// this app's.
 BoxRecord? nextOwnEnd({
   required BoxRecord copied,
   required BoxRecord? end,
@@ -871,7 +878,7 @@ BoxRecord? nextOwnEnd({
   if (sameBoxVersion(from, to) || (end != null && sameBoxVersion(to, end))) return end;
   final known =
       sameBoxVersion(from, copied) || _derivedFrom(from, copied) || (end != null && sameBoxVersion(from, end));
-  final taken = from.conflicts.any((k) => k.node != null && _nodeIsVersion(k.node!, to));
+  final taken = from.conflicts.any((k) => k.node != null && _nodeHolds(k.node!, to));
   return known && !taken && directlyDescends(to, from) ? to : null;
 }
 
@@ -910,6 +917,12 @@ bool _nodeIsVersion(RawJson node, BoxRecord m) {
   } on FormatException {
     return false;
   }
+}
+
+/// Whether the recorded [node] has [m]'s content, whatever its revision.
+bool _nodeHolds(RawJson node, BoxRecord m) {
+  final b = readNode(node, fallbackId: m.id);
+  return b is BoxRecord && sameBoxContent(b, m);
 }
 
 /// [m]'s own recorded `conflicts` that [x] lacks, to be combined into [x]
@@ -1065,8 +1078,9 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
             continue;
           }
           final add = <BoxConflict>[];
-          final contentChanged = b is! BoxRecord || mn is! BoxRecord || !sameBoxVersion(b, mn);
-          if (contentChanged && !sameBoxVersion(xx, m) && !_derivedFrom(xx, m)) {
+          // By content: a settled conflict gives the box a revision of its own.
+          final contentChanged = b is! BoxRecord || mn is! BoxRecord || !sameBoxContent(b, mn);
+          if (contentChanged && !sameBoxContent(xx, m) && !_derivedFrom(xx, m)) {
             final node = m.withoutConflicts().toRaw();
             if (!xx.conflicts.any((c) => c.node == node)) {
               add.add(BoxConflict.other(node: node, at: at, device: m.device));
@@ -1249,7 +1263,8 @@ NotedPage settledInFile(NotedPage base, NotedPage mine, NotedPage theirs) {
         if (!had.any((k) => c.deleted ? k.deleted : k.node == c.node)) c,
     ];
     if (learned.isEmpty) continue;
-    final match = sameBoxVersion(t, m) || learned.any((c) => !c.deleted && _nodeIsVersion(c.node!, m));
+    // By content: a conflict settled offline gave [m] a revision of its own.
+    final match = sameBoxContent(t, m) || learned.any((c) => !c.deleted && _nodeIsVersion(c.node!, m));
     if (!match) continue;
     // The sealed keep rule: [mine]'s certified sealed record stays; the file's
     // other content is merged as a conflict by the replay, never written here.
