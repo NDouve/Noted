@@ -73,6 +73,7 @@ class PhotosBoxView extends StatefulWidget {
 
 class PhotosBoxViewState extends State<PhotosBoxView> {
   CanvasController? _canvas;
+  PageCanvasState? _canvasState;
   bool _inFocusView = false;
 
   /// There while the box is edited.
@@ -176,7 +177,8 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     // None in a preview.
-    final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    _canvasState = context.findAncestorStateOfType<PageCanvasState>();
+    final canvas = _canvasState?.controller;
     if (!identical(canvas, _canvas)) {
       _endActive();
       _endAdding();
@@ -517,12 +519,22 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     return null;
   }
 
+  // The canvas's Paste doesn't have its keys while a box is edited, so they are
+  // the box's: the files and pictures on the clipboard become its photos.
+  bool _pastes(KeyEvent event) {
+    final paste = _canvasState?.commands[CanvasCommands.paste];
+    if (_active == null || !_canAdd || paste == null || !paste.matches(event)) return false;
+    if (event is KeyDownEvent) unawaited(paste.run());
+    return true;
+  }
+
   // Whether [event] is left to the field that is opening.
   bool _isForOpening(KeyEvent event) => event is! KeyUpEvent && _active?.opening != null;
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     final active = _active;
     if (_isForOpening(event)) return KeyEventResult.ignored;
+    if (_pastes(event)) return KeyEventResult.handled;
     if (event.logicalKey == LogicalKeyboardKey.space) {
       final held = event is! KeyUpEvent;
       if (held != _spaceHeld) setState(() => _spaceHeld = held);
@@ -547,6 +559,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     if (active == null || _surface.hasPrimaryFocus || _isForOpening(event) || CanvasFocusHold.isInText(at)) {
       return KeyEventResult.ignored;
     }
+    if (_pastes(event)) return KeyEventResult.handled;
     return photosKeyBeside(
       active,
       event,
