@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 import 'draft_hook.dart';
 import 'flow_clock.dart';
 import 'flow_codec.dart';
+import 'flow_commands.dart' show newFlowBoxSize;
 import 'flow_export.dart';
 import 'flow_header.dart';
 import 'flow_list.dart';
@@ -83,22 +84,124 @@ const String flowArrangeFlowchartOnly = 'Open the Flowchart to arrange it';
 /// Commits [ops] to [box] as one undo step: through the page's controller
 /// with a [FlowEdit] when the box is on a page canvas, else through
 /// [BoxContext.commit]. Returns the new data, or the refusal.
-FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
+///
+/// The page can hold newer data than [data], the view's: sync replaces a box at
+/// once, and its view hears of it at the next frame. The change is then merged
+/// with it (0020), never written over it; what can't be merged is kept as a
+/// conflict of the box, and isn't an undo step.
+///
+/// Newer data this version can't read is never written: the change is refused,
+/// and [typed], the text the user typed for it (by default the titles in [ops]),
+/// goes to a new box below.
+FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops, {String? typed}) =>
+    _commitOn(context.findAncestorStateOfType<PageCanvasState>()?.controller, box, data, ops, typed: typed ?? _titlesIn(ops));
+
+FlowOpsResult _commitOn(CanvasController? c, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops, {required String typed}) {
+  if (c != null) {
+    final why = _leaveUnreadable(c, box.boxId, typed);
+    if (why != null) return why;
+  }
   final r = applyFlowOps(data, ops);
   if (r is! FlowOpsApplied) return r;
   // Every user commit runs the tracker's rules first; undo and redo don't (0204
   // refuses a step over an outside change).
   final why = flowTrackerUserRefusal(data, r.data);
   if (why != null) return FlowOpError(why);
-  final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
-  if (c != null) {
-    if (c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse)) == null) {
-      return const FlowOpError('This box can\'t be changed now.');
-    }
-  } else {
+  if (c == null) {
     box.commit(r.data);
+    return r;
   }
-  return r;
+  const refused = FlowOpError('This box can\'t be changed now.');
+  final record = _flowRecord(c, box.boxId);
+  if (record == null) return refused;
+  final now = _readFlow(c, record);
+  if (now == null) return refused;
+  if (now == data) return c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse)) == null ? refused : r;
+  // Stamped as the controller stamps an edit here.
+  final codec = c.modules.codecs.codecFor(record.typeId)!;
+  final time = c.deviceName == null ? null : DateTime.now().millisecondsSinceEpoch;
+  final base = commitBox(record, codec, data);
+  final mine = commitBox(base, codec, r.data, device: c.deviceName, at: time);
+  final basePage = c.page.replaceNode(base), minePage = c.page.replaceNode(mine);
+  final merged = mergePage(
+    basePage,
+    minePage,
+    c.page,
+    c.modules.codecs,
+    theirsTime: record.editedAt ?? time ?? DateTime.now().millisecondsSinceEpoch,
+    markLanded: false,
+  );
+  // A recorded version this build can't read stays (invariant 2).
+  if (mergeLosesRecord(base: basePage, mine: minePage, theirs: c.page, merged: merged.page) != null) return refused;
+  final both = _readFlow(c, merged.page.node(box.boxId)! as BoxRecord);
+  if (both == null) return refused;
+  if (!merged.conflictedIds.contains(box.boxId)) {
+    final again = applyFlowOps(now, ops);
+    if (again is FlowOpsApplied && again.data == both) {
+      return c.editBox(box.boxId, both, undo: FlowEdit(again.inverse)) == null ? refused : again;
+    }
+  }
+  c.applyExternal(merged.page, save: true);
+  return FlowOpsApplied(both, const []);
+}
+
+String _titlesIn(List<FlowOp> ops) => [
+  for (final o in ops)
+    if (o is FlowWireOp)
+      if (o.op == 'updateItem' ? o.args['fields'] : o.args case {'title': final String title} when title.isNotEmpty) title,
+].join('\n');
+
+// Sync brought a flow box this version can't read over the one [typed] was
+// typed in: that box stays as it is (invariant 2), and the text goes to a new
+// one below it. The refusal, or null when box [id] isn't such a box.
+FlowOpError? _leaveUnreadable(CanvasController c, String id, String typed) {
+  final box = _flowRecord(c, id);
+  if (box == null || _readFlow(c, box) != null) return null;
+  if (typed.trim().isEmpty) return const FlowOpError('This box can\'t be changed now.');
+  const codec = FlowCodec();
+  final data = FlowData.fromJson({
+    ...FlowData.empty().toJson(),
+    'items': [
+      {'id': newId(), 'title': typed},
+    ],
+  });
+  c.insertBox(
+    BoxRecord.create(
+      id: newId(),
+      typeId: codec.typeId,
+      dataVersion: codec.dataVersion,
+      bounds: Bounds(box.bounds.x, box.bounds.bottom + 16, newFlowBoxSize.width, newFlowBoxSize.height),
+      data: RawJson.encode(codec.encode(data)),
+      snapshotText: codec.snapshotText(data),
+      rev: newId(),
+      device: c.deviceName,
+    ),
+  );
+  return const FlowOpError('This box can\'t be changed now. What you typed is in a new box below it.');
+}
+
+// The flow box [id] as the page has it, or null when it can't be changed: gone,
+// sealed, of another type, or its type switched off or disallowed.
+BoxRecord? _flowRecord(CanvasController c, String id) => switch (c.page.node(id)) {
+  final BoxRecord box
+      when !c.readOnly &&
+          !box.isSealed &&
+          box.typeId == FlowCodec.id &&
+          c.modules.codecs.codecFor(box.typeId) != null &&
+          !c.disallowedTypes.contains(box.typeId) =>
+    box,
+  _ => null,
+};
+
+// The data of [box], or null when this build can't read it.
+FlowData? _readFlow(CanvasController c, BoxRecord box) {
+  final codec = c.modules.codecs.codecFor(box.typeId);
+  if (codec == null || box.dataVersion > codec.dataVersion) return null;
+  try {
+    return codec.decode(box.data?.decode(), box.dataVersion) as FlowData;
+  } on Object {
+    return null;
+  }
 }
 
 enum _DragKind { scroll, move, resizeStart, resizeEnd, link }
@@ -336,6 +439,65 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     _listenRecords();
   }
 
+  CanvasController? _canvas;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    if (identical(canvas, _canvas)) return;
+    _canvas?.removeListener(_canvasChanged);
+    _canvas = canvas?..addListener(_canvasChanged);
+  }
+
+  bool _checking = false;
+
+  // The page changed while a draft is open. The draft is looked at before the
+  // next frame gives the view the new data.
+  void _canvasChanged() {
+    if (_checking || !_canvas!.hasOpenEditorCommits) return;
+    if (_editing == null && _fcEditing == null && _view != FlowView.roadmap) return;
+    _checking = true;
+    scheduleMicrotask(_draftMeetsPage);
+  }
+
+  // Sync changed what the open draft is on, or took it away: the draft ends
+  // now, as a change of the data it was typed over, so both are kept. One on an
+  // item that is as it was stays open; the Roadmap's always ends.
+  void _draftMeetsPage() {
+    _checking = false;
+    final canvas = _canvas;
+    if (!mounted || canvas == null) return;
+    final record = _flowRecord(canvas, widget.box.boxId);
+    if (record == null) return;
+    final now = _readFlow(canvas, record);
+    if (now == _data) return;
+    bool same(String id, String? field) {
+      final item = now?.itemsById[id];
+      return item != null && flowJsonEquals(item.fields[field], _data.itemsById[id]?.fields[field]);
+    }
+
+    final cell = _editing, node = _fcEditing;
+    if (cell != null && same(cell.itemId, cell.column.field)) return;
+    if (cell == null && node != null && same(node, FlowColumn.title.field)) return;
+    commitDraft();
+  }
+
+  // Takes in what the page has now, for a change of the whole box's settings.
+  // False when that can't be changed or read here: it is never written over.
+  bool _catchUp() {
+    final canvas = _canvas;
+    if (canvas == null) return true;
+    final record = _flowRecord(canvas, widget.box.boxId);
+    final now = record == null ? null : _readFlow(canvas, record);
+    if (now == null) {
+      _notice('This box can\'t be changed now.');
+      return false;
+    }
+    if (now != _data) _data = now;
+    return true;
+  }
+
   @override
   void didUpdateWidget(FlowBoxView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -354,6 +516,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   void dispose() {
     _midnight?.cancel();
     _cooldown?.cancel();
+    _canvas?.removeListener(_canvasChanged);
     unhookDraft();
     _focus.removeListener(_focusChanged);
     _reviewAsked?.removeListener(_onReviewAsked);
@@ -411,9 +574,10 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   // Committing -----------------------------------------------------------
 
   /// Applies [ops] as one undo step. False (with a notice) when refused.
-  bool apply(List<FlowOp> ops) {
+  /// [typed] is the text the user typed for it (see [commitFlowOps]).
+  bool apply(List<FlowOp> ops, {String typed = ''}) {
     if (!widget.editable || ops.isEmpty) return false;
-    final why = _commit(ops);
+    final why = _commit(ops, typed: typed);
     if (why != null) {
       _notice(why);
       return false;
@@ -424,9 +588,10 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   void _notice(String text) => ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
 
   // Commits [ops]: null when done, else the reason (the tracker's rules ran).
-  String? _commit(List<FlowOp> ops) {
+  // A dialog that applies its own ops stays open with its text when refused.
+  String? _commit(List<FlowOp> ops, {String typed = ''}) {
     if (!widget.editable) return 'This box can\'t be changed.';
-    final r = commitFlowOps(context, widget.box, _data, ops);
+    final r = commitFlowOps(context, widget.box, _data, ops, typed: typed);
     if (r is FlowOpError) return r.message;
     _committed((r as FlowOpsApplied).data);
     return null;
@@ -660,7 +825,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   }
 
   void _setTop(Map<String, Object?> changes) {
-    if (!widget.editable) return;
+    if (!widget.editable || !_catchUp()) return;
     final next = _data.withTop(changes);
     widget.box.commit(next);
     setState(() => _data = next);
@@ -1042,14 +1207,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         if (mounted) return; // reactivated
         try {
           final op = cellEditOp(data, cell, text);
-          if (op == null) return;
-          final r = applyFlowOps(data, [op]);
-          if (r is! FlowOpsApplied || flowTrackerUserRefusal(data, r.data) != null) return;
-          if (canvas != null) {
-            canvas.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse));
-          } else {
-            box.commit(r.data);
-          }
+          if (op != null) _commitOn(canvas, box, data, [op], typed: text);
         } on FlowOpError {
           // A value the column can't take is dropped with the view.
         }
@@ -1064,9 +1222,11 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (commit) {
       try {
         final op = cellEditOp(_data, cell, _editor.text);
-        if (op != null) apply([op]);
+        if (op != null) apply([op], typed: _editor.text);
       } on FlowOpError catch (e) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(e.message)));
+        final canvas = _canvas;
+        final why = canvas == null ? null : _leaveUnreadable(canvas, widget.box.boxId, _editor.text);
+        _notice((why ?? e).message);
       }
     }
     setState(() => _editing = null);
@@ -1400,7 +1560,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   /// both directions. Auto to Manual writes every item's drawn position, so
   /// nothing jumps; Manual to Auto keeps the positions (ignored).
   void setLayoutMode(FlowLayoutMode mode) {
-    if (!widget.editable || mode == _data.layoutMode) return;
+    if (!widget.editable || !_catchUp() || mode == _data.layoutMode) return;
     if (mode == FlowLayoutMode.auto) {
       _setTop({'layout': mode.value});
     } else if (_tview.active) {
@@ -1520,7 +1680,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (commit && item != null && item.title != _fcEditor.text) {
       apply([
         FlowWireOp.updateItem(id, {'title': _fcEditor.text}),
-      ]);
+      ], typed: _fcEditor.text);
     }
     if (refocus) _focus.requestFocus();
   }
