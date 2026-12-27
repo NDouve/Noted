@@ -22776,6 +22776,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _usableAgain(path);
     _stewardCopiesListed(fresh); // rule 2: a counting copy is merged
     final changed = _recordBinderId(path, fresh.binder);
+    if (currentId case final id? when _loc[id] == path) _attachmentsFollow(id, path);
     _syncReadOnly();
     _rebuildTree();
     _syncWatchers();
@@ -26210,6 +26211,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _binders[path] = fresh;
     _stewardCopiesListed(fresh); // rule 2: a counting copy is merged
     final changed = _recordBinderId(path, fresh.binder);
+    if (currentId case final id? when _loc[id] == path) _attachmentsFollow(id, path);
     _syncReadOnly();
     _rebuildTree();
     _syncWatchers();
@@ -26283,6 +26285,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // Before the open page can be edited again: a file added then goes beside the
+  // page where it is now, not into the folder it was renamed from.
+  void _attachmentsFollow(String id, String loc) {
+    final made = _attachments;
+    if (made == null || made.pageFolder.path == _storeOf(loc).directory.path) return;
+    made.dispose();
+    _attachments = _makeAttachments(id, loc);
+  }
+
   // The open page was kept read-only while its folder was away: it is
   // writable again and merged with whatever its file holds now.
   //
@@ -26313,6 +26324,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             );
             _loc[id] = loc;
             _metas[id] = c.page.meta;
+            _attachmentsFollow(id, loc);
             _orphanLoc = null;
             _rebuildTree();
             await _blockOpen(loc, _key(path), downloading ? _downloadingWhy : await _whyUnreadable(path, id), id);
@@ -26324,6 +26336,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             // merged into it like any other change to the open page.
             _loc[id] = loc;
             _metas[id] = c.page.meta;
+            _attachmentsFollow(id, loc);
             _orphanLoc = null;
             _syncReadOnly();
             _rebuildTree();
@@ -26335,6 +26348,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       return (ran: false, theirs: null); // not in the folder any more
     }
+    _attachmentsFollow(id, loc);
     _orphanLoc = null;
     _syncReadOnly();
     try {

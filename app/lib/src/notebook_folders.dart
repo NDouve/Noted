@@ -1034,10 +1034,7 @@ extension NotebookFolders on Notebook {
       if (shown == null) {
         if (open != null) await _openAgainAt(open, to);
       } else if (identical(_current, shown)) {
-        if (_loc[open] == to) {
-          _attachments?.dispose();
-          _attachments = _makeAttachments(open!, to);
-        } else if (!(_binders[to]?.missing ?? false)) {
+        if (_loc[open] != to && !(_binders[to]?.missing ?? false)) {
           // The folder doesn't list it after all: as if it had been closed.
           _disposeCurrent();
           await _openAgainAt(open!, to);
