@@ -17798,15 +17798,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // An outside version of the open page is about to be merged into [c]. When it
   // disallows the type of a box that is allowed now, by its header or by the
-  // parent it names, what is typed in an open editor goes in the page first: the
-  // merge then sees it, and no editor reads or writes such a box after it (0020,
-  // 0166).
+  // parent it names, what is typed in an open editor of such a box goes in the
+  // page first: the merge then sees it, and no editor reads or writes the box
+  // after it (0020, 0166). A draft in any other box stays open.
   void _commitDraftsBefore(CanvasController c, NotedPage theirs) {
     if (!c.hasOpenEditorCommits) return;
     final now = _mergeCodecs(c.page.id, [c.page]), then = _mergeCodecs(c.page.id, [c.page, theirs]);
-    if (c.page.nodes.any((n) => n is BoxRecord && now.isEnabled(n.typeId) && !then.isEnabled(n.typeId))) {
-      c.commitOpenEditors();
-    }
+    c.commitOpenEditorsOf({
+      for (final n in c.page.nodes)
+        if (n is BoxRecord && now.isEnabled(n.typeId) && !then.isEnabled(n.typeId)) n.typeId,
+    });
   }
 
   // The codecs for a merge of page [id]'s [versions]: a type is off if the page

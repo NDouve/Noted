@@ -567,6 +567,99 @@ void main() {
     });
   }
 
+  for (final (name, moved) in [('itself', false), ('by the parent it is moved under', true)]) {
+    testWidgets('a flow title too long to take stays open when its page disallows the sheet beside it $name', (t) async {
+      t.view.physicalSize = const Size(1600, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      const codec = FlowCodec();
+      final sep = Platform.pathSeparator;
+      late Directory root;
+      late Notebook nb;
+      late AppSettings settings;
+      late File file;
+      late String page, box, sheet;
+      var parent = '';
+      await t.runAsync(() async {
+        root = await Directory.systemTemp.createTemp('noted_draft_flow');
+        final folder = await Directory('${root.path}${sep}Work').create();
+        settings = AppSettings(File('${root.path}${sep}settings.json'));
+        nb = Notebook(
+          PageStore(await Directory('${root.path}${sep}pages').create()),
+          buildModules(),
+          saveDelay: const Duration(minutes: 10),
+          bindersFile: File('${root.path}${sep}binders.json'),
+          recoveryDirectory: Directory('${root.path}${sep}recovery'),
+          backoffFirst: const Duration(minutes: 10),
+          settings: settings,
+        );
+        await nb.load();
+        await nb.addBinder(folder.path);
+        if (moved) {
+          parent = await nb.createPage(binderPath: nb.binders.single.path);
+          await nb.setBoxType(parent, SheetCodec.id, false);
+        }
+        page = await nb.createPage(binderPath: nb.binders.single.path);
+        file = File('${folder.path}$sep$page.canvas');
+        final flow = createBox(codec, const Bounds(20, 20, 1000, 400));
+        final other = createBox(const SheetCodec(), const Bounds(20, 440, 400, 200));
+        box = flow.id;
+        sheet = other.id;
+        final c = nb.current!..insertBox(flow)..insertBox(other);
+        final data = codec.decode((c.page.node(box)! as BoxRecord).data!.decode(), 1);
+        final r = applyFlowOps(data, [
+          FlowWireOp.addItem({'id': 'a', 'title': 'Design', 'start': '2026-12-01', 'end': '2026-12-05'}),
+        ]);
+        c.editBox(box, (r as FlowOpsApplied).data, undo: FlowEdit(r.inverse));
+        await nb.flush();
+      });
+      await t.pumpWidget(MaterialApp(home: Home(notebook: nb, settings: settings)));
+      final cell = find.byKey(const ValueKey('flow-cell-a-title'));
+      for (var i = 0; i < 100 && cell.evaluate().isEmpty; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+        await t.runAsync(() => realIoPause(10));
+      }
+      final at = t.getCenter(cell);
+      await t.tapAt(at);
+      await t.pump(const Duration(milliseconds: 50));
+      await t.tapAt(at);
+      await t.pump(const Duration(milliseconds: 400));
+      final typed = 'long ' * 101;
+      await t.enterText(find.byKey(flowCellEditorKey), typed);
+      final c = nb.current!;
+      expect(c.hasOpenEditorCommits, isTrue);
+      // A draft in the sheet, which goes in the page.
+      var inSheet = 0;
+      openDraft(c, () => inSheet++, boxId: sheet);
+      await t.runAsync(() async {
+        final before = readPage(file.readAsStringSync());
+        final meta = moved
+            ? PageMeta.tryRead(before.meta.fields.set('parentId', RawJson.encode(parent)))!
+            : before.meta.withBoxType(SheetCodec.id, false);
+        file.writeAsStringSync(writePage(before.withMeta(meta)));
+        await nb.checkFile(file.path);
+      });
+      expect(nb.disallowedBoxTypesFor(page), {SheetCodec.id});
+      expect(inSheet, 1);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(c.hasOpenEditorCommits, isTrue);
+      expect(t.widget<TextField>(find.byKey(flowCellEditorKey)).controller!.text, typed);
+      // Made shorter, it is taken.
+      await t.enterText(find.byKey(flowCellEditorKey), 'short');
+      c.commitOpenEditors();
+      expect(codec.decode((c.page.node(box)! as BoxRecord).data!.decode(), 1).itemsById['a']!.title, 'short');
+      await t.runAsync(nb.flush);
+      await t.pumpWidget(const SizedBox());
+      await settleNotebooks(tester: t, notebooks: [nb]);
+      await t.runAsync(() async {
+        nb.dispose();
+        settings.dispose();
+        await deleteTestFolder(root);
+      });
+    });
+  }
+
   testWidgets('Discard changes throws it away with the rest', (t) async {
     final w = TroubleWorld();
     late Notebook nb;

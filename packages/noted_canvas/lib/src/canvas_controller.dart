@@ -115,10 +115,7 @@ class CanvasController extends ChangeNotifier {
     }
     if (setEquals(_disallowed, value)) return;
     var next = value;
-    final stops = {
-      for (final id in _draftBoxes)
-        if (_page.node(id) case BoxRecord(:final typeId) when value.contains(typeId) && !_disallowed.contains(typeId)) id,
-    };
+    final stops = _draftBoxesOf(value.difference(_disallowed));
     if (stops.isNotEmpty) {
       // The box in Focus view, or one with an open editor, stops being
       // editable: what was typed in it goes in the page now, because [commit]
@@ -633,6 +630,12 @@ class CanvasController extends ChangeNotifier {
   // The box in Focus view and those with an open editor.
   Set<String> get _draftBoxes => {?_focusViewId, ..._editorCommits.values.nonNulls};
 
+  // The ones of a type in [types].
+  Set<String> _draftBoxesOf(Set<String> types) => {
+    for (final id in _draftBoxes)
+      if (_page.node(id) case BoxRecord(:final typeId) when types.contains(typeId)) id,
+  };
+
   /// Registers [commit] for [commitOpenEditors] (additive Box API member): a
   /// module calls it while one of its inline editors holds a draft that isn't
   /// in the page yet, and [removeEditorCommit] when the draft ends. [commit]
@@ -696,6 +699,11 @@ class CanvasController extends ChangeNotifier {
   /// keyboard page switch, a close, an exit), so a draft typed and not yet
   /// submitted isn't lost with the view.
   void commitOpenEditors() => _runCommits(List.of(_editorCommits.keys));
+
+  /// [commitOpenEditors] for the drafts in boxes of [types] only (host-only,
+  /// not the Box API): the notebook calls it before it merges a page that
+  /// disallows them. Any other draft stays open, as in [applyExternal].
+  void commitOpenEditorsOf(Set<String> types) => _commitEditorsOf(_draftBoxesOf(types));
 
   // The same for the editors of [boxes] only. One that didn't say which box it
   // is in may be in the one in Focus view.
@@ -1083,9 +1091,8 @@ class CanvasController extends ChangeNotifier {
     final disallowed = fileDisallowedBoxTypes([page.meta]).difference(fileDisallowedBoxTypes([_page.meta]));
     final gone = {
       for (final id in _draftBoxes)
-        if (_page.node(id) case final node?
-            when page.node(id) == null || (node is BoxRecord && disallowed.contains(node.typeId)))
-          id,
+        if (_page.node(id) != null && page.node(id) == null) id,
+      ..._draftBoxesOf(disallowed),
     };
     if (gone.isEmpty) return null;
     final before = _page;

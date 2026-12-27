@@ -151,6 +151,24 @@ void main() {
       expect((textOf('a'), textOf('o')), ('alpha', 'draft o'));
     });
 
+    test('is made for the types asked for only', () {
+      open();
+      c.commitOpenEditorsOf({other});
+      expect((textOf('a'), textOf('b'), textOf('o')), ('alpha', 'bravo', 'draft o'));
+    });
+
+    test('one that didn\'t say its box is made for the type of the one in Focus view only', () {
+      open(boxId: (_) => null);
+      c.commitOpenEditorsOf({type, other});
+      expect((textOf('a'), textOf('b'), textOf('o')), ('alpha', 'bravo', 'oscar'));
+      c.enterFocusView('a');
+      expect(c.focusViewId, 'a');
+      c.commitOpenEditorsOf({other});
+      expect(textOf('o'), 'oscar');
+      c.commitOpenEditorsOf({type});
+      expect(textOf('a'), 'draft a');
+    });
+
     test('is made before the page turns read-only, once, and nothing after', () {
       open();
       var told = 0;
