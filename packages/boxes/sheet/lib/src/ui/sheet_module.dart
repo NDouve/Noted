@@ -45,6 +45,46 @@ final class SheetModule extends BoxModule<SheetData> {
     _shown[boxId] = sheetId;
   }
 
+  // What each box on screen holds and the sheet it shows, by box id, read from
+  // its view.
+  final Map<String, (Object, (SheetData, String) Function())> _open = {};
+
+  // The same for a box whose view is gone, with the digest of what it held.
+  final Map<String, (int, String)> _gone = {};
+
+  /// Box [boxId] is on screen in [view]; [now] gives what it holds and the id
+  /// of the sheet it shows.
+  void opened(String boxId, Object view, (SheetData, String) Function() now) {
+    _open[boxId] = (view, now);
+    _gone.remove(boxId);
+  }
+
+  /// [view] of box [boxId] goes away; nothing if another one took its place.
+  void closed(String boxId, Object view) {
+    final (last, now) = _open[boxId] ?? (null, null);
+    if (now == null || !identical(last, view)) return;
+    _open.remove(boxId);
+    final (data, sheetId) = now();
+    if (data.sheets.length > 1) _gone[boxId] = (data.digest, sheetId);
+  }
+
+  // The place of the sheet to export of [data]. An export doesn't say its box,
+  // so it is found by what it holds: of boxes with equal data, the one that
+  // showed its sheet last.
+  int _exported(SheetData data) {
+    if (data.sheets.length == 1) return 0;
+    for (final id in {..._shown.keys.toList().reversed, ..._open.keys, ..._gone.keys}) {
+      final sheetId = switch ((_open[id], _gone[id])) {
+        ((_, final now), _) when now().$1 == data => now().$2,
+        (null, (final digest, final sheetId)) when digest == data.digest => sheetId,
+        _ => null,
+      };
+      final at = sheetId == null ? -1 : data.indexOf(sheetId);
+      if (at >= 0) return at;
+    }
+    return shownSheet(data);
+  }
+
   /// The place of the sheet box [boxId] shows, or else of the one of [data]
   /// shown last; the first when none was.
   int shownSheet(SheetData data, [String? boxId]) {
@@ -110,7 +150,7 @@ final class SheetModule extends BoxModule<SheetData> {
   /// the whole box.
   @override
   Future<ExportedFile?> export(SheetData data, ExportFormat format, ExportContext context) async {
-    final sheet = shownSheet(data);
+    final sheet = _exported(data);
     if (format == ExportFormat.png) {
       if (evaluateWindow(data, windowFormulas(data, sheet, context.size), clock: clock) == null) {
         throw const ExportRefused('The formulas take too many calculations, so there is no image.');
