@@ -193,7 +193,7 @@ abstract interface class PageFolderAttachmentStore implements VerifyingAttachmen
 }
 
 /// An [AttachmentStore] that knows a folder file's size without reading it (Box
-/// API 0.29). Optional: a module that must check a size before it reads treats
+/// API 0.32). Optional: a module that must check a size before it reads treats
 /// the files of a store without it as unavailable.
 abstract interface class SizedAttachmentStore implements AttachmentStore {
   /// The size in bytes of the folder file [AttachmentStore.read] would return
