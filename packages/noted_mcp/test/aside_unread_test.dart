@@ -14,7 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/exclusive_publish.dart'
-    show publishExclusive;
+    show publishExclusive, windowsPath;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'closed_test.dart' show codeOf, idWriter, token, writeStore;
@@ -29,6 +29,10 @@ class _HeldOnce implements File {
 
   @override
   String get path => _file.path;
+
+  // Asked for on Windows, by the move that puts the page back.
+  @override
+  File get absolute => _file.absolute;
 
   @override
   Future<Uint8List> readAsBytes() {
@@ -83,6 +87,11 @@ void main() {
         ? publishExclusive(tmp, target)
         : page(tmp, target),
   );
+
+  test('the held aside has a Windows path, so the page can be put back there', () async {
+    final aside = '${folder.path}/x-NOTED-MCP-1.canvas';
+    expect(await _asideHeld(() async => windowsPath(aside)), endsWith('x-NOTED-MCP-1.canvas'));
+  });
 
   for (final entry in ['e1', null]) {
     test(
@@ -185,5 +194,64 @@ void main() {
       PageReplace.unconfirmed,
     );
     expect(files().values, ['from sync']);
+  });
+
+  group('the page is held while it is put back (Windows)', () {
+    late File page;
+    late int tries;
+    setUp(() {
+      page = File('${folder.path}/x.canvas')..writeAsStringSync('old');
+      tries = 0;
+    });
+
+    // The write fails after the move aside, so the page is put back:
+    // [onTry] is asked at each try of that.
+    Future<PageReplace> replace(void Function(int attempt) onTry) {
+      final w = writerWith((tmp, target) {
+        onTry(++tries);
+        return publishExclusive(tmp, target);
+      });
+      w.beforePublish = () async => throw StateError('failed');
+      w.sharingRetryDelays = List.filled(4, Duration.zero);
+      w.sharingAsWindows = true;
+      return w.replacePage(page.path, expected: old, text: fresh);
+    }
+
+    Never held(int code) =>
+        throw FileSystemException('held', page.path, OSError('', code));
+
+    for (final code in [5, 32, 33]) {
+      test('errno $code that ends: the page is back, nothing was changed', () async {
+        final r = await replace((n) => n < 5 ? held(code) : null);
+        expect(files(), {'x.canvas': 'old'});
+        expect(r, PageReplace.refused);
+        expect(tries, 5);
+      });
+
+      test('errno $code that doesn\'t end: five tries, the answer leaves it open, the bytes stay', () async {
+        final r = await replace((_) => held(code));
+        expect(tries, 5);
+        expect(r, PageReplace.unconfirmed);
+        expect(files().keys.single, contains('-NOTED-MCP-'));
+        expect(files().values, ['old']);
+      });
+    }
+
+    test('a page that appears between two tries stays, and so does the aside: busy', () async {
+      final r = await replace((n) {
+        if (n == 1) held(32);
+        if (n == 2) page.writeAsStringSync('from sync');
+      });
+      expect(tries, 2);
+      expect(r, PageReplace.busy);
+      expect(page.readAsStringSync(), 'from sync');
+      expect(files().values, unorderedEquals(['old', 'from sync']));
+    });
+
+    // A regression guard (it passes without the change).
+    test('another error is not tried again', () async {
+      expect(await replace((_) => held(112)), PageReplace.unconfirmed);
+      expect(tries, 1);
+    });
   });
 }

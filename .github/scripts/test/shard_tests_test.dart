@@ -31,7 +31,7 @@ void main() {
       for (var i = 0; i < added; i++) 'test/a_new_${i}_test.dart',
       ...files,
     ];
-    for (final shards in [6, 8]) {
+    for (final shards in [7, 9]) {
       final split = [for (var s = 1; s <= shards; s++) shardOf(all, s, shards)];
       final what = '$added new files, $shards shards';
       final joined = [for (final s in split) ...s]..sort();

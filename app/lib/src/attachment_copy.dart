@@ -956,10 +956,15 @@ Future<File> writeAttachmentTemp(
 
   RandomAccessFile? out;
   StreamIterator<List<int>>? parts;
+  // The source, open and not read yet: nothing else would close it, also when
+  // its opening answers only after this has given up.
+  Stream<List<int>>? unread;
   try {
-    parts = StreamIterator(bytes != null ? Stream.value(bytes) : await step(_readStream(from!.path)));
+    final source = bytes != null ? Stream.value(bytes) : await step(_readStream(from!.path).then((s) => unread = s));
     attachmentBeforeCreateHook?.call(tmp.path);
     final o = await step(tmp.open(mode: FileMode.write).then((f) => out = f));
+    unread = null;
+    parts = StreamIterator(source);
     while (await step(parts.moveNext())) {
       if (stop()) throw FileSystemException('The copy was stopped', target);
       await step(o.writeFrom(parts.current));
@@ -984,6 +989,7 @@ Future<File> writeAttachmentTemp(
     unawaited(last.then<void>((_) async {
       try {
         await p?.cancel();
+        await unread?.listen(null).cancel(); // closes its file
         await out?.close();
       } on Object {
         // Closed already, or gone with its drive.

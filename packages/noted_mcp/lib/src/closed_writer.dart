@@ -101,7 +101,8 @@ final class ClosedWriter {
   Object? Function(String path)? stampOf;
 
   /// The waits between the tries of the move aside while another process holds
-  /// the page (a Windows sharing violation): five tries in all. A test seam.
+  /// the page (a Windows sharing violation), and of putting it back: five tries
+  /// in all. A test seam.
   List<Duration> sharingRetryDelays = const [
     Duration(milliseconds: 100),
     Duration(milliseconds: 200),
@@ -109,8 +110,8 @@ final class ClosedWriter {
     Duration(milliseconds: 800),
   ];
 
-  /// A test seam: true counts errno 32 and 33 as a sharing violation on any
-  /// platform. Null: the platform decides.
+  /// A test seam: true counts errno 32 and 33 (and 5, as the page is put back)
+  /// as a sharing violation on any platform. Null: the platform decides.
   bool? sharingAsWindows;
 
   /// Publishes a finished file at a path without replacing.
@@ -458,12 +459,22 @@ final class ClosedWriter {
 
   // Puts [aside] back as [file] without replacing anything. False if it could
   // not be (a file is at the path, or the move failed): the aside then stays
-  // beside the page as a conflict copy.
+  // beside the page as a conflict copy. Another process may hold it for a moment
+  // (a Windows sharing violation, or access denied): it is tried again, and the
+  // caller's hold stands meanwhile, as the page has changed.
   Future<bool> _putBack(File aside, File file) async {
-    try {
-      return await publish(aside, file.path);
-    } on Object {
-      return false;
+    for (var attempt = 1;; attempt++) {
+      try {
+        return await publish(aside, file.path);
+      } on FileSystemException catch (e) {
+        final held =
+            isSharingViolation(e, windows: sharingAsWindows) ||
+            ((sharingAsWindows ?? Platform.isWindows) && e.osError?.errorCode == 5);
+        if (!held || attempt > sharingRetryDelays.length) return false;
+        await Future<void>.delayed(sharingRetryDelays[attempt - 1]);
+      } on Object {
+        return false;
+      }
     }
   }
 

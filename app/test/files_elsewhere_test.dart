@@ -56,6 +56,28 @@ class _StuckRead extends TracingFile {
   }
 }
 
+// Whether this process has the file at [path] open: Windows then refuses to rename it.
+bool _isOpen(String path) {
+  if (Platform.isWindows) {
+    try {
+      File(path).renameSync('$path.free');
+      File('$path.free').renameSync(path);
+      return false;
+    } on FileSystemException {
+      return true;
+    }
+  }
+  if (!Platform.isLinux) return false;
+  final real = File(path).resolveSymbolicLinksSync();
+  return Directory('/proc/self/fd').listSync(followLinks: false).any((l) {
+    try {
+      return Link(l.path).targetSync() == real;
+    } on FileSystemException {
+      return false; // closed meanwhile
+    }
+  });
+}
+
 void main() {
   late TroubleWorld w;
   late Directory binder;
@@ -334,6 +356,26 @@ void main() {
     stuck.gate.complete();
     await until(() => leftovers().isEmpty, what: 'the temporary files to go');
     expect(fileIn(binder, id, picture).readAsBytesSync(), picture);
+    await until(() => !_isOpen(fileIn(w.pages, id, picture).path), what: 'the file that answered late to be closed');
+  });
+
+  test('a source is closed when the copy of it can not be begun', () async {
+    final from = File('${w.root.path}/from.bin')..writeAsBytesSync(picture);
+    attachmentBeforeCreateHook = (path) => throw FileSystemException('disk full', path);
+    final over = Completer<void>();
+    await expectLater(
+      writeAttachmentTemp(
+        '${w.root.path}/to.bin',
+        contentHash(picture),
+        from: from,
+        stall: const Duration(seconds: 5),
+        stop: () => false,
+        onOver: over.complete,
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+    await over.future;
+    expect(_isOpen(from.path), isFalse);
   });
 
   test('many files that stop being read hold up a folder check only once', () async {
@@ -355,6 +397,7 @@ void main() {
     await until(() => a.inFlightForTest == null, what: 'the check to end');
     await a.checkFolders();
     expect(more.every((b) => fileIn(binder, id, b).existsSync()), isTrue, reason: 'once they are read');
+    await until(() => ![picture, ...more].any((b) => _isOpen(fileIn(w.pages, id, b).path)), what: 'the files to be closed');
   });
 
   test('a publish that does not return holds up no save and no folder check, and may land late', () async {
