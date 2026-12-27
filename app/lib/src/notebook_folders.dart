@@ -1075,6 +1075,7 @@ extension NotebookFolders on Notebook {
       if (entries.any((e) => Notebook._key(e.folder) != Notebook._key(from) || _superseded.containsKey(e.gen) || _unadoptable.contains(e.gen))) {
         return null;
       }
+      if (entries.any((e) => _otherBinderOf(e) != null)) return null; // another binder's, which had the folder before
       if (rec.damagedAiWrites.any((d) => FolderReservations.within(d.folder, from) || FolderReservations.within(d.folder, to))) return null;
       if (copies.any((c) => Notebook._key(c.folder) != Notebook._key(to) || !entries.any((e) => _sameEdit(c, e)))) return null;
       final pages = {for (final e in entries) e.pageId};

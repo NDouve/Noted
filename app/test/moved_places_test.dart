@@ -89,13 +89,28 @@ void main() {
     late String work, job;
     setUp(() {
       work = '${root.path}/app/binders/Work';
-      job = '${root.path}/app/binders/Job';
+      // Not beside it, where Noted finds a renamed binder again by itself.
+      job = '${root.path}/far/away/Job';
+      Directory('${root.path}/far/away').createSync(recursive: true);
+    });
+
+    test('beside its old place it is found again, and the box is saved with nothing asked', () async {
+      final p = await renamed(work, job);
+      final beside = '${root.path}/app/binders/Job';
+      Directory(job).renameSync(beside);
+      final nb = await start();
+      await nb.checkFolders();
+      await nb.recoverNowForTest();
+      await nb.flush();
+      expect(nb.binders.single.path, isPath(beside));
+      expect(boxes(beside, p), 1);
+      expect((kept(), asked.length), (0, 0));
+      nb.dispose();
     });
 
     test('removing it asks, Cancel keeps it; in the new folder the box is saved', () async {
       final p = await renamed(work, job);
       var nb = await start();
-      expect(nb.binderMovedTo(nb.binders.single.path), [isPath(job)]);
       answer = false;
       await expectLater(nb.removeBinder(nb.binders.single.path), throwsA(isA<LeaveCancelled>()));
       expect(asked, [(UserQuestion.removeWithKeptChanges, '1')]);
@@ -121,8 +136,6 @@ void main() {
     });
 
     test('renamed to a place Noted does not look in: found by the binder id when it is opened', () async {
-      job = '${root.path}/far/away/Job';
-      Directory('${root.path}/far/away').createSync(recursive: true);
       final p = await renamed(work, job);
       final nb = await addedAgain(job);
       expect(boxes(job, p), 1);
@@ -131,8 +144,6 @@ void main() {
     });
 
     test('the same, with a restart before it is opened: the edits stay kept, and that is said', () async {
-      job = '${root.path}/far/away/Job';
-      Directory('${root.path}/far/away').createSync(recursive: true);
       final p = await renamed(work, job);
       var nb = await start();
       await nb.removeBinder(nb.binders.single.path);
@@ -150,7 +161,7 @@ void main() {
 
     test('its drive is taken out: a copy of the binder gets nothing', () async {
       final p = await renamed(work, job);
-      final far = '${root.path}/far';
+      final far = '${root.path}/farther';
       Directory(job).renameSync(far);
       Directory('${root.path}/app/binders').deleteSync();
       final nb = await start();
@@ -169,7 +180,7 @@ void main() {
       // Sync put the old folder back as well.
       Directory(work).createSync();
       File('$job/$p.canvas').copySync('$work/$p.canvas');
-      final far = '${root.path}/far';
+      final far = '${root.path}/farther';
       Directory(job).renameSync(far);
       final nb = await start();
       await nb.removeBinder(nb.binders.single.path);
@@ -198,9 +209,11 @@ void main() {
     );
     await nb.removeBinder(nb.binders.single.path);
     Directory(work).renameSync(far);
+    // Noted makes no new binder where edits are kept, so this one came with its file.
     Directory(work).createSync();
+    await expectLater(nb.addBinder(work), throwsA(isA<NotebookException>()));
+    File('$work/$binderFileName').writeAsStringSync(Binder.create(title: 'New one', color: binderPalette.first).write());
     await nb.addBinder(work);
-    await nb.updateBinder(nb.binders.single.path, title: 'New one');
     await nb.recoverNowForTest();
     expect(File('$work/$p.canvas').existsSync(), isFalse, reason: 'the other binder got the page');
     expect(kept(), 1);
@@ -221,6 +234,37 @@ void main() {
     expect(File('$work/$p.canvas').existsSync(), isFalse);
     expect(kept(), 0);
     expect(nb.recoveryDamaged, isEmpty);
+    nb.dispose();
+  });
+
+  test('nor when the other binder, with a page of the same id, is found again beside its folder', () async {
+    final work = '${root.path}/Work', far = '${root.path}/far/Work', beside = '${root.path}/Beside';
+    final nb = await start();
+    Directory(work).createSync();
+    await nb.addBinder(work);
+    final p = await nb.createPage(binderPath: nb.binders.single.path);
+    await nb.flush();
+    await nb.open(nb.tree.roots.first.id);
+    final page = readPage(File('$work/$p.canvas').readAsStringSync());
+    await nb.recoveryStoreForTest!.write(
+      folder: nb.binders.single.path,
+      page: page.withMeta(page.meta.withTitle('Typed in Work')),
+      baseText: writePage(page),
+      time: DateTime.utc(2026),
+    );
+    await nb.removeBinder(nb.binders.single.path);
+    Directory('${root.path}/far').createSync();
+    Directory(work).renameSync(far);
+    Directory(work).createSync();
+    File('$work/$binderFileName').writeAsStringSync(Binder.create(title: 'New one', color: binderPalette.first).write());
+    File('$far/$p.canvas').copySync('$work/$p.canvas');
+    await nb.addBinder(work);
+    Directory(work).renameSync(beside);
+    await nb.checkFolders();
+    await nb.recoverNowForTest();
+    await nb.flush();
+    expect(File('$beside/$p.canvas').readAsStringSync(), isNot(contains('Typed in Work')));
+    expect(kept(), 1);
     nb.dispose();
   });
 

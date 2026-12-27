@@ -34,6 +34,8 @@ void main() {
   }
 
   String at(String dir) => '${w.root.path}/$dir';
+  // Not beside the binders, where Noted finds a renamed one again by itself.
+  String away() => '${(Directory(at('drive'))..createSync()).path}/away';
 
   // Every file under the listed places, with its bytes.
   Map<String, List<int>> files(List<String> dirs) => {
@@ -192,11 +194,11 @@ void main() {
       then: () {
         own = put('f1', '$id.canvas', 'own');
         copy = put('pages', copyName, 'copy');
-        Directory(at('f1')).renameSync(at('away'));
+        Directory(at('f1')).renameSync(away());
       },
     );
     expect(nb.pageTitleOf(id), 'copy');
-    Directory(at('away')).renameSync(at('f1'));
+    Directory(away()).renameSync(at('f1'));
     await nb.checkFolders();
     shownFromOwn(nb, own, [copy]);
   });
@@ -436,7 +438,7 @@ void main() {
           if (two) second = put('pages', '$id-LAPTOP.canvas', 'second');
         }
 
-        void leave() => Directory(at('own')).renameSync(at('away'));
+        void leave() => Directory(at('own')).renameSync(away());
         final said = <String>[];
         w.onMake = (nb) => nb.attachmentNotices.listen(said.add);
         final nb = await restarted(
@@ -490,7 +492,7 @@ void main() {
 
         // Back while the copy is open: that stays, and nothing else is claimed.
         said.clear();
-        Directory(at('away')).renameSync(at('own'));
+        Directory(away()).renameSync(at('own'));
         await nb.checkFolders();
         await nb.checkFolders();
         expect(nb.currentId, id);
@@ -523,13 +525,13 @@ void main() {
         put('pages', copyName, 'copy');
       },
     );
-    Directory(at('f1')).renameSync(at('away'));
+    Directory(at('f1')).renameSync(away());
     // The watcher may name the file before the folder is seen to be gone.
     await nb.checkFile(own.path);
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), isNull);
-    File('${at('away')}/$id.canvas').deleteSync();
-    Directory(at('away')).renameSync(at('f1'));
+    File('${away()}/$id.canvas').deleteSync();
+    Directory(away()).renameSync(at('f1'));
     await nb.checkFolders();
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), 'copy');
@@ -557,7 +559,7 @@ void main() {
           await nb.open(nb.tree.roots.firstWhere((r) => r.id != id).id);
         }
         expect(nb.pageTitleOf(id), 'shown', reason: 'set-up');
-        Directory(at('f1')).renameSync(at('away'));
+        Directory(at('f1')).renameSync(away());
         if (gone) await nb.checkFile(shown.path);
         await nb.checkFolders();
         await nb.checkFolders();
@@ -617,7 +619,7 @@ void main() {
     own.writeAsStringSync('{"damaged');
     await nb.checkFile(own.path);
     expect(nb.otherVersion(row(nb, copy))!.title, 'own');
-    Directory(at('f1')).renameSync(at('away'));
+    Directory(at('f1')).renameSync(away());
     await nb.checkFolders();
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), isNull);
@@ -628,7 +630,7 @@ void main() {
     await nb.openOtherVersion(row(nb, copy));
     await nb.open(nb.tree.roots.firstWhere((r) => r.id != id).id);
     // Back, and still damaged: what the user opened stays.
-    Directory(at('away')).renameSync(at('f1'));
+    Directory(away()).renameSync(at('f1'));
     await nb.checkFolders();
     expect(nb.pageTitleOf(id), 'copy');
     own.writeAsStringSync(text('own'));

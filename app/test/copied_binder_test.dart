@@ -108,6 +108,10 @@ void main() {
     return nb;
   }
 
+  // Where [d] is while it is away: not beside its old place, where Noted finds a
+  // renamed binder again by itself.
+  String away(Directory d) => '${(Directory('${w.root.path}/drive')..createSync()).path}/${d.path.split(RegExp(r'[/\\]')).last}';
+
   NotedPage blank() => NotedPage.create(PageMeta.create(id: id, title: id, order: 5));
 
   Future<RecoveryEntry> keep(Notebook nb, Directory d, NotedPage page, NotedPage base, {RecoveryLanded? landed}) =>
@@ -142,7 +146,7 @@ void main() {
     w.crash(nb);
     // At the next start the first binder's folder is away (a drive that was taken
     // out), so the copy's page is listed. An edit there can't be saved.
-    b1.renameSync('${b1.path}-away');
+    b1.renameSync(away(b1));
     nb = await start();
     expect(nb.binderOfPage(id), b2.path, reason: 'set-up');
     w.storeFor(b2).failWith = accessDenied();
@@ -153,7 +157,7 @@ void main() {
     expect(await nb.prepareToExit(), isTrue);
     w.crash(nb);
     // The next day the drive is back, and the first binder's page is listed.
-    Directory('${b1.path}-away').renameSync(b1.path);
+    Directory(away(b1)).renameSync(b1.path);
     w.storeFor(b2).failWith = null;
     nb = await start();
     await tries(nb);
@@ -381,7 +385,7 @@ void main() {
     if (closed) await nb.removeBinder(b1.path);
     expect(await nb.prepareToExit(), isTrue);
     w.crash(nb);
-    if (!closed) b1.renameSync('${b1.path}-away');
+    if (!closed) b1.renameSync(away(b1));
     nb = await start(backoff: const Duration(hours: 1));
     await tries(nb);
     expect(nb.binderOfPage(id), b2.path, reason: 'set-up');
@@ -445,7 +449,7 @@ void main() {
   test('the folder comes back: the row says so, and the edits land once their page is the only one', () async {
     final (nb, row) = await firstAway(blank());
     await nb.openKept(row);
-    Directory('${b1.path}-away').renameSync(b1.path);
+    Directory(away(b1)).renameSync(b1.path);
     await nb.checkFolders();
     await tries(nb);
     expect(nb.recoveryProblems.join(), isNot(contains("isn't available")));
@@ -462,7 +466,7 @@ void main() {
     final page = blank();
     final nb = await both(page, backoff: const Duration(hours: 1));
     await keep(nb, b2, page.insertNode(words('of the copy')), page);
-    b2.renameSync('${b2.path}-away');
+    b2.renameSync(away(b2));
     for (final looked in [false, true]) {
       if (looked) await nb.checkFolders();
       await tries(nb);
@@ -475,7 +479,7 @@ void main() {
 
   test('the folder comes back with a page that is not downloaded, and is the only one: the row does not stay', () async {
     final (nb, _) = await firstAway(blank());
-    Directory('${b1.path}-away').renameSync(b1.path);
+    Directory(away(b1)).renameSync(b1.path);
     debugMarkDataless(pageIn(b1).path);
     await nb.checkFolders();
     await tries(nb);
@@ -593,7 +597,7 @@ void main() {
       expect(nb.disallowedBoxTypesFor(nb.currentId!), {FileCodec.id}, reason: 'own: $own');
       expect(nb.current!.disallowedTypes, contains(FileCodec.id), reason: 'own: $own');
       w.crash(nb);
-      for (final d in [Directory('${b1.path}-away'), b2, w.rec]) {
+      for (final d in [Directory(away(b1)), b2, w.rec]) {
         if (d.existsSync()) d.deleteSync(recursive: true);
       }
       w.settings.deleteSync();

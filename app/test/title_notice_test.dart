@@ -516,7 +516,8 @@ void main() {
       }
       String title() => readPage(File('${dir.path}$sep$a.canvas').readAsStringSync()).meta.title;
       final theirs = title();
-      final away = '${root.path}${sep}away';
+      // Not beside it, where Noted finds a renamed binder again by itself.
+      final away = '${(Directory('${root.path}${sep}drive')..createSync()).path}${sep}away';
       await shown(tester, () async {
         if (open) await nb.open(a);
         dir.renameSync(away);

@@ -22920,8 +22920,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     // Two folders can hold a page with one id (a copied binder folder). The edits
     // are of the page in the entry's folder: they never go into the listed one
-    // while that page is there, or may be.
-    switch (await _folderHolds(_storeOf(loc), loc, id)) {
+    // while that page is there, or may be. One that is out of the list is known to
+    // be gone ([_dropCarried]).
+    final listedToo = loc == _standalone || _folders.containsKey(loc) || _binders.containsKey(loc);
+    switch (listedToo ? await _folderHolds(_storeOf(loc), loc, id) : false) {
       case null:
         _waits();
         _saidApart.add(_entryKey(e));
