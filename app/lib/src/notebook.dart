@@ -18016,20 +18016,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Older generations in other slots go, each only while the one just written
     // is still there ([_deleteStoodFor]); one that can't be deleted is marked
     // landed (deleted, never merged, later).
-    var stands = true;
     for (final e in rec.entriesFor(folder, page.id)) {
       if (e.gen == written.gen) continue;
       if (!session.own.containsKey(e.gen) && !rec.isLanded(e.gen)) continue;
       if (e.ai != null && !done.contains(e.gen)) continue; // an AI-origin entry is never deleted by a keep
       if (_superseded.containsKey(e.gen)) continue; // only its guarded delete removes it
       if ((_landedText.containsKey(e.gen) || _unadoptable.contains(e.gen)) && !done.contains(e.gen)) continue; // a settle entry is kept
-      if (!await _deleteStoodFor(rec, tx, e, written.gen)) {
-        stands = false;
-        continue; // still this window's: the next keep replaces or deletes it
-      }
-      session.own.remove(e.gen);
+      // One that stays is still this window's: the next keep replaces or deletes it.
+      if (await _deleteStoodFor(rec, tx, e, written.gen)) session.own.remove(e.gen);
     }
-    if (!stands) return _keptCopyGone();
+    // Read again after the last delete, whatever that one needed.
+    if (!rec.holdsNow(written.gen)) return _keptCopyGone();
     session.newestWritten = seq;
     // A generation the write replaced is gone from the disk (a tmp left by an
     // earlier failed rename is older than this one and is deleted at the next
@@ -18137,13 +18134,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       replaceable: {for (final e in entries) if (!consumed.contains(e.gen)) e.gen},
       passOver: {...consumed, ...heldByCanvas},
     );
-    var stands = true;
     for (final e in entries) {
       if (e.gen == written.gen || e.file.path == written.file.path) continue;
       if (consumed.contains(e.gen) && !done.contains(e.gen)) continue;
-      if (!await _deleteStoodFor(rec, tx, e, written.gen)) stands = false;
+      await _deleteStoodFor(rec, tx, e, written.gen);
     }
-    if (!stands) return _keptCopyGone();
+    // Read again after the last delete, whatever that one needed.
+    if (!rec.holdsNow(written.gen)) return _keptCopyGone();
     return KeepOutcome(KeepKind.kept, gen: written.gen);
   }
 
@@ -18187,7 +18184,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return stands;
   }
 
-  // The outcome of a keep whose entry was removed or changed from outside before
+  // The outcome of a keep whose entry was removed or changed from outside while
   // the older ones were deleted: the edits are not known to be kept. The folder
   // is listed again before the next keep.
   KeepOutcome _keptCopyGone() {

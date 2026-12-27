@@ -1008,6 +1008,44 @@ void main() {
           expect(w.recFiles().single.readAsStringSync(), allOf(contains('added2'), contains('added3')), reason: 'one entry, with both');
         });
       }
+
+      void markDone(File f) => f.writeAsStringSync(
+        jsonEncode({...jsonDecode(f.readAsStringSync()) as Map<String, dynamic>, 'landed': const RecoveryLanded.done().toJson()}),
+      );
+
+      // A done entry needs no other one to go, but the keep still has to stand.
+      test('the open page, when the older one is done: quitting is refused', () async {
+        final nb = w.make();
+        await w.editedPage(nb);
+        w.storeFor(w.pages).failWith = accessDenied();
+        await nb.flush();
+        final first = w.recFiles().single;
+        markDone(first.renameSync(first.path.replaceFirst('.entry', '_dup2.entry')));
+        await nb.refreshRecoveryIndexForTest();
+        lostAtDelete(nb, first, 'removed');
+        nb.current!.createBoxAt(const Bounds(200, 200, 0, 0));
+        nb.questioner = (_, _) async => false;
+        expect(await nb.prepareToExit(), isFalse);
+        expect(w.recFiles(), isEmpty, reason: 'nothing on disk holds the edits');
+        expect(nb.trouble.kind, TroubleKind.recoveryFailing);
+      });
+
+      test('a closed page, when the older one is done', () async {
+        final nb = w.make();
+        final id = await w.editedPage(nb);
+        await nb.flush();
+        await nb.createPage();
+        final text = w.pageFile(id).readAsStringSync();
+        final base = readPage(text);
+        final s = RecoveryStore(w.rec);
+        final first = await s.write(folder: w.pages.path, page: base, baseText: text, time: DateTime.now());
+        markDone(first.file.renameSync(first.file.path.replaceFirst('.entry', '_dup2.entry')));
+        await nb.refreshRecoveryIndexForTest();
+        lostAtDelete(nb, first.file, 'removed');
+        final out = await nb.keepClosedForTest(base.withMeta(base.meta.withTitle('Kept')), base, w.pages.path);
+        expect(w.recFiles(), isEmpty);
+        expect(out.safe, isFalse, reason: 'nothing holds the writer\'s edits');
+      });
     });
 
     test('quit: a landed entry whose done mark could not be written is left unmarked, so the notice warns', () async {
