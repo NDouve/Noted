@@ -298,8 +298,24 @@ final class _Replaced extends PageChange {
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final current = page.node(before.id);
     if (current == null) return null;
+    // A box sealed since: it stays, and the step is dropped. Not when the sealed
+    // version was chosen in a conflict: [before] still records it.
+    if (_unseals(before, current)) return null;
     return (page.replaceNode(_again(before, current)), PageChange.replaced(current));
   }
+}
+
+// Whether putting [before] back over the sealed [current] would lose the seal: it
+// isn't sealed, and doesn't record the sealed version.
+bool _unseals(CanvasNode before, CanvasNode current) {
+  if (current is! BoxRecord || !current.isSealed) return false;
+  if (before is! BoxRecord) return true;
+  bool holds(BoxConflict c) {
+    final node = c.node == null ? null : readNode(c.node!, fallbackId: current.id);
+    return node is BoxRecord && sameBoxVersion(node, current);
+  }
+
+  return !before.isSealed && !before.conflicts.any(holds);
 }
 
 // [before] as a step puts it back over [current]: a new revision made from

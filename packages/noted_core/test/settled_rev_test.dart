@@ -110,6 +110,96 @@ void main() {
     });
   });
 
+  // The seal certifies the revision, so none of these may give a sealed box
+  // another one.
+  group('a sealed box keeps its revision, its content and its seal', () {
+    void intact(BoxRecord b, BoxRecord sealed) {
+      expect(b.isCertifiedSeal, isTrue);
+      expect(b.noted['seal'], sealed.noted['seal']);
+      expect(sameBoxVersion(b, sealed), isTrue);
+      expect(b.baseRev, sealed.baseRev);
+    }
+
+    test('settled: kept, chosen, or beside a copy', () {
+      final sealed = _sealed(x);
+      for (final settled in [
+        keepMine(pageOf([over(sealed, y)]), 'b'),
+        placeBoth(pageOf([over(sealed, y)]), 'b'),
+        keepOther(pageOf([over(y, sealed)]), 'b'),
+      ]) {
+        intact(boxOf(settled), sealed);
+      }
+    });
+
+    test('undone and redone, also when it was the version chosen', () {
+      final sealed = _sealed(x);
+      final open = pageOf([over(y, sealed)]);
+      final h = PageHistory()..record(PageChange.replaced(boxOf(open)));
+      final undone = h.undo(keepOther(open, 'b'), CodecRegistry()).page!;
+      expect(texts(undone), texts(open));
+      intact(readNode(boxOf(undone).conflicts.single.node!, fallbackId: 'b') as BoxRecord, sealed);
+      intact(boxOf(h.redo(undone, CodecRegistry()).page!), sealed);
+    });
+
+    test('a step from before the box was sealed is dropped: it stays sealed', () {
+      final sealed = _sealed(y);
+      final h = PageHistory()..record(PageChange.replaced(x));
+      expect(h.undo(pageOf([sealed]), CodecRegistry()).page, isNull);
+      expect(h.canUndo, isFalse);
+      expect(h.canRedo, isFalse);
+    });
+
+    test('put back by a step: no settings grafted into it', () {
+      final codecs = CodecRegistry()..register(const _Set());
+      final now = BoxRecord.create(
+        id: 'b',
+        typeId: 'x.set',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 1, 1),
+        data: RawJson.encode({'t': 'new', 's': 'revoked'}),
+        snapshotText: 'new',
+        rev: 'r2',
+      );
+      final sealed = _sealed(
+        now.withContent(data: RawJson.encode({'t': 'old', 's': 'code'}), dataVersion: 1, snapshotText: 'old', newRev: 'r3'),
+      );
+      final h = PageHistory(settings: CodecBoxSettingsGraft(codecs))..record(PageChange.replaced(sealed));
+      expect(boxOf(h.undo(pageOf([now]), codecs).page!).toRaw(), sealed.toRaw());
+    });
+
+    test('merged: with an edit, a layout or other stamps on the other side', () {
+      final codecs = CodecRegistry()..register(const ParagraphCodec());
+      final base = para(['0'], type: 'x.para', rev: 'r0', at: 1);
+      final sealed = _sealed(edited(base, ['0', 's'], rev: 's', at: 2));
+      for (final (name, there) in [
+        ('an edit', edited(base, ['0', 't'], rev: 't', at: 3)),
+        ('an edit of the sealed box', edited(edited(base, ['0', 's'], rev: 's', at: 2), ['0', 's', 't'], rev: 't', at: 3)),
+        ('a layout', base.withLayoutChange(RawJson.parse('{"col":0,"span":4,"order":"a"}'), newRev: 'l')),
+        ('later stamps', edited(base.withLayoutRestored(null, rev: 'q', baseRev: null), ['0', 's'], rev: 's', at: 9)),
+      ]) {
+        for (final b in [base, sealed]) {
+          for (final (m, t) in [(sealed, there), (there, sealed)]) {
+            final merged = mergePage(pageOf([b]), pageOf([m]), pageOf([t]), codecs, theirsTime: 9);
+            final r = boxOf(merged.page);
+            expect(r.isCertifiedSeal, isTrue, reason: name);
+            expect(linesOf(r), ['0', 's'], reason: name);
+            expect((r.rev, r.baseRev, r.editedAt), ('s', 'r0', 2), reason: name);
+          }
+        }
+      }
+    });
+
+    test('merged with a new layout, neither side having changed the content', () {
+      final base = para(['0'], rev: 'r0', at: 1);
+      final sealed = _sealed(base.withLayoutRestored(null, rev: 's', baseRev: 'r0'));
+      final moved = base.withLayoutChange(RawJson.parse('{"col":0,"span":4,"order":"a"}'), newRev: 'l');
+      for (final (m, t) in [(sealed, moved), (moved, sealed)]) {
+        final r = boxOf(mergePage(pageOf([base]), pageOf([m]), pageOf([t]), CodecRegistry(), theirsTime: 9).page);
+        intact(r, sealed);
+      }
+    });
+  });
+
   group('the same content under two revisions is one version', () {
     final chosen = keepOther(page, 'b'); // shows y, under a revision of its own
     final copy = pageOf([y]);

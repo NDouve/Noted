@@ -279,9 +279,17 @@ void main() {
       c = controller([conflicted]);
       final conflictedBytes = bytes(c);
       c.resolveKeepTheirs(other.id);
+      final chosen = c.page.node(other.id)! as BoxRecord;
       c.disallowedTypes = _offSet;
       expect(c.canUndo, isTrue);
       c.undo();
+      // The same bytes, but for a revision made from the one it replaces.
+      final back = c.page.node(other.id)! as BoxRecord;
+      expect(back.baseRev, chosen.rev);
+      c.applyExternal(
+        c.page.replaceNode(back.withLayoutRestored(back.rawLayout, rev: conflicted.rev, baseRev: conflicted.baseRev)),
+        save: false,
+      );
       expect(bytes(c), conflictedBytes);
       expect(_Counts.decodes, 0);
     });

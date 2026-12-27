@@ -113,7 +113,8 @@ void main() {
       c.resolveKeepMine('a');
       final n = c.page.node('a')! as BoxRecord;
       expect(n.isConflicted, isFalse);
-      expect(n.toRaw(), mine.toRaw());
+      expect(n.rev, isNot(mine.rev), reason: 'a revision of its own');
+      expect(n.toRaw(), mine.withLayoutRestored(mine.rawLayout, rev: n.rev, baseRev: mine.rev).toRaw());
       c.undo();
       expect((c.page.node('a')! as BoxRecord).isConflicted, isTrue);
       c.redo();
