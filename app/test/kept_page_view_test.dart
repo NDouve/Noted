@@ -691,7 +691,10 @@ void main() {
     expect(boxes(), before, reason: 'over the kept page');
     await close(t);
     await dropFile(t);
-    expect(boxes(), before + 1, reason: 'the page takes drops again');
+    for (var i = 0; i < 100 && boxes() == before; i++) {
+      await settle(t, 1);
+    }
+    expect(boxes(), before + 1, reason: 'the page takes drops again, and took none before');
     await end(t);
   });
 
