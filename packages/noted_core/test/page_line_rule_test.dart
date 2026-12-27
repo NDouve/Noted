@@ -453,6 +453,24 @@ void main() {
       ]);
     });
 
+    test('text that the encrypted version was not made from, with a new layout: shown, the encrypted one recorded', () {
+      final other = para(['other'], rev: 'o1', at: 2 * minute);
+      a
+        ..put(a.box().withConflict(BoxConflict.other(node: other.toRaw(), at: 3)))
+        ..save();
+      final secret = a.box().withoutConflicts();
+      a.take(pageOf([cipher.withLayoutRestored(null, rev: 'k1', baseRev: 'o1')]));
+      expect(texts(a.page), [
+        ['ciphertext'],
+      ], reason: 'control');
+      final layout = RawJson.parse('{"col":0,"span":4,"order":"a"}');
+      a.take(pageOf([secret.withLayoutChange(layout, newRev: 'l')]));
+      expect(texts(a.page), [
+        ['0', 'secret'],
+        ['ciphertext'],
+      ]);
+    });
+
     test('made plain again elsewhere: taken, with no conflict', () {
       a
         ..put(cipher.withLayoutRestored(null, rev: 'k1', baseRev: a.box().rev))
@@ -691,6 +709,31 @@ void main() {
       a.take(b.saved('new', id: 'c'));
       expect(a.page.node('d'), isNull);
     });
+  });
+
+  test('an earlier version back in a box deleted here and not saved: the newer one is still the newer', () {
+    final a = Device(pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'c', rev: 'c0', at: 0)]));
+    final older = a.save(), newer = a.saved('1');
+    a.page = a.page.removeNode('b');
+    a.take(older);
+    expect(texts(a.page).first, ['0'], reason: 'control');
+    a.save();
+    a.take(newer);
+    expect(texts(a.page).first, ['0', '1']);
+  });
+
+  test('an earlier version shown again by a file: a version made from it is the newer one here too', () {
+    final first = pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'c', rev: 'c0', at: 0)]);
+    final a = Device(first)..save(), b = Device(first, name: 'B')..save();
+    final earlier = a.saved('1');
+    b.take(earlier);
+    final typed = a.saved('2');
+    a.put(a.box().withConflict(BoxConflict.other(node: boxOf(earlier).toRaw(), at: 5)));
+    a.save();
+    a.take(b.saved('y', id: 'c'));
+    expect(texts(a.page).first, ['0', '1'], reason: 'control');
+    a.take(b.file.replaceNode(boxOf(typed)));
+    expect(texts(a.page).first, ['0', '1', '2']);
   });
 
   group('choices made without knowing of each other, or of all here', () {

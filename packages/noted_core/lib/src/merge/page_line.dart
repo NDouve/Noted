@@ -196,6 +196,7 @@ final class PageLine {
           x.apart = true;
         }
       }
+      if (!(v.node?.isSealed ?? false)) line.forgetMadeFrom(v);
       line.newest(v);
     } else {
       _lines[id] = _Line(v);
@@ -444,7 +445,9 @@ final class PageLine {
 
   /// The open page was saved as [page] over [base], its file before (null: none).
   /// What is on screen always comes from the newest version here. Returns what
-  /// [took] does.
+  /// [took] does. A save that gave no answer is told here as well: it may have
+  /// landed, and a file that comes back with it, or without it, is merged as from
+  /// this device then ([mergeBaseInDoubt] stays the base of [merge]).
   bool saved(NotedPage? base, NotedPage page, {required int at}) {
     final held = _held([?_newest]);
     var forgot = false;
@@ -478,6 +481,9 @@ final class PageLine {
     }
     final now = line.now;
     if (now != null && !still.contains(now.key)) line.join(now, at);
+    // An earlier version back on screen, after the newest one was deleted there. A
+    // choice has a revision of its own, but for a sealed box.
+    if (!n.isSealed) line.forgetMadeFrom(v);
     line.newest(v);
     return false;
   }
@@ -854,7 +860,10 @@ final class PageLine {
         for (final x in r.conflicts)
           if (!isPlain(x)) x,
       ];
-      return isNews ? _record(_placedAs(plain, r).withConflicts(others), [cipher], at) : r.withConflicts(others);
+      // Known text comes before the encrypted version, unless it was replaced by one
+      // that isn't made from it: then only the version itself does, in an older file.
+      final isApart = line.find(p.key) == null && line.past.any((x) => x.hash == p.hash && x.apart);
+      return isNews || isApart ? _record(_placedAs(plain, r).withConflicts(others), [cipher], at) : r.withConflicts(others);
     }
     final takesIt = sameBoxContent(r, plain) && identical(plain, t) && isNews;
     return takesIt && !p.isFrom(c) ? _record(r, [cipher], at) : r;
@@ -1086,6 +1095,19 @@ final class _Line {
     past
       ..removeWhere((x) => x.key == v.key)
       ..add(_Version(v.rev, v.hash, v.ancestor, v.editedAt, v.node?.withoutConflicts(), at));
+  }
+
+  // [v], an earlier one here, is the newest again: those made from it don't come
+  // before it, or two devices would each take the other's for an older one.
+  void forgetMadeFrom(_Version v) {
+    final i = past.indexWhere((x) => x.key == v.key);
+    if (i < 0) return;
+    final made = [v];
+    for (final x in past.sublist(i + 1)) {
+      if (!made.any(x.isFrom)) continue;
+      made.add(x);
+      past.remove(x);
+    }
   }
 
   void newest(_Version v) {
