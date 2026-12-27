@@ -165,6 +165,7 @@ class VersionsDevice {
     );
     nb.now = time.now;
     nb.versionsTimer = time.timer;
+    nb.versionsClock = () => time.ms;
     nb.attachmentNotices.listen(notices.add);
     await nb.load();
     await settle();

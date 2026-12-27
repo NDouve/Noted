@@ -220,14 +220,31 @@ void main() {
     await again();
     expect(files(), hasLength(2));
     clock += 11 * _day;
+    save('now', id: 'r');
     await again();
-    expect(files(), hasLength(1), reason: 'q was last saved 31 days ago');
+    expect(files(), hasLength(2), reason: 'q was last saved 31 days ago');
     expect(onDisk(), allOf(isNot(contains('one')), contains('two'), contains('three')));
     clock += 20 * _day;
-    save('now', id: 'r');
+    save('now', id: 's');
     await store.flush();
     expect(store.knows('/notes', 'p'), isFalse, reason: 'checked at each write too');
-    expect(files(), hasLength(1));
+    expect(files(), hasLength(2), reason: 'r and s');
+  });
+
+  test('a clock far ahead at a start takes nothing while nothing is saved by it', () async {
+    await store.start();
+    save('one');
+    save('two');
+    await store.flush();
+    final right = clock;
+    clock += 400 * _day;
+    await again();
+    await again();
+    expect(onDisk(), allOf(contains('one'), contains('two')));
+    clock = right;
+    await again();
+    expect(store.knows('/notes', 'p'), isTrue);
+    expect(onDisk(), allOf(contains('one'), contains('two')));
   });
 
   test('over 50 MB the page not saved for longest goes first; a page over 10 MB is in memory only', () async {
@@ -383,6 +400,7 @@ void main() {
     expect(f.existsSync(), isTrue);
     expect(damaged.existsSync(), isFalse);
     clock += 2 * _day;
+    save('now');
     await again();
     expect(f.existsSync(), isFalse);
   });

@@ -249,6 +249,9 @@ void main() {
     await d.quit();
     d.time.ms += const Duration(days: 31).inMilliseconds;
     await d.start();
+    await d.nb.createPage(); // the first save since
+    await d.settle();
+    await d.restart();
     await d.arrives(old);
     await d.pass(_minute);
     expect(d.file.readAsStringSync(), old);

@@ -2082,6 +2082,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   Timer Function(Duration, void Function()) versionsTimer = Timer.new;
 
+  /// Test seam: what the waits of older versions are measured by, in ms. Never set
+  /// back or ahead, as [now] can be.
+  @visibleForTesting
+  int Function() versionsClock = () => _uptime.elapsedMilliseconds;
+  static final Stopwatch _uptime = Stopwatch()..start();
+
   /// Test seam: the repairs that wait run now.
   @visibleForTesting
   Future<void> repairVersionsForTest() => _versions.runAllForTest();
@@ -28847,6 +28853,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool _mergeOpen(NotedPage theirs, String text, int time) {
     final c = _current!;
     if (theirs.id != c.page.id) return false;
+    if (c.readOnly && _leaving == 0) _versions.purge(theirs);
     if (mergeOpenFailsForTest?.call() ?? false) return false;
     assert(_base != null || _preview != null, 'an editable page has a base');
     // What a save of this session sent and is not known to have landed. The file
@@ -28919,6 +28926,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return false;
     }
     if (shut) _versions.tookReadOnly();
+    if (byLine == null) _versions.tookUntold(theirs);
     final now = byLine == null || _versions.took(_loc[merged.id]!, byLine);
     if (inDoubt) _tellGaveWay(before, c.page, theirs, merged);
     // Edits kept from the save in doubt go with the next landed save: without
@@ -30145,7 +30153,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!_disposed) await _retryOwed(); // what an Undo could not put back (in this session)
     if (!_disposed) await _scanAside(); // kept attachments of listed pages
     if (!_disposed) await _checkUnfinished();
-    if (!_disposed) await _versions.check();
+    if (!_disposed) _versions.checkSoon();
   }
 
   // Whether the checked binder [b], disabled for want of its file, is to be read

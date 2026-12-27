@@ -5,9 +5,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show compute, debugPrint;
 import 'package:noted_core/noted_core.dart';
 
 import 'device_storage.dart';
@@ -60,6 +60,14 @@ class KeptVersions {
   final Map<String, _Record> _records = {}; // in memory, by file name without its ending
   final Map<String, _OnDisk> _files = {}; // by the same name
   final Set<String> _mustGo = {}; // paths of files that must not stay and could not be deleted
+
+  // Folders that got another name (null: that are gone) before the files were
+  // listed, as they are stored: what is found under the old one goes with it.
+  final List<({String from, String? to})> _early = [];
+
+  // The last job that changes each file, by name: only a read of that file waits.
+  final Map<String, Future<void>> _changes = {};
+  final Set<Future<void>> _reads = {};
   bool _listed = false;
   bool _disposed = false;
   int _jobs = 0;
@@ -78,14 +86,19 @@ class KeptVersions {
   // What is known.
 
   /// Lists the files: what is past its limit goes, and so do temporary files a
-  /// stop left, which may hold what must not stay.
+  /// stop left, which may hold what must not stay. Nothing until this process may
+  /// use them: called again then.
   Future<void> start() => _stores && !_listed ? _run(_list) : Future<void>.value();
 
-  /// The ids of the pages something is known of.
-  Set<String> get ids => {
+  /// Whether the files are listed, so [pages] has all.
+  bool get listed => _listed;
+
+  /// The pages something is known of, and their folders.
+  Set<({String folder, String id})> get pages => {
     for (final r in _records.values)
-      if (r.line?.newest != null) r.id,
-    for (final f in _files.values) ?f.id,
+      if (r.line?.newest != null) (folder: resolveStoredPath(r.folder), id: r.id),
+    for (final f in _files.values)
+      if (f.folder case final folder?) (folder: resolveStoredPath(folder), id: f.id!),
   };
 
   /// Whether something is known of the page [id] in [folder].
@@ -116,14 +129,15 @@ class KeptVersions {
   /// The line of the page when it is in memory, as for a page that is [pin]ned.
   PageLine? line(String folder, String id) => _records[_nameOf(folder, id)]?.line;
 
-  /// The line of a [pin]ned page, read if need be; null when the page ended
-  /// meanwhile.
+  /// The line of a [pin]ned page, read if need be, before what waits for other
+  /// files; null when the page ended meanwhile, or when its file can't be read now:
+  /// that is tried again, and what is [tell]d waits for it.
   FutureOr<PageLine?> read(String folder, String id) {
     final r = _record(folder, id);
     if (r.line case final line?) return line;
     final c = Completer<PageLine?>();
     r.readers.add(c);
-    _load(r);
+    _load(r, again: true);
     return c.future;
   }
 
@@ -151,13 +165,19 @@ class KeptVersions {
   /// forgotten that must not stay in the file either (it is then written at
   /// once). [own]: whether the newest text is this device's now; null: as it was.
   /// Never throws and never waits.
-  void tell(String folder, String id, bool Function(PageLine line) change, {bool? own}) {
+  void tell(String folder, String id, bool Function(PageLine line) change, {bool? own}) =>
+      replace(folder, id, (line) => (change(line), line), own: own);
+
+  /// As [tell], for a change that gives another line in place of this one.
+  void replace(String folder, String id, (bool, PageLine) Function(PageLine line) change, {bool? own}) {
     final r = _record(folder, id);
     void run(PageLine line) {
       final before = line.newest;
       var must = false;
       try {
-        must = change(line);
+        final (forgot, next) = change(line);
+        must = forgot;
+        r.line = next;
       } on Object catch (e) {
         // Nothing is known then, on disk neither.
         debugPrint('Keeping the older versions of page $id failed: ${e.runtimeType}');
@@ -200,21 +220,29 @@ class KeptVersions {
       ..name = next
       ..dirty = true;
     _records[next] = r;
-    if (!_stores) return;
+    if (r.line != null) _writeMoved(r); // else once it is read
+  }
+
+  // [r] has another name than the file it was read from ([_Record.source]), which
+  // goes once the new one is written.
+  void _writeMoved(_Record r) {
+    final name = r.name;
+    if (!_stores) {
+      r.source = name;
+      return;
+    }
     unawaited(
       _run(() async {
-        if (identical(_records[next], r) && r.line?.newest != null) {
-          r.dirty = true;
-          await _write(r);
-        }
-        await _deleteFile(name);
+        if (!identical(_records[name], r) || r.source == name) return;
+        await _write(r);
         _rest(r);
-      }),
+      }, of: [r.source, name]),
     );
   }
 
   /// [move]s every page of the folder [from] to [to]: the folder has another name.
   void moveFolder(String from, String to) {
+    if (_stores && !_listed) _early.add((from: _stored(from), to: _stored(to)));
     for (final id in _idsIn(from)) {
       move(from, to, id);
     }
@@ -234,10 +262,12 @@ class KeptVersions {
       }
     }
     if (r != null || _files.containsKey(name) || !_listed) _dropFile(name);
+    if (r != null && r.source != name) _dropFile(r.source);
   }
 
   /// Forgets every page of [folder]: Noted doesn't list it any more.
   void endFolder(String folder) {
+    if (_stores && !_listed) _early.add((from: _stored(folder), to: null));
     for (final id in _idsIn(folder)) {
       end(folder, id);
     }
@@ -260,6 +290,10 @@ class KeptVersions {
   Future<void> flush() async {
     _writeAll();
     await _queue;
+    for (final r in _records.values.toList()) {
+      if (r.line == null && r.waiting.isNotEmpty) _load(r, again: true);
+    }
+    await Future.wait(_reads.toList());
     _writeAll(); // what was told while it was read
     await _queue;
   }
@@ -303,7 +337,7 @@ class KeptVersions {
         await _write(r);
         await _clean();
         _rest(r);
-      }),
+      }, of: [r.name]),
     );
   }
 
@@ -317,19 +351,34 @@ class KeptVersions {
       ..dirty = false
       ..must = false
       ..wroteAt = now();
-    if (json == null) return;
+    final source = r.source;
+    // The file it had before a move.
+    Future<void> dropSource() async {
+      if (source == name) return;
+      await _deleteFile(source);
+      if (r.source == source) r.source = name;
+    }
+
+    if (json == null) return dropSource();
     final text = writePage(line.newest!);
-    if (r.large = text.length > pageLimit) return _deleteFile(name);
-    final file = _OnDisk(r.folder, r.id, line.savedAt, hashOf(text), r.own, _oldestIn(json));
+    if (r.large = text.length > pageLimit) {
+      await dropSource();
+      return _deleteFile(name);
+    }
+    final file = _OnDisk(r.folder, r.id, line.savedAt, null, r.own, _oldestIn(json));
     r.writing = true;
     try {
-      await _put(name, file, json);
+      await _put(name, file, json, text);
       if (identical(_records[name], r)) _files[name] = file;
+      await dropSource();
     } on Object catch (e) {
       debugPrint('Writing the older versions of page ${r.id} failed: $e');
       r.dirty = true;
       // Bytes that must not stay: then the file goes, and is tried until it does.
-      if (must) await _deleteFile(name);
+      if (must) {
+        await dropSource();
+        await _deleteFile(name);
+      }
       if (!_disposed) r.timer ??= timer(writeEvery, () => _writeSoon(r));
     } finally {
       r.writing = false;
@@ -337,8 +386,8 @@ class KeptVersions {
   }
 
   // By recovery's rules: a file of its own, renamed over the last one, and never
-  // through a link.
-  Future<void> _put(String name, _OnDisk file, Map<String, Object?> json) async {
+  // through a link. [text] is the newest page in [json].
+  Future<void> _put(String name, _OnDisk file, Map<String, Object?> json, String text) async {
     final dir = directory!;
     switch (await FileSystemEntity.type(dir.path, followLinks: false)) {
       case FileSystemEntityType.directory:
@@ -353,8 +402,12 @@ class KeptVersions {
     if (there != FileSystemEntityType.file && there != FileSystemEntityType.notFound) {
       throw FileSystemException('something else is in its place', target.path);
     }
-    final bytes = utf8.encode('${jsonEncode(file.toJson())}\n${jsonEncode(json)}\n');
-    file.size = bytes.length;
+    // Off the window's isolate when it takes long.
+    final all = (file.toJson(), json, text);
+    final (hash, bytes) = text.length > _bigText ? await compute(_encoded, all) : _encoded(all);
+    file
+      ..text = hash
+      ..size = bytes.length;
     final temp = File('${target.path}.${DateTime.now().microsecondsSinceEpoch}-${_temps++}.tmp');
     try {
       await temp.writeAsBytes(bytes, flush: true);
@@ -366,10 +419,19 @@ class KeptVersions {
     }
   }
 
+  static const int _bigText = 256 * 1024;
+
+  // The bytes of a file, and the hash of the page text that its first line has.
+  static (String, Uint8List) _encoded((Map<String, Object?>, Map<String, Object?>, String) all) {
+    final (head, json, text) = all;
+    final hash = hashOf(text);
+    return (hash, utf8.encode('${jsonEncode({...head, 'text': hash})}\n${jsonEncode(json)}\n'));
+  }
+
   // The file of [name] goes in its turn.
   void _dropFile(String name) {
     _files.remove(name);
-    if (_stores) unawaited(_run(() => _deleteFile(name)));
+    if (_stores) unawaited(_run(() => _deleteFile(name), of: [name]));
   }
 
   Future<void> _deleteFile(String name) {
@@ -392,13 +454,15 @@ class KeptVersions {
     for (final path in _mustGo.toList()) {
       await _deletePath(path);
     }
-    _forgetOld();
-    final oldest = now() - PageLine.keepFor.inMilliseconds;
-    for (final MapEntry(key: name, value: f) in _files.entries.toList()) {
-      if (f.savedAt < oldest) {
-        await _deleteFile(name);
-      } else if ((f.oldest ?? oldest) < oldest) {
-        await _writeAgain(name, f);
+    if (_clockFits) {
+      _forgetOld();
+      final oldest = now() - PageLine.keepFor.inMilliseconds;
+      for (final MapEntry(key: name, value: f) in _files.entries.toList()) {
+        if (f.savedAt < oldest) {
+          await _deleteFile(name);
+        } else if ((f.oldest ?? oldest) < oldest) {
+          await _writeAgain(name, f);
+        }
       }
     }
     var bytes = _files.values.fold(0, (n, f) => n + f.size);
@@ -411,16 +475,30 @@ class KeptVersions {
     }
   }
 
+  // Whether something was saved here within a day before now. A clock that is far
+  // ahead at one start would make every version look too old: nothing goes for its
+  // age until the next save.
+  bool get _clockFits {
+    final since = now() - Duration.millisecondsPerDay;
+    return _files.values.any((f) => f.folder != null && f.savedAt >= since) ||
+        _records.values.any((r) => r.line?.newest != null && r.line!.savedAt >= since);
+  }
+
   // Writes the file of [name] without the versions that are too old.
   Future<void> _writeAgain(String name, _OnDisk f) async {
     if (_records[name] case final r? when r.line != null) return _write(r);
-    final line = (await _readFile(name))?.line;
+    final PageLine? line;
+    try {
+      line = (await _readFile(name))?.line;
+    } on FileSystemException {
+      return; // the next time
+    }
     if (line == null) return;
     line.prune(now());
     final json = line.toJson()!;
-    final next = _OnDisk(f.folder, f.id, f.savedAt, f.text, f.own, _oldestIn(json));
+    final next = _OnDisk(f.folder, f.id, f.savedAt, null, f.own, _oldestIn(json));
     try {
-      await _put(name, next, json);
+      await _put(name, next, json, writePage(line.newest!));
       if (identical(_files[name], f)) _files[name] = next;
     } on Object catch (e) {
       debugPrint('Writing older versions again failed: $e');
@@ -456,39 +534,63 @@ class KeptVersions {
     return _records[name] ??= _Record(name, _stored(folder), id)..own = _files[name]?.own ?? false;
   }
 
-  void _load(_Record r) {
-    if (r.line != null || r.loading) return;
-    final name = r.name;
-    if (!_stores || (_listed && !_files.containsKey(name))) return _loaded(r, PageLine());
-    r.loading = true;
-    unawaited(
-      _run(() async {
-        final kept = await _readFile(name);
-        if (kept != null) r.own = kept.own;
-        _loaded(r, kept?.line ?? PageLine());
-      }),
-    );
+  // A read that failed is tried again after [writeEvery], or with [again] now.
+  void _load(_Record r, {bool again = false}) {
+    if (r.line != null || r.loading || r.timer != null && !again) return;
+    final name = r.source;
+    if (!_stores) {
+      r.apart = directory != null;
+      return _loaded(r, PageLine());
+    }
+    if (_listed && !_files.containsKey(name)) return _loaded(r, PageLine());
+    r.timer?.cancel();
+    r
+      ..timer = null
+      ..loading = true;
+    final early = [..._early.reversed];
+    final read = _busyWith(() async {
+      await _changes[name];
+      ({PageLine line, bool own})? kept;
+      try {
+        kept = await _readFile(name);
+        // Its folder got another name before the files were listed.
+        for (final e in early) {
+          if (kept != null || e.to == null || _keyOf(e.to!) != _keyOf(r.folder)) continue;
+          final old = _nameOf(e.from, r.id);
+          kept = await _readFile(old);
+          if (kept != null) r.source = old;
+        }
+      } on FileSystemException catch (e) {
+        // Its versions stay as they are, and nothing is written over them.
+        debugPrint('Older versions could not be read: $e');
+        r.loading = false;
+        r.answer();
+        if (!_disposed && identical(_records[r.name], r)) r.timer = timer(writeEvery, () => _load(r, again: true));
+        return;
+      }
+      if (kept != null) r.own = kept.own;
+      _loaded(r, kept?.line ?? PageLine());
+    });
+    _reads.add(read);
+    unawaited(read.whenComplete(() => _reads.remove(read)));
   }
 
   void _loaded(_Record r, PageLine line) {
     r
       ..loading = false
       ..line = line;
+    if (r.source != r.name && identical(_records[r.name], r)) _writeMoved(r);
     final waiting = [...r.waiting];
     r.waiting.clear();
     for (final change in waiting) {
       change(r.line!);
     }
-    final readers = [...r.readers];
-    r.readers.clear();
-    for (final c in readers) {
-      c.complete(r.line);
-    }
+    r.answer();
     _rest(r);
   }
 
   // The line in the file of [name]; null when it is gone, damaged, of another
-  // format or another page's.
+  // format or another page's. Throws a [FileSystemException] when it can't be read.
   Future<({PageLine line, bool own})?> _readFile(String name) async {
     try {
       final file = _fileOf(name);
@@ -506,6 +608,10 @@ class KeptVersions {
         throw const FormatException('damaged');
       }
       return (line: line, own: head.own);
+    } on PathNotFoundException {
+      return null;
+    } on FileSystemException {
+      rethrow;
     } on Object catch (e) {
       debugPrint('Older versions could not be read: ${e is FormatException ? 'damaged' : e}');
       _files[name]?.text = null;
@@ -532,6 +638,33 @@ class KeptVersions {
       }
     }
     _listed = true;
+    for (final (:from, :to) in _early) {
+      for (final id in _idsIn(from)) {
+        final here = to == null ? null : _records[_nameOf(to, id)];
+        if (to == null) {
+          end(from, id);
+        } else if (here == null) {
+          move(from, to, id);
+        } else if (here.line != null && here.source == here.name) {
+          end(from, id); // at its new place already: only the old file is left
+        }
+      }
+    }
+    _early.clear();
+    // Told before this process could use the files: joined to what they hold.
+    for (final r in _records.values.where((r) => r.apart).toList()) {
+      r.apart = false;
+      final page = r.line?.newest;
+      if (page == null || !_files.containsKey(r.name)) {
+        if (page != null) _writeSoon(r);
+        continue;
+      }
+      r.line = null;
+      tell(r.folder, r.id, (line) {
+        final merge = line.repair(page, CodecRegistry(), fileTime: now());
+        return merge == null ? line.saved(null, page, at: now()) : merge.lost == null && line.took(merge, at: now());
+      }, own: r.own);
+    }
     await _clean();
   }
 
@@ -561,17 +694,26 @@ class KeptVersions {
 
   // ---------------------------------------------------------------------------
 
-  Future<void> _run(Future<void> Function() job) {
+  // Runs [job] after those before it, one at a time. It changes the files [of].
+  Future<void> _run(Future<void> Function() job, {List<String> of = const []}) {
+    final before = _queue;
+    final done = _queue = _busyWith(() => before.then((_) => job()));
+    for (final name in of) {
+      _changes[name] = done;
+    }
+    unawaited(done.whenComplete(() => _changes.removeWhere((_, last) => identical(last, done))));
+    return done;
+  }
+
+  Future<void> _busyWith(Future<void> Function() job) async {
     _jobs++;
-    return _queue = _queue.then((_) async {
-      try {
-        await job();
-      } on Object catch (e) {
-        debugPrint('Keeping older versions failed: $e');
-      } finally {
-        _jobs--;
-      }
-    });
+    try {
+      await job();
+    } on Object catch (e) {
+      debugPrint('Keeping older versions failed: $e');
+    } finally {
+      _jobs--;
+    }
   }
 
   // When the longest replaced version in a [PageLine.toJson] was replaced.
@@ -602,9 +744,11 @@ class KeptVersions {
 
 // A page's line in memory.
 class _Record {
-  _Record(this.name, this.folder, this.id);
+  _Record(this.name, this.folder, this.id) : source = name;
 
   String name;
+  String source; // the name of the file that has it: the one before a move, until it is written
+  bool apart = false; // made while this process might not use the files
   String folder; // as it is stored
   final String id;
   PageLine? line; // null until its file was read
@@ -619,16 +763,22 @@ class _Record {
   bool writing = false;
   bool large = false;
   int? wroteAt;
-  Timer? timer;
+  Timer? timer; // of the next write, or read
 
   void close() {
     timer?.cancel();
     timer = null;
     waiting.clear();
-    for (final c in readers) {
-      c.complete(null);
-    }
+    line = null;
+    answer();
+  }
+
+  void answer() {
+    final all = [...readers];
     readers.clear();
+    for (final c in all) {
+      c.complete(line);
+    }
   }
 }
 
