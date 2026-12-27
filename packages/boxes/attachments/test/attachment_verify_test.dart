@@ -490,7 +490,9 @@ void main() {
         expect(vs.readCalls, 1, reason: 'rebuilds do not check again');
         // The folder changing is what makes it look again.
         vs.arrive('$pngHash.png', png);
-        for (var i = 0; i < 3; i++) {
+        // The hash runs on an isolate: a loaded CI machine takes longer than
+        // a fixed wait.
+        for (var i = 0; i < 300 && vs.readCalls <= 1; i++) {
           await t.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 30)),
           );

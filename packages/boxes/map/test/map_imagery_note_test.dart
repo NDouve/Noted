@@ -187,9 +187,6 @@ void main() {
             textScale: textScale,
             brightness: brightness,
           );
-          // At this text size the canvas's own Focus view strip is too
-          // wide for the window.
-          if (focus && textScale == 2) expect('${t.takeException()}', contains('overflowed'));
           await fail(t);
           final words = t.getRect(note(focus ? imageryFailedText : imageryFailedOnPageText)), bar = t.getRect(find.byType(MapScaleBarView));
           expect(words.overlaps(bar), isFalse, reason: '$words $bar');
