@@ -23,13 +23,14 @@ A look at Docker has three answers: there, not there, and none. "Not there" is o
 | No buildx (`install`, `update`, and every other command that changes something, but `remove`, when the tools' image is gone) | Refused | All as it was | `Docker can't build here. Install its plugin buildx (docker-buildx-plugin, docker-buildx or docker-cli-buildx).` | no_buildx |
 | Another `deploy/noted` runs | Refused | The other goes on | `Another deploy/noted is running. Wait until it has ended.` | one_at_a_time |
 | Locks hold nobody back | Refused | All as it was | `The file system of … keeps no locks. Use a disk of this computer.` | locks_that_hold_nobody |
+| The lock can't be written | Refused | All as it was | `This folder can't be written: …` | lock_cannot_be_written |
 | Others can open the settings | Refused | All as it was | `Others can open …, or it isn't yours. Run this as the same user every time.` | rights_of_the_state |
 | Damaged settings | Refused; nothing of them is run | All as it was | `… isn't as deploy/noted wrote it. Nothing was changed.` | settings_are_read_not_run |
 | The settings can't be written | Refused | The settings before; `install` goes on from them | `The settings can't be written to …. Is the disk full? Free some space, then run this again.` | settings_cannot_be_written |
 | A container, volume or network of the same name without our label | Refused | Theirs, untouched; one that was stopped stays stopped | `Docker has a … named "…" that isn't of this installation. It was left as it is. Rename or remove it, then run this again.` | things_of_others, starts_only_what_it_stopped |
 | A volume that isn't on a plain local disk | Refused | The volume, untouched | `The volume "…" isn't on a plain disk of this computer. It was left as it is.` | volume_elsewhere |
 | The disk is full while Docker makes something | Refused | What was done so far; the same command goes on | `The disk is full. Free some space, then run this again.` | disk_is_full |
-| Ctrl+C | Stops; a server this command stopped for a copy starts again, by Docker's id of it | As stopped at that step, below | `Stopped. Run the same command again, or "deploy/noted install" to put the connector right.` | real_interrupted, starts_only_what_it_stopped |
+| Ctrl+C | Stops; a server this command stopped for a copy starts again, by Docker's id of it | As stopped at that step, below | `Stopped. Run the same command again, or "deploy/noted install" to put the connector right.` | real_interrupted, stop_says_so, starts_only_what_it_stopped |
 | A reboot or a power cut while the server is stopped for a backup or an update | Docker leaves the server stopped | The data, and the backup if it was made | `check` says it: `The connector is stopped. Run: deploy/noted install` | checks_each_part, stopped_backup, stopped_update |
 | A server that was stopped for a copy can't be started again | Ends with 1 | The data; `install` goes on | `The connector is still stopped. Run: deploy/noted install` | server_that_does_not_start_again |
 | Not installed (all but `install`) | Refused | Nothing | `Nothing is installed.` | nothing_is_installed |

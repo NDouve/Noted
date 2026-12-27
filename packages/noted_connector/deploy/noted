@@ -62,6 +62,8 @@ interrupted() {
   warn 'Stopped. Run the same command again, or "deploy/noted install" to put the connector right.'
   exit 130
 }
+# What runs in this shell keeps its messages: only a subshell or a program may have them
+# turned away, or a stop in the middle of it would say nothing.
 trap ending EXIT
 trap interrupted INT TERM HUP
 
@@ -145,7 +147,7 @@ open_state() {
     chmod 700 "$BACKUPS" 2> /dev/null
   fi
   is_private "$STATE" d || fail "Others can open $STATE, or it isn't yours. Use a file system that keeps rights, and the same user every time."
-  { : >> "$STATE/lock"; } 2> /dev/null || fail "This folder can't be written: $STATE"
+  (: >> "$STATE/lock") 2> /dev/null || fail "This folder can't be written: $STATE"
   exec 9>> "$STATE/lock"
   flock -n 9 || fail 'Another deploy/noted is running. Wait until it has ended.'
   # On some network disks a lock holds nobody back.
@@ -1001,7 +1003,7 @@ make_backup() {
   BACKUP=noted-$(date -u +%Y%m%dT%H%M%SZ).tar
   _whole='' NOTHING_LEFT=' Nothing is left of it.'
   # On the disk before it has its name. Never over a file: a link fails where there is one.
-  if { pack > "$PART"; } 2> /dev/null && sync "$PART" 2> /dev/null && pack 2> /dev/null | cmp -s - "$PART" \
+  if (pack > "$PART") 2> /dev/null && sync "$PART" 2> /dev/null && pack 2> /dev/null | cmp -s - "$PART" \
     && ln -- "$PART" "$BACKUP" 2> /dev/null; then
     if is_in_backups "$BACKUP"; then _whole=yes; else drop_files "$BACKUP" || NOTHING_LEFT=; fi
   fi
@@ -1137,7 +1139,7 @@ restore() {
   save
   make_volume "$NEXT_VOLUME"
   _why=
-  if ! unpack "$NEXT_VOLUME" < "$1" 2> /dev/null; then
+  if ! (unpack "$NEXT_VOLUME" < "$1") 2> /dev/null; then
     _why='The file isn'\''t a whole backup, or the disk is full.'
   elif ! try run_tool "--network none -v $NEXT_VOLUME:/work/data" /tools/store forget /work/data; then
     _why=$(explain 'The data can'\''t be used.')

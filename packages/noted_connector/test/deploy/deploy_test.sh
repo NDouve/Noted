@@ -1413,6 +1413,59 @@ part_that_stays() {
   says 'Backup verified.'
   says 'Delete it: '
 }
+# A stop while the data is read or written, of deploy/noted alone (kill) and of all it
+# started too (Ctrl-C): it says so, once, whatever the step does with its own messages.
+stop_says_so() {
+  for at in 'sort=name 1 backup' 'sort=name 2 backup' 'sort=name 1 update' 'xpf 1 update' 'xpf 1 restore'; do
+    for all in '' yes; do
+      installed "says-stop-$COUNT"
+      COUNT=$((COUNT + 1))
+      newer
+      # shellcheck disable=SC2086
+      set -- $at
+      [ "$3" != restore ] || {
+        noted backup
+        set -- "$1" "$2" restore "$(a_backup)"
+        : > "$FAKE/calls"
+      }
+      echo "$2" > "$FAKE/kill-step"
+      echo 0 > "$FAKE/steps"
+      # shellcheck disable=SC2016
+      instead_of docker 'case "$*" in *'"$1"'*)
+        read -r n < "$FAKE/steps"; read -r at < "$FAKE/kill-step"; n=$((n + 1)); echo $n > "$FAKE/steps"
+        [ $n != "$at" ] || { read -r pid < "$FAKE/pid"; kill -TERM "$pid"; [ -z "'$all'" ] || { kill -TERM "$PPID"; exit 143; }; } ;; esac'
+      shift 2
+      noted "$@"
+      OVER=
+      must "the stop's code ($at $all)" is_equal "$CODE" 130
+      says 'Stopped. Run the same command again, or "deploy/noted install" to put the connector right.'
+      must 'it is said once' is_equal "$(printf '%s\n' "$OUT" | grep -c '^Stopped\.')" 1
+      never_says 'Nothing is left'
+      must 'no part is left' is_equal "$(find "$STATE/backups" -name 'noted.*' | wc -l | tr -d ' ')" 0
+      must 'the server runs' runs noted
+      must 'it was started once at most' [ "$(count 'start ')" -le 1 ]
+      noted install
+      ends 0
+      is_whole
+      [ $FAILED = 0 ] || { echo "    stopped at: $at $all"; return; }
+    done
+  done
+}
+# The shell that has the traps never runs a group or a function with its messages turned
+# away: a stop there would say nothing. A subshell or a pipe may.
+messages_stay_on() {
+  names=$(sed -n 's/^\([a-z_]*\)() .*/\1/p' "$NOTED" | paste -sd '|' -)
+  must 'the functions were found' [ "${#names}" -gt 400 ]
+  found=$(tr -d '\r' < "$NOTED" | grep -nE "((^|[;&|!{]|if|then|do|else) +($names)( [^|()]*)?|\}) 2> ?[^ ]+( *$| [^|]| \|\|)")
+  [ -z "$found" ] || not_ok 'a stop would say nothing there' "$found"
+}
+lock_cannot_be_written() {
+  installed no-lock
+  rm "$STATE/lock"
+  mkdir "$STATE/lock"
+  noted check
+  refuses "This folder can't be written: $STATE"
+}
 # Kills a backup and an update before each step they take in the folder, between the calls
 # of Docker that [stopped_backup] and [stopped_update] have. The next command may be one
 # that only looks.
@@ -1681,7 +1734,7 @@ update_goes_back update_cannot_be_built update_with_a_full_disk image_is_gone re
 check_after_a_stop filing_starts_the_server commands_without_a_volume docs_have_the_options pages_name_what_is_there states_are_as_the_script
 docker_does_not_say what_stays_is_said_or_not data_after_a_stopped_remove server_that_does_not_start_again
 a_look_that_says_nothing starts_only_what_it_stopped backups_that_are_a_link backups_on_another_disk
-backup_that_is_not_in_its_place folder_changes_meanwhile part_that_stays part_goes_with_the_next_command token_changed_before_a_stop no_buildx backup_without_links
+backup_that_is_not_in_its_place folder_changes_meanwhile part_that_stays stop_says_so messages_stay_on lock_cannot_be_written part_goes_with_the_next_command token_changed_before_a_stop no_buildx backup_without_links
 update_with_open_backups names_the_volume_before_it_fails sign_in_that_ended files_for_one_account
 failed_change failed_backup failed_update failed_restore failed_remove failed_remove_data
 stopped_install stopped_change
