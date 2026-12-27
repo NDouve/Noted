@@ -970,20 +970,9 @@ final class PlanMachine extends ChangeNotifier {
     if (!_snaps) return _held = PlanSnap(raw.normalized, PlanSnapKind.none);
     final view = plan.view.viewport;
     final near = plan.hits.wallsNear(at ?? view.toScreen(raw), aim.snap + _holdMore + 1);
-    final some = plan.data.change(
-      lists: {
-        PlanList.walls: [for (final wall in near) wall.wall],
-      },
-    );
-    PlanSnap find(double radius, Set<PlanSnapKind> kinds) => snapPoint(
-      some,
-      raw,
-      radius: radius / view.scale,
-      anchor: anchor,
-      kinds: kinds,
-      grid: plan.data.units.grid,
-      except: except,
-    );
+    final some = _only(near);
+    PlanSnap find(double radius, Set<PlanSnapKind> kinds) =>
+        _nearest(raw, some, radius, kinds, anchor: anchor, except: except);
     final snap = find(aim.snap, _kinds), held = _held;
     // Kept a little longer, so it doesn't flicker at the edge. The next line of
     // the grid is as near as the last one, so the grid isn't held.
@@ -994,6 +983,31 @@ final class PlanMachine extends ChangeNotifier {
     }
     return _keep(snap);
   }
+
+  /// The plan with these [walls] only.
+  PlanData _only(List<WallShape> walls) => plan.data.change(
+    lists: {
+      PlanList.walls: [for (final wall in walls) wall.wall],
+    },
+  );
+
+  /// What [raw] snaps to in [some], within [radius] pixels.
+  PlanSnap _nearest(
+    PlanPoint raw,
+    PlanData some,
+    double radius,
+    Set<PlanSnapKind> kinds, {
+    PlanPoint? anchor,
+    Set<String> except = const {},
+  }) => snapPoint(
+    some,
+    raw,
+    radius: radius / plan.view.viewport.scale,
+    anchor: anchor,
+    kinds: kinds,
+    grid: plan.data.units.grid,
+    except: except,
+  );
 
   PlanSnap _keep(PlanSnap snap) {
     final held = _held;
@@ -1241,17 +1255,14 @@ final class PlanMachine extends ChangeNotifier {
     _aim = PlanAim.fine;
     switch (plan.tool) {
       case PlanTool.wall || PlanTool.measure || PlanTool.symbol || PlanTool.pin:
-        final radius = plan.data.units.grid / 4 * plan.view.viewport.scale;
+        final radius = math.min(plan.data.units.grid / 4 * plan.view.viewport.scale, PlanAim.fine.snap);
+        final end = _snaps && _kinds.contains(PlanSnapKind.endpoint)
+            ? _nearest(to, _only(plan.hits.wallsNear(at, radius)), radius, const {PlanSnapKind.endpoint})
+            : null;
         _isRefused = false;
-        _candidate = PlanSnap(to, _measuresImage ? PlanSnapKind.none : PlanSnapKind.grid);
-        if (_snaps && _kinds.contains(PlanSnapKind.endpoint)) {
-          for (final near in plan.hits.wallsNear(at, math.min(radius, PlanAim.fine.snap))) {
-            for (final end in [near.wall.a, near.wall.b]) {
-              if (end.distanceTo(to) > plan.data.units.grid / 4) continue;
-              _candidate = PlanSnap(end, PlanSnapKind.endpoint, wall: near.id);
-            }
-          }
-        }
+        _candidate = end != null && end.kind == PlanSnapKind.endpoint
+            ? end
+            : PlanSnap(to, _measuresImage ? PlanSnapKind.none : PlanSnapKind.grid);
       case PlanTool.door || PlanTool.window:
         _opening = _openingAt(at, PlanAim.fine);
       case PlanTool.room:

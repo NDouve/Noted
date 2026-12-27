@@ -210,6 +210,51 @@ void main() {
       expect(hasWall(rig.saved, 4, 3, 5.2, 3), isTrue);
     });
 
+    test('the keyboard takes the nearest end within reach, as the pointer does', () {
+      // 20 pixels long.
+      final short = planOf(walls: [wall('w', 4, 3, 4.02, 3)]);
+      PlanRig close(PlanData data) => PlanRig(data)
+        ..view.restart((center: const PlanPoint(4, 3), scale: 1000))
+        ..view.layout(const Size(800, 600), null);
+
+      final rig = close(short)..plan.setTool(PlanTool.wall);
+      rig
+        ..key(LogicalKeyboardKey.enter)
+        ..key(LogicalKeyboardKey.enter);
+      expect(lineOf(rig).from, const PlanPoint(4, 3), reason: 'the end it is on');
+      for (var i = 0; i < 4; i++) {
+        rig.key(LogicalKeyboardKey.arrowUp, repeat: i > 0);
+      }
+      rig
+        ..keyUp(LogicalKeyboardKey.arrowUp)
+        ..key(LogicalKeyboardKey.enter);
+      expect(hasWall(rig.saved, 4, 3, 4, 3.4), isTrue);
+
+      PlanSnap at(PlanTool tool, List<Object?> walls) {
+        final rig = close(planOf(walls: walls))
+          ..plan.setTool(tool)
+          ..key(LogicalKeyboardKey.enter);
+        return switch (rig.input.preview) {
+          SpotPreview(:final at) || SymbolPreview(:final at) || PinPreview(:final at) => at,
+          final preview => throw StateError('$preview'),
+        };
+      }
+
+      for (final tool in [PlanTool.wall, PlanTool.measure, PlanTool.symbol, PlanTool.pin]) {
+        for (final isTurned in [false, true]) {
+          List<Object?> ordered(List<Object?> walls) => isTurned ? walls.reversed.toList() : walls;
+          final (reason, on) = ('${tool.name}, $isTurned', const PlanPoint(4, 3));
+          final nearest = at(tool, ordered([wall('a', 4.006, 3, 5, 3), wall('b', 3.998, 3, 3, 3)]));
+          expect((nearest.point, nearest.wall), (const PlanPoint(3.998, 3), 'b'), reason: reason);
+          final same = at(tool, ordered([wall('a', 4, 3, 5, 3), wall('b', 4, 3, 3, 3)]));
+          expect((same.point, same.wall), (on, 'a'), reason: reason);
+          // 7 pixels to the side and 7 up are 9.9 away.
+          final past = at(tool, ordered([wall('a', 4.007, 3.007, 5, 4), wall('b', 4.012, 3, 5, 3)]));
+          expect((past.point, past.kind, past.wall), (on, PlanSnapKind.grid, null), reason: reason);
+        }
+      }
+    });
+
     test('a hidden layer takes no wall, and the notice shows it again', () {
       final rig = PlanRig(PlanData.empty());
       rig.plan
