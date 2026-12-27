@@ -1634,7 +1634,10 @@ class RecoveryStore {
       consumed,
     );
     // The generation this one replaced is retired, and so is its old-form twin.
-    if (replacedGen != null) _retireTwin(replacedGen);
+    if (replacedGen != null) {
+      _retireTwin(replacedGen);
+      _noteReplaced(target.path, replacedGen, written.gen);
+    }
     _indexPut(written);
     return written;
   }
@@ -2123,6 +2126,7 @@ class RecoveryStore {
               final mayGo = await _askMayGo(_heldBy(e), target.path, looks, _heldBy(env), others);
               if (!mayGo()) continue;
               await _settleTmp(f, text, target.path, e, replace: true, mayGo: mayGo);
+              _noteReplaced(target.path, _generationOf(e.folder, e.time, e.base, e.text), _generationOf(env.folder, env.time, env.base, env.text));
               envs = null;
               break;
             }
@@ -3074,6 +3078,39 @@ class RecoveryStore {
   /// a stop between the two must never leave the old one alone, to be replayed again.
   final Map<String, RecoveryEntry> goesFirst = {};
 
+  // For a file in [goesFirst]: the generation that a write of ours put in the place
+  // of another, by that one's.
+  final Map<String, String> _replacedBy = {};
+
+  void _noteReplaced(String path, String was, String now) {
+    if (was == now || !goesFirst.containsKey(path)) return;
+    _replacedBy
+      ..remove(now)
+      ..[was] = now;
+  }
+
+  /// The generation that has the edits of [gen], an entry whose file is in
+  /// [goesFirst]: [gen], or the newest that Noted wrote in its place.
+  String standsNow(String gen) {
+    var g = gen;
+    for (var next = _replacedBy[g]; next != null; next = _replacedBy[g]) {
+      g = next;
+    }
+    return g;
+  }
+
+  // Whether every retire guard of [gen] allows its delete now. Synchronous.
+  bool _guardsHold(String gen) {
+    for (final g in [...?_retireGuards[gen]]) {
+      try {
+        if (!g()) return false;
+      } on Object {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx, bool guarded = false, bool byUser = false]) async {
     // An outcome is kept only for a generation that a caller guarded (and will
     // take); an unguarded delete leaves none behind.
@@ -3093,6 +3130,11 @@ class RecoveryStore {
     if (bytes == null || e == null) {
       // Gone or unreadable: nothing of ours to remove; forget it if it's gone.
       if (!await f.exists()) {
+        // What goes first goes all the same: nothing else would let it go later.
+        if (goesFirst[f.path] case final old? when _guardsHold(entry.gen) && !(tx?.abandoned ?? false)) {
+          await _deleteNow(old, tx, false, byUser);
+          goesFirst.remove(f.path);
+        }
         _indexRemove(entry);
         note(RetireOutcome.gone);
       } else {
@@ -3109,18 +3151,7 @@ class RecoveryStore {
       // The page check, then the unlink, with nothing awaited between.
       bool guardsHold() {
         if (mayGo != null && !mayGo()) return false;
-        final guards = _retireGuards[entry.gen];
-        if (guards == null) return true;
-        var held = true;
-        for (final g in [...guards]) {
-          try {
-            held = g();
-          } on Object {
-            held = false;
-          }
-          if (!held) break;
-        }
-        return held;
+        return _guardsHold(entry.gen);
       }
 
       if (goesFirst[f.path] case final old? when guardsHold()) {

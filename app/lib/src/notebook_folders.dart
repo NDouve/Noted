@@ -1163,17 +1163,35 @@ extension NotebookFolders on Notebook {
 
   // The old entries of [_carryKept] go once the list on disk names the folder the binder is in, or
   // the copy has landed. Before that a stop would leave the list at the old folder with nothing kept for it.
+  // One whose copy was replaced goes while the newer entry is there; one whose copy went away
+  // from outside is the last with its edits, and stays.
   Future<void> _settleCarried(RecoveryStore rec) async {
     for (final c in [..._carriedKept]) {
       final index = rec.indexEntries;
       final copy = index.any((e) => e.gen == c.key.freshGen);
       // A copy that a listing only couldn't read is still there.
       if (!copy && File(c.file).existsSync() && !index.any((e) => e.file.path == c.file)) continue;
-      final landed = !copy || rec.isLanded(c.key.freshGen);
-      if (!landed && !_listSaved(c.to, c.id)) continue;
+      final stands = rec.standsNow(c.key.freshGen);
+      final gone = !index.any((e) => e.gen == stands);
+      final landed = rec.isLanded(stands);
+      if (copy && !landed && !_listSaved(c.to, c.id)) continue;
       if (_disposed || !_carriedKept.remove(c)) continue;
+      if (!copy && !gone && !landed) {
+        if (!await _deleteEntry(rec, c.key.old, (path: null, holds: () => rec.holdsNow(stands)))) {
+          if (!_disposed) _carriedKept.add(c); // looked at again
+          continue;
+        }
+        rec.goesFirst.remove(c.file);
+        continue;
+      }
       rec.goesFirst.remove(c.file);
-      landed ? await _deleteEntry(rec, c.key.old) : await _settleRekeys([c.key], {c.key.id});
+      if (landed) {
+        await _deleteEntry(rec, c.key.old);
+      } else if (gone) {
+        debugPrint('A kept entry of page ${c.key.id} stays: its copy for the new folder is not there any more');
+      } else {
+        await _settleRekeys([c.key], {c.key.id});
+      }
     }
   }
 

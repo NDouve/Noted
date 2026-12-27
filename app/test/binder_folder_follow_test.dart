@@ -919,6 +919,71 @@ void main() {
         });
       }
 
+      // The copy of the edit, for the folder it is in now, that waits: neither the page nor
+      // the list can be written.
+      Future<RecoveryEntry> waiting() async {
+        refused.add('${t.page}.canvas');
+        await t.nb.checkFolders();
+        expect(keptFor(), ['New', 'Old'], reason: 'set-up');
+        return t.nb.recoveryStoreForTest!.indexEntries.singleWhere((e) => last(e.folder) == 'New');
+      }
+
+      test('and the copy goes away from outside: its old entry stays, and a start lands it', () async {
+        final copy = await waiting();
+        copy.file.deleteSync();
+        await t.nb.recoverNowForTest(); // lists recovery
+        await t.nb.checkFolders();
+        expect(keptFor(), ['Old'], reason: 'the only one with the edit');
+        await startAgain();
+        expect(titleNow(t.page), 'Kept');
+        expect(entries(), isEmpty);
+      });
+
+      for (final by in ['a newer edit', 'an unfinished write of a newer edit']) {
+        test('and the copy is replaced by $by: the old entry goes, and only while that one is there', () async {
+          final copy = await waiting();
+          final rec = t.nb.recoveryStoreForTest!;
+          final page = copy.page.withMeta(copy.page.meta.withTitle('Newer')), time = copy.time.add(const Duration(minutes: 1));
+          if (by == 'a newer edit') {
+            await rec.write(folder: at('New'), page: page, baseText: copy.baseText, time: time);
+          } else {
+            final j = jsonDecode(copy.file.readAsStringSync()) as Map<String, Object?>;
+            File('${copy.file.path}.${DateTime.now().microsecondsSinceEpoch}-9.tmp')
+                .writeAsStringSync(jsonEncode({...j, 'time': time.toIso8601String(), 'page': writePage(page)}));
+            await rec.list();
+          }
+          expect(keptFor(), ['New', 'Old'], reason: 'set-up');
+          expect(copy.file.readAsStringSync(), contains('Newer'), reason: 'set-up');
+          final text = copy.file.readAsStringSync();
+          rec.hook = (p) async {
+            if (p != 'delete') return;
+            rec.hook = null;
+            copy.file.deleteSync(); // another program
+          };
+          await t.nb.checkFolders();
+          expect(rec.hook, isNull);
+          expect(keptFor(), ['Old'], reason: 'nothing else has the edit');
+          copy.file.writeAsStringSync(text);
+          await t.nb.checkFolders();
+          expect(keptFor(), ['New']);
+        });
+      }
+
+      test('and the copy lands and its file is gone by then: its old entry goes with it', () async {
+        final copy = await waiting();
+        refused.remove('${t.page}.canvas');
+        var ran = false;
+        t.nb.syncHook = (p, path) async {
+          if (p != 'recover-published' || ran) return;
+          ran = true;
+          copy.file.deleteSync(); // another program
+        };
+        await t.nb.recoverNowForTest();
+        expect((ran, titleNow(t.page)), (true, 'Kept'));
+        await t.nb.checkFolders();
+        expect(entries(), isEmpty, reason: 'or it would hold the old name for ever');
+      });
+
       test('and the copy is discarded: its old entry goes with it', () async {
         refused.add('${t.page}.canvas');
         await t.nb.checkFolders();
