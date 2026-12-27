@@ -5,6 +5,8 @@
 // Kept edits whose page can't be written when Noted starts: they are tried
 // again by themselves, and land once, when the folder takes writes again.
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble.dart';
@@ -71,6 +73,26 @@ void main() {
     expect(page.meta.title, 'changed $changes');
     expect(w.recFiles(), isEmpty);
     expect(nb.recoveryProblems, isEmpty);
+  });
+
+  // 0319, on a clock of the test's own: the waits are the app's real ones, and
+  // nothing but their passing happens after the start.
+  test('after a start in a read-only folder, Discard kept changes is offered once a minute has passed', () async {
+    final clock = _Waits();
+    await clock.run(() async {
+      final nb = w.make(backoffFirst: const Duration(seconds: 2), backoffMax: const Duration(seconds: 30));
+      await nb.load();
+      expect(nb.currentId, id, reason: 'control: the start shows the page');
+      expect(nb.trouble.kind, TroubleKind.preview);
+      expect(nb.trouble.canDiscardKept, isFalse);
+      while (!nb.trouble.canDiscardKept && clock.passed < const Duration(minutes: 2)) {
+        await until(() => clock.waiting || nb.trouble.canDiscardKept, within: const Duration(seconds: 3), what: 'a retry by itself');
+        if (!nb.trouble.canDiscardKept) clock.pass();
+      }
+      expect(nb.trouble.canDiscardKept, isTrue);
+      expect(clock.passed, const Duration(seconds: 60));
+      expect(w.recFiles(), hasLength(1), reason: 'the edits are kept until the user says so');
+    });
   });
 
   // Discard kept changes throws text away: it is offered only once the page's own
@@ -153,4 +175,54 @@ void main() {
     await until(() => nb.backoffScheduledForTest, what: 'the next wait');
     expect(w.recFiles(), hasLength(1), reason: 'the edits are kept');
   });
+}
+
+/// Holds the save backoff's waits (by their lengths) until [pass] ends them.
+class _Waits {
+  static const _lengths = [2, 4, 8, 16, 30];
+
+  final List<_Wait> _held = [];
+  Duration passed = Duration.zero;
+
+  bool get waiting => _held.any((t) => t.isActive);
+
+  void pass() {
+    final t = _held.firstWhere((t) => t.isActive);
+    passed += t.length;
+    t.fire();
+  }
+
+  Future<void> run(Future<void> Function() body) => runZoned(
+    body,
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, length, f) {
+        if (!_lengths.any((s) => length == Duration(seconds: s))) return parent.createTimer(zone, length, f);
+        final t = _Wait(length, zone.bindCallback(f));
+        _held.add(t);
+        return t;
+      },
+    ),
+  );
+}
+
+class _Wait implements Timer {
+  _Wait(this.length, this._onEnd);
+
+  final Duration length;
+  final void Function() _onEnd;
+  bool _active = true;
+
+  void fire() {
+    _active = false;
+    _onEnd();
+  }
+
+  @override
+  void cancel() => _active = false;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => _active ? 0 : 1;
 }

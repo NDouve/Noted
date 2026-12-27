@@ -3,18 +3,18 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // A field asked to take the keyboard gets it a frame later, when it may not even
-// be built. Until then the records have it, and do with a key what the field
-// would.
+// be built. Until then the box's grid or records have it, and do with a key what
+// the field would.
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'collection_tools.dart';
 
 /// The character [event] types, if it types one.
 String? characterOf(KeyEvent event, HardwareKeyboard keys) {
   final typed = event.character;
   // AltGr is Ctrl and Alt on Windows.
-  final plain = keys.isControlPressed == keys.isAltPressed || (isApple && !keys.isControlPressed);
+  final plain = keys.isControlPressed == keys.isAltPressed || (_isApple && !keys.isControlPressed);
   if (typed == null || typed.isEmpty || !plain || keys.isMetaPressed || typed.codeUnitAt(0) < 32 || typed == '\x7f') {
     return null;
   }
@@ -26,7 +26,7 @@ String? characterOf(KeyEvent event, HardwareKeyboard keys) {
 bool editEarly(TextEditingController field, KeyEvent event, HardwareKeyboard keys) {
   final value = field.value, selection = value.selection, text = value.text;
   final at = selection.extentOffset, shift = keys.isShiftPressed;
-  final command = isApple ? keys.isMetaPressed : keys.isControlPressed;
+  final command = _isApple ? keys.isMetaPressed : keys.isControlPressed;
   void replace(int start, int end, String by) => field.value = TextEditingValue(
     text: text.replaceRange(start, end, by),
     selection: TextSelection.collapsed(offset: start + by.length),
@@ -58,7 +58,7 @@ bool editEarly(TextEditingController field, KeyEvent event, HardwareKeyboard key
       moveTo(end < 0 ? text.length : end);
     case LogicalKeyboardKey.keyA when command:
       field.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
-    // Not for the records or the page while a text is typed.
+    // Not for the cells, the records or the page while a text is typed.
     case LogicalKeyboardKey.keyC ||
             LogicalKeyboardKey.keyX ||
             LogicalKeyboardKey.keyV ||
@@ -72,3 +72,5 @@ bool editEarly(TextEditingController field, KeyEvent event, HardwareKeyboard key
   }
   return true;
 }
+
+bool get _isApple => defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;

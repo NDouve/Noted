@@ -58,6 +58,8 @@ final class ReplacedVersions {
   /// [mergePage], where a box of [theirs] in a version this app replaced doesn't
   /// replace the newer one: the newer content stays, with the place, size, layout
   /// and label of [theirs], and the older version is recorded as a conflict.
+  /// Content that depends on where its box is (a drawing) is fitted to that place
+  /// by its codec ([BoxCodec.mergeFrame]).
   ///
   /// When the box in [base] already records that version and nothing was changed
   /// here since, the version of [theirs] is taken, as someone chose it, and the
@@ -91,7 +93,8 @@ final class ReplacedVersions {
           .withRawLayout(t.rawLayout)
           .withFixedHeight(t.fixedHeight)
           .withRawLabel(t.rawLabel);
-      arrived = arrived.replaceNode(landed == null ? placed.withoutLanded() : placed.withLanded(landed));
+      final fitted = fitFrame(t, b, t, placed, codecs, managed: theirs.meta.isManaged, positionFromLayout: false);
+      arrived = arrived.replaceNode(landed == null ? fitted.withoutLanded() : fitted.withLanded(landed));
     }
     final merged = mergePage(base, mine, arrived, codecs, theirsTime: theirsTime);
     if (record.isEmpty) return merged;

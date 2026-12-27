@@ -2,10 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
-import '../../sheet_model.dart';
+import 'canvas_controller.dart';
 
 /// What [LiveRecord.check] found.
 enum LiveState {
@@ -20,22 +19,22 @@ enum LiveState {
   blocked,
 }
 
-/// Whether the page still holds what a Sheet editor last wrote or loaded.
+/// Whether the page still holds what a box's editor last wrote or loaded.
 /// `applyExternal` replaces the page at once and a widget learns of it only at
 /// its next build, so the editor asks before every write (as the code box
 /// does).
-final class LiveRecord {
+final class LiveRecord<T> {
   LiveRecord(this.codec);
 
-  final BoxCodec<SheetData> codec;
+  final BoxCodec<T> codec;
 
   /// The record's data the editor last wrote or loaded.
   RawJson? own;
 
   /// The page's data after [LiveState.changed].
-  SheetData? outside;
+  T? outside;
 
-  LiveState check(CanvasController canvas, String boxId, SheetData data) {
+  LiveState check(CanvasController canvas, String boxId, T data) {
     final node = canvas.page.node(boxId);
     if (canvas.readOnly ||
         node is! BoxRecord ||
@@ -49,7 +48,7 @@ final class LiveRecord {
     final raw = node.data;
     if (raw == null) return LiveState.blocked;
     if (identical(raw, own) || raw == own) return LiveState.same;
-    final SheetData read;
+    final T read;
     try {
       read = codec.decode(raw.decode(), node.dataVersion);
     } on Object {

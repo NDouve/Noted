@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
+import 'package:noted_canvas/editor_helpers.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart'
     show BoxRecord, RawJson, flowCsvUnguard, formatFlowDate, flowDayOf, notedPageLink;
@@ -22,7 +23,6 @@ import 'collection_editor.dart';
 import 'collection_header.dart';
 import 'collection_module.dart';
 import 'collection_tools.dart';
-import 'early_key.dart';
 import 'field_dialogs.dart';
 import 'record_cards.dart';
 import 'record_form.dart';

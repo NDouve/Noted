@@ -148,7 +148,7 @@ void main() {
     expect(w.saved.json.containsKey('picture'), isFalse);
   });
 
-  testWidgets('a box deleted here during the wait gets nothing, with a notice', (t) async {
+  testWidgets('a box deleted here during the wait keeps the edit, a step below the removal', (t) async {
     final (w, fake) = await _waiting(t);
     await w.leave();
     w.c.undo();
@@ -166,12 +166,12 @@ void main() {
     }
     await w.settle();
     expect(w.c.page.node(w.id), isNull);
-    expect(w.folder.notices, ['A change to a model was dropped: the box can\'t be changed now.']);
+    expect(w.folder.notices, isEmpty);
     expect(w.c.hasOpenEditorCommits, isFalse);
     expect(t.takeException(), isNull);
     w.c.undo();
     await w.settle();
-    expect((const ModelCodec().decode((w.c.page.node(w.id)! as BoxRecord).data!.decode(), 1)).hidden, isEmpty);
+    expect((const ModelCodec().decode((w.c.page.node(w.id)! as BoxRecord).data!.decode(), 1)).hidden, {'1'});
   });
 
   testWidgets('a type the page disallows gets what waits first', (t) async {

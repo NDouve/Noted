@@ -574,10 +574,10 @@ void main() {
     });
   });
 
-  test('the server is 0.14.0', () async {
+  test('the server is 0.15.0', () async {
     await connect();
     final init = lastInit;
-    expect(init.serverInfo.version, '0.14.0');
+    expect(init.serverInfo.version, '0.15.0');
   });
 
   test('the link client sends a request for Writer codes only to an app that lists alias1', () async {

@@ -232,6 +232,10 @@ abstract class BoxCodec<D> {
   /// box, at least one of them its content, and this device decodes every
   /// version. While the managed layout still places the box, the host keeps
   /// the position it chose and takes the size and the data.
+  ///
+  /// Also called when an older version of the page file comes back and the
+  /// newer content goes into the older bounds (`ReplacedVersions`): [base] and
+  /// [theirs] are the older version, [mine] and [merged] the newer data.
   ({D data, Bounds bounds})? mergeFrame({
     required D base,
     required Bounds baseBounds,

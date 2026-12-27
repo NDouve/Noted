@@ -617,6 +617,9 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     if (_edit == null) _focus.requestFocus();
   }
 
+  @override
+  String get draftBoxId => widget.box.boxId;
+
   /// The notebook is about to save and close the page: an open draft is
   /// committed now. A saved step doesn't open the next one.
   @override

@@ -21,6 +21,7 @@ import 'plan_details_state.dart';
 import 'plan_frame.dart';
 import 'plan_hits.dart';
 import 'plan_image_loader.dart';
+import 'plan_keys.dart';
 import 'plan_look.dart';
 import 'plan_machine.dart';
 import 'plan_navigation.dart';
@@ -290,10 +291,14 @@ final class ActivePlan extends ChangeNotifier {
 
   /// What the user is told; what can't be saved is offered for removal while
   /// there is nothing else.
-  PlanNotice? get notice => _notice ?? (input.awaitsScale ? _instruction : null) ?? _offer;
+  PlanNotice? get notice =>
+      _notice ?? (input.awaitsScale ? _instruction : null) ?? (_assigning != null ? _pickRoom : null) ?? _offer;
 
   // What to do for the scale that is asked for, until the user closes it.
   PlanNotice? _instruction;
+
+  // Shows for as long as a name waits for its room.
+  static const PlanNotice _pickRoom = PlanNotice('Pick the closed room for this name.');
 
   void dismissNotice() {
     if (_notice == null) return;
@@ -307,6 +312,8 @@ final class ActivePlan extends ChangeNotifier {
     if (_notice == null) {
       if (input.awaitsScale && _instruction != null) {
         _instruction = null;
+      } else if (_assigning != null) {
+        _assigning = null;
       } else {
         _offer = null;
       }
@@ -377,6 +384,7 @@ final class ActivePlan extends ChangeNotifier {
     _dropQuestion();
     _scene = PlanScene(data);
     _prune(old);
+    if (_assigning case final id? when data[id] is! PlanRoom) _assigning = null;
     // An image that is gone or hidden can't be scaled.
     if (_scalesImage && data.image?.isVisible != true) {
       _scalesImage = false;
@@ -534,6 +542,8 @@ final class ActivePlan extends ChangeNotifier {
   bool _symbolMirrored = false;
   bool _snapping = true;
   bool _adds = false;
+
+  // The name that waits for a room, until the user is done with that.
   String? _assigning;
 
   PlanTool get tool => _tool;
@@ -678,6 +688,7 @@ final class ActivePlan extends ChangeNotifier {
   void _setSelection(PlanMarks next) {
     if (next == _selection) return;
     _dropQuestion();
+    _assigning = null;
     _selection = next;
     if (next.length == 1) {
       final shape = _scene.shapes.where(next.isSelected).firstOrNull;
@@ -1452,11 +1463,22 @@ final class ActivePlan extends ChangeNotifier {
     _tell();
   }
 
-  /// Whether the field for the scale was asked for since the last call.
-  bool takeScaleRequest() {
-    final asks = _asksScale;
+  // Pressed since the scale was asked for: its field may not be there yet.
+  final List<PlanFieldKey> _scaleKeys = [];
+
+  /// Whether the field for the scale is asked for and didn't answer yet.
+  bool get asksScale => _asksScale;
+
+  /// Keeps [key] for the field for the scale.
+  void keepScaleKey(PlanFieldKey key) => _scaleKeys.add(key);
+
+  /// The keys that were kept for the field for the scale if it was asked for
+  /// since the last call; else null.
+  List<PlanFieldKey>? takeScaleRequest() {
+    final keys = _asksScale ? _scaleKeys.toList() : null;
     _asksScale = false;
-    return asks;
+    _scaleKeys.clear();
+    return keys;
   }
 
   bool _asksPin = false;
@@ -1515,6 +1537,7 @@ final class ActivePlan extends ChangeNotifier {
     if (waiting != null) {
       if (_changes((commands) => commands.assignRoom(waiting, inside), done: 'Name put on the room')) {
         _assigning = null;
+        _tell();
       }
       return;
     }
@@ -1528,7 +1551,8 @@ final class ActivePlan extends ChangeNotifier {
     setTool(PlanTool.room);
     if (_tool != PlanTool.room) return;
     _assigning = id;
-    _say(const PlanNotice('Pick the closed room for this name.'));
+    announce(_pickRoom.text);
+    _tell();
   }
 
   void _openText(PlanTextTarget target) {
@@ -1704,6 +1728,10 @@ final class ActivePlan extends ChangeNotifier {
   /// way is dropped and a name is written.
   void leave() {
     _imageRequest = null;
+    if (_assigning != null) {
+      _assigning = null;
+      _tell();
+    }
     input.reset();
     if (_text?.isNumber ?? false) _endText();
     commitText(isForced: true);
@@ -1720,6 +1748,8 @@ final class ActivePlan extends ChangeNotifier {
       dismissNotice();
     } else if (_notice != null) {
       dismissNotice();
+    } else if (_assigning != null) {
+      closeNotice();
     } else if (_tool != PlanTool.select) {
       setTool(PlanTool.select);
     } else if (!_selection.isEmpty) {

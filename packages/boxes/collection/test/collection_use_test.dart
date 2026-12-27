@@ -43,7 +43,7 @@ void main() {
     testWidgets('only the rows and columns that show are built and read', (t) async {
       await open(t);
       final window = w.table.window;
-      final rows = window.lastRow - window.firstRow + 1, columns = window.lastColumn - window.firstColumn + 1;
+      final rows = window.lastRow - window.firstRow + 1, columns = window.shownColumns.length;
       expect(rows, lessThan(20));
       expect(columns, lessThan(10));
       expect(CollectionCellView.built, rows * columns);

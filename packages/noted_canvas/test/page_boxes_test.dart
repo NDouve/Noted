@@ -521,6 +521,18 @@ void main() {
       expect(c.boxes.localRevision, before + 1);
     });
 
+    // An editor's own edit, merged into a box replaced under it (lane bugs-core).
+    test('goes up for an edit merged into a replaced box, and it is told', () async {
+      final c = open([_box('a', 'one')]);
+      final seen = told(c);
+      final before = c.boxes.localRevision;
+      c.commitMerged(c.page.replaceNode(_box('a', 'merged', rev: 'r2')));
+      expect(c.boxes.localRevision, before + 1);
+      await turn();
+      expect(seen.single, before + 1);
+      expect((c.boxes['a']!.data! as _Data).text, 'merged');
+    });
+
     test('stays for a measured height and for a reflow', () {
       final c = open([_box('a', 'one')]);
       expect(raised(c, () => c.requestBounds('a', const Bounds(50, 50, 200, 90))), isFalse, reason: 'height');

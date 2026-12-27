@@ -14,6 +14,10 @@ import 'package:noted_canvas/noted_canvas.dart';
 mixin DraftCommitHook<T extends StatefulWidget> on State<T> {
   CanvasController? _hooked;
 
+  /// The box the draft is in: the draft is also committed before an outside
+  /// change deletes that box or its type is disallowed.
+  String get draftBoxId;
+
   /// Commits the open draft, if any, and closes its editor. Never starts
   /// another edit.
   void commitDraft();
@@ -23,7 +27,7 @@ mixin DraftCommitHook<T extends StatefulWidget> on State<T> {
     if (_hooked != null) return;
     final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     if (c == null) return;
-    c.addEditorCommit(_commitIfMounted);
+    c.addEditorCommit(_commitIfMounted, boxId: draftBoxId);
     _hooked = c;
   }
 

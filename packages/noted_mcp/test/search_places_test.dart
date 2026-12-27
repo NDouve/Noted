@@ -374,10 +374,10 @@ void main() {
       expect(decoded.where((length) => length > 4 * 1024 * 1024), isEmpty);
     });
 
-    test('one search decodes 32 MiB of sheets; those it has no room for are searched by their snapshot', () async {
-      const mib = 1024 * 1024;
+    test('one search decodes 8 Mi units of sheets, four full ones; those it has no room for are searched by their snapshot', () async {
+      const mi = 1024 * 1024;
       put([
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; i < 6; i++)
           _sheet(
             's$i',
             {
@@ -385,14 +385,14 @@ void main() {
                 ['okapi'],
               ],
             },
-            snapshot: i < 9 ? 'okapi' : '',
-            pad: 'x' * (4 * mib - 1000),
+            snapshot: i < 5 ? 'okapi' : '',
+            pad: 'x' * (2 * mi - 1000),
             row: i,
           ),
       ]);
-      expect(await find('okapi'), [for (var i = 0; i < 8; i++) 'box s$i (sheet, A!A1): okapi', 'box s8 (sheet): okapi', 'box s8 (sheet): $_bySnapshot, $_noRoom', 'box s9 (sheet): nothing in it was searched, this search had no room for it']);
-      expect(decoded, hasLength(8));
-      expect(decoded.reduce((a, b) => a + b), inInclusiveRange(31 * mib, 32 * mib));
+      expect(await find('okapi'), [for (var i = 0; i < 4; i++) 'box s$i (sheet, A!A1): okapi', 'box s4 (sheet): okapi', 'box s4 (sheet): $_bySnapshot, $_noRoom', 'box s5 (sheet): nothing in it was searched, this search had no room for it']);
+      expect(decoded, hasLength(4));
+      expect(decoded.reduce((a, b) => a + b), inInclusiveRange(7 * mi, 8 * mi));
     });
   });
 }
