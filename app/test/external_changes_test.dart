@@ -252,12 +252,15 @@ void main() {
       await nb.checkFile(pathOf(id));
       final now = c.page.node(box.id)! as BoxRecord;
       expect(now.snapshotText, 'mine');
-      expect(now.conflicts.single.node, theirs.toRaw());
+      // Recorded with a revision of its own, made from the one it kept.
+      final recorded = readNode(now.conflicts.single.node!, fallbackId: '') as BoxRecord;
+      expect((recorded.rev == onDisk.rev, recorded.baseRev), (false, onDisk.rev));
+      expect((sameBoxContent(recorded, theirs), recorded.bounds), (true, theirs.bounds));
 
       await nb.flush();
       final saved = (await other.load(id)).node(box.id)! as BoxRecord;
       expect(saved.snapshotText, 'mine');
-      expect(saved.conflicts.single.node, theirs.toRaw());
+      expect(saved.conflicts.single.node, recorded.toRaw());
     });
 
     test('a deleted file keeps the page open and the next save writes it again', () async {
