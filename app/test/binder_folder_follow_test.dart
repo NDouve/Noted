@@ -595,6 +595,91 @@ void main() {
       });
     }
 
+    // A copy of a page's older version, kept only because a box in it may hold a file: no edit.
+    Future<RecoveryEntry> keepCopy(({Notebook nb, String page, String sub, String id}) t) async {
+      final file = File('${at('Old')}$sep${t.page}.canvas');
+      final page = readPage(file.readAsStringSync());
+      NotedPage withBox(int n) => page.insertNode(
+        BoxRecord.create(
+          id: 'unknown',
+          typeId: 'test.other',
+          dataVersion: 1,
+          bounds: const Bounds(300, 300, 100, 40),
+          data: RawJson.encode({'n': n}),
+          snapshotText: 'x',
+          rev: 'r-$n',
+        ),
+      );
+      file.writeAsStringSync(writePage(withBox(2)));
+      final text = writePage(withBox(1));
+      final copy = await t.nb.recoveryStoreForTest!.write(
+        folder: at('Old'),
+        page: withBox(1),
+        baseText: text,
+        time: DateTime.now(),
+        freshSlot: true,
+        landed: RecoveryLanded.settle(out: text, superseded: true),
+      );
+      expect(t.nb.isKeptEdit(copy), isFalse, reason: 'set-up');
+      await t.nb.recoverNowForTest();
+      expect(entries(), hasLength(1), reason: 'set-up: it holds what nothing else does');
+      return copy;
+    }
+
+    Future<void> expectCopyIn(Notebook nb, String name, RecoveryEntry copy) async {
+      await nb.flush();
+      expect(keptFor(), [name]);
+      final e = nb.recoveryStoreForTest!.indexEntries.single;
+      expect((e.pageText, e.baseText, e.landed?.out, e.landed?.superseded, e.time), (copy.pageText, copy.baseText, copy.pageText, true, copy.time));
+      expect(nb.isKeptEdit(e), isFalse);
+      expect(nb.heldPagesFor(at(name)), 0);
+    }
+
+    for (final stopped in [false, true]) {
+      test('a copy kept only for its files goes along with a renamed folder, as it is${stopped ? ', after a try that was stopped' : ''}', () async {
+        final t = await started();
+        final copy = await keepCopy(t);
+        if (stopped) {
+          await t.nb.recoveryStoreForTest!.write(folder: at('New'), page: copy.page, baseText: copy.baseText, time: copy.time, freshSlot: true, landed: copy.landed);
+        }
+        renameOnDisk('Old', 'New');
+        await t.nb.checkFolders();
+        expect((last(byId(t.nb, t.id).path), byId(t.nb, t.id).available), ('New', true));
+        await expectCopyIn(t.nb, 'New', copy);
+        await t.nb.recoverNowForTest();
+        await expectCopyIn(t.nb, 'New', copy);
+        // The same after a start.
+        await close(t.nb);
+        final again = make();
+        await again.load();
+        await expectCopyIn(again, 'New', copy);
+      });
+    }
+
+    test('a copy kept only for its files does not stop "Rename folder to match title", and goes along', () async {
+      final t = await started();
+      final copy = await keepCopy(t);
+      await t.nb.updateBinder(at('Old'), title: 'Fresh');
+      await t.nb.renameBinderFolderToTitle(at('Old'));
+      expect((last(byId(t.nb, t.id).path), byId(t.nb, t.id).available), ('Fresh', true));
+      await expectCopyIn(t.nb, 'Fresh', copy);
+    });
+
+    test('an edit beside such a copy still stops that rename', () async {
+      final t = await started();
+      await keepCopy(t);
+      await t.nb.updateBinder(at('Old'), title: 'Fresh');
+      final rec = t.nb.recoveryStoreForTest!;
+      await rec.write(
+        folder: at('Old'),
+        page: NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Kept', order: 0)),
+        baseText: null,
+        time: DateTime.now(),
+      );
+      await expectLater(t.nb.renameBinderFolderToTitle(at('Old')), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('has kept edits'))));
+      expect(Directory(at('Old')).existsSync(), isTrue);
+    });
+
     test('edits kept for pages that are in the folder it is in now go with it, and land there once', () async {
       final t = await started();
       await keep(t, t.page, 'Kept');

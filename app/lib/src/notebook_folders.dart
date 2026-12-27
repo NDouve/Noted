@@ -169,6 +169,19 @@ extension NotebookFolders on Notebook {
   // Whether recovery holds an edit for a folder at or under [path], as last listed.
   bool _editKeptFor(String path) => _recovery?.indexEntries.any((e) => FolderReservations.within(e.folder, path)) ?? false;
 
+  // As [_editKeptFor], but for more than kept copies ([Notebook._isKeptCopy]): those
+  // hold no edit, and go along when the folder gets another name ([_carryCopies]).
+  // With [kept] also for a file there that is not known as such a copy.
+  bool _editHolds(String path, [FolderReservations? kept]) {
+    final there = [
+      for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[])
+        if (FolderReservations.within(e.folder, path)) e,
+    ];
+    if (!there.every(Notebook._isKeptCopy)) return true;
+    final copies = {for (final e in there) e.file.path};
+    return kept?.filesFor(path).any((f) => !copies.contains(f)) ?? false;
+  }
+
   static const _beingMade = NotebookException('That folder is being made into a binder. Try again.');
   static const _beingOpened = NotebookException('That folder is being opened. Try again.');
 
@@ -1114,12 +1127,16 @@ extension NotebookFolders on Notebook {
         if (c.landed case final m? when !m.done && e.landed == null) {
           if (await rec.transaction((tx) => tx.mark(e, m)) != LandedMarkOutcome.published) return null;
         }
-        await _deleteEntry(rec, c);
+        if (Notebook._isKeptCopy(c)) {
+          await rec.transaction((tx) => _dropCopies(rec, tx, {c: e})); // [e] is the same: it stands for it
+        } else {
+          await _deleteEntry(rec, c);
+        }
       }
       if (of(to).isNotEmpty || _disposed) return null;
       final List<_Rekey> keys;
       try {
-        keys = await _rekeyBegin([...pages], PageStore(Directory(from)), there, from, to);
+        keys = await _rekeyBegin([...pages], PageStore(Directory(from)), there, from, to, copies: true);
       } on NotebookException catch (e) {
         debugPrint('Carrying the edits kept for a renamed binder folder failed: ${e.message}');
         return null;
@@ -1157,6 +1174,23 @@ extension NotebookFolders on Notebook {
       if (_disposed || !_carriedKept.remove(c)) continue;
       rec.goesFirst.remove(c.file);
       landed ? await _deleteEntry(rec, c.key.old) : await _settleRekeys([c.key], {c.key.id});
+    }
+  }
+
+  // The kept copies of the folder [from] name [to], its new name, once the list on disk does. The
+  // old ones go when the new ones read back; one that can't be written stays for the old name, and
+  // goes when its page has the files. Never throws.
+  Future<void> _carryCopies(String from, String to) async {
+    final pages = {
+      for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[])
+        if (Notebook._key(e.folder) == Notebook._key(from) && Notebook._isKeptCopy(e)) e.pageId,
+    };
+    if (pages.isEmpty) return;
+    try {
+      final keys = await _rekeyBegin([...pages], PageStore(Directory(from)), PageStore(Directory(to)), from, to, copies: true);
+      await _settleRekeys(keys, pages);
+    } on NotebookException catch (e) {
+      debugPrint('Carrying the kept copies of a renamed binder folder failed: ${e.message}');
     }
   }
 
@@ -1630,7 +1664,7 @@ extension NotebookFolders on Notebook {
     if (!_mayTouch(path)) return _untestedMessage(path);
     // After a stop between the move and the save, only the id finds it again.
     if (_savedIds[key] != id) return "The binder list isn't saved yet. Try again.";
-    if (_editKeptFor(path)) return _keptHere;
+    if (_editHolds(path)) return _keptHere;
     // The command saves what the open page and the cover hold, and asks again.
     final unsaved = open ? _trouble.isTrouble && _openIn(path) == _trouble.pageId : binderHasUnsavedEdits(path);
     if (unsaved || section.pending.isNotEmpty || (_coverPending[key]?.isNotEmpty ?? false)) return _changesHere;
@@ -1778,7 +1812,7 @@ extension NotebookFolders on Notebook {
       }
     }
     final names = await folderNamesIn(parent);
-    if (names._kept?.reserves(from) ?? false) return const (reason: _keptHere, again: true);
+    if (_editHolds(from, names._kept)) return const (reason: _keptHere, again: true);
     final room = _nameRoom(parent, _nameRoom(parent, 0) == null ? 0 : await _longestPathIn(from));
     for (var n = 1; n <= 999; n++) {
       final name = binderFolderNameForTitle(title, number: n, maxUnits: room);
@@ -1860,6 +1894,7 @@ extension NotebookFolders on Notebook {
         await _binderSeam('rename-bookmarked', to);
         await _saveSettings();
         await _binderSeam('rename-saved', to);
+        if (_listSaved(to, id)) await _carryCopies(from, to);
       }
       return const (reason: null, again: false);
     } finally {

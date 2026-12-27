@@ -95,6 +95,7 @@ const List<String> logPhrases = [
   'Asking whether a kept entry may go failed, so it is kept: ',
   'Caching the display copy of ',
   'Carrying the edits kept for a renamed binder folder failed: ',
+  'Carrying the kept copies of a renamed binder folder failed: ',
   'Checking ',
   'Checking for stray attachments folders failed: ',
   'Checking the chosen file ',

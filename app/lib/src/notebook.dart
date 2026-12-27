@@ -7732,13 +7732,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // moved pages is written again under the target's folder, and read back,
   // while the old one stays. Landed ones are deleted. Throws a
   // NotebookException, with what was written settled back, if a write fails.
+  //
+  // [copies]: the pages' folder itself has another name now, so the kept copies
+  // ([_isKeptCopy]) go along, each as an exact one with its mark.
   Future<List<_Rekey>> _rekeyBegin(
     List<String> ids,
     PageStore fromStore,
     PageStore toStore,
     String fromLoc,
-    String toLoc,
-  ) async {
+    String toLoc, {
+    bool copies = false,
+  }) async {
     final rec = _recovery;
     if (rec == null) return const [];
     final fromFolder = _normalizePath(fromStore.directory.path);
@@ -7757,7 +7761,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final e in _byTime(rec.entriesFor(fromFolder, p))) {
         if (rec.isLanded(e.gen)) {
           landed.add(e.gen);
-        } else if (_superseded.containsKey(e.gen) || _unadoptable.contains(e.gen) || _isKeptCopy(e)) {
+        } else if (_superseded.containsKey(e.gen) || _unadoptable.contains(e.gen) || _isKeptCopy(e) && (!copies || preexisting)) {
           // Superseded (or a kept copy): neither merged nor carried to the new key (a copy would
           // be a fresh, unmarked generation); it stays until its guarded delete.
           continue;
@@ -7882,13 +7886,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final k in keys) {
       try {
         final RecoveryEntry? victim;
+        final fresh = rec.indexEntries.where((x) => x.gen == k.freshGen).firstOrNull;
         if (atDest.contains(k.id)) {
-          final fresh = rec.indexEntries.where((x) => x.gen == k.freshGen).firstOrNull;
           victim = fresh != null && await rec.transaction((tx) => tx.verify(fresh)) ? k.old : null;
         } else {
-          victim = k.preexisting ? null : rec.indexEntries.where((x) => x.gen == k.freshGen).firstOrNull;
+          victim = k.preexisting ? null : fresh;
         }
-        if (victim != null) {
+        if (victim != null && fresh != null && _isKeptCopy(victim)) {
+          // The other one of the pair is the same: it stands for it.
+          await rec.transaction((tx) => _dropCopies(rec, tx, {victim!: identical(victim, fresh) ? k.old : fresh}));
+        } else if (victim != null) {
           // Landed text belongs to one generation. It moves only to an exact
           // copy (a fresh slot with the same page and base); a combined
           // generation merges again on replay (0156).
