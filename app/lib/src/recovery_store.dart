@@ -1848,7 +1848,11 @@ class RecoveryStore {
     if (!_stillHolds(path, seen) || tmp.readAsStringSync() != text) {
       throw const FormatException('the entry it belongs to changed meanwhile, so it is kept');
     }
-    replace ? tmp.renameSync(path) : tmp.deleteSync();
+    if (replace) {
+      tmp.renameSync(path);
+    } else {
+      tmp.deleteSync();
+    }
   }
 
   /// Reads every entry. Files that can't be read, or whose identities
