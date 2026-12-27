@@ -90,7 +90,8 @@ final class SheetCommands {
   /// lock): it takes the box over a cap before it loses a text.
   ///
   /// [edited] says the text was made from the cell's own, not typed anew: a
-  /// number with more than 15 digits stays a number then.
+  /// number with more than 15 digits stays a number then, unless it is a plain
+  /// run of digits, such as an account number.
   SheetOutcome commitText(CellAddress at, String text, {bool forced = false, bool edited = false}) {
     final old = data.cell(at);
     if (text == editTextOf(old)) return const SheetUnchanged();

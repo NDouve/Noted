@@ -29,7 +29,7 @@ typedef _Read = ({double value, int decimals});
 /// The number [text] spells, times 10^[shift]; null when it isn't one, and
 /// when a number would lose something of it: a leading zero, a digit past the
 /// 15th, or all of a size too large or small. With [long] any count of digits
-/// is a number.
+/// is a number if it has a point or an exponent.
 _Read? _readNumber(String text, {int shift = 0, bool long = false}) {
   if (text.length > 64) return null;
   final match = _number.firstMatch(text);
@@ -39,7 +39,8 @@ _Read? _readNumber(String text, {int shift = 0, bool long = false}) {
   if (whole.isEmpty && fraction.isEmpty) return null;
   if (whole.length > 1 && whole.startsWith('0')) return null;
   final significant = '$whole$fraction'.replaceFirst(RegExp('^0+'), '');
-  if (!long && significant.length > 15) return null;
+  final plain = match[3] == null && match[4] == null;
+  if ((plain || !long) && significant.length > 15) return null;
   final exponent = int.parse(match[4] ?? '0') + shift;
   final value = double.parse('${match[1]}${whole.isEmpty ? '0' : whole}.${fraction}0e$exponent');
   if (!value.isFinite || (significant.isNotEmpty && value.abs() < 2.3e-308)) return null;
@@ -47,8 +48,8 @@ _Read? _readNumber(String text, {int shift = 0, bool long = false}) {
 }
 
 /// Reads [text] as typed into a cell. What isn't surely something else is
-/// text. A number of more than 15 digits is text unless [long], for the edit of
-/// a cell that holds one ([isLongNumber]).
+/// text. A number of more than 15 digits is text, unless [long], for the edit of
+/// a cell that holds one ([isLongNumber]), and it has a point or an exponent.
 TypedInput readTyped(String text, {bool long = false}) {
   if (text.isEmpty) return const TypedInput(null);
   if (text.startsWith('=')) return TypedInput(FormulaContent(text));

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // A number the editor shows with more than 15 digits stays a number when it is
-// edited; as many digits typed anew are text.
+// edited; as many digits typed anew, or without a point or an exponent, are text.
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -90,6 +90,24 @@ void main() {
     }
   });
 
+  testWidgets('a whole number of 17 digits entered over it with F2 or in the bar is text, digit for digit', (t) async {
+    const account = '12345678901234567';
+    final w = await open(t);
+    await w.key(LogicalKeyboardKey.f2);
+    await t.enterText(find.byKey(sheetCellEditorKey), account);
+    await w.key(LogicalKeyboardKey.enter);
+    final byF2 = content(w, 'A1');
+    w.c.undo();
+    await t.pump();
+    expect(content(w, 'A1'), const NumberValue(100 / 3));
+    await w.click('A1');
+    await t.tap(bar, kind: PointerDeviceKind.mouse);
+    await t.pump();
+    await t.enterText(bar, account);
+    await w.key(LogicalKeyboardKey.enter);
+    expect((byF2, content(w, 'A1')), (const TextValue(account), const TextValue(account)));
+  });
+
   testWidgets('a long number in the bar over a short number is text', (t) async {
     final w = await open(t, 12);
     await t.tap(bar, kind: PointerDeviceKind.mouse);
@@ -103,7 +121,8 @@ void main() {
     for (final (value, text, wanted) in <(double, String, CellContent)>[
       (1 / 3, '10.3333333333333333', const NumberValue(10.3333333333333333)),
       (1 / 3, '-0.3333333333333333', const NumberValue(-1 / 3)),
-      (1234567890123456, '2234567890123456', const NumberValue(2234567890123456)),
+      (1234567890123456, '2234567890123456', const TextValue('2234567890123456')),
+      (100 / 3, '12,345,678,901,234,567', const TextValue('12,345,678,901,234,567')),
       (1.2345678901234567e-7, '1.2345678901234567e-8', const NumberValue(1.2345678901234567e-8)),
       (100 / 3, '33.3', const NumberValue(33.3)),
       (100 / 3, "'$long", const TextValue(long)),
