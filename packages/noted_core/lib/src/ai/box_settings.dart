@@ -6,8 +6,10 @@ import 'dart:convert';
 
 import '../format/flow/flow_data.dart' show flowTypeId;
 import '../json/raw_json.dart';
+import '../model/box_types.dart' show isEncryptedBox;
 import '../model/ids.dart';
 import '../model/page.dart';
+import '../steward/steward_rules.dart' show stewardBoxTypeId;
 import 'ai_access_read.dart' show AiWriterPermission;
 import 'ai_box.dart' show aiBoxTypeId;
 import 'ai_code.dart';
@@ -168,7 +170,8 @@ final class DocCodeHit {
   /// That box's `settings.access`.
   final AiAccessSettings access;
 
-  /// The tombstones of the box and of every version recorded in its conflicts.
+  /// The tombstones of the box and of every version recorded in its conflicts,
+  /// at any depth.
   final Set<String> revoked;
 
   /// Whether the code grants here: this record is its own box on its own page
@@ -189,16 +192,17 @@ final class DocCodeHit {
 }
 
 /// Whether [box] refuses the code [id], listed in its settings or not: a
-/// tombstone in the box or in a version recorded in its conflicts, or a version
-/// recorded at any depth with a field twice, whose tombstones can't be told.
+/// tombstone in the box or in a version recorded in its conflicts at any depth,
+/// or a version recorded there with a field twice, whose tombstones can't be
+/// told.
 bool boxRefusesCode(BoxRecord box, String id, Object? Function(BoxRecord box) settingsOf) =>
     box.hasRepeatingConflict || revokedOver(settingsVersions(box, settingsOf)).contains(id);
 
 /// The settings of [box] as stored, through [settingsOf], and of every version
-/// recorded in its conflicts.
+/// recorded in its conflicts at any depth. Only the first may grant.
 Iterable<Object?> settingsVersions(BoxRecord box, Object? Function(BoxRecord box) settingsOf) sync* {
   yield settingsOf(box);
-  for (final c in box.conflicts) {
+  for (final c in box.conflictsAtEveryDepth) {
     final raw = c.node;
     if (raw == null) continue;
     final CanvasNode other;
@@ -703,12 +707,14 @@ const Set<String> _coreSettingsTypes = {'noted.note', aiBoxTypeId, flowTypeId};
 /// version 1 gets its data's settings made inert ([rawBoxDataForCopy]), its
 /// content revision renewed when they changed; its snapshot, version, header
 /// and stamps are as they were. Every other box (another type, another data
-/// version) is returned as it is, byte for byte: the core never parses,
-/// rewrites or drops what it doesn't own (invariant 2). Returns [box] when
-/// nothing changes.
+/// version, one marked encrypted) is returned as it is, byte for byte: the
+/// core never parses, rewrites or drops what it doesn't own (invariant 2), nor
+/// reads what is encrypted (0313). Returns [box] when nothing changes.
 BoxRecord rawBoxForCopy(BoxRecord box) {
   final data = box.data;
-  if (data == null || box.dataVersion != 1 || !_coreSettingsTypes.contains(box.typeId)) return box;
+  if (data == null || box.dataVersion != 1 || !_coreSettingsTypes.contains(box.typeId) || isEncryptedBox(box)) {
+    return box;
+  }
   final next = rawBoxDataForCopy(data);
   if (identical(next, data)) return box;
   return box.withContent(
@@ -718,6 +724,40 @@ BoxRecord rawBoxForCopy(BoxRecord box) {
     newRev: newId(),
     device: box.device,
     at: box.editedAt,
+  );
+}
+
+/// Whether a box of [typeId] may hold settings the core reads (codes and their
+/// tombstones), as far as is known without its module.
+bool mayHoldBoxSettings(String typeId) => typeId == stewardBoxTypeId || _coreSettingsTypes.contains(typeId);
+
+/// [settings] with what the settings [version] of another version take back:
+/// its tombstones and, with [closedWrites] (a steward's, where a recorded
+/// version counts), closed writes off. Nothing else of it, so no code or level
+/// is granted. [settings] itself when it has them all; [ok] false: one of the
+/// two is a settings object this build can't read, so it isn't known.
+BoxSettingsMerge withRestrictionsOf(Object? settings, Object? version, {bool closedWrites = false}) {
+  if (version != null && !isKnownBoxSettings(version)) return (ok: false, value: null);
+  final from = _map(_map(version)['access']);
+  final known = settings == null || isKnownBoxSettings(settings);
+  final access = known ? _map(_map(settings)['access']) : const <String, Object?>{};
+  final revoked = _strings(access['revoked']);
+  final more = {..._strings(from['revoked'])}.difference(revoked.toSet());
+  final off = closedWrites && from['closedWrites'] != true && (!known || access['closedWrites'] == true);
+  if (more.isEmpty && !off) return (ok: true, value: settings);
+  if (!known) return (ok: false, value: null);
+  return (
+    ok: true,
+    value: {
+      if (settings == null) 'v': boxSettingsVersion,
+      ..._map(settings),
+      'access': {
+        if (!access.containsKey('codes')) 'codes': const <Object?>[],
+        ...access,
+        if (more.isNotEmpty) 'revoked': [...revoked, ...more],
+        if (off) 'closedWrites': false,
+      },
+    },
   );
 }
 
