@@ -216,7 +216,7 @@ void main() {
   // with, isn't taken in, so the hook gives the merge the header.
   group('a conflict copy', () {
     for (final off in [true, false]) {
-      test('merged into the open page, ${off ? 'with a header that disallows the type: the draft is kept' : 'its header not taken in: the draft stays open'}', () async {
+      test('merged into the open page, ${off ? 'with a header that disallows the type: the draft is kept' : 'its header not taken in: the draft is kept, and the type stays on'}', () async {
         await start();
         addTearDown(stop);
         final id = nb.currentId!;
@@ -229,11 +229,10 @@ void main() {
           ..writeAsStringSync(writePage(disallowed(base.replaceNode(withStrokes(boxOf(base), [s0, s2])))));
         if (off) nb.conflictMergeHook = disallowed;
         await nb.checkFile(copy.path);
-        expect(open(), !off);
-        if (!off) {
-          expect(c.disallowedTypes, isEmpty);
-          c.commitOpenEditors();
-        }
+        // The merge goes by the copy's header, so the draft is in the page
+        // before it, whether or not the header is taken in.
+        expect(open(), isFalse);
+        if (!off) expect(c.disallowedTypes, isEmpty);
         await nb.flush();
         // Retired now or at its next check: it is held either way.
         await nb.checkFile(copy.path);

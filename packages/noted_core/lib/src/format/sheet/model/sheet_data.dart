@@ -178,6 +178,13 @@ final class SheetData implements SheetSource {
   /// Filled cells, all sheets together.
   late final int filled = sheets.fold(0, (sum, sheet) => sum + sheet.filled);
 
+  /// A hash over every cell, which [hashCode] isn't: equal data have the same,
+  /// and other data as good as never. For this session only. Only chunks that
+  /// are new since the last one are looked into.
+  late final int digest = Object.hashAll([
+    for (final sheet in sheets) ...[sheet.id, sheet.name, sheet.header, for (final chunk in sheet.chunks) chunk?.digest],
+  ]);
+
   Iterable<RowChunk> get _chunks => sheets.expand((sheet) => sheet.chunks).nonNulls;
 
   /// Every style there is, the unused [keptStyles] included.
