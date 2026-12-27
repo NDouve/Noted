@@ -352,26 +352,36 @@ void main() {
   );
 
   group('when sync brings a box that can\'t be written:', () {
-    for (final (what, version, data) in [
-      ('a newer version', 2, RawJson.encode({'v': 2})),
-      ('unreadable data', 1, RawJson.encode({'v': 1, 'fields': 3})),
-    ]) {
-      testWidgets('$what: the text goes to a new box below it', (t) async {
-        final w = await typing(t);
-        w.c.applyExternal(w.c.page.replaceNode(arrived(w, version, data)), save: false);
-        await w.settle();
-        expect(w.record.data!.text, data.text, reason: 'the box is left as it is');
-        expect(w.c.page.nodes, hasLength(2));
-        final added = w.c.page.nodes.last as BoxRecord;
-        expect(added.bounds.y, greaterThan(w.record.bounds.bottom));
-        final kept = const CollectionCodec().decode(added.data!.decode(), added.dataVersion);
-        final record = kept.records.single;
-        expect([for (final f in kept.fields) textAt(kept, record.id, f.id)], ['Recovered text', 'typed']);
-        expect(find.text('Copy text'), findsNothing);
-        w.c.undo();
-        expect(w.c.page.nodes, hasLength(1));
-      });
-    }
+    // Their version, or ours, as the page keeps it beside the box's (0051).
+    BoxRecord other(CollectionWorld w) => readNode(w.record.conflicts.single.node!, fallbackId: w.id) as BoxRecord;
+
+    testWidgets('a newer version: the canvas takes the text first, and keeps both', (t) async {
+      final w = await typing(t);
+      final newer = RawJson.encode({'v': 2});
+      w.c.applyExternal(w.c.page.replaceNode(arrived(w, 2, newer)), save: false);
+      await w.settle();
+      expect(w.c.page.nodes, hasLength(1));
+      expect(w.record.data!.text, contains('"typed"'));
+      expect((other(w).dataVersion, other(w).data!.text), (2, newer.text), reason: 'byte for byte');
+      expect(find.text('Copy text'), findsNothing);
+    });
+
+    testWidgets('unreadable data: the text goes to a new box below it', (t) async {
+      final w = await typing(t);
+      final data = RawJson.encode({'v': 1, 'fields': 3});
+      w.c.applyExternal(w.c.page.replaceNode(arrived(w, 1, data)), save: false);
+      await w.settle();
+      expect(w.record.data!.text, data.text, reason: 'the box is left as it is');
+      expect(w.c.page.nodes, hasLength(2));
+      final added = w.c.page.nodes.last as BoxRecord;
+      expect(added.bounds.y, greaterThan(w.record.bounds.bottom));
+      final kept = const CollectionCodec().decode(added.data!.decode(), added.dataVersion);
+      final record = kept.records.single;
+      expect([for (final f in kept.fields) textAt(kept, record.id, f.id)], ['Recovered text', 'typed']);
+      expect(find.text('Copy text'), findsNothing);
+      w.c.undo();
+      expect(w.c.page.nodes, hasLength(1));
+    });
 
     testWidgets('nothing typed, no new box', (t) async {
       final w = CollectionWorld(t, small);
@@ -383,8 +393,8 @@ void main() {
       expect(w.c.page.nodes, hasLength(1));
     });
 
-    // No copy in the clear beside a sealed box: the user can copy the text.
-    testWidgets('a sealed box: no new box, a snackbar offers the text', (t) async {
+    // Recorded with it, for the user to choose (0051).
+    testWidgets('a sealed box: no new box, the text is recorded in it', (t) async {
       final w = await typing(t);
       final sealed = readNode(
         RawJson.trusted(
@@ -399,9 +409,9 @@ void main() {
       await w.settle();
       await t.pump(const Duration(seconds: 1));
       expect(w.c.page.nodes, hasLength(1));
-      await t.tap(find.text('Copy text'));
-      await t.pump();
-      expect(w.clipboard, 'typed');
+      expect((w.record.isSealed, w.record.data!.text), (true, '"sealed"'));
+      expect(other(w).data!.text, contains('"typed"'));
+      expect(find.text('Copy text'), findsNothing);
     });
   });
 }
