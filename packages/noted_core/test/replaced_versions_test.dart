@@ -406,6 +406,82 @@ void main() {
       ..take(old);
     expect(_texts(a.page), ['old']);
   });
+
+  group('the newer content in the older version\'s place (BoxCodec.mergeFrame):', () {
+    const older = Bounds(0, 0, 10, 10), newer = Bounds(-5, 0, 15, 10);
+    late NotedPage before, file;
+
+    setUp(() {
+      before = _page([_box('old')]);
+      file = _read(before.replaceNode(_box('new').withBounds(newer)));
+    });
+
+    BoxRecord taken(_Framed codec) {
+      final memory = ReplacedVersions()..saved(before, file);
+      return _boxOf(memory.merge(file, file, before, CodecRegistry()..register(codec), theirsTime: 9).page);
+    }
+
+    test('a codec without an answer: the newer data in the older bounds, the same revision', () {
+      final box = taken(_Framed());
+      expect((box.snapshotText, box.bounds, box.rev), ('new', older, 'rev-new'));
+    });
+
+    test('the codec is asked with the older version as base and theirs, and its answer is used', () {
+      const fitted = Bounds(-5, 0, 15, 12);
+      final codec = _Framed(() => (data: 'fitted', bounds: fitted));
+      final box = taken(codec);
+      expect(codec.calls.first, ['old', older, 'new', newer, 'old', older, 'new', older, false]);
+      expect((box.snapshotText, box.bounds), ('fitted', fitted));
+      expect(box.rev, isNot('rev-new'), reason: 'other content, another revision');
+    });
+
+    test('a codec that throws: as without an answer', () {
+      final box = taken(_Framed(() => throw StateError('no')));
+      expect((box.snapshotText, box.bounds, box.rev), ('new', older, 'rev-new'));
+    });
+  });
+}
+
+/// The box type of these tests; [fit] is its answer to [mergeFrame].
+class _Framed extends BoxCodec<Object?> {
+  _Framed([this.fit]);
+
+  final ({Object? data, Bounds bounds})? Function()? fit;
+  final List<List<Object?>> calls = [];
+
+  @override
+  String get typeId => 'x.none';
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  Object? create() => null;
+  @override
+  Object? decode(Object? json, int storedVersion) => (json! as Map)['t'];
+  @override
+  Object? encode(Object? data) => {'t': data};
+  @override
+  String snapshotText(Object? data) => '$data';
+  @override
+  AiExposure aiExposure(Object? data) => AiText('$data');
+  @override
+  ({Object? data, Bounds bounds})? mergeFrame({
+    required Object? base,
+    required Bounds baseBounds,
+    required Object? mine,
+    required Bounds mineBounds,
+    required Object? theirs,
+    required Bounds theirsBounds,
+    required Object? merged,
+    required Bounds mergedBounds,
+    required bool positionFromLayout,
+  }) {
+    calls.add([base, baseBounds, mine, mineBounds, theirs, theirsBounds, merged, mergedBounds, positionFromLayout]);
+    return fit?.call();
+  }
 }
 
 class _NeverRead extends BoxCodec<Object?> {
