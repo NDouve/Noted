@@ -25,8 +25,7 @@ deploy/noted check               Looks at every part and says what is wrong.
 deploy/noted probe FOLDER        Checks filing on a scratch folder of your OneDrive.
 deploy/noted filing-on           Lets AIs you allow it file to inboxes, after the probe.
 deploy/noted filing-off
-deploy/noted backup [--to FOLDER]
-deploy/noted forget-part MARK    Gives up a part of a backup, on a disk that is gone for good.
+deploy/noted backup              Writes one beside the data and says where.
 deploy/noted restore FILE
 deploy/noted update              Builds what is in this repository now and changes to it.
 deploy/noted replace-owner       Shows a new owner key and ends the old one.
@@ -49,14 +48,14 @@ misused() {
 # --- ending ---
 
 ECHO_OFF=
-# A backup that is being written, and the mark of its folder.
-PART='' PART_MARK=''
+# Set while a backup is written, in the folder this is in then.
+WRITING=
 # Docker's id of the server while a command has it stopped and it has to run again.
 RESUME=
 
 ending() {
   [ -z "$ECHO_OFF" ] || stty echo 2> /dev/null
-  [ -z "$PART" ] || drop_part
+  [ -z "$WRITING" ] || drop_part
   [ -z "$RESUME" ] || docker start "$RESUME" > /dev/null 2>&1 || warn 'The connector is still stopped. Run: deploy/noted install'
 }
 interrupted() {
@@ -126,6 +125,8 @@ is_private() {
 # --- the settings ---
 
 [ -n "${HOME:-}" ] || fail 'HOME isn'\''t set.'
+# A backup is made from inside its folder.
+case $HOME in /*) ;; *) HOME=$(pwd -P)/$HOME ;; esac
 STATE=$HOME/.local/state/noted-connector
 SETTINGS=$STATE/deployment
 BACKUPS=$STATE/backups
@@ -136,8 +137,13 @@ ID='' ORIGIN='' CLIENT_ID='' PORT='' PROXY='' IMAGE='' TOOLS='' VOLUME='' NEXT_V
 KEY='' FILING=off PASSED='' TOKEN='' PENDING=''
 
 open_state() {
-  mkdir -p -- "$BACKUPS" 2> /dev/null || fail "This folder can't be made: $STATE"
-  chmod 700 "$STATE" "$BACKUPS" 2> /dev/null
+  mkdir -p -- "$STATE" 2> /dev/null || fail "This folder can't be made: $STATE"
+  chmod 700 "$STATE" 2> /dev/null
+  # A link isn't followed: [open_part] refuses it.
+  if [ ! -h "$BACKUPS" ]; then
+    mkdir -p -- "$BACKUPS" 2> /dev/null || fail "This folder can't be made: $BACKUPS"
+    chmod 700 "$BACKUPS" 2> /dev/null
+  fi
   is_private "$STATE" d || fail "Others can open $STATE, or it isn't yours. Use a file system that keeps rights, and the same user every time."
   { : >> "$STATE/lock"; } 2> /dev/null || fail "This folder can't be written: $STATE"
   exec 9>> "$STATE/lock"
@@ -146,6 +152,9 @@ open_state() {
   if (exec 8>> "$STATE/lock" && flock -n 8) 2> /dev/null; then
     fail "The file system of $STATE keeps no locks. Use a disk of this computer."
   fi
+  # What a stop left. Its name never changes, so it needs no record.
+  PART_STAYS=
+  [ -h "$BACKUPS" ] || (CDPATH='' cd -- "$BACKUPS" 2> /dev/null || exit 0; drop_part) || PART_STAYS=yes
 }
 
 # Whether $2 is what the setting $1 can be. The file is read, never run.
@@ -559,7 +568,6 @@ clear_away() {
     NEXT_VOLUME=
     save
   fi
-  clear_parts
 }
 
 # For every command that changes something.
@@ -662,8 +670,9 @@ install() {
       # Data from before a removal, which this version may change.
       claim volume "$VOLUME"
       if [ "$WHOSE" = ours ]; then
-        make_backup "$BACKUPS" || fail 'The backup of the data that is there can'\''t be written. Is the disk full?'
-        say "Backup verified. $BACKUP"
+        open_part
+        make_backup || fail "The backup of the data that is there can't be written. Is the disk full?$NOTHING_LEFT"
+        say "Backup verified. $BACKUPS/$BACKUP"
       fi
     fi
     IMAGE=$_image
@@ -816,14 +825,9 @@ check() {
   { [ -n "$IMAGE" ] && is_image "$TOOLS"; } || fail 'The installation isn'\''t complete. Run: deploy/noted install'
   _bad=0
   say 'Docker works.'
+  [ -z "$PART_STAYS" ] || _bad=1
   if [ -n "$PENDING" ]; then
     say "The last $PENDING was stopped. Run: deploy/noted install"
-    _bad=1
-  fi
-  if [ -f "$PARTS" ]; then
-    while IFS= read -r _mark && IFS= read -r _dir; do
-      say "A part of a backup is left in $_dir. It holds your OneDrive sign-in. Run: deploy/noted install"
-    done < "$PARTS"
     _bad=1
   fi
   _up=
@@ -956,137 +960,53 @@ unpack() {
     sha256sum -c --quiet --strict ../manifest'
 }
 
-# Where a part of a backup may be, two lines each: the mark of the place and the folder.
-# A part holds the sign-in too, so it is known until it is gone.
-PARTS=$STATE/parts
+# While a backup is written it is this file in $BACKUPS, and gets its name when it is
+# whole. It has the sign-in in it, so nothing may leave it there: each command deletes one
+# that is left before it does anything else, and the one that made it at its end.
+PART=noted.part
+# For the look whether the disk keeps links.
+PROBE=noted.link
 
-# Prints the mark in the folder $1: random, in a file beside the part, so that another
-# disk that is mounted there isn't taken for the one that has the part.
-mark_in() {
-  _mark_file=$1/noted-$ID.disk
-  [ -f "$_mark_file" ] && [ ! -h "$_mark_file" ] || return 1
-  _found=$(cat -- "$_mark_file" 2> /dev/null)
-  case $_found in
-    *[!0-9a-f]*) return 1 ;;
-    ????????????????) printf '%s' "$_found" ;;
-    *) return 1 ;;
-  esac
+# Deletes the files $1... of a backup, in the folder this is in, or says which one is left.
+drop_files() {
+  rm -f -- "$@" 2> /dev/null && return
+  warn "A file of a backup can't be deleted, and it holds your OneDrive sign-in. Delete it: $(pwd -P)/$1"
+  return 1
 }
+drop_part() { drop_files "$PART" "$PROBE"; }
 
-# Runs the rest in the folder $2 when that has the mark $1. The mark and the rest are of
-# the one directory that was entered, also when another disk is mounted there meanwhile.
-in_place() (
-  CDPATH='' cd -- "$2" 2> /dev/null && [ "$(mark_in .)" = "$1" ] || exit 1
-  shift 2
-  "$@"
-)
-
-# What runs in there. Only a disk that took it all the way answers [sync] well.
-no_part() { rm -f -- "noted-$ID.part" "noted-$ID.link" 2> /dev/null && sync . 2> /dev/null; }
-new_part() { rm -f -- "noted-$ID.part" "noted-$ID.link" && (set -C && : > "noted-$ID.part") 2> /dev/null; }
-write_part() { rm -f -- "noted-$ID.part" && (set -C && pack > "noted-$ID.part") 2> /dev/null; }
-make_mark() {
-  mark_in . && return
-  rm -f -- "noted-$ID.disk"
-  _mark=$(random)
-  (set -C && printf '%s\n' "$_mark" > "noted-$ID.disk") 2> /dev/null && sync && sync . 2> /dev/null && mark_in .
-}
-
-# The records are $1 from now on, all at once.
-keep_parts() {
-  if [ -n "$1" ]; then
-    printf '%s' "$1" > "$PARTS.new" && mv -f -- "$PARTS.new" "$PARTS"
-  else
-    rm -f -- "$PARTS"
-  fi
-}
-
-# Deletes the parts. One stays known until it was deleted, or found not to be there, in the
-# very directory that has its mark; with $1 that isn't said.
-clear_parts() {
-  [ -f "$PARTS" ] || return 0
-  _stay='' _done=''
-  while IFS= read -r _mark && IFS= read -r _dir; do
-    [ -n "$_mark" ] && [ -n "$_dir" ] || continue
-    if in_place "$_mark" "$_dir" no_part; then
-      _done="$_done$_mark
-$_dir
-"
-      continue
-    fi
-    [ -n "${1:-}" ] || warn "A part of a backup is left in $_dir, and the disk it is on isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install. If that disk is gone for good: deploy/noted forget-part $_mark"
-    _stay="$_stay$_mark
-$_dir
-"
-  done < "$PARTS"
-  # The part is gone for good before it is forgotten, and its mark goes last.
-  sync
-  keep_parts "$_stay" || return 0
-  sync
-  printf '%s' "$_done" | while IFS= read -r _mark && IFS= read -r _dir; do
-    in_place "$_mark" "$_dir" rm -f -- "noted-$ID.disk" 2> /dev/null
-  done
-}
-
-# Forgets one record, whose disk never comes back. The others stay.
-forget_part() {
-  { [ $# = 1 ] && [ -n "$1" ]; } || misused
-  preflight
-  open_state
-  load || fail 'Nothing is installed.'
-  # A part that can be deleted after all is.
-  clear_parts quietly
-  _stay='' _gone=''
-  if [ -f "$PARTS" ]; then
-    while IFS= read -r _mark && IFS= read -r _dir; do
-      if [ "$_mark" = "$1" ] && [ -z "$_gone" ]; then
-        _gone=$_dir
-        continue
-      fi
-      _stay="$_stay$_mark
-$_dir
-"
-    done < "$PARTS"
-  fi
-  [ -n "$_gone" ] || fail "No part of a backup is known by the mark $1."
-  keep_parts "$_stay" 2> /dev/null || fail "The settings can't be written to $STATE. Is the disk full? Free some space, then run this again."
-  sync
-  say "Forgotten: the part of a backup in $_gone. It wasn't deleted, and nothing will look for it again. Whoever has that disk may have your OneDrive sign-in. If it turns up, delete noted-$ID.part there."
-}
-
-# Makes the file PART for a backup in the folder $1, or ends. Called while the server
-# still runs: what is wrong with the folder is known before it is stopped.
+# Goes into $BACKUPS and makes the part there, or ends. Called while the server still
+# runs: what is wrong with the folder is known before it is stopped. From here on every
+# name in it is relative, so all that is done is done in the one folder that was looked at.
 open_part() {
-  case $1 in *'
-'*) fail 'The name of this folder has a line break. Choose another folder.' ;; esac
-  # The mark is on the disk before the record names it, and the record before the part. One
-  # that is there already may be in the record.
-  PART_MARK=$(CDPATH='' cd -- "$1" 2> /dev/null && make_mark) || fail "This folder can't be written: $1"
-  { { [ ! -f "$PARTS" ] || cat -- "$PARTS"; printf '%s\n' "$PART_MARK" "$1"; } > "$PARTS.new"; } 2> /dev/null && mv -f -- "$PARTS.new" "$PARTS" && sync \
-    || fail "The settings can't be written to $STATE. Is the disk full? Free some space, then run this again."
-  # Nobody else has this name while the lock is held.
-  PART=$1/noted-$ID.part
-  in_place "$PART_MARK" "$1" new_part || fail "This folder can't be written: $1"
-  is_private "$PART" - || fail "Others could open a backup in $1, and it holds your OneDrive sign-in. Choose a folder that keeps rights."
-  ln -- "$PART" "$1/noted-$ID.link" 2> /dev/null || fail "The disk of $1 keeps no links, which a backup needs. Choose a folder on another disk."
-  rm -f -- "$1/noted-$ID.link"
+  CDPATH='' cd -P -- "$BACKUPS" 2> /dev/null || fail "This folder can't be opened: $BACKUPS"
+  # The folder that was entered is asked, not its name.
+  _state=$(CDPATH='' cd -P -- "$STATE" 2> /dev/null && pwd -P) && [ "$(pwd -P)" = "$_state/backups" ] \
+    && _disk=$(stat -c %d . 2> /dev/null) && [ "$_disk" = "$(stat -c %d .. 2> /dev/null)" ] \
+    || fail "$BACKUPS is a link or another disk. Backups are written only to a plain folder there. Take the link or the disk away, then run this again. To keep a backup somewhere else, copy the finished file there."
+  is_private . d || fail "Others could open a backup in $BACKUPS, and it holds your OneDrive sign-in. Use a file system that keeps rights."
+  WRITING=yes
+  (set -C && : > "$PART") 2> /dev/null || fail "This folder can't be written: $BACKUPS"
+  is_private "$PART" - || fail "Others could open a backup in $BACKUPS, and it holds your OneDrive sign-in. Use a file system that keeps rights."
+  ln -- "$PART" "$PROBE" 2> /dev/null || fail "The disk of $BACKUPS keeps no hard links, which a backup needs. Use a home folder on a disk that keeps them."
+  rm -f -- "$PROBE" 2> /dev/null || fail "This folder can't be written: $BACKUPS"
 }
 
-drop_part() {
-  PART=
-  clear_parts quietly
-}
+# Whether the file $1 of the folder this is in is the one that $BACKUPS has by that name.
+is_in_backups() { _file=$(stat -c %d:%i "$1" 2> /dev/null) && [ "$_file" = "$(stat -c %d:%i "$BACKUPS/$1" 2> /dev/null)" ]; }
 
-# Makes the file BACKUP in the folder $1. The server must be stopped.
+# Makes the file BACKUP, a name in the folder that [open_part] went into. The server must
+# be stopped. Returns 1 when there is none, with NOTHING_LEFT when that is so.
 make_backup() {
-  [ -n "$PART" ] || open_part "$1"
-  BACKUP=$1/noted-$(date -u +%Y%m%dT%H%M%SZ).tar
-  _whole=
-  if in_place "$PART_MARK" "$1" write_part && sync && pack 2> /dev/null | cmp -s - "$PART"; then
-    # Never over a file: a link fails where there is one.
-    if ln -- "$PART" "$BACKUP" 2> /dev/null; then _whole=yes; fi
+  BACKUP=noted-$(date -u +%Y%m%dT%H%M%SZ).tar
+  _whole='' NOTHING_LEFT=' Nothing is left of it.'
+  # On the disk before it has its name. Never over a file: a link fails where there is one.
+  if { pack > "$PART"; } 2> /dev/null && sync "$PART" 2> /dev/null && pack 2> /dev/null | cmp -s - "$PART" \
+    && ln -- "$PART" "$BACKUP" 2> /dev/null; then
+    if is_in_backups "$BACKUP"; then _whole=yes; else drop_files "$BACKUP" || NOTHING_LEFT=; fi
   fi
-  drop_part
+  drop_part || NOTHING_LEFT=
+  WRITING=
   sync
   [ -n "$_whole" ]
 }
@@ -1103,15 +1023,10 @@ has_data() {
 }
 
 backup() {
-  _to=$BACKUPS
-  if [ $# = 2 ] && [ "$1" = --to ] && [ -n "$2" ]; then
-    _to=$(CDPATH='' cd -- "$2" 2> /dev/null && pwd -P) || fail "There is no such folder: $2"
-  elif [ $# != 0 ]; then
-    misused
-  fi
+  [ $# = 0 ] || misused
   begin backup
   has_data
-  open_part "$_to"
+  open_part
   claim container "$SERVER"
   _ran='' _bad=0
   if [ "$WHOSE" = ours ] && is_running "$SERVER"; then
@@ -1119,11 +1034,11 @@ backup() {
     save
   fi
   stop_server
-  if make_backup "$_to"; then
-    say "Backup verified. $BACKUP"
+  if make_backup; then
+    say "Backup verified. $BACKUPS/$BACKUP"
     say 'It holds your OneDrive sign-in: whoever has it can read, change and delete all your files there. Keep it private.'
   else
-    warn 'The backup can'\''t be written. Is the disk full? Nothing is left of it.'
+    warn "The backup can't be written. Is the disk full?$NOTHING_LEFT"
     _bad=1
   fi
   # One that was stopped before stays stopped.
@@ -1175,13 +1090,13 @@ update() {
   fi
   _old_image=$IMAGE _old_tools=$TOOLS _old=$VOLUME
   NEXT_VOLUME=noted-data-$(random)
-  open_part "$BACKUPS"
+  open_part
   PENDING=update
   save
   stop_server
   TOOLS=$_tools
-  make_backup "$BACKUPS" || go_back 'The backup before it can'\''t be written. Is the disk full?'
-  say "Backup verified. $BACKUP"
+  make_backup || go_back "The backup before it can't be written. Is the disk full?$NOTHING_LEFT"
+  say "Backup verified. $BACKUPS/$BACKUP"
   make_volume "$NEXT_VOLUME"
   unpack "$NEXT_VOLUME" < "$BACKUP" || go_back 'The data can'\''t be copied. Is the disk full?'
   IMAGE=$_image VOLUME=$NEXT_VOLUME
@@ -1353,7 +1268,6 @@ case $_command in
   filing-on) filing on "$@" ;;
   filing-off) filing off "$@" ;;
   backup) backup "$@" ;;
-  forget-part) forget_part "$@" ;;
   restore) restore "$@" ;;
   update) update "$@" ;;
   replace-owner) replace_owner "$@" ;;

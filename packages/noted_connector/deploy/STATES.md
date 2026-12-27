@@ -62,7 +62,7 @@ A look at Docker has three answers: there, not there, and none. "Not there" is o
 
 ## check
 
-It changes nothing, so a stop leaves nothing and a full disk doesn't matter.
+It changes nothing, except that it deletes a part of a backup that a stop left, as every command does. A stop leaves nothing, and a full disk doesn't matter.
 
 | State | Outcome | What is left | Message | Test |
 |---|---|---|---|---|
@@ -70,7 +70,6 @@ It changes nothing, so a stop leaves nothing and a full disk doesn't matter.
 | A sign-in to Microsoft is kept | Says no more than that | | `The connector keeps a sign-in to Microsoft. Only its next use shows whether Microsoft still takes it.` | checks, sign_in_that_ended |
 | Microsoft refused the sign-in | Ends with 1 | | `Microsoft doesn't take the connector's sign-in any more. Sign in again: …` | sign_in_that_ended |
 | A look fails and says nothing, or ends well with another answer | Ends with 1 | | `The look at … failed and says nothing. Run this again.` | a_look_that_says_nothing |
-| A part of a backup is left somewhere | Ends with 1 | | `A part of a backup is left in …. It holds your OneDrive sign-in. Run: deploy/noted install` | backup_part_on_another_disk |
 | Server stopped | Ends with 1 | | `The connector is stopped. Run: deploy/noted install` | checks_each_part |
 | Volume, no container | Ends with 1 | | `The connector isn't there. Run: deploy/noted install` | checks_each_part |
 | Container, no volume | Ends with 1 | | `The volume with the connector's data is gone: …. Put a backup back: deploy/noted restore FILE` | container_without_volume |
@@ -109,24 +108,16 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 |---|---|---|---|---|
 | Server running | Stops it, reads the data twice, compares, starts it | One new file, its owner's only | `Backup verified. …` | backs_up, real_backup |
 | Server stopped | The same; it stays stopped | One new file | `Backup verified. …` | backup_of_a_stopped_server |
-| Again | Another file; never over one | Both | `The backup can't be written. Is the disk full? Nothing is left of it.` (only when a file has its name) | backup_never_over_a_file |
-| `--to`, no such folder | Refused | All as it was | `There is no such folder: …` | backup_goes_elsewhere |
-| A folder without rights of its own | Refused before the server is stopped | Nothing there | `Others could open a backup in …, and it holds your OneDrive sign-in. Choose a folder that keeps rights.` | backup_that_others_could_open, update_with_open_backups |
-| A disk without links | Refused before the server is stopped | Nothing there | `The disk of … keeps no links, which a backup needs. Choose a folder on another disk.` | backup_without_links |
-| Full disk, or it reads back wrong | Refused | No part of it; the server runs | `The backup can't be written. Is the disk full? Nothing is left of it.` | backup_with_a_full_disk, backup_that_reads_back_wrong |
+| Again | Another file; never over one | Both | `The backup can't be written. Is the disk full?` `Nothing is left of it.` (only when a file has its name) | backup_never_over_a_file |
+| `backups` is a link, or another disk is mounted there | Refused before the server is stopped; `update` too | All as it was | `… is a link or another disk. Backups are written only to a plain folder there. Take the link or the disk away, then run this again. To keep a backup somewhere else, copy the finished file there.` | backups_that_are_a_link, backups_on_another_disk, real_backups_elsewhere |
+| A file system without rights | Refused before the server is stopped | Nothing there | `Others could open a backup in …, and it holds your OneDrive sign-in. Use a file system that keeps rights.` | backup_that_others_could_open, update_with_open_backups |
+| A disk without hard links | Refused before the server is stopped | Nothing there | `The disk of … keeps no hard links, which a backup needs. Use a home folder on a disk that keeps them.` | backup_without_links |
+| Full disk, it reads back wrong, or the disk doesn't take it | Refused | No part of it; the server runs | `The backup can't be written. Is the disk full?` `Nothing is left of it.` | backup_with_a_full_disk, backup_that_reads_back_wrong, backup_the_disk_does_not_take |
+| Another folder takes the place of `backups` meanwhile | The part, the comparison and the name are of the folder that was entered; when that one isn't `backups` at the end, refused | The other folder, untouched; nothing of the backup | `The backup can't be written. Is the disk full?` `Nothing is left of it.` | folder_changes_meanwhile, backup_that_is_not_in_its_place |
+| The part can't be deleted | Says which file is left, and not that nothing is; every later command tries again and says it, and `check` ends with 1 | The part, with the sign-in in it | `A file of a backup can't be deleted, and it holds your OneDrive sign-in. Delete it: …` | part_that_stays |
 | The server doesn't run again after it | Ends with 1 | The backup, whole; `install` goes on | `Backup verified. …` | server_that_does_not_start_again |
 | No volume | Refused | | `The volume with the connector's data is gone: …. Put a backup back: deploy/noted restore FILE` | commands_without_a_volume |
-| Stopped at any step | `install` starts the server and deletes the part | The backups before | `The last … was stopped. Putting the connector right.` | stopped_backup |
-| Stopped, and the disk of `--to` isn't there, or another one is mounted in its place | The next command that changes something says so, and deletes the part once the disk is back: the one that has the random mark written beside the part, in `noted-ID.disk` | The part, with the sign-in in it, and the mark | `A part of a backup is left in …, and the disk it is on isn't there or can't be written. The part holds your OneDrive sign-in. Connect the disk and run: deploy/noted install. If that disk is gone for good: deploy/noted forget-part …` | backup_part_on_another_disk, another_disk_at_the_same_place, one_disk_of_two_is_gone_for_good |
-| The disk changes, or goes, while the part or its mark is looked at, made, written or deleted | Each is done in the very directory that has the mark. The part is known until that directory has none and its disk has taken that | The part, when it wasn't deleted; or only the mark, a random number, when the disk went right after the part | The same, when the disk doesn't take the delete | disk_changes_meanwhile, disk_does_not_take_the_delete |
-
-## forget-part
-
-| State | Outcome | What is left | Message | Test |
-|---|---|---|---|---|
-| The part has this mark, and its disk isn't there | Forgets that one record; the others stay | The part, with the sign-in in it, on its disk: nothing looks for it again | `Forgotten: the part of a backup in …. It wasn't deleted, and nothing will look for it again. Whoever has that disk may have your OneDrive sign-in. If it turns up, delete ….part there.` | one_disk_of_two_is_gone_for_good |
-| No record has this mark, or its disk is there and the part was deleted now | Refused | The other records | `No part of a backup is known by the mark ….` | one_disk_of_two_is_gone_for_good |
-| Stopped | All records, or all but that one | The part | | one_disk_of_two_is_gone_for_good |
+| Stopped at any step | The next command, also `check`, deletes the part first; `install` starts the server | The backups before | `The last … was stopped. Putting the connector right.` | stopped_backup, part_goes_with_the_next_command |
 
 ## restore
 
@@ -150,7 +141,7 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 | Full disk while copying | The one before runs again | The backup, if it was made | `The backup before it can't be written. Is the disk full?` `The data can't be copied. Is the disk full?` | update_with_a_full_disk |
 | No container, or no image | Updates | The same data | `Updated.` | image_is_gone |
 | No volume | Refused | | `The volume with the connector's data is gone: …. Put a backup back: deploy/noted restore FILE` | commands_without_a_volume |
-| Stopped at any step | `install` or `update` goes on, with the version before until the new one has answered | The data and the backup | `The last … was stopped. Putting the connector right first.` | stopped_update |
+| Stopped at any step | `install` or `update` goes on, with the version before until the new one has answered | The data and the backup | `The last … was stopped. Putting the connector right first.` | stopped_update, part_goes_with_the_next_command |
 
 ## replace-owner
 

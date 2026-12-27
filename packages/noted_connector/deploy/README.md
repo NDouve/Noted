@@ -103,13 +103,13 @@ To stop: `sudo deploy/noted filing-off`.
 | To | Run |
 |---|---|
 | see whether all is well | `sudo deploy/noted check` |
-| make a backup | `sudo deploy/noted backup`, or with `--to FOLDER` for another disk |
+| make a backup | `sudo deploy/noted backup`, which says where it is |
 | put a backup back | `sudo deploy/noted restore FILE`, then do what it says |
 | update | `git pull`, then `sudo deploy/noted update` |
 | get a new owner key | `sudo deploy/noted replace-owner` |
 | change the address, the app id, the port or the tunnel | `sudo deploy/noted install --change` with `--address`, `--app-id`, `--port` or `--proxy tunnel` |
 | take it away | `sudo deploy/noted remove`, which says what stays and how to delete it |
 
-A backup holds your OneDrive sign-in: whoever has it can read, change and delete all your files there. If one to another disk was stopped halfway, a part of it stays there until you connect that disk and run `sudo deploy/noted install`; `check` says so until then. If that disk is gone for good, `install` says how to give up that one part.
+A backup holds your OneDrive sign-in: whoever has it can read, change and delete all your files there. Backups are kept on this computer, beside the data. To keep one somewhere else, copy the finished `.tar` by hand, to a place only you can open.
 
 If a command was stopped halfway, or anything is off: `sudo deploy/noted install`. Do it too when the computer went off or restarted during a backup or an update: the connector may stay stopped until then.

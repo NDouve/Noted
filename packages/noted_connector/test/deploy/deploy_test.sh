@@ -70,11 +70,11 @@ installed() {
   : > "$FAKE/calls"
 }
 
-# Runs deploy/noted with IN as its input. OUT is all it prints, CODE how it ends.
-IN=''
+# Runs deploy/noted with IN as its input, and the programs in OVER first. OUT is all it prints, CODE how it ends.
+IN='' OVER=''
 noted() {
   printf 0 > "$FAKE/count"
-  OUT=$(printf '%s' "$IN" | HOME=$T/home PATH=$ALL/bin:$REAL_PATH "$SHELL_USED" -c 'echo $$ > "$FAKE/pid"; exec "$@"' sh "$SHELL_USED" "$NOTED" "$@" 2>&1)
+  OUT=$(printf '%s' "$IN" | HOME=$T/home PATH=${OVER:+$OVER:}$ALL/bin:$REAL_PATH "$SHELL_USED" -c 'echo $$ > "$FAKE/pid"; exec "$@"' sh "$SHELL_USED" "$NOTED" "$@" 2>&1)
   CODE=$?
   IN=''
 }
@@ -117,7 +117,7 @@ is_whole() {
   is_set next_volume ''
   is_set key shown
   must 'no server is being tried' is_gone "$FAKE/containers/noted-next"
-  must 'no part of a backup is left' is_equal "$(find "$STATE" -name '*.part' | wc -l | tr -d ' ')" 0
+  must 'no part of a backup is left' is_equal "$(find "$STATE" -name '*.part' -o -name 'noted.link' | wc -l | tr -d ' ')" 0
   must 'the server has the volume of the settings' is_equal "$(sed -n 5p "$FAKE/containers/noted")" "$(setting volume)"
   must 'the server has the image of the settings' is_equal "$(sed -n 4p "$FAKE/containers/noted")" "$(setting image)"
 }
@@ -136,7 +136,17 @@ open_up() {
   chmod "$2" "$1"
   echo "$1" >> "$FAKE/open"
 }
-a_backup() { find "${1:-$STATE/backups}" -name '*.tar' | sort | tail -n 1; }
+a_backup() { find "$STATE/backups" -name '*.tar' | sort | tail -n 1; }
+nothing_in_backups() { must 'nothing is left of it' is_equal "$(find "$STATE/backups" -type f | wc -l | tr -d ' ')" 0; }
+# Until OVER is empty again the program $1 is another one: the lines $2 and then, when they
+# go on, the program itself.
+instead_of() {
+  OVER=$T/over
+  mkdir -p "$OVER"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\nPATH="%s"\n%s\nexec %s "$@"\n' "$ALL/bin:$REAL_PATH" "$2" "$1" > "$OVER/$1"
+  chmod 755 "$OVER/$1"
+}
 
 # --- this computer ---
 
@@ -502,7 +512,7 @@ checks_each_part() {
 }
 nothing_is_installed() {
   fresh nothing
-  for command in check update backup replace-owner filing-on filing-off 'probe x' 'forget-part x' remove 'remove --volume noted-data-1'; do
+  for command in check update backup replace-owner filing-on filing-off 'probe x' remove 'remove --volume noted-data-1'; do
     # shellcheck disable=SC2086
     noted $command
     refuses 'Nothing is installed.'
@@ -684,36 +694,18 @@ backs_up() {
   must 'it has the hashes' is_equal "$(wc -l < "$T/seen/manifest" | tr -d ' ')" 2
   [ -z "$ON_LINUX" ] || must 'only its owner can open it' is_equal "$(stat -c %a "$file")" 600
 }
-backup_goes_elsewhere() {
-  installed backup-to
-  mkdir "$T/a folder"
-  noted backup --to "$T/a folder"
-  ends 0
-  must 'it is there' is_equal "$(find "$T/a folder" -type f | wc -l | tr -d ' ')" 1
-  noted backup --to "$T/none"
-  refuses "There is no such folder: $T/none"
-  noted backup "$T"
-  ends 64
-}
 backup_that_others_could_open() {
-  installed backup-open
-  mkdir "$T/open"
-  if [ -n "$ON_LINUX" ]; then
-    # As a file system that keeps no rights shows them.
-    mkdir "$T/bin2"
-    # shellcheck disable=SC2016
-    printf '#!/bin/sh\ncase $3 in */open/*) echo "-rwxrwxrwx 1 $(id -u) 0" ;; *) exec /bin/ls "$@" ;; esac\n' > "$T/bin2/ls"
-    chmod 755 "$T/bin2/ls"
-    REAL_PATH=$T/bin2:$REAL_PATH
-    noted backup --to "$T/open"
-    REAL_PATH=${REAL_PATH#*:}
-  else
-    echo "$T/open/noted-$(setting id).part" > "$FAKE/open"
-    noted backup --to "$T/open"
-  fi
-  refuses "Others could open a backup in $T/open"
-  must 'nothing is left there' is_equal "$(find "$T/open" -type f | wc -l | tr -d ' ')" 0
-  must 'the server was not stopped' is_equal "$(count 'stop ')" 0
+  # The folder, and then the file in it, as a file system that keeps no rights shows them.
+  for name in . noted.part; do
+    installed "backup-open-$COUNT"
+    COUNT=$((COUNT + 1))
+    instead_of ls "[ \"\$3\" != $name ] || { r=-; [ ! -d $name ] || r=d; echo \"\${r}rwxrwxrwx 1 \$(id -u) 0\"; exit; }"
+    noted backup
+    OVER=
+    refuses "Others could open a backup in $STATE/backups"
+    nothing_in_backups
+    must 'the server was not stopped' is_equal "$(count 'stop ')" 0
+  done
 }
 backup_of_a_stopped_server() {
   installed backup-stopped
@@ -729,6 +721,18 @@ backup_with_a_full_disk() {
   refuses "The backup can't be written. Is the disk full? Nothing is left of it."
   rm "$FAKE/fail"
   must 'nothing is left of it' is_equal "$(find "$STATE/backups" -type f | wc -l | tr -d ' ')" 0
+  is_whole
+  # A disk that is full halfway, and a Docker that doesn't mind.
+  installed backup-full-2
+  : > "$FAKE/full"
+  # shellcheck disable=SC2016
+  instead_of docker 'case "$*" in *sort=name*) [ ! -f "$FAKE/full" ] || { rm "$FAKE/full"; docker "$@" | head -c 2000; exit 0; } ;; esac'
+  noted backup
+  OVER=
+  must 'the disk was full' is_gone "$FAKE/full"
+  refuses "The backup can't be written. Is the disk full? Nothing is left of it."
+  never_says 'Backup verified.'
+  nothing_in_backups
   is_whole
 }
 backup_that_reads_back_wrong() {
@@ -958,6 +962,29 @@ docs_have_the_options() {
   grep '^run --rm .* replace-owner ' "$FAKE/calls" | sed 's/^/docker /; s/ replace-owner / init /' | as_in_the_docs "$volume" "$image" > "$T/4"
   OUT=$(diff "$T/1" "$T/2" && diff "$T/3" "$T/4") || not_ok "docs/mcp.md has other options (<) than options.sh (>)" "$OUT"
   must 'both were found' [ "$(cat "$T/1" "$T/3" | wc -l)" -gt 40 ]
+}
+# Every command and option the pages, the usage and the messages name is there, and the
+# usage has every command.
+pages_name_what_is_there() {
+  T=$ALL/pages
+  mkdir "$T"
+  deploy=$HERE/../../deploy
+  sed -n '/^usage() {/,/^}/p' "$NOTED" > "$T/usage"
+  sed '/^usage() {/,/^}/d' "$NOTED" > "$T/script"
+  sed -n '/^case \$_command in/,/^esac/s/^  \([a-z][a-z-]*\)[ |)].*/\1/p' "$NOTED" > "$T/commands"
+  cat "$T/usage" "$T/script" "$deploy/README.md" "$deploy/STATES.md" "$HERE/../../../../docs/mcp.md" | tr -d '\r' > "$T/all"
+  # "deploy/noted is running" and "as deploy/noted wrote it" are no commands.
+  for name in $(grep -oE 'deploy/noted [a-z][a-z-]*' "$T/all" | cut -d ' ' -f 2 | grep -vxE 'is|wrote' | sort -u) \
+    $(tr -d '\r' < "$deploy/STATES.md" | sed -n '/^## Every/d; s/^## //p' | tr -d ','); do
+    grep -qx -e "$name" "$T/commands" || not_ok "there is no command $name"
+  done
+  for name in $(grep 'deploy/noted' "$T/usage" "$deploy/README.md" | grep -oE -e '--[a-z][a-z-]*' | sort -u); do
+    grep -qE -e "$name( ?[|)]|\" ?\]| \])" "$T/script" || not_ok "there is no option $name"
+  done
+  while read -r name; do
+    [ "$name" = help ] || grep -q "^deploy/noted $name" "$T/usage" || not_ok "the usage has no $name"
+  done < "$T/commands"
+  must 'the commands were read' [ "$(wc -l < "$T/commands")" -ge 11 ]
 }
 states_are_as_the_script() {
   T=$ALL/states
@@ -1246,241 +1273,182 @@ a_look_that_says_nothing() {
   noted update
   refuses 'The update failed, and the version before runs with its data.'
 }
-backup_part_on_another_disk() {
-  installed part-elsewhere
-  mkdir "$T/disk"
-  noted backup --to "$T/disk"
-  ends 0
-  must 'nothing is kept of it' is_gone "$STATE/parts"
-  rm "$T/disk"/*
-  at=$(grep -n 'work/manifest' "$FAKE/calls" | tail -n 1 | cut -d: -f1)
-  echo "$at" > "$FAKE/kill"
-  : > "$FAKE/calls"
-  noted backup --to "$T/disk"
-  rm "$FAKE/kill"
-  part=$T/disk/noted-$(setting id).part
-  must 'a part is left' [ -s "$part" ]
-  noted check
-  ends 1
-  says "A part of a backup is left in $T/disk."
-  # Without the disk there is only the empty folder it was mounted on, or not even that.
-  mv "$T/disk" "$T/disk-away"
-  noted install
-  ends 0
-  says "A part of a backup is left in $T/disk, and the disk it is on isn't there or can't be written."
-  mkdir "$T/disk"
-  noted install
-  ends 0
-  must 'the part is still known' [ -s "$STATE/parts" ]
-  rmdir "$T/disk"
-  mv "$T/disk-away" "$T/disk"
-  noted install
-  ends 0
-  must 'the part went' is_gone "$part"
-  must 'nothing else is left there' is_equal "$(find "$T/disk" -type f | wc -l | tr -d ' ')" 0
-  must 'nothing is kept of it' is_gone "$STATE/parts"
+backup_the_disk_does_not_take() {
+  installed dead-disk
+  : > "$FAKE/dead-disk"
+  noted backup
+  refuses "The backup can't be written. Is the disk full? Nothing is left of it."
+  never_says 'Backup verified.'
+  nothing_in_backups
+  rm "$FAKE/dead-disk"
+  is_whole
 }
-another_disk_at_the_same_place() {
-  installed part-swapped
-  mkdir "$T/disk"
-  noted backup --to "$T/disk"
-  rm "$T/disk"/noted-*.tar
-  at=$(grep -n 'work/manifest' "$FAKE/calls" | tail -n 1 | cut -d: -f1)
-  echo "$at" > "$FAKE/kill"
-  : > "$FAKE/calls"
-  noted backup --to "$T/disk"
-  rm "$FAKE/kill"
-  part=noted-$(setting id).part
-  must 'a part is left' [ -s "$T/disk/$part" ]
-  # Disk B comes to where disk A was.
-  mv "$T/disk" "$T/disk-a"
-  mkdir "$T/disk"
-  noted install
-  ends 0
-  says "A part of a backup is left in $T/disk, and the disk it is on isn't there or can't be written."
-  must 'the part is still known' [ -s "$STATE/parts" ]
-  noted check
-  ends 1
-  says "A part of a backup is left in $T/disk."
-  # A whole backup on B leaves nothing of its own, and still knows of A.
-  noted backup --to "$T/disk"
-  ends 0
-  must 'only the backup is on B' is_equal "$(find "$T/disk" -type f | wc -l | tr -d ' ')" 1
-  must 'the part is still known' is_equal "$(wc -l < "$STATE/parts" | tr -d ' ')" 2
-  mv "$T/disk" "$T/disk-b"
-  mv "$T/disk-a" "$T/disk"
-  noted install
-  ends 0
-  must 'nothing is left on A' is_equal "$(find "$T/disk" -type f | wc -l | tr -d ' ')" 0
-  must 'nothing is kept of it' is_gone "$STATE/parts"
+# Backup and update are refused while the server runs, and other commands go on.
+refuses_the_folder() {
+  newer
+  for command in backup update; do
+    # shellcheck disable=SC2086
+    noted $command
+    refuses "$STATE/backups is a link or another disk. Backups are written only to a plain folder there."
+    must "the server was not stopped ($command)" is_equal "$(count 'stop ')" 0
+    must "the server runs ($command)" runs noted
+    is_set pending ''
+  done
   noted check
   ends 0
 }
-# A backup to the folder $1 that is stopped with its part there. Then `install` was run.
-part_left_in() {
-  mkdir -p "$1"
-  if [ -z "${PART_AT:-}" ]; then
-    : > "$FAKE/calls"
-    noted backup --to "$1"
-    rm "$(a_backup "$1")"
-    PART_AT=$(grep -n 'work/manifest' "$FAKE/calls" | tail -n 1 | cut -d: -f1)
-  fi
-  echo "$PART_AT" > "$FAKE/kill"
-  noted backup --to "$1"
-  rm "$FAKE/kill"
-  part=noted-$(setting id).part
-  must 'a part is left' [ -s "$1/$part" ]
-  mv "$1" "$1-away"
-  noted install
+backups_that_are_a_link() {
+  installed backups-link
+  mv "$STATE/backups" "$T/elsewhere"
+  # Git Bash makes a copy without the setting; elsewhere it means nothing.
+  MSYS=winsymlinks:sys ln -s "$T/elsewhere" "$STATE/backups"
+  must 'it is a link' [ -h "$STATE/backups" ]
+  # What is there isn't ours to delete.
+  echo mine > "$T/elsewhere/noted.part"
+  refuses_the_folder
+  must 'the folder it leads to is as it was' is_equal "$(find "$T/elsewhere" -type f -exec cat {} +)" mine
+  rm "$T/elsewhere/noted.part"
+  # To nowhere, as when the disk it leads to is away.
+  rmdir "$T/elsewhere"
+  noted backup
+  refuses "This folder can't be opened: $STATE/backups"
+  must 'the server runs' runs noted
+  noted check
   ends 0
-  mv "$1-away" "$1"
 }
-# Runs the rest, and right before its first `rm` that is like $1 the disk at $T/disk goes
-# to $T/disk-a, and the one at $T/disk-b takes its place.
-disk_changes_at() {
-  echo "$1" > "$FAKE/change"
-  shift
-  mkdir -p "$T/bin2"
+# A real one is mounted in deploy_container.sh.
+backups_on_another_disk() {
+  installed backups-disk
+  instead_of stat '[ "$*" != "-c %d .." ] || { echo 99999; exit; }'
+  refuses_the_folder
+  OVER=
+  nothing_in_backups
+}
+backup_that_is_not_in_its_place() {
+  installed not-in-place
   # shellcheck disable=SC2016
-  printf '#!/bin/sh\nif [ -f "$FAKE/change" ]; then\n  read -r like < "$FAKE/change"\n  case "$*" in $like) /bin/rm "$FAKE/change"; mv "$FAKE/../disk" "$FAKE/../disk-a"; mv "$FAKE/../disk-b" "$FAKE/../disk" ;; esac\nfi\nexec /bin/rm "$@"\n' > "$T/bin2/rm"
-  chmod 755 "$T/bin2/rm"
-  REAL_PATH=$T/bin2:$REAL_PATH
-  noted "$@"
-  REAL_PATH=${REAL_PATH#*:}
-  must 'the disk was changed' is_gone "$FAKE/change"
+  instead_of stat 'case "$*" in */backups/noted-*) echo 1:1; exit ;; esac'
+  noted backup
+  OVER=
+  refuses "The backup can't be written. Is the disk full? Nothing is left of it."
+  never_says 'Backup verified.'
+  nothing_in_backups
+  is_whole
 }
-change_back() {
-  mv "$T/disk" "$T/disk-b"
-  mv "$T/disk-a" "$T/disk"
-}
-gone_or_known() { [ ! -e "$1" ] || [ -s "$STATE/parts" ]; }
-nothing_is_left() {
-  must "nothing is left in ${1##*/}" is_equal "$(find "$1" -name 'noted-*' ! -name '*.tar' | wc -l | tr -d ' ')" 0
-}
-disk_changes_meanwhile() {
+# Another folder, with a part of its own, comes to where the backups are: right after the
+# part was compared, and right after it got its name.
+folder_changes_meanwhile() {
   # Only there a directory that was entered stays the same one when it is moved.
   [ -n "$ON_LINUX" ] || { echo '  only on Linux'; return; }
-  # Between the look at the mark and the delete.
-  installed change-delete
-  PART_AT=''
-  part_left_in "$T/disk"
-  mkdir "$T/disk-b"
-  disk_changes_at '*.part *.link' install
-  ends 0
-  change_back
-  must 'the part went, or is still known' gone_or_known "$T/disk/$part"
-  noted install
-  # Its mark may stay, which says nothing.
-  must 'the part went' is_gone "$T/disk/$part"
-  must 'nothing is kept of it' is_gone "$STATE/parts"
-
-  # Before the mark is deleted. The other disk has a part and a mark of its own.
-  installed change-mark
-  PART_AT=''
-  part_left_in "$T/disk"
-  mv "$T/disk" "$T/disk-1"
-  part_left_in "$T/disk"
-  mv "$T/disk" "$T/disk-b"
-  mv "$T/disk-1" "$T/disk"
-  must 'both are known' is_equal "$(wc -l < "$STATE/parts" | tr -d ' ')" 4
-  disk_changes_at '*.disk' install
-  ends 0
-  nothing_is_left "$T/disk-a"
-  noted install
-  nothing_is_left "$T/disk"
-  must 'nothing is kept of them' is_gone "$STATE/parts"
-
-  # Before a mark is made. The other disk has a part and a mark of its own.
-  installed change-new-mark
-  PART_AT=''
-  part_left_in "$T/disk"
-  mv "$T/disk" "$T/disk-b"
-  mkdir "$T/disk"
-  disk_changes_at '*.disk' backup --to "$T/disk"
-  noted install
-  nothing_is_left "$T/disk"
-  change_back
-  noted install
-  nothing_is_left "$T/disk"
-  must 'nothing is kept of them' is_gone "$STATE/parts"
-
-  # Before the part is made, and before it is written. It is never on a disk without its mark.
-  for like in '*.part *.link' '*.part'; do
-    installed "change-write-$COUNT"
-    COUNT=$((COUNT + 1))
-    mkdir "$T/disk" "$T/disk-b"
-    echo "$PART_AT" > "$FAKE/kill"
-    disk_changes_at "$like" backup --to "$T/disk"
-    rm "$FAKE/kill"
-    nothing_is_left "$T/disk"
-    change_back
-    noted install
-    nothing_is_left "$T/disk"
-    must 'nothing is kept of it' is_gone "$STATE/parts"
+  for at in 'cmp *' 'ln *.tar'; do
+    for command in backup update; do
+      installed "change-$COUNT"
+      COUNT=$((COUNT + 1))
+      newer
+      mkdir "$T/other"
+      echo 'other bytes' > "$T/other/noted.part"
+      echo "$STATE/backups" > "$FAKE/change"
+      # shellcheck disable=SC2016
+      instead_of "${at%% *}" 'case "$*" in '"${at#* }"') "${0##*/}" "$@" || exit
+        read -r backups < "$FAKE/change" && mv "$backups" "$FAKE/../entered" && mv "$FAKE/../other" "$backups" && rm "$FAKE/change"
+        exit ;; esac'
+      noted $command
+      OVER=
+      must "the folder was changed ($at, $command)" is_gone "$FAKE/change"
+      ends 1
+      never_says 'Backup verified.'
+      says 'Nothing is left of it.'
+      must 'nothing is left in the one that was entered' is_equal "$(find "$T/entered" -type f | wc -l | tr -d ' ')" 0
+      must 'the other one has no backup' is_equal "$(a_backup)" ''
+      must 'the other one is as it was' is_equal "$(cat "$STATE/backups/noted.part")" 'other bytes'
+      noted install
+      ends 0
+      is_whole
+      must 'the connection is there' has_connection
+    done
   done
 }
-disk_does_not_take_the_delete() {
-  installed dead-disk
-  PART_AT=''
-  part_left_in "$T/disk"
-  : > "$FAKE/dead-disk"
-  noted install
-  ends 0
-  says "A part of a backup is left in $T/disk, and the disk it is on isn't there or can't be written."
-  must 'the part is still known' [ -s "$STATE/parts" ]
-  rm "$FAKE/dead-disk"
-  # Nothing is there now, in the directory with the mark: that ends it.
-  noted install
-  ends 0
-  nothing_is_left "$T/disk"
-  must 'nothing is kept of it' is_gone "$STATE/parts"
-}
-one_disk_of_two_is_gone_for_good() {
-  installed two-disks
-  PART_AT=''
-  part_left_in "$T/disk-1"
-  mv "$T/disk-1" "$T/lost"
-  part_left_in "$T/disk-2"
-  mv "$T/disk-2" "$T/away"
-  cp "$STATE/parts" "$T/both"
-  must 'both are known' is_equal "$(wc -l < "$T/both" | tr -d ' ')" 4
-  mark=$(sed -n 1p "$T/both")
-  noted install
-  ends 0
-  never_says "rm '"
-  says "If that disk is gone for good: deploy/noted forget-part $mark"
-  says "If that disk is gone for good: deploy/noted forget-part $(sed -n 3p "$T/both")"
-  noted forget-part
-  ends 64
-  noted forget-part 0123456789abcdef
-  refuses 'No part of a backup is known by the mark 0123456789abcdef.'
-  must 'both are still known' cmp -s "$STATE/parts" "$T/both"
-  # Stopped at its one step.
-  mkdir "$T/bin2"
+part_that_stays() {
+  installed part-stays
   # shellcheck disable=SC2016
-  printf '#!/bin/sh\ncase "$*" in *parts.new*) read -r pid < "$FAKE/pid"; kill -9 "$pid"; exit 1 ;; esac\nexec /bin/mv "$@"\n' > "$T/bin2/mv"
-  chmod 755 "$T/bin2/mv"
-  REAL_PATH=$T/bin2:$REAL_PATH
-  noted forget-part "$mark"
-  REAL_PATH=${REAL_PATH#*:}
-  must 'it was stopped' [ "$CODE" != 0 ]
-  must 'both are still known' cmp -s "$STATE/parts" "$T/both"
-  noted forget-part "$mark"
-  ends 0
-  says "Forgotten: the part of a backup in $T/disk-1. It wasn't deleted, and nothing will look for it again."
-  must 'the other is still known' is_equal "$(cat "$STATE/parts")" "$(sed -n 3,4p "$T/both")"
+  instead_of rm 'case "$*" in *noted.part*) exit 1 ;; esac'
+  : > "$FAKE/dead-disk"
+  noted backup
+  refuses "The backup can't be written. Is the disk full?"
+  never_says 'Nothing is left'
+  says "it holds your OneDrive sign-in. Delete it: $(cd "$STATE/backups" && pwd -P)/noted.part"
+  must 'it is there' [ -s "$STATE/backups/noted.part" ]
+  rm "$FAKE/dead-disk"
   noted check
   ends 1
-  says "A part of a backup is left in $T/disk-2."
-  never_says "$T/disk-1"
-  noted forget-part "$mark"
-  refuses "No part of a backup is known by the mark $mark."
-  mv "$T/away" "$T/disk-2"
-  noted install
+  says 'noted.part'
+  # It is never written over: that is known before the server is stopped.
+  : > "$FAKE/calls"
+  noted backup
+  refuses "This folder can't be written: $STATE/backups"
+  must 'the server was not stopped' is_equal "$(count 'stop ')" 0
+  OVER=
+  noted check
   ends 0
-  nothing_is_left "$T/disk-2"
-  must 'nothing is kept of it' is_gone "$STATE/parts"
-  must 'the lost one was not touched' [ -s "$T/lost/$part" ]
+  never_says 'noted.part'
+  nothing_in_backups
+  # An update that fails says it too, and one that is whole.
+  installed part-stays-2
+  newer
+  # shellcheck disable=SC2016
+  instead_of rm 'case "$*" in *noted.part*) exit 1 ;; esac'
+  : > "$FAKE/dead-disk"
+  noted update
+  refuses "The backup before it can't be written. Is the disk full?"
+  never_says 'Nothing is left'
+  says 'Delete it: '
+  OVER=
+  rm "$FAKE/dead-disk"
+  noted check
+  # shellcheck disable=SC2016
+  instead_of rm 'case "$*" in *noted.part*) exit 1 ;; esac'
+  noted backup
+  OVER=
+  ends 0
+  says 'Backup verified.'
+  says 'Delete it: '
+}
+# Kills a backup and an update before each step they take in the folder, between the calls
+# of Docker that [stopped_backup] and [stopped_update] have. The next command may be one
+# that only looks.
+part_goes_with_the_next_command() {
+  for command in backup update; do
+    at=1 seen=0
+    while :; do
+      installed "part-$COUNT"
+      COUNT=$((COUNT + 1))
+      newer
+      echo $at > "$FAKE/kill-step"
+      echo 0 > "$FAKE/steps"
+      for tool in rm ln sync cmp date stat; do
+        # shellcheck disable=SC2016
+        instead_of $tool 'case "$0 $*" in */sync* | */date* | *noted.part* | *noted.link* | */stat*)
+          read -r n < "$FAKE/steps"; read -r at < "$FAKE/kill-step"; n=$((n + 1)); echo $n > "$FAKE/steps"
+          [ $n != "$at" ] || { read -r pid < "$FAKE/pid"; kill -9 "$pid"; exit 1; } ;; esac'
+      done
+      noted $command
+      OVER=
+      read -r last < "$FAKE/steps"
+      [ "$last" -ge $at ] || break
+      must "it was stopped ($at)" [ "$CODE" -gt 1 ]
+      [ -z "$ON_LINUX" ] || /bin/sleep 0.05
+      [ ! -e "$STATE/backups/noted.part" ] || seen=$((seen + 1))
+      noted check
+      must "$command: no part is left after a stop before step $at" is_equal "$(find "$STATE/backups" -name 'noted.*' | wc -l | tr -d ' ')" 0
+      file=$(a_backup)
+      [ -z "$file" ] || must "what has a name is whole ($at)" tar -tf "$file" > /dev/null
+      [ $FAILED = 0 ] || return
+      at=$((at + 1))
+      rm -rf "${T:?}"
+    done
+    must "some of the stops left a part ($seen)" [ $seen -gt 2 ]
+    echo "  stopped before each of its $last steps in the folder: $command"
+  done
 }
 token_changed_before_a_stop() {
   installed token-stop
@@ -1530,19 +1498,15 @@ no_buildx() {
 }
 backup_without_links() {
   installed no-links
-  mkdir "$T/disk" "$T/bin2"
-  printf '#!/bin/sh\nexit 1\n' > "$T/bin2/ln"
-  chmod 755 "$T/bin2/ln"
-  REAL_PATH=$T/bin2:$REAL_PATH
-  noted backup --to "$T/disk"
-  refuses "The disk of $T/disk keeps no links, which a backup needs."
-  must 'the server was not stopped' is_equal "$(count 'stop ')" 0
-  echo 2 > "$FAKE/version-server"
-  noted update
-  refuses "keeps no links"
-  must 'the server was not stopped' is_equal "$(count 'stop ')" 0
-  REAL_PATH=${REAL_PATH#*:}
-  must 'nothing is left there' is_equal "$(find "$T/disk" "$STATE/backups" -type f | wc -l | tr -d ' ')" 0
+  newer
+  instead_of ln 'exit 1'
+  for command in backup update; do
+    noted $command
+    refuses "The disk of $STATE/backups keeps no hard links, which a backup needs."
+    must "the server was not stopped ($command)" is_equal "$(count 'stop ')" 0
+  done
+  OVER=
+  nothing_in_backups
 }
 update_with_open_backups() {
   installed open-backups
@@ -1710,14 +1674,14 @@ locks_that_hold_nobody settings_are_read_not_run installs asks_for_what_is_missi
 installs_again starts_what_is_stopped volume_without_container container_without_volume other_values_are_refused
 changes_a_value a_new_token port_is_taken disk_is_full settings_cannot_be_written things_of_others volume_elsewhere
 server_that_says_nothing checks checks_each_part nothing_is_installed filing_needs_the_pass probe_fails
-probe_is_stopped probe_of_another_account account_changes_and_back probe_ends_filing check_says_what_runs account_changes backs_up backup_goes_elsewhere
-backup_that_others_could_open backup_of_a_stopped_server backup_with_a_full_disk backup_that_reads_back_wrong
+probe_is_stopped probe_of_another_account account_changes_and_back probe_ends_filing check_says_what_runs account_changes backs_up
+backup_that_others_could_open backup_of_a_stopped_server backup_with_a_full_disk backup_the_disk_does_not_take backup_that_reads_back_wrong
 backup_never_over_a_file restores restore_of_no_backup restore_without_a_volume replaces_the_owner_key updates
 update_goes_back update_cannot_be_built update_with_a_full_disk image_is_gone removes removes_data_by_name
-check_after_a_stop filing_starts_the_server commands_without_a_volume docs_have_the_options states_are_as_the_script
+check_after_a_stop filing_starts_the_server commands_without_a_volume docs_have_the_options pages_name_what_is_there states_are_as_the_script
 docker_does_not_say what_stays_is_said_or_not data_after_a_stopped_remove server_that_does_not_start_again
-a_look_that_says_nothing starts_only_what_it_stopped backup_part_on_another_disk another_disk_at_the_same_place
-disk_changes_meanwhile disk_does_not_take_the_delete one_disk_of_two_is_gone_for_good token_changed_before_a_stop no_buildx backup_without_links
+a_look_that_says_nothing starts_only_what_it_stopped backups_that_are_a_link backups_on_another_disk
+backup_that_is_not_in_its_place folder_changes_meanwhile part_that_stays part_goes_with_the_next_command token_changed_before_a_stop no_buildx backup_without_links
 update_with_open_backups names_the_volume_before_it_fails sign_in_that_ended files_for_one_account
 failed_change failed_backup failed_update failed_restore failed_remove failed_remove_data
 stopped_install stopped_change

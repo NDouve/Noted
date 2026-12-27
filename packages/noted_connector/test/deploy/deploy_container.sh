@@ -36,6 +36,7 @@ DART=$(sed -n 's/\r$//; s/^FROM \(dart:[^ ]*\) AS build$/\1/p' packages/noted_co
 STAND_IN=
 NOW=setup
 SAMPLER=
+MOUNTED=
 
 fail() {
   echo "::error title=deploy/noted::$NOW: $1"
@@ -55,6 +56,7 @@ clean() { # label
 }
 finish() {
   [ -z "$SAMPLER" ] || kill "$SAMPLER" 2> /dev/null || true
+  [ -z "$MOUNTED" ] || sudo umount "$MOUNTED" || true
   clean "$MINE"
   clean "$OTHERS"
 }
@@ -375,6 +377,32 @@ real_backup() {
   reads "$WORK/ai1"
 }
 
+# Backups are written only to a plain folder beside the settings.
+real_backups_elsewhere() {
+  mv "$STATE/backups" "$WORK/kept"
+  mkdir "$WORK/elsewhere" "$STATE/backups"
+  MOUNTED=$STATE/backups
+  sudo mount -t tmpfs -o "uid=$(id -u),mode=700" tmpfs "$MOUNTED"
+  refuses_the_folder
+  sudo umount "$MOUNTED"
+  MOUNTED=
+  rmdir "$STATE/backups"
+  ln -s "$WORK/elsewhere" "$STATE/backups"
+  refuses_the_folder
+  rm "$STATE/backups"
+  mv "$WORK/kept" "$STATE/backups"
+  noted 0 check
+}
+refuses_the_folder() {
+  local server
+  server=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' noted)
+  noted 1 backup
+  says 'is a link or another disk. Backups are written only to a plain folder there.'
+  [ "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' noted)" = "$server" ] || fail 'the server was stopped'
+  is_running noted || fail 'the server is stopped'
+  [ -z "$(ls -A "$STATE/backups/")" ] || fail 'something was written there'
+}
+
 real_interrupted() {
   local pid code=0
   touch "$WORK/slow"
@@ -535,7 +563,7 @@ real_port() {
 }
 
 for step in setup real_docker_says real_install real_wrong_app real_connect real_again real_filing_refused real_probe_other_account \
-  real_filing real_tunnel_down real_wrong_host real_wrong_certificate real_backup real_interrupted real_update \
+  real_filing real_tunnel_down real_wrong_host real_wrong_certificate real_backup real_backups_elsewhere real_interrupted real_update \
   real_update_fails real_restore real_no_rights real_reboot real_cloudflared real_secrets real_remove real_port \
   real_neighbours; do
   NOW=$step
