@@ -2358,6 +2358,36 @@ void main() {
       expect(second.readAsStringSync(), contains('one'));
     });
 
+    // The slot is replaced by the same text once the copy's mark was carried to
+    // it, without what the copy still has.
+    for (final (name, carried, change) in [
+      ('without the merged-copy mark', {'consumed': mark.toJson()}, {'consumed': null}),
+      ('without the landed mark', {'landed': const RecoveryLanded.done().toJson()}, {'landed': null}),
+      ('of another time', {'consumed': mark.toJson()}, {'time': later.toIso8601String()}),
+    ]) {
+      test('a leftover copy stays while its slot is one $name', () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+        final f = leftover(e, '00000001', change: carried);
+        final before = f.readAsStringSync();
+        var ran = 0;
+        final s = store(hook: (p) async {
+          if (p != 'mark-aside-delete' || ran++ > 0) return;
+          final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+          expect(j[carried.keys.single], isNotNull, reason: 'the mark was carried');
+          e.file.writeAsStringSync(jsonEncode({...j, ...change}));
+        });
+        await s.list();
+        expect(ran, greaterThan(0));
+        expect(f.existsSync(), isTrue);
+        expect(f.readAsStringSync(), before);
+        await store().list();
+        expect(f.existsSync(), isFalse, reason: 'the next listing carries the mark again');
+        final l = await store().list();
+        expect(l.entries.single.consumed?.toJson(), carried['consumed']);
+        expect(l.entries.single.landed?.toJson(), carried['landed']);
+      });
+    }
+
     test('a leftover copy kept later than a done entry of the same text stays', () async {
       await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, landed: const RecoveryLanded.done());
       final slot = files('.entry').single;

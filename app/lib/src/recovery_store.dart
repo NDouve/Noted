@@ -2527,7 +2527,8 @@ class RecoveryStore {
           if (slot == null) continue;
           // The merged-copy mark is not part of what the slot holds: one the
           // leftover has and the slot lacks is carried to the slot first.
-          if (env.consumed != null && slot.env.consumed == null && slot.env.landed == null && env.landed == null) {
+          final carriesConsumed = env.consumed != null && slot.env.consumed == null && slot.env.landed == null && env.landed == null;
+          if (carriesConsumed) {
             final held = _entryOf(slot.env, readPage(slot.env.text), slot.stem);
             final m = await _markNow(held, null, tx, sweep: false, consumed: env.consumed);
             if (m.outcome != LandedMarkOutcome.published) continue;
@@ -2538,9 +2539,15 @@ class RecoveryStore {
             if (m.outcome != LandedMarkOutcome.published) continue;
           }
           if (tx?.abandoned ?? false) return;
-          // The slot is read again: it goes only while the text is still there.
+          // The slot is read again: it goes only while the text is still there, of
+          // the generation the slot had, with the marks it had or was just given
+          // (one it got since, for example from another leftover, is no loss).
           final now = await _peek(File(slot.env.path!));
           if (now == null || now.key != env.key || now.id != env.id || now.text != env.text || now.base != env.base || now.ai != env.ai) continue;
+          if (now.rawKey != slot.env.rawKey || now.timeOk != slot.env.timeOk || now.time != slot.env.time) continue;
+          final consumed = carriesConsumed ? env.consumed : slot.env.consumed;
+          if (consumed != null && now.consumed != consumed) continue;
+          if (now.landed == null && (env.landed ?? slot.env.landed) != null) continue;
           if (_doneBefore(now, env)) continue;
           await deleteFileIfMatches(l.path, bytes: bytes, stillRedundant: () => _stillHolds(slot.env.path!, now));
         } on Object {
