@@ -5,12 +5,14 @@
 #
 # Tests release.yml's scripts: release_check.sh in a scratch repository with a
 # stand-in gh, which applies the script's own --jq filters (needs jq),
-# release_collect.sh and the conditions in release.yml that run it. Run by release.yml.
+# release_collect.sh, release_commit.sh, and the conditions in release.yml that
+# run them. Run by release.yml.
 set -uo pipefail
 
 scripts="$(cd "$(dirname "$0")/.." && pwd)"
 script="$scripts/release_check.sh"
 collect="$scripts/release_collect.sh"
+names="$scripts/release_commit.sh"
 workflow="$scripts/../workflows/release.yml"
 notes="$scripts/../../docs/testing/release-notes.md"
 work=$(mktemp -d)
@@ -203,6 +205,18 @@ files 'all: an extra file' 1 'not the ones asked for' all "$setup_exe" "$zip" "$
 files 'a file in a folder' 1 'not the ones asked for' windows "$setup_exe" "$zip" "more/$zip"
 files 'another version' 1 'not the ones asked for' windows "$setup_exe" Noted-windows-x64-0.0.9-build1.zip
 
+# The app's compiled code names the commit it was built from, and only it.
+printf 'x\0%s\0y' "${sha:0:8}" > "$work/named"
+printf 'x\0%s+\0y' "${sha:0:8}" > "$work/changed"
+printf 'x\0y' > "$work/unnamed"
+commit() { check "$1" "$2" "$3" env COMMIT="$sha" bash "$names" "${@:4}"; }
+commit 'names the commit' 0 'names' "$work/named"
+commit 'uncommitted changes' 1 'not the commit' "$work/changed"
+commit 'no commit' 1 'not the commit' "$work/unnamed"
+commit 'one of two names none' 1 'not the commit' "$work/named" "$work/unnamed"
+commit 'no such file' 1 'not the commit' "$work/lib/*/libapp.so"
+commit 'nothing to look at' 1 'No file'
+
 # The conditions in release.yml. job <id> prints that job's lines.
 job() { tr -d '\r' < "$workflow" | awk -v id="  $1:" '$0 == id { on = 1; next } /^  [a-z]+:$/ { on = 0 } on'; }
 # says <name> <job> <text>
@@ -219,6 +233,8 @@ says 'a left out job does not skip the draft' draft '!cancelled() &&'
 says 'no draft without collect' draft "needs.collect.result == 'success' &&"
 says 'no draft in a dry run' draft '!inputs.dry_run &&'
 says 'a draft only from main' draft "github.ref == 'refs/heads/main'"
+says 'macOS names the commit' macos 'release_commit.sh'
+says 'Android names the commit' android 'release_commit.sh'
 if [ "$(grep -c ': write' "$workflow")" = 1 ] && job draft | grep -qF 'contents: write'; then
   echo 'ok   only the draft job can write'
 else

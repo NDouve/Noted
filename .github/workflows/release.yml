@@ -121,6 +121,12 @@ jobs:
         run: |
           lipo Noted.app/Contents/MacOS/Noted -verify_arch x86_64 arm64
           ditto -c -k --keepParent Noted.app "$GITHUB_WORKSPACE/Noted-macos-$VERSION.zip"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tools
+      - name: Check the app names its commit
+        run: bash tools/.github/scripts/release_commit.sh app/build/macos/Build/Products/Release/Noted.app/Contents/Frameworks/App.framework/App
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
@@ -159,6 +165,14 @@ jobs:
             --dart-define=NOTED_MS_CLIENT_ID="$NOTED_MS_CLIENT_ID" \
             --dart-define=NOTED_COMMIT="${COMMIT:0:8}"
           mv build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/Noted-android-$VERSION.apk"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tools
+      - name: Check the app names its commit
+        run: |
+          unzip -q "Noted-android-$VERSION.apk" 'lib/*/libapp.so' -d "$RUNNER_TEMP/apk"
+          bash tools/.github/scripts/release_commit.sh "$RUNNER_TEMP"/apk/lib/*/libapp.so
       - uses: actions/upload-artifact@v4
         with:
           name: release-android
