@@ -834,8 +834,12 @@ class _LinkDialog extends StatefulWidget {
 }
 
 class _LinkDialogState extends State<_LinkDialog> {
+  // Read-only, the caret is at the start, so a long address shows from there.
   late final TextEditingController _controller = TextEditingController(text: widget.hold.initial)
-    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.hold.initial.length);
+    ..selection = TextSelection(
+      baseOffset: widget.readOnly ? widget.hold.initial.length : 0,
+      extentOffset: widget.readOnly ? 0 : widget.hold.initial.length,
+    );
 
   @override
   void initState() {
@@ -953,6 +957,8 @@ class _LinkDialogState extends State<_LinkDialog> {
       controller: _controller,
       autofocus: true,
       readOnly: widget.readOnly,
+      // Read-only, all of it shows: where Open link goes.
+      maxLines: widget.readOnly ? null : 1,
       keyboardType: TextInputType.url,
       // In an encrypted box the keyboard learns and suggests nothing from it.
       enableIMEPersonalizedLearning: !secure,
@@ -978,6 +984,7 @@ class _LinkDialogState extends State<_LinkDialog> {
   Widget _dialog(Widget field, bool secure) {
     final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
+      scrollable: widget.readOnly, // a very long address scrolls, the buttons stay
       title: Text(widget.readOnly ? 'Link' : widget.canRemove ? 'Edit link' : 'Insert link'),
       content: SizedBox(
         width: 360,
