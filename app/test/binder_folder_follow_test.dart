@@ -696,6 +696,25 @@ void main() {
       expect(entries(), isEmpty);
     });
 
+    test('a copy that a stopped try left for the new folder goes only while the entry it is of is there', () async {
+      final t = await started();
+      final e = await keep(t, t.page, 'Kept');
+      final rec = t.nb.recoveryStoreForTest!;
+      await rec.write(folder: at('New'), page: e.page, baseText: e.baseText, time: e.time, freshSlot: true);
+      renameOnDisk('Old', 'New');
+      var ran = false;
+      final without = <String>[];
+      rec.hook = (p) async {
+        if (ran && !entries().any((f) => f.readAsStringSync().contains('Kept'))) without.add(p);
+        if (p != 'delete' || ran) return;
+        ran = true;
+        e.file.deleteSync(); // another program
+      };
+      await t.nb.checkFolders();
+      expect(ran, isTrue);
+      expect(without, isEmpty, reason: 'a stop there would lose the edit');
+    });
+
     test('an edit kept while the only other folder is a copy that was there before: it is not put into the copy', () async {
       final t = await started();
       twin('Copy', t.id);

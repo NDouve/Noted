@@ -89,8 +89,14 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e);',
-    3,
-    'a recovery-store transaction (app-private)',
+    1,
+    'a recovery-store transaction (app-private): an entry whose files kept copies hold now',
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    'await tx.delete(e, guarded: !landed);',
+    1,
+    'a recovery-store transaction (app-private): a keep deletes an older entry only while the one it wrote is read again and holds, or one that is done or landed',
   ),
   (
     'app/lib/src/notebook.dart',
@@ -140,7 +146,12 @@ const List<Site> deleteSites = [
     1,
     _private,
   ),
-  ('app/lib/src/recovery_store.dart', 'await f.delete();', 4, _private),
+  (
+    'app/lib/src/recovery_store.dart',
+    'tmp.deleteSync();',
+    1,
+    'an unfinished write of its own whose content an entry holds; both read again right before (app-private)',
+  ),
   (
     'app/lib/src/storage_check.dart',
     'await f.delete();',
@@ -448,15 +459,15 @@ final List<Site> renameSites = [
   ('app/lib/src/recovery_store.dart', 'await tmp.rename(f.path);', 1, _ownTemp),
   (
     'app/lib/src/recovery_store.dart',
-    'await from.rename(to.path);',
+    'tmp.renameSync(path);',
     1,
-    "a desktop volume that can't rename without replacing, after an occupancy check",
+    'an unfinished write of its own over the entry of the same page it was for; both read again right before (app-private)',
   ),
   (
     'app/lib/src/recovery_store.dart',
-    'await f.rename(target.path);',
-    2,
-    'the recovery store (app-private)',
+    'await from.rename(to.path);',
+    1,
+    "a desktop volume that can't rename without replacing, after an occupancy check",
   ),
   (
     'packages/noted_core/lib/src/ai/locked_file.dart',

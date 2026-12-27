@@ -1120,7 +1120,7 @@ extension NotebookFolders on Notebook {
           return null;
         }
       }
-      for (final c in copies) {
+      for (final c in Notebook._byTime(copies)) {
         final e = entries.firstWhere((e) => _sameEdit(c, e));
         if (!await rec.transaction((tx) => tx.verify(e))) return null;
         // It may have landed there while the list could not be saved: it is not merged as a new edit then.
@@ -1129,8 +1129,8 @@ extension NotebookFolders on Notebook {
         }
         if (Notebook._isKeptCopy(c)) {
           await rec.transaction((tx) => _dropCopies(rec, tx, {c: e})); // [e] is the same: it stands for it
-        } else {
-          await _deleteEntry(rec, c);
+        } else if (!await _deleteTwin(rec, c, e.gen)) {
+          return null;
         }
       }
       if (of(to).isNotEmpty || _disposed) return null;

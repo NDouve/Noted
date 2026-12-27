@@ -50,6 +50,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/attachment_copy.dart' show attachmentBeforePublishHook;
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessKey, debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
@@ -141,6 +142,7 @@ class _Store extends PageStore {
     bool Function()? stillRedundant,
     CoordinationCheck? expect,
   }) {
+    if (sim.saveFault) throw FileSystemException('injected save fault', pathFor(page.id));
     int? attempt;
     var landed = false;
     void noteLanded() {
@@ -366,6 +368,9 @@ class _Sim {
   /// what excuses a live page that lags a reload. Taken at the live capture, before
   /// quit() and launch() start another life and the reload writes more.
   ({int life, List<OutsideWrite> writes}) liveEvidence() => (life: life, writes: [...outsideWrites]);
+
+  /// While true every page save fails.
+  bool saveFault = false;
 
   // See [_Store.readText].
   Future<void> Function()? beforeReadOnce;
@@ -1016,16 +1021,38 @@ class _Sim {
     await nb.discoveryIdle;
   }
 
+  /// The app refused to exit (nobody answers its question here): the user would
+  /// still have the open page on screen, so an edit that is only there is not
+  /// lost. The life ends all the same, and the sequence stops claiming it. One
+  /// that a file held before was saved or kept: it stays claimed.
+  void _exitRefused() {
+    final open = nb.current;
+    final screen = open == null ? '' : writePage(open.page);
+    final kept = [for (final m in untraced(missing)) if (screen.contains(m) && !everHeld.contains(m)) m];
+    kept.forEach(durable.remove);
+    log.add('exit refused, only on screen: ${kept.isEmpty ? 'nothing' : kept.join(' ')}');
+  }
+
+  // What each ended life said about its saves (see [troubleNote]).
+  final List<String> _endedTroubles = [];
+
+  /// What a failed seed prints: the save trouble of each life and why its last
+  /// refused keep for recovery was refused.
+  String troubleNote() =>
+      'seed $seed, save trouble: ${[..._endedTroubles, if (_launched) 'life $life: ${troubleOf(nb)}'].join('; ')}';
+
   Future<void> quit({bool flush = true}) async {
     phase = 'quit';
     if (!_launched) return;
     if (flush) {
+      _noteHeld();
       try {
-        await nb.flush();
+        if (!await nb.prepareToExit()) _exitRefused();
       } on Object {
         // Whatever it could not save is in recovery.
       }
     }
+    _endedTroubles.add('life $life: ${troubleOf(nb)}');
     life++; // what the old life still has running is stopped from here on
     nb.dispose();
     _launched =
@@ -1097,7 +1124,22 @@ class _Sim {
   bool get quiet => snapshot == null;
 
   void claim(String marker, String what) {
-    if (quiet) durable[marker] = what;
+    if (!quiet) return;
+    durable[marker] = what;
+    _noteHeld();
+  }
+
+  /// The claimed markers that some file was seen to hold: at their claim, after
+  /// a step or before a quit.
+  final Set<String> everHeld = {};
+
+  void _noteHeld() {
+    try {
+      final gone = untraced(missing);
+      everHeld.addAll(durable.keys.where((m) => !gone.contains(m)));
+    } on FileSystemException {
+      // A life that ended reads nothing, or a file went while it was listed.
+    }
   }
 
   File? pick(bool Function(File f) test) {
@@ -1374,6 +1416,7 @@ class _Sim {
       log.add('=> files ${files.join(' ')} | rows ${rows.join(' ')}');
     }
     if (!quiet) return;
+    _noteHeld();
     untraced(auditTemplates);
     final now = untraced(() => {for (final m in durable.keys) m: where(m)});
     // A marker can be between files for a moment: the app's save has moved the
@@ -3171,6 +3214,12 @@ List<String> _plan(_Sim s) {
   return [...plan, ...tail, 'daemonConflict', 'appCheck', 'daemonCopyHeal'];
 }
 
+/// The save trouble [n] shows, and why its last refused keep was refused.
+String troubleOf(Notebook n) {
+  final t = n.trouble, why = n.lastKeepRefusalForTest;
+  return '${t.kind.name}${t.reason.isEmpty ? '' : ' (${t.reason})'}, last refused keep: ${why ?? 'none'}';
+}
+
 Future<void> _sequence(
   int seed, {
   void Function(_Sim)? setUp,
@@ -3211,6 +3260,7 @@ Future<void> _sequence(
       );
     } catch (e) {
       failure = e;
+      debugPrint(s.troubleNote());
       rethrow;
     } finally {
       // The settle helper reports stuck work after 20 s and a delete retries for
@@ -3784,6 +3834,54 @@ void main() {
       expect(aside, isNotNull);
       expect(sweepError, isA<FileSystemException>());
     }, timeout: const Timeout(Duration(minutes: 4)));
+
+    // A quit the app refuses (the edit is saved nowhere) loses nothing: the edit
+    // is on screen. One that was saved stays claimed.
+    for (final holder in ['is there', 'is gone', "can't be read"]) {
+      test('a refused exit counts the edits on screen as not lost, not one that was saved (its file $holder)', () async {
+        var done = false;
+        await _sequence(
+          3,
+          setUp: (s) => s.afterStep = (op) async {
+            if (done) return;
+            done = true;
+            final page = s.pageFiles().first;
+            final id = page.path.split(RegExp(r'[\\/]')).last.split('.').first;
+            await s.nb.open(id);
+            final disk = readPage(s.readText(page)!); // without either edit
+            final saved = s.marker(), unsaved = s.marker();
+            s.nb.current!.insertBox(s.box(saved));
+            await s.nb.flush();
+            s.claim(saved, 'an app edit of $id');
+            // An entry this window did not write makes the keep refuse.
+            await RecoveryStore(Directory('${s.w.root.path}/app/recovery')).write(
+              folder: s.drivePath,
+              page: disk,
+              baseText: writePage(disk),
+              time: DateTime.now(),
+            );
+            await s.nb.refreshRecoveryIndexForTest();
+            s.saveFault = true;
+            s.nb.current!.insertBox(s.box(unsaved));
+            s.claim(unsaved, 'an app edit of $id');
+            final bytes = s.exempt(page.readAsBytesSync);
+            if (holder == 'is gone') s.exempt(page.deleteSync);
+            if (holder == "can't be read") s.unreadablePaths.add(page.path);
+            await s.quit();
+            s.unreadablePaths.clear();
+            if (holder == 'is gone') s.exempt(() => page.writeAsBytesSync(bytes));
+            s.saveFault = false;
+            expect(s.log.last, 'exit refused, only on screen: $unsaved');
+            expect(s.troubleNote(), contains('last refused keep: the recovery folder holds changes'));
+            expect(s.durable, contains(saved));
+            expect(s.durable, isNot(contains(unsaved)));
+            await s.launch();
+          },
+          plan: const ['appEdit', 'appCheck'],
+        );
+        expect(done, isTrue);
+      }, timeout: const Timeout(Duration(minutes: 4)));
+    }
 
     // A disposal that hangs fails the seed, naming what is in flight (it used
     // to be cut off after 15 s and the seed passed).
