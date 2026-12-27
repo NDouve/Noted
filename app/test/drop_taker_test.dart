@@ -5,6 +5,7 @@
 // Files dropped on the canvas while a box in Focus view takes them: they go to
 // it unread, and nothing is imported.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -17,6 +18,23 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/shell_world.dart';
 
+/// A taker of a box that reads its files itself.
+class _Reads with FileTaker {
+  _Reads(this.take);
+  final Future<void> Function(List<OfferedFile>) take;
+
+  @override
+  bool get readsFiles => true;
+  @override
+  Future<void> takeOffered(List<OfferedFile> files) => take(files);
+  @override
+  bool takesFile(String name) => throw StateError('not asked');
+  @override
+  int get maxFileBytes => throw StateError('not asked');
+  @override
+  void takeFiles(FileBatch batch) => throw StateError('not used');
+}
+
 void main() {
   late List<List<OfferedFile>> taken;
   Future<void> take(List<OfferedFile> files) async => taken.add(files);
@@ -28,11 +46,11 @@ void main() {
   });
 
   /// The app with note `a`, in Focus view, with [taker] registered for it.
-  Future<ShellWorld> open(WidgetTester t, {FileTaker? taker}) async {
+  Future<ShellWorld> open(WidgetTester t, {Future<void> Function(List<OfferedFile>)? taker}) async {
     final w = await ShellWorld.open(t, size: const Size(1440, 900));
     await w.addNote(t, 'a', 'alpha');
     final c = w.nb.current!;
-    if (taker != null) c.addFileTaker('a', taker);
+    if (taker != null) c.addFileTaker('a', _Reads(taker));
     expect(c.enterFocusView('a'), isTrue);
     await w.settle(t);
     return w;
@@ -132,6 +150,16 @@ void main() {
     expect(taken, isEmpty);
     expect(types(w), ['noted.note']);
     expect(find.text(importStoppedNotice), findsOneWidget);
+    await w.close(t);
+  });
+
+  testWidgets('a box still busy with its files counts as no running import', (t) async {
+    final gate = Completer<void>();
+    final w = await open(t, taker: (_) => gate.future);
+    await drop(t, w, [write(w, 'site.kml', [1]).path]);
+    expect(importsRunning.value, 0);
+    gate.complete();
+    await w.settle(t);
     await w.close(t);
   });
 

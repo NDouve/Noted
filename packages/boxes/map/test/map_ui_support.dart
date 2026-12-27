@@ -287,6 +287,12 @@ final class MapWorld {
     await settle();
   }
 
+  /// Whether a drop on the map would go to it now, as the canvas sees it.
+  bool get takesDrops => canvas.currentState!.captureImportTarget(const Offset(60, 60))?.takerReadsFiles ?? false;
+
+  /// Hands [files] to the map's taker, as a drop does.
+  Future<void> give(List<OfferedFile> files) => c.fileTakerOf(id)!.takeOffered(files);
+
   /// Lets layers be read and pictures be drawn.
   Future<void> settle() async {
     for (var i = 0; i < 30; i++) {

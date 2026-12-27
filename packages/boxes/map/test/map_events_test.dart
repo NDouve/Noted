@@ -144,7 +144,7 @@ void main() {
     await w.settle();
     expect(plotsName(w), 'Skerries');
     expect(find.byTooltip('Hide Plots'), findsNothing);
-    expect(w.c.fileTaker, isNull);
+    expect(w.takesDrops, isFalse);
     // It can still be looked at, and measured.
     if (w.c.focusViewId != w.id) await w.enter();
     final zoom = w.view.camera.zoom;

@@ -37,7 +37,7 @@ void main() {
   /// Drops a file on the map and leaves the import's dialog open.
   Future<void> drop(MapWorld w, [String name = 'far.kml']) async {
     // It ends only when the dialog does.
-    w.c.fileTaker!([far(name)]);
+    w.give([far(name)]);
     await w.settle();
   }
 
@@ -69,14 +69,16 @@ void main() {
     final folder = MapFolder();
     final w = MapWorld(t, seaMap(folder), folder: folder);
     await w.pump();
-    expect(w.c.fileTaker, isNull);
+    expect(w.takesDrops, isFalse);
     await w.enter();
+    expect(w.takesDrops, isTrue);
     await drop(w);
     await add(w);
     expect(w.saved.layers.length, 3);
     w.c.leaveFocusView();
     await w.settle();
-    expect(w.c.fileTaker, isNull);
+    expect(w.takesDrops, isFalse);
+    expect(w.c.fileTakerOf(w.id), isNull);
   });
 
   testWidgets('without a picker there is no button, and the words say to drop', (t) async {

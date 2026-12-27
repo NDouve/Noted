@@ -19,6 +19,7 @@ workspace:
   - packages/boxes/map
   - packages/boxes/model
   - packages/boxes/collection
+  - packages/boxes/photos
   - packages/boxes/plan
   - packages/boxes/report
   - packages/boxes/sheet

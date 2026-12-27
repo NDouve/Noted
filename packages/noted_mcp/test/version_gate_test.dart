@@ -301,6 +301,7 @@ void main() {
       'noted.visual',
       'noted.slicer',
       'noted.collection',
+      'noted.photos',
       'noted.model',
     };
 

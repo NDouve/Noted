@@ -24,6 +24,8 @@ final class ImportTarget {
     required this.point,
     required this.disallowed,
     required this.check,
+    this.hasTaker = false,
+    this.takerReadsFiles = false,
   });
 
   /// The canvas's own paste target; opaque to everyone else.
@@ -44,6 +46,12 @@ final class ImportTarget {
 
   /// The canvas's own test of the target.
   final bool Function() check;
+
+  /// Whether a box's file taker is asked first ([PageCanvasState.offerFiles]).
+  final bool hasTaker;
+
+  /// Whether that box reads the files itself: no import runs here then.
+  final bool takerReadsFiles;
 
   /// Whether the page, controller and store are still the ones this was made
   /// for, and the canvas can still be changed. Check it after a dialog, after
