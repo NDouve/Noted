@@ -62,11 +62,15 @@ sealed class PlanTextTarget {
   const PlanTextTarget();
 }
 
-/// A name for the closed room around [inside].
+/// A name for the closed room with the boundary [face], which is around
+/// [inside].
 final class NewRoomName extends PlanTextTarget {
-  const NewRoomName(this.inside);
+  const NewRoomName(this.inside, this.face);
 
   final PlanPoint inside;
+
+  /// The room's [PlanFace.key]. Another room can come to be around [inside].
+  final List<String> face;
 }
 
 final class RoomName extends PlanTextTarget {
@@ -121,7 +125,7 @@ final class ScaleLength extends PlanTextTarget {
 /// The one field that has something typed in it that isn't written: over the
 /// drawing, or in the details panel.
 final class PlanTextEntry {
-  PlanTextEntry._(this.target, this.start)
+  PlanTextEntry._(this._target, this.start)
     : isInPanel = false,
       _recall = null,
       controller = TextEditingController.fromValue(
@@ -132,7 +136,7 @@ final class PlanTextEntry {
       );
 
   // The panel's field has its controller for longer than this entry.
-  PlanTextEntry._inPanel(this.target, this.start, this.controller, this._recall) : isInPanel = true;
+  PlanTextEntry._inPanel(this._target, this.start, this.controller, this._recall) : isInPanel = true;
 
   final bool isInPanel;
   final VoidCallback? _recall;
@@ -142,7 +146,8 @@ final class PlanTextEntry {
   String? get problem => _problem;
   String? _problem;
 
-  final PlanTextTarget target;
+  PlanTextTarget get target => _target;
+  PlanTextTarget _target;
 
   /// The text it began with.
   final String start;
@@ -427,6 +432,10 @@ final class ActivePlan extends ChangeNotifier {
     if (starts) {
       _text = PlanTextEntry._(entry!.target, textOf(entry.target));
       _disposeAfterFrame(entry.controller);
+    }
+    // The room can be in another place now.
+    if (_text case PlanTextEntry(target: NewRoomName(:final face)) && final open) {
+      if (data.analysis.walls.faceOf(face) case final room?) open._target = NewRoomName(room.labelPoint, face);
     }
     if (unused != null) {
       _say(PlanNotice('The plan changed, so what you typed wasn\'t used: $unused'));
@@ -1678,7 +1687,7 @@ final class ActivePlan extends ChangeNotifier {
       return;
     }
     final named = data.analysis.faceOfRoom.entries.where((entry) => identical(entry.value, face)).firstOrNull;
-    _openText(named == null ? NewRoomName(inside) : RoomName(named.key));
+    _openText(named == null ? NewRoomName(inside, face.key) : RoomName(named.key));
   }
 
   /// The next closed room that is picked gets the name of the room with [id].
@@ -1893,9 +1902,9 @@ final class ActivePlan extends ChangeNotifier {
       null => false,
     };
     return switch (target) {
-      NewRoomName(:final inside) =>
+      NewRoomName(face: final key) =>
         isOpen(PlanLayer.structure) &&
-            switch (PlanScene(now).faceAt(inside)) {
+            switch (now.analysis.walls.faceOf(key)) {
               null => false,
               final face => !face.ambiguous && !now.analysis.faceOfRoom.values.any((named) => identical(named, face)),
             },
@@ -2010,7 +2019,13 @@ final class ActivePlan extends ChangeNotifier {
     _committing = entry;
     try {
       outcome = switch (entry.target) {
-        NewRoomName(:final inside) => _edit((c) => c.nameRoom(inside, typed), done: 'Room named'),
+        NewRoomName(:final face) => _edit(
+          (c) => switch (c.data.analysis.walls.faceOf(face)) {
+            final room? => c.nameRoom(room.labelPoint, typed),
+            null => const PlanRefused(PlanRefusalReason.notClosed),
+          },
+          done: 'Room named',
+        ),
         RoomName(:final id) => _edit((c) => c.renameRoom(id, typed), done: 'Room renamed'),
         SymbolLabel(:final id) => _edit((c) => c.changeSymbol(id, label: typed), done: 'Label changed'),
         WallLength(:final id) => _setWallLength(id, typed),

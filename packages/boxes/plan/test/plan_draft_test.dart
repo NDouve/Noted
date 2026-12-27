@@ -574,6 +574,70 @@ void main() {
     });
   }
 
+  group('a new room\'s name goes on the room it was begun in, never on another:', () {
+    const inside = PlanPoint(7, 2);
+    final divided = planOf(walls: [...rectangle(6, 1, 2, 2), wall('m', 7.5, 1, 7.5, 3)]);
+    final beside = planOf(walls: [...rectangle(6, 1, 2, 2), ...rectangle(10, 1, 2, 2, prefix: 'c')]);
+    PlanData moved(PlanData data, String prefix, double by) =>
+        _after(data, (c) => c.move([for (final side in 'senw'.split('')) '$prefix$side'], by, 0));
+
+    for (final (what, before, change, isThere) in <(String, PlanData, PlanData Function(PlanData), bool)>[
+      (
+        'it is split',
+        _plan,
+        (data) => _after(data, (c) => c.addWall(const PlanPoint(7.5, 1), const PlanPoint(7.5, 3))),
+        false,
+      ),
+      ('it is one with the next', divided, (data) => _after(data, (c) => c.delete(['m'])), false),
+      ('a wall of it is taken away', _plan, (data) => _after(data, (c) => c.delete(['be'])), false),
+      ('it is named', _plan, (data) => _after(data, (c) => c.nameRoom(inside, 'Store')), false),
+      (
+        'a wall of it is moved past the point',
+        _plan,
+        (data) => _after(
+          _after(data, (c) => c.moveWallEnd('bw', WallEnd.a, const PlanPoint(7.6, 3))),
+          (c) => c.moveWallEnd('bw', WallEnd.b, const PlanPoint(7.6, 1)),
+        ),
+        true,
+      ),
+      ('it is moved', beside, (data) => moved(data, '', 8), true),
+      ('another is where it was', beside, (data) => moved(moved(data, '', 20), 'c', -4), true),
+    ]) {
+      for (final isEarly in [false, true]) {
+        testWidgets('$what${isEarly ? ', and it is submitted before the next frame' : ''}', (t) async {
+          final theirs = change(before);
+          final face = before.analysis.walls.faceAt(inside)!;
+          final w = PlanWorld(t, before);
+          await w.pump(window: const Size(1200, 1600));
+          await w.enter();
+          w.plan.nameRoomAt(inside);
+          await w.settle();
+          await t.enterText(find.byKey(planTextKey), 'Pantry');
+          w.outside(theirs);
+          if (!isEarly) await w.settle();
+          if (isThere) {
+            if (!isEarly) {
+              expect(w.plan.text!.controller.text, 'Pantry');
+              final open = (w.plan.text!.target as NewRoomName).inside;
+              expect(w.plan.scene.faceAt(open)!.key, face.key, reason: 'the field is over it');
+            }
+            expect(w.plan.commitText(), isTrue);
+          } else if (isEarly) {
+            w.plan.commitText();
+          }
+          await w.settle();
+          final room = w.saved.rooms.singleWhere((room) => room.name == 'Pantry');
+          expect(room.face, face.key);
+          expect(w.saved.analysis.faceOfRoom[room.id]?.key, face.key);
+          expect(w.c.hasConflicts, !isThere);
+          if (!isThere) expect(_other(w), theirs);
+          expect(w.plan.text, isNull);
+          expect(t.takeException(), isNull);
+        });
+      }
+    }
+  });
+
   group('a type that isn\'t available is never decoded:', () {
     for (final field in _fields) {
       for (final (how, text) in [('', field.typed), (' with a refused text in it', field.wrong)]) {
