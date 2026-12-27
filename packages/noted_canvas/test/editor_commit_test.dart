@@ -56,6 +56,26 @@ void main() {
     expect(after, 1);
   });
 
+  test('a commit registered while they run, as by the note a dialog writes to, runs too', () {
+    final c = make();
+    addTearDown(c.dispose);
+    final ran = <String>[];
+    void session() {
+      ran.add('session');
+      c.removeEditorCommit(session);
+    }
+
+    void dialog() {
+      ran.add('dialog');
+      c.removeEditorCommit(dialog);
+      c.addEditorCommit(session, boxId: 'n');
+    }
+
+    c.addEditorCommit(dialog, boxId: 'n');
+    c.commitOpenEditors();
+    expect((ran.join(' '), c.hasOpenEditorCommits), ('dialog session', false));
+  });
+
   test(
     'a commit that unregisters itself or another doesn\'t break the walk',
     () {
