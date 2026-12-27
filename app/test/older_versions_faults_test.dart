@@ -13,7 +13,6 @@ import 'package:noted/src/recovery_lock.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/counting_io.dart';
-import 'support/real_io.dart';
 import 'support/same_path.dart';
 import 'support/versions_world.dart';
 
@@ -260,11 +259,10 @@ void main() {
         // Nor does the look itself after its limit, nor the one asked for meanwhile.
         bool looks() => (d.nb.inFlightForTest ?? '').contains(RegExp(r'older versions (x\d+ )?running'));
         expect(looks(), isTrue, reason: 'control');
-        for (var i = 0; looks() && i < 100; i++) {
-          await d.time.pass(_second * 2, () => realIoPause(5));
-          await realIoPause(5);
-        }
-        expect(looks(), isFalse);
+        await untilTrue(() {
+          unawaited(d.time.pass(_second * 2, () async {}));
+          return !looks();
+        }, 'the end of the look');
         await d.nb.coverHidden().timeout(_second * 10);
         gate.complete();
         log.holdRead = null;

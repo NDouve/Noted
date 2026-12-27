@@ -74,6 +74,8 @@ class _Versions {
 
   String _folderOf(String loc) => loc == _standalone ? _nb.store.directory.path : loc;
 
+  CodecRegistry _mergeCodecs(String id, Iterable<NotedPage> pages) => _nb._mergeCodecs(id, pages);
+
   // Whether page [id] is open to be edited: what is written to its file then
   // comes to its line through the page on screen.
   bool _edited(String id) {
@@ -138,7 +140,7 @@ class _Versions {
       _nb._spawnOutside(() => unawaited(_cameLate(late)));
       final newest = line.newest;
       if (newest == null) return false;
-      final merge = line.repair(file, _nb._mergeCodecs(late.id, [newest, file]), fileTime: at)!;
+      final merge = line.repair(file, _mergeCodecs(late.id, [newest, file]), fileTime: at)!;
       if (merge.lost != null) return false;
       late.merge = merge;
       return line.took(merge, at: at);
@@ -214,14 +216,14 @@ class _Versions {
       if (late?.merge case final merge?) {
         // Changed here since: merged like a file that arrives.
         final file = merge.theirs, theirs = merge.page;
-        final merged = mergePage(file, page, theirs, _nb._mergeCodecs(id, [file, page, theirs]), theirsTime: time).page;
+        final merged = mergePage(file, page, theirs, _mergeCodecs(id, [file, page, theirs]), theirsTime: time).page;
         final why = mergeLosesRecord(base: file, mine: page, theirs: theirs, merged: merged);
         if (why != null) throw StateError(why);
         if (writePage(merged) != writePage(page)) _nb._applyMerged(c, merged);
         return;
       }
       if (writePage(newest) == writePage(page)) return;
-      final merge = line.repair(page, _nb._mergeCodecs(id, [newest, page]), fileTime: time)!;
+      final merge = line.repair(page, _mergeCodecs(id, [newest, page]), fileTime: time)!;
       if (merge.lost case final why?) throw StateError(why);
       final save = took(loc, merge);
       if (_isWorthWriting(merge)) _nb._applyMerged(c, merge.page, save: save);
@@ -309,7 +311,7 @@ class _Versions {
       // The file may be a newer one that nobody has looked at yet: taken in first,
       // or this write would be of versions with no known origin.
       try {
-        final seen = line.repair(from, _nb._mergeCodecs(page.id, [was, from]), fileTime: at)!;
+        final seen = line.repair(from, _mergeCodecs(page.id, [was, from]), fileTime: at)!;
         if (seen.lost == null && !_isWorthWriting(seen)) must = line.took(seen, at: at);
       } on Object catch (e) {
         debugPrint('Looking at the file under a write of page ${page.id} failed: $e');
@@ -345,13 +347,13 @@ class _Versions {
       LineMerge? first;
       var by = line, page = mine;
       if (writePage(newest) != writePage(mine)) {
-        first = line.repair(mine, _nb._mergeCodecs(id, [newest, mine]), fileTime: time);
+        first = line.repair(mine, _mergeCodecs(id, [newest, mine]), fileTime: time);
         if (first == null || first.lost != null) return null;
         // On a copy: this line is told once the merge stands.
         by = PageLine.tryRead(line.toJson())!..took(first, at: _now);
         page = first.page;
       }
-      final merge = by.merge(base, page, theirs, _nb._mergeCodecs(id, [base, page, theirs]), theirsTime: time);
+      final merge = by.merge(base, page, theirs, _mergeCodecs(id, [base, page, theirs]), theirsTime: time);
       if (merge.lost != null) return null;
       return (
         page: merge.page,
@@ -377,7 +379,7 @@ class _Versions {
   LineMerge? mergeOpen(NotedPage base, NotedPage mine, NotedPage theirs, int time) {
     final line = lineOf(mine.id);
     if (line?.newest == null) return null;
-    final merge = line!.merge(base, mine, theirs, _nb._mergeCodecs(mine.id, [base, mine, theirs]), theirsTime: time);
+    final merge = line!.merge(base, mine, theirs, _mergeCodecs(mine.id, [base, mine, theirs]), theirsTime: time);
     return merge.lost == null ? merge : null;
   }
 
@@ -456,7 +458,7 @@ class _Versions {
       }
       if (identical(page, newest)) return (false, line);
       final before = line.toJson()!;
-      final merge = line.repair(page, _nb._mergeCodecs(id, [newest, page]), fileTime: at)!;
+      final merge = line.repair(page, _mergeCodecs(id, [newest, page]), fileTime: at)!;
       final forgot = merge.lost == null ? line.took(merge, at: at) : line.saved(newest, page, at: at);
       // A write from an older file still waits for its repair, for the other boxes.
       final ids = {for (final box in closed) box.id};
@@ -682,7 +684,7 @@ class _Versions {
       _due.remove(id);
       return;
     }
-    final merge = line.repair(file, _nb._mergeCodecs(id, [newest, file]), fileTime: seen.time)!;
+    final merge = line.repair(file, _mergeCodecs(id, [newest, file]), fileTime: seen.time)!;
     if (merge.lost case final why?) {
       debugPrint('The newer versions of page $id stay in the store: $why');
       _due.remove(id);

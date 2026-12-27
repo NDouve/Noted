@@ -55,7 +55,6 @@ void main() {
       ].single;
       final opened = d.nb.open(d.page);
       await waits();
-      await realIoPause(50);
       expect(d.nb.currentId, isNot(d.page), reason: 'control: it waits');
       await d.time.pass(const Duration(seconds: 2), () => realIoPause(1));
       await opened;
