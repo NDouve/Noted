@@ -582,6 +582,11 @@ extension NotebookSteward on Notebook {
 
   // A page file's known text changed (a save, a publish, a link write, a
   // reading after sync): when it held or holds an inbox, a binder whose steward
+  // [stewardView] for what the user does: a binder that can't be read now (its drive
+  // is silent, 0316) is refused, never taken for one that has no steward or inbox.
+  Future<StewardView> _stewardViewNow(String binderPath) async =>
+      await stewardView(binderPath, settle: false) ?? (throw const NotebookException(binderUnreadableNowMessage));
+
   // was read is read again, so the badge and Binder settings follow it.
   void _stewardFileChanged(String key) {
     if (_disposed || _stewardViews.isEmpty) return;
@@ -903,7 +908,7 @@ extension NotebookSteward on Notebook {
     String? why;
     for (var attempt = 0; attempt < 3; attempt++) {
       final inputs = await _stewardInputs(s);
-      if (inputs == null) return null;
+      if (inputs == null) return binderUnreadableNowMessage; // it may hold a box to migrate
       final binder = inputs.binder;
       final boxes = stewardBoxesIn(inputs.files);
       final member = binder.steward;
@@ -1057,8 +1062,8 @@ extension NotebookSteward on Notebook {
     final s = _stewardWritable(binderPath);
     final skipped = await migrateSteward(binderPath);
     if (skipped != null) throw NotebookException(skipped);
-    final view = await stewardView(binderPath, settle: false);
-    final e = view?.effective;
+    final view = await _stewardViewNow(binderPath);
+    final e = view.effective;
     if (e is StewardBlocked) throw NotebookException(e.reason);
     if (e is StewardSwitchedOff) {
       throw const NotebookException(
@@ -1100,7 +1105,7 @@ extension NotebookSteward on Notebook {
         "The binder file couldn't be written, so no code was made.",
       );
     }
-    if ((view?.inboxes.isEmpty ?? true)) {
+    if (view.inboxes.isEmpty) {
       try {
         await createStewardInbox(binderPath);
       } on NotebookException catch (x) {
