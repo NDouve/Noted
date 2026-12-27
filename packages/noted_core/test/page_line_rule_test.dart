@@ -7,6 +7,8 @@
 
 import 'dart:math';
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/merge/merge_rules.dart' as rules;
@@ -734,6 +736,87 @@ void main() {
     expect(texts(a.page).first, ['0', '1'], reason: 'control');
     a.take(b.file.replaceNode(boxOf(typed)));
     expect(texts(a.page).first, ['0', '1', '2']);
+  });
+
+  group('the header of a file of before', () {
+    // The access, the title, a setting and a key Noted doesn't know.
+    NotedPage headed(NotedPage p, String title, AiAccess access, String unknown) {
+      final fields = p.meta.withTitle(title).withAiAccess(access).withManaged(access == AiAccess.guarded).fields;
+      return p.withMeta(PageMeta.tryRead(fields.set('later', RawJson.parse(unknown)))!);
+    }
+
+    String headOf(NotedPage p) => p.meta.fields.toRaw().text;
+    List<String> order(NotedPage p) => [for (final n in p.nodes) n.id];
+
+    late Device a;
+    late NotedPage older;
+    setUp(() {
+      final first = pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'c', rev: 'c0', at: 0)]);
+      a = Device(headed(first, 'Old', AiAccess.open, '{ "a": 1.0 }'))..save();
+      older = a.file;
+      a.page = headed(a.page, 'New', AiAccess.guarded, '{ "a": 2.50 }').moveNode('c', 0);
+      a.type('PRIVATE');
+    });
+
+    void isWhole(NotedPage before, {String? reason}) {
+      expect(headOf(a.page), headOf(before), reason: reason);
+      expect(a.page.meta.aiAccess, AiAccess.guarded, reason: reason);
+      expect(order(a.page), order(before), reason: reason);
+      expect(linesOf(a.box()), ['0', 'PRIVATE'], reason: reason);
+    }
+
+    test('open, saved or not, and after a restart: the newer one stays whole', () {
+      for (final restart in [false, true]) {
+        a.save();
+        if (restart) a.line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+        final before = a.page;
+        a.take(older);
+        isWhole(before, reason: 'restart $restart');
+      }
+    });
+
+    test('changed and not saved yet: it stays too', () {
+      final before = a.page;
+      a.saved('PRIVATE2');
+      a.page = a.page.withMeta(a.page.meta.withTitle('Newer'));
+      a.take(older);
+      expect((a.page.meta.title, a.page.meta.aiAccess), ('Newer', AiAccess.guarded));
+      expect(order(a.page), order(before));
+    });
+
+    test('a page that is not open, also after a restart', () {
+      a.save();
+      final line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+      final m = line.repair(older, a.codecs, fileTime: 7)!;
+      expect(m.page.meta.fields.toRaw(), a.page.meta.fields.toRaw());
+      expect(order(m.page), order(a.page));
+      expect(m.differs, isTrue);
+    });
+
+    test('a file written while the page was closed is known too', () {
+      a.save();
+      final written = a.file.withMeta(a.file.meta.withAiAccess(AiAccess.open));
+      a.line.wrote(a.file, written, at: a.clock);
+      a = Device(written)
+        ..line = a.line
+        ..clock = a.clock;
+      a.page = a.page.withMeta(a.page.meta.withAiAccess(AiAccess.guarded));
+      a.saved('more');
+      a.take(written);
+      expect(a.page.meta.aiAccess, AiAccess.guarded);
+      expect(linesOf(a.box()), ['0', 'PRIVATE', 'more']);
+    });
+
+    test('only the header went back, or something in the file is new: as mergePage does it', () {
+      a.save();
+      final onlyHeader = headed(a.file, 'Old', AiAccess.open, '{ "a": 1.0 }');
+      final news = older.replaceNode(edited(boxOf(older, 'c'), ['z', 'there'], rev: 'c1', at: 9 * minute));
+      for (final file in [onlyHeader, news]) {
+        final d = Device(a.file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+        d.take(file);
+        expect((d.page.meta.title, d.page.meta.aiAccess), ('Old', AiAccess.open));
+      }
+    });
   });
 
   group('choices made without knowing of each other, or of all here', () {

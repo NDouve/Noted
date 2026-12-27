@@ -100,7 +100,8 @@ final class PageLine {
   /// Merges [theirs], the page file saved at [theirsTime], into [mine], the page
   /// on screen; [base] is the file as last read or written. As [mergePage], but
   /// each box is merged from the newest version both sides are known to come
-  /// from. Changes nothing here: see [took].
+  /// from, and of a file of before (nothing in it is new here, and a box goes back)
+  /// the header and the order say nothing either. Changes nothing here: see [took].
   LineMerge merge(NotedPage base, NotedPage mine, NotedPage theirs, CodecRegistry codecs, {required int theirsTime}) {
     final merged = _merge(base, mine, theirs, codecs, theirsTime);
     return LineMerge._(merged.page, merged.conflictedIds, base, merged.base, mine, theirs, codecs, theirsTime);
@@ -250,7 +251,7 @@ final class PageLine {
       if (!m.conflicts.any((c) => c.deleted)) kept.add(m.id);
     }
     final used = from.isEmpty ? base : _withNodes(base, from, mine);
-    final merged = mergePage(used, mine, theirs, codecs, theirsTime: theirsTime);
+    final merged = mergePage(used, mine, old ? _headedAs(theirs, used) : theirs, codecs, theirsTime: theirsTime);
     final conflicted = {...merged.conflictedIds};
     final changed = <String, BoxRecord>{};
     late final time = _timeOf(theirs) ?? theirsTime;
@@ -265,6 +266,21 @@ final class PageLine {
       if (now.conflicts.length > r.conflicts.length) conflicted.add(r.id);
     }
     return (page: _replaced(merged.page, changed), base: used, conflictedIds: conflicted);
+  }
+
+  // The old [file] with the header, the other fields and the order of [base]: what a
+  // file of before says of the page itself is no change either.
+  static NotedPage _headedAs(NotedPage file, NotedPage base) {
+    final nodes = [...file.nodes];
+    final common = {
+      for (final n in base.nodes)
+        if (file.node(n.id) != null) n.id,
+    };
+    reorderLike(nodes, common, [
+      for (final n in base.nodes)
+        if (common.contains(n.id)) n.id,
+    ]);
+    return NotedPage.fromParts(base.top, base.meta, nodes);
   }
 
   // How [t], in the file, is merged into [m]: the version to merge from in place
