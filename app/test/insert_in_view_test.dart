@@ -16,13 +16,15 @@ import 'package:noted_core/noted_core.dart';
 import 'support/shell_world.dart';
 
 void main() {
-  // Whole if it fits, else its start.
+  // Whole if it fits with the room for its bars, as the canvas counts, else its
+  // start. A chart zooms the page out to be seen whole, so the zoom isn't 1.
   String? missed(WidgetTester t, ShellWorld w, String box) {
     final v = w.canvas(t).view!;
     final rect = w.nb.current!.page.node(box)!.bounds!.rect;
     final screen = Rect.fromPoints(v.toScreen(rect.topLeft), v.toScreen(rect.bottomRight));
     final area = (Offset.zero & t.getSize(find.byKey(PageCanvas.overlayKey))).inflate(1);
-    final fits = screen.width <= area.width && screen.height <= area.height;
+    final whole = screen.inflate(canvasChromePadding * v.scale);
+    final fits = whole.width <= area.width && whole.height <= area.height;
     final seen = fits
         ? area.contains(screen.topLeft) && area.contains(screen.bottomRight - const Offset(0.5, 0.5))
         : area.contains(screen.topLeft);
