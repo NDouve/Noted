@@ -14977,7 +14977,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A binder whose steward is in its file: only there (curator stage 1).
     final inFile = await _stewardFindInFile(codeId, persisted: persisted);
     if (inFile != null) return inFile;
-    final asked = <String, bool>{}; // the places read in: whether they answer (0316)
+    final asked = <String, bool>{}; // the places a sweep reads in: whether they answer
     for (final e in _loc.entries.toList()) {
       final section = _binders[e.value];
       final binder = section?.binder;
@@ -14989,7 +14989,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!persisted && c != null && c.page.id == e.key) {
         page = c.page;
       } else {
-        if (!(asked[e.value] ??= persisted ? await _sweepMayRead(e.value) : await _folderAnswers(_storeOrFolder(e.value).directory.path))) continue;
+        if (persisted && !(asked[e.value] ??= await _sweepMayRead(e.value))) continue;
         try {
           page = await _stewardPageRead(() => _loadPage(_storeOf(e.value), e.key));
         } on Object {
@@ -15037,7 +15037,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
       }
     }
-    if (persisted && asked.containsValue(false)) throw const AiLookupBusy(); // it may be there
+    if (asked.containsValue(false)) throw const AiLookupBusy(); // it may be there
     return null;
   }
 
@@ -15377,6 +15377,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             if (binderFilePath != null) binderStamp = fileStamp(binderFilePath);
             final again = await _findStewardCode(hit.code.id); // no wait for a rename in a job (none begins)
             final box = again?.box;
+            // Its drive fell silent (0316): that says nothing of the code.
+            if (again?.blocked == binderUnreadableNowMessage) return AiLinkResponse.error(AiLinkCode.busy, _stewardBusyText);
             if (again == null || again.blocked != null || again.data.revoked.contains(hit.code.id) || (box != null && blocksAiWrite(box))) {
               return AiLinkResponse.error(AiLinkCode.badCode);
             }
