@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/merge/merge_rules.dart' as rules;
 
 class _Codec extends BoxCodec<String> {
   const _Codec();
@@ -768,6 +769,17 @@ void main() {
       expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
       // Verify rejects the original put back without the record.
       expect(verifyMerge(original, original, copy), isNotNull);
+    });
+
+    test('an edit another program made under the copy\'s revision, with one of its own since: recorded, not taken as newer', () {
+      final changed = sameRev(a, 'changed');
+      final there = rules.withStamps(changed, rev: rules.unstampedRev(a.rev!, rules.contentHash(changed)), baseRev: a.rev, device: null, at: null);
+      expect(there.baseRev, a.rev, reason: 'control');
+      final copy = pageOf([a]);
+      expect(consumedCopyHeld(pageOf([there]), copy, topOfChain: false), isNotNull);
+      final x = merge(pageOf([there]), copy).page.node('a')! as BoxRecord;
+      expect(dataOf(x), 'changed');
+      expect(x.conflicts.single.node, copy.node('a')!.toRaw());
     });
 
     // A box whose base revision is its own revision proves no ancestry (R-4).

@@ -832,6 +832,20 @@ void main() {
       expect(chosen.page.meta.aiAccess, AiAccess.privileged);
     });
 
+    test('set back to the stricter access there, beside an older box: the stricter one', () {
+      a.save();
+      for (final AiAccess now in [AiAccess.open, AiAccess.privileged]) {
+        final file = a.file;
+        final d = Device(file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+        d.page = d.page.withMeta(d.page.meta.withTitle('Loose').withAiAccess(now));
+        d.save();
+        final there = older.withMeta(file.meta);
+        d.take(there);
+        expect((d.page.meta.title, d.page.meta.aiAccess), ('Loose', AiAccess.guarded));
+        expect(linesOf(d.box()), ['0', 'PRIVATE']);
+      }
+    });
+
     test('no box goes back with it: as mergePage does it', () {
       a.save();
       final onlyHeader = headed(a.file, 'Old', AiAccess.open, '{ "a": 1.0 }');
@@ -1093,6 +1107,54 @@ void main() {
     ]);
   });
 
+  group('after two lines met', () {
+    late Device a, b;
+    late NotedPage start;
+    void meet(String type) {
+      start = pageOf([para(['0'], type: type, rev: 'r0', at: 0)]);
+      a = Device(start)..save();
+      b = Device(start, name: 'B')..save();
+      b.put(edited(b.box(), ['0', 'b1'], rev: 'b1', at: 2 * minute));
+      b.save();
+      b.put(edited(b.box(), ['0', 'b1', 'b2'], rev: 'b2', at: 5 * minute));
+      b.save();
+    }
+
+    test('this device\'s own older file brings nothing', () {
+      for (final type in ['x.none', 'x.para']) {
+        meet(type);
+        final a1 = a.saved('a1');
+        a.put(edited(a.box(), ['0', 'a1', 'mine'], rev: 'a2', at: 10 * minute));
+        a.save();
+        a.take(b.file);
+        a.save();
+        expect(texts(a.page).expand((x) => x), containsAll(['b2', 'mine']), reason: 'control');
+        for (final older in [start, a1]) {
+          a.line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+          a.take(older);
+          a.save();
+          expect(texts(a.page).first, contains('b2'), reason: type);
+          expect(texts(a.page).expand((x) => x), contains('mine'), reason: type);
+        }
+        b.take(a.file);
+        expect(texts(b.page).first, contains('b2'), reason: type);
+      }
+    });
+
+    test('encrypted here: its own file again leaves the text shown and the one recorded', () {
+      meet('x.none');
+      a.put(edited(a.box(), ['CIPHER'], rev: 'k1', at: 10 * minute, type: 'noted.encrypted'));
+      final own = a.save();
+      a.take(b.file);
+      a.save();
+      a.take(own);
+      expect(texts(a.page), unorderedEquals([
+        ['0', 'b1', 'b2'],
+        ['CIPHER'],
+      ]));
+    });
+  });
+
   group('choices made without knowing of each other, or of all here', () {
     test('an earlier text chosen again by someone who had more than is known here: taken', () {
       final p0 = pageOf([para(['0'], rev: 'r0', at: 0)]);
@@ -1339,14 +1401,12 @@ void main() {
       expect(line.repair(page.removeNode('n'), a.codecs, fileTime: 9)!.page.node('n'), isNull);
     });
 
-    test('content that arrives is no save: a version it brings from elsewhere starts the line again', () {
+    test('content that arrives is no save: beside a version from elsewhere those before it stay known', () {
       final v1 = a.saved('1');
       a.take(reread(v1.replaceNode(para(['u'], rev: 'u'))));
-      expect(knows(boxOf(v1)), isFalse);
-      a.take(v1);
-      expect(texts(a.page), [
-        ['0', '1'],
-      ]);
+      expect((knows(boxOf(v0)), knows(boxOf(v1))), (true, false), reason: 'no order is known of the newest and that one');
+      a.take(v0);
+      expect(texts(a.page).first, ['u']);
     });
 
     test('taken from the file: the newest joins when it is made from one here, or is the later', () {

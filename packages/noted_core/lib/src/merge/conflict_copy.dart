@@ -238,9 +238,9 @@ bool _records(BoxRecord d, CanvasNode x) {
   } else if (bothRev && o.rev == c.rev) {
     // The same revision with other content (0199): never ancestry, recorded.
     isConflict = true;
-  } else if (directlyDescends(c, o)) {
+  } else if (_editedFrom(c, o)) {
     r = c; // the copy is newer
-  } else if (directlyDescends(o, c)) {
+  } else if (_editedFrom(o, c)) {
     // the original is newer
   } else if (!bothRev && sameBoxContent(o, c)) {
     // No revisions to go by, but the content is the same.
@@ -941,7 +941,12 @@ bool sameBoxVersion(BoxRecord a, BoxRecord b) =>
 /// rev on a sealed box is "changed after sealing", not a newer version that
 /// replaces it.
 bool _derivedFrom(BoxRecord x, BoxRecord m) =>
-    x.rev != null && directlyDescends(x, m) && !m.isSealed;
+    x.rev != null && _editedFrom(x, m) && !m.isSealed;
+
+/// As [directlyDescends], but never for what another program wrote under a revision
+/// it left as it was ([isUnstampedEdit]): beside a copy with that revision it is
+/// the same revision with other content, which is recorded (0199).
+bool _editedFrom(BoxRecord child, BoxRecord parent) => directlyDescends(child, parent) && !isUnstampedEdit(child);
 
 /// Whether the recorded [node] is [m]'s version (by the revision guards, not
 /// by raw text).

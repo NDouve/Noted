@@ -240,11 +240,11 @@ void main() {
     expect(_texts(a.page, 'c'), ['later', '(deleted)']);
   });
 
-  test('over a version from elsewhere the file is taken as it is (known limit)', () {
+  test('over a version from elsewhere the newer stays too', () {
     a
       ..take(_page([_box('theirs')]))
       ..take(old);
-    expect(_texts(a.page), ['old'], reason: 'nothing was saved over theirs here; its writer, if it runs, puts it back');
+    expect(_texts(a.page), ['theirs', 'old']);
   });
 
   test('over something written on a version made elsewhere from ours the newer stays', () {

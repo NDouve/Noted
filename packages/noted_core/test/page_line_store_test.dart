@@ -183,17 +183,16 @@ void main() {
       ]);
     });
 
-    test('a line that starts again: all it held', () {
+    test('beside a version from elsewhere: the one it replaced, those before it stay in the line', () {
       a.saved('1');
-      final at = a.clock;
       a.saved('2');
       a.clock += minute;
       // From elsewhere, and not the later one.
       a.take(reread(a.file.replaceNode(para(['u'], rev: 'u', at: a.box().editedAt! - 1))));
       expect(linesOf(a.box()), ['u'], reason: 'control');
-      expect(past(a.line), isEmpty, reason: 'control');
-      expect(aside(a.line), ['r0', 'A0', 'A1']);
-      expect([for (final x in a.line.setAside) x.replacedAt], [at, at + minute, a.clock]);
+      expect([for (final x in past(a.line)) (x as Map)['rev']], ['r0', 'A0']);
+      expect(aside(a.line), ['A1']);
+      expect([for (final x in a.line.setAside) x.replacedAt], [a.clock]);
     });
 
     test('a version with others recorded in it: each apart', () {

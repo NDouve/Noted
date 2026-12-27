@@ -176,8 +176,8 @@ final class PageLine {
   }
 
   // [v] was taken from the file: the newest one here joins the versions before it
-  // when [v] is made from one of them or is the later one, else the line starts
-  // again.
+  // when [v] is made from one of them or is the later one. Else nothing says which
+  // of the two comes first; those before it stay known.
   void _take(String id, _Version v, int at) {
     final line = _lines[id]!;
     final now = line.now!;
@@ -201,7 +201,10 @@ final class PageLine {
       if (!(v.node?.isSealed ?? false)) line.forgetMadeFrom(v);
       line.newest(v);
     } else {
-      _lines[id] = _Line(v);
+      for (final x in line.past) {
+        x.apart = true;
+      }
+      line.newest(v);
     }
   }
 
@@ -312,7 +315,7 @@ final class PageLine {
     final known = _seen.contains(_headerHash(file));
     final looser = rank(file) < rank(mine) && _seen.contains(_accessOf(file));
     if (!known && !looser || !file.nodes.any(isBehind)) return file;
-    if (known) return NotedPage.fromParts(base.top, base.meta, file.nodes);
+    if (known) return NotedPage.fromParts(base.top, _strictest(base, file), file.nodes);
     return file.withMeta(stricterAiAccess(file.meta, base.meta, topOfChain: false));
   }
 
@@ -328,8 +331,12 @@ final class PageLine {
       for (final n in base.nodes)
         if (common.contains(n.id)) n.id,
     ]);
-    return NotedPage.fromParts(base.top, base.meta, nodes);
+    return NotedPage.fromParts(base.top, _strictest(base, file), nodes);
   }
+
+  // The header of [base], with the AI access of [file] if that is stricter: it may
+  // have been set back there, which reads as a header of before.
+  static PageMeta _strictest(NotedPage base, NotedPage file) => stricterAiAccess(base.meta, file.meta, topOfChain: false);
 
   // How [t], in the file, is merged into [m]: the version to merge from in place
   // of [b] (null: [b]) and what is left to do to the result. Null: as [mergePage]
@@ -368,6 +375,7 @@ final class PageLine {
       return (from: _placedAs(t, box), finish: (r) => _record(r, other, theirsTime, also: t.conflicts));
     }
     final inLine = line.find(v.key);
+    if (old && inLine == null && _recorded(m).contains(v.key)) return (from: _placedAs(t, box), finish: (r) => r);
     // Recorded here, and now shown there: someone's choice.
     if (box != null && !old && inLine != null && mv == bv && _sameRecords(m, box) && _recorded(box).contains(v.key)) {
       return (from: null, finish: (r) => _record(r, [m, ..._boxesIn(m)], theirsTime, except: v.key, also: m.conflicts));
@@ -455,11 +463,20 @@ final class PageLine {
         at >= (newestAt ?? 0)) {
       return null;
     }
-    // Two of one revision say nothing, unless it was made from the newest one too. A
-    // merge has two: it is merged from the merge made here of the same two, else
-    // from the later one.
-    if (ancestors.isNotEmpty &&
-        (ancestors.last.key == now.key || ancestors.map((x) => x.rev).toSet().length == ancestors.length)) {
+    // Two contents of one revision, here or recorded here: nothing says which of
+    // them it was made from, so both sides are kept, unless its text is one known
+    // here, chosen again. A merge has two revisions: it is merged from the merge
+    // made here of the same two, else from the later one.
+    final isOne =
+        ancestors.map((x) => x.rev).toSet().length == ancestors.length &&
+        // One that is recorded there too was seen as it was made.
+        !_boxesIn(m).any(
+          (x) => !_recorded(t).contains(_keyOf(x)) && ancestors.any((y) => x.rev == y.rev && contentHash(x) != y.hash),
+        );
+    final isCertain =
+        isOne ||
+        ancestors.last.key == now.key && (line.past.any((x) => x.hash == v.hash) || _boxesIn(m).any((x) => sameBoxContent(x, t)));
+    if (ancestors.isNotEmpty && isCertain) {
       final a = [
         ancestors.last,
         if (ancestors.length > 1)
@@ -529,9 +546,10 @@ final class PageLine {
       final key = n is BoxRecord ? _keyOf(n) : null;
       if (line?.now == null || key == null || key == line!.now!.key) return false;
       if (line.find(key) != null) return true;
-      // Another program's edit, recorded here since. No choice: that has its revision.
-      final was = file.node(n.id), newest = _newest?.node(n.id);
-      return was is BoxRecord && was.rev != (n as BoxRecord).rev && newest is BoxRecord && _recorded(newest).contains(key);
+      // Recorded here since. No choice: that has a revision of its own.
+      if (_Version.of(n as BoxRecord)!.isFrom(line.now!)) return false;
+      final newest = _newest?.node(n.id);
+      return newest is BoxRecord && _recorded(newest).contains(key);
     }
 
     return read.nodes.any(isEarlier) && _hashesOf(file).every(_seen.contains);
