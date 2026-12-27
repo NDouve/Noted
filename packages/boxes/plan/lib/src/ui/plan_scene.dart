@@ -8,6 +8,7 @@ import 'dart:ui' show Offset, Rect;
 import '../../plan_model.dart';
 import '../model/plan_geometry.dart' show directionOf;
 import '../model/plan_snapshot.dart' show oneLine, roomName;
+import '../model/plan_walls.dart' show isPointOutOfBounds;
 import 'plan_index.dart';
 import 'plan_summary.dart';
 
@@ -168,14 +169,17 @@ final class PlanScene {
 
   late final PlanIndex index;
 
-  late final PlanIndex _faceIndex = PlanIndex([for (final face in data.analysis.faces) _around(face.points)!]);
+  /// The closed rooms that show: none while the walls around them are hidden.
+  late final List<PlanFace> faces = data.layer(PlanLayer.structure).visible ? data.analysis.faces : const [];
 
-  /// The smallest closed room around [point].
+  late final PlanIndex _faceIndex = PlanIndex([for (final face in faces) _around(face.points)!]);
+
+  /// The smallest closed room around [point], of the ones that show.
   PlanFace? faceAt(PlanPoint point) {
     PlanFace? smallest;
     var least = double.infinity;
     _faceIndex.any(Rect.fromLTRB(point.x, point.y, point.x, point.y), (entry) {
-      final face = data.analysis.faces[entry];
+      final face = faces[entry];
       if (!face.contains(point)) return false;
       // One is inside the other then, so its rectangle is too.
       final bounds = _around(face.points)!, size = bounds.width * bounds.height;
@@ -208,7 +212,7 @@ final class PlanScene {
     if (data.image case final it? when it.isVisible) {
       if (_around(it.corners) case final bounds?) {
         image = it;
-        _show(bounds);
+        _show(bounds, it.corners);
       }
     }
     bool shows(PlanLayer? layer) => layer == null || data.layer(layer).visible;
@@ -219,13 +223,14 @@ final class PlanScene {
       for (final symbol in data.symbols) {
         if (symbol.layer != layer) continue;
         final bounds = _around(symbol.corners);
-        if (bounds != null) _add(SymbolShape._(symbol, bounds: bounds, needsRepair: _marks(symbol.id)));
+        if (bounds == null) continue;
+        _add(SymbolShape._(symbol, bounds: bounds, needsRepair: _marks(symbol.id)), symbol.bounded);
       }
     }
     if (shows(PlanLayer.structure)) {
       for (final pin in data.pins) {
         final bounds = _around([pin.at]);
-        if (bounds != null) _add(PinShape._(pin, bounds: bounds, needsRepair: _marks(pin.id)));
+        if (bounds != null) _add(PinShape._(pin, bounds: bounds, needsRepair: _marks(pin.id)), [pin.at]);
       }
     }
     for (final list in PlanList.values) {
@@ -241,7 +246,7 @@ final class PlanScene {
           bounds: bounds,
           needsRepair: !isPicture,
         );
-        if (shows(shape.layer)) _add(shape);
+        if (shows(shape.layer)) _add(shape, points);
       }
     }
   }
@@ -275,6 +280,7 @@ final class PlanScene {
           roomRight: roomRight.contains(wall.id),
           needsRepair: _marks(wall.id),
         ),
+        [wall.a, wall.b],
       );
       if (wall.length == 0) continue;
       for (final opening in its) {
@@ -293,14 +299,16 @@ final class PlanScene {
         );
       }
     }
-    onWalls.forEach(_add);
+    for (final opening in onWalls) {
+      _add(opening, [opening.near, opening.far]);
+    }
     final sharing = {
       for (final problem in analysis.problems)
         if (problem.kind == PlanProblemKind.roomsShareFace) ...problem.ids,
     };
     for (final room in data.rooms) {
-      final face = analysis.faceOfRoom[room.id];
-      final bounds = _around(face?.points ?? [room.at]);
+      final face = analysis.faceOfRoom[room.id], points = face?.points ?? [room.at];
+      final bounds = _around(points);
       if (bounds == null) continue;
       final isLost = analysis.isChecked && face == null, sharesFace = sharing.contains(room.id);
       // One of two names for a room has a place of its own.
@@ -317,6 +325,7 @@ final class PlanScene {
           sharesFace: sharesFace && !isPicture,
           needsRepair: _marks(room.id),
         ),
+        points,
       );
     }
   }
@@ -344,14 +353,15 @@ final class PlanScene {
     return solid;
   }
 
-  void _add(PlanShape shape) {
+  void _add(PlanShape shape, List<PlanPoint> bounded) {
     shapes.add(shape);
-    _show(shape.bounds);
+    _show(shape.bounds, bounded);
   }
 
-  void _show(Rect bounds) {
-    const most = PlanLimits.coordinate;
-    if (bounds.left < -most || bounds.top < -most || bounds.right > most || bounds.bottom > most) return;
+  // The plan's bounds are for the points that are [bounded], as the analysis
+  // has it. A symbol or a door reaches past them.
+  void _show(Rect bounds, List<PlanPoint> bounded) {
+    if (bounded.any(isPointOutOfBounds)) return;
     content = content?.expandToInclude(bounds) ?? bounds;
   }
 
