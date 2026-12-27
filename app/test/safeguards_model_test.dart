@@ -19,6 +19,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -42,6 +43,9 @@ const _mostWrites = 40;
 
 void main() {
   tearDown(() => debugAfterMoveAside = null);
+  tearDownAll(() {
+    if (const bool.fromEnvironment('MODEL_CALLS')) _blockedCalls.forEach(debugPrint);
+  });
 
   if (_script.isNotEmpty) {
     test('the steps given', () async => _tell(await _play(_script.split(','))));
@@ -279,8 +283,11 @@ class _Model {
   void did(_Device x, String before, {bool settles = false}) {
     final now = writePage(x.c!.page);
     final was = _tokens(before), are = _tokens(now);
+    final saved = '${everything(screens: false)}${record()}';
     for (final t in was.difference(are)) {
-      (settles ? settled : (removedBy[t] ??= {})).add(settles ? t : x.name);
+      // What was never in a file is gone as what is typed over: only Undo has it.
+      final choice = settles && saved.contains(t);
+      (choice ? settled : (removedBy[t] ??= {})).add(choice ? t : x.name);
       x.unsaved.add(t);
     }
     for (final t in are.difference(was)) {
@@ -410,6 +417,12 @@ class _Model {
 
   void _put(_Device x, String text) {
     _brings(text);
+    // Known: a file that only lacks a box is a deletion, whatever is in the box here.
+    for (final page in [?x.fileText, if (x.c != null) writePage(x.c!.page)]) {
+      for (final n in readPage(page).nodes) {
+        if (!text.contains('"${n.id}"')) everDeleted.add(n.id);
+      }
+    }
     File('${x.d.pages.path}/t.tmp')
       ..writeAsStringSync(text)
       ..renameSync(x.d.file.path);
@@ -461,10 +474,10 @@ class _Model {
     return '${file == null ? 'no file' : page(file)}${x.c == null ? '' : ' on screen ${page(writePage(x.c!.page))}'}';
   }
 
-  String everything() => [
+  String everything({bool screens = true}) => [
     for (final x in both) ...[
       for (final f in x.d.pages.listSync().whereType<File>()) f.readAsStringSync(),
-      if (x.c != null) writePage(x.c!.page),
+      if (screens && x.c != null) writePage(x.c!.page),
     ],
   ].join('\n');
 
@@ -547,7 +560,6 @@ Future<String?> _run(_Model m, List<String> steps) async {
     for (final t in m.typed) {
       if (all.contains(t) || (m.removedBy[t]?.isNotEmpty ?? false) || m.lostUnsaved.contains(t)) continue;
       if (record.contains(t)) continue;
-      // Known: a file that only lacks a box is a deletion, whatever was typed into it here.
       if (m.everDeleted.contains(m.boxOf[t]) && !all.contains('"${m.boxOf[t]}"')) continue;
       return bad('a text is gone: $t${m.settled.contains(t) ? ' (settled)' : ''}');
     }
@@ -558,6 +570,7 @@ Future<String?> _run(_Model m, List<String> steps) async {
 
   // Each gets the other's file until nothing changes.
   var writes = 0, agree = false;
+  final given = <_Device, String>{};
   Future<void> rest(_Device x) async {
     var was = x.fileText;
     for (final s in const [1, 12, 65, 45]) {
@@ -572,12 +585,23 @@ Future<String?> _run(_Model m, List<String> steps) async {
       final text = x.fileText;
       if (text == null) return bad('no page file: ${x.name} lost it');
       if (y.fileText != text) {
+        final own = y.fileText;
+        final files = [y.d.file.path];
+        // Both changed: the sync client keeps the other file as a conflict copy.
+        if (own != null && !m.cloud.contains(own) && own != given[y]) {
+          files.add('${y.d.pages.path}/${y.page}-DESKTOP-${++y.copies}.canvas');
+          File(files.last).writeAsStringSync(own);
+        }
         m._put(y, text);
-        m.attempt('see', y.nb.filesChanged([y.d.file.path]));
+        given[y] = text;
+        m.attempt('see', y.nb.filesChanged(files));
       }
       await rest(y);
       m.trace.add('synced to ${y.name}: a ${m._shows(a)} b ${m._shows(b)}');
     }
+    given
+      ..[a] = a.fileText!
+      ..[b] = b.fileText!;
     agree = a.fileText == b.fileText;
   }
   if (!agree) return bad('the two never agree: after 12 rounds');
