@@ -1283,19 +1283,36 @@ backup_the_disk_does_not_take() {
   rm "$FAKE/dead-disk"
   is_whole
 }
-# Backup and update are refused while the server runs, and other commands go on.
+# Backup and update are refused while the server runs, and other commands go on. None
+# changes or deletes what is in the folder $1, whatever its name.
 refuses_the_folder() {
   newer
-  for command in backup update; do
+  echo 'their part' > "$1/noted.part"
+  echo 'their link' > "$1/noted.link"
+  echo 'their file' > "$1/theirs.tar"
+  # shellcheck disable=SC2016
+  instead_of chmod 'echo "$(pwd -P) $*" >> "$FAKE/chmods"'
+  for command in check backup update install filing-off; do
+    : > "$FAKE/chmods"
     # shellcheck disable=SC2086
     noted $command
-    refuses "$STATE/backups is a link or another disk. Backups are written only to a plain folder there."
-    must "the server was not stopped ($command)" is_equal "$(count 'stop ')" 0
+    case $command in
+      backup | update)
+        refuses "$STATE/backups is a link or another disk. Backups are written only to a plain folder there."
+        must "the server was not stopped ($command)" is_equal "$(count 'stop ')" 0
+        ;;
+      *) ends 0 ;;
+    esac
     must "the server runs ($command)" runs noted
     is_set pending ''
+    must "what is there is as it was ($command)" is_equal "$(cd "$1" && cat noted.part noted.link theirs.tar 2>&1)" 'their part
+their link
+their file'
+    must "nothing else is there ($command)" is_equal "$(find "$1" -type f | wc -l | tr -d ' ')" 3
+    must "the rights of other files were set ($command)" [ -s "$FAKE/chmods" ]
+    must "its rights are as they were ($command)" is_equal "$(grep -E '(/backups|/elsewhere)( |$)' "$FAKE/chmods")" ''
   done
-  noted check
-  ends 0
+  rm "$1/noted.part" "$1/noted.link" "$1/theirs.tar"
 }
 backups_that_are_a_link() {
   installed backups-link
@@ -1303,11 +1320,8 @@ backups_that_are_a_link() {
   # Git Bash makes a copy without the setting; elsewhere it means nothing.
   MSYS=winsymlinks:sys ln -s "$T/elsewhere" "$STATE/backups"
   must 'it is a link' [ -h "$STATE/backups" ]
-  # What is there isn't ours to delete.
-  echo mine > "$T/elsewhere/noted.part"
-  refuses_the_folder
-  must 'the folder it leads to is as it was' is_equal "$(find "$T/elsewhere" -type f -exec cat {} +)" mine
-  rm "$T/elsewhere/noted.part"
+  refuses_the_folder "$T/elsewhere"
+  OVER=
   # To nowhere, as when the disk it leads to is away.
   rmdir "$T/elsewhere"
   noted backup
@@ -1320,7 +1334,7 @@ backups_that_are_a_link() {
 backups_on_another_disk() {
   installed backups-disk
   instead_of stat '[ "$*" != "-c %d .." ] || { echo 99999; exit; }'
-  refuses_the_folder
+  refuses_the_folder "$STATE/backups"
   OVER=
   nothing_in_backups
 }
@@ -1361,11 +1375,143 @@ folder_changes_meanwhile() {
       must 'nothing is left in the one that was entered' is_equal "$(find "$T/entered" -type f | wc -l | tr -d ' ')" 0
       must 'the other one has no backup' is_equal "$(a_backup)" ''
       must 'the other one is as it was' is_equal "$(cat "$STATE/backups/noted.part")" 'other bytes'
+      # The right folder comes back. The other one keeps its file.
+      mv "$STATE/backups" "$T/other"
+      mv "$T/entered" "$STATE/backups"
       noted install
       ends 0
       is_whole
+      must 'the other one kept its file' is_equal "$(cat "$T/other/noted.part")" 'other bytes'
       must 'the connection is there' has_connection
     done
+  done
+}
+# Another file, an older backup that is whole, gets the name of the part or of the backup
+# in the folder that was entered: right after the comparison, right before the part gets
+# its second name, and while the part is deleted, so that an update would load it.
+file_changes_meanwhile() {
+  installed older
+  noted backup
+  cp "$(a_backup)" "$ALL/older.tar"
+  for at in 'cmp after' 'ln before' 'rm before'; do
+    for command in backup update; do
+      installed "file-$COUNT"
+      COUNT=$((COUNT + 1))
+      connection
+      newer
+      volume=$(setting volume)
+      cp "$ALL/older.tar" "$T/other"
+      echo "$STATE/backups" > "$FAKE/change"
+      change='read -r backups < "$FAKE/change" && mv -f "$FAKE/../other" "$backups/noted.part" && rm "$FAKE/change"'
+      case $at in
+        cmp*) instead_of cmp '"${0##*/}" "$@" || exit
+          '"$change; exit" ;;
+        ln*) instead_of ln 'case "$*" in *.tar) '"$change"' ;; esac' ;;
+        # Only when the backup has its name.
+        rm*) instead_of rm 'case "$*" in *noted.part*) for tar in noted-*.tar; do [ ! -f "$tar" ] || [ ! -f "$FAKE/change" ] || { rm "$FAKE/change"; mv -f "$FAKE/../other" "$tar"; }; done ;; esac' ;;
+      esac
+      noted $command
+      OVER=
+      must "the file was changed ($at, $command)" is_gone "$FAKE/change"
+      case $at in
+        rm*) name=$(a_backup) ;;
+        *)
+          name=$STATE/backups/noted.part
+          never_says 'Backup verified.'
+          says "This isn't the file that was written here, so it isn't deleted. Don't restore it, and move it away: "
+          says "$(cd "$STATE/backups" && pwd -P)/noted.part"
+          says 'Nothing is left of it.'
+          ;;
+      esac
+      ends 1
+      must "their file is as it was ($at, $command)" cmp -s "$name" "$ALL/older.tar"
+      must 'the server runs' runs noted
+      is_set volume "$volume"
+      must "the data isn't the older one ($at, $command)" has_connection
+      [ $FAILED = 0 ] || return
+      rm -f "$name"
+      noted install
+      ends 0
+      is_whole
+    done
+  done
+}
+# The backup was verified, and gets replaced or deleted before the update reads it.
+backup_changes_before_the_update() {
+  installed older-two
+  noted backup
+  cp "$(a_backup)" "$ALL/older.tar"
+  for how in replaced deleted; do
+    installed "verified-$how"
+    connection
+    newer
+    volume=$(setting volume)
+    [ $how = deleted ] || cp "$ALL/older.tar" "$T/other"
+    # shellcheck disable=SC2016
+    instead_of docker 'case "$*" in "volume create"*) for tar in "$FAKE"/../home/.local/state/noted-connector/backups/noted-*.tar; do
+      [ ! -f "$tar" ] || { rm -f "$tar"; echo done > "$FAKE/change"; [ ! -f "$FAKE/../other" ] || mv "$FAKE/../other" "$tar"; }; done ;; esac'
+    noted update
+    OVER=
+    must "it was $how" [ -s "$FAKE/change" ]
+    refuses "The update failed, and the version before runs with its data. The data can't be copied. Is the disk full?"
+    must 'the server runs' runs noted
+    is_set volume "$volume"
+    must 'the connection is there' has_connection
+    [ $how = deleted ] || must 'their file is as it was' cmp -s "$(a_backup)" "$ALL/older.tar"
+  done
+}
+# Another file has the name of the part right before it would be made.
+file_before_the_part() {
+  installed part-before
+  newer
+  for command in backup update; do
+    # shellcheck disable=SC2016
+    instead_of ls 'case "$*" in *" .") echo theirs > noted.part ;; esac'
+    noted $command
+    OVER=
+    refuses "This folder can't be written: $STATE/backups"
+    must "their file is there ($command)" is_equal "$(cat "$STATE/backups/noted.part")" theirs
+    must "the server was not stopped ($command)" is_equal "$(count 'stop ')" 0
+    rm -f "$STATE/backups/noted.part"
+  done
+}
+# The part is moved to another name while it is written: nobody can say that it is gone.
+part_is_moved() {
+  installed part-moved
+  # shellcheck disable=SC2016
+  instead_of cmp 'mv noted.part moved'
+  noted backup
+  OVER=
+  refuses "The backup can't be written. Is the disk full?"
+  never_says 'Nothing is left'
+  never_says 'Backup verified.'
+  says "A file of a backup was moved while it was written, and it holds your OneDrive sign-in. Look for it and delete it. It was: "
+  must 'it is there' [ -s "$STATE/backups/moved" ]
+}
+# Each name is deleted, and said, by itself.
+each_file_that_stays_is_said() {
+  for stays in noted.link noted.part 'noted.part noted.link'; do
+    installed "stays-$COUNT"
+    COUNT=$((COUNT + 1))
+    echo 1 > "$STATE/backups/noted.part"
+    echo 2 > "$STATE/backups/noted.link"
+    # shellcheck disable=SC2016
+    instead_of rm 'bad=0; for a; do case "$a" in -*) ;; *) case " '"$stays"' " in *" $a "*) bad=1 ;; *) rm -f -- "$a" ;; esac ;; esac; done; exit $bad'
+    noted check
+    OVER=
+    ends 1
+    for name in noted.part noted.link; do
+      case " $stays " in
+        *" $name "*) says "Delete it: $(cd "$STATE/backups" && pwd -P)/$name" ;;
+        *)
+          never_says "$name"
+          must "$name is gone" is_gone "$STATE/backups/$name"
+          ;;
+      esac
+    done
+    noted check
+    ends 0
+    nothing_in_backups
   done
 }
 part_that_stays() {
@@ -1480,7 +1626,7 @@ part_goes_with_the_next_command() {
       echo 0 > "$FAKE/steps"
       for tool in rm ln sync cmp date stat; do
         # shellcheck disable=SC2016
-        instead_of $tool 'case "$0 $*" in */sync* | */date* | *noted.part* | *noted.link* | */stat*)
+        instead_of $tool 'case "$0 $*" in */sync* | */date* | *noted.part* | *noted.link* | */stat* | */cmp*)
           read -r n < "$FAKE/steps"; read -r at < "$FAKE/kill-step"; n=$((n + 1)); echo $n > "$FAKE/steps"
           [ $n != "$at" ] || { read -r pid < "$FAKE/pid"; kill -9 "$pid"; exit 1; } ;; esac'
       done
@@ -1734,7 +1880,7 @@ update_goes_back update_cannot_be_built update_with_a_full_disk image_is_gone re
 check_after_a_stop filing_starts_the_server commands_without_a_volume docs_have_the_options pages_name_what_is_there states_are_as_the_script
 docker_does_not_say what_stays_is_said_or_not data_after_a_stopped_remove server_that_does_not_start_again
 a_look_that_says_nothing starts_only_what_it_stopped backups_that_are_a_link backups_on_another_disk
-backup_that_is_not_in_its_place folder_changes_meanwhile part_that_stays stop_says_so messages_stay_on lock_cannot_be_written part_goes_with_the_next_command token_changed_before_a_stop no_buildx backup_without_links
+backup_that_is_not_in_its_place folder_changes_meanwhile file_changes_meanwhile backup_changes_before_the_update file_before_the_part part_is_moved each_file_that_stays_is_said part_that_stays stop_says_so messages_stay_on lock_cannot_be_written part_goes_with_the_next_command token_changed_before_a_stop no_buildx backup_without_links
 update_with_open_backups names_the_volume_before_it_fails sign_in_that_ended files_for_one_account
 failed_change failed_backup failed_update failed_restore failed_remove failed_remove_data
 stopped_install stopped_change

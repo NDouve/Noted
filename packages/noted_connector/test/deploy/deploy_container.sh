@@ -393,14 +393,22 @@ real_backups_elsewhere() {
   mv "$WORK/kept" "$STATE/backups"
   noted 0 check
 }
+# What is in the folder isn't the script's, whatever its name. Its rights stay too.
 refuses_the_folder() {
-  local server
+  local server rights
   server=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' noted)
+  echo 'their part' > "$STATE/backups/noted.part"
+  echo 'their link' > "$STATE/backups/noted.link"
+  chmod 750 "$STATE/backups/."
+  rights=$(stat -c '%a %u %d:%i' "$STATE/backups/.")
   noted 1 backup
   says 'is a link or another disk. Backups are written only to a plain folder there.'
   [ "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' noted)" = "$server" ] || fail 'the server was stopped'
   is_running noted || fail 'the server is stopped'
-  [ -z "$(ls -A "$STATE/backups/")" ] || fail 'something was written there'
+  noted 0 check
+  [ "$(cat "$STATE/backups/noted.part" "$STATE/backups/noted.link")" = $'their part\ntheir link' ] || fail 'a file there was changed or deleted'
+  [ "$(ls -A "$STATE/backups/" | wc -l)" = 2 ] || fail 'something was written there'
+  [ "$(stat -c '%a %u %d:%i' "$STATE/backups/.")" = "$rights" ] || fail 'the rights there were changed'
 }
 
 real_interrupted() {

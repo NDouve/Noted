@@ -141,10 +141,9 @@ KEY='' FILING=off PASSED='' TOKEN='' PENDING=''
 open_state() {
   mkdir -p -- "$STATE" 2> /dev/null || fail "This folder can't be made: $STATE"
   chmod 700 "$STATE" 2> /dev/null
-  # A link isn't followed: [open_part] refuses it.
-  if [ ! -h "$BACKUPS" ]; then
-    mkdir -p -- "$BACKUPS" 2> /dev/null || fail "This folder can't be made: $BACKUPS"
-    chmod 700 "$BACKUPS" 2> /dev/null
+  # What is there already isn't changed: it may be another disk. A link isn't followed.
+  if [ ! -h "$BACKUPS" ] && [ ! -d "$BACKUPS" ]; then
+    mkdir -m 700 -- "$BACKUPS" 2> /dev/null || fail "This folder can't be made: $BACKUPS"
   fi
   is_private "$STATE" d || fail "Others can open $STATE, or it isn't yours. Use a file system that keeps rights, and the same user every time."
   (: >> "$STATE/lock") 2> /dev/null || fail "This folder can't be written: $STATE"
@@ -154,9 +153,18 @@ open_state() {
   if (exec 8>> "$STATE/lock" && flock -n 8) 2> /dev/null; then
     fail "The file system of $STATE keeps no locks. Use a disk of this computer."
   fi
-  # What a stop left. Its name never changes, so it needs no record.
+  # What a stop left. Its name never changes, so it needs no record. In any other folder
+  # than the plain one there nothing is changed or deleted.
   PART_STAYS=
-  [ -h "$BACKUPS" ] || (CDPATH='' cd -- "$BACKUPS" 2> /dev/null || exit 0; drop_part) || PART_STAYS=yes
+  (enter_backups || exit 0; chmod 700 . 2> /dev/null; drop_files "$PART" "$PROBE") || PART_STAYS=yes
+}
+
+# Goes into $BACKUPS. Returns 1 when that can't be done, and 2 when it is a link or another
+# disk. The folder that was entered is asked, not its name.
+enter_backups() {
+  CDPATH='' cd -P -- "$BACKUPS" 2> /dev/null || return 1
+  _state=$(CDPATH='' cd -P -- "$STATE" 2> /dev/null && pwd -P) && [ "$(pwd -P)" = "$_state/backups" ] \
+    && _disk=$(stat -c %d . 2> /dev/null) && [ "$_disk" = "$(stat -c %d .. 2> /dev/null)" ] || return 2
 }
 
 # Whether $2 is what the setting $1 can be. The file is read, never run.
@@ -969,33 +977,62 @@ PART=noted.part
 # For the look whether the disk keeps links.
 PROBE=noted.link
 
-# Deletes the files $1... of a backup, in the folder this is in, or says which one is left.
+# Deletes the files $1... of a backup, in the folder this is in, and names each that is left.
 drop_files() {
-  rm -f -- "$@" 2> /dev/null && return
-  warn "A file of a backup can't be deleted, and it holds your OneDrive sign-in. Delete it: $(pwd -P)/$1"
-  return 1
+  _left=0
+  for _name in "$@"; do
+    rm -f -- "$_name" 2> /dev/null && continue
+    warn "A file of a backup can't be deleted, and it holds your OneDrive sign-in. Delete it: $(pwd -P)/$_name"
+    _left=1
+  done
+  return $_left
 }
-drop_part() { drop_files "$PART" "$PROBE"; }
+
+# The part is held open as 7 from when it is made: a name may get another file, but this
+# stays the one that was written, and while it is open no other file has its number.
+OPEN=/proc/self/fd/7
+number_of() { stat -L -c %d:%i "/proc/self/fd/$1" 2> /dev/null; }
+
+# Whether the file $1, itself and not what a link leads to, is the part that is open.
+is_part() { _number=$(number_of 7) && [ "$(stat -c %d:%i -- "$1" 2> /dev/null)" = "$_number" ]; }
+
+# Deletes the names $1... of the part that is open. What else has such a name stays.
+drop_own() {
+  _stays=0
+  for _own in "$@"; do
+    if is_part "$_own"; then
+      drop_files "$_own" || _stays=1
+    elif [ -e "$_own" ] || [ -h "$_own" ]; then
+      warn "This isn't the file that was written here, so it isn't deleted. Don't restore it, and move it away: $(pwd -P)/$_own"
+    fi
+  done
+  return $_stays
+}
+drop_part() { drop_own "$PART" "$PROBE"; }
 
 # Goes into $BACKUPS and makes the part there, or ends. Called while the server still
 # runs: what is wrong with the folder is known before it is stopped. From here on every
 # name in it is relative, so all that is done is done in the one folder that was looked at.
 open_part() {
-  CDPATH='' cd -P -- "$BACKUPS" 2> /dev/null || fail "This folder can't be opened: $BACKUPS"
-  # The folder that was entered is asked, not its name.
-  _state=$(CDPATH='' cd -P -- "$STATE" 2> /dev/null && pwd -P) && [ "$(pwd -P)" = "$_state/backups" ] \
-    && _disk=$(stat -c %d . 2> /dev/null) && [ "$_disk" = "$(stat -c %d .. 2> /dev/null)" ] \
-    || fail "$BACKUPS is a link or another disk. Backups are written only to a plain folder there. Take the link or the disk away, then run this again. To keep a backup somewhere else, copy the finished file there."
+  _entered=0
+  enter_backups || _entered=$?
+  case $_entered in
+    0) ;;
+    1) fail "This folder can't be opened: $BACKUPS" ;;
+    *) fail "$BACKUPS is a link or another disk. Backups are written only to a plain folder there. Take the link or the disk away, then run this again. To keep a backup somewhere else, copy the finished file there." ;;
+  esac
   is_private . d || fail "Others could open a backup in $BACKUPS, and it holds your OneDrive sign-in. Use a file system that keeps rights."
+  { [ -w . ] && [ ! -e "$PART" ] && [ ! -h "$PART" ]; } || fail "This folder can't be written: $BACKUPS"
   WRITING=yes
-  (set -C && : > "$PART") 2> /dev/null || fail "This folder can't be written: $BACKUPS"
+  # Never a file that is there already. With `command` a failure doesn't end the shell.
+  set -C
+  command exec 7> "$PART" || fail "This folder can't be written: $BACKUPS"
+  set +C
+  is_part "$PART" || fail "This folder can't be written: $BACKUPS"
   is_private "$PART" - || fail "Others could open a backup in $BACKUPS, and it holds your OneDrive sign-in. Use a file system that keeps rights."
   ln -- "$PART" "$PROBE" 2> /dev/null || fail "The disk of $BACKUPS keeps no hard links, which a backup needs. Use a home folder on a disk that keeps them."
-  rm -f -- "$PROBE" 2> /dev/null || fail "This folder can't be written: $BACKUPS"
+  drop_own "$PROBE" || fail "This folder can't be written: $BACKUPS"
 }
-
-# Whether the file $1 of the folder this is in is the one that $BACKUPS has by that name.
-is_in_backups() { _file=$(stat -c %d:%i "$1" 2> /dev/null) && [ "$_file" = "$(stat -c %d:%i "$BACKUPS/$1" 2> /dev/null)" ]; }
 
 # Makes the file BACKUP, a name in the folder that [open_part] went into. The server must
 # be stopped. Returns 1 when there is none, with NOTHING_LEFT when that is so.
@@ -1003,13 +1040,28 @@ make_backup() {
   BACKUP=noted-$(date -u +%Y%m%dT%H%M%SZ).tar
   _whole='' NOTHING_LEFT=' Nothing is left of it.'
   # On the disk before it has its name. Never over a file: a link fails where there is one.
-  if (pack > "$PART") 2> /dev/null && sync "$PART" 2> /dev/null && pack 2> /dev/null | cmp -s - "$PART" \
+  # What $BACKUPS has by that name must be the very file that was written and compared.
+  if (pack >&7) 2> /dev/null && sync "$OPEN" 2> /dev/null && pack 2> /dev/null | cmp -s - "$OPEN" \
+    && is_part "$PART" \
     && ln -- "$PART" "$BACKUP" 2> /dev/null; then
-    if is_in_backups "$BACKUP"; then _whole=yes; else drop_files "$BACKUP" || NOTHING_LEFT=; fi
+    _whole=yes
   fi
   drop_part || NOTHING_LEFT=
-  WRITING=
   sync
+  # The last look, right before it is called verified.
+  if [ -n "$_whole" ] && ! is_part "$BACKUPS/$BACKUP"; then
+    _whole=''
+    drop_own "$BACKUP" || NOTHING_LEFT=
+  fi
+  WRITING=
+  if [ -z "$_whole" ]; then
+    if [ -n "$NOTHING_LEFT" ] && [ "$(stat -L -c %h "$OPEN" 2> /dev/null)" != 0 ]; then
+      NOTHING_LEFT=
+      warn "A file of a backup was moved while it was written, and it holds your OneDrive sign-in. Look for it and delete it. It was: $(pwd -P)/$PART"
+    fi
+    # What was deleted takes room until it is closed.
+    exec 7>&-
+  fi
   [ -n "$_whole" ]
 }
 
@@ -1100,7 +1152,8 @@ update() {
   make_backup || go_back "The backup before it can't be written. Is the disk full?$NOTHING_LEFT"
   say "Backup verified. $BACKUPS/$BACKUP"
   make_volume "$NEXT_VOLUME"
-  unpack "$NEXT_VOLUME" < "$BACKUP" || go_back 'The data can'\''t be copied. Is the disk full?'
+  # Only from the file that was verified.
+  { _number=$(number_of 0) && [ "$_number" = "$(number_of 7)" ] && unpack "$NEXT_VOLUME"; } < "$BACKUP" || go_back 'The data can'\''t be copied. Is the disk full?'
   IMAGE=$_image VOLUME=$NEXT_VOLUME
   is_good || go_back "$WHY"
   say "The data as it was before is kept in the volume $_old. When all is well: deploy/noted remove --volume $_old"

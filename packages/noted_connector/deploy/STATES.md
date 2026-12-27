@@ -63,7 +63,7 @@ A look at Docker has three answers: there, not there, and none. "Not there" is o
 
 ## check
 
-It changes nothing, except that it deletes a part of a backup that a stop left, as every command does. A stop leaves nothing, and a full disk doesn't matter.
+It changes nothing, except that it deletes a part of a backup that a stop left, and gives the plain folder `backups` its rights, as every command does. A stop leaves nothing, and a full disk doesn't matter.
 
 | State | Outcome | What is left | Message | Test |
 |---|---|---|---|---|
@@ -110,15 +110,17 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 | Server running | Stops it, reads the data twice, compares, starts it | One new file, its owner's only | `Backup verified. …` | backs_up, real_backup |
 | Server stopped | The same; it stays stopped | One new file | `Backup verified. …` | backup_of_a_stopped_server |
 | Again | Another file; never over one | Both | `The backup can't be written. Is the disk full?` `Nothing is left of it.` (only when a file has its name) | backup_never_over_a_file |
-| `backups` is a link, or another disk is mounted there | Refused before the server is stopped; `update` too | All as it was | `… is a link or another disk. Backups are written only to a plain folder there. Take the link or the disk away, then run this again. To keep a backup somewhere else, copy the finished file there.` | backups_that_are_a_link, backups_on_another_disk, real_backups_elsewhere |
+| `backups` is a link, or another disk is mounted there | Refused before the server is stopped; `update` too. Every other command goes on, and none changes rights or deletes anything there | All as it was, also a file named `noted.part` | `… is a link or another disk. Backups are written only to a plain folder there. Take the link or the disk away, then run this again. To keep a backup somewhere else, copy the finished file there.` | backups_that_are_a_link, backups_on_another_disk, real_backups_elsewhere |
 | A file system without rights | Refused before the server is stopped | Nothing there | `Others could open a backup in …, and it holds your OneDrive sign-in. Use a file system that keeps rights.` | backup_that_others_could_open, update_with_open_backups |
 | A disk without hard links | Refused before the server is stopped | Nothing there | `The disk of … keeps no hard links, which a backup needs. Use a home folder on a disk that keeps them.` | backup_without_links |
 | Full disk, it reads back wrong, or the disk doesn't take it | Refused | No part of it; the server runs | `The backup can't be written. Is the disk full?` `Nothing is left of it.` | backup_with_a_full_disk, backup_that_reads_back_wrong, backup_the_disk_does_not_take |
 | Another folder takes the place of `backups` meanwhile | The part, the comparison and the name are of the folder that was entered; when that one isn't `backups` at the end, refused | The other folder, untouched; nothing of the backup | `The backup can't be written. Is the disk full?` `Nothing is left of it.` | folder_changes_meanwhile, backup_that_is_not_in_its_place |
-| The part can't be deleted | Says which file is left, and not that nothing is; every later command tries again and says it, and `check` ends with 1 | The part, with the sign-in in it | `A file of a backup can't be deleted, and it holds your OneDrive sign-in. Delete it: …` | part_that_stays |
+| Another file gets the name of the part or of the backup meanwhile | Refused; `update` doesn't load it | The other file, untouched; nothing of the backup | `This isn't the file that was written here, so it isn't deleted. Don't restore it, and move it away: …` | file_changes_meanwhile, file_before_the_part |
+| The part is moved to another name meanwhile | Refused, and not said that nothing is left | The moved file, with the sign-in in it | `A file of a backup was moved while it was written, and it holds your OneDrive sign-in. Look for it and delete it. It was: …` | part_is_moved |
+| A file of a backup can't be deleted | Says each file that is left, by itself, and not that nothing is; every later command tries again and says it, and `check` ends with 1 | The part, with the sign-in in it | `A file of a backup can't be deleted, and it holds your OneDrive sign-in. Delete it: …` | part_that_stays, each_file_that_stays_is_said |
 | The server doesn't run again after it | Ends with 1 | The backup, whole; `install` goes on | `Backup verified. …` | server_that_does_not_start_again |
 | No volume | Refused | | `The volume with the connector's data is gone: …. Put a backup back: deploy/noted restore FILE` | commands_without_a_volume |
-| Stopped at any step | The next command, also `check`, deletes the part first; `install` starts the server | The backups before | `The last … was stopped. Putting the connector right.` | stopped_backup, part_goes_with_the_next_command |
+| Stopped at any step | The next command, also `check`, deletes the part first, when `backups` is the plain folder; `install` starts the server | The backups before | `The last … was stopped. Putting the connector right.` | stopped_backup, part_goes_with_the_next_command |
 
 ## restore
 
@@ -140,6 +142,7 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 | The new one answered, but the server can't be made | Ends with 1 | The new version's data; `install` goes on; the volume before is named | `The data as it was before is kept in the volume ….` | names_the_volume_before_it_fails |
 | It can't be built | Refused; the server isn't stopped | All as it was | `… can't be built.` | update_cannot_be_built |
 | Full disk while copying | The one before runs again | The backup, if it was made | `The backup before it can't be written. Is the disk full?` `The data can't be copied. Is the disk full?` | update_with_a_full_disk |
+| The backup is replaced or deleted before the data is copied from it | The one before runs again | The other file, untouched | `The data can't be copied. Is the disk full?` | backup_changes_before_the_update |
 | No container, or no image | Updates | The same data | `Updated.` | image_is_gone |
 | No volume | Refused | | `The volume with the connector's data is gone: …. Put a backup back: deploy/noted restore FILE` | commands_without_a_volume |
 | Stopped at any step | `install` or `update` goes on, with the version before until the new one has answered | The data and the backup | `The last … was stopped. Putting the connector right first.` | stopped_update, part_goes_with_the_next_command |
