@@ -197,6 +197,16 @@ void main() {
       expect(nb.aiMerge!.available(pageId, 'nope'), isFalse);
     });
 
+    test('a code block, a text file, a sheet, a plan or a map with a conflict: never, and asking sends nothing', () async {
+      for (final type in ['noted.code', 'noted.textfile', 'noted.sheet', 'noted.plan', 'noted.map']) {
+        await conflicted(type, type: type);
+        expect((nb.current!.page.node(type)! as BoxRecord).conflicts, hasLength(1), reason: type);
+        expect(nb.aiMerge!.available(pageId, type), isFalse, reason: type);
+        await expectLater(nb.aiMerge!.ask(pageId, type), throwsA(isA<AiMergeException>()), reason: type);
+      }
+      expect((await link(list(pageCode)) as AiLinkMerges).items, isEmpty);
+    });
+
     test('no code, an unapproved one, an expired one, one not used lately: no', () async {
       await conflicted('n1');
       final id = parseAiToken(pageCode)!.id;
