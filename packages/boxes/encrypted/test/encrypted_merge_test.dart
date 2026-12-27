@@ -82,6 +82,45 @@ void main() {
     expect(debugSealCounters.decryptions, 0);
   });
 
+  // The authenticated data is the scope, the key id and the KDF, never the box's
+  // revision: a settled, undone or merged box opens as before (0315).
+  test('settled, undone or merged, the box has another revision and still opens', () async {
+    final (base, key) = await sealedData(inner: noteInner('base'));
+    final b = encryptedRecord('e', base);
+    final mine = _edited(b, base.withBody(sealBodyFor(key, base, 'mine')));
+    final theirs = _edited(b, base.withBody(sealBodyFor(key, base, 'theirs')));
+    final page = mergePage(pageOf([b]), pageOf([mine]), pageOf([theirs]), codecs, theirsTime: 5).page;
+    String opened(BoxRecord box) {
+      final d = EncryptedBoxData.read(box.data!.decode());
+      return '${openBody(key, d.body!, d.kid)}';
+    }
+
+    BoxRecord box(NotedPage p) => readPage(writePage(p)).node('e')! as BoxRecord;
+    debugSealCounters.reset();
+    final h = PageHistory()..record(PageChange.replaced(box(page)));
+    final chosen = keepOther(page, 'e');
+    final undone = h.undo(chosen, codecs).page!;
+    final both = placeBoth(page, 'e');
+    final (other, _) = await sealedData(scope: 'binder:b1');
+    final rewrapped = _edited(b, base.withWrap(scope: 'binder:b1', kdf: other.kdf, wrap: other.wrap));
+    final merged = mergePage(pageOf([b]), pageOf([rewrapped]), pageOf([theirs]), codecs, theirsTime: 5).page;
+    expect(debugSealCounters.decryptions, 0, reason: 'none of it opens the box');
+    for (final (name, p, text, source) in [
+      ('keep this', keepMine(page, 'e'), 'mine', mine),
+      ('keep the other', chosen, 'theirs', theirs),
+      ('place both', both, 'mine', mine),
+      ('undone', undone, 'mine', mine),
+      ('redone', h.redo(undone, codecs).page!, 'theirs', theirs),
+      ('merged', merged, 'theirs', theirs),
+    ]) {
+      expect(box(p).rev, isNot(source.rev), reason: name);
+      if (name != 'merged') expect(box(p).data!.text, source.data!.text, reason: name);
+      expect(opened(box(p)), contains(text), reason: name);
+      expect(writePage(p), isNot(contains('"$text"')), reason: name);
+    }
+    expect(opened(both.nodes.last as BoxRecord), contains('theirs'));
+  });
+
   test('without the module: the page loads, another box is edited and merged, and the encrypted box passes through byte for byte', () async {
     final (data, key) = await sealedData(inner: noteInner(marker));
     final enc = encryptedRecord('e', data);

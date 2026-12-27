@@ -71,8 +71,16 @@ const Map<String, (int, String)> _callers = {
     'the declaration, and withLayoutChange, which keeps a sealed record\'s rev (the layout is geometry, the seal certifies the rev)',
   ),
   'packages/noted_core/lib/src/merge/page_merge.dart|withLayoutRestored': (
+    3,
+    '_mergeBox, where the revision goes with the layout: only when the result isn\'t sealed; _mergeFrame, called only then; _merged, only from _committed, which _mergeBox never reaches when either side is sealed',
+  ),
+  'packages/noted_core/lib/src/merge/page_issues.dart|withLayoutRestored': (
+    1,
+    '_settledRev returns a sealed kept record unchanged',
+  ),
+  'packages/noted_core/lib/src/edit/page_history.dart|withLayoutRestored': (
     2,
-    '_mergeBox: only when the result isn\'t sealed, and it calls _mergeFrame only then',
+    '_again puts a sealed record back as recorded (and _Replaced drops a step that would put an unsealed one over a box sealed since); the settings graft skips a sealed record',
   ),
   'packages/noted_mcp/lib/src/closed_access.dart|spliceBoxRecord': (
     3,
