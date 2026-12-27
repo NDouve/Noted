@@ -254,8 +254,9 @@ void main() {
     final png = base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
     );
-    // What has no editor on the page (a plan has it in Focus view) is selected.
-    const selectedOnly = {'noted.file.insert', 'noted.plan.insert'};
+    // What has no editor on the page is selected: a file, and the boxes that are
+    // edited in Focus view.
+    const selectedOnly = {'noted.file.insert', 'noted.plan.insert', 'noted.map.insert'};
     final wrong = <String>[];
     // Where the focus is, by the labels from the focused node up to the box.
     String at() {
