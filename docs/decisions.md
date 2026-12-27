@@ -1691,7 +1691,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0120 — Sync issues: how they are shown and settled
 - **Date:** 2026-11-01
-- **Status:** Active (approved by the maintainer; refines 0020 and 0051, extends 0053, supersedes 0035's rule that a conflict on a box the device can't run waits for a supporting device; amended by 0127; unreadable conflicts amended by 0233)
+- **Status:** Active (approved by the maintainer; refines 0020 and 0051, extends 0053, supersedes 0035's rule that a conflict on a box the device can't run waits for a supporting device; amended by 0127; unreadable conflicts amended by 0233; settling amended by 0320)
 - **Decision:**
   - **Kinds of issue**, each belonging to one box and kept in the page file until resolved, so it survives restarts and reaches other devices:
     - **Landed:** a box that arrived from another device in a merge (0051's three-way merge or 0053's conflict-copy merge) and overlaps a box the other device couldn't see there (one it didn't have, or had elsewhere). Stored as `"landed":{"at":<ms>,"device":"<name>"}` in the box's `noted` header. A deliberate overlap made on the other device is not an issue. In the three-way merge the marker follows the rule of `conflicts` (the side that changed it wins); a conflict-copy merge keeps it if either side has it. The recovery merge never marks.
@@ -3921,7 +3921,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0298 — Conflict settlement: versions before deletions, and nothing settles while a record doesn't read
 - **Date:** 2026-12-19
-- **Status:** Active (the build team, run 2026-12-19-03)
+- **Status:** Active (the build team, run 2026-12-19-03); extended by 0320
 - **Decision:**
   - When a box has several recorded conflicts, the dialog shows the other versions first and a deletion last. Delete it settles only a plain deletion that is the box's last record, and names the record it settles (`CanvasController.resolveDelete(id, {conflict})`, Box API 0.25, additive).
   - No choice (Keep mine, Keep theirs, Keep both, a merge, Delete it) changes anything while one of the box's recorded entries can't be read, or a record is ambiguous (a deletion that also carries a version). Such a choice records no undo step. The dialog offers only the choices it can carry out.
@@ -4096,7 +4096,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - A steward box marked encrypted, or one with a recorded version so marked, is never decoded. Its settings grant nothing (`steward_settings_test.dart`, the "a steward box marked encrypted, its data readable-looking" cases), and Noted doesn't migrate it (`steward_binder_review_test.dart`, "the box is not migrated: its data isn't read").
   - A flow edit or proposal refused to a steward or an AI carries no title, value or count of the box. A failed `expect` says only that it failed (`flow_refusal_text_test.dart`, "$name: a stale expect says only that it failed, on every path"), and a level that is too low names only the level needed ("a level that is too low names the one needed, not the one stored"). Refusals while Noted is closed name neither a blocking copy nor the code's label (`steward_binder_settings_test.dart`, "a copy that blocks is not named, nor the code's label (settings in the ${migrated ? 'binder file' : 'box'})").
   - A write that waits is refused when a conflicted or sealed migrated steward box revokes its code (`steward_binder_review_test.dart`, "conflicted, the other version revoking" and "sealed").
-- **Rationale:** encrypted content must be unreachable whatever its bytes look like (invariant 5), and an error text is an answer like any other.
+- **Rationale:** encrypted content must be unreachable whatever its bytes look like (invariants 3 and 4), and an error text is an answer like any other.
 - **Alternatives considered:** none recorded.
 
 ## 0314 — The saved forms of the Model, chart and photo comparison boxes
@@ -4144,6 +4144,19 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Decision:** after a minute of failed saves in a read-only folder, *Discard kept changes* is offered without pressing Retry first. It still asks before it discards anything. As the lane built it, any write of the page's kept edits that keeps failing counts, not only one in a read-only folder.
 - **Rationale:** edits can't land in such a folder, and the way out was shown only after a Retry.
 - **Alternatives considered:** offering it only after Retry.
+
+## 0320 — A version recorded inside another one is settled after it
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM chat's rules, built in run 2026-12-26-02). Amends 0120's settling; extends 0249, 0298 and 0313.
+- **Decision:** a version recorded in a conflict can itself hold recorded versions.
+  - **Settling carries them over.** After *Keep this version*, *Keep the other version*, *Place both* or an accepted AI merge, the versions inside the settled one take its place on the box and are settled next (`page_issues_test.dart`, "$name: is the next one to settle, also after a save and reopen"). A version of an unknown type, a newer one or an encrypted one is carried byte for byte ("$name: one of a newer version, an unknown type or an encrypted box is carried byte for byte").
+  - **Not carried over:** a version recorded on the box already, compared by content and not by `rev` alone ("$name: already recorded on the box: not added again; the same rev with other content is"); one a box on the page holds, where this box can take in what it revokes ("one placed as its own box before is not recorded again"); one that stays or is placed ("the version that stays or is placed is not recorded again"); a plain deletion ("$name: a plain deletion inside holds nothing and is dropped").
+  - **Once settled, not offered again:** the settled version is also taken out of the versions still open ("$name, then $name2: a version settled once is not offered again, in either order"), unless the box can't take in what it revokes ("settings that can't be read here: the settled version stays recorded inside the others").
+  - **One this build can't read** holds the choice back, at any depth ("$name: one this build can't read holds the choice back, at any depth"). 64 levels are read; deeper counts as unreadable ("$name: 64 levels are read, deeper is unreadable").
+  - **What a version restricts counts at every depth; what it grants never does.** This holds for a steward's settings (`steward_settings_test.dart`, "inside another recorded version: what it restricts counts at any depth, what it grants never does") and for a box's codes (`box_settings_test.dart`, "a revocation in a version inside another recorded one refuses the code, at any depth" and "a code only a version inside another lists grants nothing"). A version that isn't carried over because another box holds it leaves its revocations on the box, or waits if the box can't take them ("$name: what it revokes stays revoked, nothing it grants is granted, and it isn't asked about").
+  - **Known limits:** where the kept box can't take in settings (its type can't be opened here, it is sealed, or its settings are unreadable), the revocation of the version dismissed directly is dropped, as before, or, if another version records it too, it is asked again. A version of a type Noted doesn't own, recorded twice, can cost one more *Keep this version* (`page_issues_test.dart`, "F settled, and F again with the live box recorded inside: one more Keep this version leaves none").
+- **Rationale:** a choice could drop versions it had not shown, and with them revocations, so a revoked code could work again.
+- **Alternatives considered:** comparing by `rev` alone: two contents can have the same `rev` (0199).
 
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
