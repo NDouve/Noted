@@ -3,11 +3,16 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
-# Tests release_check.sh in a scratch repository with a stand-in gh, which
-# applies the script's own --jq filters (needs jq). Run by release.yml.
+# Tests release.yml's scripts: release_check.sh in a scratch repository with a
+# stand-in gh, which applies the script's own --jq filters (needs jq),
+# release_collect.sh and the conditions in release.yml that run it. Run by release.yml.
 set -uo pipefail
 
-script="$(cd "$(dirname "$0")/.." && pwd)/release_check.sh"
+scripts="$(cd "$(dirname "$0")/.." && pwd)"
+script="$scripts/release_check.sh"
+collect="$scripts/release_collect.sh"
+workflow="$scripts/../workflows/release.yml"
+notes="$scripts/../../docs/testing/release-notes.md"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/repo/app" "$work/repo/.github/workflows" "$work/api"
@@ -120,6 +125,105 @@ expect 'no build number' 1 'not like 0.1.0+1'
 printf 'version: 0.1.0+1\n' > app/pubspec.yaml
 echo 'env:' > .github/workflows/ci.yml
 expect 'no Flutter version in ci.yml' 1 'No FLUTTER_VERSION'
+
+# check <name> <exit> <text in the output> <command ...>
+check() {
+  local name=$1 want=$2 text=$3
+  shift 3
+  local out code
+  out=$("$@" 2>&1)
+  code=$?
+  if [ "$code" -ne "$want" ] || ! grep -qF -- "$text" <<< "$out"; then
+    echo "FAIL $name: exit $code, wanted $want with '$text'"
+    printf '%s\n' "$out"
+    failed=1
+  else
+    echo "ok   $name"
+  fi
+}
+# gate <name> <exit> <text> <platforms> <check> <windows> <macos> <android>
+gate() {
+  check "$1" "$2" "$3" env PLATFORMS="$4" CHECK="$5" WINDOWS="$6" MACOS="$7" ANDROID="$8" bash "$collect" jobs
+}
+
+gate 'windows: the others left out' 0 'All the jobs asked for passed' windows success success skipped skipped
+gate 'all: every job passed' 0 'All the jobs asked for passed' all success success success success
+gate 'all: macOS left out' 1 'macOS is skipped' all success success skipped success
+gate 'all: Android left out' 1 'Android is skipped' all success success success skipped
+gate 'windows: macOS ran' 1 'macOS is success' windows success success success skipped
+gate 'windows: Windows left out' 1 'Windows is skipped' windows success skipped skipped skipped
+for result in failure cancelled; do
+  gate "the check job: $result" 1 "Check the commit is $result" windows "$result" success skipped skipped
+  gate "windows: Windows $result" 1 "Windows is $result" windows success "$result" skipped skipped
+  gate "all: Windows $result" 1 "Windows is $result" all success "$result" success success
+  gate "all: macOS $result" 1 "macOS is $result" all success success "$result" success
+  gate "all: Android $result" 1 "Android is $result" all success success success "$result"
+done
+gate 'another platforms value' 1 'PLATFORMS must be' 'all; touch x' success success success success
+gate 'no platforms value' 1 'PLATFORMS must be' '' success success success success
+
+v=0.1.0-build1
+setup_exe="Noted-setup-$v.exe"
+zip="Noted-windows-x64-$v.zip"
+mac="Noted-macos-$v.zip"
+apk="Noted-android-$v.apk"
+# files <name> <exit> <text> <platforms> <file ...>: the folder holds those.
+files() {
+  local name=$1 want=$2 text=$3 platforms=$4 f
+  shift 4
+  rm -rf "$work/out"
+  mkdir -p "$work/out/files"
+  for f in "$@"; do mkdir -p "$(dirname "$work/out/files/$f")"; echo "$f" > "$work/out/files/$f"; done
+  check "$name" "$want" "$text" env -C "$work/out" PLATFORMS="$platforms" VERSION="$v" COMMIT="$sha" TEMPLATE="$notes" bash "$collect" files
+}
+# holds <name> <file> <text> / lacks <name> <file> <text>
+holds() { if grep -qF -- "$3" "$work/out/$2" 2> /dev/null; then echo "ok   $1"; else echo "FAIL $1: no '$3' in $2"; failed=1; fi; }
+lacks() { if [ -f "$work/out/$2" ] && ! grep -qF -- "$3" "$work/out/$2"; then echo "ok   $1"; else echo "FAIL $1: '$3' in $2, or no $2"; failed=1; fi; }
+
+files 'windows: its two files' 0 'Wrote' windows "$setup_exe" "$zip"
+for f in "$setup_exe" "$zip"; do
+  holds "windows: the sum of $f" files/SHA256SUMS.txt "  $f"
+  holds "windows: a row for $f" notes.md "| \`$f\`"
+done
+for f in "$mac" "$apk"; do
+  lacks "windows: no sum of $f" files/SHA256SUMS.txt "$f"
+  lacks "windows: nothing of $f in the notes" notes.md "$f"
+done
+holds 'the sums are in the notes' notes.md "  $setup_exe"
+holds 'the notes name the commit' notes.md "$sha"
+files 'all: four files' 0 'Wrote' all "$setup_exe" "$zip" "$mac" "$apk"
+for f in "$setup_exe" "$zip" "$mac" "$apk"; do
+  holds "all: the sum of $f" files/SHA256SUMS.txt "  $f"
+  holds "all: a row for $f" notes.md "| \`$f\`"
+done
+files 'windows: a file missing' 1 'not the ones asked for' windows "$setup_exe"
+files 'all: a file missing' 1 'not the ones asked for' all "$setup_exe" "$zip" "$mac"
+files 'windows: an extra file' 1 'not the ones asked for' windows "$setup_exe" "$zip" "$apk"
+files 'all: an extra file' 1 'not the ones asked for' all "$setup_exe" "$zip" "$mac" "$apk" notes.txt
+files 'a file in a folder' 1 'not the ones asked for' windows "$setup_exe" "$zip" "more/$zip"
+files 'another version' 1 'not the ones asked for' windows "$setup_exe" Noted-windows-x64-0.0.9-build1.zip
+
+# The conditions in release.yml. job <id> prints that job's lines.
+job() { tr -d '\r' < "$workflow" | awk -v id="  $1:" '$0 == id { on = 1; next } /^  [a-z]+:$/ { on = 0 } on'; }
+# says <name> <job> <text>
+says() { if job "$2" | grep -qF -- "$3"; then echo "ok   $1"; else echo "FAIL $1: the $2 job doesn't say '$3'"; failed=1; fi; }
+says 'macOS only when all is asked for' macos "if: \${{ inputs.platforms == 'all' }}"
+says 'Android only when all is asked for' android "if: \${{ inputs.platforms == 'all' }}"
+says 'a left out job does not skip collect' collect 'if: ${{ !cancelled() }}'
+says 'collect judges the jobs' collect 'release_collect.sh jobs'
+for j in check windows macos android; do
+  says "collect is told how $j ended" collect "needs.$j.result"
+done
+says 'collect checks the files' collect 'release_collect.sh files'
+says 'a left out job does not skip the draft' draft '!cancelled() &&'
+says 'no draft without collect' draft "needs.collect.result == 'success' &&"
+says 'no draft in a dry run' draft '!inputs.dry_run &&'
+says 'a draft only from main' draft "github.ref == 'refs/heads/main'"
+if [ "$(grep -c ': write' "$workflow")" = 1 ] && job draft | grep -qF 'contents: write'; then
+  echo 'ok   only the draft job can write'
+else
+  echo 'FAIL only the draft job can write'; failed=1
+fi
 
 [ "$failed" -eq 0 ] && echo 'All passed.'
 exit "$failed"
