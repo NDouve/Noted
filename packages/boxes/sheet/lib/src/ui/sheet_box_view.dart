@@ -49,6 +49,8 @@ const String sheetOverLimitNotice = "Too many calculations. Formulas aren't show
 
 const String _uncopiedNotice = "These cells can't be copied: their formulas have no results.";
 
+const String _clipboardNotice = "The clipboard can't be used now. Nothing was copied.";
+
 const String _blockedNotice = "This sheet can't be changed now.";
 
 /// The rows and columns there are past the used ones.
@@ -1010,11 +1012,9 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     void align(SheetAlignment to) => set((commands) => commands.setAlignment(range, on ? null : to));
     switch (tool) {
       case SheetTool.cut:
-        if (!_copy()) return;
-        final outcome = _write((commands) => commands.clear(range));
-        if (outcome is SheetChanged) widget.module.clip = widget.module.clip?.cutFrom(outcome.data);
+        unawaited(_cut());
       case SheetTool.copyCells:
-        _copy();
+        unawaited(_copy());
       case SheetTool.paste:
         unawaited(_paste());
       case SheetTool.bold:
@@ -1078,20 +1078,41 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     }
   }
 
-  bool _copy() {
+  // Null when nothing was copied. The clipboard comes first: it can fail.
+  Future<SheetClip?> _copy() async {
     final clip = copyCells(_shown, _selection.range(_sheet));
     if (clip == null) {
       _update(() => _notice = 'Select fewer cells to copy.');
-      return false;
+      return null;
     }
     // Without results the text would have "…" for each formula.
     if (_calculator?.results == null && clip.cells.values.any((cell) => cell.engineContent is FormulaContent)) {
       _update(() => _notice = _uncopiedNotice);
-      return false;
+      return null;
     }
-    widget.module.clip = clip;
-    unawaited(Clipboard.setData(ClipboardData(text: clip.text)));
-    return true;
+    final module = widget.module;
+    try {
+      await Clipboard.setData(ClipboardData(text: clip.text));
+    } on Exception {
+      _update(() => _notice = _clipboardNotice);
+      return null;
+    }
+    return module.clip = clip;
+  }
+
+  // Clears the cells once the clipboard has them, if their sheet is still what
+  // was copied. Else they are only copied.
+  Future<void> _cut() async {
+    final id = _sheetId, before = _shownSheet, selection = _selection;
+    final clip = await _copy();
+    if (clip == null || !mounted || !_canEdit) return;
+    final sheet = _data.indexOf(id);
+    if (_draft != null || sheet < 0 || _data.sheets[sheet] != before) {
+      _update(() => _notice = sheetChangedNotice);
+      return;
+    }
+    final outcome = _write((commands) => commands.clear(selection.range(sheet)));
+    if (outcome is SheetChanged) widget.module.clip = clip.cutFrom(outcome.data);
   }
 
   Future<void> _paste() async {
