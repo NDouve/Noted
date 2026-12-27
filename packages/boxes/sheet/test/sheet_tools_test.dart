@@ -4,6 +4,8 @@
 
 // The commands, the clipboard, the tabs, and where the commands are shown.
 
+import 'dart:convert';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -164,6 +166,79 @@ void main() {
     w.c.undo();
     await t.pump();
     expect(w.saved.sheets.length, 2);
+  });
+
+  group('the CSV is of the sheet that shows,', () {
+    final three = boxOf([
+      for (final name in ['A', 'B', 'C'])
+        sheetJson([
+          ['in $name'],
+        ], name: name),
+    ]);
+
+    Future<void> expectCsv(WidgetTester t, SheetWorld w, String name) async {
+      expect(w.saved.sheets[w.state.sheet].name, name);
+      final file = await t.runAsync(() => w.module.export(w.saved, ExportFormat.csv, const ExportContext(size: Size(640, 360))));
+      expect(utf8.decode(file!.bytes), contains('in $name'));
+    }
+
+    Future<SheetWorld> showing(WidgetTester t, String name) async {
+      final w = SheetWorld(t, three);
+      await w.pump();
+      await w.click('A1');
+      await t.tap(find.byKey(ValueKey('sheet-tab-${'ABC'.indexOf(name)}')), kind: PointerDeviceKind.mouse);
+      await t.pump(const Duration(milliseconds: 400));
+      await expectCsv(t, w, name);
+      return w;
+    }
+
+    SheetData edit(SheetData data, SheetOutcome Function(SheetCommands c) change) =>
+        changed(change(SheetCommands(data))).data;
+
+    testWidgets('after it was deleted, and after that is undone', (t) async {
+      final w = await showing(t, 'C');
+      await w.run(SheetTool.deleteSheet.id);
+      await expectCsv(t, w, 'B');
+      w.c.undo();
+      await t.pump();
+      await t.pump();
+      await expectCsv(t, w, 'B');
+    });
+
+    testWidgets('after undo took it', (t) async {
+      final w = await showing(t, 'B');
+      await w.run(SheetTool.addSheet.id);
+      expect(w.state.sheet, 2, reason: 'the new one');
+      w.c.undo();
+      await t.pump();
+      await t.pump();
+      expect(w.saved.sheets, hasLength(3));
+      await expectCsv(t, w, 'C');
+    });
+
+    testWidgets('after sync took it', (t) async {
+      final w = await showing(t, 'C');
+      w.outside(edit(three, (c) => c.deleteSheet(2)));
+      await t.pump();
+      await t.pump();
+      await expectCsv(t, w, 'B');
+    });
+
+    testWidgets('after it was renamed', (t) async {
+      final w = await showing(t, 'C');
+      w.outside(edit(three, (c) => c.renameSheet(2, 'Costs')));
+      await t.pump();
+      expect(w.module.shownSheet(w.saved), 2);
+    });
+
+    testWidgets('when it is the first one, never picked, and gets another place', (t) async {
+      final w = SheetWorld(t, three);
+      await w.pump();
+      w.outside(edit(three, (c) => c.moveSheet(0, 2)));
+      await t.pump();
+      await t.pump();
+      await expectCsv(t, w, 'A');
+    });
   });
 
   testWidgets('copy and paste inside brings formulas and styles', (t) async {

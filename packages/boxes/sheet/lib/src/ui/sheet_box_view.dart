@@ -416,7 +416,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   }
 
   void _afterData() {
-    final at = _data.indexOf(_sheetId);
+    final at = _data.indexOf(_sheetId), was = _sheet;
     if (at < 0) {
       _left.remove(_sheetId);
       _sheet = math.min(_sheet, _data.sheets.length - 1);
@@ -427,6 +427,9 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     } else {
       _sheet = at;
     }
+    // The commands and an export go by the module's record. One that was never
+    // picked has none there until its place changes.
+    if (at != was) widget.module.showsSheet(_id, _sheetId);
     if (_renaming != null && _data.indexOf(_renaming!) < 0) _endName();
     _calculator?.load(_data);
     _windowSize = null;
