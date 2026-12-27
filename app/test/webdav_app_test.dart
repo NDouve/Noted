@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// WebDAV in the app's shell: About and the settings menu offered with a WebDAV
+// WebDAV in the app's shell: About's section with a WebDAV
 // controller and no Microsoft account, the whole app's tree, the guard's question in Home, and what starts
 // when Noted owns its data.
 
@@ -67,7 +67,7 @@ void main() {
   );
 
   testWidgets(
-    'the settings menu offers About with a WebDAV controller alone, and not with neither',
+    'the settings menu offers About, with its WebDAV section only where there is a controller',
     (t) async {
       await build(t);
       final settings = AppSettings(null);
@@ -90,7 +90,9 @@ void main() {
       );
       await t.tap(find.byKey(const ValueKey('settings-menu')));
       await t.pumpAndSettle();
-      expect(find.byKey(const ValueKey('settings-about')), findsNothing);
+      await t.tap(find.byKey(const ValueKey('settings-about')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('dav-section')), findsNothing);
       await finish(t);
     },
   );

@@ -1,0 +1,133 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+<#
+.SYNOPSIS
+  Checks the parts of build-installer.ps1 that need no Inno Setup: versions,
+  the payload and its list, finding ISCC's version, and that noted.iss and
+  installer.runner.ps1 use the same names. Runs under Windows PowerShell 5.1
+  and PowerShell 7, on any system. Starts no program; works in a folder it
+  creates under the temp folder and removes it. Exits 1 if a check fails.
+
+  Run: pwsh -File app\scripts\test\build-installer.smoke.ps1
+#>
+$ErrorActionPreference = 'Stop'
+$scripts = Split-Path -Parent $PSScriptRoot
+. (Join-Path $scripts 'build-installer.ps1') -FunctionsOnly
+
+$failed = 0
+function Expect([bool]$Ok, [string]$What) {
+  if ($Ok) { Write-Host "ok   $What" } else { Write-Host "FAIL $What"; $script:failed++ }
+}
+# The message $Body throws, or '' when it doesn't.
+function Get-Refusal([scriptblock]$Body) {
+  try { [void]($Body.InvokeReturnAsIs()); '' } catch { "$($_.Exception.GetBaseException().Message)" }
+}
+
+$root = Join-Path ([IO.Path]::GetTempPath()) ('noted-installer-smoke-' + [guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory -Force $root)
+try {
+  # Versions.
+  foreach ($case in @(
+      @('0.1.0+1', '0.1.0-build1', '0.1.0.1'), @('1.20.3+45', '1.20.3-build45', '1.20.3.45'),
+      @('0.1.0', '0.1.0', '0.1.0.0'), @('0.1.0+0', '0.1.0-build0', '0.1.0.0'))) {
+    $got = ConvertTo-InstallerVersion $case[0]
+    Expect ($got.Name -ceq $case[1] -and $got.File -ceq $case[2]) "$($case[0]) is $($case[1]) and $($case[2]) (got $($got.Name), $($got.File))"
+  }
+  foreach ($bad in '', '0.1', '0.1.0-beta', '0.1.0+x', 'v0.1.0+1', '0.1.0+1 ') {
+    Expect ((Get-Refusal { ConvertTo-InstallerVersion $bad }) -match 'is not a version') "'$bad' is refused"
+  }
+  Expect ((Get-Refusal { ConvertTo-InstallerVersion '0.1.0+65536' }) -match '65535') 'a number that does not fit a file version is refused'
+  $pubspec = Join-Path $root 'pubspec.yaml'
+  foreach ($nl in "`n", "`r`n") {
+    [IO.File]::WriteAllText($pubspec, "name: x${nl}version: 2.3.4+5${nl}publish_to: none$nl")
+    Expect ((Get-PubspecVersion $pubspec) -ceq '2.3.4+5') "the version: line is read (line ending of $($nl.Length))"
+  }
+  [IO.File]::WriteAllText($pubspec, "name: x`n")
+  Expect ((Get-Refusal { Get-PubspecVersion $pubspec }) -match 'No version') 'a pubspec without a version is refused'
+  $ours = Get-PubspecVersion (Join-Path (Split-Path -Parent $scripts) 'pubspec.yaml')
+  Expect ((Get-Refusal { ConvertTo-InstallerVersion $ours }) -eq '') "Noted's own version can be used ($ours)"
+
+  # The payload.
+  $from = Join-Path $root 'from'
+  $names = 'noted.exe', 'noted_mcp.exe', 'noted_mcp.version', 'flutter_windows.dll', 'data\app.so', 'data\icudtl.dat', 'msvcp140.dll',
+    'vcruntime140.dll', 'vcruntime140_1.dll', 'register-mcp.ps1', 'mcp-install.ps1', 'install-shortcuts.ps1', 'README.txt', 'data\flutter_assets\README.txt'
+  foreach ($name in $names) {
+    $path = Join-Path $from $name
+    [void](New-Item -ItemType Directory -Force (Split-Path -Parent $path))
+    [IO.File]::WriteAllText($path, "content of $name")
+  }
+  $license = Join-Path $root 'LICENSE'
+  [IO.File]::WriteAllText($license, 'licence')
+  $to = Join-Path $root 'payload'
+  [void](New-Item -ItemType Directory -Force $to)
+  [IO.File]::WriteAllText((Join-Path $to 'stale.txt'), 'from an earlier build')
+  New-InstallerPayload $from $to $license '0.1.0.1'
+  $list = @([IO.File]::ReadAllLines((Join-Path $to 'installed-files.txt')))
+  $files = @(Get-RelativeFile $to)
+  Expect ($list[0] -ceq '# Noted 0.1.0.1') "the list starts with the file version ($($list[0]))"
+  $expected = @($files) + '.setup-complete' | Sort-Object
+  Expect ((@($list | Select-Object -Skip 1 | Sort-Object) -join '|') -ceq ($expected -join '|')) 'the list is every file of the payload and the marker'
+  Expect ($list -ccontains 'data\app.so') 'names have backslashes'
+  Expect (-not ($files -contains 'install-shortcuts.ps1') -and -not ($files -contains 'README.txt')) 'the two files for the zip are left out'
+  Expect ($files -contains 'data\flutter_assets\README.txt') 'a deeper file of the same name is not'
+  Expect ($files -contains 'LICENSE' -and $files -notcontains 'stale.txt') 'LICENSE is in and an earlier payload is gone'
+  Expect ([IO.File]::ReadAllText((Join-Path $to 'data\app.so')) -ceq 'content of data\app.so') 'files are copied whole'
+  Expect ([IO.File]::ReadAllBytes((Join-Path $to 'installed-files.txt'))[0] -eq 0x23) 'the list has no byte order mark'
+  Expect (Test-Path -LiteralPath (Join-Path $from 'README.txt')) 'the staged folder is unchanged'
+  [IO.File]::Delete((Join-Path $from 'msvcp140.dll'))
+  Expect ((Get-Refusal { New-InstallerPayload $from $to $license '1.0.0.0' }) -match 'lacks msvcp140\.dll$') 'a stage without a runtime DLL is refused by name'
+  [IO.File]::WriteAllText((Join-Path $from 'msvcp140.dll'), 'x')
+  foreach ($taken in 'unins000.exe', '.setup-complete', 'installed-files.txt') {
+    [IO.File]::WriteAllText((Join-Path $from $taken), 'x')
+    Expect ((Get-Refusal { New-InstallerPayload $from $to $license '1.0.0.0' }) -match 'names Setup uses') "a stage with $taken is refused"
+    [IO.File]::Delete((Join-Path $from $taken))
+  }
+  Expect ((Get-Refusal { New-InstallerPayload (Join-Path $root 'none') $to $license '1.0.0.0' }) -match 'package-windows') 'a missing stage says what to run'
+
+  # Program images: headers only, nothing is started.
+  function New-Image([int]$Machine, [int]$Kind) {
+    $bytes = New-Object byte[] 1024
+    $bytes[0] = 0x4D; $bytes[1] = 0x5A; $bytes[0x3C] = 0x80
+    $bytes[0x80] = 0x50; $bytes[0x81] = 0x45
+    [BitConverter]::GetBytes([uint16]$Machine).CopyTo($bytes, 0x84)
+    [BitConverter]::GetBytes([uint16]$Kind).CopyTo($bytes, 0x96)
+    , $bytes
+  }
+  $image = Join-Path $root 'image.bin'
+  foreach ($case in @(@(0x14C, 0x102, $true, 'a 32-bit program'), @(0x8664, 0x22, $true, 'a 64-bit program'), @(0x14C, 0x2102, $false, 'a DLL'), @(0xAA64, 0x22, $false, 'an ARM64 program'))) {
+    [IO.File]::WriteAllBytes($image, (New-Image $case[0] $case[1]))
+    Expect ((Test-ProgramImage $image) -eq $case[2]) "$($case[3]): $($case[2])"
+  }
+  [IO.File]::WriteAllText($image, 'text ' * 300)
+  Expect (-not (Test-ProgramImage $image)) 'text: False'
+  $script:ran = $false
+  Expect ((Get-Refusal { Invoke-WithoutDialogs $image { $script:ran = $true } }) -match 'refusing to start' -and -not $script:ran) 'a file that is not a program is not started'
+
+  # ISCC's output.
+  Expect ((Get-IsccVersion @('Inno Setup 6 Command-Line Compiler', 'Copyright (C) 1997-2026', 'Compiler engine version: Inno Setup 6.7.1')) -ceq '6.7.1') "ISCC's version is read from its output"
+  Expect ($null -eq (Get-IsccVersion @('something else'))) 'other output has none'
+
+  # The names noted.iss, the build script and the runner test share.
+  $iss = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $scripts) 'windows\installer\noted.iss'))
+  $runner = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer.runner.ps1'))
+  $guid = [regex]::Match($iss, '#define AppGuid "([0-9A-F-]{36})"').Groups[1].Value
+  Expect ($guid -and $runner.Contains("Uninstall\{$guid}_is1'") -and $runner.Contains("'Noted.Setup.$guid'")) 'the runner test looks for the installer''s own uninstall entry and mutex'
+  Expect ($iss.Contains('#define ManifestName "installed-files.txt"') -and $iss.Contains('#define MarkerName ".setup-complete"')) 'noted.iss uses the build script''s names'
+  $hooks = @([regex]::Matches($iss, "Hook(?:Is|Pause)\('([a-z-]+)'\)") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+  $unused = @($hooks | Where-Object { -not $runner.Contains("'$_'") })
+  Expect ($hooks.Count -gt 5 -and $unused.Count -eq 0) "every test hook has a row ($($hooks -join ', '); without: $($unused -join ', '))"
+  # Hook code outside #ifdef TestHooks would be in the shipped installer.
+  $depth = 0; $outside = @()
+  foreach ($line in $iss -split "`r?`n") {
+    if ($line -match '^#ifdef TestHooks') { $depth = 1 } elseif ($line -match '^#(else|endif)') { $depth = 0 }
+    elseif ($depth -eq 0 -and $line -match 'Hook[A-Z]' -and $line -notmatch '^\s*(;|//)') { $outside += $line.Trim() }
+  }
+  Expect ($outside.Count -eq 0) "test hooks are compiled in only with /DTestHooks $($outside -join '; ')"
+} finally {
+  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
+if ($failed) { Write-Host "$failed check(s) failed"; exit 1 }
+Write-Host 'build-installer smoke: all checks passed'
+exit 0

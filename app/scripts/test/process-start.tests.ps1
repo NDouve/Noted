@@ -32,6 +32,13 @@ $allowed = @{
   'run-integration-tests.ps1' = @('$isAndroid', '$refuseAndroid')
   # Windows' own tools, never a Noted or test file.
   'install-shortcuts.ps1'     = @('"$env:SystemRoot\System32\ie4uinit.exe"', 'Start-Process explorer.exe')
+  # The Inno Setup compiler, 32-bit, so Start-CheckedProcess refuses it:
+  # Invoke-WithoutDialogs checks the image and sets the error mode (and is the
+  # one caller of the scriptblock).
+  'build-installer.ps1'       = @('$iscc', '$Body')
+  # Setup and Uninstall are 32-bit too, started by one function through the
+  # same wrapper; that and the scriptblock of a test row and of a wait.
+  'installer.runner.ps1'      = @('Start-Process -FilePath $Path -ArgumentList $Arguments -NoNewWindow -PassThru', '$Body', '$Condition')
   # The scripts under test (in process), powershell.exe, the .NET compiler,
   # and a scriptblock.
   'ScratchGuard.ps1'          = @('$Script', '$ps', '$csc', '$safe', '$Query', '([scriptblock]::Create($text))')
