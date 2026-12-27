@@ -2679,6 +2679,77 @@ void main() {
       });
     }
 
+    // The copy's version B of the box records C, and C may record D itself. The
+    // original was edited too, so the merge records them all. What the user
+    // settled isn't asked about again, and what is still open is never lost
+    // (0120), whether or not sync puts the pre-merge original back.
+    for (final (settle, open) in [
+      (['B'], ['C']),
+      (['C'], ['B']),
+      (['B', 'C'], <String>[]),
+      (['C', 'B'], <String>[]),
+      (['B'], ['C', 'D']),
+      (['C'], ['B', 'D']),
+      (['B', 'C'], ['D']),
+      (['C', 'B'], ['D']),
+      (['B', 'D'], ['C']),
+      (['B', 'C', 'D'], <String>[]),
+      (['C', 'D', 'B'], <String>[]),
+    ]) {
+      final deep = settle.length + open.length == 3;
+      for (final back in [true, false]) {
+        test(
+          '(f) Keep mine against ${settle.join(', then ')} of ${deep ? 'B(C(D))' : 'B(C)'}, ${back ? 'then a revert' : 'no revert'}: '
+          '${open.isEmpty ? 'none is' : 'only ${open.join(' and ')} ${open.length == 1 ? 'is' : 'are'}'} asked about',
+          () async {
+            await start();
+            final codec = modules.codecs.codecFor('noted.note')!;
+            BoxRecord version(String text) => commitBox(box, codec, codec.decode(doc(text), 1));
+            BoxRecord recording(BoxRecord b, BoxRecord inner) => b.withConflict(BoxConflict.other(node: inner.toRaw(), at: 5));
+            await withCopy(
+              shape: (c) => c.replaceNode(recording(version('B'), deep ? recording(version('C'), version('D')) : version('C'))),
+            );
+            before = writePage(readPage(before).replaceNode(version('mine')));
+            revert();
+            await nb.checkFile(pathOf(id));
+            await nb.checkFile(copy);
+            // The recorded versions, by their text, at any depth.
+            String textOf(RawJson node) => ['B', 'C', 'D'].singleWhere((t) => BoxRecord.tryRead(RawObject.parse(node.text), node)!.data!.text.contains('"$t"'));
+            Set<String> asked(Iterable<BoxConflict> records) => {
+              for (final k in records) ...{textOf(k.node!), ...asked(k.inner)},
+            };
+            expect(asked(diskBox(box.id).conflicts), {'B', 'C', if (deep) 'D'});
+
+            final away = nb.currentId!;
+            await nb.open(id);
+            final c = nb.current!;
+            for (final t in settle) {
+              final records = (c.page.node(box.id)! as BoxRecord).conflicts;
+              c.resolveKeepMine(box.id, conflict: records.firstWhere((k) => textOf(k.node!) == t));
+            }
+            await nb.flush();
+            await nb.open(away);
+            final settled = File(pathOf(id)).readAsStringSync();
+            expect(asked(diskBox(box.id).conflicts), open.toSet());
+
+            if (back) revert();
+            await recheck();
+            expect(asked(diskBox(box.id).conflicts), open.toSet());
+            expect(diskBox(box.id).data!.text, contains('"mine"'));
+            if (back) {
+              expect(ids(), {box.id, extra.id});
+              expect(await entries(), hasLength(1), reason: 'kept until the file is read again');
+              await recheck();
+              expect(asked(diskBox(box.id).conflicts), open.toSet());
+            } else {
+              expect(File(pathOf(id)).readAsStringSync(), settled);
+            }
+            expect(await entries(), isEmpty);
+          },
+        );
+      }
+    }
+
     test('(f) opened inside the window: editable; a box deleted there stays deleted after a revert', () async {
       await start();
       final more = noteBox('also from the copy', at: const Bounds(400, 100, 200, 40));

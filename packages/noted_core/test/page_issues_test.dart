@@ -1245,5 +1245,81 @@ void main() {
         }
       }
     });
+
+    // A copy's version merged earlier: what the page must still hold of it.
+    group('withoutSettledRecords', () {
+      final d = version('D');
+      BoxConflict record(BoxRecord v) => BoxConflict.tryRead(RawJson.parse(entry(v)))!;
+      final deletion = BoxConflict.deleted(at: 6);
+      final copy = recording(b, '[${entry(recording(c, '[${entry(d)}]'))}]');
+      final page = pageOf([mine]);
+
+      test('a settled version is not asked for, those recorded inside it are, on the box of the page', () {
+        final r = withoutSettledRecords(copy, [record(copy)], page)!;
+        expect(sameBoxVersion(r, mine), isTrue);
+        expect([for (final k in r.conflicts) k.raw.text], [entry(recording(c, '[${entry(d)}]'))]);
+        // Found by its version, whatever it recorded when it was settled.
+        expect(withoutSettledRecords(copy, [record(b)], page)!.toRaw(), r.toRaw());
+      });
+
+      test('a version settled inside another leaves the bytes the page records', () {
+        final settled = keepMine(pageOf([recording(mine, '[${entry(recording(c, '[${entry(d)}]'))},${entry(copy)}]')]), 'a');
+        final r = withoutSettledRecords(copy, [record(c)], page)!;
+        expect(boxOf(settled, 'a').conflicts.map((k) => k.node), contains(r.toRaw()));
+      });
+
+      test('nothing left, or all of it on the page: nothing is asked for', () {
+        expect(withoutSettledRecords(copy, [record(b), record(c), record(d)], page), isNull);
+        // Recorded at another time by another merge: the same version.
+        final on = pageOf([recording(mine, '[${entry(c, 9)},${entry(d, 9)}]')]);
+        expect(withoutSettledRecords(copy, [record(b)], on), isNull);
+        // D inside C, as the redo recorded it.
+        final asked = withoutSettledRecords(copy, [record(b)], page)!;
+        expect(withoutSettledRecords(copy, [record(b)], pageOf([asked])), isNull);
+      });
+
+      test('a box the page no longer has: the first version still open is the box, the others on it', () {
+        final both = recording(b, '[${entry(c)},${entry(d)}]');
+        final r = withoutSettledRecords(both, [record(b)], pageOf([]))!;
+        expect(sameBoxVersion(r, c), isTrue);
+        expect(r.id, 'a');
+        expect(r.conflicts, [record(d)]);
+        expect(withoutSettledRecords(b, [record(b)], pageOf([])), isNull);
+      });
+
+      test('a settled deletion on a version the page records as written: held, with its landed marker', () {
+        final marked = recording(b, '[${deletion.raw.text}]').withLanded(BoxLanded(at: 3));
+        final on = recording(mine, '[${entry(marked)}]');
+        final r = withoutSettledRecords(marked, [deletion], pageOf([on]))!;
+        expect(sameBoxVersion(r, mine), isTrue);
+        expect(r.conflicts, isEmpty);
+        expect(r.landed, BoxLanded(at: 3));
+        expect(withoutSettledRecords(marked, [deletion], pageOf([on.withLanded(BoxLanded(at: 3))])), isNull);
+        // One that isn't settled is asked for.
+        expect(withoutSettledRecords(marked, [record(b)], page)!.conflicts, [deletion]);
+      });
+
+      test('an entry that can\'t be read here keeps the box required; only what was settled as written goes', () {
+        const newer = '{"kind":"from a newer format","at":9}';
+        final odd = recording(b, '[${entry(c)},$newer]');
+        final r = withoutSettledRecords(odd, [record(b), record(c)], page)!;
+        expect(r.toRaw(), recording(b, '[$newer]').toRaw());
+      });
+
+      test('recordsSettledBetween: not one still recorded at any depth, nor one a box of the page holds', () {
+        final base = recording(mine, '[${entry(c)},${entry(recording(b, '[${entry(c)}]'))}]');
+        List<BoxConflict> between(String entries, [List<BoxRecord> placed = const []]) {
+          final now = recording(mine, entries);
+          return recordsSettledBetween(base, now, [now, ...placed]);
+        }
+
+        expect(between('[${entry(c)}]'), [record(recording(b, '[${entry(c)}]'))]);
+        expect(between('[${entry(b)}]'), [record(c)], reason: 'B is there without C');
+        expect(between('[${entry(recording(b, '[${entry(c)}]'))}]'), isEmpty);
+        expect(between('[${entry(c)}]', [b.withId('b')]), isEmpty);
+        expect(between('[]'), hasLength(2));
+        expect(recordsStillOpen([record(b), record(c)], recording(mine, '[${entry(b)}]'), const []), [record(b)]);
+      });
+    });
   });
 }

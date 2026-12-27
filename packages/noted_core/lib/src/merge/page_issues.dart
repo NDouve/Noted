@@ -12,7 +12,7 @@ import '../model/ids.dart';
 import '../model/page.dart';
 import '../steward/steward_rules.dart' show stewardBoxTypeId;
 import '../steward/steward_settings.dart' show stewardBoxIsEncrypted;
-import 'conflict_copy.dart' show sameBoxVersion;
+import 'conflict_copy.dart' show sameBoxVersion, withoutConflictRecords;
 
 /// Whether [a] and [b] share a rectangle of positive area. Edges that only
 /// touch don't overlap.
@@ -216,7 +216,7 @@ BoxConflict? _pick(BoxRecord box, BoxConflict? conflict) {
 // have another id, and its settings then say nothing about this one's.
 //
 // [c]'s version is settled wherever it is recorded, so it goes from the others
-// too ([_withoutVersion]): a merge records it beside a version that records it
+// too ([_withoutVersions]): a merge records it beside a version that records it
 // itself. Not when [settled] can't take in what it revokes: that stays there.
 List<BoxConflict> _recordsOnceSettled(
   NotedPage page,
@@ -252,14 +252,15 @@ List<BoxConflict> _recordsOnceSettled(
   carry(c);
   final at = all.indexOf(c);
   final records = [...recorded.take(at), ...carried, ...recorded.skip(at)];
-  return c.node == null || !settled.restrict(_otherOf(c, box.id)) ? records : _withoutVersion(records, c, box.id);
+  return c.node == null || !settled.restrict(_otherOf(c, box.id)) ? records : _withoutVersions(records, [c], box.id);
 }
 
-// [records] of box [boxId] without the version [c] recorded, at any depth. In
-// its place are the versions it records itself, unless they are there already.
-// Every other byte is as written. The entries all read ([_pick]).
-List<BoxConflict> _withoutVersion(List<BoxConflict> records, BoxConflict c, String boxId) {
-  bool gone(BoxConflict k) => k.node != null && _isThere(k.node!, boxId, const [], [c]);
+// [records] of box [boxId] without the versions [settled] recorded, at any
+// depth. In their place are the versions they record themselves, unless those
+// are there already. Every other byte is as written. The entries all read
+// ([conflictsAllReadable]).
+List<BoxConflict> _withoutVersions(List<BoxConflict> records, List<BoxConflict> settled, String boxId) {
+  bool gone(BoxConflict k) => k.node != null && _isThere(k.node!, boxId, const [], settled);
   final rest = [
     for (final k in records)
       if (!gone(k)) k,
@@ -267,7 +268,7 @@ List<BoxConflict> _withoutVersion(List<BoxConflict> records, BoxConflict c, Stri
   final out = <BoxConflict>[];
   void add(BoxConflict k) {
     final inner = k.inner;
-    final next = _withoutVersion(inner, c, boxId);
+    final next = _withoutVersions(inner, settled, boxId);
     final same = next.length == inner.length && inner.indexed.every((e) => next[e.$1] == e.$2);
     out.add(same ? k : _withInner(k, next));
   }
@@ -287,6 +288,110 @@ List<BoxConflict> _withoutVersion(List<BoxConflict> records, BoxConflict c, Stri
     gone(k) ? promote(k) : add(k);
   }
   return out;
+}
+
+/// The records of [base] settled by the change to [mine], the same box later:
+/// the versions recorded on [base], at any depth, that are recorded nowhere on
+/// [mine] and are the version of none of [boxes] (the boxes of its page), and
+/// the deletions [mine] no longer records. For the kept version of a merged
+/// conflict copy (0120).
+List<BoxConflict> recordsSettledBetween(BoxRecord base, BoxRecord mine, Iterable<BoxRecord> boxes) {
+  if (base.noted['conflicts']?.text == mine.noted['conflicts']?.text) return const [];
+  final own = base.conflicts;
+  final had = [
+    for (final k in _everyRecord(base))
+      if (k.node != null || own.contains(k)) k,
+  ];
+  final open = recordsStillOpen(had, mine, boxes).toSet();
+  return [
+    for (final k in had)
+      if (!open.contains(k)) k,
+  ];
+}
+
+/// Those of [records] that [box] still records, at any depth, or that are the
+/// version of one of [boxes]. A deletion is open while [box] itself records it.
+List<BoxConflict> recordsStillOpen(Iterable<BoxConflict> records, BoxRecord box, Iterable<BoxRecord> boxes) {
+  final on = _everyRecord(box);
+  return [
+    for (final k in records)
+      if (k.node == null ? box.conflicts.contains(k) : _isThere(k.node!, box.id, boxes, on)) k,
+  ];
+}
+
+// The records of [box] and those inside them, at any depth, each entry once.
+// Only its own while one of them does not read here.
+Set<BoxConflict> _everyRecord(BoxRecord box) {
+  final all = <BoxConflict>{};
+  final deep = conflictsAllReadable(box);
+  void add(BoxConflict k) {
+    if (all.add(k) && deep) k.inner.forEach(add);
+  }
+
+  box.conflicts.forEach(add);
+  return all;
+}
+
+/// What the page [disk] must still hold of [box], a box of a conflict copy
+/// merged into it before, once the user settled the records [settled] since
+/// (0120): the box to require of the page, and to merge into it again when it
+/// is not held; null when nothing is left of it.
+///
+/// The settled versions are taken out of [box] at any depth, as settling does,
+/// so what they recorded themselves is still required. When [box] is itself a
+/// settled version, or [disk] records it as another version, the result is the
+/// box [disk] has, with the records that are still open and that it lacks: a
+/// merge then adds those, and never the settled version. While an entry on
+/// [box] can't be read here, only the entries settled as written go.
+BoxRecord? withoutSettledRecords(BoxRecord box, Iterable<BoxConflict> settled, NotedPage disk) {
+  if (!conflictsAllReadable(box)) return withoutConflictRecords(box, {for (final k in settled) k.raw.text});
+  final id = box.id;
+  final gone = settled.toList();
+  final own = box.conflicts;
+  final records = _withoutVersions([
+    for (final k in own)
+      if (k.node != null || !gone.contains(k)) k,
+  ], gone, id);
+  final same = records.length == own.length && own.indexed.every((e) => records[e.$1] == e.$2);
+  // Spliced, as settling does, so the version reads as the page records it.
+  final rest = same
+      ? box
+      : readNode(_withInner(BoxConflict.other(node: box.toRaw(), at: 0), records).node!, fallbackId: id) as BoxRecord;
+  final isSettled = _isThere(box.toRaw(), id, const [], gone);
+  final on = disk.node(id);
+  if (on is! BoxRecord) {
+    if (!isSettled || records.isEmpty) return isSettled ? null : rest;
+    // No box to record them on: the first version is the box, the others on it.
+    final first = records.indexWhere((k) => _otherOf(k, id) != null);
+    if (first < 0) return rest;
+    return _otherAs(records[first], id)!.withConflicts([
+      ...{...records[first].inner, ...records.take(first), ...records.skip(first + 1)},
+    ]);
+  }
+  if (!isSettled && (sameBoxVersion(box, on) || !_isThere(box.toRaw(), id, const [], on.conflicts))) return rest;
+  final has = _everyRecord(on), lacks = <BoxConflict>[];
+  void require(BoxConflict k) {
+    if (_isThere(k.node!, id, disk.nodes, [...has, ...lacks])) {
+      for (final i in k.inner) {
+        if (i.node != null) require(i);
+      }
+    } else {
+      lacks.add(k);
+    }
+  }
+
+  for (final k in records) {
+    if (k.node != null) {
+      require(k);
+    } else if (!on.conflicts.any((x) => x.deleted && x.node == null)) {
+      lacks.add(k);
+    }
+  }
+  // A landed marker of the version still required is required with it.
+  final landed = isSettled || on.landed != null ? null : box.landed;
+  if (lacks.isEmpty && landed == null) return null;
+  final asked = on.withConflicts(lacks);
+  return landed == null ? asked : asked.withLanded(landed);
 }
 
 // The entry [k] with [inner] as the records of the version it holds.
