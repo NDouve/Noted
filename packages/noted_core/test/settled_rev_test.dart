@@ -188,6 +188,16 @@ void main() {
         }
       }
     });
+
+    test('merged with a new layout, neither side having changed the content', () {
+      final base = para(['0'], rev: 'r0', at: 1);
+      final sealed = _sealed(base.withLayoutRestored(null, rev: 's', baseRev: 'r0'));
+      final moved = base.withLayoutChange(RawJson.parse('{"col":0,"span":4,"order":"a"}'), newRev: 'l');
+      for (final (m, t) in [(sealed, moved), (moved, sealed)]) {
+        final r = boxOf(mergePage(pageOf([base]), pageOf([m]), pageOf([t]), CodecRegistry(), theirsTime: 9).page);
+        intact(r, sealed);
+      }
+    });
   });
 
   group('the same content under two revisions is one version', () {
