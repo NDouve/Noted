@@ -131,6 +131,17 @@ void main() {
       }
     });
 
+    testWidgets('shows a symbol at the edge of the plan\'s bounds', (t) async {
+      for (final (x, y) in [(PlanLimits.coordinate, 0), (0, -PlanLimits.coordinate)]) {
+        final data = planOf(symbols: [symbol('s', 'chair', 'furniture', x, y)]);
+        await pumpPicture(t, data);
+        final frame = _frame(t), view = Offset.zero & frame.viewport.size;
+        final drawn = frame.drawnRect(frame.shapes.single);
+        expect(view.expandToInclude(drawn), view, reason: '$drawn');
+        expect(drawn.shortestSide, greaterThan(10));
+      }
+    });
+
     testWidgets('has a pin as its mark, and asks nobody for the page', (t) async {
       final pages = PlanPages();
       await pumpPicture(t, _room(pins: [pin('p', 1, 1)]));

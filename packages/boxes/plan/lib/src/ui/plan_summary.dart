@@ -85,30 +85,36 @@ List<PlanStatus> planStatus(
 /// The most rooms a summary names.
 const int _mostNamed = 10;
 
-/// What assistive technology says for the whole drawing.
+/// What assistive technology says for the whole drawing: as the drawing, it
+/// leaves out what is on a hidden layer.
 String planSummary(PlanData data) {
   if (isPlanEmpty(data)) return 'Floor plan, empty';
   final analysis = data.analysis;
-  final doors = data.openings.where((opening) => opening.kind == OpeningKind.door).length;
-  final windows = data.openings.length - doors;
+  List<T> shown<T extends UsableItem>(List<T> items) => [
+    for (final item in items)
+      if (data.layer(item.layer).visible) item,
+  ];
+  final openings = shown(data.openings), named = shown(data.rooms);
+  final doors = openings.where((opening) => opening.kind == OpeningKind.door).length;
+  final windows = openings.length - doors;
   final counts = [
     for (final (count, word) in [
-      (data.walls.length, 'wall'),
+      (shown(data.walls).length, 'wall'),
       (doors, 'door'),
       (windows, 'window'),
-      (data.symbols.length, 'symbol'),
-      (data.pins.length, 'pin'),
+      (shown(data.symbols).length, 'symbol'),
+      (shown(data.pins).length, 'pin'),
     ])
       if (count > 0) _count(count, word),
   ];
   final rooms = [
-    for (final room in data.rooms.take(_mostNamed))
+    for (final room in named.take(_mostNamed))
       '${roomName(room)}${switch (analysis.faceOfRoom[room.id]) {
         PlanFace(:final area?) => ', centerline area ${data.labels.area(area)}',
         PlanFace() => ', no area',
         null => analysis.isChecked ? ', not in a closed room' : '',
       }}',
-    if (data.rooms.length > _mostNamed) '${groupedCount(data.rooms.length - _mostNamed)} more rooms',
+    if (named.length > _mostNamed) '${groupedCount(named.length - _mostNamed)} more rooms',
   ];
   return [
     'Floor plan, ${data.scaled ? data.units.name : 'unscaled'}',

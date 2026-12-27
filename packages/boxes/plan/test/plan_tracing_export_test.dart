@@ -110,6 +110,28 @@ void main() {
       expect((drawn[0]!.debugDisposed, module.exported.length, images.alive.length), (true, 0, 0));
     });
 
+    for (final (name, change) in <(String, void Function())>[
+      ('is there', () {}),
+      ('went', () => store.folder.clear()),
+      ('was damaged', () => store.folder[fileNameOf(bytes)] = Uint8List(bytes.length)),
+    ]) {
+      test('checks its own file, which $name, before it shares the picture of another', () async {
+        final data = _plan(tracingOf(bytes)), gate = Completer<Uint8List?>(), isDrawing = Completer<void>();
+        final first = export(data, () {
+          isDrawing.complete();
+          return gate.future;
+        });
+        await isDrawing.future;
+        final made = images.made, held = module.exported[data.image!]!;
+        change();
+        expect(await notice(data), name == 'is there' ? null : 'The tracing image isn\'t there.');
+        expect((images.made, held.debugDisposed), (made, false), reason: 'it is decoded once, and still the first\'s');
+        gate.complete(png);
+        expect((await first)!.notice, isNull);
+        expect((held.debugDisposed, module.exported.length, images.alive.length), (true, 0, 0));
+      });
+    }
+
     test('of an image that isn\'t there, or can\'t be shown, says so', () async {
       const words = 'The tracing image isn\'t there.';
       expect(await notice(_plan(tracingOf(bytes)), files: false), words);
@@ -126,6 +148,16 @@ void main() {
       );
       expect(images.alive, isEmpty);
     });
+
+    for (final (name, now) in [('went', null), ('was damaged', Uint8List(bytes.length))]) {
+      test('of an image whose file $name says so, with its copy in the cache', () async {
+        expect(await notice(_plan(tracingOf(bytes))), isNull);
+        store.folder.clear();
+        if (now != null) store.folder[fileNameOf(bytes)] = now;
+        expect(await notice(_plan(tracingOf(bytes))), 'The tracing image isn\'t there.');
+        expect(images.alive, isEmpty);
+      });
+    }
 
     test('logs no file name when the copy can\'t be cached', () async {
       final logged = <String>[], print = debugPrint;
