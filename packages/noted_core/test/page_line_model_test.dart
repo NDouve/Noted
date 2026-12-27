@@ -100,6 +100,13 @@ class _Run {
     }
   }
 
+  // The text the devices still hold in their lines.
+  Set<String> held() => {
+    for (final d in devices)
+      for (final x in (((d.line.toJson()?['boxes'] as Map?)?['b'] as Map?)?['past'] as List?) ?? const [])
+        if ((x as Map)['node'] case final String node) ...linesOf(readNode(RawJson.parse(node), fallbackId: '') as BoxRecord),
+  };
+
   // The text lost at the end, or null when the devices never came to rest.
   Set<String>? run() {
     final first = pageOf([para(['a'], type: setup.type, rev: 'v0', at: clock * minute)]);
@@ -191,21 +198,25 @@ void main() {
           final setup = (
             devices: devices, putBack: putBack, closed: closed, settles: settles, twice: twice, skew: skew, type: type, //
           );
-          var lost = 0, before = 0;
+          var lost = 0, before = 0, untraced = 0;
           for (var seed = 0; seed < _seeds; seed++) {
             final run = _Run(seed, setup, lines: true);
             final gone = run.run();
             expect(gone, isNotNull, reason: 'seed $seed never came to rest:\n${run.log.join('\n')}');
             expect(run.lostHere, isEmpty, reason: 'seed $seed:\n${run.log.join('\n')}');
             if (gone!.isNotEmpty) lost++;
+            if (gone.difference(run.held()).isNotEmpty) untraced++;
             if (_Run(seed, setup, lines: false).run()?.isNotEmpty ?? true) before++;
           }
           // Files that overwrite each other lose text either way (a cloud that
           // keeps the last), but in fewer runs than before.
           printOnFailure('runs that lost text: $lost, before $before');
           expect(lost, lessThan(before));
+          // Without a trace: in no line either. Only counted: a version recorded in a
+          // box doesn't join the line when a file without the record is taken, so
+          // it goes as it does today.
           // ignore: avoid_print
-          if (const bool.fromEnvironment('LINE_COUNTS')) print('$name $type $twice: $lost of $_seeds, before $before');
+          if (const bool.fromEnvironment('LINE_COUNTS')) print('$name $type $twice: $lost of $_seeds, before $before, without a trace $untraced');
         });
       }
     }
