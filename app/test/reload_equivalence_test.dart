@@ -419,7 +419,7 @@ import '../../packages/boxes/encrypted/test/support.dart'
 import '../../packages/noted_sync/test/helpers.dart' show FakeClock;
 import 'support/android_publish.dart';
 import 'support/binder_seams.dart';
-import 'support/real_io.dart' show realIoScale, realIoUntil;
+import 'support/real_io.dart' show Polled, realIoScale, realIoUntil;
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
@@ -5823,8 +5823,9 @@ extension _XSteps on _Run {
 
   Future<void> _xUntil(bool Function() ok, String what, {int ms = 6000}) async {
     final end = DateTime.now().add(Duration(milliseconds: ms));
-    while (!ok()) {
-      if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
+    final asked = Polled(ok);
+    while (!asked.holds()) {
+      if (DateTime.now().isAfter(end)) fail('timed out waiting for $what${asked.lastError}');
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
   }

@@ -336,10 +336,19 @@ void main() {
     final nb = await takenBack((nb) => nb.current!.page);
     io.hung = true; // nothing says that a file may go
     final disk = io.disk = _Disk(w.rec, hangCopies: true);
+    // The time at which they are in recovery, not the one at which the flush
+    // returns: that waits for a look at the folder as well when the second keep (of
+    // a slow save) asks only after the first has written them, and ends the look by
+    // waiting when it asks before. A real disk decides which.
+    Duration? keptAt;
+    void look(Duration _) => keptAt ??= holds('typed words') ? clock.now : null;
+    clock.onMove = look;
     await nb.flush();
+    look(clock.now);
+    clock.onMove = null;
     expect(disk.hung, 1, reason: 'one copy is tried');
-    expect(holds('typed words'), isTrue);
-    expect(clock.now, lessThan(const Duration(seconds: 5)));
+    expect(keptAt, isNotNull, reason: 'the edits are kept');
+    expect(keptAt, lessThan(const Duration(seconds: 5)));
     // Later edits are kept meanwhile.
     nb.current!.insertBox(words('typed more'));
     await nb.flush();
@@ -1129,7 +1138,7 @@ class _DiskFile extends TracingFile {
     if (_disk.hangCopies && copy) {
       _disk.hung++;
       _real.writeAsStringSync(contents.substring(0, contents.length ~/ 2));
-      _io.clock.pass(const Duration(seconds: 3));
+      _io.clock.pass(const Duration(seconds: 6));
       await _disk.release.future;
     }
     await _real.writeAsString(contents, mode: mode, encoding: encoding, flush: flush);

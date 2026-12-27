@@ -12,6 +12,7 @@ import 'package:noted/src/recovery_lock.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'notebook_folder.dart';
+import 'real_io.dart';
 
 /// A page store whose publishes can be made to fail or to hang, as a locked
 /// file or a dead drive would (R-1 v5 tests).
@@ -200,16 +201,18 @@ class TroubleWorld {
   }
 }
 
-/// Waits until [done] holds, for up to [within].
+/// Waits until [done] holds, for up to [within]. It may read a file that is being
+/// replaced ([Polled]).
 Future<void> until(
   bool Function() done, {
   Duration within = const Duration(seconds: 10),
   String? what,
 }) async {
   final end = DateTime.now().add(within);
-  while (!done()) {
+  final asked = Polled(done);
+  while (!asked.holds()) {
     if (DateTime.now().isAfter(end)) {
-      throw StateError('timed out waiting for ${what ?? 'a condition'}');
+      throw StateError('timed out waiting for ${what ?? 'a condition'}${asked.lastError}');
     }
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
