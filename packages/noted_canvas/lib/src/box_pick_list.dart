@@ -38,13 +38,15 @@ const int pickRowWords = 60;
 
 /// The row text for [node]: `<Type> · <first words>`. The words are the
 /// node's saved snapshot text (a foreign node's `text`) folded to one line,
-/// never the box's data. An encrypted box shows its type only (invariant 3).
+/// never the box's data. An encrypted box shows its type only (invariant 3), and
+/// any box without [words].
 /// [typeName] gives a known box type's name; [known] says whether a module
 /// is registered for the node's type.
 String pickRowLabel(
   CanvasNode node, {
   required String? Function(String typeId) typeName,
   required bool known,
+  bool words = true,
 }) {
   final String type;
   final String? text;
@@ -57,9 +59,10 @@ String pickRowLabel(
       type = 'Not a Noted box';
       text = node.text;
   }
-  var words = (text ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
-  if (words.length > pickRowWords) words = '${words.substring(0, pickRowWords).trimRight()}…';
-  return words.isEmpty ? type : '$type · $words';
+  if (!words) return type;
+  var line = (text ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (line.length > pickRowWords) line = '${line.substring(0, pickRowWords).trimRight()}…';
+  return line.isEmpty ? type : '$type · $line';
 }
 
 /// What the pick list returns: the box chosen, and with [more] that its

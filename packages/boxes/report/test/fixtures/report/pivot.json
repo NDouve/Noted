@@ -1,0 +1,32 @@
+[
+  {
+    "day": "2024-02-28",
+    "zone": "A",
+    "category": "lighting",
+    "kwh": 1
+  },
+  {
+    "day": "2024-02-28",
+    "zone": "B",
+    "category": "heating",
+    "kwh": 4
+  },
+  {
+    "day": "2024-02-29",
+    "zone": "A",
+    "category": "lighting",
+    "kwh": 2
+  },
+  {
+    "day": "2024-02-29",
+    "zone": "B",
+    "category": "heating",
+    "kwh": 5
+  },
+  {
+    "day": "2024-02-29",
+    "zone": "A",
+    "category": "heating",
+    "kwh": 3
+  }
+]

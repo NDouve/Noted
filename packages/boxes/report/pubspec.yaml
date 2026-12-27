@@ -1,0 +1,28 @@
+name: noted_box_report
+description: "The Visual and Slicer box modules for Noted: charts and filters over tables, and their query engine."
+publish_to: none
+version: 0.1.0
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  noted_core:
+    path: ../../noted_core
+  noted_canvas:
+    path: ../../noted_canvas
+  noted_box_attachments:
+    path: ../attachments
+  noted_box_sheet:
+    path: ../sheet
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

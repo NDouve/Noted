@@ -296,7 +296,13 @@ void main() {
         if (f.path.endsWith('.dart') && f.path.replaceAll('\\', '/').contains('/lib/')) f.path,
     ];
     // Box types with a codec that the server deliberately doesn't render.
-    const unrendered = {'noted.template.sticky-label', 'noted.model', 'noted.collection'};
+    const unrendered = {
+      'noted.template.sticky-label',
+      'noted.visual',
+      'noted.slicer',
+      'noted.collection',
+      'noted.model',
+    };
 
     /// type id -> data version, for every codec class in [codecFiles].
     Map<String, int> moduleVersions() {

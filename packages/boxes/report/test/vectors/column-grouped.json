@@ -1,0 +1,2007 @@
+[
+  {
+    "id": "column-grouped-001",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 6.0
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 2.0
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 8.0
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": 6.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          8.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-002",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 0.0
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": null
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 8.0
+        },
+        {
+          "dimension": "C",
+          "series": "Y",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0.0,
+          8.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "column-grouped-003",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": -8.0
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": -2.0
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": -4.0
+        },
+        {
+          "dimension": "C",
+          "series": "X",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -8.0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-004",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 3.0
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 2.0
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 8.0
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": 6.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          8.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-005",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 0.0
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": null
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 4.0
+        },
+        {
+          "dimension": "C",
+          "series": "Y",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0.0,
+          4.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "column-grouped-006",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": -8.0
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": -2.0
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": -4.0
+        },
+        {
+          "dimension": "C",
+          "series": "X",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -8.0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-007",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 2
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-008",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 1
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 0
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 2
+        },
+        {
+          "dimension": "C",
+          "series": "Y",
+          "m": 0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-009",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 1
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": 1
+        },
+        {
+          "dimension": "C",
+          "series": "X",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-010",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 2
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-011",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 1
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 0
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 1
+        },
+        {
+          "dimension": "C",
+          "series": "Y",
+          "m": 0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-012",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 1
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 1
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": 1
+        },
+        {
+          "dimension": "C",
+          "series": "X",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-013",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 2
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 8
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": 6
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          8
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-014",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 0
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": null
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 4
+        },
+        {
+          "dimension": "C",
+          "series": "Y",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          4
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "column-grouped-015",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": -8
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 5
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": -2
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": -4
+        },
+        {
+          "dimension": "C",
+          "series": "X",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -8,
+          5
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-016",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 4
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 8
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": 6
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          8
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-017",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 0
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": null
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 4
+        },
+        {
+          "dimension": "C",
+          "series": "Y",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          4
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "column-grouped-018",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": -8
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 5
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": -2
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": -4
+        },
+        {
+          "dimension": "C",
+          "series": "X",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -8,
+          5
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-019",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 3.0
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 2
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 8
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": 6
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          8
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "column-grouped-020",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 0
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": null
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": 4.0
+        },
+        {
+          "dimension": "C",
+          "series": "Y",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          0,
+          4.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "column-grouped-021",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ],
+      "dimension": "g",
+      "series": "s",
+      "mode": "grouped"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": -8
+        },
+        {
+          "dimension": "A",
+          "series": "Y",
+          "m": 5
+        },
+        {
+          "dimension": "B",
+          "series": "X",
+          "m": -2
+        },
+        {
+          "dimension": "B",
+          "series": "Y",
+          "m": -4
+        },
+        {
+          "dimension": "C",
+          "series": "X",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C"
+        ],
+        "value": [
+          -8,
+          5
+        ]
+      },
+      "notes": []
+    }
+  }
+]

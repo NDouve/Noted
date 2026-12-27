@@ -1,0 +1,3670 @@
+[
+  {
+    "id": "filters-ranking-001",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "",
+          "m": null
+        },
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        },
+        {
+          "dimension": "C",
+          "m": 1.0
+        },
+        {
+          "dimension": null,
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "",
+          "A",
+          "B",
+          "C",
+          null
+        ],
+        "value": [
+          0.0,
+          5.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-002",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate",
+        "top-n-ties"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-003",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-004",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "A",
+          "B"
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-005",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "A",
+          "B"
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": [
+        "top-n-ties"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-006",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "A",
+          "B"
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-007",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "dropdown",
+        "field": "s",
+        "values": [
+          "X"
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        },
+        {
+          "dimension": null,
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          null
+        ],
+        "value": [
+          0.0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-008",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "dropdown",
+        "field": "s",
+        "values": [
+          "X"
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-009",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "dropdown",
+        "field": "s",
+        "values": [
+          "X"
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-010",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          null
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": null,
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          null
+        ],
+        "value": [
+          0.0,
+          0.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-011",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          null
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": null,
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          null
+        ],
+        "value": [
+          0.0,
+          0.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-012",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          null
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": null,
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          null
+        ],
+        "value": [
+          0.0,
+          0.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-013",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          ""
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          ""
+        ],
+        "value": null
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-014",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          ""
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-015",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          ""
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-016",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": []
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "",
+          "m": null
+        },
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        },
+        {
+          "dimension": "C",
+          "m": 1.0
+        },
+        {
+          "dimension": null,
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "",
+          "A",
+          "B",
+          "C",
+          null
+        ],
+        "value": [
+          0.0,
+          5.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-017",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": []
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate",
+        "top-n-ties"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-018",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": []
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-019",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "mode": "none"
+      }
+    ],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-020",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "mode": "none"
+      }
+    ],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-021",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "mode": "none"
+      }
+    ],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-022",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "numericRange",
+        "field": "v",
+        "min": 2,
+        "max": 5
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-023",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "numericRange",
+        "field": "v",
+        "min": 2,
+        "max": 5
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": [
+        "top-n-ties"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-024",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "numericRange",
+        "field": "v",
+        "min": 2,
+        "max": 5
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-025",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "numericRange",
+        "field": "v",
+        "min": null,
+        "max": 0
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": null,
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          null
+        ],
+        "value": [
+          0.0,
+          0.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-026",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "numericRange",
+        "field": "v",
+        "min": null,
+        "max": 0
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": null,
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          null
+        ],
+        "value": [
+          0.0,
+          0.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-027",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "numericRange",
+        "field": "v",
+        "min": null,
+        "max": 0
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": null,
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          null
+        ],
+        "value": [
+          0.0,
+          0.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-028",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "dateRange",
+        "field": "d",
+        "min": "2024-02-29",
+        "max": "2024-03-01"
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 3.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-029",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "dateRange",
+        "field": "d",
+        "min": "2024-02-29",
+        "max": "2024-03-01"
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-030",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "dateRange",
+        "field": "d",
+        "min": "2024-02-29",
+        "max": "2024-03-01"
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 3.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-031",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "kind": "dropdown",
+        "field": "s",
+        "values": [
+          "Y"
+        ]
+      },
+      {
+        "kind": "numericRange",
+        "field": "v",
+        "min": 3,
+        "max": 3
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": [
+          0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-032",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "kind": "dropdown",
+        "field": "s",
+        "values": [
+          "Y"
+        ]
+      },
+      {
+        "kind": "numericRange",
+        "field": "v",
+        "min": 3,
+        "max": 3
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": [
+          0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-033",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "kind": "dropdown",
+        "field": "s",
+        "values": [
+          "Y"
+        ]
+      },
+      {
+        "kind": "numericRange",
+        "field": "v",
+        "min": 3,
+        "max": 3
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": [
+          0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "filters-ranking-034",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "A"
+        ]
+      },
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "B"
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-035",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "A"
+        ]
+      },
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "B"
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-036",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "A"
+        ]
+      },
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "B"
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-037",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "Z"
+        ],
+        "compatible": false
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "",
+          "m": null
+        },
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        },
+        {
+          "dimension": "C",
+          "m": 1.0
+        },
+        {
+          "dimension": null,
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "",
+          "A",
+          "B",
+          "C",
+          null
+        ],
+        "value": [
+          0.0,
+          5.0
+        ]
+      },
+      "notes": [
+        "incompatible-slicer",
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-038",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 1,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "Z"
+        ],
+        "compatible": false
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": [
+        "incompatible-slicer",
+        "missing-aggregate",
+        "top-n-ties"
+      ]
+    }
+  },
+  {
+    "id": "filters-ranking-039",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "topN": {
+        "n": 2,
+        "measure": "m"
+      }
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "Z"
+        ],
+        "compatible": false
+      }
+    ],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          0,
+          5.0
+        ]
+      },
+      "notes": [
+        "incompatible-slicer",
+        "missing-aggregate"
+      ]
+    }
+  }
+]

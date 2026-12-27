@@ -1,0 +1,1339 @@
+[
+  {
+    "id": "kpi-001",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 22.0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-002",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 8.0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-003",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": -6.0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-004",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 4.4
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-005",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 2.6666666666666665
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-006",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "average"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": -1.2
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-007",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 5
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-008",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 3
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-009",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 5
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-010",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 4
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-011",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 2
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-012",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "distinctCount"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 5
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-013",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 2
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-014",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-015",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "min"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": -8
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-016",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 8
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-017",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 4
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-018",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "max"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 5
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-019",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "w": 5
+        },
+        {
+          "g": "A",
+          "s": "X",
+          "v": 4,
+          "w": 8
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 2,
+          "w": 1
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 8,
+          "w": 2
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": 6,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 4
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-020",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 1
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": null,
+          "w": null
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 4,
+          "w": 2
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 4
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "kpi-021",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": -8,
+          "w": -3
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 5,
+          "w": 4
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": -2,
+          "w": 0
+        },
+        {
+          "g": "B",
+          "s": "Y",
+          "v": -4,
+          "w": -1
+        },
+        {
+          "g": "C",
+          "s": "X",
+          "v": 3,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "median"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": -2
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  }
+]

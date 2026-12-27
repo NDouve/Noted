@@ -1,0 +1,1591 @@
+[
+  {
+    "id": "edge-001",
+    "source": {
+      "rows": [],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "bar",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "edge-002",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "bar",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": [
+          0.0,
+          0.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "edge-003",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": null,
+          "w": null
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "bar",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": null
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "edge-004",
+    "source": {
+      "rows": [],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "edge-005",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": [
+          0.0,
+          0.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "edge-006",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": null,
+          "w": null
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": null
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "edge-007",
+    "source": {
+      "rows": [],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "edge-008",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": [
+          0.0,
+          0.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "edge-009",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": null,
+          "w": null
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": null
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "edge-010",
+    "source": {
+      "rows": [],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "edge-011",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": [
+          0.0,
+          0.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "edge-012",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": null,
+          "w": null
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": null
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "edge-013",
+    "source": {
+      "rows": [],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "pie",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "empty-result",
+        "zero-pie-total"
+      ]
+    }
+  },
+  {
+    "id": "edge-014",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "pie",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "zero-pie-total"
+      ]
+    }
+  },
+  {
+    "id": "edge-015",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": null,
+          "w": null
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "pie",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": null
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "missing-aggregate",
+        "zero-pie-total"
+      ]
+    }
+  },
+  {
+    "id": "edge-016",
+    "source": {
+      "rows": [],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "empty-result",
+        "zero-pie-total"
+      ]
+    }
+  },
+  {
+    "id": "edge-017",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "zero-pie-total"
+      ]
+    }
+  },
+  {
+    "id": "edge-018",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": null,
+          "w": null
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": null
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "missing-aggregate",
+        "zero-pie-total"
+      ]
+    }
+  },
+  {
+    "id": "edge-019",
+    "source": {
+      "rows": [],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": null
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "empty-result",
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "edge-020",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": 0.0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "edge-021",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": null,
+          "w": null
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "m": null
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "edge-022",
+    "source": {
+      "rows": [],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "table",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "edge-023",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "table",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "edge-024",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": null,
+          "w": null
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "table",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": null
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "edge-025",
+    "source": {
+      "rows": [],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "matrix",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g",
+      "series": "s"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "edge-026",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "matrix",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g",
+      "series": "s"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": 0.0
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "edge-027",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": null,
+          "w": null
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "matrix",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g",
+      "series": "s"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "series": "X",
+          "m": null
+        }
+      ],
+      "axis": {},
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "edge-028",
+    "source": {
+      "rows": [],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "dimension": [],
+        "value": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "edge-029",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 0,
+          "w": 2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 0.0,
+          "m2": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": [
+          0.0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "edge-030",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": null,
+          "w": null
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": null,
+          "m2": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A"
+        ],
+        "value": null
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "edge-031",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "v": "x"
+        },
+        {
+          "g": "A",
+          "v": ""
+        },
+        {
+          "g": "A",
+          "v": null
+        },
+        {
+          "g": "A",
+          "v": "x"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "v": "text"
+      }
+    },
+    "visual": {
+      "kind": "table",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "count"
+        },
+        {
+          "id": "m2",
+          "field": "v",
+          "aggregation": "distinctCount"
+        },
+        {
+          "id": "m3",
+          "field": "*",
+          "aggregation": "count"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 3,
+          "m2": 2,
+          "m3": 4
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  },
+  {
+    "id": "edge-032",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "s": "X",
+          "v": 2,
+          "d": "2024-02-28"
+        },
+        {
+          "g": "A",
+          "s": "Y",
+          "v": 3,
+          "d": "2024-02-29"
+        },
+        {
+          "g": "B",
+          "s": "X",
+          "v": 5,
+          "d": "2024-03-01"
+        },
+        {
+          "g": "C",
+          "s": "Y",
+          "v": 1,
+          "d": "2024-04-01"
+        },
+        {
+          "g": null,
+          "s": "X",
+          "v": 0,
+          "d": "2024-04-02"
+        },
+        {
+          "g": "",
+          "s": "Y",
+          "v": null,
+          "d": "2024-04-03"
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "sort": {
+        "by": "measure",
+        "measure": "m",
+        "direction": "desc"
+      }
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 5.0
+        },
+        {
+          "dimension": "B",
+          "m": 5.0
+        },
+        {
+          "dimension": "C",
+          "m": 1.0
+        },
+        {
+          "dimension": null,
+          "m": 0.0
+        },
+        {
+          "dimension": "",
+          "m": null
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B",
+          "C",
+          null,
+          ""
+        ],
+        "value": [
+          0.0,
+          5.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "edge-033",
+    "source": {
+      "rows": [
+        {
+          "g": "A",
+          "v": 2,
+          "w": 100
+        },
+        {
+          "g": "B",
+          "v": -3,
+          "w": 200
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "combo",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "sum"
+        }
+      ],
+      "marks": [
+        "column",
+        "line"
+      ],
+      "secondaryAxis": "m2"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "A",
+          "m": 2,
+          "m2": 100
+        },
+        {
+          "dimension": "B",
+          "m": -3,
+          "m2": 200
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "A",
+          "B"
+        ],
+        "value": [
+          -3,
+          2
+        ],
+        "value2": [
+          100,
+          200
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "edge-034",
+    "source": {
+      "rows": [
+        {
+          "g": "B",
+          "v": 2
+        },
+        {
+          "g": "A",
+          "v": null
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "table",
+      "columns": [
+        "g",
+        "v"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "g": "B",
+          "v": 2
+        },
+        {
+          "g": "A",
+          "v": null
+        }
+      ],
+      "axis": {},
+      "notes": []
+    }
+  }
+]

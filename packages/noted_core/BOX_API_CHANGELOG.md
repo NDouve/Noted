@@ -8,6 +8,13 @@ version.
 
 Versions are listed newest first.
 
+## 0.34 — 2026-12-25
+- `PageBoxes` in noted_canvas (lane reports, task 1b): a module reads the other boxes of its page through `CanvasController.boxes`, and in an export through the optional `ExportContext.page`. `boxes[id]` (null when the page has no such box) and `ofType(typeId)` give a `PageBox` with `id`, `typeId`, `title` (the text of the list of boxes under a point; a box that isn't `live` its type only), `state` and `data`. It can't write a box.
+- `PageBoxState`: `live`, `gone`, `encrypted`, `notAllowed` (the page or its binder disallows the type; it wins over `off`), `off` (switched off on this device) and `unreadable` (unknown type, newer version, bad data). Only a `live` box is decoded, once per change however many read it, and a commit hands over the module's own object. A reader never changes that object.
+- `PageBoxes.changes` tells of every change of the page, content commits included, in a microtask after it: at most once per microtask turn, never during a build. A frame can have several, so a reader coalesces its own work per frame. `CanvasController` still doesn't notify on a content commit.
+- `PageBoxes.localRevision` goes up with every change made on this device, never with a page taken in from outside, a measured height or a reflow.
+- Additive: new members of host classes and an optional parameter, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.33 module must be rebuilt for 0.34. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
 ## 0.33 — 2026-12-25
 - `BoxCodec.snapshotPicture(D data)` (lane model, default null): the picture snapshot 0035 allows, PNG bytes shown where the box can't run, with `snapshotText` as its description. `createBox` and `commitBox` ask for it on every content write and store it as `noted.picture`, base64, beside `noted.data` under the same `rev`; a write without one removes the key. More than 64 KiB (`boxPictureMaxBytes`), a side over 1,024 px (`boxPictureMaxSide`), an animated PNG, bytes that aren't a PNG (`isBoxPicture`) or a throw count as null.
 - `BoxRecord.picture` (the stored base64 text) and `rawPicture`, `boxPictureText`, `decodeBoxPicture` and `encodeBoxPicture`; `BoxRecord.create` and `withContent` gain the optional `picture`, the value as stored.

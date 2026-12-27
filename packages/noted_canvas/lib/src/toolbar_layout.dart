@@ -283,6 +283,12 @@ const ToolbarLayout _insertTools = [
     'noted.plan.insert',
     'noted.map.insert',
     'noted.model.insert',
+    'noted.visual.insert',
+    // Acts on the selected chart.
+    'noted.visual.setup',
+    'noted.slicer.insert',
+    // Acts on the chart filter that is worked in.
+    'noted.slicer.clear',
     'noted.collection.insert',
     'noted.ai.insertDecisionLog',
     'noted.steward.insert',
@@ -325,6 +331,8 @@ const List<String> insertBoxTools = [
   'noted.plan.insert',
   'noted.map.insert',
   'noted.model.insert',
+  'noted.visual.insert',
+  'noted.slicer.insert',
   'noted.collection.insert',
   'noted.ai.insertDecisionLog',
   'noted.encrypted.insert',
@@ -418,6 +426,17 @@ const ToolbarLayout modelTools = [
   ['noted.model.addFile', 'noted.model.units', 'noted.model.panel'],
 ];
 
+/// The command that acts on the selected Visual box, for its context menu.
+const ToolbarLayout visualTools = [
+  ['noted.visual.setup'],
+];
+
+/// The command that acts on the Slicer box that is worked in, for its context
+/// menu.
+const ToolbarLayout slicerTools = [
+  ['noted.slicer.clear'],
+];
+
 /// The commands that act on the active Collection box: in the toolbar while
 /// there is one, and in its context menu. The others of its commands are in the
 /// menus of the box: a field's in its heading's, a view's in its tab's, and all
@@ -446,7 +465,13 @@ const ToolbarLayout collectionTools = [
 /// The commands that act on the box being worked in, for its context menu. A
 /// box gets those of its own type (their ids start with the type's), while any
 /// of them is on.
-const ToolbarLayout boxTools = [...sheetTools, ...planItemTools, ...collectionTools];
+const ToolbarLayout boxTools = [
+  ...sheetTools,
+  ...planItemTools,
+  ...visualTools,
+  ...slicerTools,
+  ...collectionTools,
+];
 
 /// The layering commands (the selected box), for the Draw tab (OneNote keeps
 /// Arrange there) and the Contextual bar.
@@ -458,9 +483,9 @@ const List<String> _layeringTools = [
 ];
 
 /// Tabs (OneNote-style): Home, Insert, Draw and View, Sheet while a Sheet box
-/// is active, Plan, Map or Model while such a box is edited, and Collection
-/// while a Collection box is active, with Undo and Redo left of the tabs and
-/// Search all pages at the right, always visible.
+/// is active, Plan, Map or Model while such a box is edited, and
+/// Collection while a Collection box is active, with Undo and Redo left of the
+/// tabs and Search all pages at the right, always visible.
 const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
   leading: [_undoRedo],
   tabs: [
@@ -499,9 +524,8 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
 /// Search, Fit all, the zoom level and the page background; between them
 /// the pen's colors and widths while the pen is active, the text tools
 /// while the caret is in a note, the sheet tools while a Sheet box is active,
-/// the plan tools while a Plan box is edited, the map tools while a Map box
-/// is, the collection tools while a Collection box is active, and the insert
-/// tools otherwise.
+/// the plan, map or model tools while such a box is edited, the collection
+/// tools while a Collection box is active, and the insert tools otherwise.
 const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
   leading: [_tools, _undoRedo],
   sections: [

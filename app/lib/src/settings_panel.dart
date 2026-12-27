@@ -61,6 +61,8 @@ String boxTypeName(String typeId) => switch (typeId) {
   'noted.map' => 'Maps',
   'noted.model' => '3D models',
   'noted.collection' => 'Collections',
+  'noted.visual' => 'Charts',
+  'noted.slicer' => 'Chart filters',
   'noted.encrypted' => 'Encrypted boxes',
   stewardBoxTypeId => 'Steward boxes',
   stewardInboxTypeId => 'Steward inbox boxes',
@@ -79,6 +81,10 @@ String? boxTypeNote(String typeId) => switch (typeId) {
   'noted.model' => 'Search finds only the first 50 part names of a model.',
   // Its snapshot stops at a size (collection_snapshot.dart).
   'noted.collection' => 'Search finds only the first part of a large collection.',
+  // Its snapshot has no more (visual_snapshot.dart).
+  'noted.visual' => 'Search finds the title of a chart, the name of its source and its first 20 rows.',
+  // Its snapshot's words (slicer_data.dart).
+  'noted.slicer' => 'Search finds a chart filter by "chart filter", its title, its field and what is picked.',
   _ => null,
 };
 
@@ -98,6 +104,8 @@ String? boxTypeSingularName(String typeId) => switch (typeId) {
   'noted.map' => 'Map',
   'noted.model' => '3D model',
   'noted.collection' => 'Collection',
+  'noted.visual' => 'Chart',
+  'noted.slicer' => 'Chart filter',
   'noted.encrypted' => 'Encrypted box',
   _ => null,
 };

@@ -1053,6 +1053,7 @@ class PageCanvasState extends State<PageCanvas>
     _c.addListener(_changed);
     _c.placeInserted = _placeInserted;
     _c.areaShower = _showArea;
+    _c.boxes.typeName = widget.boxTypeName;
     _tools.addListener(_toolChanged);
     FocusManager.instance.addListener(_focusMoved);
     _lastSelected = _c.selectedId;
@@ -1119,6 +1120,7 @@ class PageCanvasState extends State<PageCanvas>
   @override
   void didUpdateWidget(PageCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _c.boxes.typeName = widget.boxTypeName;
     if (oldWidget.controller != widget.controller || (widget.readOnly && !oldWidget.readOnly)) {
       _issuesClose.value = true;
       _pickClose.value = true;

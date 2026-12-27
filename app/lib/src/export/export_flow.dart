@@ -337,6 +337,7 @@ Future<({Uint8List bytes, String notice})?> _makeBytes(
   final ctx = ExportContext(
     attachments: target.store,
     size: size,
+    page: target.controller.boxes,
     viewRenderer: () async {
       picture = await renderBoxPng(
         context: context,

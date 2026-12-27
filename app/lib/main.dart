@@ -23,6 +23,7 @@ import 'package:noted_box_model/model_model.dart' show ModelUnits;
 import 'package:noted_box_model/noted_box_model.dart' show ModelModule;
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_plan/noted_box_plan.dart' show PlanModule, PlanUnits;
+import 'package:noted_box_report/noted_box_report.dart' show SlicerModule, VisualModule;
 import 'package:noted_box_sheet/noted_box_sheet.dart' show SheetModule;
 import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_box_template/noted_box_template.dart';
@@ -132,6 +133,8 @@ ModuleRegistry buildModules({
           },
         ),
       )
+      ..register(VisualModule())
+      ..register(SlicerModule())
       ..register(CollectionModule(pickPage: pickPage, openAddress: (address) => linkOpener(address)))
       ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))
       // The steward's box and inbox (0239); its rules merge as a note does.

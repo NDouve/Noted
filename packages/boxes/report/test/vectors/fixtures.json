@@ -1,0 +1,5078 @@
+[
+  {
+    "id": "fixtures-001",
+    "source": {
+      "path": "fixtures/report/categories.csv",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "heating",
+          "m": 8.0
+        },
+        {
+          "dimension": "lighting",
+          "m": 2.0
+        },
+        {
+          "dimension": "plug loads",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "heating",
+          "lighting",
+          "plug loads"
+        ],
+        "value": [
+          0,
+          8.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-002",
+    "source": {
+      "path": "fixtures/report/categories.csv",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "heating",
+          "m": 8.0
+        },
+        {
+          "dimension": "lighting",
+          "m": 2.0
+        },
+        {
+          "dimension": "plug loads",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "heating",
+          "lighting",
+          "plug loads"
+        ],
+        "value": [
+          0,
+          8.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-003",
+    "source": {
+      "path": "fixtures/report/categories.csv",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "heating",
+          "m": 1
+        },
+        {
+          "dimension": "lighting",
+          "m": 1
+        },
+        {
+          "dimension": "plug loads",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "heating",
+          "lighting",
+          "plug loads"
+        ],
+        "value": [
+          0,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-004",
+    "source": {
+      "path": "fixtures/report/categories.csv",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "heating",
+          "m": 8
+        },
+        {
+          "dimension": "lighting",
+          "m": 2
+        },
+        {
+          "dimension": "plug loads",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "heating",
+          "lighting",
+          "plug loads"
+        ],
+        "value": [
+          0,
+          8
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-005",
+    "source": {
+      "path": "fixtures/report/categories.json",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "heating",
+          "m": 8.0
+        },
+        {
+          "dimension": "lighting",
+          "m": 2.0
+        },
+        {
+          "dimension": "plug loads",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "heating",
+          "lighting",
+          "plug loads"
+        ],
+        "value": [
+          0,
+          8.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-006",
+    "source": {
+      "path": "fixtures/report/categories.json",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "heating",
+          "m": 8.0
+        },
+        {
+          "dimension": "lighting",
+          "m": 2.0
+        },
+        {
+          "dimension": "plug loads",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "heating",
+          "lighting",
+          "plug loads"
+        ],
+        "value": [
+          0,
+          8.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-007",
+    "source": {
+      "path": "fixtures/report/categories.json",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "heating",
+          "m": 1
+        },
+        {
+          "dimension": "lighting",
+          "m": 1
+        },
+        {
+          "dimension": "plug loads",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "heating",
+          "lighting",
+          "plug loads"
+        ],
+        "value": [
+          0,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-008",
+    "source": {
+      "path": "fixtures/report/categories.json",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "heating",
+          "m": 8
+        },
+        {
+          "dimension": "lighting",
+          "m": 2
+        },
+        {
+          "dimension": "plug loads",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "heating",
+          "lighting",
+          "plug loads"
+        ],
+        "value": [
+          0,
+          8
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-009",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 1.2
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 2.1
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          2.1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-010",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          4.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-011",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 3.3
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          3.3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-012",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          4.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-013",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 1.2
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 2.1
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          2.1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-014",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 1.3333333333333333
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          1.3333333333333333,
+          1.3333333333333333
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-015",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 1.65
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          1.65
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-016",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 1.3333333333333333
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          1.3333333333333333,
+          1.3333333333333333
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-017",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 1
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 1
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          1,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-018",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          3,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-019",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 2
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          1,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-020",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          3,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-021",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 1.2
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 2.1
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          2.1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-022",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 1.2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          1.2,
+          1.2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-023",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 1.65
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          1.65
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-024",
+    "source": {
+      "path": "fixtures/report/daily.csv",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 1.2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          1.2,
+          1.2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-025",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 1.2
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 2.1
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          2.1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-026",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          4.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-027",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 3.3
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          3.3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-028",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          4.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-029",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 1.2
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 2.1
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          2.1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-030",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 1.3333333333333333
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          1.3333333333333333,
+          1.3333333333333333
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-031",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 1.65
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          1.65
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-032",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 1.3333333333333333
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          1.3333333333333333,
+          1.3333333333333333
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-033",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 1
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 1
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          1,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-034",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          3,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-035",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 2
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          1,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-036",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          3,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-037",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 1.2
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 2.1
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          2.1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-038",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 1.2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          1.2,
+          1.2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-039",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 1.65
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 0.7
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0.7,
+          1.65
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-040",
+    "source": {
+      "path": "fixtures/report/daily.json",
+      "types": {
+        "timestamp": "datetime",
+        "kwh": "number",
+        "temperature_c": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "timestamp",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 1.2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          1.2,
+          1.2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-041",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 0.0
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": null
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0.0,
+          4.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "fixtures-042",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          4.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-043",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 0.0
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-044",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          4.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-045",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 0.0
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": null
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0.0,
+          4.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "fixtures-046",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          2.0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-047",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 0.0
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-048",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          2.0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-049",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 1
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 0
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-050",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          2,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-051",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 1
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          1,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-052",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          2,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-053",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 0
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": null
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0,
+          4
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "fixtures-054",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          2.0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-055",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 0
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0,
+          4
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-056",
+    "source": {
+      "path": "fixtures/report/missing.csv",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          2.0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-057",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 0.0
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": null
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0.0,
+          4.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "fixtures-058",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          4.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-059",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 0.0
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-060",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          4.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-061",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 0.0
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": null
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0.0,
+          4.0
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "fixtures-062",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          2.0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-063",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 0.0
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0.0,
+          4.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-064",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          2.0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-065",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 1
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 0
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-066",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          2,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-067",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 1
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          1,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-068",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          2,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-069",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 0
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": null
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29",
+          "2024-03-01"
+        ],
+        "value": [
+          0,
+          4
+        ]
+      },
+      "notes": [
+        "missing-aggregate"
+      ]
+    }
+  },
+  {
+    "id": "fixtures-070",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          2.0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-071",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 0
+        },
+        {
+          "dimension": "2024-03-01",
+          "m": 4
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01",
+          "2024-03-01"
+        ],
+        "value": [
+          0,
+          4
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-072",
+    "source": {
+      "path": "fixtures/report/missing.json",
+      "types": {
+        "time": "date",
+        "sensor": "text",
+        "value": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "time",
+      "measures": [
+        {
+          "id": "m",
+          "field": "value",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          2.0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-073",
+    "source": {
+      "path": "fixtures/report/one.csv",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "lighting",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "lighting"
+        ],
+        "value": [
+          0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-074",
+    "source": {
+      "path": "fixtures/report/one.csv",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "lighting",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "lighting"
+        ],
+        "value": [
+          0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-075",
+    "source": {
+      "path": "fixtures/report/one.csv",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "lighting",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "lighting"
+        ],
+        "value": [
+          0,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-076",
+    "source": {
+      "path": "fixtures/report/one.csv",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "lighting",
+          "m": 2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "lighting"
+        ],
+        "value": [
+          0,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-077",
+    "source": {
+      "path": "fixtures/report/one.json",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "lighting",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "lighting"
+        ],
+        "value": [
+          0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-078",
+    "source": {
+      "path": "fixtures/report/one.json",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "lighting",
+          "m": 2.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "lighting"
+        ],
+        "value": [
+          0,
+          2.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-079",
+    "source": {
+      "path": "fixtures/report/one.json",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "lighting",
+          "m": 1
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "lighting"
+        ],
+        "value": [
+          0,
+          1
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-080",
+    "source": {
+      "path": "fixtures/report/one.json",
+      "types": {
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "category",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "lighting",
+          "m": 2
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "lighting"
+        ],
+        "value": [
+          0,
+          2
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-081",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 5.0
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 10.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29"
+        ],
+        "value": [
+          5.0,
+          10.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-082",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 15.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          15.0,
+          15.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-083",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 15.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01"
+        ],
+        "value": [
+          15.0,
+          15.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-084",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 15.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          15.0,
+          15.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-085",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 2.5
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 3.3333333333333335
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29"
+        ],
+        "value": [
+          2.5,
+          3.3333333333333335
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-086",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          3.0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-087",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01"
+        ],
+        "value": [
+          3.0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-088",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          3.0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-089",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 2
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29"
+        ],
+        "value": [
+          2,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-090",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          5,
+          5
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-091",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01"
+        ],
+        "value": [
+          5,
+          5
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-092",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          5,
+          5
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-093",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 2.5
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29"
+        ],
+        "value": [
+          2.5,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-094",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          3,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-095",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01"
+        ],
+        "value": [
+          3,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-096",
+    "source": {
+      "path": "fixtures/report/pivot.csv",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          3,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-097",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 5.0
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 10.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29"
+        ],
+        "value": [
+          5.0,
+          10.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-098",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 15.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          15.0,
+          15.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-099",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 15.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01"
+        ],
+        "value": [
+          15.0,
+          15.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-100",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "sum"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 15.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          15.0,
+          15.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-101",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 2.5
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 3.3333333333333335
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29"
+        ],
+        "value": [
+          2.5,
+          3.3333333333333335
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-102",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          3.0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-103",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01"
+        ],
+        "value": [
+          3.0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-104",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "average"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 3.0
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          3.0,
+          3.0
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-105",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 2
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29"
+        ],
+        "value": [
+          2,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-106",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          5,
+          5
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-107",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01"
+        ],
+        "value": [
+          5,
+          5
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-108",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "count"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 5
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          5,
+          5
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-109",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "day"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-28",
+          "m": 2.5
+        },
+        {
+          "dimension": "2024-02-29",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-28",
+          "2024-02-29"
+        ],
+        "value": [
+          2.5,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-110",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "week"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-26",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-26"
+        ],
+        "value": [
+          3,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-111",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "month"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-02-01",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-02-01"
+        ],
+        "value": [
+          3,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "fixtures-112",
+    "source": {
+      "path": "fixtures/report/pivot.json",
+      "types": {
+        "day": "date",
+        "zone": "text",
+        "category": "text",
+        "kwh": "number"
+      }
+    },
+    "visual": {
+      "kind": "line",
+      "dimension": "day",
+      "measures": [
+        {
+          "id": "m",
+          "field": "kwh",
+          "aggregation": "median"
+        }
+      ],
+      "bucket": "quarter"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "dimension": "2024-01-01",
+          "m": 3
+        }
+      ],
+      "axis": {
+        "dimension": [
+          "2024-01-01"
+        ],
+        "value": [
+          3,
+          3
+        ]
+      },
+      "notes": []
+    }
+  }
+]

@@ -677,6 +677,9 @@ void main() {
 
     testWidgets('no cue when everything fits', (t) async {
       await pumpPanel(t, SettingsPanel.page(notebook: nb, pageId: a));
+      // Taller than the other tests' window, which the list of box types has
+      // grown past.
+      t.view.physicalSize = const Size(1000, 3200);
       await t.pumpAndSettle();
       expect(opacity(t), 0);
     });

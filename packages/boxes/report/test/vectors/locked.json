@@ -1,0 +1,304 @@
+[
+  {
+    "id": "locked-001",
+    "source": {
+      "kind": "sheet",
+      "locked": true
+    },
+    "visual": {
+      "kind": "bar",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "locked"
+      ]
+    }
+  },
+  {
+    "id": "locked-002",
+    "source": {
+      "kind": "sheet",
+      "locked": true
+    },
+    "visual": {
+      "kind": "column",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "locked"
+      ]
+    }
+  },
+  {
+    "id": "locked-003",
+    "source": {
+      "kind": "sheet",
+      "locked": true
+    },
+    "visual": {
+      "kind": "line",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "locked"
+      ]
+    }
+  },
+  {
+    "id": "locked-004",
+    "source": {
+      "kind": "sheet",
+      "locked": true
+    },
+    "visual": {
+      "kind": "area",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "locked"
+      ]
+    }
+  },
+  {
+    "id": "locked-005",
+    "source": {
+      "kind": "sheet",
+      "locked": true
+    },
+    "visual": {
+      "kind": "pie",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "locked"
+      ]
+    }
+  },
+  {
+    "id": "locked-006",
+    "source": {
+      "kind": "sheet",
+      "locked": true
+    },
+    "visual": {
+      "kind": "donut",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "locked"
+      ]
+    }
+  },
+  {
+    "id": "locked-007",
+    "source": {
+      "kind": "sheet",
+      "locked": true
+    },
+    "visual": {
+      "kind": "kpi",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "locked"
+      ]
+    }
+  },
+  {
+    "id": "locked-008",
+    "source": {
+      "kind": "sheet",
+      "locked": true
+    },
+    "visual": {
+      "kind": "table",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "locked"
+      ]
+    }
+  },
+  {
+    "id": "locked-009",
+    "source": {
+      "kind": "sheet",
+      "locked": true
+    },
+    "visual": {
+      "kind": "matrix",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g",
+      "series": "s"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "locked"
+      ]
+    }
+  },
+  {
+    "id": "locked-010",
+    "source": {
+      "kind": "sheet",
+      "locked": true
+    },
+    "visual": {
+      "kind": "combo",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        },
+        {
+          "id": "m2",
+          "field": "w",
+          "aggregation": "sum"
+        }
+      ],
+      "dimension": "g",
+      "marks": [
+        "column",
+        "line"
+      ]
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "locked"
+      ]
+    }
+  },
+  {
+    "id": "locked-011",
+    "source": {
+      "locked": true
+    },
+    "visual": {
+      "kind": "column",
+      "dimension": "g",
+      "measures": [
+        {
+          "id": "m",
+          "field": "v",
+          "aggregation": "sum"
+        }
+      ]
+    },
+    "slicers": [
+      {
+        "kind": "list",
+        "field": "g",
+        "values": [
+          "A"
+        ]
+      }
+    ],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {},
+      "notes": [
+        "locked"
+      ]
+    }
+  }
+]

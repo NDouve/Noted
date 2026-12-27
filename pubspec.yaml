@@ -20,6 +20,7 @@ workspace:
   - packages/boxes/model
   - packages/boxes/collection
   - packages/boxes/plan
+  - packages/boxes/report
   - packages/boxes/sheet
   - packages/boxes/steward
   - packages/noted_mcp

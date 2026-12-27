@@ -1,0 +1,195 @@
+[
+  {
+    "id": "scatter-001",
+    "source": {
+      "rows": [],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "scatter",
+      "x": "v",
+      "y": "w"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [],
+      "axis": {
+        "x": null,
+        "y": null
+      },
+      "notes": [
+        "empty-result"
+      ]
+    }
+  },
+  {
+    "id": "scatter-002",
+    "source": {
+      "rows": [
+        {
+          "v": 2,
+          "w": 3
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "scatter",
+      "x": "v",
+      "y": "w"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "x": 2,
+          "y": 3
+        }
+      ],
+      "axis": {
+        "x": [
+          2,
+          2
+        ],
+        "y": [
+          3,
+          3
+        ]
+      },
+      "notes": []
+    }
+  },
+  {
+    "id": "scatter-003",
+    "source": {
+      "rows": [
+        {
+          "v": -2,
+          "w": 1
+        },
+        {
+          "v": 2,
+          "w": -1
+        },
+        {
+          "v": 2,
+          "w": -1
+        },
+        {
+          "v": null,
+          "w": 9
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "scatter",
+      "x": "v",
+      "y": "w"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "x": -2,
+          "y": 1
+        },
+        {
+          "x": 2,
+          "y": -1
+        },
+        {
+          "x": 2,
+          "y": -1
+        }
+      ],
+      "axis": {
+        "x": [
+          -2,
+          2
+        ],
+        "y": [
+          -1,
+          1
+        ]
+      },
+      "notes": [
+        "missing-point"
+      ]
+    }
+  },
+  {
+    "id": "scatter-004",
+    "source": {
+      "rows": [
+        {
+          "v": 0,
+          "w": 0
+        },
+        {
+          "v": 1
+        },
+        {
+          "v": -1,
+          "w": -2
+        }
+      ],
+      "types": {
+        "g": "text",
+        "s": "text",
+        "v": "number",
+        "w": "number",
+        "d": "date"
+      }
+    },
+    "visual": {
+      "kind": "scatter",
+      "x": "v",
+      "y": "w"
+    },
+    "slicers": [],
+    "expected": {
+      "aggregated rows": [
+        {
+          "x": 0,
+          "y": 0
+        },
+        {
+          "x": -1,
+          "y": -2
+        }
+      ],
+      "axis": {
+        "x": [
+          -1,
+          0
+        ],
+        "y": [
+          -2,
+          0
+        ]
+      },
+      "notes": [
+        "missing-point"
+      ]
+    }
+  }
+]
