@@ -857,7 +857,7 @@ final class PageLine {
       return isNews ? _record(_placedAs(plain, r).withConflicts(others), [cipher], at) : r.withConflicts(others);
     }
     final takesIt = sameBoxContent(r, plain) && identical(plain, t) && isNews;
-    return takesIt && !p.isFrom(c) && !_recorded(t).contains(c.key) ? _record(r, [cipher], at) : r;
+    return takesIt && !p.isFrom(c) ? _record(r, [cipher], at) : r;
   }
 
   // When the newest box of [file] was written.

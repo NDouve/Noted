@@ -53,6 +53,30 @@ void main() {
       );
     });
 
+    test('also when the settings of the two are merged into it', () {
+      final codec = const _Set();
+      BoxRecord set(String text, String revoked, int at) => BoxRecord.create(
+        id: 'b',
+        typeId: 'x.set',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 1, 1),
+        data: RawJson.encode({
+          't': text,
+          's': {
+            'v': 1,
+            'access': {'codes': <Object?>[], 'revoked': [revoked]},
+          },
+        }),
+        snapshotText: text,
+        rev: text,
+        at: at,
+      );
+      final x = set('x', 'one', 1), y = set('y', 'two', 2);
+      final here = keepMine(pageOf([over(x, y)]), 'b', codec: codec, device: 'A', at: 50);
+      expect('${boxOf(here).data!.decode()}', contains('[one, two]'), reason: 'control');
+      expect(writePage(here), writePage(keepOther(pageOf([over(y, x)]), 'b', codec: codec, device: 'B', at: 70)));
+    });
+
     test('one version with other stamps: the file\'s, and nothing left to save', () {
       final one = pageOf([para(['x'], rev: 'x', at: 1)]);
       final versions = [
@@ -198,7 +222,7 @@ void main() {
 
     test('with the settings of now: made from the version replaced, not from one never saved', () {
       final codecs = CodecRegistry()..register(const _Set());
-      BoxRecord set(String text, String settings, String rev) => BoxRecord.create(
+      BoxRecord set(String text, String settings, String rev, int at) => BoxRecord.create(
         id: 'b',
         typeId: 'x.set',
         dataVersion: 1,
@@ -206,12 +230,13 @@ void main() {
         data: RawJson.encode({'t': text, 's': settings}),
         snapshotText: text,
         rev: rev,
+        at: at,
       );
       final h = PageHistory(settings: CodecBoxSettingsGraft(codecs))
-        ..record(PageChange.replaced(set('old', 'code', 'r1')));
-      final b = boxOf(h.undo(pageOf([set('new', 'revoked', 'r2')]), codecs).page!);
+        ..record(PageChange.replaced(set('old', 'code', 'r1', 5)));
+      final b = boxOf(h.undo(pageOf([set('new', 'revoked', 'r2', 9)]), codecs).page!);
       expect(b.data!.decode(), {'t': 'old', 's': 'revoked'});
-      expect(b.baseRev, 'r2');
+      expect((b.baseRev, b.editedAt), ('r2', 9));
     });
   });
 

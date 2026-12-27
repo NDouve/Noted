@@ -420,6 +420,39 @@ void main() {
       }
     });
 
+    test('the same plain text with a new layout: dropped too', () {
+      a
+        ..put(cipher.withLayoutRestored(null, rev: 'k1', baseRev: a.box().rev))
+        ..save();
+      final layout = RawJson.parse('{"col":0,"span":4,"order":"a"}');
+      a.take(reread(plain.replaceNode(boxOf(plain).withLayoutChange(layout, newRev: 'l'))));
+      expect(texts(a.page), [
+        ['ciphertext'],
+      ]);
+      expect(a.box().rawLayout, layout, reason: 'control');
+    });
+
+    test('the plain version recorded in the encrypted one, chosen elsewhere: taken, with no conflict', () {
+      final noted = para(['noted'], rev: 'n', at: 2);
+      a = Device(pageOf([cipher.withConflict(BoxConflict.other(node: noted.toRaw(), at: 3))]))..save();
+      final chosen = para(['noted'], rev: 'n2', at: 9 * minute).withLayoutRestored(null, rev: 'n2', baseRev: 'unseen');
+      expect(a.take(pageOf([chosen])).conflictedIds, isEmpty);
+      expect(texts(a.page), [
+        ['noted'],
+      ]);
+    });
+
+    test('what is here stays, also when it reads as an earlier version did', () {
+      a.clock = 60 * minute;
+      a.put(edited(a.box(), ['0'], rev: 'back', at: 60 * minute));
+      a.save();
+      a.take(reread(plain.replaceNode(cipher)));
+      expect(texts(a.page), [
+        ['0'],
+        ['ciphertext'],
+      ]);
+    });
+
     test('made plain again elsewhere: taken, with no conflict', () {
       a
         ..put(cipher.withLayoutRestored(null, rev: 'k1', baseRev: a.box().rev))
@@ -620,6 +653,27 @@ void main() {
       ]);
     });
 
+    test('also when the choice was never saved by itself, or the other one was typed on', () {
+      for (final typedThere in [false, true]) {
+        final first = pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'c', rev: 'c0', at: 0)]);
+        final a = Device(first)..save(), b = Device(first, name: 'B')..save();
+        a.saved('fromA');
+        b.saved('first');
+        b.saved('fromB');
+        a.put(a.box().withConflict(BoxConflict.other(node: b.box().toRaw(), at: 5)));
+        a.save();
+        a.page = placeBoth(a.page, 'b');
+        final copy = a.page.nodes[1].id;
+        if (!typedThere) a.type('typed');
+        a.save();
+        if (typedThere) b.type('on it');
+        a.take(b.saved('new', id: 'c'));
+        expect(texts(a.page, copy), [
+          ['0', 'first', 'fromB'],
+        ], reason: 'typed there $typedThere');
+      }
+    });
+
     test('deleted by a device that saw the choice: deleted', () {
       final (a, b, copy) = placed();
       b.take(a.file);
@@ -636,6 +690,41 @@ void main() {
       a.save();
       a.take(b.saved('new', id: 'c'));
       expect(a.page.node('d'), isNull);
+    });
+  });
+
+  group('choices made without knowing of each other, or of all here', () {
+    test('an earlier text chosen again by someone who had more than is known here: taken', () {
+      final p0 = pageOf([para(['0'], rev: 'r0', at: 0)]);
+      BoxRecord chosen(int at) {
+        final text = para(['0'], rev: '', at: at);
+        return text.withLayoutRestored(null, rev: rules.mergedRev('u', 'A0', rules.contentHash(text)), baseRev: 'A0');
+      }
+
+      for (final (at, taken) in [(2 * minute, true), (minute, false)]) {
+        final a = Device(p0)..save();
+        a.saved('1');
+        a.saved('2');
+        a.take(pageOf([chosen(at)]));
+        expect(texts(a.page), [
+          if (!taken) ['0', '1', '2'],
+          ['0'],
+        ], reason: 'at $at');
+      }
+    });
+
+    test('the opposite choice: no merge of the same two, so it is taken as before', () {
+      final x = para(['x'], rev: 'x', at: 1), y = para(['y'], rev: 'y', at: 2);
+      final page = pageOf([x.withConflict(BoxConflict.other(node: y.toRaw(), at: 3))]);
+      for (final (mine, theirs, text) in [(keepMine, keepOther, 'y'), (keepOther, keepMine, 'x')]) {
+        final a = Device(page)..save();
+        a.page = mine(a.page, 'b');
+        a.save();
+        a.take(theirs(page, 'b'));
+        expect(texts(a.page), [
+          [text],
+        ]);
+      }
     });
   });
 
