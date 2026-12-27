@@ -85,7 +85,7 @@ SheetBuild xlsxToSheet(Uint8List bytes, ImportLimits limits, {SheetLimits caps =
   whole.addAll(unreadParts(package.names, folder: folder, read: read, covered: covered));
 
   final date1904 = xmlFlag(workbook.child('workbookPr')?.attributes['date1904']);
-  final builder = SheetBuilder(limits: caps, dateOffset: date1904 ? _days1904 : 0);
+  final builder = SheetBuilder(limits: caps, dateOffset: date1904 ? days1904 : 0);
   for (final loss in whole) {
     builder.lose(loss.kind, name: loss.name);
   }
