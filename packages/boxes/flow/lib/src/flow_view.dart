@@ -82,22 +82,80 @@ const String flowArrangeFlowchartOnly = 'Open the Flowchart to arrange it';
 /// Commits [ops] to [box] as one undo step: through the page's controller
 /// with a [FlowEdit] when the box is on a page canvas, else through
 /// [BoxContext.commit]. Returns the new data, or the refusal.
-FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
+///
+/// The page can hold newer data than [data], the view's: sync replaces a box at
+/// once, and its view hears of it at the next frame. The change is then merged
+/// with it (0020), never written over it; what can't be merged is kept as a
+/// conflict of the box, and isn't an undo step.
+FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) =>
+    _commitOn(context.findAncestorStateOfType<PageCanvasState>()?.controller, box, data, ops);
+
+FlowOpsResult _commitOn(CanvasController? c, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
   final r = applyFlowOps(data, ops);
   if (r is! FlowOpsApplied) return r;
   // Every user commit runs the tracker's rules first; undo and redo don't (0204
   // refuses a step over an outside change).
   final why = flowTrackerUserRefusal(data, r.data);
   if (why != null) return FlowOpError(why);
-  final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
-  if (c != null) {
-    if (c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse)) == null) {
-      return const FlowOpError('This box can\'t be changed now.');
-    }
-  } else {
+  if (c == null) {
     box.commit(r.data);
+    return r;
   }
-  return r;
+  const refused = FlowOpError('This box can\'t be changed now.');
+  final record = _flowRecord(c, box.boxId);
+  if (record == null) return refused;
+  final now = _readFlow(c, record);
+  if (now == data) return c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse)) == null ? refused : r;
+  // Stamped as the controller stamps an edit here.
+  final codec = c.modules.codecs.codecFor(record.typeId)!;
+  final time = c.deviceName == null ? null : DateTime.now().millisecondsSinceEpoch;
+  final base = commitBox(record, codec, data);
+  final mine = commitBox(base, codec, r.data, device: c.deviceName, at: time);
+  final basePage = c.page.replaceNode(base), minePage = c.page.replaceNode(mine);
+  final merged = mergePage(
+    basePage,
+    minePage,
+    c.page,
+    c.modules.codecs,
+    theirsTime: record.editedAt ?? time ?? DateTime.now().millisecondsSinceEpoch,
+    markLanded: false,
+  );
+  // A recorded version this build can't read stays (invariant 2).
+  if (mergeLosesRecord(base: basePage, mine: minePage, theirs: c.page, merged: merged.page) != null) return refused;
+  final both = _readFlow(c, merged.page.node(box.boxId)! as BoxRecord);
+  if (both == null) return refused;
+  if (now != null && !merged.conflictedIds.contains(box.boxId)) {
+    final again = applyFlowOps(now, ops);
+    if (again is FlowOpsApplied && again.data == both) {
+      return c.editBox(box.boxId, both, undo: FlowEdit(again.inverse)) == null ? refused : again;
+    }
+  }
+  c.applyExternal(merged.page, save: true);
+  return FlowOpsApplied(both, const []);
+}
+
+// The flow box [id] as the page has it, or null when it can't be changed: gone,
+// sealed, of another type, or its type switched off or disallowed.
+BoxRecord? _flowRecord(CanvasController c, String id) => switch (c.page.node(id)) {
+  final BoxRecord box
+      when !c.readOnly &&
+          !box.isSealed &&
+          box.typeId == FlowCodec.id &&
+          c.modules.codecs.codecFor(box.typeId) != null &&
+          !c.disallowedTypes.contains(box.typeId) =>
+    box,
+  _ => null,
+};
+
+// The data of [box], or null when this build can't read it.
+FlowData? _readFlow(CanvasController c, BoxRecord box) {
+  final codec = c.modules.codecs.codecFor(box.typeId);
+  if (codec == null || box.dataVersion > codec.dataVersion) return null;
+  try {
+    return codec.decode(box.data?.decode(), box.dataVersion) as FlowData;
+  } on Object {
+    return null;
+  }
 }
 
 enum _DragKind { scroll, move, resizeStart, resizeEnd, link }
@@ -335,6 +393,57 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     _listenRecords();
   }
 
+  CanvasController? _canvas;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    if (identical(canvas, _canvas)) return;
+    _canvas?.removeListener(_canvasChanged);
+    _canvas = canvas?..addListener(_canvasChanged);
+  }
+
+  bool _checking = false;
+
+  // The page changed while a draft is open. The draft is looked at before the
+  // next frame gives the view the new data.
+  void _canvasChanged() {
+    if (_checking || !_canvas!.hasOpenEditorCommits) return;
+    if (_editing == null && _fcEditing == null && _view != FlowView.roadmap) return;
+    _checking = true;
+    scheduleMicrotask(_draftMeetsPage);
+  }
+
+  // Sync changed what the open draft is on, or took it away: the draft ends
+  // now, as a change of the data it was typed over, so both are kept. One on an
+  // item that is as it was stays open; the Roadmap's always ends.
+  void _draftMeetsPage() {
+    _checking = false;
+    final canvas = _canvas;
+    if (!mounted || canvas == null) return;
+    final record = _flowRecord(canvas, widget.box.boxId);
+    if (record == null) return;
+    final now = _readFlow(canvas, record);
+    if (now == _data) return;
+    bool same(String id, String? field) {
+      final item = now?.itemsById[id];
+      return item != null && flowJsonEquals(item.fields[field], _data.itemsById[id]?.fields[field]);
+    }
+
+    final cell = _editing, node = _fcEditing;
+    if (cell != null && same(cell.itemId, cell.column.field)) return;
+    if (cell == null && node != null && same(node, FlowColumn.title.field)) return;
+    commitDraft();
+  }
+
+  // Takes in what the page has now, for a change of the whole box's settings.
+  void _catchUp() {
+    final canvas = _canvas, record = canvas == null ? null : _flowRecord(canvas, widget.box.boxId);
+    final now = record == null ? null : _readFlow(canvas!, record);
+    if (now != null && now != _data) _data = now;
+  }
+
   @override
   void didUpdateWidget(FlowBoxView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -353,6 +462,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   void dispose() {
     _midnight?.cancel();
     _cooldown?.cancel();
+    _canvas?.removeListener(_canvasChanged);
     unhookDraft();
     _focus.removeListener(_focusChanged);
     _reviewAsked?.removeListener(_onReviewAsked);
@@ -660,6 +770,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
 
   void _setTop(Map<String, Object?> changes) {
     if (!widget.editable) return;
+    _catchUp();
     final next = _data.withTop(changes);
     widget.box.commit(next);
     setState(() => _data = next);
@@ -1032,14 +1143,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         if (mounted) return; // reactivated
         try {
           final op = cellEditOp(data, cell, text);
-          if (op == null) return;
-          final r = applyFlowOps(data, [op]);
-          if (r is! FlowOpsApplied || flowTrackerUserRefusal(data, r.data) != null) return;
-          if (canvas != null) {
-            canvas.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse));
-          } else {
-            box.commit(r.data);
-          }
+          if (op != null) _commitOn(canvas, box, data, [op]);
         } on FlowOpError {
           // A value the column can't take is dropped with the view.
         }
@@ -1374,6 +1478,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   /// both directions. Auto to Manual writes every item's drawn position, so
   /// nothing jumps; Manual to Auto keeps the positions (ignored).
   void setLayoutMode(FlowLayoutMode mode) {
+    if (widget.editable) _catchUp();
     if (!widget.editable || mode == _data.layoutMode) return;
     if (mode == FlowLayoutMode.auto) {
       _setTop({'layout': mode.value});

@@ -132,6 +132,19 @@ void main() {
       expect((c.page.node('a'), textOf('b')), (null, 'bravo'));
     });
 
+    test('is made before a page that disallows its type is taken in, and no other type\'s is', () {
+      open();
+      final before = c.page;
+      final theirs = tbox('o', other, const Bounds(0, 200, 100, 40), 'synced');
+      c.applyExternal(
+        before.withMeta(before.meta.withBoxType(other, false)).replaceNode(theirs),
+        save: false,
+      );
+      expect((textOf('a'), textOf('b'), textOf('o')), ('alpha', 'bravo', 'draft o'));
+      expect((c.page.node('o')! as BoxRecord).conflicts.single.node, theirs.toRaw());
+      expect(c.page.meta.boxTypeChoice(other), isFalse);
+    });
+
     test('is made before its type is disallowed, and no other type\'s is', () {
       open();
       c.disallowedTypes = {other};

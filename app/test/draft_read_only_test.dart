@@ -26,13 +26,13 @@ import 'support/real_io.dart';
 import 'support/trouble_world.dart';
 
 /// Opens a draft in [c], as an editor does; it ends when it is committed.
-void openDraft(CanvasController c, VoidCallback write) {
+void openDraft(CanvasController c, VoidCallback write, {String? boxId}) {
   late final VoidCallback commit;
   commit = () {
     c.removeEditorCommit(commit);
     write();
   };
-  c.addEditorCommit(commit);
+  c.addEditorCommit(commit, boxId: boxId);
 }
 
 void main() {
@@ -135,6 +135,38 @@ void main() {
       await nb.flush();
       expect(typedIn(readPage(pageFile().readAsStringSync())), isTrue);
     });
+
+    for (final (name, moved) in [('itself', false), ('by the parent it is moved under', true)]) {
+      test('page is changed outside and disallows the type $name: it is typed first, and both are kept', () async {
+        var parent = '';
+        if (moved) {
+          parent = await nb.createPage(binderPath: nb.binders.single.path);
+          await nb.setBoxType(parent, SheetCodec.id, false);
+          await nb.open(page);
+        }
+        await nb.flush();
+        Set<String>? off;
+        openDraft(nb.current!, () {
+          off = nb.disallowedBoxTypesFor(page);
+          write('mine');
+        }, boxId: box);
+        final before = readPage(pageFile().readAsStringSync());
+        final record = before.node(box)! as BoxRecord;
+        final data = const SheetCodec().decode(record.data!.decode(), 1);
+        final other = SheetCommands(data).commitText(const CellAddress(0, 1, 0), 'theirs') as SheetChanged;
+        final theirs = commitBox(record, const SheetCodec(), other.data, device: 'other', at: 1900000000000);
+        var meta = moved ? PageMeta.tryRead(before.meta.fields.set('parentId', RawJson.encode(parent)))! : before.meta;
+        if (!moved) meta = meta.withBoxType(SheetCodec.id, false);
+        pageFile().writeAsStringSync(writePage(before.withMeta(meta).replaceNode(theirs)));
+        await nb.checkFile(pageFile().path);
+        expect(off, isEmpty, reason: 'the draft went in while its type was allowed');
+        expect(nb.disallowedBoxTypesFor(page), {SheetCodec.id});
+        await nb.flush();
+        final saved = readPage(pageFile().readAsStringSync());
+        expect(holds(saved, 'mine'), isTrue);
+        expect((saved.node(box)! as BoxRecord).conflicts.single.node, theirs.toRaw());
+      });
+    }
 
     // Each way the open page locks, by the check that finds it.
     Future<void> lock(String how) async {

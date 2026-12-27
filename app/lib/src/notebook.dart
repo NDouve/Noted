@@ -17796,6 +17796,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // the stricter, ranked as in aiAccessRank).
   bool _topOfChain(String loc, NotedPage x) => !_binders.containsKey(loc) && x.meta.parentId == null;
 
+  // An outside version of the open page is about to be merged into [c]. When it
+  // disallows the type of a box that is allowed now, by its header or by the
+  // parent it names, what is typed in an open editor goes in the page first: the
+  // merge then sees it, and no editor reads or writes such a box after it (0020,
+  // 0166).
+  void _commitDraftsBefore(CanvasController c, NotedPage theirs) {
+    if (!c.hasOpenEditorCommits) return;
+    final now = _mergeCodecs(c.page.id, [c.page]), then = _mergeCodecs(c.page.id, [c.page, theirs]);
+    if (c.page.nodes.any((n) => n is BoxRecord && now.isEnabled(n.typeId) && !then.isEnabled(n.typeId))) {
+      c.commitOpenEditors();
+    }
+  }
+
   // The codecs for a merge of page [id]'s [versions]: a type is off if the page
   // disallows it as this device knows it now, or under the header of any
   // version the merge reads (strictest wins), so a merge treats such a box
@@ -21381,6 +21394,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (_isBusy(id)) return const RemoteMergeResult.changed();
     final knownBefore = _known[key]; // the file as last seen, before the merge
+    _commitDraftsBefore(c, remotePage);
     final merged = mergePage(basePage, c.page, remotePage, _mergeCodecs(id, [basePage, c.page, remotePage]), theirsTime: time).page;
     final lost = mergeLosesRecord(base: basePage, mine: c.page, theirs: remotePage, merged: merged);
     if (lost != null) return RemoteMergeResult.refused(lost);
@@ -23563,6 +23577,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
     // The page on screen: merge into it, keeping unsaved edits, and save it.
     Future<({String? failure, bool passing})> openBranch(CanvasController c) async {
+      _commitDraftsBefore(c, source);
       final original = c.page;
       final copy = required?.call(original) ?? source;
       final top = _topOfChain(loc, original);
@@ -24026,6 +24041,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _listSiblings(loc, id, originalKey, originalPath);
       ownCopyRepointHookForTest?.call(originalPath);
       var applied = true;
+      _commitDraftsBefore(c, merged);
       if (identical(c.page, snapshot)) {
         _base = merged;
         c.applyExternal(merged, save: false);
@@ -24577,8 +24593,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// The open page's file changed: merge it into the page on screen.
   ///
-  /// The merge is computed first; only when it works do the base, the screen and
-  /// the metas change, together. Returns false, with nothing changed, for a
+  /// The merge is computed first (after the open drafts, when [theirs] disallows
+  /// the type of a box); only when it works do the base, the screen and the metas
+  /// change, together. Returns false, with nothing changed, for a
   /// file that is not this page or a merge that throws or would drop a recorded
   /// version ([mergeLosesRecord]). The file is then not taken in, so a save of
   /// the page is refused over it and kept in recovery. With no base, an
@@ -24617,6 +24634,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       oldAttachments?.dispose();
       return true;
     }
+    _commitDraftsBefore(c, theirs);
     final NotedPage merged;
     try {
       final loc = _loc[c.page.id] ?? _orphanLoc ?? _standalone;

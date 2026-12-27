@@ -272,6 +272,15 @@ void main() {
     };
     Iterable<String> titles(CanvasController c, String id) => saved(c, id).items.map((i) => i.title);
 
+    // The last item, which none of the editors is on.
+    String other(CanvasController c, String id) => saved(c, id).items.last.id;
+
+    // The box as another device saved it, with [item] renamed.
+    BoxRecord renamed(CanvasController c, String id, String item, String title) {
+      final r = applyFlowOps(saved(c, id), [FlowWireOp.updateItem(item, {'title': title})]) as FlowOpsApplied;
+      return commitBox(c.page.node(id)! as BoxRecord, codec, r.data, device: 'other', at: 1900000000000);
+    }
+
     drafts.forEach((name, draft) {
       final (data, open) = draft;
 
@@ -293,6 +302,87 @@ void main() {
         expect(titles(c, id), contains('Typed'));
         await t.pump();
       });
+
+      testWidgets('$name, and a page that changes another item disallows the type', (t) async {
+        final (c, id) = await pump(t, data());
+        await open(t);
+        final theirs = renamed(c, id, other(c, id), 'Theirs');
+        c.applyExternal(
+          c.page.withMeta(c.page.meta.withBoxType(codec.typeId, false)).replaceNode(theirs),
+          save: false,
+        );
+        c.disallowedTypes = {codec.typeId};
+        await t.pump();
+        final kept = c.page.node(id)! as BoxRecord;
+        expect(titles(c, id), contains('Typed'));
+        expect(kept.conflicts.single.node, theirs.toRaw(), reason: 'the other device\'s version is kept beside it');
+      });
+
+      testWidgets('$name, and another item is changed: both are there', (t) async {
+        final (c, id) = await pump(t, data());
+        await open(t);
+        c.applyExternal(c.page.replaceNode(renamed(c, id, other(c, id), 'Theirs')), save: false);
+        // Before the next frame, so the view still has the older data.
+        c.commitOpenEditors();
+        expect(titles(c, id), containsAll(<String>['Typed', 'Theirs']));
+        expect(c.hasConflicts, isFalse);
+        await t.pump();
+        c.undo();
+        expect(titles(c, id), allOf(contains('Theirs'), isNot(contains('Typed'))), reason: 'undo takes back the draft alone');
+        await t.pump();
+      });
+    });
+
+    for (final (name, frame) in [('before the next frame', false), ('after it', true)]) {
+      testWidgets('a cell that is changed too, committed $name: the other text is kept as a conflict', (t) async {
+        final (c, id) = await pump(t, sampleFlow());
+        await drafts['a timeline cell']!.$2(t);
+        final theirs = renamed(c, id, 'a', 'Theirs');
+        c.applyExternal(c.page.replaceNode(theirs), save: false);
+        if (frame) await t.pump();
+        c.commitOpenEditors();
+        await t.pump();
+        final kept = c.page.node(id)! as BoxRecord;
+        expect(titles(c, id), contains('Typed'));
+        expect(kept.conflicts.single.node, theirs.toRaw());
+        expect(find.byKey(const ValueKey('flow-cell-editor')), findsNothing);
+      });
+    }
+
+    drafts.forEach((name, draft) {
+      final (data, open) = draft;
+      testWidgets('$name whose item is deleted in the box', (t) async {
+        final (c, id) = await pump(t, data());
+        await open(t);
+        final gone = name == 'a roadmap step' ? 'p2' : 'a';
+        final r = applyFlowOps(saved(c, id), [FlowWireOp.removeItem(gone)]) as FlowOpsApplied;
+        final theirs = commitBox(c.page.node(id)! as BoxRecord, codec, r.data, device: 'other', at: 1900000000000);
+        c.applyExternal(c.page.replaceNode(theirs), save: false);
+        await t.pump();
+        await t.pump();
+        final kept = c.page.node(id)! as BoxRecord;
+        expect(titles(c, id), contains('Typed'));
+        expect(kept.conflicts.single.node, theirs.toRaw());
+      });
+    });
+
+    testWidgets('a change to another item leaves the editor open', (t) async {
+      final (c, id) = await pump(t, sampleFlow());
+      await drafts['a timeline cell']!.$2(t);
+      c.applyExternal(c.page.replaceNode(renamed(c, id, 'b', 'Theirs')), save: false);
+      await t.pump();
+      expect(find.byKey(const ValueKey('flow-cell-editor')), findsOneWidget);
+      c.commitOpenEditors();
+      expect(titles(c, id), containsAll(<String>['Typed', 'Theirs']));
+      await t.pump();
+    });
+
+    testWidgets('a view that is switched keeps what the page has now', (t) async {
+      final (c, id) = await pump(t, sampleFlow());
+      c.applyExternal(c.page.replaceNode(renamed(c, id, 'b', 'Theirs')), save: false);
+      t.state<FlowBoxViewState>(find.byType(FlowBoxView)).setView(FlowView.flowchart);
+      expect((titles(c, id).contains('Theirs'), saved(c, id).top['view']), (true, 'flow'));
+      await t.pump();
     });
   });
 }

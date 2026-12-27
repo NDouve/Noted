@@ -443,6 +443,28 @@ void main() {
     expect(w.cell('B2'), 'typed');
   });
 
+  testWidgets('a page that changes another cell disallows the type: both are kept, and nothing is read after', (t) async {
+    final w = await typing(t);
+    final theirs = commitBox(
+      w.record,
+      const SheetCodec(),
+      edited(start, (c) => c.commitText(at(start, 'A3'), 'theirs')),
+      device: 'other',
+      at: 1900000000000,
+    );
+    final read = w.codec.decodes;
+    w.c.applyExternal(
+      w.c.page.withMeta(w.c.page.meta.withBoxType(SheetCodec.id, false)).replaceNode(theirs),
+      save: false,
+    );
+    w.c.disallowedTypes = {SheetCodec.id};
+    await t.pump();
+    await t.pump();
+    expect((w.cell('B2'), w.cell('A3')), ('typed', 'g'));
+    expect(w.record.conflicts.single.node, theirs.toRaw());
+    expect(w.codec.decodes, read, reason: 'a disallowed box is not decoded');
+  });
+
   testWidgets('over a cap: Enter keeps it with the reason; the host\'s commit writes it', (t) async {
     final w = await typing(t);
     final long = 'x' * 32768;
