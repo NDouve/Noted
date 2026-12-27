@@ -204,6 +204,27 @@ void main() {
     });
   });
 
+  final firstToAsk = <String, Future<void> Function(Notebook nb, String path)>{
+    'checkFile': (nb, path) => nb.checkFile(path),
+    'the watcher': (nb, path) => nb.watcherLookForTest(path),
+    'filesChanged': (nb, path) => nb.filesChanged([path]),
+  };
+  for (final MapEntry(key: name, value: look) in firstToAsk.entries) {
+    test('$name is the first to meet the silent drive: nothing blocks, and the change is taken in later', () async {
+      await countingIo(io, () async {
+        final w = await world();
+        await retitle(w.p1, 'Changed elsewhere');
+        driveSilent();
+        io.blocking.clear();
+        await look(w.nb, '$work/${w.p1}.canvas');
+        expect(io.blockingIn(drive), isEmpty);
+        expect(looks, isEmpty);
+        answer(work);
+        await realIoUntil(() => titleOf(w.nb, w.p1) == 'Changed elsewhere', 'the change to be taken in');
+      });
+    });
+  }
+
   test(
     'a binder file and its copies on a silent drive wait for its answer',
     () async {
