@@ -18615,11 +18615,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Deletes [e], whose edits the entry of generation [survivor] holds as well:
   // only while that entry, read again right before the unlink, is unchanged and
-  // still waits ([RecoveryStore.holdsNow]). False if it doesn't: [e] stays as it
-  // is and is tried again. A delete that fails while it does leaves [e] marked
+  // still stands for it ([_standsFor]). False if it doesn't: [e] stays as it is
+  // and is tried again. A delete that fails while it does leaves [e] marked
   // landed (deleted later, never merged), as in [_deleteEntry].
   Future<bool> _deleteTwin(RecoveryStore rec, RecoveryEntry e, String survivor) async {
-    bool held() => rec.holdsNow(survivor);
+    bool held() => _standsFor(rec, e, survivor);
     if (await _deleteEntry(rec, e, held)) return true;
     var stands = held();
     if (stands && _lockProblem() == null) {
@@ -18639,6 +18639,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     rec.markLanded(e.gen);
     _forgetRetired(e.gen);
     return true;
+  }
+
+  // Whether the entry of generation [survivor], read again now, will bring back
+  // what [e] does, so that [e] may go: it did not land, its state can be read,
+  // and it has no mark, in memory or on disk, that retires it without a replay
+  // where [e] would be replayed. For an [e] that has such a mark, one with the
+  // same mark stands, and one that waits. Synchronous: asked at the unlink.
+  bool _standsFor(RecoveryStore rec, RecoveryEntry e, String survivor) {
+    if (!rec.holdsNow(survivor) || _unadoptable.contains(survivor)) return false;
+    final o = rec.indexEntries.where((x) => x.gen == survivor).firstOrNull;
+    if (o == null || (o.consumed != null && o.consumed != e.consumed)) return false;
+    final mark = _clearedMarks.contains(e.gen) ? null : (_markOf(e.gen) ?? e.landed);
+    if (mark == null) return _markOf(survivor) == null && o.landed == null;
+    final has = _markOf(survivor) ?? o.landed;
+    return has == null || has == mark;
   }
 
   // The state held in memory for a generation that was deleted, or marked landed.
@@ -19435,12 +19450,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final toFolder = _normalizePath(toSt.directory.path);
     // Recheck the current index right before acting (build note 9).
     // (two files are the same only if their AI origins and merged-copy marks are
-    // equal as well; a done or landed one never stands for an entry that waits:
-    // `done` is also what a failed delete leaves on a copy nothing landed from,
-    // for example of a move that rolled back)
+    // equal as well; a done, landed or superseded one never stands for an entry
+    // that waits ([_standsFor]): `done` is also what a failed delete leaves on a
+    // copy nothing landed from, for example of a move that rolled back)
     final kept = rec
         .entriesFor(toFolder, id)
-        .where((o) => o.pageText == e.pageText && o.baseText == e.baseText && o.ai == e.ai && o.consumed == e.consumed && !o.isDone && !rec.isLanded(o.gen))
+        .where((o) => o.pageText == e.pageText && o.baseText == e.baseText && o.ai == e.ai && o.consumed == e.consumed)
+        .where((o) => _consumedCopies.containsKey(o.gen) == _consumedCopies.containsKey(e.gen) && _standsFor(rec, e, o.gen))
         .firstOrNull;
     if (kept != null) {
       // The mark of the dropped copy goes to the kept one first (H); if that

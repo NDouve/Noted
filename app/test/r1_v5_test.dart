@@ -712,8 +712,9 @@ void main() {
     // page's own folder has an entry of the same text and base that stands for
     // something else: the edit is never dropped for it.
     for (final (name, landed, own) in [
-      ('a done entry kept before it', const RecoveryLanded.done(), false),
-      ('the entry of a merged copy, whose box the user deleted', null, true),
+      ('a done entry kept before it', (String _) => const RecoveryLanded.done(), false),
+      ('a superseded entry', (String text) => RecoveryLanded.settle(out: text, superseded: true), false),
+      ('the entry of a merged copy, whose box the user deleted', (String _) => null, true),
     ]) {
       test('an edit waiting for a page that moved is not dropped for $name', () async {
         final nb = w.make();
@@ -733,7 +734,7 @@ void main() {
           page: edited,
           baseText: text,
           time: t.subtract(const Duration(minutes: 5)),
-          landed: landed,
+          landed: landed(text),
           consumed: own ? RecoveryConsumed(copyTime: 1, deleted: {'added1'}) : null,
         );
         await s.write(folder: w.other.path, page: edited, baseText: text, time: t);
