@@ -8,10 +8,10 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:noted_canvas/editor_helpers.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
 import '../../collection_model.dart';
-import 'early_key.dart';
 
 /// The key of the search field.
 const Key collectionSearchKey = ValueKey('collection-search');

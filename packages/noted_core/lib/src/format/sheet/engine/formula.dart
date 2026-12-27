@@ -51,6 +51,20 @@ final class Formula {
 
   /// Whether it depends on the clock.
   late final bool isVolatile = calls.any((call) => call.function?.isVolatile ?? false);
+
+  /// Whether its value can be another one with every cell the same: it reads
+  /// the clock or draws a random number, also with a function the engine
+  /// doesn't have or in a source it can't read.
+  late final bool isUnsteady = isBroken
+      ? _unsteadyCall.hasMatch(source.replaceAll(_quotedText, '""'))
+      : isVolatile || calls.any((call) => _random.contains(call.name));
+
+  static const Set<String> _random = {'RAND', 'RANDARRAY', 'RANDBETWEEN'};
+  static final RegExp _quotedText = RegExp('"[^"]*"');
+  static final RegExp _unsteadyCall = RegExp(
+    r'(?<![\w.])(?:TODAY|NOW|RAND|RANDARRAY|RANDBETWEEN)\s*\(',
+    caseSensitive: false,
+  );
 }
 
 /// A node of a formula's tree.

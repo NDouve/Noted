@@ -390,6 +390,7 @@ void main() {
 
     test('edit_box', () async {
       await refused('edit_box', (id) => {'page_id': live, 'box_id': id, 'content': 'x', 'mode': 'append'}, text: notWritable);
+      await refused('edit_box', (id) => {'page_id': live, 'box_id': id, 'content': 'x', 'mode': 'replace'}, text: notWritable);
     });
 
     test('edit_flow_box, with and without a propose op', () async {
@@ -490,19 +491,21 @@ void main() {
     });
 
     test('an AI write_box whose Writer code names one of them is not_writable, no decode', () async {
-      for (final id in ids) {
+      for (final (id, mode, permission) in [
+        for (final id in ids) ...[(id, 'append', 'append'), (id, 'replace', 'full')],
+      ]) {
         writeStore(
           data,
           [codeOf(idWriter, AiCodeTarget.box(id, page: live), role: 'writer')],
           {
-            id: {'closedWrites': true, 'writerPermission': 'append'},
+            id: {'closedWrites': true, 'writerPermission': permission},
           },
         );
         final before = File(tripsPath(live)).readAsBytesSync();
-        final out = await toolbox().writeBox(boxId: id, code: token(idWriter), mode: 'append', content: 'more');
-        expect(out.isError, isTrue, reason: id);
-        expect(out.text, 'This box does not take writes from an AI right now. Nothing was changed.', reason: id);
-        expect(File(tripsPath(live)).readAsBytesSync(), before, reason: id);
+        final out = await toolbox().writeBox(boxId: id, code: token(idWriter), mode: mode, content: 'more');
+        expect(out.isError, isTrue, reason: '$id $mode');
+        expect(out.text, 'This box does not take writes from an AI right now. Nothing was changed.', reason: '$id $mode');
+        expect(File(tripsPath(live)).readAsBytesSync(), before, reason: '$id $mode');
       }
       noneDecoded('write_box');
     });

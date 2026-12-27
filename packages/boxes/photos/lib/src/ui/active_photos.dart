@@ -15,6 +15,7 @@ import 'live_record.dart';
 import 'photo_navigation.dart';
 import 'photo_pane.dart';
 import 'photo_viewport.dart';
+import 'photos_field_keys.dart';
 import 'photos_line_up.dart';
 import 'photos_look.dart';
 import 'photos_machine.dart';
@@ -1044,16 +1045,37 @@ final class ActivePhotos extends ChangeNotifier {
     _details.tab = tab;
     showsDetails = true;
     _asked = asked;
+    _opens(asked == null ? null : PhotosFieldOpening());
     _tell();
   }
 
   Type? _asked;
 
-  /// Whether the field for [target] was asked for since the last call.
-  bool takeRequest(PhotosTextTarget target) {
-    if (_asked != target.runtimeType) return false;
+  // The field that was asked for, or the one over the photo that has just
+  // opened, and that one's text.
+  PhotosFieldOpening? _opening;
+  PhotosTextEntry? _openingOver;
+
+  void _opens(PhotosFieldOpening? opening, [PhotosTextEntry? over]) {
+    _opening?.close();
+    _opening = opening;
+    _openingOver = over;
+  }
+
+  /// The field that the keys are for, though it doesn't have the keyboard; null
+  /// when none is opening.
+  PhotosFieldOpening? get opening {
+    final opening = _opening;
+    if (opening == null || !opening.claims) return null;
+    return _openingOver == null || identical(_openingOver, _text) ? opening : null;
+  }
+
+  /// The opening of the field for [target] if it was asked for since the last
+  /// call; else null.
+  PhotosFieldOpening? takeRequest(PhotosTextTarget target) {
+    if (_asked != target.runtimeType) return null;
     _asked = null;
-    return true;
+    return _opening?..isTaken = true;
   }
 
   /// Asks for the real length of the line that was drawn.
@@ -1097,6 +1119,10 @@ final class ActivePhotos extends ChangeNotifier {
     _text = entry;
     // A text must not be lost with the view; a number isn't written unasked.
     if (!entry.target.isNumber) _canvas.addEditorCommit(_hostCommit, boxId: boxId);
+    if (!entry.isInPanel) {
+      _asked = null;
+      _opens(PhotosFieldOpening(), entry);
+    }
     _tell();
   }
 
@@ -1253,6 +1279,7 @@ final class ActivePhotos extends ChangeNotifier {
   /// Focus view is left, or the box can't be edited any more. What is under way
   /// is dropped and a text is written.
   void leave() {
+    _opens(null);
     input.reset();
     if (_text?.target.isNumber ?? false) _endText();
     commitText(isForced: true);

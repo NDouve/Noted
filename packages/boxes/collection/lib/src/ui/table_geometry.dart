@@ -171,17 +171,36 @@ final class TableWindow {
   Rect get cells =>
       Rect.fromLTRB(sizes.heading, sizes.row, math.max(sizes.heading, size.width), math.max(sizes.row, size.height));
 
-  late final int firstColumn = geometry.columnAt(scroll.dx);
+  /// The width of the first column, which holds the record's name and stays
+  /// while the others scroll under it; 0 when it would cover more than half of
+  /// what shows.
+  late final double pinned = geometry.columns > 1 && geometry.widthOf(0) <= cells.width / 2 ? geometry.widthOf(0) : 0;
+
+  /// Whether [column] stays in place.
+  bool isPinned(int column) => column == 0 && pinned > 0;
+
+  /// The scrolled columns that can be seen: the first and the last.
+  late final int firstColumn = math.max(geometry.columnAt(scroll.dx + pinned), pinned > 0 ? 1 : 0);
   late final int lastColumn = math.min(geometry.columns - 1, geometry.columnAt(scroll.dx + cells.width - 0.01));
   late final int firstRow = scroll.dy ~/ sizes.row;
   late final int lastRow = math.min(rows - 1, math.max(0, scroll.dy + cells.height - 0.01) ~/ sizes.row);
 
-  double x(int column) => sizes.heading + geometry.left(column) - scroll.dx;
+  double x(int column) => sizes.heading + geometry.left(column) - (isPinned(column) ? 0 : scroll.dx);
+
+  /// The column at [dx] in the table; one past the last when it is past them all.
+  int columnUnder(double dx) => dx >= sizes.heading && dx < sizes.heading + pinned
+      ? 0
+      : geometry.columnAt(dx - sizes.heading + scroll.dx);
+
   double y(int row) => sizes.row * (1 + row) - scroll.dy;
 
   /// The rectangle of the cells from [top] and [left] to [bottom] and [right].
-  Rect rectOf(int top, int left, int bottom, int right) =>
-      Rect.fromLTRB(x(left), y(top), x(right) + geometry.widthOf(right), y(bottom) + sizes.row);
+  Rect rectOf(int top, int left, int bottom, int right) {
+    var end = x(right) + geometry.widthOf(right);
+    // Scrolled under the pinned column, it still ends beside that one.
+    if (isPinned(left)) end = math.max(end, sizes.heading + pinned);
+    return Rect.fromLTRB(x(left), y(top), end, y(bottom) + sizes.row);
+  }
 
   Rect cellRect(int row, int column) => rectOf(row, column, row, column);
 
@@ -189,18 +208,29 @@ final class TableWindow {
   bool hasMenu(int column) => canAdd && geometry.widthOf(column) >= 2 * sizes.button + 24;
 
   /// Whether any of a cell can be seen.
-  bool shows(int row, int column) => row >= firstRow && row <= lastRow && column >= firstColumn && column <= lastColumn;
+  bool shows(int row, int column) => row >= firstRow && row <= lastRow && showsColumn(column);
+
+  /// Whether any of a column can be seen.
+  bool showsColumn(int column) => isPinned(column) || column >= firstColumn && column <= lastColumn;
+
+  /// The columns that can be seen, the pinned one first.
+  Iterable<int> get shownColumns sync* {
+    if (pinned > 0) yield 0;
+    for (var column = firstColumn; column <= lastColumn; column++) {
+      yield column;
+    }
+  }
 
   /// What is at [point]. [open] is the cell that shows a button to open it.
   TableHit hit(Offset point, {bool borders = true, (int, int)? open}) {
-    final column = geometry.columnAt(point.dx - sizes.heading + scroll.dx);
+    final column = columnUnder(point.dx);
     final inColumns = point.dx >= sizes.heading && column < geometry.columns;
     if (point.dy < sizes.row) {
       if (point.dx < sizes.heading) return const CornerHit();
       const reach = 4;
       if (borders && geometry.columns > 0) {
         if (inColumns && point.dx > x(column) + geometry.widthOf(column) - reach) return ColumnBorderHit(column);
-        if (column > 0 && point.dx < x(column) + reach && x(column) >= sizes.heading) {
+        if (column > 0 && point.dx < x(column) + reach && x(column) >= sizes.heading + pinned) {
           return ColumnBorderHit(column - 1);
         }
       }
@@ -228,9 +258,7 @@ final class TableWindow {
     final area = cells;
     var row = ((point.dy.clamp(area.top, math.max(area.top, area.bottom - 1)) - sizes.row + scroll.dy) / sizes.row)
         .floor();
-    var column = geometry.columnAt(
-      point.dx.clamp(area.left, math.max(area.left, area.right - 1)) - sizes.heading + scroll.dx,
-    );
+    var column = columnUnder(point.dx.clamp(area.left, math.max(area.left, area.right - 1)));
     if (point.dy > area.bottom) row++;
     if (point.dy < area.top) row = firstRow - 1;
     if (point.dx > area.right) column++;
@@ -245,9 +273,9 @@ final class TableWindow {
   /// The scroll that shows a cell, moved as little as can be.
   Offset showing(int row, int column) {
     var Offset(:dx, :dy) = scroll;
-    if (column < geometry.columns) {
+    if (column < geometry.columns && !isPinned(column)) {
       final left = geometry.left(column), width = geometry.widthOf(column);
-      dx = math.min(left, math.max(dx, left + width - cells.width));
+      dx = math.min(left - pinned, math.max(dx, left + width - cells.width));
     }
     final top = row * sizes.row;
     dy = math.min(top, math.max(dy, top + sizes.row - cells.height));

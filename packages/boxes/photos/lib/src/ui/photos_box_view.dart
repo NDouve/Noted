@@ -23,6 +23,7 @@ import 'photos_adding.dart';
 import 'photos_compare.dart';
 import 'photos_controls.dart';
 import 'photos_details.dart';
+import 'photos_field_keys.dart';
 import 'photos_keys.dart';
 import 'photos_look.dart';
 import 'photos_machine.dart';
@@ -72,6 +73,7 @@ class PhotosBoxView extends StatefulWidget {
 
 class PhotosBoxViewState extends State<PhotosBoxView> {
   CanvasController? _canvas;
+  PageCanvasState? _canvasState;
   bool _inFocusView = false;
 
   /// There while the box is edited.
@@ -162,6 +164,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   void initState() {
     super.initState();
     _sight.addListener(_moved);
+    FocusManager.instance.addEarlyKeyEventHandler(_keyFirst);
     _lifecycle = AppLifecycleListener(
       onInactive: () {
         _letGoOfSpace();
@@ -174,7 +177,8 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     // None in a preview.
-    final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    _canvasState = context.findAncestorStateOfType<PageCanvasState>();
+    final canvas = _canvasState?.controller;
     if (!identical(canvas, _canvas)) {
       _endActive();
       _endAdding();
@@ -198,6 +202,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_keyFirst);
     _canvas?.removeListener(_canvasChanged);
     _hold.letGo();
     _endActive();
@@ -352,11 +357,23 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     setState(() {});
     final text = _overlayText;
     if (text != null && !identical(text, _entry)) {
+      final opening = _active!.opening;
+      opening
+        ?..isTaken = true
+        ..writeWith((key) => _writeOver(text, key));
       _afterFrame(() {
         if (identical(text, _overlayText)) _field.requestFocus();
+        // It has the keyboard then.
+        scheduleMicrotask(() => opening?.arrived());
       });
     }
     _entry = text;
+    if (_active?.opening case final opening? when !opening.isTaken) {
+      // A field that isn't there with the next frame isn't coming.
+      _afterFrame(() {
+        if (!opening.isTaken) opening.close();
+      });
+    }
     // Its field goes with the next frame.
     if (text == null && _field.hasFocus) {
       _afterFrame(() {
@@ -474,8 +491,50 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     _navigation.trackpadStart(_on(_pointed, event));
   }
 
+  // Before what has the keyboard gets the key, whatever that is: a field that
+  // is opening has it first.
+  KeyEventResult _keyFirst(KeyEvent event) {
+    final opening = _inFocusView ? _active?.opening : null;
+    if (opening == null || event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = PhotosFieldKey(event);
+    if (!key.isForField) return KeyEventResult.ignored;
+    opening.press(key);
+    return KeyEventResult.handled;
+  }
+
+  // Does what such a key does in the field over the photo.
+  FutureOr<void> _writeOver(PhotosTextEntry entry, PhotosFieldKey key) {
+    final active = _active;
+    if (active == null || !identical(active.text, entry)) return null;
+    final most = entry.target.most;
+    if (key.isEnter || key.key == LogicalKeyboardKey.tab || key.key == LogicalKeyboardKey.escape) {
+      if (key.isRepeat) return null;
+      key.key == LogicalKeyboardKey.escape ? active.escape() : active.commitText();
+      if (active.text == null) _surface.requestFocus();
+    } else if (key.isPaste) {
+      return key.paste(entry.controller, most, isOpen: () => mounted && identical(active.text, entry));
+    } else {
+      key.edit(entry.controller, most);
+    }
+    return null;
+  }
+
+  // The canvas's Paste doesn't have its keys while a box is edited, so they are
+  // the box's: the files and pictures on the clipboard become its photos.
+  bool _pastes(KeyEvent event) {
+    final paste = _canvasState?.commands[CanvasCommands.paste];
+    if (_active == null || !_canAdd || paste == null || !paste.matches(event)) return false;
+    if (event is KeyDownEvent) unawaited(paste.run());
+    return true;
+  }
+
+  // Whether [event] is left to the field that is opening.
+  bool _isForOpening(KeyEvent event) => event is! KeyUpEvent && _active?.opening != null;
+
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     final active = _active;
+    if (_isForOpening(event)) return KeyEventResult.ignored;
+    if (_pastes(event)) return KeyEventResult.handled;
     if (event.logicalKey == LogicalKeyboardKey.space) {
       final held = event is! KeyUpEvent;
       if (held != _spaceHeld) setState(() => _spaceHeld = held);
@@ -497,7 +556,10 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   // A key that no control beside the photo took.
   KeyEventResult _onKeyBeside(FocusNode node, KeyEvent event) {
     final active = _active, at = FocusManager.instance.primaryFocus?.context;
-    if (active == null || _surface.hasPrimaryFocus || CanvasFocusHold.isInText(at)) return KeyEventResult.ignored;
+    if (active == null || _surface.hasPrimaryFocus || _isForOpening(event) || CanvasFocusHold.isInText(at)) {
+      return KeyEventResult.ignored;
+    }
+    if (_pastes(event)) return KeyEventResult.handled;
     return photosKeyBeside(
       active,
       event,

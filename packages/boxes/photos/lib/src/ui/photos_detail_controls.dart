@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 
 import 'active_photos.dart';
 import 'photos_controls.dart';
+import 'photos_field_keys.dart';
 
 /// The key of the panel's field with [name].
 Key photosFieldKey(String name) => ValueKey('photos-field-$name');
@@ -250,10 +252,58 @@ class _PhotosDetailFieldState extends State<PhotosDetailField> {
   }
 
   void _answer() {
-    if (!_box.takeRequest(widget.target)) return;
+    final opening = _box.takeRequest(widget.target);
+    if (opening == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focus.requestFocus();
+      if (!mounted) return opening.close();
+      _focus.requestFocus();
+      // It has the keyboard then, and its text selected.
+      scheduleMicrotask(() {
+        opening
+          ..arrived()
+          ..writeWith((key) => _write(key, opening));
+      });
     });
+  }
+
+  // Does what a key does that was pressed before the field had the keyboard.
+  FutureOr<void> _write(PhotosFieldKey key, PhotosFieldOpening opening) {
+    if (!mounted) return null;
+    final before = _text.text;
+    void changed() {
+      if (mounted && _text.text != before) _onChanged(_text.text);
+    }
+
+    if (key.isEnter) {
+      if (key.isRepeat) return null;
+      _onDone();
+      // By touch the field is left, unless what is typed is refused.
+      if (NotedMetrics.of(context).touch && _entry?.problem == null) opening.close();
+    } else if (key.key == LogicalKeyboardKey.escape) {
+      if (!key.isRepeat && !_escape()) opening.close();
+    } else if (key.key == LogicalKeyboardKey.tab) {
+      // Losing the keyboard writes it.
+      key.isShift ? _focus.previousFocus() : _focus.nextFocus();
+      opening.close();
+    } else if (key.isPaste) {
+      return key.paste(_text, widget.target.most, isOpen: () => mounted).then((_) => changed());
+    } else {
+      key.edit(_text, widget.target.most);
+      changed();
+    }
+    return null;
+  }
+
+  // Takes back what is typed; false when nothing was, and the field is left.
+  bool _escape() {
+    if (_entry != null && identical(_box.text, _entry)) {
+      _box.dropText();
+      // Now, not with the next frame: a key may come first.
+      _follow();
+      return true;
+    }
+    widget.onLeave();
+    return false;
   }
 
   // Shows what the box has now, unless something is typed.
@@ -309,7 +359,7 @@ class _PhotosDetailFieldState extends State<PhotosDetailField> {
     if (value.isComposingRangeValid && !value.composing.isCollapsed) return KeyEventResult.skipRemainingHandlers;
     // Leaving the field by Tab writes it.
     if (key == LogicalKeyboardKey.tab) return KeyEventResult.ignored;
-    if (event is KeyDownEvent) _entry != null && identical(_box.text, _entry) ? _box.dropText() : widget.onLeave();
+    if (event is KeyDownEvent) _escape();
     return KeyEventResult.handled;
   }
 
