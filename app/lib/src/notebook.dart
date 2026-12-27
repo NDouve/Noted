@@ -7744,7 +7744,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final p in ids) {
       final preexisting = rec.entriesFor(toFolder, p).isNotEmpty;
       final olds = <RecoveryEntry>[];
-      for (final e in rec.entriesFor(fromFolder, p)) {
+      // The oldest first: two edits of one page are merged in the order they were made.
+      for (final e in _byTime(rec.entriesFor(fromFolder, p))) {
         if (rec.isLanded(e.gen)) {
           landed.add(e.gen);
         } else if (_superseded.containsKey(e.gen) || _unadoptable.contains(e.gen) || _isKeptCopy(e)) {
@@ -7791,7 +7792,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                 folder: toFolder,
                 page: e.page,
                 baseText: e.baseText,
-                time: DateTime.now(),
+                time: e.time,
                 freshSlot: true,
                 landed: m,
                 ai: e.ai,
