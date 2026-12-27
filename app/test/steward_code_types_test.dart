@@ -10,6 +10,7 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/alias_helpers.dart';
 import 'support/notebook_folder.dart';
 
 // Regression pins (lane mcp-code-read, design rev. 3, section 4, the "running"
@@ -198,10 +199,43 @@ void main() {
         test('$type: an AI write_box with a store-row Writer code is not_writable', () async {
           final writer = await service.issue(AiCodeTarget.box(id), role: AiCodeRole.writer, label: 'Work chat');
           await service.setWriterPermission(id, AiWriterPermission.full);
+          for (final mode in [AiLinkMode.append, AiLinkMode.replace]) {
+            await pinned(
+              AiLinkCode.notWritable,
+              () => nb.handleAiLink(AiLinkWriteBox(code: writer, session: 's1', app: 'Claude Code', box: id, mode: mode, content: 'hello')),
+            );
+          }
+        });
+
+        test('$type: request_writer_code is no_box, and the user is not asked', () async {
+          var asked = 0;
+          nb.aiApprover = (r) async {
+            asked++;
+            return true;
+          };
           await pinned(
-            AiLinkCode.notWritable,
-            () => nb.handleAiLink(AiLinkWriteBox(code: writer, session: 's1', app: 'Claude Code', box: id, mode: AiLinkMode.replace, content: 'hello')),
+            AiLinkCode.noBox,
+            () => tool('request_writer_code', {
+              'page_id': page,
+              'box_id': id,
+              'label': 'Work chat',
+              'permission': 'append',
+              'closed_writes': false,
+              'alias': testAlias(),
+            }),
+            message: 'No such box, or this steward does not reach it.',
           );
+          expect(asked, 0);
+        });
+
+        test('$type: request_delete only files an entry', () async {
+          await nb.flush();
+          final record = recordOf(page, id);
+          final r = await tool('request_delete', {'page_id': page, 'box_id': id, 'reason': 'tidy'});
+          expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+          expect((r as AiLinkStewardDone).result.keys, ['entry']);
+          await nb.flush();
+          expect(recordOf(page, id), record);
         });
       }
 
