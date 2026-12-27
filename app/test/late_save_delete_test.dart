@@ -355,6 +355,10 @@ void main() {
               w.crash(nb);
               store.readBack = null;
               if (ends) {
+                // What was under way goes on in this process: it is over before the disk is put
+                // back, or it writes there after that (and on Windows holds its file).
+                await until(() => nb.inFlightForTest == null, what: 'the work of the Noted that ended');
+                await nb.recoveryStoreForTest!.transaction((_) async {});
                 for (final f in files()) {
                   if (!disk.containsKey(f.path)) f.deleteSync();
                 }
