@@ -9,10 +9,13 @@ import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
+import 'package:noted/src/recovery_store.dart' show RecoveryStore;
 import 'package:noted_core/noted_core.dart';
 
+import 'busy_retry.dart';
 import 'ended_app.dart';
 import 'notebook_folder.dart';
+import 'real_io.dart';
 
 /// A page store whose publishes can be made to fail or to hang, as a locked
 /// file or a dead drive would (R-1 v5 tests).
@@ -88,6 +91,18 @@ FileSystemException accessDenied([String path = '']) => FileSystemException(
   path,
   const OSError('Access is denied.', 5),
 );
+
+/// Whether the jobs on the recovery folder of [rec] end by themselves now. One can wait for a
+/// test clock that stands still until this returns (on Windows, the next try at a file that is
+/// held), so it is not waited for without end: false, and the caller lets the clock go on.
+Future<bool> recoveryEnds(RecoveryStore rec) async {
+  var ended = false;
+  unawaited(rec.transaction((tx) async {}).then<void>((_) => ended = true, onError: (Object _) => ended = true));
+  for (var n = 0; !ended && n < 100; n++) {
+    await realIoPause(4);
+  }
+  return ended;
+}
 
 /// Folders and notebooks for a test, cleaned up after it.
 class TroubleWorld {
@@ -177,6 +192,9 @@ class TroubleWorld {
             if (f is File && f.path.endsWith('.entry')) f,
         ]
       : const [];
+
+  /// What the entries in [recFiles] hold. One that goes meanwhile isn't kept.
+  List<String> keptTexts() => textsStillThere(recFiles());
 
   /// Quitting without a last save: nothing more is written.
   void crash(Notebook nb) {

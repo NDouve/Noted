@@ -58,6 +58,26 @@ FileSystemException _gaveUp(FileSystemException e, String? path, String message)
 Future<T> busyRetry<T>(Future<T> Function() op, {bool? windows}) =>
     retryWhileHeld(op, codes: const {5, 32, 145}, limit: const Duration(seconds: 20), windows: windows);
 
+/// The texts of [files], which were listed a moment ago: one that went since (errno 2 or 3)
+/// is left out. Synchronous, for a condition that is polled: it waits out a brief hold on
+/// Windows itself, for at most a second a file. Any other failure is thrown.
+///
+/// [windows] is for the helper's own tests.
+List<String> textsStillThere(Iterable<File> files, {bool? windows}) => [for (final f in files) ?_textIfThere(f, windows ?? Platform.isWindows)];
+
+String? _textIfThere(File file, bool windows) {
+  for (var left = 40; ; left--) {
+    try {
+      return file.readAsStringSync();
+    } on FileSystemException catch (e) {
+      final code = e.osError?.errorCode;
+      if (code == 2 || code == 3) return null;
+      if (!windows || !heldFileCodes.contains(code) || left == 0) rethrow;
+      sleep(const Duration(milliseconds: 25));
+    }
+  }
+}
+
 /// The text of [file], read past a short hold on it.
 Future<String> readStringWhenFree(File file) => retryWhileHeld(file.readAsString, path: file.path);
 

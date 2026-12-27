@@ -179,6 +179,21 @@ void main() {
     );
   });
 
+  test('textsStillThere: a file that went after it was listed is left out, and one that is held is waited for', () {
+    final dir = Directory.systemTemp.createTempSync('noted-texts-there');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    File at(String name) => File('${dir.path}/$name');
+    at('a').writeAsStringSync('stays');
+    at('b').writeAsStringSync('goes');
+    final listed = [at('a'), at('b')];
+    listed.last.deleteSync();
+    expect(textsStillThere(listed), ['stays']);
+    final held = _HeldFor(at('a'), 2);
+    expect(textsStillThere([held], windows: true), ['stays']);
+    expect(held.left, 0, reason: 'it was tried again');
+    expect(() => textsStillThere([_HeldFor(at('a'), 1)], windows: false), throwsA(isA<FileSystemException>()));
+  });
+
   test('textNow: a file moved aside for a moment is empty, not an error', () async {
     final dir = Directory.systemTemp.createTempSync('noted-text-now');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -188,4 +203,17 @@ void main() {
     aside.renameSync(file.path);
     expect(textNow(file), 'words');
   });
+}
+
+/// A file that another process holds for the first [left] reads.
+class _HeldFor extends TracingFile {
+  _HeldFor(File real, this.left) : super(real, IoTrace());
+  int left;
+
+  @override
+  String readAsStringSync({Encoding encoding = utf8}) {
+    if (left == 0) return super.readAsStringSync(encoding: encoding);
+    left--;
+    throw FileSystemException('in use', path, const OSError('in use', 32));
+  }
 }

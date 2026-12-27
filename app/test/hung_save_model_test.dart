@@ -2,11 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/recovery_store.dart';
 
 import 'support/hung_save_model.dart';
+import 'support/real_io.dart';
 import 'support/stop_store.dart';
 
 // The model of support/hung_save_model.dart: runs that went wrong once, and random ones.
@@ -14,6 +17,30 @@ import 'support/stop_store.dart';
 // More seeds: --dart-define=HUNG_FROM=1000 --dart-define=HUNG_TO=1400.
 void main() {
   useHungModel();
+
+  // The model itself, on a slow machine.
+  test('a job on the recovery folder is over its limit by the clock only while the test stops recovery', () => clock.run(() async {
+    final nb = await start();
+    final rec = nb.recoveryStoreForTest!;
+    rec.hook = (_) => Future.value(); // the clock does not wait for recovery then
+    Future<String> slow() => over(rec.transaction((tx) async {
+      await realIoPause(800);
+      return 'done';
+    }));
+    expect(await slow(), 'done');
+    recoveryStopped = true;
+    await expectLater(slow(), throwsA(isA<RecoveryTimeout>()));
+  }));
+
+  test('a job on the recovery folder that waits for the clock ends as the clock goes on', () => clock.run(() async {
+    final nb = await start();
+    var ended = false;
+    unawaited(nb.recoveryStoreForTest!.transaction((tx) => Future<void>.delayed(const Duration(milliseconds: 400))).then((_) => ended = true));
+    Timer(const Duration(milliseconds: 200), () {}); // due before it
+    await realIoPause(20);
+    await forward(nb, const Duration(seconds: 1));
+    expect(ended, isTrue);
+  }), timeout: const Timeout(Duration(seconds: 30)));
 
   // Runs in which something went wrong once.
   final scripts = <String, Script>{

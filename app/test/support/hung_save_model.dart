@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -52,12 +53,16 @@ late TroubleWorld w;
 late TestClock clock;
 late StopStore store;
 
+/// Whether the test keeps recovery from answering now.
+bool recoveryStopped = false;
+
 /// Sets the model up for each test of the file.
 void useHungModel() {
   setUp(() async {
     w = TroubleWorld();
     await w.init();
     clock = TestClock();
+    recoveryStopped = false;
     store = StopStore(w.pages);
     w.stores[w.pages.path] = store;
   });
@@ -80,10 +85,36 @@ Set<String> live(NotedPage p) => {for (final b in p.nodes.whereType<BoxRecord>()
 Future<Notebook> start([String? id]) async {
   final nb = w.make(saveDelay: const Duration(milliseconds: 500), leaveLimit: const Duration(seconds: 5), backoffFirst: const Duration(seconds: 2), backoffMax: const Duration(seconds: 30));
   nb.questioner = (q, title) async => q != UserQuestion.leaveAndLose; // a delete is meant, a loss is not
+  final rec = nb.recoveryStoreForTest!;
+  rec
+    ..uptime = (() => clock.now)
+    ..timerFactory = (d, f) => d < rec.transactionLimit ? Timer(d, f) : _RecoveryLimit(d, f);
   await nb.load();
-  nb.recoveryStoreForTest!.uptime = () => clock.now;
   if (id != null) await nb.open(id).then<void>((_) {}, onError: (Object _) {});
   return nb;
+}
+
+// The limit of a job on the recovery folder. The clock here runs many times faster than real
+// time, so on a slow machine a job of 20 ms would be over it: Noted would then act as if recovery
+// didn't answer, and rightly leave a copy unmerged, a binder unmade or an entry unlisted. By
+// the clock it ends only a job that the test stops; any other has the limit in real time.
+class _RecoveryLimit implements Timer {
+  _RecoveryLimit(this._limit, this._over) {
+    _timer = Timer(_limit, _due);
+  }
+  final Duration _limit;
+  final void Function() _over;
+  final Stopwatch _real = Stopwatch()..start();
+  late Timer _timer;
+
+  void _due() => recoveryStopped || _real.elapsed >= _limit ? _over() : _timer = Timer(const Duration(seconds: 1), _due);
+
+  @override
+  void cancel() => _timer.cancel();
+  @override
+  bool get isActive => _timer.isActive;
+  @override
+  int get tick => 0;
 }
 
 // Lets [d] pass. The file work ends between two timers, up to where a save or
@@ -97,7 +128,7 @@ Future<void> forward(Notebook nb, Duration d) => clock.forward(d, () async {
       if (i >= 4) return;
       continue;
     }
-    await rec.transaction((tx) async {}).then<void>((_) {}, onError: (Object _) {});
+    if (!await recoveryEnds(rec)) return;
     final busy = nb.inFlightForTest;
     if (i < 2) continue;
     if (busy == null || busy == nb.unsavedDescription) return;
@@ -160,6 +191,7 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
       unawaited(work.then<void>((_) => told.add('($what done)'), onError: (Object e) => told.add('($what: $e)')));
   void answer() {
     nb.recoveryStoreForTest!.hook = null;
+    recoveryStopped = false;
     recovery?.complete();
     recovery = null;
   }
@@ -202,6 +234,7 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
         }));
       case ['recovery', 'hangs'] when recovery == null:
         final gate = recovery = Completer<void>();
+        recoveryStopped = true;
         nb.recoveryStoreForTest!.hook = (p) => p == 'write' ? gate.future : Future.value();
       case ['recovery', 'answers'] when recovery != null:
         answer();
@@ -323,6 +356,18 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
   if (next.recoveryStoreForTest!.indexEntries.any(next.isKeptEdit)) bad.add('edits still kept');
   return (bad: bad, missing: missing, cutOff: cutOff, told: told.join('; '));
 }
+// What a page file or an entry holds, for a message.
+String _holds(String text) {
+  try {
+    if (jsonDecode(text) case {'page': final String page, 'base': final base}) {
+      return '${live(readPage(page))} over ${base == null ? 'nothing' : live(readPage(base as String))}';
+    }
+    return '${live(readPage(text))}';
+  } on Object {
+    return '${text.length} characters';
+  }
+}
+
 // Two entries are kept: the page that a save may have put in place, and over it what
 // was done since. While they are let go, some of their deletes, their marks or both are
 // refused ([refusals]), and Noted can end between any two steps. Each state of the
@@ -357,11 +402,22 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
   final wants = [live(nb.current!.page)];
   expect(nb.recoveryStoreForTest!.entriesOfPage(id), hasLength(2), reason: 'set-up');
 
-  Map<String, List<int>> disk() => {
-    for (final f in w.root.listSync(recursive: true).whereType<File>())
-      if (!f.path.endsWith('.lock')) f.path: f.readAsBytesSync(),
-  };
   String keyOf(Map<String, List<int>> d) => ([for (final e in d.entries) '${e.key} ${contentHash(e.value)}']..sort()).join('\n');
+  // A state that a kill can leave: the same when it is read twice, so nothing was in motion.
+  Map<String, List<int>> disk() {
+    for (var d = w.diskNow(), tries = 0; ; tries++) {
+      final again = w.diskNow();
+      if (keyOf(again) == keyOf(d)) return d;
+      if (tries == 50) fail('the disk does not stand still');
+      d = again;
+    }
+  }
+
+  // The files of [d], and what those of the page hold.
+  String filesIn(Map<String, List<int>> d) => [
+    for (final MapEntry(key: path, value: bytes) in d.entries)
+      if (path.contains(id)) '\n    ${path.substring(w.root.path.length)}: ${_holds(utf8.decode(bytes, allowMalformed: true))}',
+  ].join();
   // Not what is kept for its files alone, as of an undone box: that has no base.
   int edits(Notebook nb) => nb.recoveryStoreForTest!.indexEntries.where((e) => e.baseText != null).length;
   Future<void> gone(Notebook nb) async {
@@ -495,7 +551,9 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
         for (final f in d.listSync().whereType<File>())
           if (f.path.contains(id) && f.path.endsWith('.canvas')) f,
     ];
-    final text = files.first.readAsStringSync(), got = live(readPage(text));
+    // The page's own file, not a copy beside it, which Windows lists first.
+    final file = files.firstWhere((f) => f.path.endsWith('$id.canvas') && !f.path.contains('-conflict-'), orElse: () => files.first);
+    final text = file.readAsStringSync(), got = live(readPage(text));
     if (then.startsWith('discard') && !(at.startsWith('refused') && then == 'discard')) {
       // Not over yet: what is still kept can be there. Never the older one alone,
       // which has what the user undid.
@@ -506,7 +564,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
         if (edits(next) > 0) '${edits(next)} still kept',
         if (files.length != 1) 'a copy',
       ];
-      if (why.isNotEmpty) bad.add('killed at $at with ${d.keys.where((p) => p.endsWith('.entry')).length} kept: ${why.join(', ')}');
+      if (why.isNotEmpty) bad.add('killed at $at with ${d.keys.where((p) => p.endsWith('.entry')).length} kept: ${why.join(', ')}\n  from${filesIn(d)}\n  to${filesIn(w.diskNow())}');
       w.crash(next);
       continue;
     }
@@ -519,7 +577,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
       if (edits(next) > 0) '${edits(next)} still kept',
       if (files.length != 1) 'a copy',
     ];
-    if (why.isNotEmpty) bad.add('killed at $at with ${d.keys.where((p) => p.endsWith('.entry')).length} kept: ${why.join(', ')}');
+    if (why.isNotEmpty) bad.add('killed at $at with ${d.keys.where((p) => p.endsWith('.entry')).length} kept: ${why.join(', ')}\n  from${filesIn(d)}\n  to${filesIn(w.diskNow())}');
     w.crash(next);
   }
   return (bad: bad, states: states.length);

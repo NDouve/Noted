@@ -83,10 +83,8 @@ void main() {
 
   // What recovery keeps for [d], as the entry files say.
   List<String> keptFor(Directory d) => [
-    if (w.rec.existsSync())
-      for (final f in w.rec.listSync().whereType<File>())
-        if (f.path.endsWith('.entry'))
-          if (f.readAsStringSync() case final t when samePath((jsonDecode(t) as Map)['folder'] as String, d.path)) t,
+    for (final t in w.keptTexts())
+      if (samePath((jsonDecode(t) as Map)['folder'] as String, d.path)) t,
   ];
 
   Future<Notebook> start({Duration backoff = soon}) async {

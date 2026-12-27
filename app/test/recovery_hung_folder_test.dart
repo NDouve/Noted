@@ -88,10 +88,7 @@ void main() {
   ];
 
   // What the recovery files hold, read past the test's own overrides.
-  List<String> kept() => [
-    for (final f in w.rec.listSync().whereType<File>())
-      if (f.path.endsWith('.entry')) f.readAsStringSync(),
-  ];
+  List<String> kept() => w.keptTexts();
   bool holds(String text) => kept().any((t) => t.contains(text));
   void expectFilesKept(String id) {
     for (var n = 0; n < 6; n++) {
@@ -891,7 +888,7 @@ void main() {
     Future<void> Function() ioOf(Notebook nb) => () async {
       for (var i = 0; i < 3; i++) {
         await realIoPause(20);
-        await nb.recoveryStoreForTest!.transaction((tx) async {});
+        if (!await recoveryEnds(nb.recoveryStoreForTest!)) return;
       }
     };
 

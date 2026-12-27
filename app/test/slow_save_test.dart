@@ -124,14 +124,14 @@ void main() {
     }
   }
 
-  bool kept(int n) => w.recFiles().any((f) => f.readAsStringSync().contains('word $n.'));
+  bool kept(int n) => w.keptTexts().any((t) => t.contains('word $n.'));
   // The file work has ended, up to where a save stops, or waits for the clock. That
   // is seen, not timed, so a slow machine changes nothing.
   Future<void> Function() ioOf(Notebook nb) => () async {
     // A poll: a slow machine gets more of them, not longer ones.
     for (var i = 0; i < 100 * realIoScale; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 8));
-      await nb.recoveryStoreForTest!.transaction((tx) async {});
+      if (!await recoveryEnds(nb.recoveryStoreForTest!)) return;
       final unsaved = nb.unsavedDescription; // its autosave waits for the clock
       final busy = nb.inFlightForTest;
       if (i >= 2 && (busy == null || busy == unsaved)) return;

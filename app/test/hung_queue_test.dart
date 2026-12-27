@@ -37,14 +37,7 @@ void main() {
   });
 
   void type(String title) => nb.current!.updateMeta(nb.current!.page.meta.withTitle(title));
-  // An entry is set aside for a moment while it changes, so a read of it can fail.
-  bool kept(String title) => w.recFiles().any((f) {
-    try {
-      return f.readAsStringSync().contains(title);
-    } on Object {
-      return false;
-    }
-  });
+  bool kept(String title) => w.keptTexts().any((t) => t.contains(title));
   // The page file is briefly absent while it is replaced.
   String titleInFile() {
     try {
