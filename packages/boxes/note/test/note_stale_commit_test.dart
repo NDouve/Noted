@@ -220,12 +220,15 @@ void main() {
       await frames(t);
       await type(editor, 0, 4, ' later');
       await frames(t);
-      c.undo();
+      c.undo(); // what was typed since is a step of its own
       await frames(t);
-      expect(_lines(live()), ['onex later']);
+      expect(_lines(live()), ['onex']);
       expect(others(), [
         ['THEIRS'],
       ]);
+      c.redo();
+      await frames(t);
+      expect(_lines(live()), ['onex later']);
     });
 
     for (final sameFrame in [true, false]) {
@@ -722,6 +725,8 @@ void main() {
       expect((formula(), c.hasOpenEditorCommits), ('x^2', false));
       await t.enterText(source, 'x^3');
       await press(t, 'Done');
+      expect(formula(), 'x^3');
+      c.commitOpenEditors(); // ends the note's own session
       expect((formula(), c.hasOpenEditorCommits), ('x^3', false));
       unawaited(editMathBlock(t.element(find.byType(AppFlowyEditor)), editor, editor.getNodeAtPath([1])!));
       await t.pumpAndSettle();

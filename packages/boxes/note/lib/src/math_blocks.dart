@@ -545,7 +545,7 @@ Future<void> _editMathInline(
   if (current == null) return;
   // Edits made while the dialog was open may have moved or removed the run.
   bool there() => !editor.isDisposed && formulaAt() == current;
-  Future<void> put(String formula) async {
+  Future<void> put(String formula, {bool isOpen = true}) async {
     if (!there() || formula == current) return;
     current = formula;
     final tx = editor.transaction;
@@ -556,7 +556,7 @@ Future<void> _editMathInline(
     }
     // The dialog is still open when it is a draft: a moved selection takes the
     // keyboard from it.
-    await editor.apply(tx, withUpdateSelection: false);
+    await editor.apply(tx, withUpdateSelection: !isOpen);
   }
 
   final formula = await showMathDialog(
@@ -570,7 +570,7 @@ Future<void> _editMathInline(
       return true;
     },
   );
-  if (formula != null) await put(formula);
+  if (formula != null) await put(formula, isOpen: false);
 }
 
 /// Renders inline equations. Everything else goes to [fallback] (Noted's
