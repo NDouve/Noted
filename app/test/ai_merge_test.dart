@@ -558,6 +558,85 @@ void main() {
       await expectLater(nb.aiMerge!.ask(pageId, 'n3'), throwsA(isA<AiMergeException>()));
     });
 
+    // Building the proposal writes the document anew from the two versions'
+    // blocks, so a shape it can't read as blocks would be lost from it.
+    for (final (name, children) in <(String, Object?)>[
+      ('a `children` that is not a list', {'kept': 'text'}),
+      ('a list entry that is not a block', [_para('mine'), 'a loose line']),
+      (
+        'a nested `children` that is not a list',
+        [
+          {..._para('item'), 'type': 'bulleted_list', 'children': {'kept': 'text'}},
+        ],
+      ),
+      (
+        'a nested entry that is not a block',
+        [
+          {
+            ..._para('item'),
+            'type': 'bulleted_list',
+            'children': [_para('below'), 'a loose line'],
+          },
+        ],
+      ),
+    ]) {
+      for (final inMine in [true, false]) {
+        test('$name in ${inMine ? 'my' : 'the other'} version is refused before the AI is asked', () async {
+          final odd = <String, Object?>{
+            'document': {'type': 'page', 'children': children},
+          };
+          final plain = _doc([_para('plain')]);
+          final other = _box('n1', inMine ? plain : odd, at: 2000, device: 'PC-B');
+          nb.current!.insertBox(
+            _box('n1', inMine ? odd : plain).withConflict(BoxConflict.other(node: other.toRaw(), at: 2000, device: 'PC-B')),
+          );
+          await nb.flush();
+          await expectLater(
+            nb.aiMerge!.ask(pageId, 'n1').timeout(const Duration(seconds: 5)),
+            throwsA(isA<AiMergeException>().having((e) => e.message, 'message', contains('does not recognize'))),
+          );
+          expect((await link(list(pageCode)) as AiLinkMerges).items, isEmpty);
+        });
+      }
+    }
+
+    test('nested lists, to-dos, tables and formula cells that Noted writes are merged', () async {
+      Map<String, Object?> item(String type, String text, [List<Map<String, Object?>> below = const []]) => {
+        ..._para(text),
+        'type': type,
+        if (below.isNotEmpty) 'children': below,
+      };
+      final table = noteTable([
+        ['Item', 'Cost'],
+        ['Total', '5'],
+      ]);
+      final formula = ((table['children']! as List).last as Map)['children'] as List;
+      ((formula.single as Map)['data'] as Map)['delta'] = [
+        {'insert': '=SUM(B1:B1)'},
+      ];
+      final shared = <Map<String, Object?>>[
+        item('bulleted_list', 'Outer', [item('numbered_list', 'Inner')]),
+        item('todo_list', 'Task', [item('todo_list', 'Step')]),
+        table,
+      ];
+      final m = _box('n1', _doc([_para('Mine only'), ...shared]));
+      final o = _box('n1', _doc([_para('Theirs only'), ...shared]), at: 2000, device: 'PC-B');
+      nb.current!.insertBox(m.withConflict(BoxConflict.other(node: o.toRaw(), at: 2000, device: 'PC-B')));
+      await nb.flush();
+      final pending = nb.aiMerge!.ask(pageId, 'n1');
+      unawaited(pending.then((_) {}, onError: (_) {}));
+      await until(() => nb.aiMerge!.available(pageId, 'n1'));
+      AiLinkMergeItem? waiting;
+      for (var i = 0; i < 100 && waiting == null; i++) {
+        final r = await link(list(pageCode)) as AiLinkMerges;
+        waiting = r.items.firstOrNull;
+        if (waiting == null) await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await link(propose(pageCode, waiting!.id, noteToMarkdown(_doc([_para('Mine only'), ...shared]))));
+      final p = await pending;
+      expect(((p.data! as NoteData).document['document']! as Map)['children'], [_para('Mine only'), ...shared]);
+    });
+
     test('an empty or unreadable merge is refused and the request stays', () async {
       await conflicted('n1');
       final pending = nb.aiMerge!.ask(pageId, 'n1');
