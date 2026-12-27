@@ -251,8 +251,9 @@ const Map<String, (int, String)> _callers = {
     'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the box says that it can\'t be changed; a sealed box has no active view (read-only binding)',
   ),
   'packages/boxes/sheet/lib/src/ui/sheet_box_view.dart|editBox': (
-    2,
-    'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the editor says so and keeps the draft; a sealed box opens no draft (read-only binding)',
+    3,
+    'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the editor says so and keeps the draft; a sealed box opens no draft (read-only binding). '
+        'The third is the first key typed over a box that was sealed since the last build (_dataForDraft): editBox records it beside the sealed box, which stays as it is, or gives null',
   ),
   'packages/boxes/collection/lib/src/ui/collection_editor.dart|editBox': (
     2,
