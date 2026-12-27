@@ -266,7 +266,7 @@ void main() {
         expect([for (final e in kept) e.page.node(box) != null], [true], reason: 'the page as it locked');
         await nb.createPage();
         if (how == 'gone') {
-          Directory('${folder.path}-away').renameSync(folder.path);
+          Directory(awayFrom(folder.path)).renameSync(folder.path);
           await nb.checkFolders();
         } else {
           pageFile().writeAsStringSync(was);
@@ -428,7 +428,7 @@ void main() {
       final opening = nb.open(b);
       await reading.future;
       final writing = nb.runOnChainForTest(() => write.future);
-      w.other.renameSync('${w.other.path}-away');
+      w.other.renameSync(awayFrom(w.other.path));
       look.complete();
       await realIoPause(200); // the check waits for both now
       read.complete();
