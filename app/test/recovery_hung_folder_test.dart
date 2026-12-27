@@ -87,10 +87,22 @@ void main() {
   ];
 
   // What the recovery files hold, read past the test's own overrides.
-  List<String> kept() => [
-    for (final f in w.rec.listSync().whereType<File>())
-      if (f.path.endsWith('.entry')) f.readAsStringSync(),
-  ];
+  // One that goes between the listing and its read is not there.
+  List<String> kept() {
+    String? textOf(File f) {
+      try {
+        return f.readAsStringSync();
+      } on PathNotFoundException {
+        return null;
+      }
+    }
+
+    return [
+      for (final f in w.rec.listSync().whereType<File>())
+        if (f.path.endsWith('.entry')) ?textOf(f),
+    ];
+  }
+
   bool holds(String text) => kept().any((t) => t.contains(text));
   void expectFilesKept(String id) {
     for (var n = 0; n < 6; n++) {
