@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/foreign_files.dart' show ImportException;
+import 'package:noted_core/noted_core.dart' show BoxRecord, commitBox, mergeLosesRecord, mergePage;
 
 import '../../model_model.dart';
 import '../render/model_renderer.dart';
@@ -224,7 +225,8 @@ final class ModelControl extends ChangeNotifier {
     final typed = titleDraft;
     if (_isDisposed) return;
     dropTitle();
-    if (typed != null && typed != _titleWas) setTitle(typed);
+    if (typed == null || typed == _titleWas) return;
+    if (!_mergedOver(_titleWas!, typed, (d) => d.title, (c, v) => c.setTitle(v))) setTitle(typed);
   }
 
   /// Links the box to a web address or a page; empty for none.
@@ -234,8 +236,10 @@ final class ModelControl extends ChangeNotifier {
   /// gone by the time a view that is left is asked for it.
   String? linkDraft;
   CanvasController? _drafting;
+  String? _linkWas;
 
   void draftLink(String text) {
+    if (linkDraft == null) _linkWas = data.linkText;
     linkDraft = text;
     if (_drafting != null) return;
     _drafting = canvas;
@@ -253,7 +257,57 @@ final class ModelControl extends ChangeNotifier {
   void commitLink() {
     final typed = linkDraft;
     dropLink();
-    if (typed != null && ModelLink.tryParse(typed) != null) setLink(typed);
+    if (typed != null && ModelLink.tryParse(typed) != null) saveLink(typed);
+  }
+
+  /// [setLink] for a typed address.
+  void saveLink(String link) {
+    final was = _linkWas;
+    if (was == null || !_mergedOver(was, link, (d) => d.linkText, (c, v) => c.setLink(v))) setLink(link);
+  }
+
+  // Another device gave the value [of] a new one while [typed] was typed over
+  // [was]: the typed one is merged with it (0020), so the box holds both. It
+  // isn't an undo step. False when nothing changed elsewhere.
+  bool _mergedOver(
+    String was,
+    String typed,
+    String Function(ModelData data) of,
+    ModelOutcome Function(ModelCommands commands, String value) set,
+  ) {
+    final waiting = edits;
+    if (waiting == null) return false;
+    if (waiting.current case final seen? when of(seen) == was) return false;
+    // What waits for a picture goes in first.
+    waiting.flush();
+    final now = waiting.current, c = canvas;
+    if (now == null || c == null || of(now) == was) return false;
+    final newer = set(ModelCommands(now), typed);
+    if (newer is! ModelChanged) return false;
+    var older = set(ModelCommands(now), was);
+    if (older is ModelRefused) older = set(ModelCommands(now), '');
+    final page = c.page, record = page.node(boxId)! as BoxRecord, codec = module.codec;
+    // Stamped as the controller stamps an edit here.
+    final time = DateTime.now().millisecondsSinceEpoch, device = c.deviceName;
+    final base = commitBox(record, codec, older is ModelChanged ? older.data : now);
+    final mine = commitBox(base, codec, newer.data, device: device, at: device == null ? null : time);
+    final basePage = page.replaceNode(base), minePage = page.replaceNode(mine);
+    final merged = mergePage(
+      basePage,
+      minePage,
+      page,
+      c.modules.codecs,
+      theirsTime: record.editedAt ?? time,
+      markLanded: false,
+    ).page;
+    // A recorded version this build can't read stays (invariant 2).
+    if (mergeLosesRecord(base: basePage, mine: minePage, theirs: page, merged: merged) != null) {
+      say(ModelText.blocked);
+      return true;
+    }
+    c.applyExternal(merged);
+    say('The model changed elsewhere too. Both versions are kept.');
+    return true;
   }
 
   void removeMeasurement(String id) => _edit((c, _) => c.removeMeasurement(id));
