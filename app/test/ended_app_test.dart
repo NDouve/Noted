@@ -14,6 +14,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/ended_app.dart';
 import 'support/io_trace.dart';
+import 'support/same_path.dart';
 import 'support/trouble_world.dart';
 
 // The file being written, which Windows doesn't let anyone delete meanwhile.
@@ -30,7 +31,7 @@ class _OpenFile extends TracingFile {
 
   @override
   void deleteSync({bool recursive = false}) {
-    if (path == _of.path) {
+    if (_of.path case final open? when samePath(path, open)) {
       throw PathAccessException(
         path,
         const OSError('The process cannot access the file', 32),

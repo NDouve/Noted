@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart' show fail;
 import 'package:noted/src/notebook.dart';
 
 import 'real_io.dart';
+import 'same_path.dart';
 import 'user_move.dart';
 
 // A test that ends Noted only disposes the notebook: no process is killed, so what
@@ -65,7 +66,9 @@ Future<void> putDiskBack(
   for (final folder in folders) {
     for (final f in folder.listSync(recursive: true).whereType<File>()) {
       final path = f.path;
-      if (files.containsKey(path) || path.endsWith('.lock')) continue;
+      if (files.keys.any((p) => samePath(p, path)) || path.endsWith('.lock')) {
+        continue;
+      }
       await whenFree(
         () => File(path).deleteSync(),
         from: path,
