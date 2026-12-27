@@ -214,6 +214,14 @@ bool _sameButOrder(RawObject a, RawObject b) {
   return true;
 }
 
+// Which of two boxes in one version has the later stamps; the rest only settles it.
+int _stampOrder(BoxRecord a, BoxRecord b) {
+  final at = (a.editedAt ?? 0).compareTo(b.editedAt ?? 0);
+  if (at != 0) return at;
+  final device = (a.device ?? '').compareTo(b.device ?? '');
+  return device != 0 ? device : (a.baseRev ?? '').compareTo(b.baseRev ?? '');
+}
+
 // Unchanged for the delete rule: the same, or moved only by a reflow (N1).
 bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a, b);
 
@@ -288,6 +296,16 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
       r = m;
       isConflict = true;
     }
+  }
+
+  // One version made on two devices, each over another one or at another time (the
+  // same choice in a conflict, the same merge): every device takes the same one's
+  // stamps, or each would write its own back.
+  if (!sealed &&
+      sameBoxVersion(m, t) &&
+      sameBoxVersion(r, m) &&
+      (m.baseRev != t.baseRev || m.editedAt != t.editedAt || m.device != t.device)) {
+    r = _stampOrder(m, t) < 0 ? t : m;
   }
 
   // Geometry and the layout it comes with, and fixed height: last write wins

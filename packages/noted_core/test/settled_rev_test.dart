@@ -42,6 +42,23 @@ void main() {
       expect(boxOf(keepMine(page, 'b')).rev, isNot(boxOf(keepOther(page, 'b')).rev));
     });
 
+    test('the same choice made over two versions: every device ends with the same box', () {
+      final here = keepMine(page, 'b'), there = keepOther(pageOf([over(y, x)]), 'b');
+      expect(boxOf(here).baseRev, isNot(boxOf(there).baseRev), reason: 'control');
+      final a = mergePage(here, here, there, CodecRegistry(), theirsTime: 9);
+      final b = mergePage(there, there, here, CodecRegistry(), theirsTime: 9);
+      expect(writePage(a.page), writePage(b.page));
+      expect(a.conflictedIds, isEmpty);
+    });
+
+    test('one version stamped with two times: every device ends with the same box', () {
+      final m = pageOf([para(['x'], rev: 'x', at: 1)]), t = pageOf([para(['x'], rev: 'x')]);
+      final a = mergePage(m, m, t, CodecRegistry(), theirsTime: 9);
+      final b = mergePage(t, t, m, CodecRegistry(), theirsTime: 9);
+      expect(writePage(a.page), writePage(b.page));
+      expect(boxOf(a.page).editedAt, 1);
+    });
+
     test('a sealed box, one without a revision and a kept deletion keep theirs', () {
       final sealed = _sealed(x);
       expect(boxOf(keepMine(pageOf([over(sealed, y)]), 'b')).toRaw(), sealed.toRaw());

@@ -302,6 +302,27 @@ void main() {
     ]);
   });
 
+  test('a settled version, then the same text under its old revision: the other device still takes the choice', () {
+    final first = pageOf([para(['0'], rev: 'r0', at: 0)]);
+    final a = Device(first), b = Device(first, name: 'B');
+    a.save();
+    b.save();
+    // The choice made on A: A0 again, under a revision of its own.
+    final v1 = a.saved('1');
+    final settled = reread(v1.replaceNode(boxOf(v1).withLayoutRestored(null, rev: 's', baseRev: 'A0')));
+    a
+      ..page = settled
+      ..save();
+    b
+      ..take(settled)
+      ..take(v1);
+    expect(b.box().rev, 'A0', reason: 'control');
+    a.take(b.file);
+    b.take(a.file = reread(a.page));
+    expect(b.box().rev, 's');
+    expect(writePage(b.page), writePage(a.page));
+  });
+
   test('the same two versions merged here and there: each paragraph once, and both keep one of the two', () {
     final first = pageOf([para(['0'], type: 'x.para', rev: 'r0', at: 0)]);
     final a = Device(first), b = Device(first, name: 'B');

@@ -168,7 +168,9 @@ final class PageLine {
         v.editedAt! > now.editedAt! &&
         !all.any((x) => x.ancestor == v.rev);
     if (known || later) {
-      line.join(now, at);
+      // The same content under another revision has no order known: another device
+      // may have them the other way round, and neither would give way.
+      if (v.hash != now.hash || v.isFrom(now)) line.join(now, at);
       // Only the later one: its text wasn't made from any of these.
       if (!known) {
         for (final x in line.past) {
