@@ -32516,6 +32516,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool get landedEntryLeft => _exitLandedLeft;
 
   void _rebuildTree() {
+    if (_disposed) return; // a change that was still being written has landed
     final groups = <String, List<PageMeta>>{};
     for (final e in _metas.entries) {
       (groups[_loc[e.key] ?? _standalone] ??= []).add(e.value);

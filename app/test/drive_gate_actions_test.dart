@@ -97,12 +97,12 @@ void main() {
   // The binder on the drive with a closed page `top`; a page in the default
   // folder is open.
   Future<({Notebook nb, String own, String top, List<String> notices})>
-  world() async {
+  world({Duration leaveSaveLimit = const Duration(milliseconds: 200)}) async {
     final nb = Notebook(
       PageStore(Directory('${root.path}/pages')),
       buildModules(),
       saveDelay: const Duration(hours: 1),
-      leaveSaveLimit: const Duration(milliseconds: 200),
+      leaveSaveLimit: leaveSaveLimit,
       bindersFile: File('${root.path}/app/binders.json'),
       recoveryDirectory: Directory('${root.path}/app/recovery'),
       folderCheckInterval: Duration.zero,
@@ -425,7 +425,8 @@ void main() {
     }
 
     on('Noted is closed and the drive answers meanwhile: the change is saved, and nothing is asked', () async {
-      final w = await world();
+      // What exit gives the change to end in: past it the user is asked.
+      final w = await world(leaveSaveLimit: const Duration(minutes: 1));
       w.nb.questioner = (q, title) async => fail('asked $q');
       w.nb.driveGateForTest.limit = const Duration(minutes: 1);
       fallSilent();
@@ -434,6 +435,15 @@ void main() {
       expect(await w.nb.prepareToExit(), isTrue);
       expect(onDisk(w.top).meta.title, 'Typed');
       await changed;
+    });
+
+    test('the notebook is disposed while a change is written: it is saved, and nothing is told', () async {
+      final w = await world();
+      w.nb.syncHook = (point, path) async {
+        if (point == 'closed-update-read') w.nb.dispose();
+      };
+      await w.nb.rename(w.top, 'Typed');
+      expect(onDisk(w.top).meta.title, 'Typed');
     });
 
     on('a steward inbox is refused as busy', () async {
