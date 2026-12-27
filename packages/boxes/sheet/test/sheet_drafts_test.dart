@@ -158,6 +158,21 @@ void main() {
       expect(w.state.sheet, 1);
     });
 
+    testWidgets('that changes its row, which another was like: the other one stays as it is', (t) async {
+      final twins = box([
+        ['a'],
+        ['twice'],
+        ['twice'],
+      ]);
+      final w = await typing(t, data: twins, cell: 'A2');
+      w.outside(edited(twins, (c) => c.commitText(at(twins, 'A2'), 'theirs')));
+      await t.pump();
+      w.c.commitOpenEditors();
+      expect((w.cell('A2'), w.cell('A3')), ('theirs', 'twice'));
+      expect(contentAt(w.saved, 'Recovered text!A1'), 'TextValue(typed)');
+      await t.pump();
+    });
+
     testWidgets('that takes its sheet', (t) async {
       final two = boxOf([
         sheetJson([
