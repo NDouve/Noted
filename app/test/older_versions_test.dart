@@ -6,6 +6,7 @@
 // days (0315). The rule itself is tested in noted_core; the store alone in
 // kept_versions_test.dart; the open page also in older_file_back_test.dart.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -470,6 +471,25 @@ void main() {
       expect(d.texts().first, 'NEW');
       expect(d.nb.pageTitleOf(d.page), 'Title');
       expect(readPage(d.file.readAsStringSync()).meta.title, 'Title');
+    });
+
+    test('and one that the store hears of only after the older file came', () async {
+      final log = IoLog();
+      final gate = Completer<void>();
+      await countingIo(log, () async {
+        await d.restart();
+        await d.leave();
+        log.holdRead = (path) async {
+          if (path.startsWith(d.versions.path)) await gate.future;
+        };
+        await d.nb.rename(d.page, 'Title');
+        d.file.writeAsStringSync(old);
+        await d.nb.filesChanged([d.file.path]);
+        gate.complete();
+        await d.settle();
+      });
+      await d.pass(_second * 10);
+      expect(d.texts(), ['NEW', 'OLD']);
     });
 
     test('and one before: an older file after it is repaired with it', () async {

@@ -95,7 +95,7 @@ class KeptVersions {
   }
 
   /// Whether [text] is the page in its newest versions here; null when nothing
-  /// is known of it.
+  /// is known of it. False while that isn't read yet, but told more.
   bool? holds(String folder, String id, String text) {
     final name = _nameOf(folder, id);
     if (_records[name]?.line case final line?) {
@@ -103,6 +103,7 @@ class KeptVersions {
       return page == null ? null : writePage(page) == text;
     }
     final kept = _files[name]?.text;
+    if (_records[name] case final r? when r.waiting.isNotEmpty) return false; // the file is behind
     return kept == null ? null : kept == hashOf(text);
   }
 

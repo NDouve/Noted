@@ -205,13 +205,12 @@ class _Versions {
     }
     final at = _now;
     _putBack.remove(page.id);
+    _due.remove(page.id); // now: the line may hear of it after the next file came
     store.tell(_folderOf(loc), page.id, (line) {
       final must = from == null ? line.saved(null, page, at: at) : line.wrote(from, page, at: at);
       // Made from a file without the newest versions: the repair merges it.
       if (line.newest case final newest? when writePage(newest) != writePage(page)) {
         _plan(page.id, at + _wait.inMilliseconds);
-      } else {
-        _due.remove(page.id);
       }
       return must;
     }, own: true);

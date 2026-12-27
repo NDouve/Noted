@@ -43,6 +43,9 @@ class IoLog {
   /// [FileSystemException] (no such file is missing: the read itself fails).
   bool Function(String path)? failRead;
 
+  /// While set, an asynchronous read of a whole file waits for it.
+  Future<void> Function(String path)? holdRead;
+
   /// While set, an asynchronous write, rename (of the path renamed to) or delete
   /// it returns true for fails with a [FileSystemException] and does nothing.
   bool Function(String kind, String path)? failChange;
@@ -143,8 +146,9 @@ class _CountingFile implements File {
   }
 
   @override
-  Future<Uint8List> readAsBytes() {
+  Future<Uint8List> readAsBytes() async {
     _note('read');
+    await _log.holdRead?.call(_f.path);
     return _f.readAsBytes();
   }
 

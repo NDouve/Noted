@@ -304,10 +304,73 @@ void main() {
       file.writeAsStringSync(file.readAsStringSync().replaceFirst('"folder":"/notes"', '"folder":"/other"'));
       await unknown();
     });
+    test('of a page that its first line does not name', () async {
+      file.writeAsStringSync(file.readAsStringSync().replaceFirst('"text":"', '"text":"0'));
+      await unknown();
+    });
     test('of another page', () async {
       file.writeAsStringSync(file.readAsStringSync().replaceFirst('"id":"p"', '"id":"q"'));
       await unknown();
     });
+  });
+
+  test('read before the files are listed: another page or folder is not known, and a damaged file goes', () async {
+    await store.start();
+    save('one');
+    await store.flush();
+    store.dispose();
+    final file = files().single;
+    final good = file.readAsStringSync();
+    for (final bad in [
+      good.replaceFirst('"folder":"/notes"', '"folder":"/other"'),
+      good.substring(0, good.length - 40),
+    ]) {
+      expect(bad, isNot(good));
+      file.writeAsStringSync(bad);
+      store = open();
+      expect((await lineOf('p')).newest, isNull);
+      expect(files(), isEmpty);
+    }
+  });
+
+  test('a change that fails: nothing is known, on disk neither', () async {
+    await store.start();
+    save('one');
+    await store.flush();
+    store.tell('/notes', 'p', (_) => throw StateError('test'));
+    await store.flush();
+    expect(store.knows('/notes', 'p'), isFalse);
+    expect(files(), isEmpty);
+  });
+
+  test('told before it was read: an older text is not taken for the newest', () async {
+    await store.start();
+    save('one');
+    final one = writePage(pages['p']!);
+    await again();
+    expect(store.holds('/notes', 'p', one), isTrue, reason: 'control');
+    save('two');
+    expect(store.holds('/notes', 'p', one), isFalse);
+    await store.flush();
+    expect(store.holds('/notes', 'p', writePage(pages['p']!)), isTrue);
+  });
+
+  test('a file that could not be deleted goes at the next write', () async {
+    final log = IoLog();
+    await countingIo(log, () async {
+      store = open();
+      await store.start();
+      save('gone');
+      await store.flush();
+      log.failChange = (kind, _) => kind == 'delete';
+      store.end('/notes', 'p');
+      await store.flush();
+      expect(onDisk(), contains('gone'));
+      log.failChange = null;
+      save('x', id: 'q');
+      await store.flush();
+    });
+    expect(onDisk(), isNot(contains('gone')));
   });
 
   test('a file of a newer format goes 30 days after it was written, a damaged one at once', () async {
