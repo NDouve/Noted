@@ -7752,7 +7752,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final p in ids) {
       final preexisting = rec.entriesFor(toFolder, p).isNotEmpty;
       final olds = <RecoveryEntry>[];
-      // The older first: a copy has the time it is written at, and the newer stays the newer.
+      // The oldest first, each with its own time: two edits of one page are merged in
+      // the order they were made.
       for (final e in _byTime(rec.entriesFor(fromFolder, p))) {
         if (rec.isLanded(e.gen)) {
           landed.add(e.gen);
@@ -7800,7 +7801,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                 folder: toFolder,
                 page: e.page,
                 baseText: e.baseText,
-                time: DateTime.now(),
+                time: e.time,
                 freshSlot: true,
                 landed: m,
                 ai: e.ai,

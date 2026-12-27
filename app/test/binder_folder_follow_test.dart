@@ -551,6 +551,50 @@ void main() {
     List<String> keptFor() => [for (final f in entries()) last((jsonDecode(f.readAsStringSync()) as Map)['folder'] as String)]..sort();
     String titleNow(String page) => readPage(File('${at('New')}$sep$page.canvas').readAsStringSync()).meta.title;
 
+    for (final how in ['the folder is back as it was', 'the folder got another name', 'the page is moved in Noted']) {
+      test('two kept edits of one page keep their order and times: $how', () async {
+        final t = await started();
+        final id = how == 'the page is moved in Noted' ? t.sub : t.page;
+        final was = File('${at('Old')}$sep$id.canvas').readAsStringSync();
+        final read = readPage(was);
+        final box = BoxRecord.create(
+          id: 'typedthendeleted',
+          typeId: 'test.other',
+          dataVersion: 1,
+          bounds: const Bounds(300, 300, 100, 40),
+          data: RawJson.encode({'n': 1}),
+          snapshotText: 'x',
+          rev: 'r-x',
+        );
+        final added = writePage(NotedPage.fromParts(read.top, read.meta, [...read.nodes, box]));
+        final rec = t.nb.recoveryStoreForTest!;
+        final when = DateTime.now().subtract(const Duration(minutes: 1));
+        // The newer one (the box deleted again) holds the first slot, the older one (added) another.
+        final newer = await rec.write(folder: at('Old'), page: read, baseText: added, time: when.add(const Duration(seconds: 1)));
+        final older = await rec.write(folder: at('Old'), page: readPage(added), baseText: was, time: when, freshSlot: true);
+        await rec.list(); // the order a start lists them in
+        var folder = at('Old');
+        var times = [older.time, newer.time];
+        if (how == 'the folder got another name') {
+          folder = at('New');
+          times = const [];
+          t.nb.binderHook = (point, _) async {
+            if (point == 'find-kept-carried') times = [for (final e in rec.entriesFor(folder, id)) e.time]..sort();
+          };
+          renameOnDisk('Old', 'New');
+          await t.nb.checkFolders();
+        } else if (id == t.sub) {
+          folder = '${root.path}${sep}pages';
+          expect(await t.nb.moveToLocation(id, binderPath: null), isTrue);
+        }
+        await t.nb.recoverNowForTest();
+        await t.nb.recoverNowForTest();
+        final now = readPage(File('$folder$sep$id.canvas').readAsStringSync());
+        expect(now.node('typedthendeleted'), isNull, reason: 'the newer edit deleted it');
+        expect(times, [older.time, newer.time], reason: 'no edit gets newer by being moved');
+      });
+    }
+
     test('edits kept for pages that are in the folder it is in now go with it, and land there once', () async {
       final t = await started();
       await keep(t, t.page, 'Kept');
