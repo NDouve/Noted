@@ -5,6 +5,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/src/storage/stored_read.dart' show storedReadObserver;
 import 'package:noted_sync/noted_sync.dart';
 
 import 'harness.dart';
@@ -21,6 +22,134 @@ void main() {
       h.fake.addFile('Noted/p$i.canvas', Harness.b('page $i'));
     }
   }
+
+  group('an edit that keeps the size and the time', () {
+    // A whole second, which every file system here keeps exactly.
+    final time = DateTime.utc(2026, 1, 2, 3, 4, 5);
+
+    /// Writes [text] at [rel] with the time the record holds.
+    void edit(String rel, String text) {
+      h.write(rel, text);
+      h.file(rel).setLastModifiedSync(time);
+    }
+
+    /// Pulls [n] files and has the journal hold [time] for each.
+    Future<void> pulled(int n) async {
+      seedMany(n);
+      await h.round();
+      for (var i = 0; i < n; i++) {
+        h.file('p$i.canvas').setLastModifiedSync(time);
+      }
+      await h.round();
+      await h.round();
+      expect(h.engine.issues, isEmpty);
+    }
+
+    int listed() => h.engine.issues.where((i) => i.path.endsWith('.canvas')).length;
+
+    test('is listed by the next run of the app, and nothing is changed', () async {
+      await pulled(3);
+      edit('p0.canvas', 'PAGE 0');
+      h.restart();
+      for (var i = 0; i < 2; i++) {
+        final r = await h.round();
+        expect(changedRel(h, r), isEmpty);
+        expect(h.engine.issues, hasIssue('p0.canvas'));
+        expect(listed(), 1);
+        expect(h.read('p0.canvas'), 'PAGE 0');
+      }
+      // Put back, it is the base again.
+      edit('p0.canvas', 'page 0');
+      await h.round();
+      expect(h.engine.issues, isEmpty);
+    });
+
+    test('is listed once the last full read is an hour old; until then the file is not read again', () async {
+      await pulled(1);
+      h.restart();
+      await h.round();
+      edit('p0.canvas', 'PAGE 0');
+      h.clock.advance(const Duration(minutes: 59));
+      await h.round();
+      expect(h.engine.issues, isEmpty);
+      h.clock.advance(const Duration(minutes: 1));
+      await h.round();
+      expect(h.engine.issues, hasIssue('p0.canvas'));
+    });
+
+    test('by another file at the same name is listed at once', () async {
+      await pulled(1);
+      h.restart();
+      await h.round();
+      edit('other', 'PAGE 0');
+      h.file('other').renameSync(h.path('p0.canvas'));
+      await h.round();
+      expect(h.engine.issues, hasIssue('p0.canvas'));
+    });
+
+    test('the bytes read per round are limited, and every file has its turn', () async {
+      await pulled(3);
+      for (var i = 0; i < 3; i++) {
+        edit('p$i.canvas', 'PAGE $i');
+      }
+      h.engine = h.newEngine(recheckBytes: 'page 0'.length);
+      for (var i = 1; i <= 3; i++) {
+        await h.round();
+        expect(listed(), i);
+      }
+    });
+
+    test('a file larger than the limit is still read, alone', () async {
+      await pulled(2);
+      edit('p0.canvas', 'PAGE 0');
+      edit('p1.canvas', 'PAGE 1');
+      h.engine = h.newEngine(recheckBytes: 1);
+      await h.round();
+      expect(listed(), 1);
+      await h.round();
+      expect(listed(), 2);
+    });
+
+    test('a round that ends early does not count an unread file as read', () async {
+      await pulled(2);
+      edit('p1.canvas', 'PAGE 1');
+      h.fake.replaceFile('Noted/p0.canvas', Harness.b('remote v2'));
+      // The row of p0 ends the round before that of p1.
+      h.killAt('downloaded');
+      try {
+        await h.round();
+      } on Killed catch (_) {}
+      expect(h.engine.issues, isEmpty);
+      await h.round();
+      expect(h.engine.issues, hasIssue('p1.canvas'));
+    });
+
+    test('an unchanged file is not read each round', () async {
+      addTearDown(() => storedReadObserver = null);
+      await pulled(2);
+      h.restart();
+      final read = <String>[];
+      storedReadObserver = (path) => read.add(path.split(RegExp(r'[\\/]')).last);
+      for (var i = 0; i < 3; i++) {
+        await h.round();
+      }
+      expect(read, ['p0.canvas', 'p1.canvas']);
+    });
+
+    test('a file that cannot be read keeps the answer of its size and time, and is tried again', () async {
+      addTearDown(() => storedReadObserver = null);
+      await pulled(1);
+      edit('p0.canvas', 'PAGE 0');
+      storedReadObserver = (path) => throw FileSystemException('Refused', path);
+      h.restart();
+      await h.round();
+      expect(h.engine.status.state, SyncState.idle);
+      expect(h.engine.issues, isEmpty);
+      storedReadObserver = null;
+      await h.round();
+      expect(h.engine.issues, hasIssue('p0.canvas'));
+    });
+  });
 
   group('G4 rows', () {
     test('remote changed, local changed through Files: untouched and listed each round', () async {

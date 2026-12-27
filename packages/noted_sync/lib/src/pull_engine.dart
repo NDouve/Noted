@@ -29,6 +29,9 @@ class _Download {
 
 enum _Local { absent, aside, same, differs, notFile }
 
+/// What the last full read of a local file that finished found, at [at] (ms).
+typedef _Read = ({int at, ContentIdentity identity, FileStamp? stamp});
+
 /// What [PullEngine._confirmMoving] found: the path of a file holding the
 /// snapshot's bytes, none (nothing to restore from, or no restore possible), or
 /// [wait] (a restore failed this round: try again next round).
@@ -92,6 +95,7 @@ class PullEngine {
     Clock? clock,
     this.onStep,
     this.binderRoot = false,
+    this.recheckBytes = recheckBytesPerRound,
   }) : _clock = clock ?? const SystemClock(),
        _store = JournalStore(stateDir),
        _blobs = BlobStore(
@@ -108,6 +112,28 @@ class PullEngine {
   /// remote's only while its version is: see [binderCopy]. Needs a driver whose
   /// entries carry a version for every change.
   final bool binderRoot;
+
+  /// A local file of its base's size and time is read again when its last full
+  /// read is this old.
+  static const Duration recheckAfter = Duration(hours: 1);
+
+  /// How many bytes of such files one round reads again, so that a round on a
+  /// phone stays short. A larger file is read alone in its turn.
+  static const int recheckBytesPerRound = 8 * 1024 * 1024;
+
+  /// [recheckBytesPerRound], less in a test.
+  final int recheckBytes;
+
+  /// The full reads of this run, by path; in memory only, so the journal doesn't
+  /// change. See [_localState].
+  final Map<String, _Read> _reads = {};
+
+  /// When each path was last picked to be read again, by path: the order of the
+  /// queue, whether or not the read happened.
+  final Map<String, int> _pickedAt = {};
+
+  /// The paths this round reads again.
+  Set<String> _recheck = {};
 
   String get rootItemId => driver.rootId;
   String get _name => driver.displayName;
@@ -952,6 +978,7 @@ class PullEngine {
       (k) => view.desired.containsKey(k) || !j.files.containsKey(k),
     );
     j.mismatches.removeWhere((k, _) => !view.desired.containsKey(k));
+    _recheck = _pickRechecks(view, j, now);
 
     final desiredIds = <String, String>{
       for (final d in view.desired.values) d.item.id: d.key,
@@ -1252,6 +1279,43 @@ class PullEngine {
   Future<String> _quick(String abs) =>
       QuickXorHash.ofStream(File(abs).openRead());
 
+  /// The files whose size and time are their base's and that are due for a full
+  /// read, those picked longest ago first, up to [recheckBytes]. A picked file
+  /// goes to the back of the queue, and stays due until a read of it finishes.
+  Set<String> _pickRechecks(RemoteView view, Journal j, int now) {
+    final due = <(int, FileRecord)>[];
+    for (final key in view.desired.keys) {
+      final rec = j.files[key];
+      if (rec == null || rec.retained || rec.base == null) continue;
+      final at = _reads[rec.path]?.at;
+      // A time ahead of the clock is one from before it was set back.
+      if (at != null && at <= now && now - at < recheckAfter.inMilliseconds) {
+        continue;
+      }
+      due.add((_pickedAt[rec.path] ?? 0, rec));
+    }
+    due.sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.path.compareTo(b.$2.path));
+    final picked = <String>{};
+    var left = recheckBytes;
+    for (final (_, rec) in due) {
+      final st = File(_abs(rec.path)).statSync();
+      // Any other file is read by its row as it is.
+      if (st.type != FileSystemEntityType.file ||
+          st.size != rec.base!.length ||
+          st.modified.millisecondsSinceEpoch != rec.mtime) {
+        continue;
+      }
+      if (picked.isNotEmpty && st.size > left) break;
+      left -= st.size;
+      picked.add(rec.path);
+      _pickedAt[rec.path] = now;
+    }
+    return picked;
+  }
+
+  /// A file of its base's size and time counts as the base without being read,
+  /// unless this run read it as something else, its identity or finer time
+  /// moved since it was read, or it is due again ([_pickRechecks]).
   Future<(_Local, ContentIdentity?)> _localState(
     String rel,
     FileRecord rec,
@@ -1265,10 +1329,24 @@ class PullEngine {
     final base = rec.base;
     final st = await File(abs).stat();
     final mt = st.modified.millisecondsSinceEpoch;
-    if (base != null && rec.mtime == mt && st.size == base.length) {
-      return (_Local.same, base);
+    final quick = base != null && rec.mtime == mt && st.size == base.length;
+    // Before the read, so a change during it is seen next time.
+    final stamp = fileStamp(abs);
+    final last = _reads[rel];
+    if (quick && !_recheck.remove(rel)) {
+      final read = last?.identity;
+      final moved = last?.stamp != null && stamp != null && last!.stamp != stamp;
+      if (read == null || (read == base && !moved)) return (_Local.same, base);
     }
-    final ident = await ContentIdentity.ofFile(abs);
+    final ContentIdentity ident;
+    try {
+      ident = await ContentIdentity.ofFile(abs);
+    } on Exception {
+      // A file that can't be read keeps the answer of its size and time.
+      if (quick) return (_Local.same, base);
+      rethrow;
+    }
+    _reads[rel] = (at: _clock.now().millisecondsSinceEpoch, identity: ident, stamp: stamp);
     if (base != null && ident == base) {
       rec.mtime = mt;
       return (_Local.same, ident);
