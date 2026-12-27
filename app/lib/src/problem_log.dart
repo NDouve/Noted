@@ -81,7 +81,6 @@ const Set<String> knownErrorTypes = {
 /// one.
 const List<String> logPhrases = [
   'A file taker failed: ',
-  'A box failed to take dropped files: ',
   'A kept entry of page ',
   'A kept entry stays: the entry that was to replace it is not there any more',
   'Adding the binder in ',
