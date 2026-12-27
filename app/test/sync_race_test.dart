@@ -20,6 +20,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
+import 'package:noted_mcp/noted_mcp.dart' show NotedToolbox, ToolOutput, aiRunningLockFileName;
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
@@ -2678,6 +2679,338 @@ void main() {
         expect(await entries(), isEmpty);
       });
     }
+
+    // The copy's version B of the box records C, and C may record D itself. The
+    // original was edited too, so the merge records them all. What the user
+    // settled isn't asked about again, and what is still open is never lost
+    // (0120), whether or not sync puts the pre-merge original back.
+    for (final (settle, open) in [
+      (['B'], ['C']),
+      (['C'], ['B']),
+      (['B', 'C'], <String>[]),
+      (['C', 'B'], <String>[]),
+      (['B'], ['C', 'D']),
+      (['C'], ['B', 'D']),
+      (['B', 'C'], ['D']),
+      (['C', 'B'], ['D']),
+      (['B', 'D'], ['C']),
+      (['B', 'C', 'D'], <String>[]),
+      (['C', 'D', 'B'], <String>[]),
+    ]) {
+      final deep = settle.length + open.length == 3;
+      for (final back in [true, false]) {
+        test(
+          '(f) Keep mine against ${settle.join(', then ')} of ${deep ? 'B(C(D))' : 'B(C)'}, ${back ? 'then a revert' : 'no revert'}: '
+          '${open.isEmpty ? 'none is' : 'only ${open.join(' and ')} ${open.length == 1 ? 'is' : 'are'}'} asked about',
+          () async {
+            await start();
+            final codec = modules.codecs.codecFor('noted.note')!;
+            BoxRecord version(String text) => commitBox(box, codec, codec.decode(doc(text), 1));
+            BoxRecord recording(BoxRecord b, BoxRecord inner) => b.withConflict(BoxConflict.other(node: inner.toRaw(), at: 5));
+            await withCopy(
+              shape: (c) => c.replaceNode(recording(version('B'), deep ? recording(version('C'), version('D')) : version('C'))),
+            );
+            before = writePage(readPage(before).replaceNode(version('mine')));
+            revert();
+            await nb.checkFile(pathOf(id));
+            await nb.checkFile(copy);
+            // The recorded versions, by their text, at any depth.
+            String textOf(RawJson node) => ['B', 'C', 'D'].singleWhere((t) => BoxRecord.tryRead(RawObject.parse(node.text), node)!.data!.text.contains('"$t"'));
+            Set<String> asked(Iterable<BoxConflict> records) => {
+              for (final k in records) ...{textOf(k.node!), ...asked(k.inner)},
+            };
+            expect(asked(diskBox(box.id).conflicts), {'B', 'C', if (deep) 'D'});
+
+            final away = nb.currentId!;
+            await nb.open(id);
+            final c = nb.current!;
+            for (final t in settle) {
+              final records = (c.page.node(box.id)! as BoxRecord).conflicts;
+              c.resolveKeepMine(box.id, conflict: records.firstWhere((k) => textOf(k.node!) == t));
+            }
+            await nb.flush();
+            await nb.open(away);
+            final settled = File(pathOf(id)).readAsStringSync();
+            expect(asked(diskBox(box.id).conflicts), open.toSet());
+
+            if (back) revert();
+            await recheck();
+            expect(asked(diskBox(box.id).conflicts), open.toSet());
+            expect(diskBox(box.id).data!.text, contains('"mine"'));
+            if (back) {
+              expect(ids(), {box.id, extra.id});
+              expect(await entries(), hasLength(1), reason: 'kept until the file is read again');
+              await recheck();
+              expect(asked(diskBox(box.id).conflicts), open.toSet());
+            } else {
+              expect(File(pathOf(id)).readAsStringSync(), settled);
+            }
+            expect(await entries(), isEmpty);
+          },
+        );
+      }
+    }
+
+    // A version of a node Noted doesn't own can only be told by its bytes, and
+    // settling a version recorded inside it changes them (R-6).
+    for (final both in [false, true]) {
+      test('(f) Keep mine against C of a foreign F(C)${both ? ', then F' : ''}, then a revert: ${both ? 'neither is' : 'only F is'} asked about', () async {
+        await start();
+        final codec = modules.codecs.codecFor('noted.note')!;
+        await withCopy(
+          shape: (c) {
+            final inner = BoxConflict.other(node: commitBox(box, codec, codec.decode(doc('C'), 1)).toRaw(), at: 5);
+            final foreign = RawJson.parse(
+              '{"id":"${box.id}","type":"file","file":"only-in-F.png","x":0,"y":0,"width":9,"height":9,"noted":{"later":1.0,"conflicts":[${inner.raw.text}]}}',
+            );
+            return c.replaceNode(box.withConflicts([inner, BoxConflict.other(node: foreign, at: 6)]));
+          },
+        );
+        await nb.checkFile(copy);
+        List<String> asked() => [
+          for (final k in diskBox(box.id).conflicts) ...[
+            k.node!.text.contains('only-in-F') ? 'F' : 'C',
+            for (final _ in k.inner) 'C in it',
+          ],
+        ];
+        expect(asked(), ['C', 'F', 'C in it']);
+        final away = nb.currentId!;
+        await nb.open(id);
+        for (final _ in [if (both) 1, 2]) {
+          nb.current!.resolveKeepMine(box.id, conflict: (nb.current!.page.node(box.id)! as BoxRecord).conflicts.first);
+          await nb.flush();
+        }
+        await nb.open(away);
+        final open = both ? <String>[] : ['F'];
+        expect(asked(), open);
+
+        revert();
+        await recheck();
+        expect(asked(), open);
+        expect(ids(), {box.id, extra.id});
+        await recheck();
+        expect(asked(), open);
+        expect(await entries(), isEmpty);
+      });
+    }
+
+    // An AI box with a Writer code, [revoked] or not, this machine approved.
+    const code = '3100000000000001', secret = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
+    BoxRecord aiVersion(String text, String rev, {bool revoked = false}) {
+      final codec = modules.codecs.codecFor(aiBoxTypeId)!;
+      final settings = {
+        'v': 1,
+        'access': {
+          'codes': [
+            BoxSettingsCode.entry(
+              id: code,
+              role: AiCodeRole.writer,
+              label: 'Chat',
+              hash: aiKeyHash(secret),
+              created: DateTime.utc(2026),
+              box: 'ai',
+              page: id,
+            ),
+          ],
+          if (revoked) 'revoked': [code],
+          'closedWrites': true,
+        },
+      };
+      final data = codec.decode(dataWithSettings(doc(text), settings), 1);
+      return BoxRecord.create(
+        id: 'ai',
+        typeId: aiBoxTypeId,
+        dataVersion: codec.dataVersion,
+        bounds: const Bounds(10, 300, 200, 40),
+        data: RawJson.encode(codec.encode(data)),
+        snapshotText: codec.snapshotText(data),
+        rev: rev,
+      );
+    }
+
+    // The revs of the versions recorded on the AI box.
+    List<String?> recorded() => [for (final k in diskBox('ai').conflicts) BoxRecord.tryRead(RawObject.parse(k.node!.text), k.node!)!.rev];
+
+    // Noted is closed: the server refuses the code on the page as it is now.
+    // The control: on the page sync put back, it writes.
+    Future<void> closedServerRefuses() async {
+      File('${root.path}$sep$aiRunningLockFileName').writeAsStringSync('');
+      File('${root.path}${sep}ai-access.json').writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'codes': [
+            {
+              'id': code,
+              'local': true,
+              'approved': '2026-01-02T00:00:00.000Z',
+              'grantedUnder': const AiGrantedUnder(writerPermission: AiWriterPermission.append, closedWrites: true, askBeforeWrite: false).toJson(),
+            },
+          ],
+        }),
+      );
+      Future<ToolOutput> write() => NotedToolbox(root, session: 's', app: 'Test', greetingTimeout: const Duration(milliseconds: 300))
+          .writeBox(boxId: 'ai', code: 'noted_${code}_$secret', mode: 'append', content: 'From the closed server');
+      final now = File(pathOf(id)).readAsStringSync();
+      final out = await write();
+      expect(out.isError, isTrue, reason: out.text);
+      expect(out.text, startsWith('The code or alias is not valid'));
+      expect(File(pathOf(id)).readAsStringSync(), now);
+      revert();
+      expect((await write()).isError, isFalse, reason: 'the control');
+    }
+
+    // Another box's settings say nothing about this one's codes (0249, R-7).
+    for (final on in [true, false]) {
+      test('(f) a code revoked in a version another box holds, then a revert${on ? '' : ', the AI box off'}: it stays revoked on its own box', () async {
+        await start();
+        late BoxRecord c;
+        await withCopy(
+          originalAi: AiAccess.open,
+          shape: (p) {
+            c = aiVersion('C', 'r-c', revoked: true);
+            return p.insertNode(aiVersion('B', 'r-b').withConflict(BoxConflict.other(node: c.toRaw(), at: 5)));
+          },
+        );
+        before = writePage(readPage(before).insertNode(aiVersion('mine', 'r-mine')).insertNode(c.withId('sibling')));
+        revert();
+        await nb.checkFile(pathOf(id));
+        await nb.checkFile(copy);
+        expect(recorded().toSet(), {'r-b', 'r-c'});
+        final away = nb.currentId!;
+        await nb.open(id);
+        nb.current!.resolveKeepMine('ai', conflict: diskBox('ai').conflicts.firstWhere((k) => k.inner.isNotEmpty));
+        await nb.flush();
+        await nb.open(away);
+        expect(recorded(), ['r-c']);
+        expect(diskBox('ai').rev, 'r-mine');
+
+        if (!on) modules.setEnabled(aiBoxTypeId, false);
+        revert();
+        await recheck();
+        await recheck();
+        expect(await entries(), isEmpty);
+        expect(recorded(), ['r-c'], reason: 'the version that revokes the code is on its own box');
+        await closedServerRefuses();
+      });
+    }
+
+    // Settling C changes nothing on a box that revokes the code itself, but the
+    // file sync puts back may not (0249, R-9).
+    for (final back in ['the copy\'s version', 'an older version']) {
+      for (final how in ['', ', the AI box off', ', Noted started again']) {
+        test('(f) Keep mine against C, which revokes a code as the box does, then a revert to $back$how: it stays revoked', () async {
+          await start();
+          late BoxRecord c;
+          await withCopy(
+            originalAi: AiAccess.open,
+            shape: (p) {
+              c = aiVersion('C', 'r-c', revoked: true);
+              return p.insertNode(aiVersion('B', 'r-b').withConflict(BoxConflict.other(node: c.toRaw(), at: 2)));
+            },
+          );
+          final old = readPage(before);
+          final mine = aiVersion('mine', 'r-mine', revoked: true).withConflict(BoxConflict.other(node: c.toRaw(), at: 1));
+          File(pathOf(id)).writeAsStringSync(writePage(old.insertNode(mine)));
+          await nb.checkFile(pathOf(id));
+          await nb.checkFile(copy);
+          expect(recorded().toSet(), {'r-b', 'r-c'});
+          final away = nb.currentId!;
+          await nb.open(id);
+          nb.current!.resolveKeepMine('ai', conflict: diskBox('ai').conflicts.firstWhere((k) => k.inner.isEmpty));
+          await nb.flush();
+          await nb.open(away);
+          expect(recorded(), ['r-b']);
+          expect(diskBox('ai').conflicts.single.inner, isEmpty);
+          expect(diskBox('ai').rev, 'r-mine');
+
+          before = writePage(old.insertNode(back == 'an older version' ? aiVersion('old', 'r-old') : aiVersion('B', 'r-b')));
+          if (how == ', the AI box off') modules.setEnabled(aiBoxTypeId, false);
+          if (how == ', Noted started again') await restart();
+          revert();
+          await recheck();
+          await recheck();
+          expect(await entries(), isEmpty);
+          await closedServerRefuses();
+        });
+      }
+    }
+
+    test('(f) Keep mine against a version that revokes nothing on a box that revokes a code, then a revert: it stays revoked', () async {
+      await start();
+      await withCopy(
+        originalAi: AiAccess.open,
+        shape: (p) => p.insertNode(aiVersion('B', 'r-b').withConflict(BoxConflict.other(node: aiVersion('C', 'r-c').toRaw(), at: 2))),
+      );
+      final old = readPage(before);
+      final mine = aiVersion('mine', 'r-mine', revoked: true).withConflict(BoxConflict.other(node: aiVersion('C', 'r-c').toRaw(), at: 1));
+      File(pathOf(id)).writeAsStringSync(writePage(old.insertNode(mine)));
+      await nb.checkFile(pathOf(id));
+      await nb.checkFile(copy);
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.resolveKeepMine('ai', conflict: diskBox('ai').conflicts.firstWhere((k) => k.inner.isEmpty));
+      await nb.flush();
+      await nb.open(away);
+      expect(diskBox('ai').rev, 'r-mine');
+      expect(recorded(), ['r-b']);
+
+      before = writePage(old.insertNode(aiVersion('B', 'r-b')));
+      revert();
+      await recheck();
+      await recheck();
+      expect(await entries(), isEmpty);
+      expect(recorded(), ['r-mine']);
+      await closedServerRefuses();
+    });
+
+    // The guard of the ones above: what the box holds isn't asked about again.
+    for (final revoked in [true, false]) {
+      test('(f) Keep mine against a version that revokes ${revoked ? 'what the box revokes' : 'nothing'}, no revert: the entry goes, the page as it was', () async {
+        await start();
+        await withCopy(originalAi: AiAccess.open, shape: (p) => p.insertNode(aiVersion('C', 'r-c', revoked: revoked)));
+        File(pathOf(id)).writeAsStringSync(writePage(readPage(before).insertNode(aiVersion('mine', 'r-mine', revoked: revoked))));
+        await nb.checkFile(pathOf(id));
+        await nb.checkFile(copy);
+        expect(recorded(), ['r-c']);
+        await settleIssue('conflict', 'ai');
+        final settled = File(pathOf(id)).readAsStringSync();
+        await recheck();
+        expect(await entries(), isEmpty);
+        expect(File(pathOf(id)).readAsStringSync(), settled);
+        expect(recorded(), isEmpty);
+      });
+    }
+
+    // R-10, not fixed: settling F asks about the box as a version of itself. That
+    // costs one more Keep this version, and no version.
+    test('(f) Keep mine against F, recorded again with the box inside: one more leaves no conflict, also after a restart', () async {
+      await start();
+      await withCopy();
+      final mine = readPage(before).node(box.id)! as BoxRecord;
+      BoxConflict f(String noted) =>
+          BoxConflict.tryRead(RawJson.parse('{"node":{"id":"${box.id}","type":"file","file":"x.png","noted":{$noted"later":1.0}},"at":5}'))!;
+      final inside = f('"conflicts":[${BoxConflict.other(node: mine.toRaw(), at: 5).raw.text}],');
+      File(pathOf(id)).writeAsStringSync(writePage(readPage(before).replaceNode(mine.withConflicts([f(''), inside]))));
+      await nb.checkFile(pathOf(id));
+      await nb.checkFile(copy);
+      expect(diskBox(box.id).conflicts, [f(''), inside]);
+
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.resolveKeepMine(box.id, conflict: f(''));
+      await nb.flush();
+      await nb.open(away);
+      expect(diskBox(box.id).withoutConflicts().toRaw(), mine.toRaw());
+      expect(diskBox(box.id).conflicts.map((k) => k.node), [mine.toRaw()]);
+      await restart();
+      await settleIssue('conflict', box.id);
+      expect(diskBox(box.id).toRaw(), mine.toRaw());
+      await recheck();
+      expect(await entries(), isEmpty);
+      await restart();
+      expect(diskBox(box.id).toRaw(), mine.toRaw());
+      expect(onDisk(id).node(extra.id), isNotNull, reason: 'what the copy brought is there');
+    });
 
     test('(f) opened inside the window: editable; a box deleted there stays deleted after a revert', () async {
       await start();
