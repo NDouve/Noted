@@ -159,7 +159,10 @@ void main() {
     expect(during, before);
     expect(canvas.page, same(page));
     expect((canvas.canUndo, canvas.focusViewId), (canUndo, id));
-    expect(view.frame, same(shown));
+    // What is seen, not the frame itself: a colour change may still be on its way.
+    expect(view.frame!.scene, same(shown!.scene));
+    expect(view.frame!.viewport, shown.viewport);
+    expect(view.frame!.marks, shown.marks);
     expect(plan.input.isBusy, isTrue);
 
     // The draft still becomes a wall, which is in the next file.
