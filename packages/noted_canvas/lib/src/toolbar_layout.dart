@@ -336,7 +336,6 @@ const List<String> insertBoxTools = [
   'noted.slicer.insert',
   'noted.collection.insert',
   'noted.photos.insert',
-  'noted.photos.insert',
   'noted.ai.insertDecisionLog',
   'noted.encrypted.insert',
 ];
