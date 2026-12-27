@@ -763,7 +763,28 @@ extension NotebookSteward on Notebook {
         e.box.isNotEmpty &&
         (e.mirrorPending || _stewardSwitchOwed(e));
     final owed = e is StewardInBinder && (e.retiredButPresent || merge || mirror);
-    if (!owed) return;
+    final unsure = NotebookSteward._settleUnsure[this] ??= {};
+    if (!owed) {
+      unsure.remove(binderPath);
+      return;
+    }
+    // Published in doubt for these very changes: not written again by itself
+    // (each try leaves a copy, and listing it reads the steward again). Until
+    // something else is owed, a reading finds them in the file, or the app starts
+    // again; the copies' restrictions count at each reading meanwhile.
+    final what = [
+      if (merge) ...{
+        for (final n in e.notes)
+          if (n.stewardId == e.stored.id) ...[
+            for (final r in n.revoked)
+              if (!e.stored.data.revoked.contains(r)) r,
+            if (n.closedOff && e.stored.data.closedWrites) 'closed',
+          ],
+      }.toList()..sort(),
+      if (e.retiredButPresent) '|present',
+      if (mirror) '|mirror',
+    ].join(',');
+    if (unsure[binderPath] == what) return;
     NotebookSteward.settleRunsForTest++;
     _stewardSettling.add(binderPath);
     _spawnOutside(
@@ -784,7 +805,9 @@ extension NotebookSteward on Notebook {
               });
             }
             if (mirror) await _stewardMirror(binderPath);
+            unsure.remove(binderPath);
           } on Object catch (x) {
+            if (x is NotebookException && x.message == '$binderUnconfirmedText.') unsure[binderPath] = what;
             debugPrint('Settling the steward of $binderPath failed: $x');
           } finally {
             _stewardSettling.remove(binderPath);
@@ -1238,14 +1261,27 @@ extension NotebookSteward on Notebook {
   ) async {
     final s = _stewardWritable(binderPath);
     final binderId = s.binder!.id;
-    if (!value) _stewardClosingOff.add(binderId);
+    final choice = _stewardClosedChoice[binderId] = (_stewardClosedChoice[binderId] ?? 0) + 1;
+    if (!value) {
+      _stewardClosingOff.add(binderId);
+      _approveBinderClosedWrites(binderPath, binderId, false);
+    }
     notifyListeners();
     try {
       await _stewardSettingsChange(s, (st) => st.withClosedWrites(value));
     } finally {
-      _stewardClosingOff.remove(binderId);
+      // An Off chosen after this one still waits.
+      if (_stewardClosedChoice[binderId] == choice) _stewardClosingOff.remove(binderId);
       notifyListeners();
     }
+    // Chosen again while it was saved: that holds.
+    if (_stewardClosedChoice[binderId] == choice) _approveBinderClosedWrites(binderPath, binderId, value);
+    if (!value) await _stewardMirror(binderPath);
+  }
+
+  // This machine's approved codes of the steward in the binder file count as
+  // approved under [value].
+  void _approveBinderClosedWrites(String binderPath, String binderId, bool value) {
     final store = aiAccess?.store;
     final st = _stewardSection(binderPath)?.saved?.steward;
     if (store != null && st != null) {
@@ -1264,7 +1300,6 @@ extension NotebookSteward on Notebook {
         }
       }
     }
-    if (!value) await _stewardMirror(binderPath);
   }
 
   /// Sets the rules the steward follows.
@@ -1483,6 +1518,13 @@ extension NotebookSteward on Notebook {
   /// Test seam: how many settle passes ran.
   static int settleRunsForTest = 0;
 
+  // What each binder's last settle published in doubt, by its path: held per
+  // notebook, never saved.
+  static final Expando<Map<String, String>> _settleUnsure = Expando();
+
+  /// Binder [path] left the list of [nb]: what was in doubt for it goes.
+  static void settleUnsureForget(Notebook nb, String path) => _settleUnsure[nb]?.remove(path);
+
   // Mirrors the settings' tombstones and closed writes off into the migrated
   // box (b), then records its switch (c), only once (b) landed or wasn't
   // needed. Never into a conflicted, newer-version, foreign or type-disallowed
@@ -1559,6 +1601,7 @@ extension NotebookSteward on Notebook {
           next,
           device: deviceName,
           at: now().millisecondsSinceEpoch,
+          keepStored: true,
         ),
       );
     });
@@ -2572,6 +2615,7 @@ extension NotebookSteward on Notebook {
     if (_current?.page.id == pageId) await _flushSaves();
     final done = <String>[];
     final skips = <StewardSkip>[];
+    final lowered = {..._levelsLowered};
     try {
       final published = await _stewardPublishPage(loc, pageId, (p) {
         done.clear();
@@ -2619,6 +2663,7 @@ extension NotebookSteward on Notebook {
               r.codec.withBoxSettings(r.data, settings),
               device: deviceName,
               at: now().millisecondsSinceEpoch,
+              keepStored: true,
             ),
           );
           done.add(b.id);
@@ -2643,6 +2688,7 @@ extension NotebookSteward on Notebook {
     }
     // This machine confirms what the user just assigned (0244).
     for (final b in done) {
+      if (_levelLowered(pageId, b) != (lowered['$pageId/$b'] ?? 0)) continue;
       try {
         aiAccess?.store.confirmStewardLevelFor(
           binder: binderId,
@@ -2698,6 +2744,7 @@ extension NotebookSteward on Notebook {
             isEncryptedBox(n)) {
           continue;
         }
+        final lowered = _levelLowered(id, n.id);
         final ok = await _stewardPublishBox(binderPath, id, n.id, (live) {
           final codec = modules.codecs.codecFor(n.typeId);
           if (codec == null || !codec.hasBoxSettings) return null;
@@ -2710,6 +2757,7 @@ extension NotebookSteward on Notebook {
         });
         if (!ok) continue;
         changed++;
+        if (_levelLowered(id, n.id) != lowered) continue;
         try {
           aiAccess?.store.confirmStewardLevelFor(
             binder: s.binder!.id,
@@ -2884,7 +2932,8 @@ extension NotebookSteward on Notebook {
       if (currentId != page) await open(page);
       final c = _current;
       if (c == null || c.page.id != page || !c.canDelete(box)) {
-        throw const NotebookException('That box is not there any more.');
+        final why = c?.page.id == page ? _whyBoxStays(c?.page.node(box)) : null;
+        throw NotebookException(why ?? 'That box is not there any more.');
       }
       final b = c.page.node(box);
       final title = Notebook._titleOrUntitled(_metas[page]?.title ?? '');
@@ -2898,7 +2947,8 @@ extension NotebookSteward on Notebook {
       final what = first.isEmpty ? 'a box on "$title"' : 'the box "$first"';
       if (!await confirmBox(what)) return;
       if (_current?.page.id != page || !c.canDelete(box)) {
-        throw const NotebookException('That box is not there any more.');
+        final why = _current?.page.id == page ? _whyBoxStays(c.page.node(box)) : null;
+        throw NotebookException(why ?? 'That box is not there any more.');
       }
       c.delete(box);
       await _flushSaves();

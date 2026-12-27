@@ -8,6 +8,31 @@ version.
 
 Versions are listed newest first.
 
+## 0.37 — 2026-12-27
+- `BoxCodec.attachments(data)` (lane data-safety, class 2), default none: every file the box's data refers to, as `BoxAttachment` (`hash`, the checked `file` name, or `bytes` it embeds that match the hash).
+- `BoxCodec.embedAttachment(data, hash, bytes)`, default null: the data with every reference to that hash embedded, everything else kept. Null when there is none, the bytes don't match, or a stored value would be lost.
+- The image, file, text file and Plan boxes answer both. A type whose module overrides `convertAttachments` must; `app/test/attachment_answers_source_test.dart` fails otherwise.
+- `commitBox(..., keepStored: true)`, default false: a write into part of a box's content keeps the stored bytes of every part that didn't change (`encodeKeepingStored`). The app's AI and steward writes use it.
+- Additive: the members have defaults, so no other module has to change. Under 0.x `canHost` matches the exact version, so every 0.36 module must be rebuilt for 0.37. Decided by the PM under delegated authority.
+
+Host-only (not the Box API), lane data-safety, class 2: `convertPageAttachments` in noted_canvas takes an optional `sourceSaved(String id)`: whether a box's embedded copy is in the saved page. Asked beside `failedDestinations` when moving to the folder; a no leaves the box embedded, counted in `failed`. No version bump.
+
+Host-only (not the Box API), lane data-safety, class 2: `CanvasController.replaceBoxData` in noted_canvas takes an optional `keepStored`, passed to `commitBox`. No version bump.
+
+Host-only (not the Box API), lane data-safety, class 2: `CanvasController.putRepairedBoxes(Iterable<BoxRecord> boxes)` in noted_canvas (additive): shows boxes as a save wrote them after it embedded their files again. No undo step, no step goes stale, and `onChanged` is not called; listeners are told. False on a read-only page. No version bump.
+
+Host-only (not the Box API), lane data-safety: `CanvasController.recordEditOver(String id, {bool isEdit})` in noted_canvas (additive): for a module with an undo history of its own, records its commits over an outside change it wasn't built with yet as one page undo step. `PageChange.replaced` in noted_core takes an optional `over` (the version that replaced it) and `same`: it is undone and redone only while the box still says that. `CanvasController.commit` takes `isEdit` (default true; false for a text file's save) and ends Redo of the box's content; `CanvasController.undo` takes `redone`, the box before its module undid its own steps, redone after the page's step. `PageHistory` gains `forget`, `endRedo`, `resumeRedo`, `keptRedo`, `keepRedo`, `dropRedo`, `reworked` and `reshown`. `CanvasController.committedView(String id, {show})` tells that the last commit changed only how the box is shown, so Redo stays. No version bump.
+
+Host-only (not the Box API), lane data-safety: `BoxFieldHistory` in noted_canvas (additive): undo and redo for a plain text field that commits its box with every key (the sticky label, the steward's rules, an image's alt text). It starts again at an outside change. No version bump.
+
+Host-only (not the Box API), lane data-safety: `CanvasController.deleteBoxes(Map<String, BoxRecord> undoTo, {List<PageChange> also})` in noted_canvas (additive): a tool session deletes several boxes and records that with its other changes as one undo step of independent parts (0204). `recordChange` also records for a session that ends because the page turned read-only. The eraser uses both. No version bump.
+
+Host-only (not the Box API), lane data-safety: `ReplaceResult.superseded(keptPath, {mayBeInstalled})` in noted_core (additive, default false): after `supersededKept`, `mayBeInstalled` says whether an earlier try of the publish may have landed. No version bump.
+
+Host-only (not the Box API), lane data-safety: a publish has three answers in noted_core (additive): `PublishAnswer` (`landed`, `taken`, `unknown`), `publishForAnswer` and `publishNew`, which throws `PublicationUnconfirmed` (not a `FileSystemException`) for `unknown`. `PageStore.saveNew` and `saveNewText`, `BinderStore.create` and `TemplateStore.save` throw it too, and `moveExclusive` gives `MoveOutcome.unknown`. `publishExclusive` keeps its yes and no. `mergeBaseInDoubt` is the base for a merge after a save that gave no answer. No version bump.
+
+Host-only (not the Box API), lane data-safety: `CanvasController.setPrivateBox(String id, {isPrivate, lock})`, `privateBoxLocked(String id)`, `lockPrivateBox(String id)`, `openPrivateBox(String id)`, `leavePrivateBoxes({except})`, `openedPrivateBoxes` and `privateBoxChanges` in noted_canvas (additive): the unlocked encrypted boxes the user is working in. The canvas refuses ink that starts in one (0024), with a notice whose Lock runs `lock`, what the box's own Lock button runs. In memory only. No version bump.
+
 ## 0.36 — 2026-12-25
 - One `FileTaker` in noted_canvas, a mixin class (lane photos), in place of the function form `Future<void> Function(List<OfferedFile> files)` of 0.32: `takesFile(String name)`, `maxFileBytes`, `maxBatchBytes` (mixed in, 500 MB), `takeFiles(FileBatch batch)`, and `FileBatch` (`files`, `tooLarge`, `overTotal`, `unreadable`). `CanvasController.addFileTaker(String boxId, FileTaker taker)` and `removeFileTaker` take it. A box's widget registers one to get files dropped, pasted, picked or imported onto its box, in place of new boxes. Of several for one box the last registered counts, and the one before it once that is removed.
 - It is asked in Focus view for the box shown, and on the page for a drop only, on the topmost box under the point; only while the page can be changed and the box isn't sealed, its module is on, its type is allowed and its data version is supported. It is asked by name before a file is read; a file over `maxFileBytes` is never read and is named with its size. So are the first file that would take the batch past `maxBatchBytes` and every one after it. The files it takes come in one call; those it declines go on as before.

@@ -15,6 +15,9 @@ import 'dart:io';
 class FolderLocks {
   final Map<String, Future<void>> _tails = {};
 
+  // The hold of the job that started last on each folder.
+  final Map<String, _Hold> _latest = {};
+
   static const Object _zoneKey = #notedFolderLocksHeld;
 
   /// The same folder under any spelling: a trailing separator, case on
@@ -46,6 +49,8 @@ class FolderLocks {
     final held = <_Hold>[...?(Zone.current[_zoneKey] as List<_Hold>?), hold];
     final run = (_tails[key] ?? Future<void>.value()).then(
       (_) => runZoned(() async {
+        _latest[key]?.followed = true;
+        _latest[key] = hold;
         try {
           return await job();
         } finally {
@@ -74,6 +79,13 @@ class FolderLocks {
     return held.any((h) => h.active && h.key == key);
   }
 
+  /// For work a job starts and doesn't wait for: call it inside the job. The
+  /// answer says whether another job on the same folder has started since.
+  static bool Function() followed() {
+    final hold = (Zone.current[_zoneKey]! as List<_Hold>).last;
+    return () => hold.followed;
+  }
+
   /// How many folders have a job running or queued.
   int get busyCount => _tails.length;
 }
@@ -83,4 +95,7 @@ class _Hold {
   _Hold(this.key);
   final String key;
   bool active = true;
+
+  // Whether another job on the folder has started after this one.
+  bool followed = false;
 }

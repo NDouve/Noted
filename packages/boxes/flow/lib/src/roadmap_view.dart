@@ -15,7 +15,7 @@ import 'draft_hook.dart';
 import 'flow_export.dart';
 import 'flow_header.dart';
 import 'flow_module.dart';
-import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowClearToMoveText, flowMakeTrackerBlocked;
+import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowClearToMoveText, flowMakeTrackerBlocked, releaseFlowFocus;
 import 'roadmap_layout.dart';
 import 'roadmap_painter.dart';
 import 'timeline_painter.dart';
@@ -177,11 +177,25 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   void didUpdateWidget(RoadmapView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.box.data, oldWidget.box.data) && !identical(widget.box.data, _data)) {
+      final was = _data;
       _data = widget.box.data;
       _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
-      final e = _edit;
-      if (e is _EditTitle && !_data.itemsById.containsKey(e.id)) _edit = null;
-      if (e is _AddStep && !_data.itemsById.containsKey(e.phase)) _edit = null;
+      // The item being edited, or the phase a step is typed in, was deleted
+      // elsewhere: what was typed brings it back.
+      final text = _editor.text;
+      switch (_edit) {
+        case _EditTitle(:final id) when !_data.itemsById.containsKey(id):
+          _edit = null;
+          loseDraft(
+            was.itemsById[id]?.title == text
+                ? null
+                : FlowPutBack.item(was, _data, id, FlowWireOp.updateItem(id, {'title': text}), text),
+          );
+        case _AddStep(:final phase) when !_data.itemsById.containsKey(phase):
+          _edit = null;
+          loseDraft(text.trim().isEmpty ? null : FlowPutBack.step(was, _data, phase, text));
+        case _:
+      }
     }
     if (!identical(widget.only, oldWidget.only)) _dropHidden();
   }
@@ -190,7 +204,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   void dispose() {
     unhookDraft();
     _focus.removeListener(_focusChanged);
-    if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
+    releaseFlowFocus(widget.module, this);
     _focus.dispose();
     _editorFocus.dispose();
     _editor.dispose();
@@ -208,20 +222,30 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
 
   // Committing -----------------------------------------------------------
 
-  /// Applies [ops] as one undo step. False (with a notice) when refused.
-  bool apply(List<FlowOp> ops) {
-    if (!widget.editable || ops.isEmpty) return false;
+  /// Applies [ops] as one undo step. False (with a notice) when refused; [typed] is
+  /// the text of the editor they are from, which the notice then keeps.
+  bool apply(List<FlowOp> ops, {String typed = ''}) {
+    if (ops.isEmpty || !widget.editable && typed.isEmpty) return false;
+    final why = commitDraftOps(ops);
+    if (why == null) return true;
+    showFlowRefusal(ScaffoldMessenger.maybeOf(context), why, typed: typed);
+    return false;
+  }
+
+  @override
+  String? commitDraftOps(List<FlowOp> ops) {
+    if (!widget.editable) return 'This box can\'t be changed.';
     final r = commitFlowOps(context, widget.box, _data, ops);
-    if (r is FlowOpError) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(r.message)));
-      return false;
-    }
+    if (r is FlowOpError) return r.message;
     setState(() {
       _data = (r as FlowOpsApplied).data;
       _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
     });
-    return true;
+    return null;
   }
+
+  @override
+  bool get draftOpen => _edit != null;
 
   /// Hides or shows [id]'s children. View state: not saved, no undo step.
   void toggleCollapsed(String id) {
@@ -624,6 +648,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   /// committed now. A saved step doesn't open the next one.
   @override
   void commitDraft() {
+    commitLost();
     final e = _edit;
     if (e == null) return;
     final text = _editor.text;
@@ -637,7 +662,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
       case _EditTitle(:final id):
         final item = _data.itemsById[id];
         if (item != null && item.title != text) {
-          apply([FlowWireOp.updateItem(id, {'title': text})]);
+          apply([FlowWireOp.updateItem(id, {'title': text})], typed: text);
         }
       case _AddStep(:final phase):
         if (text.trim().isEmpty) return;
@@ -662,7 +687,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
         'after': flowLastChildId(_data, phase),
         ...flowTrackerNewItemFields(_data, widget.trackerView),
       }),
-    ]);
+    ], typed: title);
   }
 
   /// Adds a phase titled [title] after the last one: one undo step. In a
@@ -675,7 +700,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
         'after': flowLastChildId(_data, null),
         if (_data.isTracker) ...{'kind': FlowItemKind.phase, 'state': FlowPhaseStateValue.later},
       }),
-    ]);
+    ], typed: title);
   }
 
   /// Adds an empty row below the selected one, with the same parent, and

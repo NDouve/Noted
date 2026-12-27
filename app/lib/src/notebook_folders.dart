@@ -383,6 +383,10 @@ extension NotebookFolders on Notebook {
   static NotebookException _folderChanged(String path) =>
       NotebookException("The new binder's folder changed before it was filled; it is left in $path. If there is a binder in it, use Open binder…");
 
+  // A binder file whose publish can't be confirmed is never told as not made.
+  static const String _binderUnconfirmed =
+      'The binder file may have been created, but another one is in that folder now. Check the folder before trying again.';
+
   // Publishes [binder] as the first file in the folder [claim]'s caller made,
   // which must still be that folder and empty: checked in the turn, and again
   // right before the OS call. A file that is there first is never adopted.
@@ -403,6 +407,8 @@ extension NotebookFolders on Notebook {
           createFolder: false,
           stillAllowed: (tmp) => !(refused = !may({tmp.path})),
         );
+      } on PublicationUnconfirmed {
+        throw const NotebookException(_binderUnconfirmed);
       } on FileSystemException {
         if (!refused) rethrow;
         throw claim.problem() ?? _folderChanged(claim.path);
@@ -437,6 +443,8 @@ extension NotebookFolders on Notebook {
           claim._filled();
         }
         return r;
+      } on PublicationUnconfirmed {
+        throw const NotebookException(_binderUnconfirmed);
       } on FileSystemException {
         if (!refused) rethrow;
         throw claim.problem() ?? NotebookFolders._folderChanged(claim.path);
@@ -793,11 +801,14 @@ extension NotebookFolders on Notebook {
 
   /// The title field of page [page] says with [typing] whether it holds text that
   /// is not the page's title yet.
-  /// [take] commits it as leaving the field does (see [_takeTitleTyping]).
-  void registerTitleTyping(String page, bool Function() typing, void Function() take) {
+  /// [take] commits it as leaving the field does (see [_takeTitleTyping]). [put] sets it
+  /// before the first wait and leaves the field open, and is false when the page didn't
+  /// take it (see [commitTyped]).
+  void registerTitleTyping(String page, bool Function() typing, void Function() take, {bool Function()? put}) {
     _titleTypingPage = page;
     _titleTyping = typing;
     _titleTake = take;
+    _titlePut = put;
   }
 
   void unregisterTitleTyping(bool Function() typing) {
@@ -805,6 +816,7 @@ extension NotebookFolders on Notebook {
     _titleTypingPage = null;
     _titleTyping = null;
     _titleTake = null;
+    _titlePut = null;
   }
 
   // Takes what the title field has typed and not sent, which it sends only when it is left.

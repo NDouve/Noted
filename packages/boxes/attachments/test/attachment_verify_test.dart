@@ -344,8 +344,13 @@ void main() {
           leftAt: 'moved.damaged-0123456789ab',
         );
         await readAttachment(pngRef(), vs);
-        expect(vs.notices.single, contains('could not be moved aside'));
-        expect(vs.notices.single, contains('moved.damaged-0123456789ab'));
+        // It left its name; what is at the new one may be another writer's.
+        expect(vs.notices.single, contains('may have been kept as "moved.damaged-0123456789ab"'));
+        expect(vs.notices.single, isNot(contains('it is at')));
+        vs.notices.clear();
+        vs.result = (name) => VerifiedAttachment(AttachmentState.damaged, leftAt: name);
+        await readAttachment(pngRef(), vs);
+        expect(vs.notices.single, contains('could not be moved aside; it is at "$pngHash.png"'));
       },
     );
 

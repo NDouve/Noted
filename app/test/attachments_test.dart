@@ -16,6 +16,7 @@ import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/same_path.dart';
 import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied;
@@ -275,7 +276,7 @@ void main() {
 
     void rejectNew({required bool recoveryToo}) {
       attachmentBeforeCreateHook = (path) {
-        final inRec = path.replaceAll('\\', '/').contains('/rec/');
+        final inRec = pathKey(path).contains(pathKey('/rec/'));
         if (path.contains('.assets') && (recoveryToo || !inRec)) throw const FileSystemException('injected');
       };
       addTearDown(() => attachmentBeforeCreateHook = null);
@@ -342,6 +343,18 @@ void main() {
       nb.current!.insertBox(commitBox(createBox(codec, Bounds(10, 10, size.width, size.height)), codec, data));
     }
 
+    // The boxes a test attached, by id, with the hash of each one's bytes:
+    // what [noLostCopy] expects after a restart (run diff 2026-12-21 R-5).
+    var attached = <String, String>{};
+    void noteAttached(Notebook nb) {
+      attached = {
+        for (final b in nb.current!.page.nodes.whereType<BoxRecord>())
+          b.id: ((nb.current!.modules.codecs.resolve(b) as LiveBox).data as FileData).ref.hash,
+      };
+      expect(attached, hasLength(2));
+      expect(attached.values.toSet(), {hash, contentHash(second)});
+    }
+
     // The first page, with embedded file boxes for [bytes] and [second].
     Future<(Notebook, String)> twoEmbedded() async {
       final nb = make();
@@ -351,6 +364,7 @@ void main() {
       await attachBytes(nb, 'a.txt', bytes);
       await attachBytes(nb, 'b.txt', second);
       await nb.flush();
+      noteAttached(nb);
       return (nb, a);
     }
 
@@ -375,13 +389,16 @@ void main() {
       };
     }
 
-    // After a restart, every box holds its bytes embedded or names a folder
-    // file that holds them.
+    // After a restart, both boxes are there, and each holds its bytes embedded
+    // or names a folder file that holds them.
     Future<List<AttachmentRef>> noLostCopy(String a, {Directory? at}) async {
       final fresh = make();
       await fresh.load();
       await fresh.open(a);
       final all = refs(fresh);
+      final boxes = [...fresh.current!.page.nodes.whereType<BoxRecord>()];
+      expect(boxes, hasLength(2), reason: 'both boxes are there after a restart, once each');
+      expect({for (final (i, b) in boxes.indexed) b.id: all[i].hash}, attached, reason: 'the same boxes, with the same files');
       for (final ref in all) {
         if (ref.isEmbedded) {
           expect(contentHash(ref.bytes!), ref.hash);
@@ -617,15 +634,16 @@ void main() {
       Future<void>? moving;
       duringSecondPublish((first) async {
         File(first).deleteSync();
-        moving = nb.moveToLocation(a, binderPath: binder.path).then((_) {}, onError: (Object _) {});
+        moving = nb.moveToLocation(a, binderPath: binder.path);
         await Future<void>.delayed(const Duration(milliseconds: 50));
       });
       final r = await nb.convertAttachments(a, AttachmentStorage.folder);
       await moving;
       await nb.flush();
       expect(r.changed, 0);
-      final at = File('${extra.path}/$a.canvas').existsSync() ? extra : pages;
-      expect((await noLostCopy(a, at: at)).where((e) => !e.isEmbedded), isEmpty);
+      expect(File('${extra.path}/$a.canvas').existsSync(), isTrue, reason: 'the page moved');
+      expect(File('${pages.path}/$a.canvas').existsSync(), isFalse);
+      expect((await noLostCopy(a, at: extra)).where((e) => !e.isEmbedded), isEmpty);
     });
 
     test('the app quit while the files are stored: nothing is committed, and a fresh notebook over the folder finds every copy', () async {
@@ -661,6 +679,7 @@ void main() {
       ];
       final ids = boxIds(nb);
       expect(ids, hasLength(2));
+      noteAttached(nb);
       // Discovery R-4: counted from here, so the setup's own save is not one.
       final setupAttempts = store.attempts;
       final setupEntries = entries();
@@ -824,7 +843,7 @@ void main() {
     final shortBytes = Uint8List.fromList([1]);
 
     String nameOf(String path) => path.split(RegExp(r'[\\/]')).last;
-    bool under(File f, String folder) => f.path.replaceAll('\\', '/').contains('/$folder/');
+    bool under(File f, String folder) => pathKey(f.path).contains(pathKey('/$folder/'));
 
     List<File> damagedFiles(Directory d) => [
       for (final e in d.listSync())
@@ -1790,7 +1809,7 @@ void main() {
       final nb = await pageWithDamagedFirst(damaged);
       var calls = 0;
       attachmentBeforePublishHook = (target) async {
-        if (!target.endsWith('$hash.txt') || !target.replaceAll(r'\', '/').contains('/Copies/')) return;
+        if (!target.endsWith('$hash.txt') || !pathKey(target).contains(pathKey('/Copies/'))) return;
         // The first call is the page folder's own (damaged) file; the second is the good copy.
         if (++calls == 2) File(target).writeAsBytesSync([9, 9]);
       };
@@ -1811,7 +1830,7 @@ void main() {
       final nb = await pageWithDamagedFirst(damaged);
       var fired = false;
       attachmentAfterHashHook = (f) async {
-        if (!f.path.endsWith('$hash.txt') || !f.path.replaceAll('\\', '/').contains('/Copies/')) return;
+        if (!f.path.endsWith('$hash.txt') || !pathKey(f.path).contains(pathKey('/Copies/'))) return;
         fired = true;
         f.writeAsBytesSync([...damaged, 1]); // a sync client is still writing
       };

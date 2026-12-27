@@ -8,6 +8,7 @@
 // commands (`enabled` and `run`), as the toolbar does.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_code/noted_box_code.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -78,7 +79,7 @@ void main() {
       expect(_cmd(t, CanvasCommands.redo).enabled, isTrue, reason: 'the session is a step that can be redone');
     });
 
-    codeTest('Redo is disabled while a session is open and the redo history survives', (t) async {
+    codeTest('typing after an undo ends Redo', (t) async {
       final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
       await h.focusEditor(t);
       await h.type(t, 'a');
@@ -89,17 +90,17 @@ void main() {
       expect(_cmd(t, CanvasCommands.redo).enabled, isTrue);
 
       await h.focusEditor(t);
-      await h.type(t, 'b'); // a new session over redo history
+      await h.type(t, 'b');
       expect(h.c.hasOpenEditorCommits, isTrue);
       expect(_cmd(t, CanvasCommands.redo).enabled, isFalse);
       expect(await _cmd(t, CanvasCommands.redo).run(), isFalse);
-      expect(h.c.canRedo, isTrue, reason: 'the redo history is still there');
+      expect(h.c.canRedo, isFalse);
       expect(h.saved.text, contains('b'));
     });
   });
 
   group('3.8.1 LiveBlocked: a session over a record the module can no longer write', () {
-    codeTest('a box sealed by a sync, then read-only before a frame: no step, editor blocked', (t) async {
+    codeTest('a box sealed by a sync, then read-only before a frame: no step, nothing written', (t) async {
       final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
       await h.focusEditor(t);
       await h.type(t, 'a');
@@ -108,8 +109,10 @@ void main() {
       h.c.applyExternal(h.c.page.replaceNode(sealed));
       h.c.readOnly = true;
       expect(h.c.canUndo, isFalse);
-      expect(h.editor(t).blocked, isTrue);
       expect(h.c.hasOpenEditorCommits, isFalse);
+      h.controllerIn(t).replaceSelection('z');
+      expect(identical(h.c.page.node(h.id), sealed), isTrue);
+      expect(h.editor(t).blocked, isTrue);
     });
   });
 
@@ -162,6 +165,69 @@ void main() {
       await t.pump();
       expect(t.takeException(), isNull);
       expect(h.c.hasOpenEditorCommits, isFalse);
+    });
+  });
+
+  group('a key in the frame of an Undo or Redo', () {
+    BoxRecord live(CodeHarness h) => h.c.page.node(h.id)! as BoxRecord;
+
+    // [n] recorded steps, each of one key.
+    Future<CodeHarness> typed(WidgetTester t, int n) async {
+      final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+      await h.focusEditor(t);
+      for (var i = 0; i < n; i++) {
+        await h.type(t, '$i');
+        h.c.commitOpenEditors();
+        await t.pump();
+      }
+      return h;
+    }
+
+    for (final redo in [false, true]) {
+      codeTest('${redo ? 'Redo' : 'Undo'}: the key and what it gave back are both kept', (t) async {
+        final h = await typed(t, 2);
+        h.c.undo();
+        if (redo) {
+          await t.pumpAndSettle();
+          h.c.redo();
+        }
+        final given = live(h);
+        final shown = h.controllerIn(t).text;
+        h.controllerIn(t).replaceSelection('K');
+        final mine = h.controllerIn(t).text;
+        await t.pumpAndSettle();
+        expect(mine.replaceFirst('K', ''), shown);
+        expect(h.saved.text, mine);
+        expect(live(h).conflicts.single.node, given.toRaw());
+      });
+
+      codeTest('${redo ? 'Redo' : 'Undo'}: a key one frame later is no conflict', (t) async {
+        final h = await typed(t, 2);
+        h.c.undo();
+        await t.pump();
+        if (redo) {
+          h.c.redo();
+          await t.pump();
+        }
+        await h.type(t, 'K');
+        h.c.commitOpenEditors();
+        await t.pumpAndSettle();
+        expect(h.saved.text.replaceFirst('K', ''), redo ? 'start01' : 'start0');
+        expect(live(h).isConflicted, isFalse);
+      });
+    }
+
+    codeTest('Undo while typing, and Ctrl+Z held down, are no conflict', (t) async {
+      final h = await typed(t, 4);
+      await h.type(t, 'x');
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.keyZ);
+      await t.sendKeyRepeatEvent(LogicalKeyboardKey.keyZ);
+      await t.sendKeyRepeatEvent(LogicalKeyboardKey.keyZ);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.keyZ);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      expect((h.saved.text, live(h).isConflicted), ('start01', false));
     });
   });
 }

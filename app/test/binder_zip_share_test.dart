@@ -33,6 +33,7 @@ import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode, de
 
 import 'support/crafted_zip.dart' show binderJson;
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 import 'support/zip_builder.dart' show buildZip;
 import 'support/trouble_world.dart';
 
@@ -396,7 +397,7 @@ void main() {
       final w = await world();
       for (final state in [PlaceholderState.placeholder, PlaceholderState.unknown]) {
         final target = assetOf(w.folder.path, w.page);
-        debugZipPlaceholderState = (p) => p == target ? state : PlaceholderState.notPlaceholder;
+        debugZipPlaceholderState = (p) => samePath(p, target) ? state : PlaceholderState.notPlaceholder;
         await expectLater(
           share(w.nb, w.b).run(),
           throwsA(isA<BinderZipException>().having((e) => e.message, 'm', binderZipDownloadingMessage)),
@@ -811,6 +812,22 @@ void main() {
       target = '${w.folder.path}${sep}Work.zip';
       expect(await save(), exportTargetRefusedMessage);
       expect(File(target).existsSync(), isFalse);
+    });
+
+    test('a draft open in the page is in the zip', () async {
+      TestWidgetsFlutterBinding.ensureInitialized(); // an editor's commit asks the scheduler
+      await w.nb.open(w.page);
+      final c = w.nb.current!;
+      late final void Function() draft;
+      draft = () {
+        c.removeEditorCommit(draft);
+        c.createBoxAt(const Bounds(40, 40, 0, 0));
+      };
+      c.addEditorCommit(draft);
+      final before = c.page.nodes.length;
+      expect(await save(), 'Saved Work.zip.');
+      final page = readPage(utf8.decode(zipFiles(target)['Work/${w.page}.canvas']!));
+      expect(page.nodes, hasLength(before + 1));
     });
 
     test('a taken name is replaced after "Replace Work.zip?", or kept', () async {
