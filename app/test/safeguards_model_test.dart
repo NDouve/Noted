@@ -72,7 +72,7 @@ void _tell(String? bad) {
 const _what = {
   'type': 9, 'new': 3, 'undo': 4, 'redo': 2, 'settle': 5, 'remove': 1, 'save': 4, 'rename': 1, //
   'leave': 2, 'open': 2, 'upload': 6, 'get': 6, 'older': 4, 'copy': 2, 'stopped': 1, 'restart': 1, 'kill': 2, //
-  'silent': 2, 'hang': 2, 'answer': 4, 'delete': 1, 'back': 3, 'time': 5,
+  'silent': 2, 'hang': 2, 'answer': 4, 'delete': 1, 'back': 3, 'time': 5, 'passes': 4, 'away': 3,
 };
 
 List<String> _draw(Random r) {
@@ -133,7 +133,10 @@ class _Device {
 
   // Every text that was the page's file here, as Noted could see it.
   final Set<String> files = {};
-  // The texts an older file took off the page here: a repair puts them back.
+  // The texts of the file while the page was open here. What only came to the closed
+  // page is recorded, and guarded by the device that typed it.
+  final Set<String> own = {};
+  // The texts of [own] an older file took off the page here: a repair puts them back.
   final Set<String> owed = {};
   // The texts that were in the page's file here while its versions were kept: each
   // is on the page or in the record of this device.
@@ -221,6 +224,7 @@ class _Device {
     final text = fileText;
     if (dead || silent || hangs || text == null) return;
     files.add(text);
+    if (c != null) own.addAll(_tokens(text));
     if (d.kept.contains('"id":"$page"')) seen.addAll(_tokens(text));
   }
 
@@ -426,10 +430,32 @@ class _Model {
         x.store.at = n.isEven ? Stop.write : Stop.check;
       case 'answer' when x.silent || x.hangs:
         x.answer();
+      // On the closed page a file comes, and an older one right after it.
+      case 'passes' when !x.asked && !x.silent && !x.hangs && x.fileText != null:
+        if (x.nb.currentId == x.page) {
+          final other = x.nb.tree.roots.where((p) => p.id != x.page).firstOrNull?.id;
+          await _over(other == null ? x.nb.createPage() : x.nb.open(other));
+        }
+        for (final text in [cloud.last, cloud[n % cloud.length]]) {
+          if (x.dead || x.fileText == null || x.fileText == text) continue;
+          _put(x, text);
+          attempt('see', x.nb.filesChanged([x.d.file.path]));
+          await quiet();
+          if (!x.dead) x.noteFile();
+        }
+      // A file comes while the drive is silent, which answers later.
+      case 'away' when !x.asked && !x.silent && !x.hangs && x.fileText != null && x.fileText != cloud[n % cloud.length]:
+        x.silent = true;
+        _put(x, cloud[n % cloud.length]);
+        attempt('see', x.nb.filesChanged([x.d.file.path]));
+        await pass(const Duration(seconds: 12));
+        x.answer();
       case 'delete' when !x.asked && x._killAt == null:
         x.asked = true;
         // A page that is brought back starts a new record.
-        x.seen.clear();
+        for (final texts in [x.files, x.own, x.seen]) {
+          texts.clear();
+        }
         x.owed.clear();
         attempt('delete', x.nb.delete(x.page).then<void>((d) => x.deleted = d, onError: (Object e) {
           x.asked = false;
@@ -463,7 +489,7 @@ class _Model {
     // A file that was here before brings nothing. Any other may be made from the
     // texts it lacks.
     if (x.files.contains(text)) {
-      x.owed.addAll(_tokens(x.fileText ?? '').difference(its));
+      x.owed.addAll(_tokens(x.fileText ?? '').difference(its).intersection(x.own));
     } else {
       x.owed.clear();
     }
