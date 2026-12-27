@@ -480,7 +480,7 @@ void main() {
         await d.restart();
         await d.leave();
         log.holdRead = (path) async {
-          if (path.startsWith(d.versions.path)) await gate.future;
+          if (d.isKept(path)) await gate.future;
         };
         await d.nb.rename(d.page, 'Title');
         d.file.writeAsStringSync(old);
@@ -597,7 +597,7 @@ void main() {
       final log = IoLog();
       await countingIo(log, () async {
         await d.start();
-        log.failChange = (kind, path) => kind == 'rename' && path.startsWith(d.versions.path);
+        log.failChange = (kind, path) => kind == 'rename' && d.isKept(path);
         await d.arrives(await encrypted(newer));
         await d.close();
       });
@@ -667,8 +667,8 @@ void main() {
       await d.nb.delete(d.page);
       await d.close();
     });
-    expect(log.ops.where((o) => o.kind == 'write' && o.path.startsWith(d.versions.path)), isNotEmpty);
-    expect(log.ops.where((o) => o.kind == 'read' && o.path.startsWith(d.versions.path)), isNotEmpty);
+    expect(log.ops.where((o) => o.kind == 'write' && d.isKept(o.path)), isNotEmpty);
+    expect(log.ops.where((o) => o.kind == 'read' && d.isKept(o.path)), isNotEmpty);
     expect(log.blockingIn(d.versions.path), isEmpty);
   });
 

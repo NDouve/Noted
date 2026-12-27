@@ -13,6 +13,7 @@ import 'package:noted/src/kept_versions.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/counting_io.dart';
+import 'support/same_path.dart';
 
 const _day = 24 * 60 * 60 * 1000;
 
@@ -201,7 +202,7 @@ void main() {
         save('sealed', type: 'noted.encrypted');
         await store.flush();
         expect(onDisk(), contains('secret'));
-        log.failChange = (kind, path) => path.contains(files().first.path) && kind == 'rename';
+        log.failChange = (kind, path) => samePath(path, files().first.path) && kind == 'rename';
         save('x', id: 'q');
         await store.flush();
       });

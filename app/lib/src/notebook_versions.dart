@@ -194,8 +194,9 @@ class _Versions {
   }
 
   // This app wrote [page] to a page file that isn't open, over the text [over]
-  // (null: a new file).
-  void wrote(String loc, NotedPage page, String? over) {
+  // (null: a new file). Changes kept in recovery were [madeFrom] another page: with
+  // nothing saved here since, they are the newest.
+  void wrote(String loc, NotedPage page, String? over, {NotedPage? madeFrom}) {
     if (_edited(page.id)) return;
     final NotedPage? from;
     try {
@@ -207,7 +208,8 @@ class _Versions {
     _putBack.remove(page.id);
     _due.remove(page.id); // now: the line may hear of it after the next file came
     store.tell(_folderOf(loc), page.id, (line) {
-      final must = from == null ? line.saved(null, page, at: at) : line.wrote(from, page, at: at);
+      final isNext = madeFrom != null && line.newest != null && writePage(line.newest!) == writePage(madeFrom);
+      final must = from == null ? line.saved(null, page, at: at) : line.wrote(isNext ? madeFrom : from, page, at: at);
       // Made from a file without the newest versions: the repair merges it.
       if (line.newest case final newest? when writePage(newest) != writePage(page)) {
         _plan(page.id, at + _wait.inMilliseconds);

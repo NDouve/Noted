@@ -43,7 +43,7 @@ void main() {
         await countingIo(log, () async {
           await d.restart();
           await d.open();
-          log.failChange = (kind, path) => path.startsWith(d.versions.path) && fails(kind);
+          log.failChange = (kind, path) => d.isKept(path) && fails(kind);
           await d.save('THIRD');
           d.nb.dispose();
           await d.settle();

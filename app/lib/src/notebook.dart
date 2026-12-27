@@ -2651,8 +2651,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // written ([_WriteOutcome.written]). Null: the
   // file changed (merge again). A refusal holds the entry (never retried); a
   // codes file that can't be read is a transient problem.
-  Future<NotedPage?> _publishAi(RecoveryEntry e, String loc, NotedPage page, String? expected, String label, {required Never Function() onUnconfirmed, List<NotedPage> older = const []}) async {
-    final w = await _writeIfUnchangedFull(loc, page, expected, authorize: () => _aiReplayGuard(e, page, loc), older: older);
+  Future<NotedPage?> _publishAi(RecoveryEntry e, String loc, NotedPage page, String? expected, String label, {required Never Function() onUnconfirmed, List<NotedPage> older = const [], NotedPage? madeFrom}) async {
+    final w = await _writeIfUnchangedFull(loc, page, expected, authorize: () => _aiReplayGuard(e, page, loc), older: older, onLanded: (written) => _versions.wrote(loc, written, expected, madeFrom: madeFrom));
     // Published but unconfirmed: the entry and its generation stay; a later
     // replay reconciles it with the saved file (discovery R-3..R-6).
     if (w.unconfirmed) onUnconfirmed();
@@ -23328,10 +23328,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
 
         final published = ai != null
-            ? await _publishAi(e, loc, merged, theirsText, label, older: [base, mine], onUnconfirmed: inDoubt)
+            ? await _publishAi(e, loc, merged, theirsText, label, older: [base, mine], madeFrom: base, onUnconfirmed: inDoubt)
             : theirsText == null
             ? (await _writeNew(loc, merged, over: e.baseText).onError<_UnconfirmedSave>((_, _) => inDoubt()) ? merged : null)
-            : await _writeIfUnchanged(loc, merged, theirsText, onUnconfirmed: inDoubt, older: [base, mine]);
+            : await _writeIfUnchanged(loc, merged, theirsText, onUnconfirmed: inDoubt, older: [base, mine], madeFrom: base);
         if (published == null) continue; // the file changed since it was read
         final repaired = !identical(published, merged);
         if (repaired) {
@@ -24943,8 +24943,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [_UnconfirmedSave] (discovery R-3..R-6).
   //
   // Returns the page that was written ([_WriteOutcome.written]), or null.
-  Future<NotedPage?> _writeIfUnchanged(String loc, NotedPage page, String? expectedText, {Never Function()? onUnconfirmed, List<NotedPage> older = const []}) async {
-    final w = await _writeIfUnchangedFull(loc, page, expectedText, older: older);
+  Future<NotedPage?> _writeIfUnchanged(String loc, NotedPage page, String? expectedText, {Never Function()? onUnconfirmed, List<NotedPage> older = const [], NotedPage? madeFrom}) async {
+    final w = await _writeIfUnchangedFull(loc, page, expectedText, older: older, onLanded: (written) => _versions.wrote(loc, written, expectedText, madeFrom: madeFrom));
     if (w.unconfirmed) {
       onUnconfirmed?.call();
       throw const _UnconfirmedSave();

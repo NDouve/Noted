@@ -14,6 +14,7 @@ import 'package:noted_core/noted_core.dart';
 import 'busy_retry.dart';
 import 'notebook_folder.dart';
 import 'real_io.dart';
+import 'same_path.dart';
 
 /// A clock that only [pass] moves, and the timers made by it.
 class FakeTime {
@@ -114,6 +115,9 @@ class VersionsDevice {
     Directory? pages,
     this.storeFactory = PageStore.new,
     this.saveDelay = const Duration(hours: 1),
+    this.leaveLimit = const Duration(seconds: 5),
+    this.backoff = const Duration(seconds: 2),
+    this.copyRetire = const Duration(seconds: 30),
   }) : time = time ?? FakeTime(),
        home = Directory('${top.path}$_sep$name')..createSync(recursive: true),
        pages = pages ?? (Directory('${top.path}$_sep$name-pages')..createSync(recursive: true));
@@ -126,6 +130,9 @@ class VersionsDevice {
   final FakeTime time;
   final PageStore Function(Directory) storeFactory;
   final Duration saveDelay;
+  final Duration leaveLimit;
+  final Duration backoff;
+  final Duration copyRetire;
   List<String> readOnlyRoots = const [];
   late Notebook nb;
   late String page;
@@ -137,11 +144,18 @@ class VersionsDevice {
   File get file => fileIn(pages);
   File fileIn(Directory folder) => File('${folder.path}$_sep$page.canvas');
 
+  /// Whether [path] is in [versions].
+  bool isKept(String path) => pathKey(path).startsWith('${pathKey(versions.path)}/');
+
   Future<void> start() async {
     nb = Notebook(
       storeFactory(pages),
       buildModules(),
       saveDelay: saveDelay,
+      leaveSaveLimit: leaveLimit,
+      backoffFirst: backoff,
+      copyRetireAfter: copyRetire,
+      backoffMax: backoff,
       bindersFile: File('${home.path}${_sep}binders.json'),
       recoveryDirectory: recovery,
       versionsDirectory: versionsDirectoryBeside(recovery),
