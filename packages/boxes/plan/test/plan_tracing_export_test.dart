@@ -127,6 +127,16 @@ void main() {
       expect(images.alive, isEmpty);
     });
 
+    for (final (name, now) in [('went', null), ('was damaged', Uint8List(bytes.length))]) {
+      test('of an image whose file $name says so, with its copy in the cache', () async {
+        expect(await notice(_plan(tracingOf(bytes))), isNull);
+        store.folder.clear();
+        if (now != null) store.folder[fileNameOf(bytes)] = now;
+        expect(await notice(_plan(tracingOf(bytes))), 'The tracing image isn\'t there.');
+        expect(images.alive, isEmpty);
+      });
+    }
+
     test('logs no file name when the copy can\'t be cached', () async {
       final logged = <String>[], print = debugPrint;
       debugPrint = (text, {wrapWidth}) => logged.add('$text');
