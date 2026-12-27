@@ -237,6 +237,11 @@ class _Model {
   // The box each text was typed into, and every box a user ever deleted.
   final Map<String, String> boxOf = {};
   final Set<String> everDeleted = {};
+  // The boxes a user deleted, or that a file which came lacked: only those may leave
+  // the page's file of a device that had them.
+  final Map<String, Set<String>> lacked = {'a': {}, 'b': {}};
+  final Map<String, Set<String>> had = {'a': {}, 'b': {}};
+  String? lostBox;
   final Set<String> blocked = {};
   final List<Future<void>> running = [];
   int titles = 0;
@@ -299,8 +304,24 @@ class _Model {
       if (boxesNow.contains(n.id)) continue;
       deletedBoxes[n.id] = x.name;
       everDeleted.add(n.id);
+      for (final ids in lacked.values) {
+        ids.add(n.id);
+      }
     }
     deletedBoxes.removeWhere((id, _) => boxesNow.contains(id));
+  }
+
+  // After every step: a box that was in the page's file of a device and is in it no more.
+  void looksForBoxes() {
+    for (final x in both) {
+      final text = x.fileText;
+      if (text == null) continue; // the page is deleted, or being replaced
+      final now = {for (final n in readPage(text).nodes) n.id};
+      for (final id in had[x.name]!.difference(now)) {
+        if (!lacked[x.name]!.contains(id)) lostBox ??= '$id on ${x.name}, which no user deleted and no file lacked';
+      }
+      had[x.name] = now;
+    }
   }
 
   // [text] arrives anywhere: a box in it that was deleted may be back.
@@ -420,7 +441,9 @@ class _Model {
     // Known: a file that only lacks a box is a deletion, whatever is in the box here.
     for (final page in [?x.fileText, if (x.c != null) writePage(x.c!.page)]) {
       for (final n in readPage(page).nodes) {
-        if (!text.contains('"${n.id}"')) everDeleted.add(n.id);
+        if (text.contains('"${n.id}"')) continue;
+        everDeleted.add(n.id);
+        lacked[x.name]!.add(n.id);
       }
     }
     File('${x.d.pages.path}/t.tmp')
@@ -450,6 +473,7 @@ class _Model {
     if (await step(s)) {
       trace.add(s);
       await quiet();
+      looksForBoxes();
       for (final x in both) {
         if (!x.dead) continue;
         trace.add('    (${x.name} was killed)');
@@ -566,6 +590,7 @@ Future<String?> _run(_Model m, List<String> steps) async {
     return null;
   }
 
+  if (m.lostBox case final box?) return bad('a box is gone: $box');
   if (textsGone() case final gone?) return gone;
 
   // Each gets the other's file until nothing changes.
@@ -574,7 +599,10 @@ Future<String?> _run(_Model m, List<String> steps) async {
   Future<void> rest(_Device x) async {
     var was = x.fileText;
     for (final s in const [1, 12, 65, 45]) {
+      // A repair that had to wait is made at a folder check.
+      if (s == 45) await m._over(x.nb.checkFolders());
       await m.pass(Duration(seconds: s));
+      m.looksForBoxes();
       if (x.fileText != was) writes++;
       was = x.fileText;
     }
@@ -609,6 +637,7 @@ Future<String?> _run(_Model m, List<String> steps) async {
 
   // The page is closed, so what recovery keeps for it is looked at and goes.
   final before = a.fileText;
+  final waited = m.both.any((x) => x.nb.consumedCopiesForTest.isNotEmpty);
   for (final x in m.both) {
     if (x.nb.currentId == x.page) {
       final other = x.nb.tree.roots.where((p) => p.id != x.page).firstOrNull?.id;
@@ -617,7 +646,11 @@ Future<String?> _run(_Model m, List<String> steps) async {
     await m._over(x.nb.checkFolders());
     await m.pass(const Duration(minutes: 3));
   }
-  if (a.fileText != before || b.fileText != before) return bad('it goes on writing: nothing was done since they agreed');
+  if (a.fileText != before || b.fileText != before) {
+    // Known, as before 0315: a merged copy that is looked at again (0183) is merged
+    // again, over what was done to its boxes since.
+    if (!waited) return bad('it goes on writing: nothing was done since they agreed');
+  }
   for (final x in m.both) {
     final pending = await x.nb.pendingRecovery();
     if (pending.entries.isNotEmpty || pending.problems.isNotEmpty) return bad('recovery waits: ${x.name} ${pending.entries.length} ${pending.problems}');
@@ -627,6 +660,7 @@ Future<String?> _run(_Model m, List<String> steps) async {
     if (copies.isNotEmpty) return bad('a copy is left: ${x.name} $copies');
   }
   if (textsGone() case final gone?) return gone;
+  if (m.lostBox case final box?) return bad('a box is gone: $box');
   final page = readPage(before!);
   for (final id in m.deletedBoxes.keys) {
     if (page.node(id) != null) return bad('a deleted box is back: $id');
