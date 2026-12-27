@@ -836,6 +836,15 @@ void main() {
       return page.replaceNode(b.withConflicts([BoxConflict.other(node: revoking(b, code).toRaw(), at: 1)]));
     }));
 
+    // Review 2026-12-26, run-diff R-1.
+    test('conflicted, a version inside the other one revoking', () => refusedInWait((page, box, code) {
+      final b = page.node(box)! as BoxRecord;
+      final other = b.withContent(data: b.data!, dataVersion: stewardBoxVersion, snapshotText: '', newRev: 'r3');
+      return page.replaceNode(b.withConflicts([
+        BoxConflict.other(node: other.withConflicts([BoxConflict.other(node: revoking(b, code).toRaw(), at: 1)]).toRaw(), at: 1),
+      ]));
+    }));
+
     test('sealed', () => refusedInWait((page, box, code) {
       final b = revoking(page.node(box)! as BoxRecord, code);
       final fields = b.fields.set('noted', b.noted.set('seal', const RawJson.trusted('{}')).toRaw());
