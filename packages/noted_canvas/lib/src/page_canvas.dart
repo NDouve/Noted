@@ -425,7 +425,7 @@ class PageCanvasState extends State<PageCanvas>
     // Modules round the corner to whole units.
     if ((at.rect.center - given).distance > 1) return at;
     final free = freePlaceFor(_c.page, at, view: _seenSize);
-    if (free != at || _startsOutside(free)) _panTo(box.id);
+    _panTo(box.id);
     return free;
   }
 
@@ -437,7 +437,7 @@ class PageCanvasState extends State<PageCanvas>
     final at = Bounds(centre.dx - newBoxWidth / 2, centre.dy - newBoxHeight / 2, newBoxWidth, newBoxHeight);
     final free = _placesFreely ? freePlaceFor(_c.page, at, view: _seenSize) : at;
     final box = _c.createBoxAt(free);
-    if (free != at) _panTo(box.id);
+    _panTo(box.id);
   }
 
   final Map<String, VoidCallback> _openers = {};
@@ -472,11 +472,14 @@ class PageCanvasState extends State<PageCanvas>
     if (fits || !screen.overlaps(view)) _panTo(id);
   }
 
-  // Whether the start of a box at [b] is left of or above the view: one larger
-  // than the view, centred in it.
-  bool _startsOutside(Bounds b) {
-    final at = _view?.toScreen(b.rect.topLeft);
-    return at != null && (at.dx < 0 || at.dy < 0);
+  // Pans to a box a command just added, and again for the next frames: once it
+  // opens, its bars and strip change the size of the view.
+  void _showInserted(String id, [int frames = 3]) {
+    _panTo(id);
+    if (frames == 0) return;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _c.selectedId == id) _showInserted(id, frames - 1);
+    });
   }
 
   // How much of the page the view shows, in page units.
@@ -545,7 +548,7 @@ class PageCanvasState extends State<PageCanvas>
       size.height,
     );
     final free = freePlaceFor(t.controller.page, at, view: _seenSize);
-    if (first && (free != at || _startsOutside(free))) _panTo(box.id);
+    if (first) _panTo(box.id);
     return box.withBounds(free);
   }
 
@@ -957,6 +960,12 @@ class PageCanvasState extends State<PageCanvas>
     });
   }
 
+  // The page and box a toolbar command acts on now.
+  Object _toolbarTarget() {
+    final id = _c.focusViewId ?? _c.editingId ?? _c.selectedId;
+    return (_c.page.id, id == null || _c.page.node(id) == null ? null : id);
+  }
+
   // The switchable modules whose type this page disallows.
   Set<String> get _off => {
     for (final id in widget.disallowedTypes)
@@ -1322,31 +1331,71 @@ class PageCanvasState extends State<PageCanvas>
           child: Padding(
             // The name lines up with the text of a box that fills the area.
             padding: EdgeInsets.symmetric(horizontal: m.space2, vertical: m.space1),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    widget.boxTypeName?.call(box.typeId) ?? 'Box',
-                    style: type.body.copyWith(color: scheme.onSurfaceVariant),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+            child: LayoutBuilder(
+              builder: (context, strip) => Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      widget.boxTypeName?.call(box.typeId) ?? 'Box',
+                      style: type.body.copyWith(color: scheme.onSurfaceVariant),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-                TextButton.icon(
-                  key: const ValueKey('leave-focus-view'),
-                  onPressed: _c.leaveFocusView,
-                  style: TextButton.styleFrom(
-                    minimumSize: Size(m.controlSize, m.controlSize),
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    textStyle: type.bodyStrong,
-                  ),
-                  icon: Icon(Icons.fullscreen_exit_rounded, size: m.icon),
-                  label: const Text(leaveFocusViewLabel),
-                ),
-              ],
+                  _leaveFocusView(scheme, m, type, strip.maxWidth),
+                ],
+              ),
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  // The way back, labelled. Where [room] is too narrow for the label (a small
+  // phone with large text), its icon alone, named by a tooltip and for screen
+  // readers.
+  Widget _leaveFocusView(ColorScheme scheme, NotedMetrics m, NotedTypography type, double room) {
+    const key = ValueKey('leave-focus-view');
+    const padding = 14.0;
+    // The widest gap a TextButton leaves between its icon and label.
+    const gap = 8.0;
+    final label = TextPainter(
+      text: TextSpan(
+        text: leaveFocusViewLabel,
+        style: DefaultTextStyle.of(context).style.merge(type.bodyStrong),
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final labelled = 2 * padding + m.icon + gap + label.width;
+    label.dispose();
+    if (labelled <= room) {
+      return TextButton.icon(
+        key: key,
+        onPressed: _c.leaveFocusView,
+        style: TextButton.styleFrom(
+          minimumSize: Size(m.controlSize, m.controlSize),
+          padding: const EdgeInsets.symmetric(horizontal: padding),
+          textStyle: type.bodyStrong,
+        ),
+        icon: Icon(Icons.fullscreen_exit_rounded, size: m.icon),
+        label: const Text(leaveFocusViewLabel),
+      );
+    }
+    return Tooltip(
+      message: leaveFocusViewLabel,
+      // The icon says it; once is enough.
+      excludeFromSemantics: true,
+      child: IconButton(
+        key: key,
+        onPressed: _c.leaveFocusView,
+        style: IconButton.styleFrom(
+          minimumSize: Size(m.controlSize, m.controlSize),
+          foregroundColor: scheme.primary,
+        ),
+        icon: Icon(Icons.fullscreen_exit_rounded, size: m.icon, semanticLabel: leaveFocusViewLabel),
       ),
     );
   }
@@ -1638,7 +1687,11 @@ class PageCanvasState extends State<PageCanvas>
     final id = _c.selectedId;
     if (id != null && !_known.contains(id) && _c.page.node(id) != null) {
       _known.add(id);
-      _keyboardToInserted(Zone.current[_startKey] as _Keyboard?);
+      final start = Zone.current[_startKey] as _Keyboard?;
+      _keyboardToInserted(start);
+      // A command may put its box away from the view (the decision log goes
+      // under the page's content).
+      if (start != null && _placesFreely) _showInserted(id);
     }
     if (_knownDue) return;
     _knownDue = true;
@@ -2683,6 +2736,7 @@ class PageCanvasState extends State<PageCanvas>
               layout: widget.toolbar,
               readOnly: _readOnly,
               activeTool: _readOnly ? null : _tools.active?.id,
+              target: _toolbarTarget,
             ),
           ),
           Expanded(

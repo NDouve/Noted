@@ -626,6 +626,80 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
         child: ClipRect(child: Stack(children: children)),
       ),
     );
+    // The cells are two regions side by side: the pinned column, and the ones
+    // that scroll.
+    final edge = cells.left + w.pinned;
+    final shownCells = _visibleCells(w, edge, showSelection);
+    Widget cellRegion(Rect area, {required bool isPinned}) {
+      final origin = area.topLeft;
+      // The selection is drawn in each region it covers, and named in the one
+      // it starts in.
+      final isSelected = showSelection && hasCells && (isPinned ? w.isPinned(s.left) : !w.isPinned(s.right));
+      return region(area, [
+        ...isPinned ? shownCells.pinned : shownCells.scrolled,
+        if (widget.isEditing && isPinned == (w.pinned > 0)) _addRecord(context, w, origin),
+        if (!isPinned && _editor.records.isEmpty && _editor.data.records.isNotEmpty)
+          Positioned(
+            left: 0,
+            right: 0,
+            top: widget.isEditing ? w.sizes.row : 0,
+            child: IgnorePointer(
+              child: Padding(
+                padding: EdgeInsets.all(NotedMetrics.of(context).space3),
+                child: Text('No records match.', style: type.small.copyWith(color: scheme.onSurfaceVariant)),
+              ),
+            ),
+          ),
+        if (isSelected)
+          Positioned.fromRect(
+            rect: w.rectOf(s.top, s.left, s.bottom, s.right).shift(-origin),
+            child: IgnorePointer(
+              child: DecoratedBox(
+                key: isPinned == w.isPinned(s.left) ? const ValueKey('collection-selection') : null,
+                decoration: BoxDecoration(
+                  color: s.isOne ? null : scheme.primary.withValues(alpha: 0.1),
+                  border: Border.all(color: scheme.primary, width: 2),
+                ),
+              ),
+            ),
+          ),
+      ]);
+    }
+
+    Widget headingRegion(Rect area, {required bool isPinned}) => region(area, color: scheme.surfaceContainerLow, [
+      for (final column in w.shownColumns)
+        if (w.isPinned(column) == isPinned)
+          Positioned(
+            key: ValueKey('collection-heading-${_editor.fields[column].$1.id}'),
+            left: w.x(column) - area.left,
+            top: 0,
+            width: w.geometry.widthOf(column),
+            height: _sizes.row,
+            child: _heading(w, column, showSelection),
+          ),
+      if (!isPinned && widget.isEditing)
+        Positioned(
+          left: w.x(w.geometry.columns) - area.left,
+          top: 0,
+          width: _sizes.button,
+          height: _sizes.row,
+          child: Tooltip(
+            message: 'Add field',
+            triggerMode: TooltipTriggerMode.manual,
+            child: Semantics(
+              button: true,
+              label: 'Add field',
+              onTap: _actions.addField,
+              child: Icon(
+                Icons.add_rounded,
+                key: const ValueKey('collection-add-field'),
+                size: 16,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+    ]);
     return Semantics(
       container: true,
       explicitChildNodes: true,
@@ -633,68 +707,10 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       child: Stack(
         key: recordTableKey,
         children: [
-          region(cells, [
-            ..._visibleCells(w, cells.topLeft, showSelection),
-            if (widget.isEditing) _addRecord(context, w, cells.topLeft),
-            if (_editor.records.isEmpty && _editor.data.records.isNotEmpty)
-              Positioned(
-                left: 0,
-                right: 0,
-                top: widget.isEditing ? w.sizes.row : 0,
-                child: IgnorePointer(
-                  child: Padding(
-                    padding: EdgeInsets.all(NotedMetrics.of(context).space3),
-                    child: Text('No records match.', style: type.small.copyWith(color: scheme.onSurfaceVariant)),
-                  ),
-                ),
-              ),
-            if (showSelection && hasCells)
-              Positioned.fromRect(
-                rect: w.rectOf(s.top, s.left, s.bottom, s.right).shift(-cells.topLeft),
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    key: const ValueKey('collection-selection'),
-                    decoration: BoxDecoration(
-                      color: s.isOne ? null : scheme.primary.withValues(alpha: 0.1),
-                      border: Border.all(color: scheme.primary, width: 2),
-                    ),
-                  ),
-                ),
-              ),
-          ]),
-          region(Rect.fromLTRB(cells.left, 0, cells.right, _sizes.row), color: scheme.surfaceContainerLow, [
-            for (var column = w.firstColumn; column <= w.lastColumn; column++)
-              Positioned(
-                key: ValueKey('collection-heading-${_editor.fields[column].$1.id}'),
-                left: w.x(column) - cells.left,
-                top: 0,
-                width: w.geometry.widthOf(column),
-                height: _sizes.row,
-                child: _heading(w, column, showSelection),
-              ),
-            if (widget.isEditing)
-              Positioned(
-                left: w.x(w.geometry.columns) - cells.left,
-                top: 0,
-                width: _sizes.button,
-                height: _sizes.row,
-                child: Tooltip(
-                  message: 'Add field',
-                  triggerMode: TooltipTriggerMode.manual,
-                  child: Semantics(
-                    button: true,
-                    label: 'Add field',
-                    onTap: _actions.addField,
-                    child: Icon(
-                      Icons.add_rounded,
-                      key: const ValueKey('collection-add-field'),
-                      size: 16,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ),
-          ]),
+          if (w.pinned > 0) cellRegion(Rect.fromLTRB(cells.left, cells.top, edge, cells.bottom), isPinned: true),
+          cellRegion(Rect.fromLTRB(edge, cells.top, cells.right, cells.bottom), isPinned: false),
+          if (w.pinned > 0) headingRegion(Rect.fromLTRB(cells.left, 0, edge, _sizes.row), isPinned: true),
+          headingRegion(Rect.fromLTRB(edge, 0, cells.right, _sizes.row), isPinned: false),
           region(Rect.fromLTRB(0, cells.top, cells.left, cells.bottom), color: scheme.surfaceContainerLow, [
             for (var row = w.firstRow; row <= w.lastRow; row++)
               Positioned(
@@ -803,13 +819,15 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     );
   }
 
-  List<Widget> _visibleCells(TableWindow w, Offset origin, bool showSelection) {
+  // The cells that show, each placed in its region: the pinned column's, and the
+  // scrolled ones', which starts at [edge].
+  ({List<Widget> pinned, List<Widget> scrolled}) _visibleCells(TableWindow w, double edge, bool showSelection) {
     final data = _editor.data, s = _editor.selection, open = _openCell;
     final now = <(String, String), _BuiltCell>{};
-    final placed = <Widget>[];
+    final pinned = <Widget>[], scrolled = <Widget>[];
     for (var row = w.firstRow; row <= w.lastRow; row++) {
       final id = _editor.records[row], record = data.record(id)!;
-      for (var column = w.firstColumn; column <= w.lastColumn; column++) {
+      for (final column in w.shownColumns) {
         final field = _editor.fields[column].$1, key = (id, field.id);
         final isActive = showSelection && row == s.row && column == s.column;
         final hasOpen = open == (row, column);
@@ -848,24 +866,25 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
           );
         }
         now[key] = cell;
-        placed.add(
+        (w.isPinned(column) ? pinned : scrolled).add(
           Positioned.fromRect(
             key: ValueKey('collection-cell-$id-${field.id}'),
-            rect: w.cellRect(row, column).shift(-origin),
+            rect: w.cellRect(row, column).shift(Offset(w.isPinned(column) ? -w.sizes.heading : -edge, -w.sizes.row)),
             child: cell.widget,
           ),
         );
       }
     }
     _cells = now;
-    return placed;
+    return (pinned: pinned, scrolled: scrolled);
   }
 
   Widget _addRecord(BuildContext context, TableWindow w, Offset origin) {
     final scheme = Theme.of(context).colorScheme;
     return Positioned(
-      left: 0,
-      right: 0,
+      // Under the pinned column when there is one.
+      left: w.sizes.heading - origin.dx,
+      width: w.pinned > 0 ? w.pinned : w.cells.width,
       top: w.y(w.rows) - origin.dy,
       height: _sizes.row,
       child: Semantics(
@@ -1050,7 +1069,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       },
     );
     final isColumn = s.left == s.right && s.top == 0 && s.bottom == _lastRow;
-    if (_byHeading && isColumn && s.left >= w.firstColumn && s.left <= w.lastColumn) {
+    if (_byHeading && isColumn && w.showsColumn(s.left)) {
       final column = s.left;
       return [
         dot(

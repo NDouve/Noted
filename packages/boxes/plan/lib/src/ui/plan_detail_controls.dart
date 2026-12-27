@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 
 import 'active_plan.dart';
 import 'plan_controls.dart';
+import 'plan_keys.dart';
 
 /// The key of the panel's field with [name].
 Key planFieldKey(String name) => ValueKey('plan-field-$name');
@@ -252,10 +254,48 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
   }
 
   void _answer() {
-    if (!widget.asksFocus || !_plan.takeScaleRequest()) return;
+    final keys = widget.asksFocus ? _plan.takeScaleRequest() : null;
+    if (keys == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focus.requestFocus();
+      if (!mounted) return;
+      _focus.requestFocus();
+      // It has the keyboard then, and its text selected.
+      if (keys.isNotEmpty) scheduleMicrotask(() => _pressEarly(keys));
     });
+  }
+
+  // Does what the keys do that were pressed before the field had the keyboard.
+  void _pressEarly(List<PlanFieldKey> keys) {
+    for (final key in keys) {
+      if (!mounted) return;
+      if (key.isEnter) {
+        if (key.isRepeat) continue;
+        _onDone();
+        if (NotedMetrics.of(context).touch && _entry?.problem == null) return;
+      } else if (key.key == LogicalKeyboardKey.escape) {
+        if (!key.isRepeat && !_escape()) return;
+      } else if (key.key == LogicalKeyboardKey.tab) {
+        // Losing the keyboard writes it.
+        key.isShift ? _focus.previousFocus() : _focus.nextFocus();
+        return;
+      } else {
+        final before = _text.text;
+        key.edit(_text);
+        if (_text.text != before) _onChanged(_text.text);
+      }
+    }
+  }
+
+  // Takes back what is typed; false when nothing was, and the field is left.
+  bool _escape() {
+    if (_entry != null && identical(_plan.text, _entry)) {
+      _plan.dropText();
+      // Now, not with the next frame: a key may come first.
+      _follow();
+      return true;
+    }
+    widget.onLeave();
+    return false;
   }
 
   // Shows what the plan has now, unless something is typed.
@@ -313,7 +353,7 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
     if (value.isComposingRangeValid && !value.composing.isCollapsed) return KeyEventResult.skipRemainingHandlers;
     // Leaving the field by Tab writes it.
     if (key == LogicalKeyboardKey.tab) return KeyEventResult.ignored;
-    if (event is KeyDownEvent) _entry != null && identical(_plan.text, _entry) ? _plan.dropText() : widget.onLeave();
+    if (event is KeyDownEvent) _escape();
     return KeyEventResult.handled;
   }
 

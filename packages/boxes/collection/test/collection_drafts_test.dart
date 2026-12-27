@@ -340,30 +340,68 @@ void main() {
     });
   });
 
-  group('when the box can\'t be written any more, a snackbar offers the text:', () {
+  /// Another device's record over the box, which this version can't write.
+  BoxRecord arrived(CollectionWorld w, int version, RawJson data) => BoxRecord.create(
+    id: w.id,
+    typeId: CollectionCodec.id,
+    dataVersion: version,
+    bounds: w.record.bounds,
+    data: data,
+    snapshotText: 'theirs',
+    rev: 'later',
+  );
+
+  group('when sync brings a box that can\'t be written:', () {
     for (final (what, version, data) in [
       ('a newer version', 2, RawJson.encode({'v': 2})),
       ('unreadable data', 1, RawJson.encode({'v': 1, 'fields': 3})),
     ]) {
-      testWidgets(what, (t) async {
+      testWidgets('$what: the text goes to a new box below it', (t) async {
         final w = await typing(t);
-        final arrived = BoxRecord.create(
-          id: w.id,
-          typeId: CollectionCodec.id,
-          dataVersion: version,
-          bounds: w.record.bounds,
-          data: data,
-          snapshotText: 'theirs',
-          rev: 'later',
-        );
-        w.c.applyExternal(w.c.page.replaceNode(arrived), save: false);
+        w.c.applyExternal(w.c.page.replaceNode(arrived(w, version, data)), save: false);
         await w.settle();
-        await t.pump(const Duration(seconds: 1));
         expect(w.record.data!.text, data.text, reason: 'the box is left as it is');
-        await t.tap(find.text('Copy text'));
-        await t.pump();
-        expect(w.clipboard, 'typed');
+        expect(w.c.page.nodes, hasLength(2));
+        final added = w.c.page.nodes.last as BoxRecord;
+        expect(added.bounds.y, greaterThan(w.record.bounds.bottom));
+        final kept = const CollectionCodec().decode(added.data!.decode(), added.dataVersion);
+        final record = kept.records.single;
+        expect([for (final f in kept.fields) textAt(kept, record.id, f.id)], ['Recovered text', 'typed']);
+        expect(find.text('Copy text'), findsNothing);
+        w.c.undo();
+        expect(w.c.page.nodes, hasLength(1));
       });
     }
+
+    testWidgets('nothing typed, no new box', (t) async {
+      final w = CollectionWorld(t, small);
+      await w.pump();
+      await w.click('r2', 'text');
+      await w.key(LogicalKeyboardKey.f2);
+      w.c.applyExternal(w.c.page.replaceNode(arrived(w, 2, RawJson.encode({'v': 2}))), save: false);
+      await w.settle();
+      expect(w.c.page.nodes, hasLength(1));
+    });
+
+    // No copy in the clear beside a sealed box: the user can copy the text.
+    testWidgets('a sealed box: no new box, a snackbar offers the text', (t) async {
+      final w = await typing(t);
+      final sealed = readNode(
+        RawJson.trusted(
+          '{"id":"${w.id}","type":"text","x":20,"y":20,"width":900,"height":420,"text":"sealed",'
+          '"noted":{"type":"${CollectionCodec.id}","v":1,"rev":"s1","data":"sealed","label":"snapshot",'
+          '"seal":{"box":"${w.id}","rev":"s1","at":1000,"by":"steward"}}}',
+        ),
+        fallbackId: w.id,
+      ) as BoxRecord;
+      expect(sealed.isSealed, isTrue);
+      w.c.applyExternal(w.c.page.replaceNode(sealed), save: false);
+      await w.settle();
+      await t.pump(const Duration(seconds: 1));
+      expect(w.c.page.nodes, hasLength(1));
+      await t.tap(find.text('Copy text'));
+      await t.pump();
+      expect(w.clipboard, 'typed');
+    });
   });
 }

@@ -63,6 +63,7 @@ class CommandToolbar extends StatefulWidget {
     this.layout = contextualToolbarLayout,
     this.readOnly = false,
     this.activeTool,
+    this.target,
   });
 
   final CommandRegistry registry;
@@ -73,6 +74,10 @@ class CommandToolbar extends StatefulWidget {
   /// commands shown don't include it (another tab is chosen), a button at the
   /// right end names it and puts it away.
   final String? activeTool;
+
+  /// What the commands act on now, for a menu that stays open
+  /// ([ToolbarOverflowRow.target]).
+  final Object? Function()? target;
 
   /// The height of one bar: the whole [ContextualToolbarLayout] toolbar, or
   /// the command bar under a [TabbedToolbarLayout]'s tabs.
@@ -163,6 +168,7 @@ class _CommandToolbarState extends State<CommandToolbar> {
             key: ValueKey(c.id),
             command: c,
             registry: widget.registry,
+            target: widget.target,
           ),
         ],
       ],
@@ -232,6 +238,7 @@ class _CommandToolbarState extends State<CommandToolbar> {
                 key: ValueKey(c.id),
                 command: c,
                 registry: widget.registry,
+                target: widget.target,
               );
               final core = i > 0
                   ? Padding(
@@ -303,6 +310,7 @@ class _CommandToolbarState extends State<CommandToolbar> {
                   : ToolbarOverflowRow(
                       units: middle,
                       registry: widget.registry,
+                      target: widget.target,
                       onOpened: () => _pinned = _shownSection,
                       onClosed: () {
                         _pinned = null;
@@ -601,38 +609,15 @@ class ToolbarSwatch extends StatelessWidget {
 /// One command as a toolbar button: an icon button, a ghost text button, an
 /// ink swatch, the zoom readout or a dropdown, according to the command.
 class ToolbarEntry extends StatelessWidget {
-  const ToolbarEntry({super.key, required this.command, this.registry});
+  const ToolbarEntry({super.key, required this.command, this.registry, this.target});
 
   final Command command;
 
   /// Where a dropdown's commands ([Command.menu]) are looked up.
   final CommandRegistry? registry;
 
-  /// The button of a command that offers a menu: it shows the command's icon
-  /// and opens a menu of the listed commands, the checked one marked.
-  /// Commands the registry doesn't have are left out.
-  Widget _menuButton(BuildContext context, Command c) {
-    final r = registry;
-    final items = [
-      if (r != null)
-        for (final id in c.menu)
-          if (r[id] != null) r[id]!,
-    ];
-    return PopupMenuButton<String>(
-      tooltip: c.tooltip,
-      enabled: c.enabled && items.isNotEmpty,
-      // A command of an editor is on only while the editor has the focus.
-      requestFocus: c.whileEditing ? false : null,
-      iconSize: NotedMetrics.of(context).icon,
-      icon: c.iconBuilder?.call(context, false) ?? Icon(c.icon),
-      onSelected: (id) => r?.invoke(id),
-      itemBuilder: (_) => [
-        for (final item in items)
-          NotedMenuItem.forCommand(item, showCheck: true),
-        if (c.whileEditing) const NotedMenuEscape(),
-      ],
-    );
-  }
+  /// What an entry of the dropdown acts on ([ToolbarOverflowRow.target]).
+  final Object? Function()? target;
 
   @override
   Widget build(BuildContext context) {
@@ -642,7 +627,7 @@ class ToolbarEntry extends StatelessWidget {
     final type = NotedTypography.of(context);
     final checked = c.checked ?? false;
     final onPressed = c.enabled ? c.run : null;
-    if (c.menu.isNotEmpty) return _menuButton(context, c);
+    if (c.menu.isNotEmpty) return _MenuButton(command: c, registry: registry, target: target);
     final text = c.text?.call();
 
     if (c.readout) {
@@ -720,6 +705,53 @@ class ToolbarEntry extends StatelessWidget {
         icon: custom ?? Icon(c.icon),
         onPressed: onPressed,
       ),
+    );
+  }
+}
+
+/// The button of a command that offers a menu: it shows the command's icon and
+/// opens a menu of the listed commands, the checked one marked. Commands the
+/// registry doesn't have are left out.
+class _MenuButton extends StatefulWidget {
+  const _MenuButton({required this.command, required this.registry, required this.target});
+
+  final Command command;
+  final CommandRegistry? registry;
+  final Object? Function()? target;
+
+  @override
+  State<_MenuButton> createState() => _MenuButtonState();
+}
+
+class _MenuButtonState extends State<_MenuButton> {
+  /// The [ToolbarEntry.target] the menu was opened for.
+  Object? _openedFor;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.command;
+    final r = widget.registry;
+    final items = [
+      if (r != null)
+        for (final id in c.menu)
+          if (r[id] != null) r[id]!,
+    ];
+    return PopupMenuButton<String>(
+      tooltip: c.tooltip,
+      enabled: c.enabled && items.isNotEmpty,
+      // A command of an editor is on only while the editor has the focus.
+      requestFocus: c.whileEditing ? false : null,
+      iconSize: NotedMetrics.of(context).icon,
+      icon: c.iconBuilder?.call(context, false) ?? Icon(c.icon),
+      onOpened: () => _openedFor = widget.target?.call(),
+      onSelected: (id) {
+        if (widget.target?.call() == _openedFor) widget.registry?.invoke(id);
+      },
+      itemBuilder: (_) => [
+        for (final item in items)
+          NotedMenuItem.forCommand(item, showCheck: true),
+        if (c.whileEditing) const NotedMenuEscape(),
+      ],
     );
   }
 }
