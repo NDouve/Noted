@@ -208,6 +208,8 @@ jobs:
           if ($r.FailedCount -gt 0) { exit 1 }
           $r = Invoke-Pester app/scripts/test/install-shortcuts.tests.ps1 -PassThru
           if ($r.FailedCount -gt 0) { exit 1 }
+          & ./.github/scripts/test/crash_report_test.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           # Without this the step ends with the exit code of the last program a
           # test ran, and some tests run one that must fail.
           exit 0
@@ -236,6 +238,7 @@ jobs:
       # a sharing violation (errno 32) says what else in the process had the
       # file (app/test/support/io_trace.dart). Paths and times only, no content.
       - name: Test
+        id: test
         shell: bash
         env:
           NOTED_IO_TRACE: ${{ runner.os == 'Windows' && '1' || '' }}
@@ -339,8 +342,18 @@ jobs:
             exit 1
           fi
 
+      # A test process that ends without a word: flutter drops its exit code on
+      # Windows, so the crash events and the open test trails are printed. For
+      # the reader only: nothing here changes the job's result.
+      - name: Crash events and open test trails
+        if: failure() && runner.os == 'Windows' && steps.test.outcome == 'failure'
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: powershell
+        run: ./.github/scripts/crash_report.ps1
+
       # Each package's whole log, and its JSON event stream, to read what the
-      # annotation cut.
+      # annotation cut. The test trails (test-trail-*.log) are among them.
       - name: Keep the test logs
         if: failure()
         uses: actions/upload-artifact@v7

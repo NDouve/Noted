@@ -16,6 +16,8 @@ import 'package:noted/src/page_tree_view.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted_canvas/noted_canvas.dart' show NotedMenuItem, notedThemeData;
 import 'package:noted_core/noted_core.dart';
+
+import '../../packages/noted_core/test/support/files_under.dart';
 import 'support/busy_retry.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
@@ -432,8 +434,7 @@ void main() {
     return Directory('${appDir.path}/deleted-attachments');
   }
 
-  bool trashHasFiles(Directory trash) =>
-      trash.existsSync() && trash.listSync(recursive: true).whereType<File>().isNotEmpty;
+  bool trashHasFiles(Directory trash) => filesUnder(trash).isNotEmpty;
 
   testWidgets('the Deleted bar has a close button and a time limit, even with Undo', (tester) async {
     final app = await tester.runAsync(() => Directory.systemTemp.createTemp('noted_tree_app')) as Directory;
