@@ -1393,14 +1393,19 @@ void main() {
 
     // Holds the lookup of the write whose content is [of] until `hold`
     // completes; every lookup is recorded in `seen`.
-    ({Completer<void> hold, List<String> seen}) holdLookup(Notebook nb, {String of = 'A'}) {
+    // [reached]: that write is at its lookup, which a slow machine needs a while for.
+    ({Completer<void> hold, List<String> seen, Future<void> reached}) holdLookup(Notebook nb, {String of = 'A'}) {
       final hold = Completer<void>();
+      final reached = Completer<void>();
       final seen = <String>[];
       nb.aiLookupHook = (r) async {
         seen.add(r.content);
-        if (r.content == of) await hold.future;
+        if (r.content == of) {
+          if (!reached.isCompleted) reached.complete();
+          await hold.future;
+        }
       };
-      return (hold: hold, seen: seen);
+      return (hold: hold, seen: seen, reached: reached.future);
     }
 
     Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 100));
@@ -1419,6 +1424,7 @@ void main() {
         order.add('B');
         return r;
       });
+      await h.reached;
       await settle();
       expect(h.seen, ['A'], reason: 'B does not start its lookup before A is done');
       h.hold.complete();
@@ -1434,6 +1440,7 @@ void main() {
       final h = holdLookup(t.nb);
       final a = t.nb.handleAiLink(req('ba', t.code, content: 'A'));
       final b = t.nb.handleAiLink(req('ba', t.code, content: 'B', mode: AiLinkMode.append));
+      await h.reached;
       await settle();
       expect(asked, hasLength(1), reason: 'one shared question');
       expect(h.seen, ['A'], reason: 'B reaches the lookup only after A is done');
@@ -1518,6 +1525,7 @@ void main() {
         order.add('B');
         return r;
       });
+      await h.reached;
       await settle();
       expect(asked, hasLength(2), reason: "the old code's question, then the new code's");
       expect(h.seen, ['A'], reason: "B's lookup waits for A, though its code was approved later");
@@ -1623,6 +1631,7 @@ void main() {
       var open = true;
       final a = t.nb.handleAiLink(req('ba', t.code, content: 'A'));
       final b = t.nb.handleAiLink(req('ba', t.code, content: 'B', mode: AiLinkMode.append), () => open);
+      await h.reached;
       await settle();
       open = false;
       h.hold.complete();
