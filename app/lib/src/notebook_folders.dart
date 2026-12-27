@@ -1660,6 +1660,7 @@ extension NotebookFolders on Notebook {
   Future<void> renameBinderFolderToTitle(String path) async {
     path = _normalizePath(path);
     final id = _binderIds[Notebook._key(path)];
+    if (!await _renameAnswers(path)) throw const NotebookException(_renameSilent);
     if (_coverTypingPath == path) _takeCoverTyping();
     await _tryCovers(path);
     await _flushSaves();
@@ -1675,6 +1676,13 @@ extension NotebookFolders on Notebook {
     final r = await _renameBinderFolder(id, byUser: true);
     if (r.reason case final why?) throw NotebookException(why);
   }
+
+  static const String _renameSilent = "This folder couldn't be renamed now, so nothing was changed. Try again in a moment.";
+
+  // Whether the folder [path] and the one it is in answer, asked before a rename
+  // touches them (0316).
+  Future<bool> _renameAnswers(String path) async =>
+      !(await Future.wait([_folderAnswers(path), _folderAnswers(Directory(path).parent.path)])).contains(false);
 
   // A folder of the binder [id] may be named after the binder's title now: asked
   // when a cover change lands, when the list is read, and when a folder is back.
@@ -1744,6 +1752,8 @@ extension NotebookFolders on Notebook {
     if (section == null) return const (reason: 'That binder is not available.', again: false);
     if (_renameBlocker(section) case final why?) return (reason: why, again: true);
     final from = section.path;
+    if (!await _renameAnswers(from)) return const (reason: _renameSilent, again: true);
+    if (_renameBlocker(section) case final why?) return (reason: why, again: true);
     final parent = Directory(from).parent.path;
     // The title as it is on disk, not as a section last read it.
     final title = await _lockRunUngated(Directory(from), () => _titleOnDisk(from, id));

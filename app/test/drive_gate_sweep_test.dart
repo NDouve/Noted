@@ -84,7 +84,7 @@ void main() {
     hang = null;
     h.complete();
     await realIoUntil(
-      () => ![work, '$drive/Gone'].any(nb.driveGateForTest.isSilent),
+      () => ![drive, work, '$drive/Gone'].any(nb.driveGateForTest.isSilent),
       'the answer',
     );
   }
@@ -357,6 +357,114 @@ void main() {
         'the folder to be watched',
       );
     });
+  });
+
+  group('a move on a silent drive is refused before anything is touched', () {
+    Matcher refused(String words) => throwsA(
+      isA<NotebookException>().having((e) => e.message, 'words', words),
+    );
+    const notMoved =
+        "This page couldn't be moved now, so nothing was moved. Try again in a moment.";
+    const notRenamed =
+        "This folder couldn't be renamed now, so nothing was changed. Try again in a moment.";
+
+    for (final away in [true, false]) {
+      on('a page ${away ? 'from' : 'to'} it', () async {
+        final w = await world();
+        final id = away ? w.top : w.own;
+        final from = File('${away ? work : pages}/$id.canvas');
+        final to = File('${away ? pages : work}/$id.canvas');
+        Future<void> go() =>
+            w.nb.moveToLocation(id, binderPath: away ? null : work);
+        fallSilent();
+        await expectLater(go(), refused(notMoved));
+        expectNoCall();
+        expect(w.nb.currentId, w.own);
+        await answer(w.nb);
+        await settleNotebooks(notebooks: [w.nb]);
+        expect(from.existsSync(), isTrue, reason: 'not moved later either');
+        expect(to.existsSync(), isFalse);
+        await go();
+        expect(from.existsSync(), isFalse);
+        expect(to.existsSync(), isTrue);
+      });
+    }
+
+    on(
+      'a page to a folder that is not in the list yet: it is not listed',
+      () async {
+        final w = await world();
+        final other = (await Directory('$drive/Other').create()).path;
+        fallSilent();
+        await expectLater(w.nb.moveToFolder(w.own, other), refused(notMoved));
+        expectNoCall();
+        expect(
+          w.nb.standaloneFolders.where((f) => samePath(f.path, other)),
+          isEmpty,
+        );
+      },
+    );
+
+    on('the originals a copy left there: they are kept', () async {
+      final w = await world();
+      Notebook.forceCopyMoveForTest = true;
+      addTearDown(() => Notebook.forceCopyMoveForTest = false);
+      late CopiedMove move;
+      try {
+        await w.nb.moveToLocation(w.top);
+      } on OriginalsKeptException catch (e) {
+        move = e.move;
+      }
+      final original = File('$work/${w.top}.canvas');
+      expect(original.existsSync(), isTrue, reason: 'set-up');
+      fallSilent();
+      await expectLater(
+        w.nb.deleteOriginals(move),
+        refused("The originals were kept. The drive isn't responding."),
+      );
+      expectNoCall();
+      await answer(w.nb);
+      expect(original.existsSync(), isTrue);
+      await w.nb.deleteOriginals(move);
+      expect(original.existsSync(), isFalse);
+    });
+
+    for (final late in [false, true]) {
+      on(
+        "the rename of a binder's folder${late ? ', once it is its turn' : ''}",
+        () async {
+          final w = await world();
+          await w.nb.updateBinder(work, title: 'Plans');
+          await w.nb.flush();
+          await realIoUntil(() => !w.nb.renamingForTest, 'the renames to end');
+          expect(Directory(work).existsSync(), isTrue, reason: 'set-up');
+          if (late) {
+            io.clear();
+            io.blocking.clear();
+            var asked = 0;
+            io.hangs = (p) {
+              if (hang == null && samePath(p, drive) && ++asked == 2) {
+                hang = Completer();
+                io.blocking.clear();
+              }
+              return hangs(p);
+            };
+          } else {
+            fallSilent();
+          }
+          await expectLater(
+            w.nb.renameBinderFolderToTitle(work),
+            refused(notRenamed),
+          );
+          expect(hang, isNotNull);
+          expectNoCall();
+          await answer(w.nb);
+          expect(Directory(work).existsSync(), isTrue);
+          await w.nb.renameBinderFolderToTitle(work);
+          expect(Directory('$drive/Plans').existsSync(), isTrue);
+        },
+      );
+    }
   });
 
   group('an unfinished save on a silent drive', () {

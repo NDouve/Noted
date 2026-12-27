@@ -11123,6 +11123,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       try {
         fromDir = _storeOf(move.fromLoc).directory;
         toDir = _storeOf(move.toLoc).directory;
+        // Asked before the first original is looked at (0316).
+        if ((await Future.wait([_folderAnswers(fromDir.path), _folderAnswers(toDir.path)])).contains(false)) throw const _NoAnswer();
       } on NotebookException catch (e) {
         throw NotebookException('The originals were kept. ${e.message}', needsAction: true);
       }
@@ -11330,12 +11332,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // Asks the [folders] a move goes between before it touches them (0316). One that gives
+  // no answer in time refuses it, as a delete: nothing is moved then or later.
+  Future<void> _assertMoveAnswers(List<String> folders) async {
+    final answers = await Future.wait([for (final f in folders) _folderAnswers(f)]);
+    if (answers.contains(false)) {
+      throw const NotebookException("This page couldn't be moved now, so nothing was moved. Try again in a moment.");
+    }
+  }
+
   /// Moves [id] and its subpages to another location: each page file is
   /// renamed (never replacing a file), page by page. Where it can't be renamed
   /// (another drive or cloud) the pages are copied and the originals kept, and
   /// the message offers [deleteOriginals]. A taken name stays, reported.
   Future<void> _moveAcross(String id, String toLoc, {String? parentId, int? index}) async {
     final fromLoc = _loc[id]!;
+    await _assertMoveAnswers([_storeOrFolder(fromLoc).directory.path, _storeOrFolder(toLoc).directory.path]);
+    if (_loc[id] != fromLoc) throw const NotebookException('That page is not available, so nothing was moved.');
     _heldPlacement.remove(id); // a move of its own supersedes a held placement (N8)
     _assertWritable(fromLoc);
     _assertWritable(toLoc);
@@ -11393,6 +11406,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (FolderLocks.keyOf(fromStore.directory) == FolderLocks.keyOf(toStore.directory)) {
         throw const NotebookException('These are the same folder.');
       }
+      // Again: a question to the user, or a last save, can take any time.
+      await _assertMoveAnswers([fromStore.directory.path, toStore.directory.path]);
       // Step 0, 1: what is checked is memory and file metadata; no page file
       // is read (P).
       try {
@@ -11742,6 +11757,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> _moveToFolder(String id, String path) async {
     final from = _loc[id];
     if (from == null) return false;
+    await _assertMoveAnswers([_storeOrFolder(from).directory.path, _normalizePath(path)]); // before the folder is listed
     final to = await addStandaloneFolder(path);
     if (to == from) return false;
     await _moveAcross(id, to, parentId: null);
