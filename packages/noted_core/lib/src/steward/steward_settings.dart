@@ -238,29 +238,50 @@ final class StewardSettings {
 /// Whether the steward box [box], or a version recorded in its conflicts at
 /// any depth, is marked encrypted ([isEncryptedBox]). None of its data is then
 /// decoded, here or by a codec, and it authorizes nothing. Only headers are
-/// read.
+/// read, those of a node Noted doesn't own too: the versions inside one are
+/// reached all the same ([BoxRecord.conflictsAtEveryDepth]).
 bool stewardBoxIsEncrypted(BoxRecord box) =>
-    isEncryptedBox(box) || _recordsEncrypted(box.noted['conflicts'], box.id);
+    isEncryptedBox(box) || _recordsEncrypted(box.noted['conflicts']);
 
-bool _recordsEncrypted(RawJson? conflicts, String boxId) {
-  if (conflicts == null || !conflicts.isArray) return false;
-  try {
-    for (final entry in JsonSpanReader.readArray(conflicts.text)) {
-      if (!entry.isObject) continue;
-      for (final (name, node) in RawObject.parse(entry.text).entries) {
-        if (name != 'node' || !node.isObject) continue;
-        final other = readNode(node, fallbackId: boxId);
-        if (other is BoxRecord &&
-            (isEncryptedBox(other) ||
-                _recordsEncrypted(other.noted['conflicts'], boxId))) {
+bool _recordsEncrypted(RawJson? conflicts) {
+  for (final entry in _itemsOf(conflicts)) {
+    for (final node in _membersOf(entry, 'node')) {
+      for (final noted in _membersOf(node, 'noted')) {
+        if (_membersOf(noted, 'encrypted').isNotEmpty ||
+            _membersOf(noted, 'cipher').isNotEmpty ||
+            _membersOf(noted, 'type').any((t) => '${t.decode()}'.contains('encrypt')) ||
+            _membersOf(noted, 'conflicts').any(_recordsEncrypted)) {
           return true;
         }
       }
     }
-  } on FormatException {
-    // Not readable, or too deep: [BoxRecord.hasRepeatingConflict] tells.
   }
   return false;
+}
+
+// The items of the array [raw]; none when it isn't one, or doesn't read or is
+// too deep ([BoxRecord.hasRepeatingConflict] tells).
+List<RawJson> _itemsOf(RawJson? raw) {
+  if (raw == null || !raw.isArray) return const [];
+  try {
+    return JsonSpanReader.readArray(raw.text);
+  } on FormatException {
+    return const [];
+  }
+}
+
+// Every member [name] of the object [raw], one written twice too; none as in
+// [_itemsOf].
+List<RawJson> _membersOf(RawJson raw, String name) {
+  if (!raw.isObject) return const [];
+  try {
+    return [
+      for (final (k, v) in RawObject.parse(raw.text).entries)
+        if (k == name) v,
+    ];
+  } on FormatException {
+    return const [];
+  }
 }
 
 /// The decoded versions of the steward box [box]: its data, then each version

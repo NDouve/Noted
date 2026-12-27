@@ -230,7 +230,7 @@ void main() {
 
   // Invariants 2026-12-23, R-2.
   for (final migrated in [true, false]) {
-    for (final where in ['the box', 'a recorded version', 'a version inside a recorded one']) {
+    for (final where in ['the box', 'a recorded version', 'a version inside a recorded one', 'a version inside a foreign one']) {
       for (final mark in ['encrypted', 'cipher']) {
         test('$where marked $mark, its data readable-looking: never decoded, every tool refused (settings in the ${migrated ? 'binder file' : 'box'})', () async {
           final d = boxData();
@@ -248,6 +248,12 @@ void main() {
           final box = switch (where) {
             'the box' => noted(stewardBox(d), mark, 'true'),
             'a recorded version' => noted(stewardBox(d), 'conflicts', entry(revoking)),
+            // Discovery 2026-12-26, r3-nested R-1: a node Noted doesn't own (no x).
+            'a version inside a foreign one' => noted(
+              stewardBox(d),
+              'conflicts',
+              '[{"node":${noted(stewardBox(d, rev: 'r3'), 'conflicts', entry(revoking)).fields.remove('x').toRaw().text},"at":1}]',
+            ),
             _ => noted(stewardBox(d), 'conflicts', entry(noted(stewardBox(d, rev: 'r3'), 'conflicts', entry(revoking)))),
           };
           final file = File(pagePath(Ids.binderPage));

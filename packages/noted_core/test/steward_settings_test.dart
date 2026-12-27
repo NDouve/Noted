@@ -220,6 +220,15 @@ void main() {
 
     String entry(BoxRecord b, [String more = '']) => '{"node":${b.toRaw().text},"at":1$more}';
     final other = _stewardBox(d.withRevoked([_k1]), rev: 'r2');
+    // [b]'s node as one Noted doesn't own: a header field is missing.
+    String foreign(BoxRecord b, String field) {
+      final fields = field == 'type'
+          ? b.fields.set('noted', b.noted.remove(field).toRaw())
+          : b.fields.remove(field);
+      final node = readNode(fields.toRaw(), fallbackId: 'stw') as ForeignNode;
+      return '{"node":${node.raw.text},"at":1}';
+    }
+
     final boxes = {
       for (final mark in ['encrypted', 'cipher']) ...{
         'the box ($mark)': marked(_stewardBox(d), mark),
@@ -229,6 +238,17 @@ void main() {
           '[${entry(_recorded(other, '[${entry(marked(other, mark))}]'))}]',
         ),
         'a recorded version with a field twice ($mark)': _recorded(_stewardBox(d), '[${entry(marked(other, mark), ',"at":1')}]'),
+        // Discovery 2026-12-26, r3-nested R-1.
+        for (final field in ['x', 'id', 'type'])
+          'a version inside a foreign one without $field ($mark)': _recorded(
+            _stewardBox(d),
+            '[${foreign(_recorded(other, '[${entry(marked(other, mark))}]'), field)}]',
+          ),
+        'a version inside a foreign one inside a recorded one ($mark)': _recorded(
+          _stewardBox(d),
+          '[${entry(_recorded(other, '[${foreign(_recorded(other, '[${entry(marked(other, mark))}]'), 'x')}]'))}]',
+        ),
+        'a foreign recorded version ($mark)': _recorded(_stewardBox(d), '[${foreign(marked(other, mark), 'x')}]'),
       },
       'a recorded version of an encrypted type': _recorded(
         _stewardBox(d),
