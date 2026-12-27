@@ -22,6 +22,7 @@ export 'src/ai/box_revision.dart';
 export 'src/ai/project_binding.dart';
 export 'src/ai/ai_token.dart';
 export 'src/attachments/attachments.dart';
+export 'src/attachments/json_attachments.dart';
 export 'src/binder/binder.dart';
 export 'src/binder/binder_store.dart';
 export 'src/box_api/box_codec.dart';

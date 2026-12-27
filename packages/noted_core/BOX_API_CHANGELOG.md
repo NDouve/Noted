@@ -11,7 +11,7 @@ Versions are listed newest first.
 ## 0.37 — 2026-12-27
 - `BoxCodec.attachments(data)` (lane data-safety, class 2), default none: every file the box's data refers to, as `BoxAttachment` (`hash`, the checked `file` name, or `bytes` it embeds that match the hash).
 - `BoxCodec.embedAttachment(data, hash, bytes)`, default null: the data with every reference to that hash embedded, everything else kept. Null when there is none, the bytes don't match, or a stored value would be lost.
-- The image, file, text file and Plan boxes answer both. A type whose module overrides `convertAttachments` must; `app/test/attachment_answers_source_test.dart` fails otherwise.
+- The image, file, text file, Plan, Map, Model, Photo comparison and Visual boxes answer both; those that keep their data as JSON do it with the new `attachmentsIn` and `embedAttachmentIn`. A type whose module overrides `convertAttachments` must; `app/test/attachment_answers_source_test.dart` fails otherwise.
 - `commitBox(..., keepStored: true)`, default false: a write into part of a box's content keeps the stored bytes of every part that didn't change (`encodeKeepingStored`). The app's AI and steward writes use it.
 - Additive: the members have defaults, so no other module has to change. Under 0.x `canHost` matches the exact version, so every 0.36 module must be rebuilt for 0.37. Decided by the PM under delegated authority.
 

@@ -26,7 +26,7 @@ void main() {
         expect(RegExp('@override\\s+[^;{}]*\\b$member\\(').hasMatch(codec!), isTrue, reason: '${m.codec.runtimeType} does not answer $member');
       }
     }
-    expect(converting, containsAll(['noted.image', 'noted.file', 'noted.textfile', 'noted.plan']));
+    expect(converting, containsAll(['noted.image', 'noted.file', 'noted.textfile', 'noted.plan', 'noted.map', 'noted.model', 'noted.photos', 'noted.visual']));
   });
 }
 

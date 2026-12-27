@@ -88,6 +88,18 @@ final class VisualCodec extends BoxCodec<VisualData> {
     _ => const [],
   };
 
+  @override
+  List<BoxAttachment> attachments(VisualData data) => attachmentsIn(data.json['source']);
+
+  @override
+  VisualData? embedAttachment(VisualData data, String hash, List<int> bytes) {
+    final changed = embedAttachmentIn(data.json['source'], hash, bytes);
+    if (changed == null) return null;
+    final next = VisualData.read({...data.json, 'source': changed});
+    carryResult(data, next); // the rows are the same file's
+    return next;
+  }
+
   /// Reads and writes the page's assets folder.
   @override
   Set<BoxPermission> get permissions => {const BoxPermission('attachments')};
