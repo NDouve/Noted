@@ -655,7 +655,7 @@ final class _WorksheetReader implements XmlHandler {
           final other => TextValue(other),
         };
       case 'd':
-        final date = DateValue.tryParse(text.trim().replaceFirst(RegExp(r'(?:\.\d+)?Z?$'), ''));
+        final date = DateValue.tryParse(text.trim().replaceFirst(_secondFraction, ''));
         if (date == null) _loseCell('Dates that can\'t be read, kept as text');
         return date ?? TextValue(text);
       default:
@@ -663,11 +663,22 @@ final class _WorksheetReader implements XmlHandler {
     }
   }
 
+  /// What Noted leaves out at the end of a date the file spells out.
+  static final RegExp _secondFraction = RegExp(r'(\.\d+)?Z?$');
+
   CellValue? _content(ExcelNumberFormat number) {
     if (!_hasValue) return null;
     final text = '$_value';
     if (_type == 'e') return text.isEmpty ? null : _builder.importedError(text, _row, _column);
-    if (_type != 'n') return _text(text);
+    if (_type != 'n') {
+      final value = _text(text);
+      // The same as for a number that is a date, below.
+      if (_type == 'd' && value is DateValue) {
+        final fraction = _secondFraction.firstMatch(text.trim())?[1];
+        if (fraction != null && double.parse(fraction) > 0.002) _loseCell('Fractions of a second');
+      }
+      return value;
+    }
     if (text.trim().isEmpty) return null;
     final value = SheetBuilder.importedNumber(text);
     if (value is! NumberValue) {
