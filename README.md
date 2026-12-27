@@ -10,7 +10,7 @@ An open-source, OneNote-style notebook for Windows, macOS, iPad and Android, bui
 Mobile builds keep notes on the device. iPad and Android can also pull a OneDrive or WebDAV folder, read-only; iPad can use an iCloud Drive folder.
 
 ## Builds
-CI (`.github/workflows/ci.yml`) runs analyze and tests and builds Windows and macOS on every push and pull request; pushes to `main` also build an unsigned iOS `.ipa` and an Android `.apk`. Download them from the run's Artifacts (kept 14 days). A nightly workflow also builds macOS and the `.ipa`.
+CI (`.github/workflows/ci.yml`) runs analyze and tests and builds Windows on every push and pull request; pushes to `main` also build an Android `.apk`. "Mac builds" (`.github/workflows/mac-builds.yml`) builds macOS on every push and pull request; pushes to `main` also build an unsigned iOS `.ipa`. Download them from each run's Artifacts (kept 14 days). A nightly workflow also builds macOS and the `.ipa`.
 
 `.github/workflows/release.yml`, started by hand, makes a draft test release of a commit whose CI is green: a Windows installer and zip, and with the platforms set to `all` also a macOS zip and an Android `.apk`, none of them signed. Testers follow [docs/testing/tester-guide.md](docs/testing/tester-guide.md).
 
