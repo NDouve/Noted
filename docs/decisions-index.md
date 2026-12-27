@@ -322,3 +322,13 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0318 Active: After a page is named with Enter, typing starts a note
 - 0319 Active: In a read-only folder, "Discard kept changes" appears by itself
 - 0320 Active: A version recorded inside another one is settled after it
+- 0321 Active: Focus view: one box over the whole canvas area
+- 0322 Active: An open editor's draft is kept when the page or its type closes
+- 0323 Active: The Sheet box: data, limits and what search sees
+- 0324 Active: Sheet formulas run on Noted's own engine
+- 0325 Active: Spreadsheet files: what is lost is said
+- 0326 Active: The Plan box: one floor plan per box
+- 0327 Active: A typed number in a plan is written only when the user submits it
+- 0328 Active: A pin in a plan holds a page link and nothing else
+- 0329 Active: A plan is exported as an image of its visible layers
+- 0330 Active: A plan has one tracing image, an attachment of the page

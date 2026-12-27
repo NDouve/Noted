@@ -215,10 +215,14 @@ void main() {
     await w.settle(t);
     expect(await reds(), 1);
     expect(notices.last, isNot(contains('image')));
+    // The copy in the cache doesn't stand for the file.
+    expect(Directory('${w.dir.path}/app/cache').listSync(recursive: true).whereType<File>(), isNotEmpty);
     stored(w, w.first).deleteSync();
-    Directory('${w.dir.path}/app/cache').deleteSync(recursive: true);
     expect(await reds(), 0);
     expect(notices.last, endsWith('The tracing image isn\'t there.'));
+    // What the watcher tells, which the test's world doesn't have.
+    await w.run(t, () => w.nb.filesChanged([stored(w, w.first).path]));
+    await until(t, () => _view(t).image.state == PlanImageState.missing);
     await w.close(t);
   });
 
