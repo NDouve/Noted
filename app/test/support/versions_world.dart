@@ -3,14 +3,17 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/kept_versions.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_lock.dart';
 import 'package:noted_core/noted_core.dart';
 
+import '../../../packages/boxes/encrypted/test/support.dart' show encryptedRecord, noteInner, sealedData;
 import 'busy_retry.dart';
 import 'notebook_folder.dart';
 import 'real_io.dart';
@@ -94,6 +97,25 @@ String typedInto(String file, String box, String text) {
   );
 }
 
+/// The page file [file] with its box [box] encrypted, as another device writes it.
+Future<String> encryptedIn(String file, String box) async {
+  final (data, _) = await sealedData(inner: noteInner('hidden'));
+  final page = readPage(file);
+  final was = page.node(box)! as BoxRecord;
+  final now = encryptedRecord(box, data, rev: 'encrypted');
+  return writePage(
+    page.replaceNode(
+      readNode(
+        RawJson.encode({
+          ...jsonDecode(now.toRaw().text) as Map<String, Object?>,
+          'noted': {...jsonDecode(now.noted.toRaw().text) as Map<String, Object?>, 'baseRev': was.rev},
+        }),
+        fallbackId: '',
+      ),
+    ),
+  );
+}
+
 /// The text the box [id] shows in [page], then the recorded ones.
 List<String> textsOf(NotedPage page, String id) {
   final box = page.node(id);
@@ -134,6 +156,7 @@ class VersionsDevice {
   final Duration backoff;
   Duration copyRetire;
   List<String> readOnlyRoots = const [];
+  RecoveryLock? lock;
   late Notebook nb;
   late String page;
   late String box;
@@ -158,6 +181,7 @@ class VersionsDevice {
       backoffMax: backoff,
       bindersFile: File('${home.path}${_sep}binders.json'),
       recoveryDirectory: recovery,
+      recoveryLock: lock,
       versionsDirectory: versionsDirectoryBeside(recovery),
       storeFactory: storeFactory,
       folderCheckInterval: Duration.zero,

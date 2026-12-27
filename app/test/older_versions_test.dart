@@ -15,7 +15,6 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 
-import '../../packages/boxes/encrypted/test/support.dart' show encryptedRecord, noteInner, sealedData;
 import 'support/counting_io.dart';
 import 'support/page_reads.dart';
 import 'support/versions_world.dart';
@@ -562,23 +561,7 @@ void main() {
 
   group('a box encrypted', () {
     // The page file [text] with the box encrypted.
-    Future<String> encrypted(String text) async {
-      final (data, _) = await sealedData(inner: noteInner('hidden'));
-      final page = readPage(text);
-      final was = page.node(d.box)! as BoxRecord;
-      final box = encryptedRecord(d.box, data, rev: 'encrypted');
-      return writePage(
-        page.replaceNode(
-          readNode(
-            RawJson.encode({
-              ...jsonDecode(box.toRaw().text) as Map<String, Object?>,
-              'noted': {...jsonDecode(box.noted.toRaw().text) as Map<String, Object?>, 'baseRev': was.rev},
-            }),
-            fallbackId: '',
-          ),
-        ),
-      );
-    }
+    Future<String> encrypted(String text) => encryptedIn(text, d.box);
 
     setUp(() async {
       await d.pass(_minute);

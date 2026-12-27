@@ -52,9 +52,9 @@ class _Versions {
   // since their place was away.
   final Set<String> _unseen = {};
 
-  // Until when the files that are not downloaded are left alone, by page id
-  // ([_clock]).
-  final Map<String, int> _away = {};
+  // Until when the files that are not downloaded, or not there, are left alone, by
+  // page id ([_clock]), and whether their pages could be written then.
+  final Map<String, ({int until, bool open})> _away = {};
 
   // The files looked at in places that can't be written, only for boxes encrypted
   // or sealed elsewhere: as they were then, by path.
@@ -209,6 +209,7 @@ class _Versions {
     _unseen.remove(id);
     _due.remove(id);
     try {
+      if (_nb.mergeOpenFailsForTest?.call() ?? false) throw StateError('test');
       final time = stamp == null ? _now : stamp.modifiedNs ~/ Duration.microsecondsPerSecond;
       if (late?.merge case final merge?) {
         // Changed here since: merged like a file that arrives.
@@ -386,13 +387,11 @@ class _Versions {
   void move(String id, String to) {
     final from = _nb._loc[id];
     if (from == null) return;
-    store.move(_folderOf(from), _folderOf(to), id);
-    if (_pin == (folder: _folderOf(from), id: id)) _pin = (folder: _folderOf(to), id: id);
+    store.move(_folderOf(from), _folderOf(to), id); // it was closed for that
   }
 
   void moveFolder(String from, String to) {
     store.moveFolder(from, to);
-    if (_pin case (:final folder, :final id) when folder == from) _pin = (folder: to, id: id);
   }
 
   // Page [id] of [loc] was deleted here.
@@ -508,7 +507,7 @@ class _Versions {
       final here = loc != null && Notebook._key(_folderOf(loc)) == Notebook._key(folder);
       final open = here && !_nb._isLocked(loc);
       if (!open && (here || loc == null)) _unseen.add(id);
-      if ((_away[id] ?? now) > now) continue;
+      if (_away[id] case final a? when a.until > now && a.open == open) continue;
       if (open ? !_unseen.contains(id) || _nb.currentId == id : !_nb._mayTouch(here ? loc : folder)) continue;
       (looks[folder] ??= []).add((id: id, path: _pathOf(folder, here ? loc : null, id), loc: open ? loc : null));
     }
@@ -540,7 +539,7 @@ class _Versions {
       if (_nb._disposed) return;
       final (:away, :stamp) = states[i];
       if (away) {
-        _away[id] = _clock + _awayFor.inMilliseconds;
+        _leaveAlone(id, open: loc != null);
         continue;
       }
       if (loc == null && stamp != null && _purged[path] == stamp) continue;
@@ -550,6 +549,7 @@ class _Versions {
       } on Object {
         continue; // the next time
       }
+      if (page == null) _leaveAlone(id, open: loc != null); // no file now
       if (page == null || page.id != id) continue;
       if (loc == null) {
         _forgetPlain(folder, page);
@@ -560,12 +560,17 @@ class _Versions {
     }
   }
 
+  void _leaveAlone(String id, {required bool open}) =>
+      _away[id] = (until: _clock + _awayFor.inMilliseconds, open: open);
+
   // Whether each file isn't downloaded, and its stamp. Off the window's isolate: the
   // calls can take long.
-  static Future<List<({bool away, FileStamp? stamp})>> _statesOf(List<String> paths) async =>
-      Notebook.placeholderMarksForTest.isNotEmpty
-      ? [for (final p in paths) (away: Notebook._isPlaceholder(p), stamp: fileStamp(p))]
-      : await compute(_fileStates, paths);
+  Future<List<({bool away, FileStamp? stamp})>> _statesOf(List<String> paths) async {
+    _nb.versionFilesAskedForTest += paths.length;
+    return Notebook.placeholderMarksForTest.isNotEmpty
+        ? [for (final p in paths) (away: Notebook._isPlaceholder(p), stamp: fileStamp(p))]
+        : await compute(_fileStates, paths);
+  }
 
   static List<({bool away, FileStamp? stamp})> _fileStates(List<String> paths) => [
     for (final p in paths) (away: placeholderState(p) == PlaceholderState.placeholder, stamp: fileStamp(p)),
@@ -586,7 +591,7 @@ class _Versions {
     await Notebook._driveAnswers(path);
     try {
       if ((await _statesOf([path])).single.away) {
-        _away[id] = _clock + _awayFor.inMilliseconds;
+        _leaveAlone(id, open: true);
         return null;
       }
       return await _nb._readClosedPage(id, path);
@@ -624,7 +629,7 @@ class _Versions {
     final now = _clock;
     for (final id in [
       for (final e in _due.entries)
-        if (e.value <= now && (_away[e.key] ?? now) <= now) e.key,
+        if (e.value <= now && (_away[e.key]?.until ?? now) <= now) e.key,
     ]) {
       if (_nb._disposed) return;
       final loc = _nb._loc[id];
@@ -717,7 +722,7 @@ class _Versions {
   // merged conflict copies that are looked at again (0183) come first.
   bool _mustWait(String loc, String id) {
     if (_nb._current?.page.id == id || _nb._openingId == id || _nb._waitingAbsentId == id) return true;
-    if (_nb._isLocked(loc) || _nb._heldAt(loc) || _nb._isBusy(id) || _nb._deleteHolds(id)) return true;
+    if (_nb._isLocked(loc) || _nb._isBusy(id)) return true;
     if (_nb._consumedCopies.values.any((m) => m.pageId == id && !m.parked)) return true;
     final rec = _nb._recovery;
     return rec != null && rec.entriesFor(_normalizePath(_folderOf(loc)), id).any((e) => _nb._waitingEntry(rec, e));

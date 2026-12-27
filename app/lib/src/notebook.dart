@@ -2088,6 +2088,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   int Function() versionsClock = () => _uptime.elapsedMilliseconds;
   static final Stopwatch _uptime = Stopwatch()..start();
 
+  /// For tests: how many files were asked whether they are downloaded, for older
+  /// versions.
+  @visibleForTesting
+  int versionFilesAskedForTest = 0;
+
   /// Test seam: the repairs that wait run now.
   @visibleForTesting
   Future<void> repairVersionsForTest() => _versions.runAllForTest();
@@ -13452,7 +13457,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _current?.commitOpenEditors();
     _queueCoverTries(force: true);
     await _flushSaves();
-    await _versions.flush();
+    await _versions.flush().timeout(const Duration(seconds: 3), onTimeout: () {});
   }
 
   // Queues one more try of each folder's pending cover changes. A folder whose
@@ -28853,7 +28858,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool _mergeOpen(NotedPage theirs, String text, int time) {
     final c = _current!;
     if (theirs.id != c.page.id) return false;
-    if (c.readOnly && _leaving == 0) _versions.purge(theirs);
+    if (c.readOnly && _leaving == 0 || _preview != null) _versions.purge(theirs);
     if (mergeOpenFailsForTest?.call() ?? false) return false;
     assert(_base != null || _preview != null, 'an editable page has a base');
     // What a save of this session sent and is not known to have landed. The file

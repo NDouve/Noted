@@ -458,6 +458,85 @@ void main() {
     expect(files(), hasLength(2));
   });
 
+  group('before the files are listed, a folder', () {
+    setUp(() async {
+      await store.start();
+      save('one');
+      await store.flush();
+      store.dispose();
+      store = open();
+    });
+
+    test('that ends leaves nothing', () async {
+      final listed = store.start();
+      store.endFolder('/notes');
+      await listed;
+      await store.flush();
+      expect(store.knows('/notes', 'p'), isFalse);
+      expect(files(), isEmpty);
+    });
+
+    test('that moves takes its versions with it', () async {
+      final listed = store.start();
+      store.moveFolder('/notes', '/b');
+      await listed;
+      await again();
+      expect(store.knows('/notes', 'p'), isFalse);
+      expect(jsonEncode((await lineOf('p', folder: '/b')).toJson()), contains('one'));
+      expect(files(), hasLength(1));
+    });
+
+    test('that moves, one of its pages told of a save at the new place at once', () async {
+      final listed = store.start();
+      store.moveFolder('/notes', '/b');
+      save('two', folder: '/b');
+      await listed;
+      await again();
+      expect(jsonEncode((await lineOf('p', folder: '/b')).toJson()), allOf(contains('one'), contains('two')));
+      expect(files(), hasLength(1));
+    });
+  });
+
+  test('a page that moves while nothing can be written keeps its old file until it can', () async {
+    await store.start();
+    save('one');
+    await store.flush();
+    final was = files().single;
+    final log = IoLog()..failChange = (kind, path) => kind == 'rename';
+    await countingIo(log, () async {
+      store.dispose();
+      store = open();
+      await store.start();
+      store.move('/notes', '/b', 'p');
+      await store.flush();
+      expect(onDisk(), contains('one'));
+      expect(was.existsSync(), isTrue);
+      log.failChange = null;
+      await again();
+      expect(jsonEncode((await lineOf('p', folder: '/b')).toJson()), contains('one'));
+    });
+    expect(files(), hasLength(1));
+    expect(was.existsSync(), isFalse);
+  });
+
+  test('what was told before this process could use the files is joined to them', () async {
+    await store.start();
+    save('one');
+    save('two');
+    await store.flush();
+    store.dispose();
+    var mine = false;
+    store = KeptVersions(dir, now: () => clock, usable: () => mine, timer: (after, run) => _Wait(after, run));
+    await store.start();
+    save('three');
+    await store.flush();
+    expect(onDisk(), isNot(contains('three')), reason: 'control');
+    mine = true;
+    await store.start();
+    await again();
+    expect(jsonEncode((await lineOf('p')).toJson()), allOf(contains('one'), contains('two'), contains('three')));
+  });
+
   test('a page or a folder that ends leaves nothing, also of a write that waits', () async {
     await store.start();
     save('one');
