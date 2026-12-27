@@ -27011,6 +27011,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw _AbsentFailure(inBinder ? 'That binder is not available.' : 'That folder is not available.', token);
     }
     final at = st.pathFor(id);
+    // A duplicate adopted inside the gap is registered before the scan that
+    // points the store at it: the registration already says the page moved.
+    // (A page in no place is forgotten: a file still mapped to it says nothing.)
+    if (_key(at) == _key(target) && _loc[id] != null && _pathId[_key(target)] != id && _pathId.containsValue(id)) {
+      throw _AbsentFailure('That page changed while it was opening. Try again.', token);
+    }
     if (_key(at) == _key(target)) return false;
     // Only the default path after a rescan in the gap (a scan forgets the
     // store's choices): when no other page is registered there, and the target

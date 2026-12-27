@@ -15,6 +15,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart' show realIoUntil;
 
 void main() {
   late Directory root;
@@ -326,8 +327,16 @@ void main() {
     final moved = aside(asideSuffix);
     File(target).renameSync(moved);
     final fired = Completer<void>();
+    final adopted = Completer<void>();
+    addTearDown(() {
+      if (!adopted.isCompleted) adopted.complete();
+    });
     nb.syncHook = (point, path) async {
-      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+      if (point != 'open-absent-retry') return;
+      if (!fired.isCompleted) fired.complete();
+      // The open reads again only once the duplicate is adopted and the
+      // original is back: the adoption's scan puts the set-aside back itself.
+      await adopted.future;
     };
     final openA = nb.open(a);
     await fired.future.timeout(const Duration(seconds: 5));
@@ -336,7 +345,9 @@ void main() {
     await nb.checkFileInChainForTest(target);
     await nb.checkFolders();
     await nb.checkFile(dup);
+    expect(nb.pageFileForTest(a), endsWith('dup-copy.canvas'), reason: 'the duplicate was adopted');
     File(target).writeAsStringSync(text); // the original returns
+    adopted.complete();
     Object? error;
     try {
       await openA;
@@ -352,6 +363,104 @@ void main() {
     final stat = File(dup).readAsStringSync();
     await nb.flush();
     expect(File(dup).readAsStringSync(), stat, reason: 'nothing saved to the duplicate');
+  });
+
+  // Opens [a] while its file is gone and the duplicate takes its place: the
+  // open reads again with the original back and the duplicate registered, but
+  // before the scan that points the store at it. [registered] runs just before
+  // that read. Returns what the open threw.
+  Future<Object?> openBeforeTheScan(String dup, {void Function()? registered}) async {
+    await nb.flush();
+    nb.dispose();
+    final locks = FolderLocks();
+    nb = Notebook(
+      PageStore(pages),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: File('${root.path}/app/binders4.json'),
+      recoveryDirectory: Directory('${root.path}/rec4'),
+      folderLocks: locks,
+    );
+    await nb.load();
+    await nb.open(b);
+    final text = File(target).readAsStringSync();
+    File(dup).writeAsStringSync(text);
+    await nb.checkFile(dup);
+    File(target).deleteSync();
+    final fired = Completer<void>();
+    final read = Completer<void>();
+    final scan = Completer<void>();
+    addTearDown(() {
+      if (!read.isCompleted) read.complete();
+      if (!scan.isCompleted) scan.complete();
+    });
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry') {
+        if (!fired.isCompleted) fired.complete();
+        await read.future;
+      }
+      // Holds the scan that follows the registration of the duplicate.
+      if (point == 'apply-closed') unawaited(locks.run(pages, () => scan.future));
+    };
+    Object? error;
+    final openA = nb.open(a).then<void>((_) {}, onError: (Object e) => error = e);
+    await fired.future.timeout(const Duration(seconds: 5));
+    await nb.checkFileInChainForTest(target);
+    expect(nb.pageTitleOf(a), isNull, reason: 'the check forgot the page inside the gap');
+    final check = nb.checkFile(dup);
+    await realIoUntil(() => nb.pageTitleOf(a) != null, 'the duplicate to be registered');
+    File(target).writeAsStringSync(text); // the original returns
+    registered?.call();
+    read.complete();
+    await openA;
+    scan.complete();
+    await check;
+    nb.syncHook = null;
+    return error;
+  }
+
+  test('a duplicate registered but not scanned yet, the original back: never installed bound to it', () async {
+    final error = await openBeforeTheScan('${pages.path}/dup-copy.canvas');
+    expect(nb.currentId, isNot(a));
+    expect(error, isA<NotebookException>().having((e) => e.message, 'message', 'That page changed while it was opening. Try again.'));
+  });
+
+  test('a file still mapped to a page in no place does not refuse its open', () async {
+    final error = await openBeforeTheScan('${pages.path}/dup-copy.canvas', registered: () => nb.debugRelocate(a, null));
+    expect(error, isNull);
+    expect(nb.currentId, a);
+  });
+
+  // The session keeps the page on the duplicate; a restart shows `<id>.canvas`
+  // (0223, Limits).
+  test('opened again after that refusal, the page is the duplicate; after a restart its edit is in the listed duplicate', () async {
+    final dup = '${pages.path}/dup-copy.canvas';
+    expect(await openBeforeTheScan(dup), isA<NotebookException>());
+    final original = File(target).readAsStringSync();
+    await nb.open(a);
+    expect(nb.pageFileForTest(a), endsWith('dup-copy.canvas'));
+    final box = nb.current!.createBoxAt(const Bounds(40, 40, 0, 0)).id;
+    await nb.flush();
+    expect(File(target).readAsStringSync(), original, reason: 'the original is not written');
+    nb.dispose();
+
+    nb = Notebook(
+      PageStore(pages),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: File('${root.path}/app/binders4.json'),
+      recoveryDirectory: Directory('${root.path}/rec4'),
+    );
+    await nb.load();
+    await nb.open(a);
+    bool edited() => nb.current!.page.nodes.any((n) => n.id == box);
+    expect(edited(), isFalse, reason: 'the original is shown');
+    expect(nb.unreadable.map((u) => u.reason), ['duplicate page id $a']);
+    expect(nb.unreadable.single.path, endsWith('dup-copy.canvas'));
+    // Opening the listed file shows the edit.
+    await nb.adoptUnlistedPageFile(nb.unreadable.single.path, a);
+    await nb.open(a);
+    expect(edited(), isTrue);
   });
 
   test('a failed open falls back to another page, not the spinner', () async {
