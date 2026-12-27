@@ -1,0 +1,523 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_plan/noted_box_plan.dart';
+import 'package:noted_box_plan/src/ui/plan_controls.dart';
+import 'package:noted_box_plan/src/ui/plan_detail_controls.dart';
+
+import 'plan_rig.dart' show furnished;
+import 'plan_test_support.dart';
+import 'plan_ui_support.dart';
+
+const _enter = LogicalKeyboardKey.enter, _escape = LogicalKeyboardKey.escape, _tab = LogicalKeyboardKey.tab;
+const _backspace = LogicalKeyboardKey.backspace;
+const _v = LogicalKeyboardKey.keyV, _w = LogicalKeyboardKey.keyW, _d = LogicalKeyboardKey.keyD;
+const _four = LogicalKeyboardKey.digit4, _eight = LogicalKeyboardKey.digit8;
+
+/// Two closed rooms beside each other, the first with a name.
+final PlanData _twoRooms = planOf(
+  walls: [...rectangle(0, 0, 3, 3), wall('s2', 3, 0, 6, 0), wall('e2', 6, 0, 6, 3), wall('n2', 6, 3, 3, 3)],
+  rooms: [
+    room('r', 'Office', ['s', 'e', 'n', 'w'], 1.5, 1.5),
+  ],
+);
+
+Future<PlanWorld> _open(WidgetTester t, {PlanData? data, List<String> selected = const [], bool details = false}) async {
+  final w = PlanWorld(t, data ?? furnished, details: details);
+  await w.pump();
+  await w.enter();
+  w.plan.select(selected);
+  await w.settle();
+  return w;
+}
+
+/// Presses [keys] with no frame in between.
+Future<void> _fast(WidgetTester t, List<LogicalKeyboardKey> keys) async {
+  for (final key in keys) {
+    await t.sendKeyEvent(key);
+  }
+}
+
+EditableText _field(WidgetTester t, Key key) =>
+    t.widget(find.descendant(of: find.byKey(key), matching: find.byType(EditableText)));
+
+/// Expects the field with [key] to have the keyboard, and the caret after [text].
+void _expectField(WidgetTester t, Key key, String text) {
+  final field = _field(t, key);
+  expect(field.focusNode.hasPrimaryFocus, isTrue);
+  expect(field.controller.text, text);
+  expect(field.controller.selection, TextSelection.collapsed(offset: text.length));
+}
+
+/// A plan with a line that was measured for the scale, up to the Enter that
+/// asks for its length.
+Future<PlanWorld> _measuring(WidgetTester t) async {
+  final w = await _open(t);
+  w.plan.askScale();
+  await w.settle();
+  await w.click(w.place(const PlanPoint(2, 2)));
+  await w.key(LogicalKeyboardKey.arrowRight);
+  await w.key(LogicalKeyboardKey.arrowRight);
+  expect(w.plan.input.isAnchored, isTrue);
+  return w;
+}
+
+/// The clipboard, while the test runs.
+final class _Clipboard {
+  _Clipboard(WidgetTester t, this.text) {
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      switch (call.method) {
+        case 'Clipboard.setData':
+          text = (call.arguments as Map)['text'] as String?;
+        case 'Clipboard.getData':
+          await wait?.future;
+          if (fails) throw PlatformException(code: 'Clipboard error');
+          return {'text': text};
+        case 'Clipboard.hasStrings':
+          return {'value': text != null};
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+  }
+
+  String? text;
+  bool fails = false;
+
+  /// It answers when this is done.
+  Completer<void>? wait;
+}
+
+void main() {
+  final scaleKey = planFieldKey('scale');
+
+  group('Before its field has the keyboard', () {
+    testWidgets('a label takes what is typed, in order', (t) async {
+      final w = await _open(t, selected: ['chair']);
+      await _fast(t, [_enter, _v, _w, _backspace, _d]);
+      expect((w.plan.tool, w.saved['chair']), (PlanTool.select, furnished['chair']));
+      await w.settle();
+      _expectField(t, planTextKey, 'vd');
+      w.plan.commitText();
+      expect((w.saved['chair']! as PlanSymbol).label, 'vd');
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('Backspace and Delete leave the symbol', (t) async {
+      final w = await _open(t, selected: ['chair']);
+      await _fast(t, [_enter, _backspace, LogicalKeyboardKey.delete]);
+      await w.settle();
+      expect(w.saved['chair'], isNotNull);
+      _expectField(t, planTextKey, '');
+    });
+
+    testWidgets('Enter and Tab write a label, and Escape drops it', (t) async {
+      for (final (end, label) in [(_enter, 'v'), (_tab, 'v'), (_escape, '')]) {
+        final w = await _open(t, selected: ['chair']);
+        await _fast(t, [_enter, _v, end]);
+        await w.settle();
+        final reason = end.keyLabel;
+        expect((w.saved['chair']! as PlanSymbol).label, label, reason: reason);
+        expect((w.plan.text, w.plan.selection.selected.single, w.hasFocus), (null, 'chair', true), reason: reason);
+      }
+    });
+
+    testWidgets('a key after the one that ends it is the drawing\'s', (t) async {
+      final w = await _open(t, selected: ['chair']);
+      await _fast(t, [_enter, _v, _enter, _w]);
+      await w.settle();
+      expect(((w.saved['chair']! as PlanSymbol).label, w.plan.tool), ('v', PlanTool.wall));
+    });
+
+    testWidgets('an Enter that is held opens it and doesn\'t end it', (t) async {
+      final w = await _open(t, selected: ['chair']);
+      await t.sendKeyDownEvent(_enter);
+      await t.sendKeyRepeatEvent(_enter);
+      await _fast(t, [_v]);
+      await t.sendKeyUpEvent(_enter);
+      await w.settle();
+      _expectField(t, planTextKey, 'v');
+    });
+
+    testWidgets('no command and no arrow reaches the drawing', (t) async {
+      final w = await _open(t, selected: ['chair']);
+      final before = w.record;
+      await _fast(t, [_enter, _v]);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await _fast(t, [LogicalKeyboardKey.keyZ, LogicalKeyboardKey.keyY, _d, LogicalKeyboardKey.keyA]);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await _fast(t, [_w, LogicalKeyboardKey.arrowLeft, _d, LogicalKeyboardKey.space, LogicalKeyboardKey.end, _v]);
+      await w.settle();
+      expect((w.record, w.plan.selection.selected.single), (before, 'chair'));
+      _expectField(t, planTextKey, 'd wv');
+    });
+
+    testWidgets('the name of a room takes what is typed, new or not', (t) async {
+      final w = await _open(t, data: _twoRooms);
+      await w.key(LogicalKeyboardKey.keyR);
+      await w.key(_tab);
+      await _fast(t, [_enter, _v, _d, _enter]);
+      await w.settle();
+      expect((w.saved.rooms.single.name, w.plan.tool), ('vd', PlanTool.room));
+      w.plan.input.nextFace(isBack: false);
+      w.plan.input.nextFace(isBack: false);
+      await _fast(t, [_enter, _w, _w, _backspace]);
+      await w.settle();
+      _expectField(t, planTextKey, 'w');
+      w.plan.commitText();
+      expect(w.saved.rooms.map((room) => room.name), ['vd', 'w']);
+    });
+
+    testWidgets('a name that opens from another one takes what is typed', (t) async {
+      final w = await _open(t, data: _twoRooms);
+      await w.key(LogicalKeyboardKey.keyR);
+      await w.click(w.place(const PlanPoint(1.5, 2)));
+      expect(_field(t, planTextKey).controller.text, 'Office');
+      await t.tapAt(w.place(const PlanPoint(4.5, 2)), kind: PointerDeviceKind.mouse);
+      await _fast(t, [_v, _d]);
+      await w.settle();
+      _expectField(t, planTextKey, 'vd');
+      w.plan.commitText();
+      expect(w.saved.rooms.map((room) => room.name), ['Office', 'vd']);
+    });
+
+    testWidgets('a wall\'s length takes what is typed', (t) async {
+      final w = await _open(t, selected: ['s']);
+      await _fast(t, [_enter, _eight, _backspace, _four, LogicalKeyboardKey.period, _eight, _enter]);
+      await w.settle();
+      expect((w.saved['s']! as PlanWall).length, closeTo(4.8, 1e-9));
+      expect((w.plan.text, w.hasFocus), (null, true));
+    });
+
+    testWidgets('a wall\'s length that is refused stays open', (t) async {
+      final w = await _open(t, selected: ['s']);
+      await _fast(t, [_enter, _v, _enter]);
+      await w.settle();
+      expect((w.saved['s'], w.plan.notice?.isProblem), (furnished['s'], true));
+      _expectField(t, planTextKey, 'v');
+    });
+
+    testWidgets('a field that opens beside a button of the panel takes what is typed', (t) async {
+      final w = await _open(t, selected: ['chair'], details: true);
+      Focus.of(t.element(find.text('Items'))).requestFocus();
+      await w.settle();
+      expect(w.hasFocus, isFalse);
+      w.plan.editSelection();
+      await _fast(t, [_v, _w, _backspace]);
+      await w.settle();
+      expect(w.saved['chair'], isNotNull);
+      _expectField(t, planTextKey, 'v');
+    });
+  });
+
+  group('A command before the field has the keyboard', () {
+    // The key of the platform's commands.
+    LogicalKeyboardKey command() => switch (defaultTargetPlatform) {
+      TargetPlatform.macOS || TargetPlatform.iOS => LogicalKeyboardKey.metaLeft,
+      _ => LogicalKeyboardKey.controlLeft,
+    };
+    final furnishedLabel = planOf(
+      symbols: [
+        {...symbol('chair', 'chair', 'furniture', 1, 1), 'label': 'Old'},
+      ],
+    );
+
+    Future<void> withCommand(WidgetTester t, List<LogicalKeyboardKey> keys, {bool shift = false}) async {
+      await t.sendKeyDownEvent(command());
+      if (shift) await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await _fast(t, keys);
+      if (shift) await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyUpEvent(command());
+    }
+
+    String label(PlanWorld w) => (w.saved['chair']! as PlanSymbol).label;
+
+    testWidgets('pastes', (t) async {
+      final clipboard = _Clipboard(t, 'Two\nlines');
+      final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+      await _fast(t, [_enter]);
+      await withCommand(t, [_v]);
+      await _fast(t, [_d, _enter]);
+      await w.settle();
+      expect((label(w), w.plan.text, w.hasFocus), ('Two linesd', null, true));
+      expect(clipboard.text, 'Two\nlines');
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('copies and cuts what is selected', (t) async {
+      final clipboard = _Clipboard(t, 'x');
+      final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+      await _fast(t, [_enter]);
+      await withCommand(t, [LogicalKeyboardKey.keyC]);
+      expect((clipboard.text, w.plan.text!.controller.text), ('Old', 'Old'));
+      await _fast(t, [_w, _w]);
+      await withCommand(t, [LogicalKeyboardKey.keyC, LogicalKeyboardKey.keyX]);
+      expect((clipboard.text, w.plan.text!.controller.text), ('Old', 'ww'));
+      await withCommand(t, [LogicalKeyboardKey.keyA, LogicalKeyboardKey.keyX, _v, _v]);
+      await w.settle();
+      expect(clipboard.text, 'ww');
+      _expectField(t, planTextKey, 'wwww');
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('takes back what was typed, and nothing of the drawing', (t) async {
+      final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+      final before = w.record;
+      await _fast(t, [_enter, _v, _w]);
+      await withCommand(t, [LogicalKeyboardKey.keyZ]);
+      expect(w.plan.text!.controller.text, 'Old');
+      // There is nothing to bring back in a field that was only now opened.
+      await withCommand(t, [LogicalKeyboardKey.keyZ], shift: true);
+      await withCommand(t, [LogicalKeyboardKey.keyY]);
+      await _fast(t, [_enter]);
+      await w.settle();
+      expect((w.record, w.plan.text), (before, null));
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('has the keys after it wait for a clipboard that is slow', (t) async {
+      final clipboard = _Clipboard(t, 'New')..wait = Completer();
+      final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+      await _fast(t, [_enter]);
+      await withCommand(t, [_v]);
+      await _fast(t, [_d]);
+      // The field has the keyboard by now.
+      await w.settle();
+      await _fast(t, [_enter, _w]);
+      await w.settle();
+      expect((label(w), w.plan.tool, w.plan.text != null), ('Old', PlanTool.select, true));
+      clipboard.wait!.complete();
+      await w.settle();
+      expect((label(w), w.plan.tool, w.plan.text), ('Newd', PlanTool.wall, null));
+    });
+
+    testWidgets('has a command after its Enter wait for its turn on the drawing', (t) async {
+      final clipboard = _Clipboard(t, 'New')..wait = Completer();
+      final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+      await _fast(t, [_enter]);
+      await withCommand(t, [_v]);
+      await _fast(t, [_enter]);
+      await withCommand(t, [_d]);
+      clipboard.wait!.complete();
+      await w.settle();
+      expect(w.saved.symbols.map((symbol) => symbol.label), ['New', 'New']);
+      expect(w.plan.tool, PlanTool.select);
+    });
+
+    testWidgets('that pastes nothing holds no key back', (t) async {
+      for (final text in [null, '']) {
+        final clipboard = _Clipboard(t, text)..fails = text == null;
+        final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+        await _fast(t, [_enter]);
+        await withCommand(t, [_v]);
+        await _fast(t, [_w, _enter]);
+        await w.settle();
+        expect((label(w), clipboard.text), ('w', text));
+      }
+    });
+
+    testWidgets('leaves the drawing alone when its field is gone', (t) async {
+      final clipboard = _Clipboard(t, 'New')..wait = Completer();
+      final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+      await _fast(t, [_enter]);
+      await withCommand(t, [_v]);
+      await w.settle();
+      w.plan.dropText();
+      await w.settle();
+      clipboard.wait!.complete();
+      await w.settle();
+      expect((label(w), w.plan.text), ('Old', null));
+      await w.key(_w);
+      expect(w.plan.tool, PlanTool.wall);
+    });
+
+    // The chair's label is open and a paste in it waits for the clipboard, with
+    // the keys after it. The field ends, and they end with it.
+    final two = planOf(
+      symbols: [
+        {...symbol('chair', 'chair', 'furniture', 1, 1), 'label': 'Old'},
+        {...symbol('lamp', 'light', 'electrical', 4, 3), 'label': 'Lit'},
+      ],
+    );
+    final ends = <(String, Future<void> Function(PlanWorld), String?)>[
+      ('a click on another symbol', (w) => w.click(w.place(const PlanPoint(4, 3))), null),
+      (
+        'another field that opens',
+        (w) async {
+          w.plan.select(['lamp']);
+          expect(w.plan.editSelection(), isTrue);
+        },
+        'Lit',
+      ),
+      (
+        'a change of it elsewhere',
+        (w) async {
+          w.outside(changed(two, edit(two).changeSymbol('chair', label: 'Stool')).data);
+          await w.settle();
+        },
+        'Stool',
+      ),
+      ('its end', (w) async => w.plan.dropText(), null),
+    ];
+    for (final (how, end, shown) in ends) {
+      for (final key in [
+        _backspace,
+        LogicalKeyboardKey.delete,
+        _w,
+        _enter,
+        _escape,
+        _tab,
+        LogicalKeyboardKey.keyX,
+      ]) {
+        final isCut = key == LogicalKeyboardKey.keyX;
+        testWidgets('drops a waiting ${isCut ? 'Ctrl+X' : key.keyLabel} with its field: $how', (t) async {
+          final clipboard = _Clipboard(t, 'New')..wait = Completer();
+          final w = await _open(t, data: two, selected: ['chair']);
+          await _fast(t, [_enter]);
+          await withCommand(t, [_v]);
+          isCut ? await withCommand(t, [key]) : await _fast(t, [key]);
+          await end(w);
+          final saved = w.saved, selected = w.plan.selection.selected.toList(), open = w.plan.text;
+          expect(open?.controller.text, shown);
+          clipboard.wait!.complete();
+          await w.settle();
+          expect((w.saved, w.plan.tool, w.plan.text), (saved, PlanTool.select, open));
+          expect(w.plan.selection.selected, selected);
+          expect((open?.controller.text, clipboard.text), (shown, 'New'));
+        });
+      }
+
+      testWidgets('holds back no key pressed after its field: $how', (t) async {
+        final clipboard = _Clipboard(t, 'New')..wait = Completer();
+        final w = await _open(t, data: two, selected: ['chair']);
+        await _fast(t, [_enter]);
+        await withCommand(t, [_v]);
+        await _fast(t, [_backspace]);
+        await end(w);
+        await _fast(t, [shown == null ? _w : _escape]);
+        final tool = shown == null ? PlanTool.wall : PlanTool.select;
+        expect((w.plan.tool, w.plan.text), (tool, null));
+        clipboard.wait!.complete();
+        await w.settle();
+        expect((w.plan.tool, w.plan.text, w.saved.symbols.length), (tool, null, 2));
+      });
+    }
+
+    for (final (how, end) in <(String, Future<void> Function(PlanWorld))>[
+      ('a click on the drawing', (w) => w.click(w.place(const PlanPoint(3.5, 1)))),
+      ('another field that opens', (w) async => expect(w.plan.editSelection(), isTrue)),
+      (
+        'a change of the plan elsewhere',
+        (w) async => w.outside(changed(furnished, edit(furnished).setUnits(PlanUnits.imperial)).data),
+      ),
+    ]) {
+      testWidgets('drops the keys that wait with the scale\'s field: $how', (t) async {
+        final clipboard = _Clipboard(t, '5')..wait = Completer();
+        final w = await _open(t, selected: ['s'], details: true);
+        w.plan.askScale();
+        await _fast(t, [_four]);
+        await withCommand(t, [_v]);
+        await _fast(t, [_eight, _enter]);
+        await w.settle();
+        expect(_field(t, scaleKey).controller.text, '4');
+        await end(w);
+        await w.settle();
+        final saved = w.saved, open = w.plan.text, text = open?.controller.text;
+        clipboard.wait!.complete();
+        await w.settle();
+        expect((w.saved, w.plan.text, open?.controller.text), (saved, open, text));
+        for (final field in find.byKey(scaleKey).evaluate()) {
+          expect((field.widget as TextField).controller!.text, '');
+        }
+      });
+    }
+
+    testWidgets('pastes a length for the scale', (t) async {
+      _Clipboard(t, '8');
+      final w = await _measuring(t);
+      await _fast(t, [_enter]);
+      await withCommand(t, [_v]);
+      await _fast(t, [_enter]);
+      final (from, to) = w.plan.input.measured!;
+      await w.settle();
+      expect((w.saved.scaled, w.plan.text), (true, null));
+      final length = (furnished['s']! as PlanWall).length;
+      expect((w.saved['s']! as PlanWall).length, closeTo(length * 8 / from.distanceTo(to), 1e-6));
+    }, variant: TargetPlatformVariant.desktop());
+  });
+
+  group('Before the scale\'s field has the keyboard', () {
+    testWidgets('it takes what is typed, in order', (t) async {
+      final w = await _measuring(t);
+      await _fast(t, [_enter, _four, _backspace, _eight, LogicalKeyboardKey.period, _four]);
+      await w.settle();
+      _expectField(t, scaleKey, '8.4');
+      expect((w.plan.tool, w.saved.scaled, w.plan.text?.target is ScaleLength), (PlanTool.measure, false, true));
+      w.plan.commitText();
+      expect(w.saved.scaled, isTrue);
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('Enter sets the scale', (t) async {
+      final w = await _measuring(t);
+      await _fast(t, [_enter, _eight, _enter]);
+      final (from, to) = w.plan.input.measured!;
+      await w.settle();
+      expect((w.saved.scaled, w.plan.text, w.hasFocus), (true, null, true));
+      final length = (furnished['s']! as PlanWall).length;
+      expect((w.saved['s']! as PlanWall).length, closeTo(length * 8 / from.distanceTo(to), 1e-6));
+    });
+
+    testWidgets('Escape drops what is typed, and once more goes to the drawing', (t) async {
+      final w = await _measuring(t);
+      await _fast(t, [_enter, _eight, _escape]);
+      await w.settle();
+      expect((w.saved.scaled, w.plan.text), (false, null));
+      expect(_field(t, scaleKey).focusNode.hasPrimaryFocus, isTrue);
+      final again = await _measuring(t);
+      await _fast(t, [_enter, _eight, _escape, _escape]);
+      await again.settle();
+      expect((again.saved.scaled, again.plan.text, again.hasFocus), (false, null, true));
+      expect(again.plan.input.measured, isNotNull);
+    });
+
+    testWidgets('Tab writes it and goes on', (t) async {
+      final w = await _open(t, selected: ['s'], details: true);
+      w.plan.askScale();
+      await _fast(t, [_eight, _tab]);
+      await w.settle();
+      expect((w.saved.scaled, (w.saved['s']! as PlanWall).length), (true, 8.0));
+      expect(_field(t, scaleKey).focusNode.hasFocus, isFalse);
+      expect(w.hasFocus, isFalse);
+    });
+
+    testWidgets('they aren\'t used when another field opens instead', (t) async {
+      final w = await _open(t, selected: ['s'], details: true);
+      w.plan.askScale();
+      await _fast(t, [_eight]);
+      expect(w.plan.editSelection(), isTrue);
+      await _fast(t, [_v]);
+      await w.settle();
+      _expectField(t, planTextKey, 'v');
+      expect(w.saved, furnished);
+    });
+
+    testWidgets('a field that doesn\'t come holds no key back, and isn\'t given the keyboard later', (t) async {
+      final w = await _open(t, selected: ['s'], details: true);
+      w.plan
+        ..showScale()
+        ..clearSelection();
+      await w.settle();
+      expect(find.byKey(scaleKey), findsNothing);
+      w.plan.select(['s']);
+      await w.settle();
+      expect((find.byKey(scaleKey).evaluate().length, w.hasFocus), (1, true));
+      await w.key(_w);
+      expect(w.plan.tool, PlanTool.wall);
+    });
+  });
+}

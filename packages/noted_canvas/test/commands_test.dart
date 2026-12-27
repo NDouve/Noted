@@ -282,10 +282,10 @@ void main() {
   });
 
   group('toolbar layout data', () {
-    test('Tabs: Home, Insert, Draw, View, and Sheet for its box; Undo/Redo and Search outside them', () {
+    test('Tabs: Home, Insert, Draw, View, and Sheet and Plan for their boxes; Undo/Redo and Search outside them', () {
       const l = tabbedToolbarLayout;
-      expect(l.tabs.map((t) => t.label), ['Home', 'Insert', 'Draw', 'View', 'Sheet']);
-      expect(l.tabs.map((t) => t.whileEnabled), [false, false, false, false, true]);
+      expect(l.tabs.map((t) => t.label), ['Home', 'Insert', 'Draw', 'View', 'Sheet', 'Plan']);
+      expect(l.tabs.map((t) => t.whileEnabled), [false, false, false, false, true, true]);
       expect(l.leading, [
         ['canvas.undo', 'canvas.redo'],
       ]);
@@ -328,6 +328,7 @@ void main() {
         'noted.flow.insert',
         'noted.flow.makeTracker',
         'noted.sheet.insert',
+        'noted.plan.insert',
         'noted.ai.insertDecisionLog',
         'noted.steward.insert',
         'noted.encrypted.insert',
@@ -369,7 +370,7 @@ void main() {
       ]);
     });
 
-    test('Contextual: tools and history left, view right, four sections', () {
+    test('Contextual: tools and history left, view right, five sections', () {
       const l = contextualToolbarLayout;
       expect(l.leading, [
         ['canvas.select', 'noted.drawing.pen', 'noted.drawing.eraser'],
@@ -378,11 +379,12 @@ void main() {
       expect(l.trailing, [
         ['app.search', 'canvas.fitAll', 'canvas.zoomReset', 'canvas.pageBackground'],
       ]);
-      expect(l.sections.map((s) => s.id), ['pen', 'text', 'sheet', 'insert']);
+      expect(l.sections.map((s) => s.id), ['pen', 'text', 'sheet', 'plan', 'insert']);
       expect(l.sections[0].whileChecked, 'noted.drawing.pen');
       expect(l.sections[1].whileEnabled, isTrue);
       expect(l.sections[2].whileEnabled, isTrue);
-      expect(l.sections[3].unconditional, isTrue);
+      expect(l.sections[3].whileEnabled, isTrue);
+      expect(l.sections[4].unconditional, isTrue);
       expect(l.sections[0].groups.expand((g) => g), [
         for (var i = 0; i < 5; i++) 'noted.drawing.color.$i',
         'noted.drawing.width.2',
@@ -390,15 +392,15 @@ void main() {
         'noted.drawing.width.8',
       ]);
       expect(l.sections[1].groups.expand((g) => g), contains('noted.note.bold'));
-      expect(l.sections[3].groups.expand((g) => g), contains('noted.ai.insert'));
+      expect(l.sections[4].groups.expand((g) => g), contains('noted.ai.insert'));
       // The layering group follows the Insert tools; it never replaces them.
-      expect(l.sections[3].groups.last, [
+      expect(l.sections[4].groups.last, [
         'canvas.bringToFront',
         'canvas.bringForward',
         'canvas.sendBackward',
         'canvas.sendToBack',
       ]);
-      expect(l.sections[3].groups.first, contains('noted.note.insertTable'));
+      expect(l.sections[4].groups.first, contains('noted.note.insertTable'));
       expect(tabbedToolbarLayout.tabs[1].groups.expand((g) => g), isNot(contains('canvas.bringToFront')));
     });
 

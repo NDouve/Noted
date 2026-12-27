@@ -1101,7 +1101,7 @@ void main() {
           File(s.copy).writeAsStringSync(y.text); // no watcher event, no check yet
           await expectLater(
             s.nb.open(s.id),
-            throwsA(isA<PageFormatException>().having((e) => e.message, 'message', contains('holds a different page'))),
+            throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('holds a different page'))),
           );
           expect(File(s.copy).readAsStringSync(), y.text);
           // The failed open let go of the choice: the check it queued settles it.
@@ -1122,7 +1122,7 @@ void main() {
           try {
             await s.nb.open(s.id);
             expect(s.nb.pageTitleOf(s.id), 'Original');
-          } on PageFormatException catch (e) {
+          } on NotebookException catch (e) {
             expect(e.message, contains('holds a different page'));
           }
           await settled(s.nb);
@@ -1285,7 +1285,7 @@ void main() {
           await s.nb.open(await s.nb.createPage()); // closing queues a check of the file, held at its start
           await expectLater(
             s.nb.open(s.id),
-            throwsA(isA<PageFormatException>().having((e) => e.message, 'message', contains('holds a different page'))),
+            throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('holds a different page'))),
           );
           expect(File(s.copy).readAsStringSync(), y.text);
           gate.complete();

@@ -18,6 +18,7 @@ import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_plan/noted_box_plan.dart' show PlanModule, PlanUnits;
 import 'package:noted_box_sheet/noted_box_sheet.dart' show SheetModule;
 import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_box_template/noted_box_template.dart';
@@ -66,6 +67,8 @@ import 'src/working_copies.dart';
 /// what the flow box's tracker proposals come from and are decided through
 /// ([flowProposalsOf]); without it the box shows none.
 ///
+/// [newBoxUnits] gives the units a new Plan box starts with; metric without it.
+///
 /// [encryptedDerive] replaces the encrypted box's Argon2id in tests.
 ModuleRegistry buildModules({
   AiBoxAccess? aiAccess,
@@ -74,6 +77,7 @@ ModuleRegistry buildModules({
   KekDeriver? encryptedDerive,
   FlowProposals? flowProposals,
   String? Function()? draftOwner,
+  UnitSystem Function()? newBoxUnits,
 }) =>
     ModuleRegistry()
       ..register(const NoteModule(), alwaysOn: true, isDefault: true)
@@ -87,6 +91,13 @@ ModuleRegistry buildModules({
       ..register(AiModule(access: aiAccess))
       ..register(FlowModule(proposals: flowProposals))
       ..register(SheetModule())
+      ..register(PlanModule(
+        pickPage: pickPage,
+        newUnits: () => switch (newBoxUnits?.call()) {
+          UnitSystem.imperial => PlanUnits.imperial,
+          UnitSystem.metric || null => PlanUnits.metric,
+        },
+      ))
       ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))
       // The steward's box and inbox (0239); its rules merge as a note does.
       ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson), actions: steward))
@@ -449,6 +460,7 @@ Notebook buildAppNotebook({
       encryptedAccess: encrypted,
       flowProposals: flowProposalsOf(() => notebook),
       draftOwner: () => appInstallId.value,
+      newBoxUnits: settings == null ? null : () => settings.newBoxUnits,
     ),
     bindersFile: binders,
     recoveryDirectory: defaultRecoveryDirectory(binders),

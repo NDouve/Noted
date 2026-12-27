@@ -1086,7 +1086,9 @@ class AppMenuBarState extends State<AppMenuBar> {
         return null;
       }),
       // Keyboard focus is drawn by [_FocusRing] (a solid 2px accent outline inside
-      // the bounds), not by the button's own border, which the ink can lose.
+      // the bounds), not by the button's own border, which the ink can lose, nor
+      // by the theme's outline, which would be a second ring.
+      backgroundBuilder: (_, _, child) => child ?? const SizedBox.shrink(),
     );
   }
 
@@ -1289,6 +1291,9 @@ class AppMenuBarState extends State<AppMenuBar> {
           onTapOutside: (_) => _outsidePress(),
           child: FocusScope(
             node: _bar,
+            // With nothing in it to focus, Tab would end on the scope itself,
+            // where no key reaches the page.
+            skipTraversal: _excluding && !_toggleHeld,
             child: ExcludeFocus(
               excluding: _excluding && !_toggleHeld,
               child: Row(

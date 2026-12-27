@@ -25,6 +25,12 @@ const String _primitive = 'the checked primitive itself';
 
 const List<Site> deleteSites = [
   (
+    'packages/boxes/plan/lib/src/ui/active_plan.dart',
+    '(commands) => commands.delete(marks.selected, places: marks.places),',
+    1,
+    'not a file: the selected items of a plan, as an edit of its data',
+  ),
+  (
     'app/lib/src/working_copies.dart',
     'if (await tmp.exists()) await tmp.delete();',
     1,
