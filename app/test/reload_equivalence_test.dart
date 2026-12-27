@@ -2789,7 +2789,7 @@ class _Run {
   Future<String?> _editDiscard(String id) async {
     final m = model[id]!;
     final st = storeOf(m.loc);
-    final before = Map<String, _BoxVal>.of(m.boxes);
+    final before = Map<String, _BoxVal>.of(m.boxes), conflictsBefore = {...m.conflicts};
     await _openEdit(id);
     st.publishFailures = 500;
     await nb.flush();
@@ -2799,6 +2799,9 @@ class _Run {
     m.boxes
       ..clear()
       ..addAll(before);
+    m.conflicts
+      ..clear()
+      ..addAll(conflictsBefore); // a removed box took its conflict along
     expect(nb.trouble.isTrouble, isFalse);
     return 'edit:discardAfterEntry';
   }
