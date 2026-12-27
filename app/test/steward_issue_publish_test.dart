@@ -1061,9 +1061,13 @@ void main() {
     // copy, which waits for the page and is merged into it at its next event: a
     // write of the page that is not the settlement's. The copy is removed here,
     // and the checks the publication queued have ended, unless [keepCopy].
-    Future<({String box, String first, String alias, String original, String published, void Function(String) show})> pendingReplacement({bool keepCopy = false}) async {
+    Future<({String box, String first, String alias, String original, String published, void Function(String) show})> pendingReplacement({bool keepCopy = false, void Function(String box, String code)? another}) async {
       final code = await connected();
       final box = await makeAi(code, page: p2);
+      if (another != null) {
+        final second = await makeAi(code, page: p2);
+        another(second, codesOf(await ask(code, one(p2, second))).single['code']! as String);
+      }
       final first = codesOf(await ask(code, one(p2, box))).single;
       expect(first['code'], isA<String>(), reason: '${first['refused']}');
       await nb.flush();
@@ -1580,6 +1584,24 @@ void main() {
         await savedAndWorking(s.box, s.alias, s.first);
       });
     }
+
+    // A write to another box of the page that lands and then fails is taken in as
+    // any landing is, which settles the plan: nothing else says so here.
+    test('an AI write to another box of the page that lands and then fails, with a plan pending: the plan is settled', () async {
+      await boot();
+      late final String otherBox, otherCode;
+      final s = await pendingReplacement(another: (box, code) => (otherBox, otherCode) = (box, code));
+      s.show(s.published);
+      expect(nb.issuePendingForTest(s.box), isTrue);
+      final store = gates.singleWhere((g) => g.directory.path == binderPath);
+      store.afterSaveOnce = () async => throw const FileSystemException('late error');
+      expect(await write(otherCode, otherBox, AiLinkMode.append, 'wombat'), isA<AiLinkWritten>());
+      expect(store.afterSaveOnce == null, isTrue, reason: 'the write failed after it landed');
+      await ended();
+      expect(nb.issuePendingForTest(s.box), isFalse, reason: 'the landing settled the plan');
+      expect('wombat'.allMatches((await saved(p2, otherBox)).snapshotText), hasLength(1));
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
 
     test('R-3: the page moves to another binder while the plan is pending: the alias is saved from the new place', () async {
       await boot();

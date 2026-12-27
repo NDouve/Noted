@@ -281,7 +281,15 @@ final class ClosedWriter {
           if (attempt > 1 && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
             return PageReplace.changed;
           }
-          if (!isSharingViolation(e, windows: sharingAsWindows)) rethrow;
+          if (!isSharingViolation(e, windows: sharingAsWindows)) {
+            // Refused by the system for another reason (access denied), the page
+            // still at its path: it never moved, and the commit is taken back.
+            if (definitelyRefused(e, windows: sharingAsWindows) &&
+                FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.file) {
+              abandonCommit?.call();
+            }
+            rethrow;
+          }
           // The page did not change: the caller's commit is taken back before
           // the wait and the reread, so its time limit applies again; after the
           // last try too, so the caller knows that nothing was written.

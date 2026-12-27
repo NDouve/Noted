@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,7 +13,7 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublish
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'ai_test.dart' show FakeNoted;
-import 'closed_test.dart' show codeOf, idWriter, readLog, token, writeStore;
+import 'closed_test.dart' show DeniedFile, codeOf, idWriter, readLog, token, writeStore;
 import 'fixture.dart';
 
 // A retried append with an `entry_id` lands once (run 2026-12-13-02, task 1):
@@ -362,6 +363,32 @@ void main() {
         expect(copies(), 1);
       });
     }
+
+    // The system refuses the move aside (access denied) and the page never moved:
+    // nothing was changed, and the answer says so.
+    test('the move aside is refused by the system: nothing was changed, the try is void, and the retry lands once', () async {
+      final before = page().readAsStringSync();
+      final page0 = page().path;
+      var armed = false;
+      DeniedFile.renames = 0;
+      final out = await IOOverrides.runZoned(
+        () => appendWith(
+          onWriter: (w) async => w.sharingAsWindows = true,
+          beforeReplace: (_) async => armed = true,
+        ),
+        createFile: (p) {
+          final real = Zone.root.run(() => File(p));
+          return armed && p == page0 ? DeniedFile(real, 5) : real;
+        },
+      );
+      expect(DeniedFile.renames, 1, reason: 'the move aside was tried');
+      expect(out.isError, isTrue, reason: out.text);
+      expect(out.text, contains('Nothing was changed'));
+      expect(page().readAsStringSync(), before);
+      expect(states(), [AiEntryState.started, AiEntryState.voided]);
+      expect((await append()).isError, isFalse);
+      expect(copies(), 1);
+    });
 
     // The publish installed the page and reported an error all the same: the
     // answer never says that nothing was changed, whatever the error.

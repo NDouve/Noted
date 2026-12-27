@@ -435,13 +435,16 @@ class _NotDownloaded implements Exception {
 }
 
 class _SaveRefused implements Exception {
-  const _SaveRefused(this.response, {this.entry = AiEntryState.voided});
+  const _SaveRefused(this.response, {this.entry = AiEntryState.voided, this.unsure = false});
 
   final AiLinkResponse response;
 
   /// How the try of an `entry_id` append ended: void when nothing was published
   /// for certain, kept when recovery holds it, null when that can't be told.
   final AiEntryState? entry;
+
+  /// The page may hold the write all the same: no other answer stands for this.
+  final bool unsure;
 }
 
 // The shape of a page id (as the ids the app and the server make): a saved
@@ -17497,6 +17500,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (entry?.landed case final l?) await log!.append(l);
         if (e.entry case final state?) await log!.append(row.to(state, log.now));
       }
+      if (e.unsure && entry?.landed == null) return e.response;
       if (askChanged && entry == null) return AiLinkResponse.error(AiLinkCode.busy, aiAskChangedText);
       return entry?.no ?? e.response;
     }
@@ -17714,10 +17718,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // done again; after a few rounds the save is refused. A file this app can't
   // read is refused and left as it is. Returns the page written. A
   // [conditional] write (one that names `expect_revision`) is never kept in
-  // recovery: a replay would drop its condition (0264). When its publish may
-  // have happened before the error (the last check before the replace was
-  // passed) and the folder is gone, nothing is known: the answer is
-  // [unsureText] and the try is left unfinished, never voided.
+  // recovery: a replay would drop its condition (0264). When the publish may
+  // have happened before an error (the last check before the replace was
+  // passed), the file is read back: a write that is there is landed, and
+  // otherwise, unless it is kept, the answer is [unsureText] and the try is left
+  // unfinished, never voided. So it is when a later round refuses.
   Future<NotedPage> _saveClosedPage(
     String loc,
     PageStore st,
@@ -17727,6 +17732,38 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     RecoveryAiOrigin origin, {
     _ClosedConditional? conditional,
     String unsureText = aiReplaceUnsureText,
+  }) async {
+    var mayBeThere = false;
+    try {
+      return await _saveClosedPageRounds(
+        loc,
+        st,
+        base,
+        mine,
+        check,
+        origin,
+        conditional: conditional,
+        unsureText: unsureText,
+        onDoubt: () => mayBeThere = true,
+      );
+    } on _SaveRefused catch (e) {
+      if (!mayBeThere || e.unsure || e.entry == AiEntryState.kept) rethrow;
+      throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed, unsureText), entry: null, unsure: true);
+    }
+  }
+
+  // The rounds of [_saveClosedPage]. [onDoubt]: a round didn't land for all
+  // that is known, but the page may have been there, and another round follows.
+  Future<NotedPage> _saveClosedPageRounds(
+    String loc,
+    PageStore st,
+    NotedPage base,
+    NotedPage mine,
+    AiLinkCode? Function(NotedPage merged, NotedPage onFile) check,
+    RecoveryAiOrigin origin, {
+    required _ClosedConditional? conditional,
+    required String unsureText,
+    required void Function() onDoubt,
   }) async {
     final id = base.id;
     final path = st.pathFor(id);
@@ -17819,11 +17856,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _known[key] = out;
         _pathId[key] = id;
         _recordStamp(key, null);
+        if (id != currentId) _setConflict(id, hasConflicts(toSave));
         _emitPublished(path, null, () => out);
         onPageContent?.call(loc, toSave);
+        _wakeIssuing(id);
       }
 
-      _SaveRefused unsure() => _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed, unsureText), entry: null);
+      _SaveRefused unsure() => _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed, unsureText), entry: null, unsure: true);
+
+      // Kept in recovery; what can't be kept is unsure when it may be there.
+      Future<_SaveRefused> kept(bool mayBeThere) async {
+        final k = await _keptAnswer(loc, st, toSave, recoveryBase, origin);
+        return mayBeThere && k.entry != AiEntryState.kept ? unsure() : k;
+      }
 
       try {
         // Over exactly the file that was read and merged, checked at the
@@ -17846,43 +17891,48 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // Published but unconfirmed: never merged and judged again (a second
         // append, or stale for this very write), and an entry_id's try stays
         // started (discovery R-4, R-6), and it is never tried again in this
-        // request (verification R-4). So for a conditional write that a try of
-        // the publish may have installed before it failed.
-        if (w.unconfirmed || (conditional != null && mayHavePublished && w.mayBeInstalled)) {
-          throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed, aiPublicationUnsureText), entry: null);
+        // request (verification R-4). So for a write that a try of the publish
+        // may have installed before it failed, when it is conditional or refused
+        // now; any other is merged with the file again, which adds it once.
+        final mayBeThere = mayHavePublished && w.mayBeInstalled;
+        if (w.unconfirmed || (mayBeThere && (conditional != null || w.denied != null))) {
+          throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed, aiPublicationUnsureText), entry: null, unsure: true);
         }
         if (w.denied != null) throw _SaveRefused(refusal(w.denied!));
         if (!w.landed) {
+          if (mayBeThere) onDoubt();
           // The round did not publish: its row is void before the next snapshot.
           await conditional?.voidRound();
           continue;
         }
       } on FolderUnavailableException {
-        if (conditional == null) throw await _keptAnswer(loc, st, toSave, recoveryBase, origin);
+        if (conditional == null) throw await kept(mayHavePublished);
         // Before a yes nothing was published: void. After it the file says.
         if (!mayHavePublished) throw _notKept();
         if (!await publishedBack()) throw unsure();
         adopt();
       } on _BinderUnreadableNow {
-        if (conditional == null) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.locked), entry: null);
+        if (conditional == null && !mayHavePublished) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.locked), entry: null);
         if (!mayHavePublished) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.busy, binderUnreadableNowMessage));
         if (!await publishedBack()) throw unsure();
         adopt();
       } on NotebookException {
-        if (conditional == null) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.locked), entry: null);
+        if (conditional == null && !mayHavePublished) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.locked), entry: null);
         if (!mayHavePublished) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.locked));
         if (!await publishedBack()) throw unsure();
         adopt();
       } on FileSystemException catch (e) {
         // Every try refused by the system, the file put back: nothing was written.
         if (conditional != null && e is PublishNotInstalled) throw _notKept();
-        if (conditional != null && mayHavePublished) {
-          // The replace may have happened before the error, whether or not the
-          // folder is still there: the file says. A candidate that is there is
-          // landed; anything else is unknown, and the try is not voided (a retry
-          // settles against the file).
-          if (!await publishedBack()) throw unsure();
+        final mayBeThere = mayHavePublished && e is! PublishNotInstalled;
+        if (mayBeThere && await publishedBack()) {
+          // The replace happened before the error, whether or not the folder is
+          // still there: landed.
           adopt();
+        } else if (mayBeThere && (conditional != null || await st.directory.exists())) {
+          // Anything else in the file is unknown, and the try is not voided (a
+          // retry settles against the file).
+          throw unsure();
         } else if (await st.directory.exists()) {
           // Before a yes the file is as it was: a conditional write's try is void.
           throw _SaveRefused(
@@ -17890,7 +17940,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             entry: conditional == null ? null : AiEntryState.voided,
           );
         } else {
-          throw conditional != null ? _notKept() : await _keptAnswer(loc, st, toSave, recoveryBase, origin);
+          throw conditional != null ? _notKept() : await kept(mayBeThere);
         }
       }
       // Landed: this app's own deletes and AI access stand against a later

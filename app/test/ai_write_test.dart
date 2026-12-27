@@ -6553,6 +6553,86 @@ void main() {
       });
     }
 
+    // A write without `expect_revision` to a closed page whose replace lands and
+    // then fails with the folder still there (a network folder that lost the
+    // answer): never told as "nothing was changed", which the AI would send again.
+    for (final (mode, id) in [('append', null), ('append', 'e1'), ('replace', null)]) {
+      final what = 'closed page: an unconditional $mode${id == null ? '' : ' with an entry_id'}';
+      Future<AiLinkResponse> send(Notebook nb, String code) => mode == 'append'
+          ? append(nb, code, id: id)
+          : nb.handleAiLink(AiLinkWriteBox(code: code, session: 's1', box: 'ba', mode: AiLinkMode.replace, content: tail));
+
+      for (final (name, error) in <(String, Exception)>[
+        ('a file error', const FileSystemException('late error')),
+        ('a notebook error', const NotebookException('late error')),
+      ]) {
+        test('$what that lands and then fails with $name is answered as written', () async {
+          final store = _SyncingStore(pages);
+          final t = await page(true, store: store);
+          store.afterWrite = () async => throw error;
+          expectWritten(await send(t.nb, t.code), duplicate: false, revision: savedRevision(t.a));
+          expect(copies(savedText(t.a)), 1);
+          expect(states(), id == null ? isEmpty : ['started', 'landed']);
+          if (id != null) {
+            expectWritten(await send(t.nb, t.code), duplicate: true);
+            expect(copies(savedText(t.a)), 1);
+          }
+          // The app took the page in as saved: opened, it shows the write.
+          await t.nb.open(t.a);
+          expect(copies(dataOf(t.nb, 'ba')['text']! as String), 1);
+        });
+      }
+
+      test('$what that fails after the replace, with another version in the file since: unsure, and sent again it is there once', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(true, store: store);
+        final before = fileOf(t.a).readAsStringSync();
+        store.afterWrite = () async {
+          expect(copies(savedText(t.a)), 1, reason: 'it landed');
+          fileOf(t.a).writeAsStringSync(before);
+          throw const FileSystemException('late error');
+        };
+        final r = await send(t.nb, t.code);
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).message, id == null ? aiReplaceUnsureText : aiEntryUnsureText);
+        expect(states(), id == null ? isEmpty : ['started']);
+        expect(copies(savedText(t.a)), 0);
+        expectWritten(await send(t.nb, t.code), duplicate: false);
+        expect(copies(savedText(t.a)), 1);
+      });
+
+      test('$what that lands, its folder gone right after and nothing to keep it in: unsure', () async {
+        final store = _SyncingStore(pages);
+        File('${root.path}/rec').writeAsStringSync('in the way'); // recovery can not write
+        final (:nb, :a, :code) = await page(true, store: store);
+        store.afterWrite = () async {
+          expect(copies(savedText(a)), 1, reason: 'it landed');
+          pages.deleteSync(recursive: true);
+          throw const FileSystemException('late error');
+        };
+        final r = await send(nb, code);
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).message, id == null ? aiReplaceUnsureText : aiEntryUnsureText);
+        expect(states(), id == null ? isEmpty : ['started']);
+      });
+
+      // Another file at the page's place after a yes leaves open whether the write
+      // was there first; the next round then refuses.
+      test('$what whose first round may have landed and whose next is refused: unsure, not the refusal', () async {
+        final t = await page(true);
+        addTearDown(() => debugAfterMoveAside = null);
+        debugAfterMoveAside = (target) async {
+          debugAfterMoveAside = null;
+          File(target).writeAsStringSync('{"nodes": ['); // half written by a sync
+        };
+        final r = await send(t.nb, t.code);
+        expect(debugAfterMoveAside, isNull);
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).message, id == null ? aiReplaceUnsureText : aiEntryUnsureText);
+        expect(states(), id == null ? isEmpty : ['started']);
+      });
+    }
+
     // Every try of the publish refused by the system with a sharing violation and
     // the original put back: nothing was installed, so the try is void.
     for (final closed in [true, false]) {
