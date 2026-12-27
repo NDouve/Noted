@@ -746,8 +746,7 @@ class CanvasController extends ChangeNotifier {
     if (_disposed || _page.node(id) is! BoxRecord) return false;
     // The first typing in a note made by typing (0318) is one step with the
     // note: undoing its addition takes the text too.
-    // Emptied again, its text stays a step of its own.
-    if (!undone && id == _typedBox && !_isEmpty(id) && _history.lastAdded(id)) {
+    if (!undone && id == _typedBox && _history.lastAdded(id)) {
       _typedBox = null;
       _notify();
       return true;

@@ -289,13 +289,35 @@ void main() {
 
   testWidgets('one undo right after typing takes the text', (t) async {
     final w = await named(t);
-    send(t, 'hello');
-    await w.settle(t);
+    send(t, 'h');
+    await t.pump();
+    // The rest goes into the editor, without a pause.
+    send(t, '${t.testTextInput.editingState!['text']}ello');
+    await t.pump();
     await ctrl(t, LogicalKeyboardKey.keyZ);
     await w.settle(t);
     final left = notes(w).join();
     await w.close(t);
     expect(left, '');
+  });
+
+  testWidgets('a note typed, emptied and left can be undone back', (t) async {
+    final w = await named(t);
+    send(t, 'hi');
+    await w.settle(t);
+    await t.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await t.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await w.settle(t);
+    w.canvas(t).focusCanvas();
+    await w.settle(t);
+    final gone = w.nb.current!.page.nodes.length;
+    w.nb.current!.select(null);
+    await ctrl(t, LogicalKeyboardKey.keyZ);
+    await w.settle(t);
+    final back = notes(w);
+    await w.close(t);
+    expect(gone, 0);
+    expect(back, ['hi']);
   });
 
   testWidgets('a second composition before the editor connects is not cut', (t) async {
@@ -306,12 +328,15 @@ void main() {
     send(t, 'ani', composing: const TextRange(start: 1, end: 3));
     await w.settle(t);
     final during = notes(w);
+    // The editor has not the keyboard: it would cut the composition.
+    final editing = w.nb.current!.editingId;
     send(t, 'a\u4f60');
     await w.settle(t);
     await typeOn(t, w, '!');
     final text = notes(w);
     await w.close(t);
     expect(during, ['ani']);
+    expect(editing, isNull);
     expect(text, ['a\u4f60!']);
   });
 
@@ -380,7 +405,6 @@ void main() {
     final id = c.page.nodes.single.id;
     c.commit(id, const NoteCodec().decode(shellNote('x', 'from outside').data!.decode(), 1));
     await w.settle(t);
-    await typeOn(t, w, '!');
     w.canvas(t).focusCanvas();
     await w.settle(t);
     await w.editNote(t, id);
@@ -403,6 +427,53 @@ void main() {
     final box = paragraph.getBoxesForSelection(const TextSelection(baseOffset: 0, extentOffset: 1)).first;
     return paragraph.localToGlobal(Offset(box.left, box.top));
   }
+
+  // Zoomed in, the note is wider than the view: its left edge, where the text
+  // starts, is what shows.
+  for (final composing in [false, true]) {
+    testWidgets('a note wider than the view shows its start${composing ? ', composed' : ''}', (t) async {
+      final w = await ShellWorld.open(t);
+      w.canvas(t).zoomTo(3);
+      await t.pump();
+      await t.tap(title);
+      await t.enterText(title, 'Named');
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await w.settle(t);
+      composing ? await compose(t, w) : send(t, 'ni');
+      await w.settle(t);
+      final letter = firstLetter(t);
+      final area = t.getRect(find.byKey(PageCanvas.overlayKey));
+      await w.close(t);
+      expect(letter.dx, inInclusiveRange(area.left, area.left + 100), reason: '$letter in $area');
+    });
+  }
+
+  // Where the input method is told the caret is, on the screen.
+  Offset caret(WidgetTester t) {
+    Map<dynamic, dynamic> last(String method) =>
+        t.testTextInput.log.lastWhere((c) => c.method == method).arguments as Map<dynamic, dynamic>;
+    final at = last('TextInput.setCaretRect');
+    final transform = (last('TextInput.setEditableSizeAndTransform')['transform'] as List).cast<double>();
+    final matrix = Matrix4.fromList(transform);
+    return MatrixUtils.transformPoint(matrix, Offset(at['x'] as double, at['y'] as double));
+  }
+
+  testWidgets("the input method's caret follows a zoom and a scroll", (t) async {
+    final w = await named(t);
+    await compose(t, w);
+    final off = <Offset>[];
+    for (final move in [() {}, () => w.canvas(t).zoomTo(0.5), () => w.canvas(t).zoomTo(1.5)]) {
+      move();
+      await w.settle(t);
+      off.add((caret(t) - firstLetter(t)) / w.canvas(t).view!.scale);
+    }
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await w.close(t);
+    for (final d in off) {
+      expect((d - off.first).distance, lessThanOrEqualTo(12), reason: '$off');
+    }
+    expect(off.first.distance, lessThanOrEqualTo(60), reason: '$off');
+  });
 
   for (final (what, zoom, size, scale, crowded) in [
     ('50% zoom', 0.5, const Size(1280, 800), 1.0, false),
