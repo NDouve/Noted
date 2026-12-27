@@ -14977,6 +14977,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A binder whose steward is in its file: only there (curator stage 1).
     final inFile = await _stewardFindInFile(codeId, persisted: persisted);
     if (inFile != null) return inFile;
+    final asked = <String, bool>{}; // the places read in: whether they answer (0316)
     for (final e in _loc.entries.toList()) {
       final section = _binders[e.value];
       final binder = section?.binder;
@@ -14988,6 +14989,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!persisted && c != null && c.page.id == e.key) {
         page = c.page;
       } else {
+        if (!(asked[e.value] ??= persisted ? await _sweepMayRead(e.value) : await _folderAnswers(_storeOrFolder(e.value).directory.path))) continue;
         try {
           page = await _stewardPageRead(() => _loadPage(_storeOf(e.value), e.key));
         } on Object {
@@ -15035,6 +15037,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
       }
     }
+    if (persisted && asked.containsValue(false)) throw const AiLookupBusy(); // it may be there
     return null;
   }
 
