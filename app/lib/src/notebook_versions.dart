@@ -54,7 +54,7 @@ class _Versions {
 
   // Until when the files that are not downloaded, or not there, are left alone, by
   // page id ([_clock]), and whether their pages could be written then.
-  final Map<String, ({int until, bool open})> _away = {};
+  final Map<String, ({int until, bool writable})> _away = {};
 
   // The files looked at in places that can't be written, only for boxes encrypted
   // or sealed elsewhere: as they were then, by path.
@@ -507,11 +507,11 @@ class _Versions {
     for (final (:folder, :id) in store.pages) {
       final loc = _nb._loc[id];
       final here = loc != null && Notebook._key(_folderOf(loc)) == Notebook._key(folder);
-      final open = here && !_nb._isLocked(loc);
-      if (!open && (here || loc == null)) _unseen.add(id);
-      if (_away[id] case final a? when a.until > now && a.open == open) continue;
-      if (open ? !_unseen.contains(id) || _nb.currentId == id : !_nb._mayTouch(here ? loc : folder)) continue;
-      (looks[folder] ??= []).add((id: id, path: _pathOf(folder, here ? loc : null, id), loc: open ? loc : null));
+      final writable = here && !_nb._isLocked(loc);
+      if (!writable && (here || loc == null)) _unseen.add(id);
+      if (_away[id] case final a? when a.until > now && a.writable == writable) continue;
+      if (writable ? !_unseen.contains(id) || _nb.currentId == id : !_nb._mayTouch(here ? loc : folder)) continue;
+      (looks[folder] ??= []).add((id: id, path: _pathOf(folder, here ? loc : null, id), loc: writable ? loc : null));
     }
     for (final MapEntry(key: folder, value: all) in looks.entries) {
       for (var i = 0; i < all.length; i += _batch) {
@@ -541,7 +541,7 @@ class _Versions {
       if (_nb._disposed) return;
       final (:away, :stamp) = states[i];
       if (away) {
-        _leaveAlone(id, open: loc != null);
+        _leaveAlone(id, writable: loc != null);
         continue;
       }
       if (loc == null && stamp != null && _purged[path] == stamp) continue;
@@ -551,7 +551,7 @@ class _Versions {
       } on Object {
         continue; // the next time
       }
-      if (page == null) _leaveAlone(id, open: loc != null); // no file now
+      if (page == null) _leaveAlone(id, writable: loc != null); // no file now
       if (page == null || page.id != id) continue;
       if (loc == null) {
         _forgetPlain(folder, page);
@@ -562,8 +562,8 @@ class _Versions {
     }
   }
 
-  void _leaveAlone(String id, {required bool open}) =>
-      _away[id] = (until: _clock + _awayFor.inMilliseconds, open: open);
+  void _leaveAlone(String id, {required bool writable}) =>
+      _away[id] = (until: _clock + _awayFor.inMilliseconds, writable: writable);
 
   // Whether each file isn't downloaded, and its stamp. Off the window's isolate: the
   // calls can take long.
@@ -593,7 +593,7 @@ class _Versions {
     await Notebook._driveAnswers(path);
     try {
       if ((await _statesOf([path])).single.away) {
-        _leaveAlone(id, open: true);
+        _leaveAlone(id, writable: true);
         return null;
       }
       return await _nb._readClosedPage(id, path);
