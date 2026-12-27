@@ -1011,6 +1011,14 @@ class _Sim {
     await nb.discoveryIdle;
   }
 
+  // What each ended life said about its saves (see [troubleNote]).
+  final List<String> _endedTroubles = [];
+
+  /// What a failed seed prints: the save trouble of each life and why its last
+  /// refused keep for recovery was refused.
+  String troubleNote() =>
+      'seed $seed, save trouble: ${[..._endedTroubles, if (_launched) 'life $life: ${troubleOf(nb)}'].join('; ')}';
+
   Future<void> quit({bool flush = true}) async {
     phase = 'quit';
     if (!_launched) return;
@@ -1021,6 +1029,7 @@ class _Sim {
         // Whatever it could not save is in recovery.
       }
     }
+    _endedTroubles.add('life $life: ${troubleOf(nb)}');
     life++; // what the old life still has running is stopped from here on
     nb.dispose();
     _launched =
@@ -3166,6 +3175,12 @@ List<String> _plan(_Sim s) {
   return [...plan, ...tail, 'daemonConflict', 'appCheck', 'daemonCopyHeal'];
 }
 
+/// The save trouble [n] shows, and why its last refused keep was refused.
+String troubleOf(Notebook n) {
+  final t = n.trouble, why = n.lastKeepRefusalForTest;
+  return '${t.kind.name}${t.reason.isEmpty ? '' : ' (${t.reason})'}, last refused keep: ${why ?? 'none'}';
+}
+
 Future<void> _sequence(
   int seed, {
   void Function(_Sim)? setUp,
@@ -3206,6 +3221,7 @@ Future<void> _sequence(
       );
     } catch (e) {
       failure = e;
+      debugPrint(s.troubleNote());
       rethrow;
     } finally {
       // The settle helper reports stuck work after 20 s and a delete retries for

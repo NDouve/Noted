@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
@@ -1566,6 +1567,31 @@ void main() {
         planted,
         reason: 'byte-identical',
       );
+    });
+
+    test('a refused keep says why in the log', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      final disk = readPage(w.pageFile(id).readAsStringSync());
+      await RecoveryStore(w.rec).write(
+        folder: w.pages.path,
+        page: disk.withMeta(disk.meta.withTitle('from a backup')),
+        baseText: writePage(disk),
+        time: DateTime.now(),
+      );
+      await nb.refreshRecoveryIndexForTest();
+      w.storeFor(w.pages).failWith = accessDenied();
+      final log = <String>[];
+      final print = debugPrint;
+      debugPrint = (m, {wrapWidth}) => log.add(m ?? '');
+      try {
+        await nb.flush();
+      } finally {
+        debugPrint = print;
+      }
+      expect(nb.trouble.kind, TroubleKind.recoveryFailing);
+      expect(log.join('\n'), contains('changes for this page that this window did not write'));
+      expect(log.join('\n'), isNot(contains('from a backup')), reason: 'no page content in the log');
     });
 
     test('a file added to the slot from outside is not replaced even if the index does not list it', () async {

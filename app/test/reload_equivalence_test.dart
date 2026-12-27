@@ -1186,7 +1186,18 @@ class _Run {
     final pages = [
       for (final e in model.entries) '${_short(e.key)} ${e.value.loc} parent ${e.value.parent == null ? '-' : _short(e.value.parent!)}',
     ];
-    return '--- trace of seed $seed ---\n${trace.join('\n')}\n--- model ---\n${pages.join('\n')}';
+    return '--- trace of seed $seed ---\n${trace.join('\n')}\n--- model ---\n${pages.join('\n')}\n${_troubleNote()}';
+  }
+
+  /// The save trouble the notebooks of this run show, and why the last refused
+  /// keep for recovery of each was refused.
+  String _troubleNote() {
+    String of(Notebook n) {
+      final t = n.trouble, why = n.lastKeepRefusalForTest;
+      return '${t.kind.name}${t.reason.isEmpty ? '' : ' (${t.reason})'}, last refused keep: ${why ?? 'none'}';
+    }
+
+    return '--- save trouble ---\n${[for (final n in {nb, ..._spare}) of(n)].join('\n')}';
   }
 
   Future<void> _step(int n) async {
@@ -5367,7 +5378,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     final where = 'seed $seed, $when';
     await nb.discoveryIdle; // the pass at launch, and the binders it found
     await nb.flush(); // a merged-in change is saved once more, harmlessly
-    String describe() => '\n--- trace of seed $seed ---\n${trace.join('\n')}\n';
+    String describe() => '\n--- trace of seed $seed ---\n${trace.join('\n')}\n${_troubleNote()}\n';
     try {
       await _awaitRecoverySettled(where);
       await _verifyDisk(where);

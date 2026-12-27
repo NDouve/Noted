@@ -2689,6 +2689,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   int get landedTextCount => _landedText.length;
 
+  /// Test seam: why the last refused keep for recovery was refused, or null.
+  @visibleForTesting
+  String? lastKeepRefusalForTest;
+
   /// Test seam: [_editsIn].
   @visibleForTesting
   static bool editsInForTest(NotedPage eb, NotedPage ep, NotedPage nb) => _editsIn(eb, ep, nb);
@@ -17859,13 +17863,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     RecoveryAiOrigin? ai,
   }) async {
     final rec = _recovery;
+    // A refusal says why in the log too: the keep that follows it may hide it.
+    KeepOutcome logged(KeepOutcome o) {
+      if (o.kind == KeepKind.refused) {
+        lastKeepRefusalForTest = o.why;
+        debugPrint('Keeping page ${page.id} for recovery was refused: ${o.why}');
+      }
+      return o;
+    }
+
     if (rec == null) {
-      return const KeepOutcome(KeepKind.refused, why: 'Noted has no recovery folder');
+      return logged(const KeepOutcome(KeepKind.refused, why: 'Noted has no recovery folder'));
     }
     if (session != null && seq < session.floor) return KeepOutcome.discarded;
     if (session != null && seq <= session.newestWritten) return KeepOutcome.dropped;
     final problem = _lockProblem();
-    if (problem != null) return KeepOutcome(KeepKind.refused, why: problem);
+    if (problem != null) return logged(KeepOutcome(KeepKind.refused, why: problem));
     // [snapshotBase]: the file text known when [page] was taken (null text: no
     // file was known), which a later [_known] may have moved past. A captured
     // base is used as it is, null included: an entry with no base is replayed as
@@ -17881,7 +17894,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (baseText == null && snapshotBase == null && !exactBase && b != null && session != null) baseText = writePage(b);
     final folder = _normalizePath(st.directory.path);
     try {
-      return await rec.transaction((tx) async {
+      return logged(await rec.transaction((tx) async {
         if (_relist) {
           _relist = false;
           await tx.list();
@@ -17901,9 +17914,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         if (session != null) return _keepAsSession(rec, tx, folder, page, baseText, session, seq, entries);
         return _keepAsClosed(rec, tx, folder, page, baseText, base, entries);
-      });
+      }));
     } on RecoveryRefused catch (e) {
-      return KeepOutcome(KeepKind.refused, why: e.why);
+      return logged(KeepOutcome(KeepKind.refused, why: e.why));
     } on Object catch (e) {
       debugPrint('Keeping page ${page.id} for recovery failed: $e');
       return KeepOutcome(KeepKind.failed, cause: e, why: e is RecoveryTimeout ? e.toString() : null);
