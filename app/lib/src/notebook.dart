@@ -4844,7 +4844,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Removes the temps of [d] (T), keeping those that must stay in the list.
   // Returns the paths a delete kept a copy under (a newer file took the temp's
   // path); the caller lists the folder's copies again when there are any.
+  // They are files only this change wrote: when its check lapsed they go under
+  // one taken now, if Noted may still write in the folder. In a registered folder
+  // that was released they stay: a delete there would be uncoordinated (0190).
   Future<List<String>> _removeTemps(BinderStore store, String key, BinderDelta d, {Map<String, int>? appliedAt}) async {
+    if (!(d.expect?.holds() ?? true) && _mayTouch(store.directory.path) && !_pullOnly(store.directory.path)) {
+      final fresh = _checkedDelta(d, store.directory.path);
+      if (fresh.expect!.coordinated || !d.expect!.coordinated) d = fresh;
+    }
     final before = [for (final t in d.temps) t.path];
     final keptPaths = <String>[];
     final stayed = await store.removeTemps(d, currentId: () => _binderIds[key], kept: keptPaths, appliedAt: appliedAt ?? _trackerBinders[store.directory.path]?.appliedAt ?? const {}, clock: () => now().millisecondsSinceEpoch);
@@ -4868,6 +4875,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (list.isEmpty) _ownKeptTemps.remove(key);
   }
 
+  // [d] to write now, with the check of folder [path] taken in the step that
+  // decides to (0190). Each try takes its own; the temps are shared with [d].
+  static BinderDelta _checkedDelta(BinderDelta d, String path) => BinderDelta(
+    binderId: d.binderId,
+    apply: d.apply,
+    kind: d.kind,
+    field: d.field,
+    temps: d.temps,
+    expect: captureCoordinationCheck([path]),
+  )..filedProposalIds.addAll(d.filedProposalIds);
+
   // Writes one queued setting (N2, N3). Runs on the save chain.
   Future<void> _landSetting(BinderSection s, BinderSetting c) async {
     final path = s.path;
@@ -4879,11 +4897,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       String? why;
       BinderUpdated? done;
       var kept = const <String>[];
+      var delta = c.delta;
       // U0: nothing in here awaits the save chain, a flush, or a state change.
       if (_disposed || !identical(_binders[path], s) || !s.available || _isLocked(path) || !s.pending.contains(c)) {
         why = 'The binder changed before it could be written.';
       } else {
-        final r = await store.update(c.delta);
+        delta = _checkedDelta(delta, path);
+        final r = await store.update(delta);
         kept = r.kept;
         switch (r) {
           case BinderUpdated():
@@ -4913,7 +4933,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _notices.add("Binder ${s.title}: the change wasn't saved. $why");
         reconcile = true;
       }
-      kept = [...kept, ...await _removeTemps(store, key, c.delta)];
+      kept = [...kept, ...await _removeTemps(store, key, delta)];
       if (kept.isNotEmpty || s.copies.isNotEmpty) await _listCopiesLocked(s, store);
     });
     if (reconcile && !_disposed) _spawnOutside(() => unawaited(checkBinderFile(store.file.path, force: true)));
@@ -11840,7 +11860,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           stop = true;
           return;
         }
-        final r = await store.update(c.delta);
+        final delta = _checkedDelta(c.delta, path);
+        final r = await store.update(delta);
         if (_disposed) return;
         switch (r) {
           case BinderUpdated():
@@ -11858,13 +11879,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             _coverDelay.remove(key);
             _coverHalted.remove(key);
             notifyListeners();
-            extraKept = await _removeTemps(store, key, c.delta);
+            extraKept = await _removeTemps(store, key, delta);
           case BinderRefused():
-            c.stuck = true;
-            stop = true;
-            refused = true;
-            _keepTemps(key, c.delta.temps);
-            if (r.kind == BinderRefusal.keepsChanging) halted = true;
+            if (_coverPending[key]?.contains(c) ?? false) {
+              c.stuck = true;
+              stop = true;
+              refused = true;
+              _keepTemps(key, c.delta.temps);
+              if (r.kind == BinderRefusal.keepsChanging) halted = true;
+            } else {
+              // Discarded meanwhile, or gone with its binder: no try uses its temps.
+              extraKept = await _removeTemps(store, key, delta);
+            }
             if (r.kind != BinderRefusal.inUse &&
                 r.kind != BinderRefusal.keepsChanging &&
                 r.kind != BinderRefusal.readOnly &&

@@ -812,6 +812,7 @@ extension NotebookSteward on Notebook {
       binderId: id,
       apply: apply,
       kind: BinderDeltaKind.setting,
+      expect: captureCoordinationCheck([path]),
     );
     Object? outcome;
     await _lockRunUngated(Directory(path), () async {

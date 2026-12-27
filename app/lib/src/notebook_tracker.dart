@@ -878,7 +878,7 @@ extension NotebookTracker on Notebook {
     if (id == null || !s.available || _isLocked(path) || _pullOnly(path)) {
       return const BinderRefused(BinderRefusal.inUse, "The binder file can't be written now.");
     }
-    final delta = BinderDelta(binderId: id, apply: apply, kind: BinderDeltaKind.setting, expect: expect);
+    final delta = BinderDelta(binderId: id, apply: apply, kind: BinderDeltaKind.setting, expect: expect ?? captureCoordinationCheck([path]));
     late BinderUpdate result;
     var changed = false;
     final binderFile = '$path${Platform.pathSeparator}$binderFileName';

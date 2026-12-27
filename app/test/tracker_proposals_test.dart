@@ -22,6 +22,7 @@ import 'support/binder_seams.dart';
 import 'support/counting_io.dart';
 import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
+import 'support/scripted_coordinator.dart';
 import 'support/trouble_world.dart' show FailStore, until;
 
 const _idea = {'op': 'addItem', 'title': 'Idea', 'type': 'feature', 'priority': 'p2', 'parent': 'inbox'};
@@ -434,6 +435,29 @@ void main() {
       expect(savedBinder().trackerProposals.single.isRejected, isFalse);
       expect(tempsIn(binderPath), isEmpty, reason: 'N-4: a refused Reject leaves no temp');
     });
+
+    // 2026-12-18-codex-discovery R-8.
+    for (final anew in [false, true]) {
+      test('Reject is refused as busy, the file not replaced, when the binder\'s folder is ${anew ? 'registered anew' : 'released'} while it is written', () async {
+        final id = idOf(await propose(code, page, box, [_idea]));
+        await nb.refreshTrackerProposals(binderPath);
+        registerScripted(root, ScriptedCoordinator());
+        final before = File('$binderPath/$binderFileName').readAsStringSync();
+        final started = seams.updates;
+        final held = seams.holdNext();
+        final refused = expectLater(
+          nb.rejectTrackerProposal(binderPath, id),
+          throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('busy'))),
+        );
+        await until(() => seams.updates > started);
+        unregisterCoordinator(root.resolveSymbolicLinksSync());
+        if (anew) registerScripted(root, ScriptedCoordinator());
+        held.complete();
+        await refused;
+        expect(File('$binderPath/$binderFileName').readAsStringSync(), before, reason: 'replaced with no coordination');
+        expect(tempsIn(binderPath), hasLength(anew ? 0 : 1), reason: 'deleted only under coordination');
+      });
+    }
 
     test('approve here and reject there: approved first, the box says applied; rejected first, Approve is refused', () async {
       final a = idOf(await propose(code, page, box, [_idea]));
