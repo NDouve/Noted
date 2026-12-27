@@ -150,6 +150,20 @@ void main() {
     });
   });
 
+  test('a box encrypted elsewhere, after a write over a file older than another box: that box stays', () async {
+    final first = d.box;
+    d.box = d.nb.current!.createBoxAt(const Bounds(400, 10, 0, 0)).id;
+    await d.save('ADDED');
+    await d.leave();
+    await d.arrives(old);
+    await d.nb.rename(d.page, 'Title');
+    await d.settle();
+    expect(d.texts(), ['(no box)'], reason: 'control');
+    await d.arrives(await encryptedIn(d.file.readAsStringSync(), first));
+    await d.pass(_minute * 2);
+    expect(d.texts().first, 'ADDED');
+  });
+
   group('a box encrypted elsewhere, in a place that can not be written here:', () {
     late String b, file;
     late File at;
@@ -243,9 +257,14 @@ void main() {
         await d.nb.filesChanged([d.file.path.replaceAll(d.page, other)]);
         await d.nb.checkFolders();
         expect(gate.isCompleted, isFalse);
-        // Nor does the next look, after the limit.
-        await d.time.pass(_second * 2, () => realIoPause(1));
-        await untilTrue(() => !(d.nb.inFlightForTest ?? '').split('; ').contains('older versions'), 'the look');
+        // Nor does the look itself after its limit, nor the one asked for meanwhile.
+        bool looks() => (d.nb.inFlightForTest ?? '').contains(RegExp(r'older versions (x\d+ )?running'));
+        expect(looks(), isTrue, reason: 'control');
+        for (var i = 0; looks() && i < 100; i++) {
+          await d.time.pass(_second * 2, () => realIoPause(5));
+          await realIoPause(5);
+        }
+        expect(looks(), isFalse);
         await d.nb.coverHidden().timeout(_second * 10);
         gate.complete();
         log.holdRead = null;

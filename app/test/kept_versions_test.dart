@@ -13,6 +13,7 @@ import 'package:noted/src/kept_versions.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/counting_io.dart';
+import 'support/real_io.dart';
 import 'support/same_path.dart';
 
 const _day = 24 * 60 * 60 * 1000;
@@ -349,6 +350,33 @@ void main() {
       expect((await lineOf('p')).newest, isNull);
       expect(files(), isEmpty);
     }
+  });
+
+  test('a page is read while the store waits for the file of another one', () async {
+    await store.start();
+    save('a', id: 'q');
+    save('b', id: 'q');
+    clock += 20 * _day;
+    save('c', id: 'q');
+    clock += 9 * _day + _day ~/ 2;
+    save('one');
+    await store.flush();
+    final q = files().singleWhere((f) => f.readAsStringSync().contains('"id":"q"'));
+    store.dispose();
+    clock += _day * 3 ~/ 4;
+    store = open();
+    final gate = Completer<void>();
+    final log = IoLog()..holdRead = (path) => samePath(path, q.path) ? gate.future : Future.value();
+    await countingIo(log, () async {
+      final listed = store.start();
+      var done = false;
+      unawaited(listed.then((_) => done = true));
+      await realIoUntil(() => log.ops.any((o) => o.kind == 'read' && samePath(o.path, q.path)), 'the read of q');
+      expect((await lineOf('p')).newest, isNotNull);
+      expect(done, isFalse, reason: 'control: q is written again without what is too old');
+      gate.complete();
+      await listed;
+    });
   });
 
   test('a change that fails: nothing is known, on disk neither', () async {
