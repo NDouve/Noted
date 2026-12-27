@@ -22964,27 +22964,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_disposed) return false;
     final c = _current;
     if (c == null || c.page.id != openId) return true;
-    // An open draft goes in the page first, so it is kept with the edits.
-    c.commitOpenEditors();
-    final known = _known[key];
-    final text = pageFileText(c.page, known);
-    // Already blocked: the page is read-only, so its entry is still current.
-    // (A pull-only page has no edits to keep.)
-    if (_diskBlockId != openId && text != known && !_pullOnly(loc)) {
-      final st = _storeOf(loc);
+    await _untilCovered(c, () async {
+      final known = _known[key];
+      final page = c.page;
+      // Already blocked: the page is read-only, so its entry is still current.
+      // (A pull-only page has no edits to keep.)
+      if (_diskBlockId == openId || pageFileText(page, known) == known || _pullOnly(loc)) return;
       final s = _session;
-      final keep = _blockKeep = await _keepForRecovery(loc, st, c.page, session: s, seq: s?.seq ?? 0);
+      final keep = _blockKeep = await _keepForRecovery(loc, _storeOf(loc), page, session: s, seq: s?.seq ?? 0);
       // A recovery write that failed is the loud state, so leaving asks.
       if (s != null && identical(s, _session) && !keep.safe) {
-        _troubleFrom(s, c.page, keep, reason: why == _downloadingWhy ? 'the page file is still downloading' : "its file couldn't be read", folderGone: false);
+        _troubleFrom(s, page, keep, reason: why == _downloadingWhy ? 'the page file is still downloading' : "its file couldn't be read", folderGone: false);
       }
-    }
+    });
     if (_disposed) return true;
     if (_current?.page.id != openId) return true;
-    // A draft opened while that was kept is kept as well.
-    final before = c.page;
-    c.commitOpenEditors();
-    if (!identical(c.page, before)) return _blockOpen(loc, key, why, openId);
     _diskBlockId = openId;
     _diskBlockWhy = why;
     final kept = _blockKeep?.safe ?? true;
@@ -23000,6 +22994,39 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               'Use Save a copy elsewhere or Copy page text.';
     _syncReadOnly();
     return true;
+  }
+
+  // How often [_untilCovered] keeps a page that goes on changing before it
+  // makes the page read-only.
+  static const int _coverRounds = 5;
+
+  // Runs [keep], which saves the open page [c] or puts it in recovery, until
+  // nothing was edited while it ran: the page as it is now is the one it had.
+  // Open drafts go in the page first. The last round has the page read-only, so
+  // this ends. The caller then locks the page with no await in between, or
+  // calls [_syncReadOnly].
+  Future<void> _untilCovered(CanvasController c, Future<void> Function() keep) async {
+    for (var round = 1; ; round++) {
+      c.commitOpenEditors();
+      final last = round == _coverRounds;
+      if (last) {
+        _leaving++;
+        _syncReadOnly();
+      }
+      try {
+        final page = c.page, session = _session, seq = session?.seq;
+        await keep();
+        if (last || _disposed || !identical(_current, c)) return;
+        // A draft opened meanwhile is kept as well.
+        c.commitOpenEditors();
+        if (identical(c.page, page) && identical(_session, session) && session?.seq == seq) return;
+      } finally {
+        if (last) {
+          _leaving--;
+          if (!_disposed && !identical(_current, c)) _syncReadOnly();
+        }
+      }
+    }
   }
 
   // Whether [key] is the file of the page on screen.
@@ -25680,21 +25707,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return false;
   }
 
-  // Puts the open drafts in the open page if the page is in [loc], or was when
-  // that went away. Called before [loc] locks: a draft that goes in the page
-  // only as it turns read-only is not saved, nor kept in recovery.
-  void _commitDraftsAt(String loc) {
+  // Saves what is unsaved, or puts it in recovery, before [loc] locks. If the
+  // open page is in [loc], or was when that went away, its open drafts go with
+  // it, and so does what is edited meanwhile: what goes in the page only as it
+  // turns read-only is not saved, nor kept in recovery.
+  Future<void> _flushAt(String loc) async {
     final c = _current;
-    if (c != null && (_loc[c.page.id] ?? _orphanLoc) == loc) c.commitOpenEditors();
+    if (c == null || (_loc[c.page.id] ?? _orphanLoc) != loc) return flush();
+    await _untilCovered(c, flush);
   }
 
   Future<void> _folderGone(String loc) async {
     // Pending edits of the open page are written first if that is still
     // possible; if not, they stay in the page on screen.
-    _commitDraftsAt(loc);
-    await flush();
+    await _flushAt(loc);
     if (_disposed) return;
-    _commitDraftsAt(loc); // one opened meanwhile
     final ids = [for (final e in _loc.entries) if (e.value == loc) e.key];
     if (ids.contains(currentId)) {
       _orphanLoc = loc;
@@ -25729,13 +25756,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// watcher stops and nothing is written until the folder is back.
   Future<void> _binderGone(BinderSection section) async {
     final path = section.path;
-    if (identical(_binders[path], section)) _commitDraftsAt(path);
-    await flush();
-    if (_disposed || _binders[path] != section || section.missing) return;
-    // A pull-only binder is also "gone" when only its binder file is (G6).
+    await (identical(_binders[path], section) ? _flushAt(path) : flush());
+    if (_disposed) return;
+    if (_binders[path] != section || section.missing) return _syncReadOnly();
+    // A pull-only binder is also "gone" when only its binder file is (G6). (Its
+    // pages take no edits, so none is made during this wait.)
     final fileOnly = _pullOnly(path) && await Directory(path).exists();
-    if (_disposed || _binders[path] != section || section.missing) return;
-    _commitDraftsAt(path); // one opened meanwhile
+    if (_disposed) return;
+    if (_binders[path] != section || section.missing) return _syncReadOnly();
     // What the open cover has typed is taken before anything changes (D2).
     if (_coverTypingPath == path) _takeCoverTyping();
     section

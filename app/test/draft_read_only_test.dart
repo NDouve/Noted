@@ -47,16 +47,17 @@ void main() {
     File binderFile() => File('${folder.path}$sep$binderFileName');
     File pageFile() => File('${folder.path}$sep$page.canvas');
 
-    // A draft of [text] in the first row of the open page's sheet box.
-    void draft(String text, {int column = 0}) {
+    // Types [text] in the first row of the open page's sheet box.
+    void write(String text, {int column = 0}) {
       final c = nb.current!;
-      openDraft(c, () {
-        final data = const SheetCodec().decode((c.page.node(box)! as BoxRecord).data!.decode(), 1);
-        if (SheetCommands(data).commitText(CellAddress(0, 0, column), text) case SheetChanged(:final data, :final undo)) {
-          c.editBox(box, data, undo: undo);
-        }
-      });
+      final data = const SheetCodec().decode((c.page.node(box)! as BoxRecord).data!.decode(), 1);
+      if (SheetCommands(data).commitText(CellAddress(0, 0, column), text) case SheetChanged(:final data, :final undo)) {
+        c.editBox(box, data, undo: undo);
+      }
     }
+
+    // The same, as a draft.
+    void draft(String text, {int column = 0}) => openDraft(nb.current!, () => write(text, column: column));
 
     setUp(() async {
       root = await Directory.systemTemp.createTemp('noted_draft_read_only');
@@ -174,6 +175,34 @@ void main() {
         await nb.createPage();
         expect((keptWith('typed'), keptWith('later')), (1, 1));
       });
+
+      test('$how, with an edit made while the first is kept: both are in recovery', () async {
+        final gate = Completer<void>();
+        final held = nb.recoveryStoreForTest!.transaction((_) => gate.future);
+        final locking = lock(how);
+        await realIoUntil(() => !nb.current!.hasOpenEditorCommits, 'the first draft to be committed');
+        write('later', column: 1);
+        gate.complete();
+        await held;
+        await locking;
+        expect((nb.current!.readOnly, holds(nb.current!.page, 'later')), (true, true));
+        expect((keptWith('typed'), keptWith('later')), (1, 1), reason: 'before the page is left');
+        await nb.createPage();
+        expect((keptWith('typed'), keptWith('later')), (1, 1));
+      });
+
+      test('$how, with something new at each commit: it locks, and what the page holds is in recovery', () async {
+        var times = 0;
+        nb.current!.addEditorCommit(() {
+          // A lock that never comes fails here and doesn't hang.
+          if (times < 100) write('typed ${++times}');
+        });
+        await lock(how);
+        expect(nb.current!.readOnly, isTrue);
+        expect(times, lessThan(100));
+        expect(holds(nb.current!.page, 'typed $times'), isTrue);
+        expect(keptWith('typed $times'), 1);
+      });
     }
 
     test('folder goes away, then another binder holds it: nothing is written there', () async {
@@ -251,6 +280,7 @@ void main() {
     await held;
     await checking;
     expect((c.readOnly, boxCount(c.page)), (true, 2));
+    expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [2]);
     expect(nb.tree[c.page.id], isNull);
     await nb.flush();
     expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [2]);
