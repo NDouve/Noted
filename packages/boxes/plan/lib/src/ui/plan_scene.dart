@@ -168,14 +168,17 @@ final class PlanScene {
 
   late final PlanIndex index;
 
-  late final PlanIndex _faceIndex = PlanIndex([for (final face in data.analysis.faces) _around(face.points)!]);
+  /// The closed rooms that show: none while the walls around them are hidden.
+  late final List<PlanFace> faces = data.layer(PlanLayer.structure).visible ? data.analysis.faces : const [];
 
-  /// The smallest closed room around [point].
+  late final PlanIndex _faceIndex = PlanIndex([for (final face in faces) _around(face.points)!]);
+
+  /// The smallest closed room around [point], of the ones that show.
   PlanFace? faceAt(PlanPoint point) {
     PlanFace? smallest;
     var least = double.infinity;
     _faceIndex.any(Rect.fromLTRB(point.x, point.y, point.x, point.y), (entry) {
-      final face = data.analysis.faces[entry];
+      final face = faces[entry];
       if (!face.contains(point)) return false;
       // One is inside the other then, so its rectangle is too.
       final bounds = _around(face.points)!, size = bounds.width * bounds.height;

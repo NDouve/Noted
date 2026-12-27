@@ -12,6 +12,8 @@ import 'package:noted_box_plan/src/ui/plan_hits.dart';
 import 'package:noted_box_plan/src/ui/plan_index.dart';
 import 'package:noted_box_plan/src/ui/plan_frame.dart' show PlanTexts;
 import 'package:noted_box_plan/src/ui/plan_overlay.dart';
+import 'package:noted_box_plan/src/ui/plan_scene.dart';
+import 'package:noted_box_plan/src/ui/plan_summary.dart' show layerOf;
 import 'package:noted_core/noted_core.dart' show BoxRecord, BoxSeal;
 
 import 'plan_rig.dart';
@@ -1338,6 +1340,136 @@ void main() {
       PlanHits.measured = 0;
       rig.hover(4, 3);
       expect(PlanHits.measured, PlanHits.most);
+    });
+  });
+
+  group('A hidden layer', () {
+    PlanData hidden(PlanLayer layer) => planOf(
+      walls: rectangle(1, 1, 4, 3),
+      openings: [door('d', 's', 0.5, 0.9)],
+      rooms: [
+        room('r', 'Pantry', ['s', 'e', 'n', 'w'], 3, 2.5),
+      ],
+      symbols: [
+        for (final (index, layer) in PlanLayer.values.skip(1).indexed) symbol(layer.name, 'chair', layer.name, 2, 1.5 + index / 2),
+        for (final (index, layer) in PlanLayer.values.skip(1).indexed)
+          symbol('odd-${layer.name}', 'later', layer.name, 4, 1.5 + index / 2),
+      ],
+      pins: [pin('p', 3, 3.5)],
+      more: {
+        'layers': {
+          layer.name: {'visible': false},
+        },
+      },
+    );
+
+    test('has no room to point at, measure, reach with Tab or name', () {
+      final rig = PlanRig(hidden(PlanLayer.structure))..plan.setTool(PlanTool.room);
+      rig.said.clear();
+      rig.hover(3, 2.5);
+      expect(rig.input.preview, isNull);
+      expect(rig.key(LogicalKeyboardKey.tab), KeyEventResult.ignored, reason: 'on to the next control');
+      expect(rig.input.preview, isNull);
+      rig.key(LogicalKeyboardKey.arrowRight);
+      expect(rig.input.preview, isNull);
+      expect(rig.said, isEmpty);
+      rig.key(LogicalKeyboardKey.enter);
+      expect(rig.plan.text, isNull);
+      expect(rig.plan.notice!.text, 'The structure layer is hidden.');
+    });
+
+    for (final layer in PlanLayer.values) {
+      test('gives no tool anything of ${layer.name}', () {
+        final data = hidden(layer), rig = PlanRig(data);
+        bool isHidden(PlanShape? shape) => shape != null && shape.layer == layer;
+        final its = [
+          for (final list in PlanList.values)
+            for (final (index, item) in data.itemsOf(list).indexed)
+              if (layerOf(item, list) == layer)
+                switch (item) {
+                  UsableItem(:final id) => (id, null),
+                  UnusableItem() => (null, (list: list, index: index)),
+                },
+        ];
+        expect(its, isNotEmpty);
+        expect(rig.plan.scene.shapes.where(isHidden), isEmpty, reason: 'drawn');
+
+        // Select: under the pointer, in a marquee, with Tab, all, and the list.
+        for (var x = 0.5; x <= 5.5; x += 0.25) {
+          for (var y = 0.5; y <= 4.5; y += 0.25) {
+            rig.hover(x, y);
+            expect(isHidden(rig.input.hovered), isFalse);
+          }
+        }
+        void expectNone(String how) {
+          final marks = rig.plan.selection;
+          for (final (id, place) in its) {
+            expect(id != null && marks.selected.contains(id) || marks.places.contains(place), isFalse, reason: how);
+          }
+        }
+
+        rig.drag((0.2, 0.2), (5.8, 4.8));
+        expect(rig.plan.selection.isEmpty, isFalse);
+        expectNone('a marquee');
+        rig.plan
+          ..clearSelection()
+          ..selectAll();
+        expectNone('all');
+        rig.plan.clearSelection();
+        while (rig.plan.selectNext()) {
+          expectNone('Tab');
+        }
+        for (final (id, place) in its) {
+          expect(rig.plan.pick(id: id, place: place), isFalse);
+          expect(rig.plan.notice!.text, 'The ${layer.name} layer is hidden.');
+        }
+        expectNone('the list');
+
+        if (layer != PlanLayer.structure) return;
+        // What the other tools take from it: a wall, or a point on one.
+        for (final tool in [PlanTool.door, PlanTool.window, PlanTool.wall, PlanTool.measure, PlanTool.symbol, PlanTool.pin]) {
+          rig.plan.setTool(tool);
+          rig.hover(1.01, 1.01);
+          switch (rig.input.preview) {
+            case SpotPreview(:final at) || SymbolPreview(:final at) || PinPreview(:final at):
+              expect((at.kind, at.wall), (PlanSnapKind.grid, null), reason: tool.name);
+            case final preview:
+              expect(preview, isNull);
+              expect(tool.opening, isNotNull);
+          }
+        }
+      });
+
+      test('that is ${layer.name} takes its items out of the selection', () {
+        final data = hidden(layer);
+        final rig = PlanRig(data);
+        expect(rig.plan.setLayer(layer, visible: true), isTrue);
+        final its = [
+          for (final shape in rig.plan.scene.shapes)
+            if (shape.layer == layer) shape,
+        ];
+        rig.plan.selectShapes(its);
+        expect(rig.plan.selection.length, its.length);
+        expect(rig.plan.setLayer(layer, visible: false), isTrue);
+        expect(rig.plan.selection.isEmpty, isTrue);
+      });
+    }
+
+    test('that is hidden while a room is picked takes the room along', () {
+      for (final elsewhere in [false, true]) {
+        final rig = PlanRig(planOf(walls: rectangle(1, 1, 4, 3)))..plan.setTool(PlanTool.room);
+        rig.hover(3, 2.5);
+        expect(rig.input.preview, isA<FacePreview>());
+        if (elsewhere) {
+          rig.outside(changed(rig.data, edit(rig.data).setLayer(PlanLayer.structure, visible: false)).data);
+          rig.plan.load(rig.saved);
+        } else {
+          rig.plan.setLayer(PlanLayer.structure, visible: false);
+        }
+        expect(rig.input.preview, isNull);
+        rig.hover(3, 2.5);
+        expect(rig.input.preview, isNull);
+      }
     });
   });
 }

@@ -742,11 +742,19 @@ final class ActivePlan extends ChangeNotifier {
       places: {
         for (final place in _selection.places)
           // A place says which entry it is only while the list is as it was.
-          if (identical(data.itemsOf(place.list), old.itemsOf(place.list)) ||
-              listEquals(data.itemsOf(place.list), old.itemsOf(place.list)))
+          if (_canStay(place) &&
+              (identical(data.itemsOf(place.list), old.itemsOf(place.list)) ||
+                  listEquals(data.itemsOf(place.list), old.itemsOf(place.list))))
             place,
       },
     );
+  }
+
+  bool _canStay(PlanPlace place) {
+    final item = data.itemsOf(place.list).elementAtOrNull(place.index);
+    if (item == null) return false;
+    final layer = layerOf(item, place.list);
+    return layer == null || _isOpen(layer);
   }
 
   // Edits -----------------------------------------------------------------------
@@ -1528,8 +1536,8 @@ final class ActivePlan extends ChangeNotifier {
   }
 
   /// Opens the field for the name of the closed room around [inside], or of the
-  /// one that was [picked] and has that point. A name
-  /// that [assignRoom] has waiting goes on it instead.
+  /// one that was [picked] and has that point. A name that [assignRoom] has
+  /// waiting goes on it instead.
   void nameRoomAt(PlanPoint inside, {PlanFace? picked}) {
     if (!canDrawOn(PlanLayer.structure)) return;
     final face = picked ?? _scene.faceAt(inside), waiting = _assigning;

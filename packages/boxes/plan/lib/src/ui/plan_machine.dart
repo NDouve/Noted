@@ -1280,7 +1280,7 @@ final class PlanMachine extends ChangeNotifier {
       case PlanTool.room:
         final face = _face;
         if (face == null) {
-          plan.refuse(refusalMessage(PlanRefusalReason.notClosed));
+          if (plan.canDrawOn(PlanLayer.structure)) plan.refuse(refusalMessage(PlanRefusalReason.notClosed));
         } else {
           nameFace(face.labelPoint, picked: face);
         }
@@ -1298,7 +1298,7 @@ final class PlanMachine extends ChangeNotifier {
 
   /// Goes to the next closed room, for the Room tool.
   bool nextFace({required bool isBack}) {
-    final faces = plan.data.analysis.faces;
+    final faces = plan.scene.faces;
     if (faces.isEmpty) return false;
     final at = _face == null ? -1 : faces.indexOf(_face!);
     final next = isBack ? (at < 0 ? faces.length : at) - 1 : at + 1;
