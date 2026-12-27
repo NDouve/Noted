@@ -382,7 +382,8 @@ final class PageLine {
         for (final c in m.conflicts)
           if ((inLine != null || isUnstampedEdit(t)) && !c.deleted) c,
       ];
-      return (from: now.node, finish: (r) => _record(r, const [], theirsTime, also: open));
+      // What was recorded only here, since that file, it can't have settled.
+      return (from: bv == mv ? box : now.node, finish: (r) => _record(r, const [], theirsTime, also: open));
     }
     if (inLine != null) {
       final isNow = v.key == now.key;

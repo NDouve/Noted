@@ -1047,6 +1047,18 @@ void main() {
       expect(b.box().rev, 'r6');
     });
 
+    test('made from it, which has another version recorded only here: that stays', () {
+      final file = a.file.replaceNode(a.box().withoutConflicts());
+      final d = Device(file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+      d.page = a.page;
+      d.take(file.replaceNode(d.box().withoutConflicts().withLayoutChange(null, newRev: 'next')));
+      expect(d.box().rev, 'next');
+      expect(texts(d.page), [
+        ['kept'],
+        ['later'],
+      ]);
+    });
+
     test('made from it, or from one not known here: settled there', () {
       final once = keepMine(a.file, 'b'), chosen = boxOf(once);
       final twice = once.replaceNode(edited(chosen, ['kept'], rev: 'again'));
