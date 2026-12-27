@@ -553,7 +553,8 @@ Describe 'the log of a run' {
     try {
       $env:APPDATA = $fakeRealApp
       $env:LOCALAPPDATA = $fakeRealLocal
-      $env:NOTED_IT_LOG_DIR = Join-Path $dir 'logs'
+      # Relative to the current folder, which is not the process's own here.
+      $env:NOTED_IT_LOG_DIR = '../logs'
       Push-Location (Join-Path $dir 'app')
       try { $out = @(Invoke-IntegrationRun @((Join-Path 'integration_test' 'a_test.dart'), (Join-Path 'integration_test' 'c_test.dart')) $false 6>&1) } finally { Pop-Location }
       $text = ($out | ForEach-Object { "$_" }) -join "`n"

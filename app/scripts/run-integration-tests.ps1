@@ -332,6 +332,8 @@ function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
   $made = @()
   $results = @()
   $logDir = Join-Path $(if ($env:NOTED_IT_LOG_DIR) { $env:NOTED_IT_LOG_DIR } else { $tmp }) ('noted_it_log_{0}_{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N').Substring(0, 8))
+  # The log writer takes a relative path from the process's folder, not from this one.
+  $logDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($logDir)
   New-Item -ItemType Directory -Force $logDir | Out-Null
   Write-Host "Logs: $logDir"
   $encoding = $null
