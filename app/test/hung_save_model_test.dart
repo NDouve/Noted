@@ -21,6 +21,13 @@ import 'support/trouble_world.dart';
 /// How the stopped save ends.
 enum End { returns, fails, killed, changedElsewhere }
 
+// Which deletes or marks are refused: after so many that work, so many in a row.
+// The rest of them: --dart-define=HUNG_ALL=true (about half an hour).
+const _all = bool.fromEnvironment('HUNG_ALL');
+const _refusals = _all
+    ? [(0, 1), (0, 2), (0, 3), (0, 6), (1, 1), (1, 2), (1, 4), (2, 1), (2, 2), (2, 4), (3, 1), (3, 2), (3, 4), (4, 1), (4, 3), (5, 2), (6, 2)]
+    : [(0, 6), (1, 4)];
+
 typedef Script = ({Stop stop, End end, List<String> steps});
 
 // A page whose saves stop, while the user edits, undoes, leaves, moves or deletes
@@ -375,6 +382,168 @@ void main() {
       expect(r.bad, isEmpty, reason: r.told);
     }), skip: '0128 keeps the replaced version, which is merged back: parked with the maintainer as a question about 0128');
   });
+
+  // Two entries are kept: the page that a save may have put in place, and over it what
+  // was done since. While they are let go, some of their deletes, their marks or both are
+  // refused ([refusals]), and Noted can end between any two steps. Each state of the
+  // disk on the way is started from: what is wrong then.
+  Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> since, String then, String refused, (int, int) refusals) async {
+    var nb = await start();
+    final id = nb.currentId!, page = w.pageFile(id);
+    nb.current!.insertBox(box('word 99.', 9900));
+    await over(nb.flush());
+    final other = await over(nb.createPage());
+    await over(nb.open(id));
+    store.stopAt(nb, stop);
+    debugAfterMoveAside = (_) => store.pause(Stop.publish);
+    nb.syncHook = (point, path) => point == 'check-start' && samePath(path, page.path) ? store.pause(Stop.read) : Future.value();
+    nb.current!.insertBox(box('word 0.'));
+    await forward(nb, const Duration(seconds: 6));
+    for (final s in since) {
+      switch (s) {
+        case 'undo':
+          nb.current!.undo();
+        case 'delete':
+          nb.current!.delete(nb.current!.page.nodes.whereType<BoxRecord>().firstWhere((b) => nameOf(b) == 'word 99.').id);
+        case _:
+          nb.current!.insertBox(box(s, 500));
+      }
+      await forward(nb, const Duration(seconds: 2));
+    }
+    final wants = [live(nb.current!.page)];
+    expect(nb.recoveryStoreForTest!.entriesOfPage(id), hasLength(2), reason: 'set-up');
+
+    Map<String, List<int>> disk() => {
+      for (final f in w.root.listSync(recursive: true).whereType<File>())
+        if (!f.path.endsWith('.lock')) f.path: f.readAsBytesSync(),
+    };
+    String keyOf(Map<String, List<int>> d) => ([for (final e in d.entries) '${e.key} ${contentHash(e.value)}']..sort()).join('\n');
+    void restore(Map<String, List<int>> d) {
+      for (final f in w.root.listSync(recursive: true).whereType<File>()) {
+        if (!d.containsKey(f.path) && !f.path.endsWith('.lock')) f.deleteSync();
+      }
+      d.forEach((path, bytes) => File(path)
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(bytes));
+    }
+
+    // Not what is kept for its files alone, as of an undone box: that has no base.
+    int edits(Notebook nb) => nb.recoveryStoreForTest!.indexEntries.where((e) => e.baseText != null).length;
+    Future<void> gone(Notebook nb) async {
+      for (var i = 0; i < 60; i++) {
+        await clock.forward(const Duration(seconds: 2), () => realIoPause(4));
+        for (var n = 0; nb.inFlightForTest != null; n++) {
+          if (n == 1000) fail('timed out waiting for the work to end: ${nb.inFlightForTest}');
+          await clock.forward(const Duration(milliseconds: 100), () => realIoPause(4));
+          await realIoPause(4);
+        }
+        if (edits(nb) == 0) return;
+      }
+    }
+
+    final states = <String, (String, Map<String, List<int>>)>{};
+    var (work, left) = refusals;
+    void see(String at) {
+      final d = disk();
+      states.putIfAbsent(keyOf(d), () => (at, d));
+    }
+
+    void watch(Notebook nb) {
+      nb.recoveryStoreForTest!.hook = (point) async {
+        see(point);
+        if (left == 0 || refused != 'both' && point != refused || point != 'delete' && point != 'mark-landed') return;
+        if (work-- > 0) return;
+        left--;
+        throw accessDenied();
+      };
+      nb.syncHook = (point, _) async => see(point);
+    }
+
+    if (then == 'killed') {
+      final now = disk();
+      w.crash(nb);
+      store.at = null;
+      debugAfterMoveAside = null;
+      store.returns.future.ignore();
+      store.returns.completeError(const FileSystemException('killed'));
+      await settle(nb, const Duration(seconds: 6));
+      restore(now);
+      w.onMake = watch;
+      nb = await over(start(id));
+      w.onMake = null;
+    } else {
+      watch(nb);
+      if (then.startsWith('typed')) {
+        // What is kept of these takes the place of what was kept before.
+        for (final n in [2, 3]) {
+          nb.current!.insertBox(box('word $n.', 100.0 * n));
+          wants.add(live(nb.current!.page));
+          await clock.forward(const Duration(seconds: 2), () => realIoPause(20));
+        }
+      }
+      if (then.startsWith('left')) await over(nb.open(other).then<void>((_) {}, onError: (Object _) {}));
+      store.at = null;
+      debugAfterMoveAside = null;
+      store.returns.future.ignore();
+      then.endsWith('fails') ? store.returns.completeError(const FileSystemException('the drive is gone')) : store.returns.complete();
+    }
+    await gone(nb);
+    see('the end');
+    w.crash(nb);
+
+    final bad = <String>[];
+    for (final (at, d) in states.values) {
+      restore(d);
+      final next = await over(start(id));
+      await gone(next);
+      if (edits(next) > 0) {
+        // Landed, and let go of once the page is left.
+        await over(next.open(other).then<void>((_) {}, onError: (Object _) {}));
+        await gone(next);
+      }
+      final got = live(readPage(page.readAsStringSync()));
+      // Killed while more is typed: what had been kept by then.
+      final want = at == 'the end' ? wants.last : wants.firstWhere((x) => x.length == got.length && x.containsAll(got), orElse: () => wants.last);
+      final why = [
+        if (want.difference(got).isNotEmpty) 'missing ${want.difference(got)}',
+        if (got.difference(want).isNotEmpty) 'came back ${got.difference(want)}',
+        if (page.readAsStringSync().contains('"conflicts"')) 'a version nobody made',
+        if (edits(next) > 0) '${edits(next)} still kept',
+        if (w.pages.listSync().where((f) => f.path.contains(id) && f.path.endsWith('.canvas')).length != 1) 'a copy',
+      ];
+      if (why.isNotEmpty) bad.add('killed at $at with ${d.keys.where((p) => p.endsWith('.entry')).length} kept: ${why.join(', ')}');
+      w.crash(next);
+    }
+    return (bad: bad, states: states.length);
+  }
+
+  for (final then in ['killed', 'returns', 'fails', 'left, returns', 'left, fails', 'typed, returns', 'typed, fails']) {
+    for (final refused in ['both', 'delete', 'mark-landed']) {
+      test('two entries, then $then, $refused refused, and an end at any step', () => clock.run(() async {
+        final wrong = <String>[];
+        var states = 0;
+        for (final stop in [Stop.write, Stop.publish, Stop.check]) {
+          if (stop == Stop.check && (then == 'killed' || then.endsWith('fails'))) continue; // the weaker group
+          for (final since in [['undo'], if (_all) ['delete'], ['undo', 'delete', 'word 1.']]) {
+            for (final refusals in _refusals) {
+              final r = await killedAnywhere(stop, since, then, refused, refusals);
+              states += r.states;
+              for (final b in r.bad) {
+                wrong.add('${stop.name}, $since, refused $refusals: $b');
+              }
+              await clock.run(w.dispose);
+              w = TroubleWorld();
+              await w.init();
+              store = StopStore(w.pages);
+              w.stores[w.pages.path] = store;
+            }
+          }
+        }
+        expect(states, greaterThan(20), reason: 'set-up');
+        expect(wrong, isEmpty);
+      }), timeout: const Timeout(Duration(minutes: 9)));
+    }
+  }
 
   const from = int.fromEnvironment('HUNG_FROM', defaultValue: 1), to = int.fromEnvironment('HUNG_TO', defaultValue: 41);
   // Always: a delete that is refused behind a hung save brought a removed box back.
