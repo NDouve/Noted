@@ -1035,15 +1035,31 @@ void main() {
       expect(writePage(b.page), writePage(a.file));
     });
 
+    test('the same text made from the newest one, over an older file: taken, and it ends', () {
+      final v0 = para(['0'], rev: 'v0');
+      final b = Device(pageOf([v0]), name: 'B')..save();
+      final r3 = v0.withLayoutChange(v0.rawLayout, newRev: 'r3'), r6 = r3.withLayoutChange(r3.rawLayout, newRev: 'r6');
+      b.put(r3);
+      b.save();
+      b.take(pageOf([v0]));
+      expect(b.box().rev, 'r3', reason: 'control');
+      b.take(pageOf([r6]));
+      expect(b.box().rev, 'r6');
+    });
+
     test('made from it, or from one not known here: settled there', () {
       final once = keepMine(a.file, 'b'), chosen = boxOf(once);
       final twice = once.replaceNode(edited(chosen, ['kept'], rev: 'again'));
-      for (final file in [once, twice]) {
+      // The other version chosen first, then this one, which is one from before.
+      a.save();
+      final before = a.file.replaceNode(edited(older, ['new'], rev: 'n2').withConflicts(a.box().conflicts));
+      final back = pageOf([edited(older, ['new'], rev: 'n3')]);
+      for (final (from, file) in [(a.file, once), (a.file, twice), (before, back)]) {
         final d = Device(a.file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+        d.page = from;
+        d.save();
         d.take(file);
-        expect(texts(d.page), [
-          ['kept'],
-        ]);
+        expect(d.box().conflicts, isEmpty);
       }
     });
   });

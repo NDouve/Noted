@@ -372,6 +372,18 @@ final class PageLine {
     if (box != null && !old && inLine != null && mv == bv && _sameRecords(m, box) && _recorded(box).contains(v.key)) {
       return (from: null, finish: (r) => _record(r, [m, ..._boxesIn(m)], theirsTime, except: v.key, also: m.conflicts));
     }
+    // The newest text here under a revision made from the newest one: taken, whatever
+    // the file was before and also when the line has it as an earlier one, or two
+    // devices would put back each other's revision for ever.
+    if (mv == now.key && v.key != mv && v.hash == now.hash && v.isFrom(now) && now.node != null) {
+      // One the line has was there before, and one by another program is no choice:
+      // neither settles anything recorded here.
+      final open = [
+        for (final c in m.conflicts)
+          if ((inLine != null || isUnstampedEdit(t)) && !c.deleted) c,
+      ];
+      return (from: now.node, finish: (r) => _record(r, const [], theirsTime, also: open));
+    }
     if (inLine != null) {
       final isNow = v.key == now.key;
       final from = _seen.contains(nodeHash(t)) ? t : _placedAs(t, isNow ? now.node : box);
@@ -407,13 +419,21 @@ final class PageLine {
     }
     final ancestors = line.parentsOf(v);
     // The content here under another revision: as the file has it. But made from an
-    // earlier version than the newest one, it settles nothing recorded here.
+    // earlier version than the newest one, it settles nothing recorded here, unless
+    // it is an earlier text chosen again or made from one recorded here: that may
+    // be a choice in this conflict.
     if (sameBoxContent(t, m)) {
       final open = [
         for (final c in m.conflicts)
           if (!c.deleted) c,
       ];
-      if (open.isEmpty || ancestors.isEmpty || ancestors.last.key == now.key) return null;
+      if (open.isEmpty ||
+          ancestors.isEmpty ||
+          ancestors.last.key == now.key ||
+          line.past.any((x) => x.hash == v.hash) ||
+          _boxesIn(m).any((x) => x.rev != null && v.isFromRev(x.rev!))) {
+        return null;
+      }
       return (from: box, finish: (r) => _record(r, const [], theirsTime, also: open));
     }
     final byOther = isUnstampedEdit(t);
