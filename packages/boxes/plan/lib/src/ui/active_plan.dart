@@ -1527,11 +1527,12 @@ final class ActivePlan extends ChangeNotifier {
     return true;
   }
 
-  /// Opens the field for the name of the closed room around [inside]. A name
+  /// Opens the field for the name of the closed room around [inside], or of the
+  /// one that was [picked] and has that point. A name
   /// that [assignRoom] has waiting goes on it instead.
-  void nameRoomAt(PlanPoint inside) {
+  void nameRoomAt(PlanPoint inside, {PlanFace? picked}) {
     if (!canDrawOn(PlanLayer.structure)) return;
-    final face = _scene.faceAt(inside), waiting = _assigning;
+    final face = picked ?? _scene.faceAt(inside), waiting = _assigning;
     if (face == null) return refuse(refusalMessage(PlanRefusalReason.notClosed));
     if (face.ambiguous) return refuse(refusalMessage(PlanRefusalReason.ambiguousFace));
     if (waiting != null) {

@@ -1065,10 +1065,11 @@ final class PlanMachine extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Names the closed room around [inside], or changes its name.
-  void nameFace(PlanPoint inside) {
+  /// Names the closed room around [inside], or changes its name. The one that
+  /// was [picked] can have another room around that point.
+  void nameFace(PlanPoint inside, {PlanFace? picked}) {
     _face = null;
-    plan.nameRoomAt(inside);
+    plan.nameRoomAt(inside, picked: picked);
     notifyListeners();
   }
 
@@ -1281,7 +1282,7 @@ final class PlanMachine extends ChangeNotifier {
         if (face == null) {
           plan.refuse(refusalMessage(PlanRefusalReason.notClosed));
         } else {
-          nameFace(face.labelPoint);
+          nameFace(face.labelPoint, picked: face);
         }
       case PlanTool.symbol:
         _candidate == null ? _step(const PlanPoint(0, 0)) : placeSymbol();

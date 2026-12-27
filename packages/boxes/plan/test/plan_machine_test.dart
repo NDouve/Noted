@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
+import 'package:noted_box_plan/src/model/plan_limits.dart' show refusalMessage;
 import 'package:noted_box_plan/src/ui/plan_hits.dart';
 import 'package:noted_box_plan/src/ui/plan_index.dart';
 import 'package:noted_box_plan/src/ui/plan_frame.dart' show PlanTexts;
@@ -327,6 +328,34 @@ void main() {
       expect(rig.plan.scene.faceAt(const PlanPoint(6, 4))!.ambiguous, isTrue);
       expect(rig.plan.scene.faceAt(const PlanPoint(0, 0)), isNull);
     });
+
+    for (final byTab in [false, true]) {
+      test('Enter takes the room that is picked ${byTab ? 'with Tab' : 'under the pointer'}, not one inside it', () {
+        final rig = PlanRig(
+          planOf(
+            walls: [
+              ...rectangle(1, 0, 6, 6),
+              ...rectangle(3, 2, 2, 2, prefix: 'i'),
+            ],
+          ),
+        )..plan.setTool(PlanTool.room);
+        bool isOuter() => (rig.input.preview! as FacePreview).face.ambiguous;
+        if (byTab) {
+          rig.key(LogicalKeyboardKey.tab);
+          if (!isOuter()) rig.key(LogicalKeyboardKey.tab);
+        } else {
+          rig.hover(2, 1);
+        }
+        expect(isOuter(), isTrue);
+        rig.key(LogicalKeyboardKey.enter);
+        expect(rig.plan.text, isNull);
+        expect(rig.plan.notice!.text, refusalMessage(PlanRefusalReason.ambiguousFace));
+        rig
+          ..hover(4, 3)
+          ..key(LogicalKeyboardKey.enter);
+        expect(rig.plan.text!.target, isA<NewRoomName>(), reason: 'the inner one can be named');
+      });
+    }
 
     test('Tab goes through the rooms, and Enter names one', () {
       final rig = PlanRig(planOf(walls: [...rectangle(1, 1, 2, 2), wall('x', 1, 2, 3, 2)]))
