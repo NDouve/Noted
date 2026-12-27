@@ -128,10 +128,7 @@ class CanvasController extends ChangeNotifier {
     }
     if (setEquals(_disallowed, value)) return;
     var next = value;
-    final stops = {
-      for (final id in _draftBoxes)
-        if (_page.node(id) case BoxRecord(:final typeId) when value.contains(typeId) && !_disallowed.contains(typeId)) id,
-    };
+    final stops = _draftBoxesOf(value.difference(_disallowed));
     if (stops.isNotEmpty) {
       // The box in Focus view, or one with an open editor, stops being
       // editable: what was typed in it goes in the page now, because [commit]
@@ -472,7 +469,8 @@ class CanvasController extends ChangeNotifier {
   }
 
   /// Reports that a box's editor gained or lost keyboard focus. A box that
-  /// loses focus while empty is discarded.
+  /// loses focus while empty is discarded, but not while an editor in it holds
+  /// a draft ([addEditorCommit] with its id): then when the last one ends.
   void setEditing(String id, bool focused) {
     if (_disposed) return;
     if (focused) {
@@ -491,15 +489,31 @@ class CanvasController extends ChangeNotifier {
       _notify();
       return;
     }
-    // What emptied it is a step of its own first, so undo can bring it back.
-    if (_isEmpty(id)) endEditing(id);
-    if (_isEmpty(id)) {
-      final next = _history.discardEmpty(id, _page, modules.codecs, isEmpty: _isEmptyBox);
-      if (_selectedId == id) _selectedId = null;
-      _set(next);
+    // An editor that still holds a draft, or whose session is still open, keeps
+    // the box: it goes when that ends, after the editor recorded its steps.
+    if (_editorCommits.containsValue(id)) {
+      _leftWithDraft.add(id);
+      _notify();
+    } else if (_isEmpty(id)) {
+      _discard(id);
     } else {
       _notify();
     }
+  }
+
+  // Boxes that lost the keyboard while an editor in them held a draft.
+  final Set<String> _leftWithDraft = {};
+
+  void _discard(String id) {
+    final next = _history.discardEmpty(id, _page, modules.codecs, isEmpty: _isEmptyBox);
+    if (_selectedId == id) _selectedId = null;
+    _set(next);
+  }
+
+  // The last draft in [id], a box without the keyboard, ended a frame ago.
+  void _draftsEndedIn(String id) {
+    if (_disposed || _editorCommits.containsValue(id) || !_leftWithDraft.remove(id)) return;
+    if (!_readOnly && _editingId != id && _isEmpty(id)) _discard(id);
   }
 
   /// Saves new content for box [id] through its codec. Returns the updated
@@ -969,6 +983,12 @@ class CanvasController extends ChangeNotifier {
   // The box in Focus view and those with an open editor.
   Set<String> get _draftBoxes => {?_focusViewId, ..._editorCommits.values.nonNulls};
 
+  // The ones of a type in [types].
+  Set<String> _draftBoxesOf(Set<String> types) => {
+    for (final id in _draftBoxes)
+      if (_page.node(id) case BoxRecord(:final typeId) when types.contains(typeId)) id,
+  };
+
   /// Registers [commit] for [commitOpenEditors] (additive Box API member): a
   /// module calls it while one of its inline editors holds a draft that isn't
   /// in the page yet, and [removeEditorCommit] when the draft ends. [commit]
@@ -978,8 +998,9 @@ class CanvasController extends ChangeNotifier {
   /// are sealed as they are made.
   ///
   /// [boxId] is the box the draft is in. With it the draft is also committed
-  /// when an outside change deletes that box ([applyExternal]) or its type is
-  /// disallowed; without it only while that box is in Focus view.
+  /// before an outside change deletes that box or disallows its type
+  /// ([applyExternal], [disallowedTypes]); without it only while that box is
+  /// in Focus view.
   ///
   /// Listeners are told only when this is the first registration (so
   /// [hasOpenEditorCommits] turned true), never for a later one.
@@ -997,7 +1018,12 @@ class CanvasController extends ChangeNotifier {
   /// (skipped if the controller is disposed by then).
   void removeEditorCommit(VoidCallback commit) {
     if (!_editorCommits.containsKey(commit)) return;
-    _editorCommits.remove(commit);
+    final id = _editorCommits.remove(commit);
+    if (id != null && _leftWithDraft.contains(id)) {
+      // Not at once: the editor may still put the draft in the page.
+      SchedulerBinding.instance.addPostFrameCallback((_) => _draftsEndedIn(id));
+      SchedulerBinding.instance.scheduleFrame();
+    }
     if (_editorCommits.isNotEmpty) return;
     SchedulerBinding.instance.addPostFrameCallback((_) => _notify());
     SchedulerBinding.instance.scheduleFrame();
@@ -1062,6 +1088,10 @@ class CanvasController extends ChangeNotifier {
   /// step that replaces or removes the box, so what was typed is the step
   /// below it.
   void endEditing(String id) => _commitEditorsOf({id});
+  /// [commitOpenEditors] for the drafts in boxes of [types] only (host-only,
+  /// not the Box API): the notebook calls it before it merges a page that
+  /// disallows them. Any other draft stays open, as in [applyExternal].
+  void commitOpenEditorsOf(Set<String> types) => _commitEditorsOf(_draftBoxesOf(types));
 
   // The same for the editors of [boxes] only. One that didn't say which box it
   // is in may be in the one in Focus view.
@@ -1532,13 +1562,16 @@ class CanvasController extends ChangeNotifier {
   /// merged page differs from what is on disk and must be written.
   ///
   /// When [page] no longer has a box in which an editor holds a draft
-  /// ([addEditorCommit] with its id, or the box in Focus view), the draft is
-  /// committed first and merged with [page], so the box is kept with what was
-  /// typed and flagged (0020). What a module commits to a box that is gone from
-  /// [page] before the next frame ends is kept the same way ([commit]). A draft
-  /// in a box that [page] has sealed, of another type or at a newer data version
-  /// than its codec reads is committed too, and recorded with it (0051): its
-  /// editor could write nothing after.
+  /// ([addEditorCommit] with its id, or the box in Focus view), or its header
+  /// disallows the type of one, the draft is committed first and merged with
+  /// [page], so the box is kept with what was typed, and flagged when both
+  /// changed it (0020). Nothing decodes a box of that type after it (0166). What a
+  /// module commits to a box that is gone from [page] before the next frame ends
+  /// is kept the same way ([commit]). A draft in a box that [page] has sealed, of
+  /// another type or at a newer data version than its codec reads is committed
+  /// too, and recorded with it (0051): its editor could write nothing after. A
+  /// draft in any other box stays open: its editor checks what the page has
+  /// before it commits.
   void applyExternal(NotedPage page, {bool save = true}) {
     if (_disposed) return;
     final (:kept, :shut) = _withDrafts(page);
@@ -1574,16 +1607,17 @@ class CanvasController extends ChangeNotifier {
     _notify();
   }
 
-  // Commits the drafts open in the boxes [page] deletes or shuts to their
-  // editors. `kept` is [page] merged with those of the deleted ones, null when
-  // there is nothing to keep; `shut` are the others that a draft changed, each
-  // before and after it.
+  // Commits the drafts open in the boxes [page] deletes, disallows or shuts to
+  // their editors. `kept` is [page] merged with those of the deleted and the
+  // disallowed ones, null when there is nothing to keep; `shut` are the others that
+  // a draft changed, each before and after it.
   ({NotedPage? kept, List<({BoxRecord base, BoxRecord mine})> shut}) _withDrafts(NotedPage page) {
     if (_readOnly || !hasOpenEditorCommits) return (kept: null, shut: const []);
-    final gone = <String>{}, shutting = <String>{};
+    final disallowed = fileDisallowedBoxTypes([page.meta]).difference(fileDisallowedBoxTypes([_page.meta]));
+    final gone = _draftBoxesOf(disallowed), shutting = <String>{};
     for (final id in _draftBoxes) {
       final box = _page.node(id), next = page.node(id);
-      if (box == null) continue;
+      if (box == null || gone.contains(id)) continue;
       if (next == null) {
         gone.add(id);
       } else if (box is BoxRecord && !box.isSealed && _isShutBy(box, next)) {

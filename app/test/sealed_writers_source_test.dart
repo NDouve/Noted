@@ -200,7 +200,7 @@ const Map<String, (int, String)> _callers = {
   ),
   'packages/boxes/flow/lib/src/flow_view.dart|editBox': (
     1,
-    'editBox refuses a sealed record (null): _commitOps answers it as a FlowOpError, which commitFlowOps returns and the draft saved at deactivate shows with its text',
+    'editBox refuses a sealed record (null): _commitOn answers it as a FlowOpError, which commitFlowOps returns and the draft saved at deactivate shows with its text',
   ),
   'packages/boxes/map/lib/src/ui/import/map_import_flow.dart|commit': (
     1,

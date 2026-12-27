@@ -225,10 +225,41 @@ void main() {
       expect((c.page.node('a'), textOf('b')), (null, 'bravo'));
     });
 
+    test('is made before a page that disallows its type is taken in, and no other type\'s is', () {
+      open();
+      final before = c.page;
+      final theirs = tbox('o', other, const Bounds(0, 200, 100, 40), 'synced');
+      c.applyExternal(
+        before.withMeta(before.meta.withBoxType(other, false)).replaceNode(theirs),
+        save: false,
+      );
+      expect((textOf('a'), textOf('b'), textOf('o')), ('alpha', 'bravo', 'draft o'));
+      expect((c.page.node('o')! as BoxRecord).conflicts.single.node, theirs.toRaw());
+      expect(c.page.meta.boxTypeChoice(other), isFalse);
+    });
+
     test('is made before its type is disallowed, and no other type\'s is', () {
       open();
       c.disallowedTypes = {other};
       expect((textOf('a'), textOf('o')), ('alpha', 'draft o'));
+    });
+
+    test('is made for the types asked for only', () {
+      open();
+      c.commitOpenEditorsOf({other});
+      expect((textOf('a'), textOf('b'), textOf('o')), ('alpha', 'bravo', 'draft o'));
+    });
+
+    test('one that didn\'t say its box is made for the type of the one in Focus view only', () {
+      open(boxId: (_) => null);
+      c.commitOpenEditorsOf({type, other});
+      expect((textOf('a'), textOf('b'), textOf('o')), ('alpha', 'bravo', 'oscar'));
+      c.enterFocusView('a');
+      expect(c.focusViewId, 'a');
+      c.commitOpenEditorsOf({other});
+      expect(textOf('o'), 'oscar');
+      c.commitOpenEditorsOf({type});
+      expect(textOf('a'), 'draft a');
     });
 
     test('is made before the page turns read-only, once, and nothing after', () {
@@ -263,6 +294,62 @@ void main() {
       gone.addEditorCommit(gone.dispose);
       gone.readOnly = true;
       expect(gone.readOnly, isFalse);
+    });
+  });
+
+  group('an empty box whose editor lost the keyboard', () {
+    const type = 'test.text';
+    late CanvasController c;
+    late void Function() a, b;
+
+    void open() {
+      c = CanvasController(
+        tpage([tbox('a', type, const Bounds(0, 0, 100, 40), '')]),
+        ModuleRegistry()..register(const TModule(type), isDefault: true),
+      );
+      addTearDown(c.dispose);
+      a = () {};
+      b = () {};
+      c.addEditorCommit(a, boxId: 'a');
+      c.addEditorCommit(b, boxId: 'a');
+      c.setEditing('a', true);
+      c.setEditing('a', false);
+    }
+
+    testWidgets('stays while a draft in it is open, and goes with the last one', (t) async {
+      open();
+      expect(c.page.node('a'), isNotNull);
+      c.removeEditorCommit(a);
+      await t.pump();
+      expect(c.page.node('a'), isNotNull, reason: 'the other draft is open');
+      c.removeEditorCommit(b);
+      expect(c.page.node('a'), isNotNull, reason: 'never at once: the editor may still write');
+      await t.pump();
+      expect((c.page.node('a'), c.selectedId), (null, null));
+    });
+
+    testWidgets('stays once a draft was written, or while it is edited again', (t) async {
+      open();
+      c.removeEditorCommit(a);
+      c.setEditing('a', true);
+      c.removeEditorCommit(b);
+      await t.pump();
+      expect(c.page.node('a'), isNotNull, reason: 'it is edited');
+      c.addEditorCommit(a, boxId: 'a');
+      c.setEditing('a', false);
+      c.removeEditorCommit(a);
+      c.commit('a', 'text');
+      await t.pump();
+      expect(c.page.node('a'), isNotNull, reason: 'it has a text');
+    });
+
+    testWidgets('goes at once when the only draft is in another box', (t) async {
+      open();
+      c.removeEditorCommit(a);
+      c.removeEditorCommit(b);
+      c.addEditorCommit(a, boxId: 'other');
+      c.setEditing('a', false);
+      expect(c.page.node('a'), isNull);
     });
   });
 

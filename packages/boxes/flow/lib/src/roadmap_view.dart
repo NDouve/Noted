@@ -180,24 +180,33 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
       final was = _data;
       _data = widget.box.data;
       _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
-      // The item being edited, or the phase a step is typed in, was deleted
-      // elsewhere: what was typed brings it back.
-      final text = _editor.text;
-      switch (_edit) {
-        case _EditTitle(:final id) when !_data.itemsById.containsKey(id):
-          _edit = null;
-          loseDraft(
-            was.itemsById[id]?.title == text
-                ? null
-                : FlowPutBack.item(was, _data, id, FlowWireOp.updateItem(id, {'title': text}), text),
-          );
-        case _AddStep(:final phase) when !_data.itemsById.containsKey(phase):
-          _edit = null;
-          loseDraft(text.trim().isEmpty ? null : FlowPutBack.step(was, _data, phase, text));
-        case _:
-      }
+      _dropGoneEdit(was, _data);
     }
     if (!identical(widget.only, oldWidget.only)) _dropHidden();
+  }
+
+  // The item being edited, or the phase a step is typed in, was deleted
+  // elsewhere: what was typed brings it back.
+  void _dropGoneEdit(FlowData was, FlowData now) {
+    final text = _editor.text;
+    switch (_edit) {
+      case _EditTitle(:final id) when !now.itemsById.containsKey(id):
+        _edit = null;
+        loseDraft(
+          was.itemsById[id]?.title == text ? null : FlowPutBack.item(was, now, id, FlowWireOp.updateItem(id, {'title': text}), text),
+        );
+      case _AddStep(:final phase) when !now.itemsById.containsKey(phase):
+        _edit = null;
+        loseDraft(text.trim().isEmpty ? null : FlowPutBack.step(was, now, phase, text));
+      case _:
+    }
+  }
+
+  /// The page has [now], which this view doesn't show yet: what was typed in an
+  /// item it deletes is put back in it.
+  void meetPage(FlowData now) {
+    setState(() => _dropGoneEdit(_data, now));
+    commitLost(now: now);
   }
 
   @override
@@ -233,9 +242,9 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   }
 
   @override
-  String? commitDraftOps(List<FlowOp> ops) {
+  String? commitDraftOps(List<FlowOp> ops, {FlowData? now}) {
     if (!widget.editable) return 'This box can\'t be changed.';
-    final r = commitFlowOps(context, widget.box, _data, ops);
+    final r = commitFlowOps(context, widget.box, _data, ops, now: now);
     if (r is FlowOpError) return r.message;
     setState(() {
       _data = (r as FlowOpsApplied).data;

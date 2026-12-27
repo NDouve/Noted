@@ -935,10 +935,9 @@ class CollectionBoxViewState extends State<CollectionBoxView>
         _editor.write(change, isNewOrder: isNewOrder);
     switch (tool) {
       case CollectionTool.cut:
-        _copy(records, fields);
-        write((commands) => commands.cut(records, fields));
+        unawaited(_cut(records, fields));
       case CollectionTool.copyCells:
-        _copy(records, fields);
+        unawaited(_copy(copyValues(_editor.data, records, fields)));
       case CollectionTool.paste:
         unawaited(_editor.isForm ? _pasteInField() : _paste());
       case CollectionTool.clearCells:
@@ -1020,8 +1019,27 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     );
   }
 
-  void _copy(List<String> records, List<String> fields) =>
-      unawaited(Clipboard.setData(ClipboardData(text: copyValues(_editor.data, records, fields))));
+  // Whether the clipboard has [text] now.
+  Future<bool> _copy(String text) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } on Exception {
+      if (mounted) _editor.say('The clipboard didn\'t take the text. Try again.');
+      return false;
+    }
+    return true;
+  }
+
+  // Clears the cells once the clipboard has them, if they are still what was
+  // copied. Else they are only copied.
+  Future<void> _cut(List<String> records, List<String> fields) async {
+    final copied = copyValues(_editor.data, records, fields);
+    if (!await _copy(copied) || !mounted || !_canEdit) return;
+    if (_editor.draft != null || copyValues(_editor.data, records, fields) != copied) {
+      return _editor.say('The collection changed. Try again.');
+    }
+    _editor.write((commands) => commands.cut(records, fields));
+  }
 
   // A copied text that no box holds is refused before it is parsed.
   bool _isTooLong(String text) {

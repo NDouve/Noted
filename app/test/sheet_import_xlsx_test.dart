@@ -274,6 +274,23 @@ void main() {
       );
     });
 
+    test('a fraction of a second is lost, and reported, in a date spelled out as in a number', () {
+      final made = _import(
+        buildWorkbook([
+          sheetXml(
+            '<row r="1"><c r="A1" t="d"><v>2024-02-29T12:00:00.900Z</v></c><c r="B1" t="d"><v>2024-02-29T12:00:00.5</v></c>'
+            '<c r="C1" t="d"><v>2024-02-29T12:00:00.000Z</v></c><c r="D1" t="d"><v>2024-02-29T12:00:00.002Z</v></c>'
+            '<c r="E1" t="d"><v>2024-02-29</v></c><c r="F1" t="d"><f>A1</f><v>2024-02-29T12:00:00.900Z</v></c></row>',
+          ),
+        ]),
+      );
+      final data = sheetDataOf(made);
+      for (final at in ['A1', 'B1', 'C1', 'D1']) {
+        expect(sheetContent(data, at), DateValue.of(2024, 2, 29, 12 * 3600));
+      }
+      expect(made.report, ['Fractions of a second: 2 (Main!A1, Main!B1)']);
+    });
+
     test('bold, alignment, widths and the header row', () {
       final data = _read(
         buildWorkbook(

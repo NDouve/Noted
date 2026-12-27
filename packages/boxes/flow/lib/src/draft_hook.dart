@@ -12,10 +12,14 @@ String _reason(String refusal) {
   return '${why[0].toUpperCase()}${why.substring(1)}';
 }
 
+/// The refusal of an edit whose text was put in a new box.
+const String flowTypedBelow = 'This box can\'t be changed now. What you typed is in a new box below it.';
+
 /// Says that an edit was refused, and why. With [typed], the text of an editor that
-/// closed with it, the notice stays and has the text to copy.
+/// closed with it, the notice stays and has the text to copy, unless that is kept
+/// already ([flowTypedBelow]).
 void showFlowRefusal(ScaffoldMessengerState? messenger, String refusal, {String typed = ''}) {
-  if (typed.trim().isEmpty) {
+  if (typed.trim().isEmpty || refusal == flowTypedBelow) {
     messenger?.showSnackBar(SnackBar(content: Text(refusal)));
   } else {
     showTypedTextNotice(messenger, message: "What you typed isn't saved. ${_reason(refusal)}", text: typed);
@@ -43,8 +47,8 @@ mixin DraftCommitHook<T extends StatefulWidget> on State<T> {
   bool get draftOpen;
 
   /// Commits one of the lists of ops as one undo step: null when done, else why
-  /// it was refused.
-  String? commitDraftOps(List<FlowOp> ops);
+  /// it was refused. [now]: as in [commitFlowOps].
+  String? commitDraftOps(List<FlowOp> ops, {FlowData? now});
 
   /// Call when a draft opens.
   void hookDraft() {
@@ -78,16 +82,18 @@ mixin DraftCommitHook<T extends StatefulWidget> on State<T> {
   }
 
   /// Commits what [loseDraft] was given: the edit wins over the deletion made
-  /// elsewhere (0051). [commitDraft] calls it first.
-  void commitLost() {
+  /// elsewhere (0051). [commitDraft] calls it first. [now] is the page's data, when
+  /// the view doesn't show it yet.
+  void commitLost({FlowData? now}) {
     final lost = _lost;
     _lost = null;
     if (!draftOpen) unhookDraft();
     if (lost == null) return;
     String? why;
     for (final ops in lost.tries) {
-      why = commitDraftOps(ops);
+      why = commitDraftOps(ops, now: now);
       if (why == null) return;
+      if (why == flowTypedBelow) return showFlowRefusal(ScaffoldMessenger.maybeOf(context), why);
     }
     showTypedTextNotice(
       ScaffoldMessenger.maybeOf(context),

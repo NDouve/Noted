@@ -49,6 +49,8 @@ const String sheetOverLimitNotice = "Too many calculations. Formulas aren't show
 
 const String _uncopiedNotice = "These cells can't be copied: their formulas have no results.";
 
+const String _clipboardNotice = "The clipboard can't be used now. Nothing was copied.";
+
 const String _blockedNotice = "This sheet can't be changed now.";
 
 /// The rows and columns there are past the used ones.
@@ -161,6 +163,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     _sheet = widget.module.shownSheet(_data, _id);
     _sheetId = _shownSheet.id;
     if (!widget.box.offscreen) {
+      widget.module.opened(_id, this, () => (_data, _sheetId));
       _calculator = SheetCalculator(clock: widget.module.clock, onChanged: _calculated)..load(_data);
     }
     _syncText();
@@ -199,7 +202,11 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   @override
   void didUpdateWidget(SheetBoxView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.module, widget.module)) oldWidget.module.active.leave(this);
+    if (!identical(oldWidget.module, widget.module)) {
+      oldWidget.module.active.leave(this);
+      oldWidget.module.closed(oldWidget.box.boxId, this);
+      if (!widget.box.offscreen) widget.module.opened(_id, this, () => (_data, _sheetId));
+    }
     if (oldWidget.editable != widget.editable) _afterFrame(_syncActive);
     if (identical(widget.box.data, _data)) return;
     final raw = switch (_canvas?.page.node(_id)) {
@@ -234,6 +241,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
       );
     }
     _leaveCanvas();
+    widget.module.closed(_id, this);
     final active = widget.module.active;
     SchedulerBinding.instance.addPostFrameCallback((_) => active.leave(this));
     _calculator?.dispose();
@@ -404,15 +412,17 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _calculated() => _update(() => widget.module.active.changed(this));
 
-  // Shows [data], which was changed elsewhere. A draft stays open.
+  // Shows [data], which was changed elsewhere. A draft stays open, and the
+  // selection stays on its cell.
   void _load(SheetData data) {
     _data = data;
     _resizing = null;
     _afterData();
+    if (_draft?.locate(data) case final at? when at.sheet == _sheet) _selection = SheetSelection(at.row, at.column);
   }
 
   void _afterData() {
-    final at = _data.indexOf(_sheetId);
+    final at = _data.indexOf(_sheetId), was = _sheet;
     if (at < 0) {
       _left.remove(_sheetId);
       _sheet = math.min(_sheet, _data.sheets.length - 1);
@@ -423,6 +433,9 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     } else {
       _sheet = at;
     }
+    // The commands and an export go by the module's record. One that was never
+    // picked has none there until its place changes.
+    if (at != was) widget.module.showsSheet(_id, _sheetId);
     if (_renaming != null && _data.indexOf(_renaming!) < 0) _endName();
     _calculator?.load(_data);
     _windowSize = null;
@@ -525,6 +538,8 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _showSheet(int sheet) {
     if (!_commitDraft()) return;
+    // An export takes the sheet picked last, also when it shows already.
+    if (sheet == _sheet) widget.module.showsSheet(_id, _sheetId);
     if (sheet == _sheet || sheet < 0 || sheet >= _data.sheets.length) return;
     _endRename();
     _left[_sheetId] = (_selection, _scroll);
@@ -976,18 +991,20 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   @override
   void run(SheetTool tool) {
-    if (!canRun(tool) || !_commitDraft()) return;
+    if (!canRun(tool)) return;
+    final shown = _sheetId;
+    // A draft whose cell was gone is shown on another sheet, which the command
+    // isn't for.
+    if (!_commitDraft() || _sheetId != shown) return;
     final on = isOn(tool), sheet = _sheet;
     final range = _selection.range(sheet);
     void set(SheetOutcome Function(SheetCommands commands) change) => _write(change);
     void align(SheetAlignment to) => set((commands) => commands.setAlignment(range, on ? null : to));
     switch (tool) {
       case SheetTool.cut:
-        if (!_copy()) return;
-        final outcome = _write((commands) => commands.clear(range));
-        if (outcome is SheetChanged) widget.module.clip = widget.module.clip?.cutFrom(outcome.data);
+        unawaited(_cut());
       case SheetTool.copyCells:
-        _copy();
+        unawaited(_copy());
       case SheetTool.paste:
         unawaited(_paste());
       case SheetTool.bold:
@@ -1051,20 +1068,41 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     }
   }
 
-  bool _copy() {
+  // Null when nothing was copied. The clipboard comes first: it can fail.
+  Future<SheetClip?> _copy() async {
     final clip = copyCells(_shown, _selection.range(_sheet));
     if (clip == null) {
       _update(() => _notice = 'Select fewer cells to copy.');
-      return false;
+      return null;
     }
     // Without results the text would have "…" for each formula.
     if (_calculator?.results == null && clip.cells.values.any((cell) => cell.engineContent is FormulaContent)) {
       _update(() => _notice = _uncopiedNotice);
-      return false;
+      return null;
     }
-    widget.module.clip = clip;
-    unawaited(Clipboard.setData(ClipboardData(text: clip.text)));
-    return true;
+    final module = widget.module;
+    try {
+      await Clipboard.setData(ClipboardData(text: clip.text));
+    } on Exception {
+      _update(() => _notice = _clipboardNotice);
+      return null;
+    }
+    return module.clip = clip;
+  }
+
+  // Clears the cells once the clipboard has them, if their sheet is still what
+  // was copied. Else they are only copied.
+  Future<void> _cut() async {
+    final id = _sheetId, before = _shownSheet, selection = _selection;
+    final clip = await _copy();
+    if (clip == null || !mounted || !_canEdit) return;
+    final sheet = _data.indexOf(id);
+    if (_draft != null || sheet < 0 || _data.sheets[sheet] != before) {
+      _update(() => _notice = sheetChangedNotice);
+      return;
+    }
+    final outcome = _write((commands) => commands.clear(selection.range(sheet)));
+    if (outcome is SheetChanged) widget.module.clip = clip.cutFrom(outcome.data);
   }
 
   Future<void> _paste() async {
