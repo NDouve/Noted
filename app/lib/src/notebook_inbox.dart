@@ -364,15 +364,15 @@ extension NotebookInbox on Notebook {
         final dl = path != null && (isDataless(path) || hasStub(path));
         parts.add('target $p=reg:${_loc[p] == binderPath}|dl:$dl');
       }
-      // The copy-shaped files of an unregistered target (0215): their stamps and
-      // download state, so a copy that arrives or finishes downloading is read.
-      final unregistered = {
+      // The copy-shaped files of the targets (0215): their stamps and download
+      // state, so a copy that arrives or finishes downloading is read.
+      final ids = {
         for (final p in targetPages)
-          if (RegExp(r'^[0-9a-f]{16}$').hasMatch(p) && _loc[p] != binderPath) p,
+          if (RegExp(r'^[0-9a-f]{16}$').hasMatch(p)) p,
       };
-      if (unregistered.isNotEmpty) {
-        final copies = _inboxCopiesIn(binderPath, files, unregistered);
-        for (final p in unregistered.toList()..sort()) {
+      if (ids.isNotEmpty) {
+        final copies = _inboxCopiesIn(binderPath, files, ids);
+        for (final p in ids.toList()..sort()) {
           // The literal `<id>.canvas`, whatever the store remembers for the id
           // (a stale path to a vanished copy hides it): its stamp, its stub's and
           // its download state.
@@ -558,7 +558,8 @@ extension NotebookInbox on Notebook {
     }
   }
 
-  // A target page that is not registered at this binder (0190). Its file is
+  // A target page that is not registered at this binder (0190), or is registered
+  // here but its file is missing (sync may have renamed it to a copy). Its file is
   // never read while it is not downloaded: a download is asked for (once per
   // scan, by [asked]) and the box is "downloading", not gone. A downloaded page
   // that is merely not registered yet is busy (asked again when it is); a page
@@ -614,17 +615,38 @@ extension NotebookInbox on Notebook {
       }
     }
     if (coming) return _BoxFound.downloading;
-    if (_loc[pageId] != null) return _BoxFound.absent;
+    final at = _loc[pageId];
+    if (at != null && at != binderPath) return _BoxFound.absent;
     final canonical = await _inboxCanonicalTarget(store, pageId, path, scanAsks);
     if (canonical != _BoxFound.absent) return canonical;
-    // Absent under its own name: its copy-shaped files count as the page's
-    // (0215). One that is not downloaded is asked for and never read (0190); one
-    // that can't be verified holds the entry (0124); only a readable page with
-    // another id is ignored.
+    return _inboxCopiesVerdict(binderPath, pageId, scanAsks, index);
+  }
+
+  // Absent under its own name: the copy-shaped files of page [pageId] count as
+  // the page's (0215). One that is not downloaded is asked for and never read
+  // (0190); one that can't be verified holds the entry (0124); a readable page
+  // with another id is ignored. With [hash], the page's own file is there without
+  // that entry's box: a readable copy then counts only if it may hold the box.
+  Future<_BoxFound> _inboxCopiesVerdict(
+    String binderPath,
+    String pageId,
+    Set<String>? scanAsks,
+    Map<String, Set<String>>? index, {
+    String? hash,
+  }) async {
+    if (!RegExp(r'^[0-9a-f]{16}$').hasMatch(pageId)) return _BoxFound.absent;
+    final literal = _inboxPath(binderPath, '$pageId.canvas');
     final List<String> copies;
     try {
+      final own = _foldPath(_storeOf(binderPath).pathFor(pageId));
       final found = (index ?? _inboxCopies(binderPath, {pageId}))[pageId] ?? const <String>{};
-      copies = [if (stale) literal, ...found.toList()..sort()];
+      copies = [
+        if (_foldPath(literal) != own) literal,
+        for (final c in found.toList()..sort())
+          if (_foldPath(c) != own) c,
+      ];
+    } on NotebookException {
+      return _BoxFound.busy;
     } on FileSystemException {
       return _BoxFound.busy;
     }
@@ -646,10 +668,11 @@ extension NotebookInbox on Notebook {
           return _BoxFound.downloading;
         }
         if (r is! StoredBytes) return _BoxFound.busy;
-        try {
-          if (readPage(r.pageText).id != pageId) continue;
-        } on Object {
-          return _BoxFound.busy;
+        final page = readPage(r.pageText);
+        if (page.id != pageId) continue;
+        if (hash != null &&
+            _inboxPageHolds(binderPath, page, hash) == _BoxFound.absent) {
+          continue;
         }
         return _BoxFound.busy;
       } on NotebookException {
@@ -733,8 +756,9 @@ extension NotebookInbox on Notebook {
   // note box is there. Unjudged: the page is busy or not downloaded, or the box
   // at the derived id is in a type now disallowed or switched off, encrypted or
   // undecodable: held, and said nothing about. Absent: the page was deleted or
-  // moved out of the binder, its file is unreadable or malformed, or it reads
-  // without any box at the derived id and without a marked note box.
+  // moved out of the binder, or no copy of it may hold the box and its file is
+  // unreadable or malformed, or reads without any box at the derived id and
+  // without a marked note box.
   Future<_BoxFound> _inboxBoxState(
     String binderPath,
     String pageId,
@@ -752,6 +776,10 @@ extension NotebookInbox on Notebook {
         verdicts: verdicts,
       );
     }
+    // The page has no box of the entry, or can't be read as a page: sync may have
+    // put another version at its name and its own under a copy's.
+    Future<_BoxFound> without() =>
+        _inboxCopiesVerdict(binderPath, pageId, scanAsks, copies, hash: hash);
     final store = _storeOf(binderPath);
     final NotedPage page;
     try {
@@ -762,16 +790,30 @@ extension NotebookInbox on Notebook {
     } on NotebookException {
       return _BoxFound.busy;
     } on PathNotFoundException {
-      return _BoxFound.absent;
+      // Its file is not where it was: absent only when no copy stands for it.
+      return _inboxUnregisteredTarget(
+        binderPath,
+        pageId,
+        scanAsks,
+        copies: copies,
+        verdicts: verdicts,
+      );
     } on FileSystemException catch (e) {
       // Locked by another process: the file may be fine, so nothing is judged
       // from it. Any other failure (access denied, an I/O error) is an
-      // unreadable file: absent.
-      return isSharingViolation(e) ? _BoxFound.busy : _BoxFound.absent;
+      // unreadable file: absent, unless a copy has the box.
+      return isSharingViolation(e) ? _BoxFound.busy : without();
     } on Object {
-      return _BoxFound.absent;
+      return without();
     }
-    final at = page.node(inboxFileBoxId(hash, pageId));
+    final held = _inboxPageHolds(binderPath, page, hash);
+    return held == _BoxFound.absent ? without() : held;
+  }
+
+  // Whether [page], as just read, holds the filed box of [hash] (see
+  // [_inboxBoxState]).
+  _BoxFound _inboxPageHolds(String binderPath, NotedPage page, String hash) {
+    final at = page.node(inboxFileBoxId(hash, page.id));
     if (at is BoxRecord && isEncryptedBox(at)) return _BoxFound.unjudged;
     // A note box is decoded only where the page allows its type and the module
     // is on (0166): asked once, at the first note box, from fresh reads. Not
@@ -932,18 +974,19 @@ extension NotebookInbox on Notebook {
     final items = <InboxItem>[];
     // The download asks of this scan: one per target page.
     final askedDownloads = <String>{};
-    // One copy index and one verdict per unregistered page for the whole scan.
+    // One copy index and one verdict per page looked for by its copies for the
+    // whole scan.
     final verdicts = <String, _BoxFound>{};
     Map<String, Set<String>>? copies;
     var filedTotal = 0, dismissedTotal = 0;
     if (file != null) {
-      final unregistered = {
+      // Registered targets too: whether their files are there is known only when
+      // they are read.
+      final ids = {
         for (final p in targets)
-          if (RegExp(r'^[0-9a-f]{16}$').hasMatch(p) && _loc[p] != binderPath) p,
+          if (RegExp(r'^[0-9a-f]{16}$').hasMatch(p)) p,
       };
-      if (unregistered.isNotEmpty) {
-        copies = _inboxCopiesIn(binderPath, files, unregistered);
-      }
+      if (ids.isNotEmpty) copies = _inboxCopiesIn(binderPath, files, ids);
       final first = <String, InboxEntry>{};
       for (final e in file.entries) {
         first.putIfAbsent(e.hash, () => e);
@@ -1446,9 +1489,11 @@ extension NotebookInbox on Notebook {
     // before the entry may go onto another page (0215, 0294). An occurrence that
     // was never filed doesn't depend on those pages and is filed whatever they are.
     for (final t in item.reopened ? item.filed : const <InboxTarget>[]) {
-      if (_loc[t.page] == binderPath) continue;
-      if (await _inboxUnregisteredTarget(binderPath, t.page, null) !=
-          _BoxFound.absent) {
+      final found = await _inboxBoxState(binderPath, t.page, hash);
+      if (found == _BoxFound.present) {
+        throw const NotebookException('That entry is no longer in the inbox.');
+      }
+      if (found != _BoxFound.absent) {
         throw const NotebookException(
           "A page this entry was filed onto can't be checked now, so nothing was filed.",
         );
