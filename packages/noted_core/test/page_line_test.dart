@@ -351,9 +351,9 @@ void main() {
     expect(_boxOf(a.page).conflicts.where((c) => c.node!.text.contains('conflicts')), isEmpty);
   });
 
-  test('the same revision with other content, or no revision, is not a known version (guard)', () {
+  test('an earlier revision with other content: an edit by another program, changed here since, so both are kept', () {
     a.take(_page([_box('edited outside', rev: 'rev-old')]));
-    expect(_texts(a.page), ['edited outside']);
+    expect(_texts(a.page), ['new', 'edited outside']);
   });
 
   test('a record this build can\'t read: the file is taken as before', () {
