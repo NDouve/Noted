@@ -22,17 +22,26 @@ import 'package:flutter/foundation.dart' show debugPrint;
 /// fell silent since puts it off: it waits for that folder and keeps the rest.
 ///
 /// Put off once, a look is not put off by other looks for ever: from the moment
-/// it could run until its turn, their new questions to its folders are held back
-/// (for [longest] at most while it still waits for an answer).
+/// it could run until its turn, their new questions to those of its folders that
+/// answered late are held back (for [longest] at most while it still waits for an
+/// answer).
 class DriveGate {
   DriveGate({
     this.question = _typeOf,
     this.limit = const Duration(seconds: 3),
     Duration Function()? clock,
-  }) : _clock = clock ?? _running();
+    DateTime Function()? wall,
+  }) : _clock = clock ?? _running(),
+       _wall = wall ?? DateTime.now;
 
-  // The time now, from any fixed start; it never goes back.
+  // The time now, from any fixed start; it never goes back, and may stand still
+  // while the machine sleeps.
   final Duration Function() _clock;
+
+  // The time of day: when it gained more than [_slept] on [_clock], the machine
+  // slept, or somebody set it.
+  final DateTime Function() _wall;
+  static const _slept = Duration(seconds: 30);
 
   static Duration Function() _running() {
     final watch = Stopwatch()..start();
@@ -46,7 +55,8 @@ class DriveGate {
   /// How long a question may take before its folder is silent.
   Duration limit;
 
-  /// The oldest an answer may be when the look that collected it runs.
+  /// The oldest an answer may be when the look that collected it runs, and at its
+  /// turn. One from before the machine slept doesn't count at all.
   Duration longest = const Duration(minutes: 2);
 
   static Future<Object?> _typeOf(String folder) =>
@@ -54,11 +64,11 @@ class DriveGate {
 
   final Map<String, _Question> _out = {};
   final Set<String> _heard = {};
+  final Set<String> _late = {}; // whose last answer came after the limit
   final Set<DriveLook> _asking = {}; // within the limit
   final Map<String, DriveLook> _kept = {};
-  final Map<String, DriveLook> _due = {}; // were kept, run, wait for their turn
+  final Map<String, DriveLook> _due = {}; // were kept, wait for their turn
   final Set<DriveLook> _holding = {};
-  int _resumes = 0;
   bool _disposed = false;
 
   // The same folder under any spelling of its separators (and case, on Windows).
@@ -97,8 +107,9 @@ class DriveGate {
   /// Otherwise completes with null: the look is kept, and the gate calls [run]
   /// when it may run. While one is kept under [key], or waits for its turn after
   /// it, asking again does nothing, except that a higher [rank] takes the place
-  /// of a look that still waits. With [once] nothing is done either while one
-  /// of the same key asks.
+  /// of a look that still waits. From its first turn on it may have missed what
+  /// the caller knows of, so asking again is a new look. With [once] nothing is
+  /// done either while one of the same key asks, or while one that was kept runs.
   ///
   /// [folders] is read again as the look goes on (see [listed]).
   Future<DriveLook?> look(
@@ -109,7 +120,7 @@ class DriveGate {
     bool once = false,
   }) async {
     if (_disposed || (once && _asking.any((l) => l.key == key))) return null;
-    final look = DriveLook._(key, folders, run, rank, _resumes);
+    final look = DriveLook._(key, folders, run, rank, once);
     if (_takenBy(look)) return null;
     _asking.add(look);
     await Future.wait([for (final q in _askMissing(look)) q.inTime.future]);
@@ -121,16 +132,18 @@ class DriveGate {
   }
 
   /// Whether [look] may go on now that its turn has come: none of its folders is
-  /// silent and each has answered it. If not, it is kept again: it waits for the
-  /// folders that are silent or joined since, and runs from its start. With
-  /// [more] another turn follows.
+  /// silent and each has answered it, not too long ago. If not, it is kept again:
+  /// it waits for the other folders and runs from its start. With [more] another
+  /// turn follows.
   bool turn(DriveLook look, {bool more = false}) {
     if (_disposed) return false;
     final folders = look._read();
-    if (look._resumes != _resumes) look._answers.clear();
-    look._answers.removeWhere((f, _) => _out[f]?.silent ?? false);
+    look._answers.removeWhere(
+      (f, a) => (_out[f]?.silent ?? false) || _isOld(a),
+    );
     final go = folders.keys.every(look._answers.containsKey);
-    if (!go || !more) _over(look);
+    if (!go || !look._once) _leaveDue(look);
+    if (!go || !more) _release(look);
     if (go) return true;
     look._putOff = true;
     _keep(look);
@@ -143,17 +156,6 @@ class DriveGate {
     for (final look in _kept.values.toList()) {
       look._read();
       _goOn(look);
-    }
-  }
-
-  /// The device may have slept: no answer collected before now counts.
-  void resumed() {
-    _resumes++;
-    for (final look in [..._asking, ..._kept.values]) {
-      look
-        .._answers.clear()
-        .._resumes = _resumes;
-      _askMissing(look);
     }
   }
 
@@ -208,14 +210,18 @@ class DriveGate {
     if (look._waits.isEmpty) _goOn(look); // the list changed since it was asked
   }
 
+  bool _isOld(_Answer a) {
+    final since = _clock() - a.at;
+    return since > longest || _wall().difference(a.wall) - since > _slept;
+  }
+
   // Runs [look] if it waits for nothing more, or asks what it still has to.
   void _goOn(DriveLook look) {
     look._waits.removeWhere(look._answers.containsKey);
     if (look._waits.isEmpty) {
-      final now = _clock();
       final old = [
-        for (final MapEntry(key: f, value: at) in look._answers.entries)
-          if (now - at > longest) f,
+        for (final MapEntry(key: f, value: a) in look._answers.entries)
+          if (_isOld(a)) f,
       ];
       if (old.isNotEmpty) {
         // Only the old ones; the next time all, together. Folders that answer
@@ -250,15 +256,15 @@ class DriveGate {
                 debugPrint('A look that waited for a folder failed: $e'),
           )
           .whenComplete(() {
-            if (look._runs == run) _over(look);
+            if (look._runs != run) return;
+            _leaveDue(look);
+            if (!identical(_kept[look.key], look)) _release(look);
           }),
     );
   }
 
-  // [look] had its turn, or will have none.
-  void _over(DriveLook look) {
+  void _leaveDue(DriveLook look) {
     if (identical(_due[look.key], look)) _due.remove(look.key);
-    if (!identical(_kept[look.key], look)) _release(look);
   }
 
   // Sends the questions that only [look] held back.
@@ -271,7 +277,9 @@ class DriveGate {
     }
   }
 
-  bool _isHeld(String key) => _holding.any((l) => l._folders.contains(key));
+  // A folder that answers in time can't put a look off, so nobody waits for it.
+  bool _isHeld(String key) =>
+      _late.contains(key) && _holding.any((l) => l._folders.contains(key));
 
   // The question to [folder] that is out, or a new one. Unless [hold] is false
   // it isn't sent while a look holds questions to the folder back.
@@ -289,10 +297,11 @@ class DriveGate {
       if (_disposed) return;
       _out.remove(key);
       _heard.add(key);
+      q.silent ? _late.add(key) : _late.remove(key);
       q.end(true);
-      final at = _clock();
-      for (final look in [..._asking, ..._kept.values]) {
-        if (look._folders.contains(key)) look._answers[key] = at;
+      final a = _Answer(_clock(), _wall());
+      for (final look in [..._asking, ..._kept.values, ..._due.values]) {
+        if (look._folders.contains(key)) look._answers[key] = a;
         look._waits.remove(key);
       }
       for (final look in _kept.values.toList()) {
@@ -308,15 +317,15 @@ class DriveGate {
 
 /// One look at some folders, see [DriveGate.look].
 class DriveLook {
-  DriveLook._(this.key, this._list, this._run, this._rank, this._resumes);
+  DriveLook._(this.key, this._list, this._run, this._rank, this._once);
 
   final String key;
   final List<String> Function() _list;
   Future<void> Function(DriveLook look) _run;
   int _rank;
-  int _resumes; // of the gate, when the answers were collected
+  final bool _once;
   Set<String> _folders = {}; // the keys of the list when it was last read
-  final Map<String, Duration> _answers = {}; // and when they came
+  final Map<String, _Answer> _answers = {};
   final Set<String> _waits = {};
   int _runs = 0;
   bool _putOff = false; // at its turn, once
@@ -331,6 +340,13 @@ class DriveLook {
     _waits.removeWhere((f) => !folders.containsKey(f));
     return folders;
   }
+}
+
+// When an answer came, on both clocks.
+class _Answer {
+  _Answer(this.at, this.wall);
+  final Duration at;
+  final DateTime wall;
 }
 
 // One question that is out, or held back.

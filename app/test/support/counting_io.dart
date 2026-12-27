@@ -43,6 +43,9 @@ class IoLog {
   /// [FileSystemException] (no such file is missing: the read itself fails).
   bool Function(String path)? failRead;
 
+  /// Called with the path after a file was read whole, before the reader goes on.
+  void Function(String path)? afterRead;
+
   /// Contents reads of the files whose path ends with [suffix].
   int reads(String suffix) =>
       ops.where((o) => o.kind == 'read' && o.path.endsWith(suffix)).length;
@@ -123,9 +126,11 @@ class _CountingFile implements File {
   }
 
   @override
-  Future<String> readAsString({Encoding encoding = utf8}) {
+  Future<String> readAsString({Encoding encoding = utf8}) async {
     _note('read');
-    return _f.readAsString(encoding: encoding);
+    final text = await _f.readAsString(encoding: encoding);
+    _log.afterRead?.call(_f.path);
+    return text;
   }
 
   @override
@@ -135,9 +140,11 @@ class _CountingFile implements File {
   }
 
   @override
-  Future<Uint8List> readAsBytes() {
+  Future<Uint8List> readAsBytes() async {
     _note('read');
-    return _f.readAsBytes();
+    final bytes = await _f.readAsBytes();
+    _log.afterRead?.call(_f.path);
+    return bytes;
   }
 
   @override

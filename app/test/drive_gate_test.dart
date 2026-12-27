@@ -17,10 +17,12 @@ void main() {
   late Map<String, Completer<Object?>> open;
   late DriveGate gate;
   final ran = <String>[]; // the looks that ran
+  var wallAhead = Duration.zero;
 
   setUp(() {
     asked = [];
     ran.clear();
+    wallAhead = Duration.zero;
     open = {};
     gate = DriveGate(
       question: (f) {
@@ -30,6 +32,7 @@ void main() {
       clock: () => TestWidgetsFlutterBinding.instance.clock.now().difference(
         DateTime(2000),
       ),
+      wall: () => TestWidgetsFlutterBinding.instance.clock.now().add(wallAhead),
     );
   });
 
@@ -354,7 +357,18 @@ void main() {
     },
   );
 
-  testWidgets('back from sleep: what was collected is asked again', (
+  // The time of day gained [gained] beside the clock while a look waited, with
+  // the answer of '/a' in hand; then '/b' answers.
+  Future<void> gains(WidgetTester tester, Duration gained) async {
+    unawaited(look('tick', () => ['/a', '/b']));
+    reply('/a');
+    await tester.pump(const Duration(seconds: 5));
+    wallAhead += gained;
+    reply('/b');
+    await tester.pump();
+  }
+
+  testWidgets('the machine slept: what was collected before is asked again', (
     tester,
   ) async {
     DriveLook? queued;
@@ -362,20 +376,105 @@ void main() {
       gate.look('q', () => ['/q'], (_) async {}).then((l) => queued = l),
     );
     reply('/q');
-    unawaited(look('tick', () => ['/a', '/b']));
-    reply('/a');
-    await tester.pump(const Duration(seconds: 5));
-    gate.resumed();
-    expect(asked, ['/q', '/a', '/b', '/a']);
-    expect(gate.turn(queued!), isFalse);
-    reply('/b');
-    await tester.pump();
+    await gains(tester, const Duration(seconds: 31));
     expect(ran, isEmpty);
+    expect(asked, ['/q', '/a', '/b', '/a']);
+    expect(gate.turn(queued!), isFalse, reason: 'at its turn too');
     reply('/a');
     await tester.pump();
-    expect(ran, ['tick']);
+    expect(ran, ['tick'], reason: 'one more round');
     gate.dispose();
   });
+
+  testWidgets(
+    'the time of day runs a little ahead, or is set back: nothing is asked again',
+    (tester) async {
+      await gains(tester, const Duration(seconds: 30));
+      expect(ran, ['tick']);
+      await gains(tester, const Duration(hours: -3));
+      expect(ran, ['tick', 'tick']);
+      expect(asked, ['/a', '/b', '/a', '/b']);
+    },
+  );
+
+  testWidgets(
+    'a turn that comes 2 minutes after an answer: it is asked again',
+    (tester) async {
+      final turns = <bool>[];
+      late DriveLook mine;
+      unawaited(
+        gate
+            .look('tick', () => ['/a'], (l) async => turns.add(gate.turn(l)))
+            .then((l) => mine = l!),
+      );
+      reply('/a');
+      await tester.pump(const Duration(minutes: 2));
+      expect(gate.turn(mine, more: true), isTrue);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(gate.turn(mine), isFalse);
+      expect(asked, ['/a', '/a']);
+      reply('/a');
+      await tester.pump();
+      expect(turns, [true]);
+    },
+  );
+
+  testWidgets(
+    'from its first turn on, asking again is a new look, unless it was asked for once',
+    (tester) async {
+      final ends = <Completer<void>>[];
+      Future<void> ask(String key, {bool once = false}) =>
+          gate.look(key, () => ['/a'], (l) {
+            gate.turn(l, more: true);
+            ends.add(Completer());
+            return ends.last.future;
+          }, once: once);
+      unawaited(ask('page'));
+      unawaited(ask('tick', once: true));
+      await tester.pump(const Duration(seconds: 3));
+      reply('/a');
+      await tester.pump();
+      expect(ends, hasLength(2));
+      unawaited(ask('tick', once: true));
+      expect(times('/a'), 1);
+      unawaited(ask('page'));
+      expect(times('/a'), 2);
+      for (final e in ends) {
+        e.complete();
+      }
+      await tester.pump(const Duration(seconds: 3));
+      unawaited(ask('tick', once: true));
+      reply('/a');
+      await tester.pump();
+      expect(ends, hasLength(4), reason: 'both ran');
+      gate.dispose();
+    },
+  );
+
+  testWidgets(
+    'a look that was put off holds nobody back from a folder that answers in time',
+    (tester) async {
+      DriveLook? mine;
+      unawaited(
+        gate
+            .look('tick', () => ['/a', '/b'], (_) => Completer<void>().future)
+            .then((l) => mine = l),
+      );
+      reply('/a');
+      reply('/b');
+      await tester.pump();
+      unawaited(gate.answers('/a'));
+      await tester.pump(const Duration(seconds: 3));
+      expect(gate.turn(mine!), isFalse);
+      reply('/a');
+      await tester.pump(); // it waits for its turn
+      unawaited(gate.answers('/a'));
+      unawaited(gate.answers('/b'));
+      expect(times('/a'), 2);
+      expect(times('/b'), 2);
+      gate.dispose();
+    },
+  );
 
   testWidgets('an error is an answer, thrown or completed', (tester) async {
     final answers = <bool>[];
