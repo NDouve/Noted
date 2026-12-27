@@ -7,13 +7,14 @@
 
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/src/storage/dataless.dart' show lstatSymbolFor, statLayoutFor;
 import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere;
 import 'package:noted_core/src/storage/exclusive_publish.dart'
-    show WindowsMetadata, publicationStamp, publicationStampOfWindows;
+    show WindowsMetadata, publicationStamp, publicationStampOfWindows, readWindowsMetadata;
 import 'package:noted_core/src/storage/file_stamp.dart';
 
 // The publication identity and the file stamp of one file, in the same terms.
@@ -184,6 +185,39 @@ void main() {
       }
     });
   });
+
+  test('what a failed query needs is looked up before the file is opened', () {
+    final src = File('lib/src/storage/exclusive_publish.dart').readAsStringSync();
+    final start = src.indexOf('T? readWindowsMetadata<T>(');
+    final body = src.substring(start, src.indexOf('// --- POSIX', start));
+    final open = body.indexOf('_createFile(');
+    expect(open, isPositive);
+    final before = body.substring(0, open), after = body.substring(open);
+    for (final name in ['_getInfoLeaf', '_lastError', '_close', '_freeLocal']) {
+      expect(before, matches(RegExp('\\b$name\\b')), reason: name);
+    }
+    // No top-level lookup is first used once the file is open.
+    final cached = RegExp(r'^final \S+ (_\w+) = _k32\.', multiLine: true).allMatches(src).map((m) => m.group(1)!).toList();
+    expect(cached, contains('_lastError'));
+    for (final name in cached.where((n) => n != '_createFile')) {
+      expect(after, isNot(matches(RegExp('\\b$name\\b'))), reason: name);
+    }
+  });
+
+  test(
+    'a failed query gives its Windows error in a new isolate, where nothing is looked up yet',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('noted_meta');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}${Platform.pathSeparator}a.canvas';
+      File(path).writeAsStringSync('page');
+      // No information class has this number.
+      final error = await Isolate.run(() => readWindowsMetadata(path, (m) => m.query(1000, 0, 40), withError: true));
+      expect(error, isNotNull);
+      expect(error, isNot(0));
+    },
+    skip: Platform.isWindows ? false : 'Windows only',
+  );
 
   test('the handle metadata and the struct stat are each read in one library', () {
     final sources = {

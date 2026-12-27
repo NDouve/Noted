@@ -414,7 +414,13 @@ final _FreeD _freeLocal = _k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
 /// With [withError] the queries are leaf calls and a failed one gives its
 /// Windows error; without it they are ordinary calls and it gives 0.
 T? readWindowsMetadata<T>(String path, T? Function(WindowsMetadata m) read, {bool withError = false}) {
+  // Everything a failed query needs is looked up before the file is opened: a
+  // lookup sets the thread's last error to 0, so one between the failed query
+  // and GetLastError would lose the query's error.
   final getInfo = withError ? _getInfoLeaf : _getInfo;
+  final lastError = withError ? _lastError : null;
+  final close = _close;
+  final free = _freeLocal;
   final name = _wide(_alloc, windowsPath(path));
   final buf = _alloc(0x40 /* LPTR: zeroed */, WindowsMetadata.bufferSize).cast<Uint8>();
   try {
@@ -426,17 +432,17 @@ T? readWindowsMetadata<T>(String path, T? Function(WindowsMetadata m) read, {boo
     try {
       int? query(int infoClass, int at, int length) {
         if (getInfo(h, infoClass, (buf + at).cast(), length) != 0) return null;
-        return withError ? _lastError() : 0;
+        return lastError == null ? 0 : lastError();
       }
       // FILE_BASIC_INFO (0) and FILE_STANDARD_INFO (1).
       if (query(0, 0, 40) != null || query(1, 40, 24) != null) return null;
       return read(WindowsMetadata(ByteData.sublistView(buf.asTypedList(WindowsMetadata.bufferSize)), query));
     } finally {
-      _close(h);
+      close(h);
     }
   } finally {
-    _freeLocal(name.cast());
-    if (buf.address != 0) _freeLocal(buf.cast());
+    free(name.cast());
+    if (buf.address != 0) free(buf.cast());
   }
 }
 
