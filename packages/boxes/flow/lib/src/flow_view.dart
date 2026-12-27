@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 import 'draft_hook.dart';
 import 'flow_clock.dart';
 import 'flow_codec.dart';
+import 'flow_export.dart';
 import 'flow_header.dart';
 import 'flow_list.dart';
 import 'flow_module.dart';
@@ -733,6 +734,15 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     return Offset(s.dx.clamp(0.0, maxX), s.dy.clamp(0.0, maxY));
   }
 
+  /// Whether an item is outside the timeline as it is scrolled.
+  bool _timelineCut() {
+    final l = layout;
+    bool outside(double left, double right) => left < scroll.dx - 1 || right > scroll.dx + _timelineWidth + 1;
+    return l.contentHeight > _rowsHeight + 1 ||
+        l.bars.values.any((r) => outside(r.left, r.right)) ||
+        l.milestones.values.any((m) => outside(m.dx, m.dx));
+  }
+
   bool _canScroll(Offset delta) => switch (_view) {
     FlowView.timeline => _clamp(scroll + delta) != scroll,
     FlowView.flowchart => _fcClamp(flowchartScroll + delta) != flowchartScroll,
@@ -1232,15 +1242,31 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     (back ? controls.last : controls.first).requestFocus();
   }
 
-  // Delete and Backspace in a tracker never reach the page canvas, which would
-  // remove the box: what no control of the box takes stops here. A text field
-  // in the box needs both: Flutter's editing shortcuts sit above this handler.
+  // What no view or control of the box took. The canvas leaves Undo and Redo to
+  // the box that has the keyboard: they run its commands. Delete and Backspace
+  // in a tracker never reach the page canvas, which would remove the box. A text
+  // field in the box needs all of them: Flutter's editing shortcuts sit above
+  // this handler.
   KeyEventResult _boxKey(FocusNode node, KeyEvent e) {
-    if (!_showsTrackerRow || !widget.editable) return KeyEventResult.ignored;
+    if (!widget.editable) return KeyEventResult.ignored;
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     if (FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null) return KeyEventResult.ignored;
+    if (_undoKey(e)) return KeyEventResult.handled;
+    if (!_showsTrackerRow) return KeyEventResult.ignored;
     final k = e.logicalKey;
     return k == LogicalKeyboardKey.delete || k == LogicalKeyboardKey.backspace ? KeyEventResult.handled : KeyEventResult.ignored;
+  }
+
+  bool _undoKey(KeyEvent e) {
+    final commands = context.findAncestorStateOfType<PageCanvasState>()?.commands;
+    for (final id in const [CanvasCommands.undo, CanvasCommands.redo]) {
+      final command = commands?[id];
+      if (command != null && command.matches(e)) {
+        command.run();
+        return true;
+      }
+    }
+    return false;
   }
 
   static final Map<LogicalKeyboardKey, int> _digits = {
@@ -1646,6 +1672,11 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   Widget _buildFlowchart(FlowPalette palette, Set<String> matches, Size size) {
     _fcSize = size;
     _fcScroll = _fcClamp(_fcScroll ?? flowchart.bounds.topLeft);
+    noteFlowPicture(widget.box, () {
+      final shown = flowchartScroll & _fcSize;
+      final all = flowchart.bounds.deflate(flowchartMargin);
+      return !all.isEmpty && shown.expandToInclude(all) != shown;
+    });
     final l = _fcShown;
     final editable = widget.editable;
     Widget chart = CustomPaint(
@@ -1848,6 +1879,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
           _rowsHeight = math.max(0.0, h - _headerHeight - flowAxisHeight);
           _scroll ??= _clamp(Offset(layout.xOfDay(_today) - _timelineWidth / 3, 0));
           _scroll = _clamp(_scroll!);
+          noteFlowPicture(widget.box, _timelineCut);
         }
         return ValueListenableBuilder<BoxFind?>(
           valueListenable: widget.box.find,

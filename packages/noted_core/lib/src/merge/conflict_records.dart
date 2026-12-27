@@ -1,0 +1,117 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import '../json/raw_json.dart';
+import '../model/page.dart';
+import 'conflict_copy.dart' show sameBoxVersion;
+
+// A box's `conflicts` are one flat list: a recorded version has no `conflicts`
+// of its own. Files written before that nest them, and are read as they are; a
+// merge that writes the list anyway lifts them out ([flatRecords]).
+
+// The version [entry] holds, when it is a box with `conflicts` of its own that
+// this build knows whole; null for every other entry, which stays as written.
+({BoxRecord box, List<BoxConflict> inner})? _nested(BoxConflict entry) {
+  final box = _boxIn(entry);
+  if (box == null || !box.hasRecordedConflicts || !conflictsAllReadable(box)) return null;
+  final inner = box.conflicts;
+  return _knownFields(entry) && inner.every(_knownFields) ? (box: box, inner: inner) : null;
+}
+
+bool _knownFields(BoxConflict e) {
+  const known = {'node', 'at', 'device', 'deleted'};
+  return RawObject.parse(e.raw.text).entries.every((f) => known.contains(f.$1));
+}
+
+/// Whether [records] hold [entry], or the version it records as recorded at
+/// another time; a deletion, and an entry with a field this build doesn't know,
+/// only as written.
+bool holdsRecord(List<BoxConflict> records, BoxConflict entry) =>
+    records.contains(entry) ||
+    !entry.deleted && _knownFields(entry) && records.any((r) => r.node == entry.node);
+
+/// [entries], to be recorded in [box], with every version once and at the top:
+/// one recorded inside another is lifted out, unless it is there already or is
+/// [box]'s own. An entry whose inner records don't all read stays whole.
+List<BoxConflict> flatRecords(BoxRecord box, List<BoxConflict> entries) {
+  if (!entries.any((e) => _nested(e) != null)) return entries;
+  final out = <BoxConflict>[];
+  // What is held at the top already, by version.
+  final have = <BoxRecord>[
+    for (final e in entries)
+      if (_nested(e) == null) ?_boxIn(e),
+  ];
+  var deleted = entries.any((e) => e.deleted);
+  void add(BoxConflict e, {required bool lifted}) {
+    final nested = _nested(e);
+    if (nested == null && !lifted) {
+      out.add(e);
+      return;
+    }
+    if (e.deleted) {
+      if (!deleted) out.add(e);
+      deleted = true;
+      return;
+    }
+    final version = nested?.box ?? _boxIn(e);
+    final known =
+        version != null &&
+        (nested != null || !version.hasRecordedConflicts) &&
+        ((lifted && _sameRecorded(version, box)) ||
+            have.any((h) => _sameRecorded(version, h)));
+    if (!known) {
+      if (version != null) have.add(version);
+      out.add(nested == null ? e : _stripped(e, nested.box));
+    }
+    for (final i in nested?.inner ?? const <BoxConflict>[]) {
+      add(i, lifted: true);
+    }
+  }
+
+  for (final e in entries) {
+    add(e, lifted: false);
+  }
+  return out;
+}
+
+BoxConflict _stripped(BoxConflict e, BoxRecord box) => BoxConflict.other(
+  node: box.withoutConflicts().toRaw(),
+  at: e.at,
+  device: e.device,
+);
+
+/// Whether [box] holds what the nested [entry] held, lifted out by
+/// [flatRecords]: its version, and each one recorded inside it.
+bool holdsLifted(BoxRecord box, BoxConflict entry) {
+  if (_nested(entry) == null) return false;
+  final have = [for (final c in box.conflicts) ?_boxIn(c)];
+  final deleted = box.conflicts.any((c) => c.deleted);
+  bool holds(BoxConflict e) {
+    if (e.deleted) return deleted;
+    final version = _boxIn(e);
+    final nested = _nested(e);
+    if (version == null || (nested == null && version.hasRecordedConflicts)) {
+      return box.conflicts.any((c) => c.node == e.node);
+    }
+    return (_sameRecorded(version, box) ||
+            have.any((h) => _sameRecorded(version, h))) &&
+        (nested?.inner.every(holds) ?? true);
+  }
+
+  return holds(entry);
+}
+
+BoxRecord? _boxIn(BoxConflict entry) {
+  final node = entry.node;
+  if (node == null || !node.isObject) return null;
+  try {
+    return BoxRecord.tryRead(RawObject.parse(node.text), node);
+  } on FormatException {
+    return null;
+  }
+}
+
+// The same version with the same label: nothing the user would miss.
+bool _sameRecorded(BoxRecord a, BoxRecord b) =>
+    sameBoxVersion(a, b) && a.rawLabel?.text == b.rawLabel?.text;

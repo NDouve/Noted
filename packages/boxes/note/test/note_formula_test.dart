@@ -376,6 +376,38 @@ void main() {
       expect(t.takeException(), isNull);
     });
 
+    testWidgets('a deleted row comes back from the page once the note is left (N-7)', (t) async {
+      final c = await pump(t, sample());
+      final editor = await edit(t, c);
+      await frames(t, 10);
+      final whole = snapshot(c);
+      TableActions.delete(editor.document.root.children.first, 1, editor, TableDirection.row);
+      await frames(t, 10);
+      final cut = snapshot(c);
+      expect(cut, isNot(whole));
+      t.state<PageCanvasState>(find.byType(PageCanvas)).focusCanvas();
+      await frames(t, 10);
+      expect(c.editingId, isNull);
+      expect(c.canUndo, isTrue);
+      c.undo();
+      await frames(t, 10);
+      expect(snapshot(c), whole);
+      expect(c.canUndo, isFalse, reason: 'measuring the table is not a step');
+      c.redo();
+      await frames(t, 10);
+      expect(snapshot(c), cut);
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('a table that is only opened and left is no step', (t) async {
+      final c = await pump(t, sample());
+      await edit(t, c);
+      await frames(t, 10);
+      t.state<PageCanvasState>(find.byType(PageCanvas)).focusCanvas();
+      await frames(t, 10);
+      expect((c.canUndo, c.hasOpenEditorCommits), (false, false));
+    });
+
     testWidgets('inserting and deleting columns adjust the formulas', (
       t,
     ) async {

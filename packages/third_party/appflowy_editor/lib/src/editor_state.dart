@@ -375,6 +375,12 @@ class EditorState {
 
     this.selection = selection;
 
+    // Noted patch: there is no frame to wait for. It never completed, and with it
+    // nothing after a caret the engine moved (Linux, macOS).
+    if (reason != SelectionUpdateReason.uiEvent) {
+      completer.complete();
+    }
+
     return completer.future;
   }
 

@@ -15,6 +15,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/save_trouble.dart';
 import 'package:noted/src/save_trouble_bar.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
@@ -385,6 +386,7 @@ void main() {
       w.storeFor(w.pages).failWith = null;
     });
     final c = nb.current!;
+    nb.questioner = (q, _) async => q == UserQuestion.discardChanges;
     openDraft(c, () => c.createBoxAt(const Bounds(300, 300, 0, 0)));
     await t.pumpWidget(
       MaterialApp(

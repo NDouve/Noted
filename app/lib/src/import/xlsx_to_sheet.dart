@@ -17,9 +17,6 @@ import 'xlsx_styles.dart';
 /// not for a file that formats whole empty columns cell by cell.
 const int maxFormattedBlanks = 20000;
 
-/// How far 1904-01-01, day 0 of the other date system, is in the 1900 one.
-const int _days1904 = 1462;
-
 /// Reads the sheets of an `.xlsx` for a Sheet box. What the box doesn't have
 /// goes in the report of the result. Throws an [ImportException] for a file
 /// that can't be read.
@@ -632,7 +629,7 @@ final class _WorksheetReader implements XmlHandler {
     }
   }
 
-  double _serial(NumberValue number) => number.value + (date1904 ? _days1904 : 0);
+  double _serial(NumberValue number) => number.value + (date1904 ? days1904 : 0);
 
   /// The value of a text, a boolean or a date the file spells out.
   CellValue? _text(String text) {

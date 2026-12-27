@@ -32,7 +32,8 @@ CharacterShortcutEventHandler _insertNewLineHandler = (editorState) async {
   // delete the selection
   await editorState.deleteSelection(selection);
   // insert a new line
-  await editorState.insertNewLine(position: selection.start);
+  // Noted patch: where the caret is now, not where the selection started.
+  await editorState.insertNewLine();
 
   return true;
 };

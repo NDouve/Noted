@@ -1002,6 +1002,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     if (_unlocking || _unlocked || !_openable) return;
     final d = _current;
     final generation = _m.session.generation;
+    _selectedBefore = _canvas?.selectedId;
     bool stop() => !mounted || _m.session.generation != generation || _current.kid != d.kid;
     final kek = _m.session.kek(d.scope, d.kdf);
     if (kek != null) {
@@ -1068,7 +1069,23 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     setState(() {
       opened = _openWith(kek);
     });
+    if (opened && _unlocked) WidgetsBinding.instance.addPostFrameCallback((_) => _takeTyping());
     return opened;
+  }
+
+  // What was selected when Unlock was pressed: the button selects nothing.
+  String? _selectedBefore;
+
+  /// The box was unlocked to go on in: the caret is at the end of its text, as
+  /// when Enter opens the note. Not if the user went to something else while the
+  /// key was derived, or it locked again.
+  void _takeTyping() {
+    if (!mounted || !_unlocked || _inner != _Inner.note || !widget.editable || widget.box.readOnly) return;
+    final selected = _canvas?.selectedId;
+    if (selected != widget.box.boxId && selected != _selectedBefore) return;
+    final now = FocusManager.instance.primaryFocus?.context;
+    if (now != null && now.findAncestorStateOfType<EditableTextState>() != null) return;
+    _editorArea.descendants.where((n) => n.canRequestFocus).firstOrNull?.requestFocus();
   }
 
   /// The open page's scope, when this box can be rewrapped into it: the box

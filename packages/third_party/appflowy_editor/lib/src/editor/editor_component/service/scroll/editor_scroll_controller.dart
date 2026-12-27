@@ -215,7 +215,10 @@ class EditorScrollController {
 
   void jumpToTop() {
     if (shrinkWrap) {
-      scrollController.jumpTo(0);
+      // Noted patch: nothing to scroll where the canvas shows the whole editor.
+      if (scrollController.hasClients) {
+        scrollController.jumpTo(0);
+      }
     } else {
       itemScrollController.jumpTo(index: 0);
     }
@@ -223,7 +226,9 @@ class EditorScrollController {
 
   void jumpToBottom() {
     if (shrinkWrap) {
-      scrollController.jumpTo(scrollController.position.maxScrollExtent);
+      if (scrollController.hasClients) {
+        scrollController.jumpTo(scrollController.position.maxScrollExtent);
+      }
     } else {
       itemScrollController.jumpTo(
         index: editorState.document.root.children.length - 1,

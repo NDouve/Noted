@@ -49,6 +49,10 @@ abstract class AppFlowyKeyboardService {
   /// Used in mobile
   void enableKeyBoard(Selection selection);
 
+  /// Noted patch: tells the platform where the caret is now, after the note
+  /// moved under it: an input method's window is beside it.
+  void updateCaretPosition();
+
   /// Register interceptor
   void registerInterceptor(AppFlowyKeyboardServiceInterceptor interceptor);
 

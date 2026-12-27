@@ -126,9 +126,11 @@ void main() {
     both();
     // The editor shows its own version still: it is not restarted.
     expect(identical(ed(t), editor), isTrue);
+    // What was typed over the outside change is not undone (0204); what was
+    // typed after it is.
     editor.undoManager.undo();
     await frames(t);
-    expect(_lines(live()), ['one']);
+    expect(_lines(live()), ['onex']);
     expect(live().conflicts, hasLength(1));
     expect(t.takeException(), isNull);
   });
@@ -151,7 +153,7 @@ void main() {
     void count() => told++;
     c.addListener(count);
     await type(editor, 0, 3, 'x');
-    expect(told, 0);
+    expect(told, 1, reason: 'the editing session began: its draft is registered');
     c.requestBounds('n', const Bounds(120, 100, 400, 80));
     told = 0;
     await type(editor, 0, 4, 'y');

@@ -8,6 +8,8 @@ import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart' show DesignMetrics;
 
+import 'note_page_undo.dart';
+
 /// How another box type marks some of the note blocks it shows (for
 /// example the AI box marks blocks an AI wrote). Opt-in: the note box itself
 /// uses none.
@@ -42,6 +44,7 @@ final class NoteEditorOptions {
     this.cutRefused,
     this.cutStale,
     this.textRefused,
+    this.pageUndo,
   });
 
   /// Marks some top-level blocks, in the editor and in the light view alike.
@@ -93,6 +96,11 @@ final class NoteEditorOptions {
   /// Opens the keyboard with learning, suggestions and autocorrect off (an
   /// encrypted box's editor; invariant 3). Default: the platform's own.
   final bool privateInput;
+
+  /// How an editing session becomes one page undo step, which holds the
+  /// document in the clear for as long as the page is open. Null (the default):
+  /// none is recorded, as an encrypted box must have it (invariant 3).
+  final NotePageUndo? pageUndo;
 }
 
 /// Wraps [child], a top-level block, with the mark of [mark] while it is

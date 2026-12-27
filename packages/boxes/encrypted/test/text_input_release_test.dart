@@ -239,6 +239,28 @@ void main() {
       });
     }
 
+    testWidgets('a lock while a phone key waits leaves nothing of the line in the input service', (t) async {
+      NonDeltaTextInputService.debugPlatform = TargetPlatform.android;
+      addTearDown(() => NonDeltaTextInputService.debugPlatform = null);
+      final (_, editor) = await typed(t, pin: true);
+      final service = _pinned! as NonDeltaTextInputService;
+      final sent = t.testTextInput.editingState!['text'] as String;
+      t.testTextInput.updateEditingValue(
+        TextEditingValue(text: '${sent}WAITING', selection: TextSelection.collapsed(offset: sent.length + 7)),
+      );
+      // Its 10 ms are not over: the key is not in the note yet.
+      expect(editor.target!.document.root.children.first.delta!.toPlainText(), isNot(contains('WAITING')));
+      expect(service.debugHoldsText, isTrue);
+      access.lockAllNow();
+      await t.pump();
+      expect(service.debugHoldsText, isFalse, reason: 'no value, and no timer to apply one');
+      expect(service.composingTextRange, isNull);
+      expect(service.currentTextEditingValue, isNull);
+      await collect(t);
+      expect(service.debugHoldsText, isFalse);
+      _pinned = null;
+    });
+
     testWidgets('control: a pinned input service stays reachable, so the check can fail', (t) async {
       final (service, _) = await typed(t, pin: true);
       access.lockAllNow();

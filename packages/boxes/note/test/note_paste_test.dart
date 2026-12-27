@@ -181,4 +181,126 @@ void main() {
     await ctrlV(t);
     expect(text(editor), 'caption!');
   });
+
+  // [lines] in the place of the note's one line, with the caret at [offset] of
+  // the first.
+  Future<EditorState> noteOf(WidgetTester t, List<Node> lines, int offset) async {
+    final e = await newNote(t, 'x');
+    final line = e.document.root.children.first;
+    await e.apply(
+      e.transaction
+        ..insertNodes([1], lines)
+        ..deleteNode(line)
+        ..afterSelection = Selection.collapsed(Position(path: [0], offset: offset)),
+    );
+    await frames(t);
+    return e;
+  }
+
+  String shape(Node n) {
+    final data = {...n.attributes}..removeWhere((k, v) => k == 'delta' || v == null);
+    return '${n.type}${data.isEmpty ? '' : ' $data'}: ${n.delta?.toPlainText()}'
+        '${n.children.isEmpty ? '' : ' [${n.children.map(shape).join(', ')}]'}';
+  }
+
+  List<String> shapes(EditorState e) => e.document.root.children.map(shape).toList();
+
+  final windows = TargetPlatformVariant.only(TargetPlatform.windows);
+
+  for (final (offset, before, last) in [(0, '', 'outer'), (2, 'ou', 'ter'), (5, 'outer', '')]) {
+    testWidgets('undoing a paste into a list item brings its sub-items back (caret at $offset)', (t) async {
+      final e = await noteOf(t, [
+        bulletedListNode(
+          delta: Delta()..insert('outer'),
+          children: [
+            bulletedListNode(
+              delta: Delta()..insert('inner one'),
+              children: [bulletedListNode(delta: Delta()..insert('deep'))],
+            ),
+            bulletedListNode(delta: Delta()..insert('inner two')),
+          ],
+        ),
+      ], offset);
+      final was = shapes(e);
+      AppFlowyClipboard.mockSetData(const AppFlowyClipboardData(text: 'aa\nbb'));
+      await ctrlV(t);
+      final pasted = shapes(e);
+      expect(text(e), '${before}aa');
+      expect(pasted.skip(1), [
+        'paragraph: bb$last [bulleted_list: inner one [bulleted_list: deep], bulleted_list: inner two]',
+      ]);
+      final caret = e.selection;
+      for (var i = 0; i < 2; i++) {
+        e.undoManager.undo();
+        await frames(t);
+        expect(shapes(e), was);
+        e.undoManager.redo();
+        await frames(t);
+        expect(shapes(e), pasted);
+      }
+      expect(caret, Selection.collapsed(Position(path: [1], offset: 2)), reason: 'after what was pasted');
+    }, variant: windows);
+  }
+
+  for (final (line, want) in [
+    (bulletedListNode(delta: Delta()..insert('task')), 'bulleted_list'),
+    (todoListNode(checked: true, delta: Delta()..insert('task')), 'todo_list {checked: true}'),
+    (numberedListNode(delta: Delta()..insert('task')), 'numbered_list'),
+    (headingNode(level: 2, delta: Delta()..insert('task')), 'heading {level: 2}'),
+    (quoteNode(delta: Delta()..insert('task')), 'quote'),
+    (paragraphNode(delta: Delta()..insert('task')), 'paragraph'),
+  ]) {
+    testWidgets('lines pasted into a ${line.type} leave the first one what it was', (t) async {
+      final e = await noteOf(t, [line], 4);
+      final was = shapes(e);
+      expect(was, ['$want: task']);
+      AppFlowyClipboard.mockSetData(const AppFlowyClipboardData(text: ' one\ntwo\nthree'));
+      await ctrlV(t);
+      expect(shapes(e), ['$want: task one', 'paragraph: two', 'paragraph: three']);
+      e.undoManager.undo();
+      await frames(t);
+      expect(shapes(e), was);
+    }, variant: windows);
+  }
+
+  // Every other command that puts a line with sub-items in another's place.
+  final commands = <String, (int, Future<void> Function(WidgetTester t, EditorState e))>{
+    'Enter': (2, (t, e) => e.insertNewLine()),
+    '#': (0, (t, e) async => formatSignToHeading.execute(e)),
+    '"': (0, (t, e) async => formatDoubleQuoteToQuote.execute(e)),
+  };
+  commands.forEach((what, command) {
+    testWidgets('undoing $what on a line with sub-items brings them back', (t) async {
+      final (offset, run) = command;
+      final sign = what.length == 1 ? what : '';
+      final e = await noteOf(t, [
+        paragraphNode(
+          delta: Delta()..insert('${sign}outer'),
+          children: [
+            bulletedListNode(
+              delta: Delta()..insert('inner'),
+              children: [bulletedListNode(delta: Delta()..insert('deep'))],
+            ),
+          ],
+        ),
+      ], sign.length + offset);
+      final was = shapes(e);
+      await t.runAsync(() async {
+        await run(t, e);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await frames(t);
+      final now = shapes(e);
+      expect(now, isNot(was));
+      expect(now.join(), stringContainsInOrder(['inner', 'deep']));
+      for (var i = 0; i < 2; i++) {
+        e.undoManager.undo();
+        await frames(t);
+        expect(shapes(e), was);
+        e.undoManager.redo();
+        await frames(t);
+        expect(shapes(e), now);
+      }
+    }, variant: windows);
+  });
 }

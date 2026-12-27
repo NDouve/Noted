@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:noted_canvas/noted_canvas.dart' show CanvasController;
 import 'package:noted_core/noted_core.dart';
 
 import 'notebook.dart';
@@ -102,6 +103,17 @@ class _PageTitleFieldState extends State<PageTitleField> {
 
   String get _title => _nb.current?.page.meta.title ?? '';
 
+  // What was typed. Null when the text is as it was last shown or saved, so a
+  // title only looked at never undoes a rename made elsewhere, and when it is
+  // empty, which is no title.
+  String? get _typed {
+    final t = _text.text.trim();
+    return t.isEmpty || t == _known.trim() ? null : t;
+  }
+
+  // The canvas that was told of the title being typed (see [_holdDraft]).
+  CanvasController? _draftIn;
+
   @override
   void initState() {
     super.initState();
@@ -118,12 +130,13 @@ class _PageTitleFieldState extends State<PageTitleField> {
   @override
   void dispose() {
     // Leaving the page keeps what was typed, as the cover does.
-    final typed = _text.text.trim();
+    final typed = _typed;
     final (nb, id) = (_nb, widget.pageId);
-    if (typed.isNotEmpty && typed != _known && nb.readOnlyReason == null) {
+    if (typed != null && nb.readOnlyReason == null) {
       Future.microtask(() => nb.rename(id, typed).catchError((Object _) {}));
     }
     _nb.removeListener(_sync);
+    _draftIn?.removeEditorCommit(_commit);
     widget.highlight?.removeListener(_highlightChanged);
     final h = widget.highlight;
     if (h != null && h.value?.pageId == widget.pageId) {
@@ -154,16 +167,33 @@ class _PageTitleFieldState extends State<PageTitleField> {
     if (h != null && h.title != _text.text) {
       widget.highlight?.value = null;
     }
+    _holdDraft();
+  }
+
+  // While a title typed is not the page's, the page takes it in before it is
+  // saved and left without the focus moving (closing the window, its folder
+  // going away), as it does the draft of a box's editor.
+  void _holdDraft() {
+    final c = _nb.current;
+    final typing = _focus.hasFocus && c?.page.id == widget.pageId && _typed != null && _typed != _title;
+    final to = typing ? c : null;
+    if (identical(to, _draftIn)) return;
+    _draftIn?.removeEditorCommit(_commit);
+    _draftIn = to;
+    to?.addEditorCommit(_commit);
   }
 
   // The page was renamed elsewhere (the sidebar): show it, unless the title
   // is being typed.
   void _sync() {
-    if (!_focus.hasFocus && _text.text != _title) {
-      _text.text = _title;
-      _known = _title;
-    }
+    if (!_focus.hasFocus && _text.text != _title) _show();
+    _holdDraft();
     _takeFocusIfAsked();
+  }
+
+  void _show() {
+    _known = _title;
+    _text.text = _title;
   }
 
   void _takeFocusIfAsked() {
@@ -174,19 +204,21 @@ class _PageTitleFieldState extends State<PageTitleField> {
 
   void _onFocus() {
     if (!_focus.hasFocus) _commit();
+    _holdDraft();
   }
 
   Future<void> _commit() async {
-    final t = _text.text.trim();
-    if (t.isEmpty || t == _title) {
-      if (t.isEmpty) _text.text = _title;
+    final t = _typed;
+    if (t == null) {
+      if (_text.text != _title) _show();
       return;
     }
+    _known = t;
+    if (t == _title) return;
     try {
-      _known = t;
       await _nb.rename(widget.pageId, t);
     } on NotebookException {
-      if (mounted) _text.text = _title;
+      if (mounted) _show();
     }
   }
 

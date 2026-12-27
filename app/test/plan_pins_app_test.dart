@@ -103,7 +103,10 @@ void main() {
     await w.settle(t);
     await t.enterText(find.byKey(planTextKey), 'Kitchen');
     await _run(t, w, PlanCommandIds.openLink);
-    for (var i = 0; i < 20 && w.nb.currentId != w.second; i++) {
+    // 13 turns on an idle computer; a page that couldn't be read ends the wait.
+    final refused = find.text(ActivePlan.linkNotice);
+    for (var i = 0; i < 100 && w.nb.currentId != w.second; i++) {
+      expect(refused, findsNothing, reason: 'the page could not be opened');
       await w.settle(t);
     }
     await settleSaves(t, w.nb);
