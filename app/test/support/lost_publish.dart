@@ -9,7 +9,7 @@ import 'package:noted_core/src/storage/exclusive_move.dart' show debugMoveAnswer
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 
-import 'busy_retry.dart';
+import 'user_move.dart';
 
 /// How a publish that lost its answer ended on the disk.
 enum Lost {
@@ -29,9 +29,9 @@ void putTheirs(String path, String text) => File('$path.theirs')
   ..renameSync(path);
 
 /// [putTheirs] over a page the notebook may be reading at that moment, which
-/// Windows refuses: tried again until the read is over, as a sync client does.
+/// Windows refuses: tried again as a sync client does (see [whenFree]).
 Future<void> putTheirsWhenFree(String path, String text, {bool? windows}) =>
-    busyRetry(() async => putTheirs(path, text), windows: windows);
+    whenFree(() => putTheirs(path, text), from: '$path.theirs', to: path, windows: windows);
 
 /// The next publish onto a path that [at] accepts ends as [how] and gives no
 /// answer: it throws, or with [saysTaken] says that a file is at the name.

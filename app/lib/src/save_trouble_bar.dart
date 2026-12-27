@@ -103,7 +103,7 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
       TroubleKind.failing => "Couldn't save this page: $why."
             '${switch (t.kept) {
               true => ' Your changes are kept on this device, and Noted keeps trying to save them.',
-              false => ' Your latest changes are in this window only: keep Noted open. Noted keeps trying to save them.',
+              false => ' $latestOnlyHere',
               null => '',
             }}',
       TroubleKind.recoveryFailing =>

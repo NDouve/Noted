@@ -21,6 +21,7 @@ import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied;
 import 'support/io_trace.dart' show IoTrace, TracingFile;
+import 'support/user_move.dart';
 import 'support/working_copies.dart';
 
 /// A store whose page [failId] can't be written (and from then on its folder is
@@ -734,14 +735,14 @@ void main() {
     // B's file is mid-replace: its open waits for it to come back.
     final target = '${pages.path}/$b.canvas';
     final moved = '$target.1-aa-bb$asideSuffix';
-    File(target).renameSync(moved);
+    await userMove(File(target), moved);
     Future<void>? openC;
     nb.syncHook = (point, path) async {
       if (point != 'open-absent-retry' || openC != null) return;
       // C, with its embedded file, is opened while B waits.
       openC = nb.open(c);
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      File(moved).renameSync(target);
+      await userMove(File(moved), target);
     };
     final r = await nb.convertAttachments(b, AttachmentStorage.folder);
     await openC;
@@ -1627,7 +1628,7 @@ void main() {
       await nb.open(x);
       nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
       final away = Directory('${root.path}/Elsewhere-away');
-      await extra.rename(away.path);
+      await userMove(extra, away.path);
       // The folder went before the notebook noticed: the file goes to the
       // recovery folder and can still be read.
       final s = await nb.attachments!.put(bytes, extension: 'txt');
@@ -1637,7 +1638,7 @@ void main() {
       await nb.checkFolders();
       expect((await nb.pendingRecovery()).entries, hasLength(1));
 
-      await away.rename(extra.path);
+      await userMove(away, extra.path);
       await nb.checkFolders();
       expect(asset(extra, x).readAsBytesSync(), bytes);
       expect(Directory('${rec.path}/$x.assets').existsSync(), isFalse);

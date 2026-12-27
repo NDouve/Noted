@@ -343,6 +343,9 @@ class SaveBackoff {
 
 // What the bar shows ------------------------------------------------------------
 
+/// Said when what was changed last could not be kept in recovery yet.
+const String latestOnlyHere = 'Your latest changes are in this window only: keep Noted open. Noted keeps trying to save them.';
+
 enum TroubleKind {
   /// Nothing to show.
   saved,

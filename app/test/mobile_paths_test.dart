@@ -20,6 +20,7 @@ import 'support/lost_publish.dart';
 import 'support/same_path.dart';
 import 'support/trouble_world.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 // The mobile relative paths (sync stage 1): the codec, the notebook and the
 // recovery store. The codec is tested here with POSIX-shaped iOS paths.
@@ -482,7 +483,7 @@ void _notebookTests() {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     close(nb); // quits with the edit unsaved
 
-    docs('c1').parent.renameSync(docs('c2').parent.path);
+    await userMove(docs('c1').parent, docs('c2').parent.path);
     await container('c2');
     nb = build('c2');
     final rec = nb.recoveryStoreForTest!;
@@ -527,7 +528,7 @@ void _notebookTests() {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     close(nb);
 
-    docs('c1').parent.renameSync(docs('c2').parent.path);
+    await userMove(docs('c1').parent, docs('c2').parent.path);
     await container('c2');
     nb = build('c2');
     nb.recoveryStoreForTest!.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
@@ -578,7 +579,7 @@ void _notebookTests() {
     );
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     close(nb);
-    docs('c1').parent.renameSync(docs('c2').parent.path);
+    await userMove(docs('c1').parent, docs('c2').parent.path);
     await container('c2');
 
     final failing = FailStore(Directory('${docs('c2').path}/Noted/pages'))..failWith = const FileSystemException('access denied');
@@ -630,7 +631,7 @@ void _notebookTests() {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     close(nb);
 
-    docs('c1').parent.renameSync(docs('c2').parent.path);
+    await userMove(docs('c1').parent, docs('c2').parent.path);
     await container('c2');
     nb = build('c2');
     nb.recoveryStoreForTest!.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
@@ -689,7 +690,7 @@ void _notebookTests() {
     expect(File('${docs('c1').path}/Noted/binders.json').readAsStringSync(), isNot(contains('@documents')));
 
     // The app container changes: the old folder is gone.
-    docs('c1').parent.renameSync(docs('c2').parent.path);
+    await userMove(docs('c1').parent, docs('c2').parent.path);
     await container('c2');
     nb = build('c2');
     await nb.load();

@@ -14,6 +14,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 typedef _S = ({Notebook nb, String id, String orig, String copy});
 
@@ -638,10 +639,10 @@ void main() {
         final s = await setup(dir, dir);
         await openExistingFile(s.nb, s.copy);
         final away = '${dir.path}-away';
-        dir.renameSync(away);
+        await userMove(dir, away);
         await s.nb.checkFolders();
         File('$away/copy-of-${s.id}.canvas').deleteSync();
-        Directory(away).renameSync(dir.path);
+        await userMove(Directory(away), dir.path);
         await s.nb.checkFolders();
         await s.nb.rename(s.id, 'Edited');
         await s.nb.flush();
@@ -782,9 +783,9 @@ void main() {
         // The binder's folder goes away and comes back: its store is made again.
         await s.nb.open(await s.nb.createPage());
         await settled(s.nb);
-        dir.renameSync('${dir.path}-away');
+        await userMove(dir, '${dir.path}-away');
         await s.nb.checkFolders();
-        Directory('${dir.path}-away').renameSync(dir.path);
+        await userMove(Directory('${dir.path}-away'), dir.path);
         await s.nb.checkFolders();
         expect(path, isNotEmpty);
         expect(s.nb.pageTitleOf(s.id), 'Copy');
@@ -1163,14 +1164,14 @@ void main() {
             final origBytes = bytes(s.orig);
             await leave(s);
             final away = '${dir.path}-away';
-            dir.renameSync(away);
+            await userMove(dir, away);
             await s.nb.checkFolders();
-            Directory(away).renameSync(dir.path);
+            await userMove(Directory(away), dir.path);
             final aside = '${root.path}/aside.canvas';
-            File(s.copy).renameSync(aside);
+            await userMove(File(s.copy), aside);
             await s.nb.checkFolders();
             expect(s.nb.pageTitleOf(s.id), isNull, reason: 'the other file does not take the page');
-            File(aside).renameSync(s.copy);
+            await userMove(File(aside), s.copy);
             await s.nb.checkFolders();
             await s.nb.open(s.id);
             expect(s.nb.pageTitleOf(s.id), 'Copy');
@@ -1233,9 +1234,9 @@ void main() {
               await openExistingFile(s.nb, s.copy);
               s.nb.current!.updateMeta(s.nb.current!.page.meta.withTitle('Unsaved'));
               final away = '${dir.path}-away';
-              dir.renameSync(away);
+              await userMove(dir, away);
               await s.nb.checkFolders();
-              Directory(away).renameSync(dir.path);
+              await userMove(Directory(away), dir.path);
               File(s.copy).writeAsStringSync(y.text);
               await s.nb.checkFolders();
               expect(s.nb.readOnlyReason, contains('holds a different page'));

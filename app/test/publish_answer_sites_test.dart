@@ -32,6 +32,7 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show nonLinkPubli
 import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
 import 'support/same_path.dart';
+import 'support/user_move.dart';
 import 'support/working_copies.dart';
 
 void main() {
@@ -226,7 +227,7 @@ void main() {
           final file = File('${folder.path}$sep$binderFileName');
           // An interrupted write: its temporary file is there, the binder file isn't.
           final copy = BinderStore(folder).newTempFile();
-          file.renameSync(copy.path);
+          await userMove(file, copy.path);
           await nb.checkBinderFile(file.path);
           final row = nb.binderCopyRows(nb.binders.firstWhere((b) => b.path == section.path)).single;
           final sent = loseNextPublish(isAt(file.path), lost, saysTaken: taken, newer: (m) => Binder.parse(m).withTitle('Theirs').write());
@@ -820,7 +821,7 @@ void main() {
       final file = File('${folder.path}$sep$binderFileName');
       final text = file.readAsStringSync();
       final copy = BinderStore(folder).newTempFile();
-      file.renameSync(copy.path);
+      await userMove(file, copy.path);
       await nb.checkBinderFile(file.path);
       final row = nb.binderCopyRows(nb.binders.firstWhere((b) => b.path == section.path)).single;
       loseNextPublish(isAt(file.path), Lost.notLanded);
@@ -1152,7 +1153,7 @@ void main() {
         if (byApp) {
           expect(await told(() => nb.move(o.id, parentId: x)), '');
         } else {
-          File(o.path).renameSync(now);
+          await userMove(File(o.path), now);
           await nb.checkFile(o.path);
           await nb.checkFile(now);
           await nb.checkFolders();
@@ -1284,7 +1285,7 @@ void main() {
           nb.asideFinalReadHookForTest = (_) async {
             nb.asideFinalReadHookForTest = null;
             await putTheirsWhenFree(o.path, newer(File(o.path).readAsStringSync()));
-            o.extra.renameSync(away);
+            await userMove(o.extra, away);
           };
         } else {
           loseNextPublish(isAt(o.path), Lost.replaced, newer: newer, then: () => o.extra.renameSync(away));
@@ -1296,7 +1297,7 @@ void main() {
         await nb.checkFolders();
         expect((await nb.pendingRecovery()).entries.single.page.meta.title, 'Mine');
         if (closed) await nb.createPage();
-        Directory(away).renameSync(o.extra.path);
+        await userMove(Directory(away), o.extra.path);
         await nb.checkFolders();
         await nb.recoverNowForTest();
         await settle(nb, o.path);
@@ -1321,7 +1322,7 @@ void main() {
       await nb.flush();
       expect(titleIn(o.path), 'Old');
       final away = '${root.path}${sep}away';
-      o.extra.renameSync(away);
+      await userMove(o.extra, away);
       nb.current!.applyExternal(at(first, 'a', 400), save: true);
       await nb.flush();
       await nb.checkFolders();
@@ -1329,7 +1330,7 @@ void main() {
       await nb.createPage();
       final there = File('$away$sep${o.id}.canvas');
       there.writeAsStringSync(writePage(titled(readPage(there.readAsStringSync()), 'Theirs')));
-      Directory(away).renameSync(o.extra.path);
+      await userMove(Directory(away), o.extra.path);
       await nb.checkFolders();
       await nb.recoverNowForTest();
       await settle(nb, o.path);
@@ -1453,7 +1454,7 @@ void main() {
         await nb.flush();
         await nb.checkFolders();
         if (closed) await nb.createPage();
-        Directory(away).renameSync(o.extra.path);
+        await userMove(Directory(away), o.extra.path);
         for (var i = 0; i < 3; i++) {
           loseNextPublish(isAt(o.path), Lost.replaced, newer: (_) => their.replaceFirst('"text"', '"text $i"'));
           await nb.checkFolders();
@@ -1485,7 +1486,7 @@ void main() {
       keepAnswers();
       await nb.checkFolders();
       final kept = [for (final e in (await nb.pendingRecovery()).entries) e.page.meta.title];
-      Directory(away).renameSync(o.extra.path);
+      await userMove(Directory(away), o.extra.path);
       await nb.checkFolders();
       await settle(nb, o.path);
       expect(kept, contains('Later'));
