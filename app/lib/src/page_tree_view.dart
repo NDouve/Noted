@@ -13,6 +13,7 @@ import 'binder_colors.dart';
 import 'binder_zip/binder_zip_flow.dart';
 import 'icloud_folders.dart' show keepInICloudText;
 import 'inbox_view.dart';
+import 'kept_page_view.dart' show showKeptPages;
 import 'notebook.dart';
 import 'settings_panel.dart';
 import 'sidebar_geometry.dart';
@@ -248,19 +249,27 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           'Folder not found. It may be on another device.',
         ),
       );
+      _addKeptOf(context, rows, _nb.defaultFolderPath);
     }
     for (final f in _nb.standaloneFolders) {
-      if (!f.available) rows.add(_folderHeader(context, f));
+      if (f.available) continue;
+      rows.add(_folderHeader(context, f));
+      _addKeptOf(context, rows, f.path);
     }
     if (_nb.binders.isNotEmpty) {
       rows.add(SidebarGroupRule(palette: palette));
       rows.add(SidebarGroupLabel(title: 'Binders', palette: palette, height: 22));
     }
-    final cantOpen = <UnreadablePage>[
-      ..._nb.unreadable.where((u) => !_nb.hasLandedNotice(u.path)),
-      ..._nb.recoveryDamaged,
-      ..._nb.discoveryNotes,
-    ];
+    final cantOpen = <UnreadablePage>[];
+    // A file of a page that is listed from another place opens: it has its own list.
+    final versions = <(UnreadablePage, ({String title, String text}))>[];
+    void sort(UnreadablePage u) {
+      final v = _nb.otherVersion(u);
+      v == null ? cantOpen.add(u) : versions.add((u, v));
+    }
+
+    _nb.unreadable.where((u) => !_nb.hasLandedNotice(u.path)).forEach(sort);
+    cantOpen.addAll([..._nb.recoveryDamaged, ..._nb.discoveryNotes]);
     final held = _nb.heldAiWrites;
     final keptHolds = _nb.keptEditsHolds;
     final unfinished = _nb.unfinishedSaves;
@@ -277,11 +286,13 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       // recovery: said under its reason (after a restart a folder that is away has
       // no hold).
       final kept = b.hold == null && !b.missing && b.available ? 0 : _nb.heldPagesFor(b.path);
-      if (kept > 0) rows.add(_keptRow(context, b, kept));
+      if (kept > 0) {
+        rows.add(_keptRow(context, ValueKey('binder-kept-${b.path}'), b.path, kept, missing: b.missing, close: b.other != null));
+      }
       copies.addAll([for (final r in _nb.binderCopyRows(b)) (b, r)]);
       // A binder whose folder is away keeps its pages listed, greyed.
       if (!b.available && !b.readOnly && !b.missing) continue;
-      cantOpen.addAll(b.unreadable.where((u) => !_nb.hasLandedNotice(u.path)));
+      b.unreadable.where((u) => !_nb.hasLandedNotice(u.path)).forEach(sort);
       for (final e in pagesOf[b.path] ?? const <_Entry>[]) {
         rows.add(_row(context, e, look));
       }
@@ -364,6 +375,13 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
                 controller: _scroll,
                 slivers: [
                   SliverList(delegate: SliverChildListDelegate(rows)),
+                  if (versions.isNotEmpty)
+                    SliverList(
+                      delegate: SliverChildListDelegate([
+                        SidebarGroupHeader(title: 'Other versions', disabled: true),
+                        for (final (u, v) in versions) _versionRow(context, u, v),
+                      ]),
+                    ),
                   if (cantOpen.isNotEmpty)
                     SliverList(
                       delegate: SliverChildListDelegate([
@@ -806,31 +824,92 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     );
   }
 
-  // How many pages of a binder folder that is held, or gone, have changes kept in recovery.
-  Widget _keptRow(BuildContext context, BinderSection b, int pages) {
+  // How many pages of a folder that is held, gone or away have changes kept in
+  // recovery. A click shows the kept text (0317).
+  Widget _keptRow(BuildContext context, Key key, String path, int pages, {required bool missing, bool close = false}) {
     final m = NotedMetrics.of(context);
+    final color = Theme.of(context).colorScheme.onSurfaceVariant;
     return Padding(
-      key: ValueKey('binder-kept-${b.path}'),
-      padding: EdgeInsets.only(left: 36, right: m.space3, top: b.other == null ? m.space2 : m.space1, bottom: m.space1),
-      child: Text(
-        'Changes to $pages ${pages == 1 ? 'page' : 'pages'} kept'
-        '${b.missing && !_nb.isPullOnlyLocation(b.path) ? '. They are saved when its folder is back where it was, as "${b.path.split(RegExp(r'[\\/]')).last}".' : ''}',
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+      padding: EdgeInsets.only(left: 28, right: m.space1, top: close ? 0 : m.space1),
+      child: TextButton(
+        key: key,
+        style: TextButton.styleFrom(
+          alignment: Alignment.centerLeft,
+          foregroundColor: color,
+          padding: EdgeInsets.symmetric(horizontal: m.space2, vertical: m.space1),
+          minimumSize: Size(0, m.touch ? m.touchTarget : 0),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: RoundedRectangleBorder(borderRadius: m.borderMd),
+        ),
+        onPressed: () => showKeptPages(context, _nb, path),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Changes to $pages ${pages == 1 ? 'page' : 'pages'} kept'
+                '${missing && !_nb.isPullOnlyLocation(path) ? '. They are saved when its folder is back where it was, as "${path.split(RegExp(r'[\\/]')).last}".' : ''}',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: color),
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, size: m.icon, color: color),
+          ],
+        ),
       ),
     );
   }
 
+  // The same line under a standalone folder that is away, when it has kept changes.
+  void _addKeptOf(BuildContext context, List<Widget> rows, String path) {
+    final kept = _nb.heldPagesFor(path);
+    if (kept > 0) rows.add(_keptRow(context, ValueKey('folder-kept-$path'), path, kept, missing: true));
+  }
+
+  // A gap below a row whose text takes several lines, so it ends where the next begins.
+  Widget _apart(BuildContext context, Widget row) =>
+      Padding(padding: EdgeInsets.only(bottom: NotedMetrics.of(context).space2), child: row);
+
+  // A row of the "Other versions" list: a file of a page that is listed from
+  // another place. Selecting it shows that one instead, and says so.
+  Widget _versionRow(BuildContext context, UnreadablePage u, ({String title, String text}) v) => _apart(
+    context,
+    SidebarRow(
+      key: ValueKey('other-version-${u.path}'),
+      title: v.title,
+      titleLines: 2,
+      status: v.text,
+      wholeStatus: true,
+      onTap: () => _guard(() async {
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        final said = await _nb.openOtherVersion(u);
+        messenger?.showSnackBar(SnackBar(content: Text(said), showCloseIcon: true));
+      }),
+      leading: Icon(
+        Icons.file_copy_outlined,
+        size: NotedMetrics.of(context).icon,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    ),
+  );
+
   // A row of the "Can't open" list. An iCloud version row (R5.8) says its own
   // words; an attachment's other version has one action, "Keep it in iCloud".
+  // Edits kept for a page that is not listed open as a preview; their row says
+  // the page and what they wait for.
   Widget _cantOpenRow(BuildContext context, UnreadablePage u) {
     final issue = _nb.cloudVersionIssues.where((i) => i.path == u.path && i.text == u.reason).firstOrNull;
+    final keptTitle = issue == null ? _nb.keptTitle(u.path) : null;
+    final kept = keptTitle != null;
     final row = Tooltip(
       message: u.reason,
+      excludeFromSemantics: kept, // the row says it
       child: SidebarRow(
         key: issue == null ? null : ValueKey('cloud-version-${u.path}'),
-        title: issue == null ? u.path.split(RegExp(r'[\\/]')).last : issue.text,
-        titleLines: issue == null ? null : 2,
-        disabled: true,
+        title: keptTitle ?? issue?.text ?? u.path.split(RegExp(r'[\\/]')).last,
+        titleLines: issue == null && !kept ? null : 2,
+        status: kept ? u.reason : null,
+        wholeStatus: true,
+        disabled: !kept,
+        onTap: kept ? () => _guard(() => _nb.openKept(u.path)) : null,
         leading: Icon(
           Icons.block_rounded,
           size: NotedMetrics.of(context).icon,
@@ -838,6 +917,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         ),
       ),
     );
+    if (kept) return _apart(context, row);
     if (issue == null || !issue.keepable) return row;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

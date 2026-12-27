@@ -8,6 +8,7 @@ import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/box_layout.dart';
 import '../model/ids.dart';
+import '../merge/conflict_copy.dart' show sameBoxVersion;
 import '../model/page.dart';
 import 'stacking.dart' show hasOwnId;
 
@@ -56,8 +57,14 @@ sealed class PageChange {
 
   /// Records that [before] was replaced, in place, by another version of the
   /// same node (for example when a conflict is resolved). Reverting puts
-  /// [before] back.
-  const factory PageChange.replaced(CanvasNode before) = _Replaced;
+  /// [before] back. With [over], the version that replaced it, that is done only
+  /// while the node is still that one as [same] tells; otherwise the step is
+  /// refused as one over an outside change is. So is the step that takes it back.
+  factory PageChange.replaced(
+    CanvasNode before, {
+    BoxRecord? over,
+    bool Function(BoxRecord a, BoxRecord b)? same,
+  }) = _Replaced;
 
   /// Records that a box's `landed` marker changed from [before] (null: it had
   /// none), for example when the box was placed. Reverting restores only the
@@ -123,6 +130,15 @@ sealed class PageChange {
   /// box whose type is in [off]. Steps that move a record as it is (add,
   /// remove, replace) and the core-owned ones never are.
   bool _blockedBy(NotedPage page, Set<String> off) => false;
+
+  /// Whether [page] still holds what this change left, as far as the change
+  /// asks for more than [expects] ([PageChange.replaced]).
+  bool _holdsOn(NotedPage page) => true;
+
+  /// Whether its box was sealed since, so its content can't change. A step of
+  /// its own is dropped; a part of an independent group is refused, so the user
+  /// hears that the rest came back without it.
+  bool _isSealedOn(NotedPage page) => false;
 }
 
 final class _Order extends PageChange {
@@ -286,9 +302,21 @@ final class _LabelChanged extends PageChange {
 }
 
 final class _Replaced extends PageChange {
-  const _Replaced(this.before);
+  _Replaced(this.before, {this.over, this.same});
 
-  final CanvasNode before;
+  // Follows how the box is shown ([PageHistory.reshown]).
+  CanvasNode before;
+  final bool Function(BoxRecord a, BoxRecord b)? same;
+
+  // Follows what the box's module makes of it without an edit
+  // ([PageHistory.reworked]).
+  BoxRecord? over;
+
+  bool _isOver(CanvasNode? now) =>
+      over == null || (now is BoxRecord && (same?.call(now, over!) ?? now.data == over!.data));
+
+  @override
+  bool _holdsOn(NotedPage page) => page.node(before.id) == null || _isOver(page.node(before.id));
 
   @override
   Set<String> get expects => {_nodeKey(before.id)};
@@ -297,8 +325,35 @@ final class _Replaced extends PageChange {
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final current = page.node(before.id);
     if (current == null) return null;
-    return (page.replaceNode(before), PageChange.replaced(current));
+    // A box sealed since: it stays, and the step is dropped. Not when the sealed
+    // version was chosen in a conflict: [before] still records it.
+    if (_unseals(before, current)) return null;
+    final back = _again(before, current);
+    return (page.replaceNode(back), _Replaced(current, over: over != null && back is BoxRecord ? back : null, same: same));
   }
+}
+
+// Whether putting [before] back over the sealed [current] would lose the seal: it
+// isn't sealed, and doesn't record the sealed version.
+bool _unseals(CanvasNode before, CanvasNode current) {
+  if (current is! BoxRecord || !current.isSealed) return false;
+  if (before is! BoxRecord) return true;
+  bool holds(BoxConflict c) {
+    final node = c.node == null ? null : readNode(c.node!, fallbackId: current.id);
+    return node is BoxRecord && sameBoxVersion(node, current);
+  }
+
+  return !before.isSealed && !before.conflicts.any(holds);
+}
+
+// [before] as a step puts it back over [current]: a new revision made from
+// [current]'s, so that another device doesn't take it for an older file. A sealed
+// box keeps its own, as does one without a revision, or one that is the version
+// there already.
+CanvasNode _again(CanvasNode before, CanvasNode current) {
+  if (before is! BoxRecord || current is! BoxRecord) return before;
+  if (before.isSealed || before.rev == null || current.rev == null || sameBoxVersion(before, current)) return before;
+  return before.withLayoutRestored(before.rawLayout, rev: newId(), baseRev: current.rev);
 }
 
 final class _Group extends PageChange {
@@ -314,6 +369,9 @@ final class _Group extends PageChange {
   @override
   bool _blockedBy(NotedPage page, Set<String> off) =>
       changes.any((c) => c._blockedBy(page, off));
+
+  @override
+  bool _holdsOn(NotedPage page) => changes.every((c) => c._holdsOn(page));
 
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
@@ -403,6 +461,12 @@ final class _ContentChanged extends PageChange {
   }
 
   @override
+  bool _isSealedOn(NotedPage page) => switch (page.node(id)) {
+    BoxRecord(:final isSealed) => isSealed,
+    _ => false,
+  };
+
+  @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final n = page.node(id);
     // A box sealed since: its content can't change; the step is dropped.
@@ -443,7 +507,7 @@ final class HistoryStep {
 
 class _Member {
   _Member(this.change);
-  final PageChange change;
+  PageChange change;
   bool stale = false;
 }
 
@@ -576,6 +640,9 @@ final class PageHistory {
   final List<_Entry> _undo = [];
   final List<_Entry> _redo = [];
 
+  // The redo steps the last [endRedo] ended.
+  List<_Entry>? _ended;
+
   // Outside changes seen so far, and, while a mark is open, the keys each
   // changed (by change number), for steps recorded late.
   int _changes = 0;
@@ -623,6 +690,7 @@ final class PageHistory {
     _undo.add(entry);
     if (_undo.length > limit) _undo.removeAt(0);
     _redo.clear();
+    _ended = null;
   }
 
   /// Records [change] as a step that is undone already: redo applies it. What
@@ -652,12 +720,85 @@ final class PageHistory {
     if (_undo.isEmpty && _redo.isEmpty && _openMarks.isEmpty) return;
     final keys = _changedKeys(before, after, settings);
     if (keys.isEmpty) return;
+    _ended = null;
     _changes++;
     if (_openMarks.isNotEmpty) _log[_changes] = keys;
     for (final e in [..._undo, ..._redo]) {
       if (!e.expectsAny(keys)) continue;
       for (final m in e.members) {
         if (m.change.expects.any(keys.contains)) m.stale = true;
+      }
+    }
+  }
+
+  /// Forgets [change], recorded with [record] and not undone since.
+  void forget(PageChange change) => _undo.removeWhere((e) => identical(e.single, change));
+
+  /// Box [id] was edited with no step of this history (typing, which its editor
+  /// undoes): the undone steps on its content can't be redone over that.
+  void endRedo(String id) {
+    final keys = {_nodeKey(id), _contentKey(id)};
+    _ended = [..._redo];
+    _redo.removeWhere((e) => e.expectsAny(keys));
+  }
+
+  /// An edit that ended no Redo: there is no [endRedo] to take back.
+  void keptRedo() => _ended = null;
+
+  /// Takes the last [endRedo] back: that was no edit. Nothing after a step,
+  /// [keptRedo] or [changedElsewhere].
+  void resumeRedo() {
+    final ended = _ended;
+    if (ended == null) return;
+    _ended = null;
+    _redo
+      ..clear()
+      ..addAll(ended);
+  }
+
+  /// Adds [change] to what can be redone, before the step that is redone first is
+  /// undone. [dropRedo] takes it out again.
+  void keepRedo(PageChange change) => _redo.add(_Entry.of(change));
+
+  void dropRedo(PageChange change) => _redo.removeWhere((e) => identical(e.single, change));
+
+  /// Its module wrote box [was] as [now] without an edit (a measurement, a save):
+  /// what was left as [was] is left as [now].
+  void reworked(BoxRecord was, BoxRecord now) {
+    for (final e in [..._undo, ..._redo, ...?_ended]) {
+      for (final m in e.members) {
+        final change = m.change;
+        if (change is _Replaced && change.over != null && change.before.id == was.id && change._isOver(was)) change.over = now;
+      }
+    }
+  }
+
+  /// Box [id] is shown another way now (a view, a zoom), which is no step: [show]
+  /// makes the same change in the versions of it that a redo would put back whole.
+  void reshown(String id, BoxRecord Function(BoxRecord box) show) {
+    for (final e in _redo) {
+      for (final m in e.members) {
+        final change = m.change;
+        if (change is! _Replaced || change.before.id != id) continue;
+        if (change.before case final BoxRecord box) change.before = show(box);
+        if (change.over case final BoxRecord box) change.over = show(box);
+      }
+    }
+  }
+
+  /// Box [id], which the page doesn't hold now, comes back as [change] makes it
+  /// from the version a step would put back (null: as it was). For settings that
+  /// are taken back after the box was deleted (0239): no step is added or ends.
+  void changeRemoved(String id, BoxRecord? Function(BoxRecord box) change) {
+    PageChange of(PageChange c) => switch (c) {
+      _Removed(node: final BoxRecord box, :final index) when box.id == id => PageChange.removed(change(box) ?? box, index),
+      _Group(:final changes, :final independent) => PageChange.group([for (final x in changes) of(x)], independent: independent),
+      _ => c,
+    };
+    for (final e in [..._undo, ..._redo]) {
+      if (!e.expectsAny({_nodeKey(id)})) continue;
+      for (final m in e.members) {
+        m.change = of(m.change);
       }
     }
   }
@@ -685,6 +826,13 @@ final class PageHistory {
       },
     );
   }
+
+  /// Whether the step undo takes next is the addition of node [id] alone. Host
+  /// only.
+  bool lastAdded(String id) => switch (_undo.lastOrNull?.single) {
+    _Added(id: final x) => x == id,
+    _ => false,
+  };
 
   /// Takes box [id], which its editor left empty, off [page] and returns the
   /// result. A box a step emptied is recorded as removed with the latest
@@ -792,6 +940,9 @@ final class PageHistory {
     while (from.isNotEmpty) {
       final top = from.last;
       if (top.blockedBy(page, blockedTypes)) return HistoryStep.none;
+      for (final m in top.members) {
+        if (!m.change._holdsOn(page) || top.independent && m.change._isSealedOn(page)) m.stale = true;
+      }
       if (top.anyStale) {
         // A dependent entry goes whole; an independent group keeps the rest.
         if (top.independent) {
@@ -803,6 +954,7 @@ final class PageHistory {
         return HistoryStep.changedElsewhere;
       }
       from.removeLast();
+      _ended = null;
       final result = top.revert(page, codecs);
       if (result == null) continue;
       to.add(_Entry.of(result.$2));
@@ -822,8 +974,13 @@ final class PageHistory {
       if (n is! BoxRecord || n.isSealed) continue;
       final now = page.node(n.id);
       if (now is! BoxRecord || identical(now, n)) continue;
-      final grafted = g.graft(n, now);
-      if (grafted != null) out = out.replaceNode(grafted);
+      var grafted = g.graft(n, now);
+      if (grafted == null) continue;
+      // The step's own revision was never saved: the box was made from [page]'s.
+      if (n.rev != now.rev && n.baseRev == now.rev) {
+        grafted = grafted.withLayoutRestored(grafted.rawLayout, rev: grafted.rev, baseRev: now.rev);
+      }
+      out = out.replaceNode(grafted);
     }
     return out;
   }

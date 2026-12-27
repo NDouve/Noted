@@ -54,6 +54,74 @@ class _Module extends BoxModule<String> {
   Widget buildView(BuildContext context, BoxContext<String> box) => Text(box.data);
 }
 
+class _SetText implements BoxEdit {
+  const _SetText(this.before);
+  final String before;
+  @override
+  (Object?, BoxEdit) apply(Object? data) => (before, _SetText(data! as String));
+}
+
+class _Untold implements BoxEdit {
+  const _Untold();
+  @override
+  (Object?, BoxEdit) apply(Object? data) => throw StateError('untold');
+}
+
+// A box with settings, such as the codes of an AI box, in its data.
+class _SettingsCodec extends BoxCodec<Map<String, Object?>> {
+  const _SettingsCodec();
+  @override
+  String get typeId => 'test.settings';
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  Map<String, Object?> create() => {'text': ''};
+  @override
+  Map<String, Object?> decode(Object? json, int storedVersion) => {...json! as Map<String, Object?>};
+  @override
+  Object? encode(Map<String, Object?> data) => data;
+  @override
+  String snapshotText(Map<String, Object?> data) => '${data['text']}';
+  @override
+  AiExposure aiExposure(Map<String, Object?> data) => AiText(snapshotText(data));
+  @override
+  bool get hasBoxSettings => true;
+  @override
+  Object? boxSettings(Map<String, Object?> data) => settingsOfData(data);
+  @override
+  Map<String, Object?>? withBoxSettings(Map<String, Object?> data, Object? settings) => dataWithSettings(data, settings);
+  @override
+  MergeResult<Map<String, Object?>> merge(
+    Map<String, Object?> base,
+    Map<String, Object?> mine,
+    Map<String, Object?> theirs,
+  ) {
+    final m = mergeDataWithSettings(base, mine, theirs, (b, m, t) => '$b' == '$t' ? m : ('$b' == '$m' ? t : null));
+    return m == null ? const Conflicted() : Merged(m);
+  }
+}
+
+class _SettingsModule extends BoxModule<Map<String, Object?>> {
+  const _SettingsModule();
+  @override
+  BoxCodec<Map<String, Object?>> get codec => const _SettingsCodec();
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<Map<String, Object?>> box) => const SizedBox();
+  @override
+  Widget buildView(BuildContext context, BoxContext<Map<String, Object?>> box) => const SizedBox();
+}
+
+class _SetData implements BoxEdit {
+  const _SetData(this.before);
+  final Object? before;
+  @override
+  (Object?, BoxEdit) apply(Object? data) => (before, _SetData(data));
+}
+
 final Map<String, void Function(String)> _commits = {};
 
 void _commit(String data, [String id = _id]) => _commits[id]!(data);
@@ -101,7 +169,9 @@ void main() {
         NotedPage.create(PageMeta.create(id: 'p', title: 'T', order: 0)),
         (page, box) => page.insertNode(box),
       ),
-      ModuleRegistry()..register(const _Module(), alwaysOn: true, isDefault: true),
+      ModuleRegistry()
+        ..register(const _Module(), alwaysOn: true, isDefault: true)
+        ..register(const _SettingsModule(), alwaysOn: true),
       onChanged: saved.add,
     );
     final canvas = PageCanvas(controller: c);
@@ -135,10 +205,13 @@ void main() {
   for (final (name, theirs) in [
     ('of another type', _box('theirs', 'r2', type: 'test.other')),
     ('at a newer data version', _box('theirs', 'r2', version: 2)),
+    // A plain commit refuses this one, so it is merged as a replacement.
+    ('at a newer data version with the same data', _box('one', 'r2', version: 2)),
   ]) {
     testWidgets('a replacement $name is recorded as it is, never decoded', (t) async {
       await open(t);
       replace(theirs);
+      _commit('one t');
       _commit('one typed');
       holdsBoth(c.page, 'one typed', theirs);
       expect(live().typeId, 'test.note');
@@ -149,6 +222,358 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  for (final data in ['certified', 'one']) {
+    testWidgets('a replacement that is sealed stays as certified, with the edit recorded once ($data)', (t) async {
+      await open(t);
+      final box = _box(data, 'r2');
+      final theirs = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
+      replace(theirs);
+      _commit('one t');
+      _commit('one typed');
+      await t.pumpAndSettle();
+      expect((live().isCertifiedSeal, text(live())), (true, data));
+      expect([for (final k in live().conflicts) text(readNode(k.node!, fallbackId: _id) as BoxRecord)], ['one typed']);
+      expect(saved.last.node(_id)!.toRaw(), live().toRaw());
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('a replacement that holds just what is typed is left as it is, with nothing recorded', (t) async {
+    await open(t);
+    final theirs = _box('one typed', 'r2');
+    replace(theirs);
+    _commit('one typed');
+    expect(live().toRaw(), theirs.toRaw());
+    expect(saved, isEmpty);
+    await t.pumpAndSettle();
+    _commit('one typed more');
+    expect((text(live()), live().isConflicted), ('one typed more', false));
+  });
+
+  testWidgets('a sealed replacement the text goes back to records nothing', (t) async {
+    await open(t);
+    final box = _box('one', 'r2');
+    final theirs = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
+    replace(theirs);
+    _commit('one');
+    expect(live().toRaw(), theirs.toRaw());
+    _commit('one t');
+    expect(live().conflicts, hasLength(1));
+    _commit('one');
+    expect(live().toRaw(), theirs.toRaw());
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
+  group('editBox with data made from the box as it was before', () {
+    BoxRecord? edit(String before, String data) => c.editBox(_id, data, undo: _SetText(before));
+
+    testWidgets('a replacement of the same frame: both are kept, with one undo step', (t) async {
+      await open(t);
+      final theirs = _box('theirs', 'r2');
+      replace(theirs);
+      expect(edit('one', 'one typed'), isNotNull);
+      holdsBoth(c.page, 'one typed', theirs);
+      holdsBoth(saved.last, 'one typed', theirs);
+      edit('one typed', 'one typed more');
+      holdsBoth(c.page, 'one typed more', theirs);
+      c.undo();
+      expect(text(live()), 'one typed');
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('an edit, a change back to the content before it, then a commit of the module: both are kept', (t) async {
+      await open(t);
+      for (final byCommit in [false, true]) {
+        final mine = byCommit ? 'two' : 'one typed';
+        byCommit ? c.commit(_id, mine) : edit(text(live()), mine);
+        final theirs = _box('one', byCommit ? 'r3' : 'r2');
+        replace(theirs);
+        _commit('$mine more');
+        holdsBoth(c.page, '$mine more', theirs);
+        replace(_box('one', 'r9'));
+        await t.pumpAndSettle();
+      }
+    });
+
+    testWidgets('an AI, steward or tracker write of the same frame: both are kept', (t) async {
+      await open(t);
+      expect(c.replaceBoxData({_id: 'AI text'}, keepStored: true), 1);
+      final theirs = live();
+      edit('one', 'one typed');
+      await t.pumpAndSettle();
+      holdsBoth(c.page, 'one typed', theirs);
+      c.undo();
+      expect(live().toRaw(), theirs.toRaw());
+    });
+
+    testWidgets('a write by whoever then edits, in one frame, is no conflict', (t) async {
+      await open(t);
+      c.replaceBoxData({_id: 'mine'});
+      edit('mine', 'mine typed');
+      expect((text(live()), live().isConflicted), ('mine typed', false));
+      c.replaceBoxData({_id: 'mine typed'}); // the same content again
+      edit('mine typed', 'mine typed more');
+      expect((text(live()), live().isConflicted), ('mine typed more', false));
+    });
+
+    // The next save embeds the file again (putRepairedBoxes).
+    testWidgets('a file embedded again in the same frame is no conflict', (t) async {
+      await open(t);
+      c.putRepairedBoxes([_box('one, embedded', 'r2')]);
+      edit('one', 'one typed');
+      expect((text(live()), live().isConflicted), ('one typed', false));
+    });
+
+    testWidgets('undo gives back the replacement as it came', (t) async {
+      await open(t);
+      final theirs = _box('theirs', 'r2');
+      replace(theirs);
+      edit('one', 'one typed');
+      await t.pumpAndSettle();
+      c.undo();
+      expect(live().toRaw(), theirs.toRaw());
+      c.redo();
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+
+    testWidgets('two replacements of the same frame: the edit is told from the last', (t) async {
+      await open(t);
+      replace(_box('two', 'r2'));
+      final theirs = _box('three', 'r3');
+      replace(theirs);
+      edit('one', 'one typed');
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+
+    testWidgets('a seal of the same frame: the box stays as certified, with the edit recorded', (t) async {
+      for (final data in ['certified', 'one']) {
+        await open(t);
+        final box = _box(data, 'r2');
+        replace(box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward')));
+        final record = edit('one', 'one typed');
+        expect((record!.isCertifiedSeal, text(record)), (true, data));
+        expect(text(readNode(live().conflicts.single.node!, fallbackId: _id) as BoxRecord), 'one typed');
+        expect(saved.last.node(_id)!.toRaw(), live().toRaw());
+        expect(c.canUndo, isFalse);
+        await t.pumpAndSettle();
+        await t.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('a newer data version: it is recorded as it is', (t) async {
+      await open(t);
+      final theirs = _box('theirs', 'r2', version: 2);
+      replace(theirs);
+      edit('one', 'one typed');
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+
+    testWidgets('an own commit since, or data made from the replacement: a plain edit', (t) async {
+      await open(t);
+      replace(_box('theirs', 'r2'));
+      edit('theirs', 'theirs typed');
+      expect((text(live()), live().isConflicted), ('theirs typed', false));
+      c.undo();
+      expect(text(live()), 'theirs');
+      replace(_box('one', 'r3'));
+      c.commit(_id, 'mine');
+      edit('theirs', 'theirs again');
+      expect((text(live()), live().isConflicted), ('theirs again', false));
+    });
+
+    testWidgets('an undo, a sync and typing in one frame: nothing is written over the sync', (t) async {
+      await open(t);
+      edit('one', 'two');
+      await t.pumpAndSettle();
+      c.undo();
+      final theirs = _box('theirs', 'r2');
+      replace(theirs);
+      edit('two', 'two typed');
+      holdsBoth(c.page, 'two typed', theirs);
+      holdsBoth(saved.last, 'two typed', theirs);
+      edit('two typed', 'two typed more');
+      holdsBoth(c.page, 'two typed more', theirs);
+    });
+
+    testWidgets('a box deleted here that a sync brings back changed: nothing is written over it', (t) async {
+      await open(t);
+      final page = c.page;
+      c.delete(_id);
+      final theirs = _box('theirs', 'r2');
+      c.applyExternal(page.replaceNode(theirs), save: false);
+      edit('one', 'one typed');
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+
+    testWidgets('data whose version before can not be told: both are kept', (t) async {
+      await open(t);
+      final theirs = _box('theirs', 'r2');
+      replace(theirs);
+      c.editBox(_id, 'one typed', undo: const _Untold());
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+
+    testWidgets('while the app is hidden, one version of a box is remembered however often it is synced', (t) async {
+      await open(t);
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      for (var i = 0; i < 20; i++) {
+        replace(_box('sync $i', 's$i'));
+      }
+      expect(c.debugReplacedVersions, 1);
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      // Typed before the first frame, in the version that was last shown.
+      edit('one', 'one typed');
+      holdsBoth(c.page, 'one typed', _box('sync 19', 's19'));
+      await t.pumpAndSettle();
+      expect(c.debugReplacedVersions, 0);
+    });
+
+    testWidgets('a view taken away in the frame writes its text after it: both are kept', (t) async {
+      await open(t);
+      final theirs = _box('theirs', 'r2');
+      replace(theirs);
+      WidgetsBinding.instance.addPostFrameCallback((_) => edit('one', 'one typed'));
+      await t.pump();
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+  });
+
+  group('a box an outside change removed, in the frame that still shows it:', () {
+    void deleted(String mine) {
+      expect(text(live()), mine);
+      expect(live().conflicts.single.deleted, isTrue);
+      expect(saved.last.node(_id)!.toRaw(), live().toRaw());
+    }
+
+    void remove() => c.applyExternal(c.page.removeNode(_id), save: false);
+
+    testWidgets('an edit puts it back, flagged, and the next edit goes on in it', (t) async {
+      await open(t);
+      remove();
+      _commit('one t');
+      deleted('one t');
+      _commit('one typed');
+      deleted('one typed');
+      await t.pumpAndSettle();
+      deleted('one typed');
+      expect(find.text('one typed'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('an edit in the build that drops it puts it back', (t) async {
+      await open(t);
+      remove();
+      await buildWith(t, () => _commit('one typed'));
+      deleted('one typed');
+      await t.pumpAndSettle();
+      expect(find.text('one typed'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('removed during a build: an edit before the next frame puts it back', (t) async {
+      await open(t);
+      await buildWith(t, remove);
+      _commit('one typed');
+      deleted('one typed');
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('editBox puts it back, with one undo step', (t) async {
+      await open(t);
+      remove();
+      expect(c.editBox(_id, 'one typed', undo: const _SetText('one')), isNotNull);
+      deleted('one typed');
+      c.undo();
+      expect(text(live()), 'one');
+    });
+
+    testWidgets('an unchanged commit leaves it deleted', (t) async {
+      await open(t);
+      remove();
+      _commit('one');
+      expect(c.page.node(_id), isNull);
+      expect(saved, isEmpty);
+    });
+
+    testWidgets('a commit after the frame leaves it deleted', (t) async {
+      await open(t);
+      remove();
+      await t.pump();
+      _commit('one typed');
+      expect(c.page.node(_id), isNull);
+    });
+
+    for (final before in [true, false]) {
+      testWidgets('a commit while the app is hidden leaves it deleted (removed ${before ? 'before' : 'after'} it was hidden)', (t) async {
+        await open(t);
+        addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+        void hide() {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+          c.commitOpenEditors(); // as the notebook does
+        }
+
+        if (before) remove();
+        hide();
+        if (!before) remove();
+        _commit('one typed');
+        expect(c.page.node(_id), isNull);
+        expect(saved, isEmpty);
+      });
+    }
+
+    testWidgets('a draft committed because the app is hidden puts it back', (t) async {
+      await open(t);
+      remove();
+      c.addEditorCommit(() => _commit('one typed'));
+      addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      c.commitOpenEditors();
+      deleted('one typed');
+    });
+
+    testWidgets('its recorded version this build cannot read is kept', (t) async {
+      await open(t, boxes: [_box('one', 'r1', unreadable: true)]);
+      remove();
+      _commit('one typed');
+      expect(text(live()), 'one typed');
+      expect(writePage(c.page), contains('{"newer":"entry"}'));
+    });
+
+    testWidgets('what was added and moved meanwhile stays, unmarked', (t) async {
+      await open(t, boxes: [_box('one', 'r1'), _box('two', 'q1', id: _id2)]);
+      remove();
+      c.requestBounds(_id2, const Bounds(300, 400, 200, 60));
+      c.insertBox(_box('new', 'n1', id: 'a000000000000003'));
+      _commit('one typed');
+      deleted('one typed');
+      final two = c.page.node(_id2)! as BoxRecord;
+      expect((two.bounds.x, two.bounds.y), (300, 400));
+      expect((c.page.node('a000000000000003')! as BoxRecord).landed, isNull);
+    });
+  });
+
+  testWidgets('a box deleted here is not brought back by an edit of the same frame', (t) async {
+    await open(t);
+    c.delete(_id);
+    _commit('one typed');
+    expect(c.page.node(_id), isNull);
+    // Nor when an outside change removed it before, and undo or a sync put it back.
+    c.applyExternal(c.page.insertNode(_box('one', 'r1')), save: false);
+    c.applyExternal(c.page.removeNode(_id), save: false);
+    c.applyExternal(c.page.insertNode(_box('one', 'r1')), save: false);
+    c.delete(_id);
+    _commit('one typed');
+    expect(c.page.node(_id), isNull);
+  });
 
   testWidgets('commits while a frame is building are in the page and the save at once', (t) async {
     await open(t);
@@ -208,6 +633,98 @@ void main() {
     }
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
+  });
+
+  group('a conflict settled, and an edit made from the box before, in one frame:', () {
+    final theirs = _box('theirs', 'x');
+    BoxRecord? edit(String before, String data) => c.editBox(_id, data, undo: _SetText(before));
+
+    Future<void> conflicted(WidgetTester t) =>
+        open(t, boxes: [_box('one', 'r1').withConflict(BoxConflict.other(node: theirs.toRaw(), at: 1))]);
+
+    final ways = <String, (void Function(), String)>{
+      'keep theirs': (() => c.resolveKeepTheirs(_id), 'theirs'),
+      'merged content': (
+        () {
+          final source = MergeSource.of(live(), theirs);
+          expect(c.resolveWithData(_id, 'both merged', source: source), isTrue);
+        },
+        'both merged',
+      ),
+      'keep mine': (() => c.resolveKeepMine(_id), 'one'),
+      'place both': (() => c.resolveKeepBoth(_id), 'one'),
+    };
+    ways.forEach((name, way) {
+      final (settle, settled) = way;
+
+      testWidgets('$name: what was settled on is kept', (t) async {
+        await conflicted(t);
+        settle();
+        expect(text(live()), settled);
+        edit('one', 'one typed');
+        await t.pumpAndSettle();
+        final all = [for (final n in c.page.nodes) n.toRaw().text].join();
+        expect(all, allOf(contains('one typed'), contains(settled)));
+        // Nothing but the settled version is recorded again.
+        expect(live().conflicts, hasLength(settled == 'one' ? 0 : 1));
+      });
+
+      testWidgets('$name: with nothing typed there is no new conflict, nor when it is typed after it', (t) async {
+        await conflicted(t);
+        settle();
+        c.commitOpenEditors();
+        await t.pumpAndSettle();
+        expect((text(live()), live().isConflicted), (settled, false));
+        edit(settled, '$settled typed');
+        await t.pumpAndSettle();
+        expect((text(live()), live().isConflicted), ('$settled typed', false));
+      });
+    });
+
+    // The kept box takes the settings of both versions (0239).
+    for (final (name, settle) in [
+      ('keep mine', () => c.resolveKeepMine(_id)),
+      ('place both', () => c.resolveKeepBoth(_id)),
+    ]) {
+      testWidgets('$name: a code revoked in the other version stays revoked', (t) async {
+        const code = '00000000000000a1';
+        final settings = {
+          'v': 1,
+          'access': {
+            'codes': [
+              BoxSettingsCode.entry(
+                id: code,
+                role: AiCodeRole.writer,
+                label: 'L',
+                hash: aiKeyHash('key'),
+                created: DateTime.utc(2026, 12),
+                box: _id,
+                page: 'p',
+              ),
+            ],
+          },
+        };
+        BoxRecord box(String text, Object? settings) => BoxRecord.create(
+          id: _id,
+          typeId: 'test.settings',
+          dataVersion: 1,
+          bounds: const Bounds(50, 50, 200, 60),
+          data: RawJson.encode({'text': text, 'settings': settings}),
+          snapshotText: text,
+          rev: 'r1',
+        );
+        final other = box('theirs', boxSettingsRevoke(settings, [code]));
+        await open(t, boxes: [box('one', settings).withConflict(BoxConflict.other(node: other.toRaw(), at: 1))]);
+        Map<String, Object?> data() => live().data!.decode()! as Map<String, Object?>;
+        final shown = data();
+        settle();
+        c.editBox(_id, {...shown, 'text': 'one typed'}, undo: _SetData(shown));
+        await t.pumpAndSettle();
+        expect(data()['text'], 'one typed');
+        expect('${data()['settings']}', contains('revoked: [$code]'));
+        expect(live().isConflicted, isFalse);
+      });
+    }
   });
 
   // A box with a recorded version this build can't read stays as it is, and

@@ -11,8 +11,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
+import 'support/held_file.dart';
+import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+import 'support/same_path.dart';
 
 NotedPage _page(String id, String title) =>
     NotedPage.create(PageMeta.create(id: id, title: title, order: 0));
@@ -71,6 +77,131 @@ void main() {
     );
   }
 
+  group('looks at page folders', () {
+    const s = Duration(seconds: 1);
+    late Duration now;
+    late List<(Duration, void Function())> timers;
+    late FolderLooks looks;
+
+    setUp(() {
+      now = Duration.zero;
+      timers = [];
+      looks = FolderLooks(s * 2, () => now, (d, f) {
+        timers.add((d, f));
+        return Timer(Duration.zero, () {})..cancel();
+      });
+    });
+
+    test('one that is given up keeps later transactions from asking its folder until it returns', () async {
+      final answer = Completer<bool>();
+      final a = looks.soon('/late', s, () => answer.future);
+      timers.single.$2();
+      expect(await a, isNull);
+      final next = FolderLooks(s * 2, () => now, (d, f) => Timer(Duration.zero, () {})..cancel());
+      expect((next.mayAsk('/late'), next.mayAsk('/other')), (false, true));
+      answer.completeError(const FileSystemException('gone'));
+      await pumpEventQueue();
+      expect(next.mayAsk('/late'), isTrue);
+      expect(await next.soon('/late', s, () async => true), isTrue);
+    });
+
+    test('one that is not answered in time closes its folder only', () async {
+      final a = looks.soon('/silent', s, () => Completer<bool>().future);
+      now = s;
+      timers.single.$2();
+      expect(await a, isNull);
+      var asked = false;
+      expect(await looks.soon('/silent', s, () async => asked = true), isNull);
+      expect(looks.now('/silent', () => asked = true), isNull);
+      expect((asked, looks.mayAsk('/silent')), (false, false));
+      expect(await looks.soon('/b', s, () async => true), isTrue);
+      expect(looks.now('/b', () => true), isTrue);
+    });
+
+    test('they share one budget, also the synchronous ones', () async {
+      expect(
+        await looks.soon('/a', s * 5, () async {
+          now += s;
+          return true;
+        }),
+        isTrue,
+      );
+      looks.now('/a', () {
+        now += s ~/ 2;
+        return true;
+      });
+      final b = looks.soon('/hangs', s, () => Completer<bool>().future);
+      expect([for (final (d, _) in timers) d], [s * 2, s ~/ 2], reason: 'what is left of it');
+      now += s ~/ 2;
+      timers.last.$2();
+      expect(await b, isNull);
+      expect(looks.mayAsk('/c'), isFalse);
+      expect(await looks.soon('/c', s, () async => true), isNull);
+    });
+
+    test('ending them ends the one that runs; one that throws is no answer', () async {
+      expect(await looks.soon<bool>('/ended', s, () => throw const FileSystemException('gone')), isNull);
+      expect(looks.mayAsk('/ended'), isTrue);
+      final a = looks.soon('/ended', s, () => Completer<bool>().future);
+      looks.end();
+      expect(await a, isNull);
+      expect(looks.mayAsk('/ended'), isFalse);
+    });
+  });
+
+  group('a kept copy that is written too slowly', () {
+    // [point]: where the write of the copy stops until it is let go on.
+    for (final point in ['write', 'tmp-written']) {
+      test('stops the next transactions but not new edits, and changes nothing late (at $point)', () async {
+        const folder = '/Notes';
+        final late = Completer<void>();
+        final limits = <void Function()>[];
+        var stopped = false;
+        final s = store()
+          ..timerFactory = (d, f) {
+            if (d < const Duration(seconds: 3)) limits.add(f);
+            return Timer(Duration.zero, () {})..cancel();
+          };
+        final first = await s.write(folder: folder, page: _page('p1', 'first'), baseText: null, time: t);
+        s.hook = (p) async {
+          if (p != point || stopped) return;
+          stopped = true;
+          scheduleMicrotask(() => limits.last());
+          await late.future;
+        };
+        final copy = writePage(_page('p1', 'copy'));
+        await s.transaction(edits: true, (tx) async {
+          await expectLater(
+            tx.copying((wanted) => tx.write(folder: folder, page: readPage(copy), baseText: copy, time: t, freshSlot: true, stillWanted: wanted)),
+            throwsA(isA<FileSystemException>()),
+          );
+          await tx.write(folder: folder, page: _page('p1', 'edits'), baseText: null, time: later, replaceable: {first.gen});
+        });
+        expect(stopped, isTrue, reason: 'set-up');
+        expect(s.hasAbandonedJob, isTrue);
+        await expectLater(s.list(), throwsA(isA<RecoveryTimeout>()));
+        await s.transaction(edits: true, (tx) async {
+          await tx.write(folder: folder, page: _page('p2', 'more edits'), baseText: null, time: later);
+          var tried = false;
+          await expectLater(tx.copying((_) async => tried = true), throwsA(isA<FileSystemException>()));
+          expect(tried, isFalse, reason: 'no other copy while one is still being written');
+        });
+
+        legacy(folder, _page('p1', 'old'), base: writePage(_page('p1', 'base')));
+        Map<String, String> now() => {
+          for (final f in dir.listSync().whereType<File>())
+            if (!f.path.endsWith('.tmp')) f.path: f.readAsStringSync(),
+        };
+        final was = now();
+        late.complete();
+        await realIoUntil(() => !s.hasAbandonedJob, 'the copy to end');
+        expect(now(), was);
+        expect(files('.tmp'), isEmpty);
+        expect((await s.list()).entries.map((e) => e.page.meta.title), containsAll(['edits', 'more edits']));
+      });
+    }
+  });
+
   group('R-5 location identity', () {
     test('case-distinct locations are separate entries when case matters', () async {
       final s = store();
@@ -105,6 +236,103 @@ void main() {
       final again = await s.list();
       expect(again.entries, hasLength(1));
       expect(again.problems, isEmpty);
+    });
+
+    test('an old entry whose base only it holds goes only with the guard\'s yes, asked again at the unlink', () async {
+      final base = writePage(_page('p1', 'base'));
+      const folder = '/Notes';
+      await store().write(folder: folder, page: _page('p1', 'newer'), baseText: null, time: later);
+      legacy(folder, _page('p1', 'old'), base: base);
+      final asked = <(HeldPage, List<String?>)>[];
+      var yes = 0;
+      final s = store()
+        ..mayGo = (going, by, others, looks) async {
+          asked.add((going, [for (final o in others()) o.base]));
+          return () => yes-- > 0;
+        };
+      Future<void> kept() async {
+        final l = await s.list();
+        expect(l.problems, isEmpty);
+        expect((files('.canvas').length, files('.json').length), (1, 1));
+      }
+
+      await kept();
+      expect((asked.first.$1.pageId, asked.first.$1.page, asked.first.$1.base), ('p1', writePage(_page('p1', 'old')), base));
+      expect(asked.first.$2, isNot(contains(base)), reason: 'no entry holds the base');
+      yes = 1; // yes when asked, no at the unlink
+      final l = await s.list();
+      expect((files('.canvas').length, files('.json').length), (1, 1), reason: '${l.problems}');
+      yes = 1000;
+      await s.list();
+      expect([...files('.canvas'), ...files('.json')], isEmpty);
+      expect(files('.entry'), hasLength(2));
+    });
+
+    test('a write asks the guard with no look at a page folder; a listing asks with one', () async {
+      const folder = '/Notes';
+      final held = writePage(_page('p1', 'only the old pair holds this'));
+      await store().write(folder: folder, page: _page('p1', 'first'), baseText: null, time: t);
+      legacy(folder, _page('p1', 'old'), base: held);
+      final looks = <FolderLooks?>[];
+      final s = store()
+        ..mayGo = (going, by, others, l) async {
+          looks.add(l);
+          return () => false; // only a look could tell
+        };
+      await s.write(folder: folder, page: _page('p1', 'typed'), baseText: null, time: later);
+      expect(looks, isNotEmpty);
+      expect(looks, everyElement(isNull));
+      final texts = [for (final f in files('.entry')) File(f).readAsStringSync()];
+      expect(texts.where((x) => x.contains('typed')), hasLength(1));
+      expect(texts.where((x) => x.contains('first')), hasLength(1), reason: 'the write went beside it');
+      looks.clear();
+      await s.list();
+      expect(looks, isNotEmpty);
+      expect(looks, everyElement(isNotNull));
+      looks.clear();
+      await s.transaction((tx) => tx.list(beforeEdits: true));
+      expect(looks, isNotEmpty);
+      expect(looks, everyElement(isNull));
+    });
+
+    test('the entries of the page in another folder are not counted for the guard', () async {
+      final a = await store().write(folder: '/A', page: _page('p1', 'old'), baseText: null, time: t);
+      final tmp = File('${a.file.path}.1-1.tmp');
+      await store().write(folder: '/A', page: _page('p1', 'newer'), baseText: null, time: later);
+      a.file.renameSync(tmp.path); // a newer write that did not finish, beside an older entry
+      await store().write(folder: '/A', page: _page('p1', 'old'), baseText: null, time: t);
+      await store().write(folder: '/A', page: _page('p1', 'a copy'), baseText: writePage(_page('p1', 'a copy')), time: t, freshSlot: true);
+      await store().write(folder: '/B', page: _page('p1', 'elsewhere'), baseText: null, time: t);
+      final seen = <String>[];
+      var asked = 0;
+      final s = store()
+        ..mayGo = (going, by, others, looks) async {
+          asked++;
+          expect(going.folder, '/A');
+          seen.addAll([for (final o in others()) readPage(o.page).meta.title]);
+          return () => false;
+        };
+      await s.list(); // settles the leftover, with no index yet
+      expect(asked, greaterThan(0), reason: 'set-up');
+      expect(seen, contains('a copy'));
+      expect(seen, isNot(contains('elsewhere')));
+      seen.clear();
+      await s.write(folder: '/A', page: _page('p1', 'typed'), baseText: null, time: later.add(const Duration(minutes: 1)));
+      expect(seen, contains('a copy'));
+      expect(seen, isNot(contains('elsewhere')));
+    });
+
+    test('a superseded leftover that only a look could let go waits for a listing that looks', () async {
+      const folder = '/Notes';
+      await store().write(folder: folder, page: _page('p1', 'old'), baseText: null, time: t);
+      final old = File(files('.entry').single);
+      final tmp = old.renameSync('${old.path}.1-1.tmp');
+      await store().write(folder: folder, page: _page('p1', 'new'), baseText: null, time: later);
+      final s = store()..mayGo = (going, by, others, looks) async => () => looks != null;
+      expect((await s.transaction((tx) => tx.list(beforeEdits: true))).entries, hasLength(1));
+      expect(tmp.existsSync(), isTrue, reason: 'not listed as waiting edits, and not deleted');
+      expect((await s.list()).entries.single.page.meta.title, 'new');
+      expect(tmp.existsSync(), isFalse);
     });
 
     test('an old entry newer than the existing one of its page is kept beside it', () async {
@@ -1675,6 +1903,192 @@ void main() {
       expect(strays(), isEmpty);
     });
 
+    // Area-data-integrity 2026-12-20, R-2.
+    test('a slot replaced by another version while a mark\'s cleanup runs: not marked, and the entry\'s text is kept', () async {
+      final (_, e) = await one();
+      final other = jsonEncode(meta()..['page'] = writePage(_page('p1', 'different')));
+      final s = store(
+        hook: (p) async {
+          if (p == 'mark-final-check') File(e.file.path).writeAsStringSync(other);
+        },
+      );
+      expect(await s.writeLandedMark(e, done), isNot(LandedMarkOutcome.published));
+      expect(File(e.file.path).readAsStringSync(), other);
+      expect(
+        [for (final f in dir.listSync().whereType<File>()) f.readAsStringSync()].where((t) => t.contains('kept')),
+        hasLength(1),
+        reason: 'the entry\'s own text',
+      );
+      final l = await store().list();
+      expect(l.entries.where((x) => x.isDone), isEmpty);
+      expect(l.problems, isNotEmpty, reason: 'the kept file is reported');
+    });
+
+    test('a newer mark set right after a mark\'s publish is not written over', () async {
+      final (_, e) = await one();
+      final s = store();
+      expect(await s.writeLandedMark(e, settle), LandedMarkOutcome.published);
+      final text = e.file.readAsStringSync();
+      expect(await s.writeLandedMark(e, null), LandedMarkOutcome.published);
+      var publishes = 0;
+      final other = store(
+        hook: (p) async {
+          if (p == 'mark-final-check' && publishes++ == 0) e.file.writeAsStringSync(text);
+        },
+      );
+      expect(await other.writeLandedMark(e, done), LandedMarkOutcome.failed);
+      expect(publishes, 1);
+      expect(e.file.readAsStringSync(), text);
+    });
+
+    test('nor is one that came after a mark whose publish landed and said that the name was taken', () async {
+      final (_, e) = await one();
+      final s = store();
+      expect(await s.writeLandedMark(e, settle), LandedMarkOutcome.published);
+      final text = e.file.readAsStringSync();
+      expect(await s.writeLandedMark(e, null), LandedMarkOutcome.published);
+      final sent = loseNextPublish(isAt(e.file.path), Lost.replaced, saysTaken: true, newer: (_) => text);
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.failed);
+      expect(sent, hasLength(1));
+      expect(e.file.readAsStringSync(), text);
+    });
+
+    for (final (lost, saysTaken) in [(Lost.landed, false), (Lost.landed, true), (Lost.notLanded, false)]) {
+      test('a mark whose publish ${lost.name}, ${saysTaken ? 'says taken' : 'throws'}: there once', () async {
+        final (_, e) = await one();
+        final sent = loseNextPublish(isAt(e.file.path), lost, saysTaken: saysTaken);
+        expect(await store().writeLandedMark(e, settle), LandedMarkOutcome.published);
+        expect(sent, hasLength(lost == Lost.landed ? 1 : 2));
+        final l = await store().list();
+        expect(l.entries.single.landed, isNotNull);
+        expect(l.problems, isEmpty);
+      });
+    }
+
+    test('nor is one that came after a mark whose publish landed and failed', () async {
+      final (_, e) = await one();
+      final s = store();
+      expect(await s.writeLandedMark(e, settle), LandedMarkOutcome.published);
+      final text = e.file.readAsStringSync();
+      expect(await s.writeLandedMark(e, null), LandedMarkOutcome.published);
+      addTearDown(() => debugPublishAsAndroid = nonLinkPublisher = null);
+      debugPublishAsAndroid = true;
+      var publishes = 0;
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+        hook?.call();
+        final file = samePath(to, e.file.path) && !from.contains('.cas-');
+        if (file) publishes++;
+        if (File(to).existsSync()) return false;
+        File(from).renameSync(to);
+        if (!file || publishes > 1) return true;
+        File(to).writeAsStringSync(text);
+        throw const FileSystemException('lost', null, OSError('', 64));
+      };
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.failed);
+      expect(publishes, 1, reason: 'never tried over the newer one');
+      expect(e.file.readAsStringSync(), text);
+    });
+
+    for (final (what, times) in [('for a moment', 1), ('for longer', 5)]) {
+      test('a marked file held $what right after its publish: marked once, no copy left', () async {
+        final (_, e) = await one();
+        var left = 0;
+        final s = store(
+          hook: (p) async {
+            if (p == 'mark-final-check') left = times;
+          },
+        );
+        final r = await withHeldFile(e.file.path, () => left > 0 && left-- > 0, () => s.writeLandedMark(e, done));
+        expect(r, LandedMarkOutcome.published);
+        expect(meta()['landed'], {'done': true});
+        expect(dir.listSync(), hasLength(1));
+      });
+    }
+
+    // Another program puts another version of the entry in its place, once, at
+    // each step of a write, a mark and a delete.
+    group('an entry replaced once:', () {
+      final other = _page('p1', 'theirs');
+
+      // Runs [op] with the replacement at [step]; returns what the files hold.
+      Future<List<String>> at(String step, Future<void> Function(RecoveryStore s, RecoveryEntry e) op) async {
+        final (_, e) = await one();
+        final theirs = jsonEncode(meta()..['page'] = writePage(other));
+        var times = 0;
+        void replace(String now) {
+          if (now == step && times++ == 0) e.file.writeAsStringSync(theirs);
+        }
+
+        addTearDown(() => debugBeforeCompare = debugAfterMoveAside = null);
+        debugBeforeCompare = (t) => samePath(t, e.file.path) ? replace('compared') : null;
+        debugAfterMoveAside = (t) async => samePath(t, e.file.path) ? replace('moved') : null;
+        // As the notebook's guard: what holds edits nothing else has stays.
+        final s = store(hook: (p) async => replace(p))
+          ..mayGo = (going, by, others, looks) async => () => !going.page.contains('theirs');
+        await op(s, e);
+        debugBeforeCompare = debugAfterMoveAside = null;
+        expect(times, greaterThan(0), reason: 'the step was reached');
+        final texts = [for (final f in dir.listSync().whereType<File>()) f.readAsStringSync()];
+        expect(texts, contains(theirs), reason: 'their version, as they wrote it');
+        return texts;
+      }
+
+      for (final step in ['mark-landed', 'mark-read', 'compared', 'moved', 'mark-aside-delete', 'mark-final-check']) {
+        test('a mark, at $step', () async {
+          final texts = await at(step, (s, e) async {
+            expect(await s.writeLandedMark(e, done), LandedMarkOutcome.newer);
+          });
+          // Once it is moved aside only this store holds the entry.
+          final ours = step == 'moved' || step == 'mark-aside-delete' || step == 'mark-final-check';
+          expect(texts.where((t) => t.contains('kept')), hasLength(ours ? 1 : 0));
+        });
+      }
+
+      for (final step in ['write', 'tmp-written']) {
+        test('new edits, at $step', () async {
+          var refused = false;
+          final texts = await at(step, (s, e) async {
+            try {
+              await s.write(folder: '/Notes', page: _page('p1', 'edited'), baseText: null, time: later);
+            } on RecoveryRefused {
+              refused = true;
+              await s.write(folder: '/Notes', page: _page('p1', 'edited'), baseText: null, time: later);
+            }
+          });
+          expect(refused, step == 'tmp-written');
+          expect(texts.where((t) => t.contains('edited')), hasLength(1));
+        });
+      }
+
+      for (final step in ['delete', 'compared']) {
+        test('a delete, at $step', () async {
+          await at(step, (s, e) async {
+            s.guardRetire(e.gen, () => true);
+            await s.delete(e, guarded: true);
+            expect(s.takeRetire(e.gen), RetireOutcome.newer);
+          });
+        });
+      }
+    });
+
+    test('F: a leftover whose slot changes before the delete is kept', () async {
+      final (_, e) = await one();
+      final stem = e.file.path.split(RegExp(r'[\\/]')).last.replaceFirst('.entry', '');
+      final left = File('${dir.path}/$stem-recovered-0a1b2c3d.entry')..writeAsBytesSync(e.file.readAsBytesSync());
+      final s = store(
+        hook: (p) async {
+          if (p == 'leftover-delete') e.file.writeAsStringSync(jsonEncode(meta()..['page'] = writePage(_page('p1', 'different'))));
+        },
+      );
+      await s.list();
+      final text = writePage(e.page);
+      expect(
+        [for (final f in dir.listSync().whereType<File>()) if ((jsonDecode(f.readAsStringSync()) as Map)['page'] == text) f.path],
+        hasLength(1),
+        reason: 'the only file that holds it (${left.path})',
+      );
+    });
+
     test('F: a leftover with other content is kept and reported, never deleted', () async {
       final (s, e) = await one();
       final other = File('${dir.path}/${e.file.path.split(RegExp(r'[\\/]')).last.replaceFirst('.entry', '')}-conflict-0a1b2c3d.entry');
@@ -2513,7 +2927,7 @@ void main() {
         test('it vanishes while the folder is read: unknown', () async {
           final f = await make();
           storedReadObserver = (p) {
-            if (p == f.path && f.existsSync()) f.deleteSync();
+            if (samePath(p, f.path) && f.existsSync()) f.deleteSync();
           };
           final r = await scan();
           expect(r.unknown, isTrue);
@@ -2522,7 +2936,7 @@ void main() {
         test('another file appears while it is read: unknown', () async {
           final f = await make();
           storedReadObserver = (p) {
-            if (p == f.path) File('${dir.path}${sep}late.entry').writeAsStringSync('{}');
+            if (samePath(p, f.path)) File('${dir.path}${sep}late.entry').writeAsStringSync('{}');
           };
           final r = await scan();
           expect(r.unavailable, contains(dir.path));

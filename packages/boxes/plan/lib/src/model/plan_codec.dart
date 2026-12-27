@@ -2,10 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:convert' show JsonUnsupportedObjectError;
+import 'dart:convert' show JsonUnsupportedObjectError, base64Decode, base64Encode;
 
 import 'package:noted_core/noted_core.dart';
 
+import 'json_value.dart';
 import 'plan_data.dart';
 import 'plan_snapshot.dart';
 import 'plan_units.dart';
@@ -57,6 +58,43 @@ final class PlanCodec extends BoxCodec<PlanData> {
   List<String> folderFiles(PlanData data) => switch (data.json['image']) {
     {'file': {'file': final String file}} when file.isNotEmpty => [file],
     _ => const [],
+  };
+
+  /// The tracing image's file, also of an image this version can't use.
+  @override
+  List<BoxAttachment> attachments(PlanData data) {
+    final image = _imageFile(data);
+    final hash = image?['hash'], file = image?['file'], text = image?['data'];
+    if (hash is! String) return const [];
+    final name = file is String && isAttachmentFileName(file) ? file : null;
+    if (text is String) {
+      try {
+        final bytes = base64Decode(text);
+        if (contentHash(bytes) == hash) return [BoxAttachment(hash: hash, file: name, bytes: bytes)];
+      } on FormatException {
+        // Damaged: kept as it is, and it holds nothing.
+      }
+    }
+    return [BoxAttachment(hash: hash, file: name)];
+  }
+
+  @override
+  PlanData? embedAttachment(PlanData data, String hash, List<int> bytes) {
+    final file = _imageFile(data);
+    // Embedded data (damaged too) and a name of another type are never dropped.
+    if (file == null || file['hash'] != hash || file['data'] != null || file['file'] is! String?) return null;
+    if (!data.isWritable || contentHash(bytes) != hash) return null;
+    final image = data.json['image']! as Map<String, Object?>;
+    return data.change(
+      keys: {
+        'image': freezeJson(changedJson(image, {'file': changedJson(file, {'file': null, 'data': base64Encode(bytes)})})),
+      },
+    );
+  }
+
+  static Map<String, Object?>? _imageFile(PlanData data) => switch (data.json['image']) {
+    {'file': final Map<String, Object?> file} => file,
+    _ => null,
   };
 
   /// Reads and writes the page's assets folder.

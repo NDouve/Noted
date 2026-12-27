@@ -1,0 +1,51 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Another device's file put over a page that is being read, which Windows
+// refuses until the read is over.
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/io_trace.dart';
+import 'support/lost_publish.dart';
+
+// Files whose synchronous rename is refused as long as [reading] holds.
+base class _Reading extends IOOverrides {
+  bool reading = true;
+  int refused = 0;
+
+  @override
+  File createFile(String path) => _ReadFile(super.createFile(path), this);
+}
+
+class _ReadFile extends TracingFile {
+  _ReadFile(File real, this._of) : super(real, IoTrace());
+  final _Reading _of;
+
+  @override
+  File renameSync(String newPath) {
+    if (!_of.reading) return super.renameSync(newPath);
+    _of.refused++;
+    throw PathAccessException(newPath, const OSError('Access is denied', 5), 'Cannot rename file');
+  }
+}
+
+void main() {
+  test('theirs is put over a page once its read is over', () async {
+    final dir = Directory.systemTemp.createTempSync('noted_busy');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final page = File('${dir.path}/p.canvas')..writeAsStringSync('old');
+    final io = _Reading();
+    await IOOverrides.runWithIOOverrides(() async {
+      final put = putTheirsWhenFree(page.path, 'theirs', windows: true);
+      expect(io.refused, 1);
+      expect(page.readAsStringSync(), 'old');
+      io.reading = false;
+      await put;
+    }, io);
+    expect(page.readAsStringSync(), 'theirs');
+  });
+}

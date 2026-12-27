@@ -95,14 +95,10 @@ void main() {
       expect(box(a.id).snapshotText, 'one THERE', reason: name);
       expect(box(a.id).conflicts, isEmpty, reason: '$name: only one computer changed it');
       // The other computer's file has box two as it was before two saves here:
-      // an older version, so what was typed since stays in the box and the older
-      // one is recorded.
+      // an older version, so what was typed since stays in the box. It isn't
+      // recorded: that file has something new, so nobody put the older text back.
       expect(box(b.id).snapshotText, 'two HERE more', reason: '$name: text typed here left the box');
-      expect(
-        [for (final c in box(b.id).conflicts) (readNode(c.node!, fallbackId: '') as BoxRecord).snapshotText],
-        ['two'],
-        reason: name,
-      );
+      expect(box(b.id).conflicts, isEmpty, reason: name);
     }
     expect(copy.existsSync(), isFalse, reason: 'merged');
   }

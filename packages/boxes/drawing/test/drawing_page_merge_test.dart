@@ -469,70 +469,102 @@ void main() {
   // - the ink's place: the drawing's anchor is the side's that moved it (mine
   //   when both did), so all strokes keep their distances to each other;
   // - a stroke added since the base that its own side shows whole is inside
-  //   the merged rectangle.
+  //   the merged rectangle, and so is an old one that both sides show whole.
+  // - the strokes themselves: every one drawn on either side, and every old one
+  //   that neither side erased, also when the other side changed it (0041).
+  // The second round starts from the merged page, as the devices do: a base that
+  // was grown, moved and cropped before.
   test('random edits on both sides: ink keeps its place and new strokes show', () {
-    for (var seed = 1; seed <= 300; seed++) {
+    const changed = 0xFF123456;
+    var erasedAndChanged = 0;
+    for (var seed = 1; seed <= 1000; seed++) {
       final r = math.Random(seed);
       double within(double lo, double hi) => (lo + r.nextDouble() * (hi - lo)).roundToDouble();
-      final base = _basePage();
-      _Device edited() {
-        final d = _Device(base);
-        for (var i = 1 + r.nextInt(4); i > 0; i--) {
-          final box = d.rect;
-          switch (r.nextInt(6)) {
-            case 0:
-              d.move(Offset(within(-80, 80), within(-80, 80)));
-            case 1:
-              d.setBounds(Rect.fromLTRB(
-                box.left + within(-30, 30),
-                box.top + within(-30, 30),
-                box.right + within(-60, 30),
-                box.bottom + within(-60, 30),
-              ));
-            case 2 when _data(d.page).strokes.length > 1:
-              final s = _data(d.page).strokes[r.nextInt(_data(d.page).strokes.length)];
-              d.c.editBox(
-                _boxId,
-                _data(d.page).copyWith(
-                  strokes: _data(d.page).strokes.where((x) => x.id != s.id),
-                  erased: {..._data(d.page).erased, s.id},
-                ),
-              );
-            default:
-              d.draw(
-                Offset(within(box.left, box.right), within(box.top, box.bottom)),
-                Offset(within(box.left - 90, box.right + 90), within(box.top - 90, box.bottom + 90)),
-              );
+      var base = _basePage();
+      for (var round = 1; round <= 2; round++) {
+        _Device edited() {
+          final d = _Device(base);
+          for (var i = 1 + r.nextInt(4); i > 0; i--) {
+            final box = d.rect;
+            switch (r.nextInt(7)) {
+              case 0:
+                d.move(Offset(within(-80, 80), within(-80, 80)));
+              case 1:
+                d.setBounds(Rect.fromLTRB(
+                  box.left + within(-30, 30),
+                  box.top + within(-30, 30),
+                  box.right + within(-60, 30),
+                  box.bottom + within(-60, 30),
+                ));
+              case 2 when _data(d.page).strokes.length > 1:
+                final s = _data(d.page).strokes[r.nextInt(_data(d.page).strokes.length)];
+                d.c.editBox(
+                  _boxId,
+                  _data(d.page).copyWith(
+                    strokes: _data(d.page).strokes.where((x) => x.id != s.id),
+                    erased: {..._data(d.page).erased, s.id},
+                  ),
+                );
+              case 3 when _data(d.page).strokes.isNotEmpty:
+                final s = _data(d.page).strokes[r.nextInt(_data(d.page).strokes.length)];
+                d.c.editBox(
+                  _boxId,
+                  _data(d.page).copyWith(
+                    strokes: [
+                      for (final x in _data(d.page).strokes)
+                        x.id != s.id
+                            ? x
+                            : Stroke(id: x.id, points: x.points, tool: x.tool, color: changed, size: x.size, hasPressure: x.hasPressure, t0: x.t0),
+                    ],
+                  ),
+                );
+              default:
+                d.draw(
+                  Offset(within(box.left, box.right), within(box.top, box.bottom)),
+                  Offset(within(box.left - 90, box.right + 90), within(box.top - 90, box.bottom + 90)),
+                );
+            }
+          }
+          return d;
+        }
+
+        final x = edited(), y = edited();
+        final old = {for (final s in _data(base).strokes) s.id};
+        for (final (mine, theirs) in [(x.page, y.page), (y.page, x.page)]) {
+          final out = _merge(base, mine, theirs);
+          final at = _anchor(out), m = _anchor(mine), t = _anchor(theirs), o = _anchor(base);
+          bool inked(NotedPage p) {
+            final ids = {for (final s in _data(p).strokes) s.id};
+            return _data(p).originX != _data(base).originX || _data(p).originY != _data(base).originY || !setEquals(ids, old);
+          }
+
+          // Otherwise the box is a moved or resized one: last write wins.
+          if (inked(mine) || inked(theirs)) {
+            expect(at, Offset(m.dx == o.dx ? t.dx : m.dx, m.dy == o.dy ? t.dy : m.dy), reason: 'seed $seed.$round');
+          }
+          final ink = _ink(out);
+          Map<String, int> colors(NotedPage p) => {for (final s in _data(p).strokes) s.id: s.color};
+          final cm = colors(mine), ct = colors(theirs), was = colors(base);
+          final gone = {for (final id in old) if (!cm.containsKey(id) || !ct.containsKey(id)) id};
+          erasedAndChanged += gone.where((id) => {cm[id], ct[id]}.contains(changed) && was[id] != changed).length;
+          expect(colors(out), {
+            for (final id in {...cm.keys, ...ct.keys}.difference(gone))
+              id: cm[id] == changed || ct[id] == changed ? changed : cm[id] ?? ct[id],
+          }, reason: 'seed $seed.$round: the strokes');
+          for (final side in [mine, theirs]) {
+            _ink(side).forEach((id, rect) {
+              if (gone.contains(id)) return;
+              final want = rect.shift(at - _anchor(side));
+              expect((ink[id]!.topLeft - want.topLeft).distance, lessThan(1e-6), reason: 'seed $seed.$round: $id moved');
+              bool whole(NotedPage p) => _ink(p)[id] == null || _contains(_box(p).bounds.rect, _ink(p)[id]!);
+              if (old.contains(id) ? !whole(mine) || !whole(theirs) : !_contains(_box(side).bounds.rect, rect)) return;
+              expect(_contains(_box(out).bounds.rect, ink[id]!), isTrue, reason: 'seed $seed.$round: $id is clipped');
+            });
           }
         }
-        return d;
-      }
-
-      final x = edited(), y = edited();
-      final old = {for (final s in _data(base).strokes) s.id};
-      for (final (mine, theirs) in [(x.page, y.page), (y.page, x.page)]) {
-        final out = _merge(base, mine, theirs);
-        final at = _anchor(out), m = _anchor(mine), t = _anchor(theirs), o = _anchor(base);
-        bool inked(NotedPage p) {
-          final ids = {for (final s in _data(p).strokes) s.id};
-          return _data(p).originX != 0 || _data(p).originY != 0 || !setEquals(ids, old);
-        }
-
-        // Otherwise the box is a moved or resized one: last write wins.
-        if (inked(mine) || inked(theirs)) {
-          expect(at, Offset(m.dx == o.dx ? t.dx : m.dx, m.dy == o.dy ? t.dy : m.dy), reason: 'seed $seed');
-        }
-        final ink = _ink(out);
-        for (final side in [mine, theirs]) {
-          _ink(side).forEach((id, rect) {
-            if (!ink.containsKey(id)) return; // erased
-            final want = rect.shift(at - _anchor(side));
-            expect((ink[id]!.topLeft - want.topLeft).distance, lessThan(1e-6), reason: 'seed $seed: $id moved');
-            if (old.contains(id) || !_contains(_box(side).bounds.rect, rect)) return;
-            expect(_contains(_box(out).bounds.rect, ink[id]!), isTrue, reason: 'seed $seed: $id is clipped');
-          });
-        }
+        base = _merge(base, x.page, y.page);
       }
     }
+    expect(erasedAndChanged, isPositive, reason: 'set-up: erased on one side, changed on the other');
   });
 }

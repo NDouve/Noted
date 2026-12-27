@@ -13,9 +13,14 @@ import 'package:flutter_test/flutter_test.dart' show fail;
 /// sometimes too short and a different test failed each run.
 final int realIoScale = Platform.environment['CI'] == 'true' ? 4 : 1;
 
-/// A real delay of [ms] milliseconds, scaled by [realIoScale].
-Future<void> realIoPause(int ms) =>
-    Future<void>.delayed(Duration(milliseconds: ms * realIoScale));
+/// A real delay of [ms] milliseconds, scaled by [realIoScale]. In steps of 100 ms at
+/// most: a [TestClock] takes a longer timer for one of the app, and that one ends only
+/// when the test moves the clock (with CI's scale: never).
+Future<void> realIoPause(int ms) async {
+  for (var left = ms * realIoScale; left > 0; left -= 100) {
+    await Future<void>.delayed(Duration(milliseconds: left < 100 ? left : 100));
+  }
+}
 
 /// Real time until [done], polled every 10 ms: waits on the condition itself
 /// rather than a delay that is long enough on one machine. Fails after

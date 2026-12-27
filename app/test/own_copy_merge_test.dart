@@ -452,6 +452,38 @@ void main() {
       );
     });
 
+    // "Keep this version" gives the box a revision of its own (0315), and so does
+    // an undo or redo of a whole box: the content tells what was chosen.
+    for (final kept in [false, true]) {
+      test('the copy\'s entry holds a conflict settled here as settled${kept ? ', but not when another box holds that version' : ''}', () async {
+        await start();
+        final theirs = noteBox('theirs', at: const Bounds(10, 900, 200, 40));
+        final conflicted = baseBox.withConflicts([BoxConflict.other(node: theirs.toRaw(), at: 1)]);
+        File(copyPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(conflicted)));
+        await nb.checkFile(copyPath()).timeout(within);
+        final c = nb.current!;
+        c.resolveKeepMine(baseBox.id);
+        expect((c.page.node(baseBox.id)! as BoxRecord).rev, isNot(baseBox.rev), reason: 'control');
+        if (kept) {
+          c.insertBox(theirs.withLayoutRestored(theirs.rawLayout, rev: 'again', baseRev: theirs.rev));
+        }
+        File(originalPath()).writeAsStringSync(
+          writePage(read(copyPath()).replaceNode(baseBox).insertNode(noteBox('A', at: const Bounds(400, 10, 200, 40)))),
+        );
+        final firstWrite = <String>[];
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'verify') return;
+          for (final f in recDir.listSync()) {
+            if (f is File && f.path.endsWith('.entry')) firstWrite.add(f.readAsStringSync());
+          }
+        };
+        await nb.checkFile(copyPath()).timeout(within);
+        nb.recoveryStoreForTest!.hook = null;
+        final own = ((jsonDecode(firstWrite.first) as Map)['consumed'] as Map)['own'] as Map?;
+        expect((own?['resolved'] as Map?)?.containsKey(baseBox.id) ?? false, !kept);
+      });
+    }
+
     test('an issue settled before the merge is not brought back by the copy\'s re-check', () async {
       await start();
       final theirs = noteBox('theirs', at: const Bounds(10, 900, 200, 40));
@@ -682,6 +714,9 @@ void main() {
         isTrue,
         reason: 'nothing was retired',
       );
+      // The leave did not wait for its save. While that runs the page is busy, and a
+      // check only lists the original; the next one after it merges.
+      await realIoUntil(() => nb.unsavedDescription == null, "the leave's save to end");
       // The page is closed and shown from the copy, which gives way to its
       // original (design 2026-12-02-01): the copy's own check merges nothing and
       // looks at the original, which gives the page back to it; the copy is then

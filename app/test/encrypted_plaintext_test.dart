@@ -66,6 +66,7 @@ void main() {
     addTearDown(() => FlutterError.onError = previousOnError);
 
     late Directory dir;
+    late Directory elsewhere;
     late Notebook nb;
     late String first;
     late EncryptedAccessService access;
@@ -89,7 +90,9 @@ void main() {
         bindersFile: File('${dir.path}/binders.json'),
         templatesDirectory: Directory('${dir.path}/templates'),
         recoveryDirectory: Directory('${dir.path}/recovery'),
+        pickFolder: () async => elsewhere.path,
       );
+      elsewhere = Directory('${dir.path}/elsewhere')..createSync();
       await nb.loadChecked();
       first = nb.currentId!;
       await nb.setAiAccess(first, AiAccess.open);
@@ -131,6 +134,14 @@ void main() {
     await t.pump(const Duration(milliseconds: 50));
     await t.pump(const Duration(milliseconds: 50));
     expect(find.textContaining(_marker, findRichText: true), findsOneWidget, reason: 'on screen while unlocked');
+
+    // Everything that takes the page out of Noted, while the editor is open: what
+    // is typed is committed first, sealed. The folder is searched below.
+    expect(nb.commitTyped(), isTrue);
+    final typedPageText = nb.pageText();
+    await t.runAsync(nb.saveCopyElsewhere);
+    expect(elsewhere.listSync().whereType<File>(), hasLength(1));
+    expect(await checkBoxForExport(canvas.captureExportTarget(), box.id), isA<ExportBlocked>());
 
     // Autosave.
     await settleSaves(t, nb);
@@ -228,6 +239,7 @@ void main() {
     check('printed', printed.join('\n'));
     check('page JSON', writePage(c.page));
     check('page text', pageText);
+    check('page text while typing', typedPageText);
     for (final (i, o) in mcp.indexed) {
       check('mcp $i', o);
     }

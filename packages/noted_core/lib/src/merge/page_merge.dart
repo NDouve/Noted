@@ -170,6 +170,58 @@ PageMerge mergePage(
   return PageMerge(merged, conflicted);
 }
 
+/// The base for merging [theirs] into a page whose save of [sent], made from
+/// [base], gave no answer: it may have landed before [theirs] replaced it. What
+/// a merge settles by the last write (header and top-level fields, bounds,
+/// layout, fixed height, label, order) has [sent]'s value where [theirs]
+/// changed it, so the sent change is not written over a newer one; a field
+/// [theirs] left as it was in [base] keeps [base]'s, and the change is saved
+/// again. A box only [sent] added and [theirs] holds proves that [sent] landed,
+/// and is its base. Content that both changed stays [base]'s: a conflict keeps
+/// both versions.
+NotedPage mergeBaseInDoubt(NotedPage base, NotedPage sent, NotedPage theirs) {
+  RawObject fields(RawObject b, RawObject s, RawObject t, Set<String> skip) {
+    var out = b;
+    for (final k in {for (final (k, _) in b.entries) k, for (final (k, _) in t.entries) k}) {
+      if (skip.contains(k) || t[k] == b[k]) continue;
+      final v = s[k];
+      out = v == null ? out.remove(k) : out.set(k, v);
+    }
+    return out;
+  }
+
+  final nodes = <CanvasNode>[];
+  for (final b in base.nodes) {
+    final s = sent.node(b.id), t = theirs.node(b.id);
+    if (b is! BoxRecord || s is! BoxRecord || t is! BoxRecord) {
+      nodes.add(b);
+      continue;
+    }
+    var r = b;
+    if (t.bounds != b.bounds || t.rawLayout != b.rawLayout) r = r.withBounds(s.bounds).withRawLayout(s.rawLayout);
+    if (t.fixedHeight != b.fixedHeight) r = r.withFixedHeight(s.fixedHeight);
+    if (!r.isSealed && t.rawLabel?.text != b.rawLabel?.text) r = r.withRawLabel(s.rawLabel);
+    nodes.add(r);
+  }
+  final common = {
+    for (final n in base.nodes)
+      if (sent.node(n.id) != null && theirs.node(n.id) != null) n.id,
+  };
+  List<String> order(NotedPage p) => [
+    for (final n in p.nodes)
+      if (common.contains(n.id)) n.id,
+  ];
+  if (!sameIds(order(theirs), order(base))) reorderLike(nodes, common, order(sent));
+  for (final s in sent.nodes) {
+    if (s is BoxRecord && base.node(s.id) == null && theirs.node(s.id) != null) nodes.add(s);
+  }
+  return NotedPage.fromParts(
+    fields(base.top, sent.top, theirs.top, const {'nodes', 'noted'}),
+    PageMeta.tryRead(fields(base.meta.fields, sent.meta.fields, theirs.meta.fields, const {'pageId', 'format'})) ?? base.meta,
+    nodes,
+  );
+}
+
 /// The order of the nodes (their stacking) is a change too: when only theirs
 /// reordered the nodes both sides still have from [base], [out] takes theirs'
 /// order for them. When mine reordered them (also when both did), mine's
@@ -212,6 +264,14 @@ bool _sameButOrder(RawObject a, RawObject b) {
     if (!_sameButOrder(RawObject.parse(v.text), RawObject.parse(o.text))) return false;
   }
   return true;
+}
+
+// Which of two boxes in one version has the later stamps; the rest only settles it.
+int _stampOrder(BoxRecord a, BoxRecord b) {
+  final at = (a.editedAt ?? 0).compareTo(b.editedAt ?? 0);
+  if (at != 0) return at;
+  final device = (a.device ?? '').compareTo(b.device ?? '');
+  return device != 0 ? device : (a.baseRev ?? '').compareTo(b.baseRev ?? '');
 }
 
 // Unchanged for the delete rule: the same, or moved only by a reflow (N1).
@@ -270,7 +330,12 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     // The same edit on both sides (the file has this device's own save): one
     // version, never recorded as a conflict with itself.
     r = m;
-  } else if (reciprocalBases(m, t) && !sameBoxContent(m, t)) {
+  } else if (sameBoxContent(m, t)) {
+    // The same under two revisions (a version chosen in a conflict has one of
+    // its own, 0120; an older build keeps the chosen version's). Theirs, so that
+    // nothing is left to save and two devices don't put back each other's.
+    r = t;
+  } else if (reciprocalBases(m, t)) {
     // Both changed and each names the other as its base: neither is newer, so
     // the codec, which sees only `data`, doesn't merge them.
     r = m;
@@ -283,6 +348,16 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
       r = m;
       isConflict = true;
     }
+  }
+
+  // One version made on two devices, each over another one or at another time (the
+  // same choice in a conflict, the same merge): every device takes the same one's
+  // stamps, or each would write its own back.
+  if (!sealed &&
+      sameBoxVersion(m, t) &&
+      sameBoxVersion(r, m) &&
+      (m.baseRev != t.baseRev || m.editedAt != t.editedAt || m.device != t.device)) {
+    r = _stampOrder(m, t) < 0 ? t : m;
   }
 
   // Geometry and the layout it comes with, and fixed height: last write wins
@@ -413,7 +488,11 @@ BoxRecord _mergeFrame(
       // A revision this merge minted was never saved: the base stays the one
       // it was minted from.
       if (r.rev != m.rev && r.rev != t.rev) {
-        out = out.withLayoutRestored(out.rawLayout, rev: out.rev, baseRev: r.baseRev);
+        out = out.withLayoutRestored(
+          out.rawLayout,
+          rev: r.baseRev == m.rev ? mergedRev(m.rev, t.rev, contentHash(out)) : out.rev,
+          baseRev: r.baseRev,
+        );
       }
     }
     // While the box still fits its columns, the layout places it.
@@ -438,9 +517,9 @@ BoxRecord _committed(BoxRecord m, BoxRecord t, BoxCodec<Object?> codec, Object? 
     for (final x in [m, t])
       if (x.dataVersion == codec.dataVersion && x.data == raw) x,
   ];
-  if (same.isEmpty) return commitBox(m, codec, data);
+  if (same.isEmpty) return _merged(m, t, commitBox(m, codec, data));
   final side = same.reduce(laterSavedText);
-  return m.withContent(
+  return _merged(m, t, m.withContent(
     data: raw,
     dataVersion: codec.dataVersion,
     snapshotText: side.snapshotText,
@@ -448,8 +527,12 @@ BoxRecord _committed(BoxRecord m, BoxRecord t, BoxCodec<Object?> codec, Object? 
     newRev: newId(),
     device: side.device,
     at: side.editedAt,
-  );
+  ));
 }
+
+// [r], merged from [m] and [t], under the revision that says so ([mergedRev]).
+BoxRecord _merged(BoxRecord m, BoxRecord t, BoxRecord r) =>
+    r.withLayoutRestored(r.rawLayout, rev: mergedRev(m.rev, t.rev, contentHash(r)), baseRev: m.rev);
 
 /// Merges the content of a box both sides changed, through its codec; null
 /// if this device can't or the codec reports a conflict.

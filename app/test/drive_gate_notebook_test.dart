@@ -19,6 +19,7 @@ import 'support/counting_io.dart';
 import 'support/icloud_world.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 
 void main() {
   late Directory root;
@@ -500,10 +501,10 @@ void main() {
       silent = (f) => f == parent;
       await w.nb.addBinder(away.path);
       await idle(w.nb);
-      expect(io.blocking.where((c) => c.path == parent), isEmpty);
+      expect(io.blocking.where((c) => samePath(c.path, parent)), isEmpty);
       answer(parent);
       await realIoUntil(
-        () => io.blocking.any((c) => c.path == parent),
+        () => io.blocking.any((c) => samePath(c.path, parent)),
         'the parent to be watched',
       );
     });
@@ -733,7 +734,7 @@ void main() {
   void onceAfterRead(String path, void Function() then) {
     final outside = Zone.current;
     io.afterRead = (p) {
-      if (p != path) return;
+      if (!samePath(p, path)) return;
       io.afterRead = null;
       outside.run(then); // not part of the check that reads
     };
@@ -922,7 +923,10 @@ void main() {
         'the event to ask the drive',
       );
       await idle(nb);
-      expect(io.blocking.where((c) => c.path == page.path), isEmpty);
+      expect(
+        io.blocking.where((c) => samePath(c.path, page.path)),
+        isEmpty,
+      );
       answer(cloud.drive.path);
       await realIoUntil(
         () => metaOf(nb, 'ext1') != null,

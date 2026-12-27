@@ -14,7 +14,7 @@ import 'package:noted_core/noted_core.dart';
 import 'flow_export.dart';
 import 'flow_header.dart';
 import 'flow_module.dart';
-import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowMakeTrackerBlocked;
+import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowMakeTrackerBlocked, releaseFlowFocus;
 import 'org_layout.dart';
 import 'org_painter.dart';
 import 'timeline_painter.dart';
@@ -160,7 +160,7 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
   @override
   void dispose() {
     _focus.removeListener(_focusChanged);
-    if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
+    releaseFlowFocus(widget.module, this);
     _focus.dispose();
     super.dispose();
   }

@@ -82,6 +82,12 @@ abstract class BoxModule<D> {
   /// The live box on the canvas.
   Widget buildEditor(BuildContext context, BoxContext<D> box);
 
+  /// The data of a box holding the plain [text] someone typed, lines separated
+  /// by `\n` (Box API 0.38, additive). Where the default module gives it, typing
+  /// after naming a page starts such a box (0318), and its editor asks
+  /// [CanvasController.takeTypedText] for the caret. Null: typing starts none.
+  D? dataForTypedText(String text) => null;
+
   /// How Focus view shows this module's boxes (Box API 0.27).
   FocusLayout get focusLayout => FocusLayout.fill;
 
@@ -175,6 +181,9 @@ abstract class BoxModule<D> {
   /// Untyped [export], for the host.
   Future<ExportedFile?> hostExport(Object? data, ExportFormat format, ExportContext context) async =>
       data is D ? await export(data, format, context) : null;
+
+  /// Untyped [dataForTypedText], for the canvas.
+  Object? hostDataForTypedText(String text) => dataForTypedText(text);
 
   /// Untyped [createFromFile], for the canvas.
   Future<(Object?, Size)?> hostCreateFromFile(IncomingFile file, AttachmentStore store) async =>

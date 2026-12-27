@@ -7,6 +7,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'same_path.dart';
+
 /// One file operation seen by [countingIo].
 class IoOp {
   const IoOp(this.kind, this.path);
@@ -40,13 +42,10 @@ class IoLog {
   /// The [blocking] calls on [path] or in it.
   List<BlockingCall> blockingIn(String path) => [
     for (final c in blocking)
-      if (_inside(c.path, path)) c,
+      if (samePath(c.path, path) ||
+          pathKey(c.path).startsWith('${pathKey(path)}/'))
+        c,
   ];
-
-  static bool _inside(String path, String folder) {
-    String same(String p) => p.replaceAll(r'\', '/');
-    return same('$path/').startsWith('${same(folder)}/');
-  }
 
   /// While set, a read of a path it returns true for fails with a
   /// [FileSystemException] (no such file is missing: the read itself fails).

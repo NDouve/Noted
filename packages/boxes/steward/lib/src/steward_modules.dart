@@ -231,10 +231,11 @@ class _StewardBox extends StatefulWidget {
 
 class _StewardBoxState extends State<_StewardBox> {
   late final TextEditingController _rules;
+  late final BoxFieldHistory _history;
   late StewardBoxData _shown;
 
-  /// The rules text of the last record that arrived (not our own edits): an
-  /// update that carries it again changed only the settings.
+  /// The rules text last shown or committed: an update that carries it again
+  /// changed only the settings.
   late String _arrived;
 
   @override
@@ -243,6 +244,7 @@ class _StewardBoxState extends State<_StewardBox> {
     _shown = widget.box.data;
     _arrived = stewardRulesText(_shown);
     _rules = TextEditingController(text: _arrived);
+    _history = BoxFieldHistory(_rules, onEdit: _commitRules);
   }
 
   @override
@@ -256,6 +258,7 @@ class _StewardBoxState extends State<_StewardBox> {
       // being typed: the draft stays, and goes into the record that arrived.
       final next = d.withRules(stewardRulesFromText(_rules.text));
       _shown = next;
+      _arrived = stewardRulesText(next);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && identical(_shown, next)) widget.box.commit(next);
       });
@@ -265,11 +268,12 @@ class _StewardBoxState extends State<_StewardBox> {
     // joined a concurrent change to the rules with ours), so it is shown.
     _arrived = text;
     _shown = d;
-    if (_rules.text.trimRight() != text) _rules.text = text;
+    if (_rules.text.trimRight() != text) _history.restart(() => _rules.text = text);
   }
 
   @override
   void dispose() {
+    _history.dispose();
     _rules.dispose();
     super.dispose();
   }
@@ -282,7 +286,9 @@ class _StewardBoxState extends State<_StewardBox> {
     if (_rules.text.trimRight() == stewardRulesText(_shown)) return;
     final next = _shown.withRules(stewardRulesFromText(_rules.text));
     _shown = next;
+    _arrived = stewardRulesText(next);
     widget.box.commit(next);
+    _history.committed(context, widget.box.boxId);
   }
 
   @override
@@ -312,12 +318,16 @@ class _StewardBoxState extends State<_StewardBox> {
               onFocusChange: (has) {
                 if (!has) _commitRules();
               },
-              child: TextField(
-                key: const ValueKey('steward-rules'),
-                controller: _rules,
-                maxLines: null,
-                onChanged: (_) => _commitRules(),
-                decoration: const InputDecoration(hintText: 'Rules for the steward', isDense: true),
+              child: _history.wrap(
+                context,
+                widget.box.boxId,
+                TextField(
+                  key: const ValueKey('steward-rules'),
+                  controller: _rules,
+                  maxLines: null,
+                  onChanged: (_) => _commitRules(),
+                  decoration: const InputDecoration(hintText: 'Rules for the steward', isDense: true),
+                ),
               ),
             )
           else
@@ -343,13 +353,41 @@ class _StewardBoxState extends State<_StewardBox> {
                 ],
               ),
           if (actions != null)
-            SwitchListTile(
-              key: const ValueKey('steward-closed-switch'),
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              title: const Text('Allow writes while Noted is closed'),
-              value: d.closedWrites,
-              onChanged: (v) => _run(context, () => actions.setClosedWrites(widget.box.boxId, v)),
+            ListenableBuilder(
+              listenable: actions.changes,
+              builder: (context, _) {
+                final unsaved = actions.closedWritesUnsaved(widget.box.boxId);
+                final saving = actions.closedWritesSaving(widget.box.boxId);
+                // How it stands comes first, level with the switch: whoever sees
+                // the switch sees it, and nothing moves or scrolls when it appears.
+                return ListTileTheme.merge(
+                  titleAlignment: ListTileTitleAlignment.top,
+                  child: SwitchListTile(
+                    key: const ValueKey('steward-closed-switch'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (saving)
+                          Text('Saving…', style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant))
+                        else if (unsaved != null)
+                          Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              unsaved,
+                              key: const ValueKey('steward-closed-unsaved'),
+                              style: text.bodySmall?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        const Text('Allow writes while Noted is closed'),
+                      ],
+                    ),
+                    value: d.closedWrites,
+                    onChanged: (v) => _run(context, () => actions.setClosedWrites(widget.box.boxId, v)),
+                  ),
+                );
+              },
             )
           else
             Text(

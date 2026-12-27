@@ -881,7 +881,7 @@ extension NotebookUnfinishedSaves on Notebook {
     }
     _pageCopies.add(copy);
     final text = writePage(page);
-    if (!await _deleteTemp(u, stillRedundant: _pageHolds(copy, text))) {
+    if (!await _deleteTemp(u, stillRedundant: _pageHolds(copy, text).holds)) {
       debugPrint('An unfinished save stays beside the page made of it.');
     }
     await adoptUnlistedPageFile(copy, u.pageId);

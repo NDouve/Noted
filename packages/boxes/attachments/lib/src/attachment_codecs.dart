@@ -5,6 +5,7 @@
 // Pure Dart: no Flutter imports (0034).
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:noted_core/noted_core.dart';
 
@@ -124,6 +125,15 @@ final class ImageCodec extends BoxCodec<ImageData?> {
   @override
   List<String> folderFiles(ImageData? data) => _folderFile(data?.ref);
 
+  @override
+  List<BoxAttachment> attachments(ImageData? data) => [?data?.ref.asBoxAttachment];
+
+  @override
+  ImageData? embedAttachment(ImageData? data, String hash, Uint8List bytes) {
+    final ref = data?.ref.embeddedAgain(hash, bytes);
+    return ref == null ? null : data!.copyWith(ref: ref);
+  }
+
   /// `[image: <alt text>]`.
   @override
   String snapshotText(ImageData? data) => '[image: ${data?.alt.trim() ?? ''}]';
@@ -214,6 +224,15 @@ final class FileCodec extends BoxCodec<FileData?> {
   /// The file box's folder file, if it keeps one there.
   @override
   List<String> folderFiles(FileData? data) => _folderFile(data?.ref);
+
+  @override
+  List<BoxAttachment> attachments(FileData? data) => [?data?.ref.asBoxAttachment];
+
+  @override
+  FileData? embedAttachment(FileData? data, String hash, Uint8List bytes) {
+    final ref = data?.ref.embeddedAgain(hash, bytes);
+    return ref == null ? null : data!.copyWith(ref: ref);
+  }
 
   /// `[file: <name>]`.
   @override

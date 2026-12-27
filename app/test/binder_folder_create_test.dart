@@ -23,6 +23,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, de
 
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 
 // New binder takes no name a
 // recovery entry may replay into, and refuses while a recovery file can't be
@@ -552,7 +553,7 @@ void main() {
       final e = await keep(nb, inBinders(nb, 'Other'));
       final bytes = e.readAsBytesSync();
       storedReadObserver = (p) {
-        if (p == e.path) {
+        if (samePath(p, e.path)) {
           storedReadObserver = null;
           e.deleteSync();
         }
@@ -561,7 +562,7 @@ void main() {
       e.writeAsBytesSync(bytes);
       final late = File('${e.parent.path}${sep}late.entry');
       storedReadObserver = (p) {
-        if (p == e.path) {
+        if (samePath(p, e.path)) {
           storedReadObserver = null;
           late.writeAsStringSync('{}');
         }

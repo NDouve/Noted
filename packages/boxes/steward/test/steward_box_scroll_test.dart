@@ -13,6 +13,19 @@ class _Actions implements StewardActions {
   bool closedWrites = false;
   String? moved;
 
+  final ValueNotifier<String?> unsaved = ValueNotifier(null);
+
+  @override
+  String? closedWritesUnsaved(String boxId) => unsaved.value;
+
+  bool saving = false;
+
+  @override
+  bool closedWritesSaving(String boxId) => saving;
+
+  @override
+  Listenable get changes => unsaved;
+
   @override
   String? movedToBinderSettings(String boxId) => moved;
 
@@ -157,6 +170,79 @@ void main() {
     await t.pump();
     expect(actions.closedWrites, isTrue);
   });
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('text at ${scale}x: the closed-writes switch is marked for as long as it is not saved', (t) async {
+      t.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      final semantics = t.ensureSemantics();
+      final actions = await show(t);
+      final mark = find.byKey(const ValueKey('steward-closed-unsaved'));
+      expect(mark, findsNothing);
+      actions.unsaved.value = 'Not saved yet, so not in force.';
+      await t.pump(const Duration(minutes: 5));
+      expect(mark, findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('steward-closed-switch')), matching: mark), findsOneWidget);
+      expect(t.getSemantics(mark).flagsCollection.isLiveRegion, isTrue);
+      expect(t.takeException(), isNull);
+      actions.unsaved.value = null;
+      await t.pump();
+      expect(mark, findsNothing);
+      semantics.dispose();
+    });
+  }
+
+  for (final scale in [1.0, 2.0]) {
+    for (final typing in [false, true]) {
+      testWidgets('text at ${scale}x, ${typing ? 'typing in the rules' : 'reading'}: what the closed-writes switch says of its save is beside it, and scrolls nothing', (t) async {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        final actions = await show(t);
+        final toggle = find.byKey(const ValueKey('steward-closed-switch'));
+        final rules = find.byKey(const ValueKey('steward-rules'));
+        double offset() => t.state<ScrollableState>(find.byType(Scrollable).first).position.pixels;
+        void say({bool saving = false, String? unsaved}) => actions
+          ..saving = saving
+          ..unsaved.value = unsaved
+          ..unsaved.notifyListeners();
+        if (typing) {
+          await t.tap(rules);
+          await t.enterText(rules, 'Keep');
+        } else {
+          await t.ensureVisible(toggle);
+        }
+        await t.pumpAndSettle();
+        final at = offset();
+        final knob = t.getRect(find.byType(Switch));
+        final field = t.getRect(rules);
+
+        void beside(Finder mark) {
+          final r = t.getRect(mark);
+          expect(r.right, lessThanOrEqualTo(knob.left));
+          expect(r.top < knob.center.dy && r.bottom > knob.top, isTrue, reason: '$r beside $knob');
+          expect(offset(), at);
+          expect(t.getRect(find.byType(Switch)), knob);
+          expect(t.getRect(rules), field);
+        }
+
+        say(saving: true);
+        await t.pumpAndSettle();
+        beside(find.descendant(of: toggle, matching: find.text('Saving…')));
+        for (final said in ['Not saved yet, so not in force.', 'In force here, not saved yet.']) {
+          say(unsaved: said);
+          await t.pumpAndSettle();
+          beside(find.descendant(of: toggle, matching: find.text(said)));
+          expect(find.text('Saving…'), findsNothing);
+        }
+        if (typing) {
+          await t.enterText(rules, 'Keep it');
+          await t.pumpAndSettle();
+          expect(offset(), at);
+        }
+        expect(t.takeException(), isNull);
+      });
+    }
+  }
 
   testWidgets('a box whose settings moved to Binder settings shows only that', (t) async {
     await show(t, moved: 'Moved to Binder settings');

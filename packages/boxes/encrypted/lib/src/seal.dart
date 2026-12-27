@@ -99,8 +99,9 @@ SealedField _seal(SecretKeyData key, List<int> clear, String aad) {
   );
 }
 
-List<int> _open(SecretKeyData key, SealedField field, String aad) {
-  debugSealCounters.decryptions++;
+// [field] as the cipher takes it, with [aad]. Throws a [SealException] when its
+// shape is wrong.
+({SecretBox box, List<int> aad}) _parts(SealedField field, String aad) {
   final List<int> all;
   final List<int> nonce;
   try {
@@ -110,13 +111,23 @@ List<int> _open(SecretKeyData key, SealedField field, String aad) {
     throw const SealException(SealFailure.format);
   }
   if (all.length < 16 || nonce.length != 24) throw const SealException(SealFailure.format);
-  final box = SecretBox(
-    all.sublist(0, all.length - 16),
-    nonce: nonce,
-    mac: Mac(all.sublist(all.length - 16)),
+  return (
+    box: SecretBox(
+      all.sublist(0, all.length - 16),
+      nonce: nonce,
+      mac: Mac(all.sublist(all.length - 16)),
+    ),
+    aad: utf8.encode(aad),
   );
+}
+
+// The body of the box [kid], for opening it and for checking its tag alike.
+({SecretBox box, List<int> aad}) _bodyParts(SealedField body, String kid) => _parts(body, bodyAad(kid));
+
+List<int> _open(SecretKeyData key, ({SecretBox box, List<int> aad}) parts) {
+  debugSealCounters.decryptions++;
   try {
-    return _cipher.decryptSync(box, secretKey: key, aad: utf8.encode(aad));
+    return _cipher.decryptSync(parts.box, secretKey: key, aad: parts.aad);
   } on Object {
     throw const SealException(SealFailure.authentication);
   }
@@ -134,7 +145,7 @@ SealedField wrapDataKey(
 /// The data key of [data], unwrapped with [kek]. Throws a [SealException]
 /// for a wrong KEK or changed bytes.
 SecretKeyData unwrapDataKey(SecretKeyData kek, EncryptedBoxData data) {
-  final bytes = _open(kek, data.wrap, wrapAad(data.scope, data.kid, data.kdf));
+  final bytes = _open(kek, _parts(data.wrap, wrapAad(data.scope, data.kid, data.kdf)));
   if (bytes.length != keyLength) throw const SealException(SealFailure.format);
   final own = Uint8List.fromList(bytes);
   if (bytes is Uint8List) bytes.fillRange(0, bytes.length, 0);
@@ -145,7 +156,7 @@ SecretKeyData unwrapDataKey(SecretKeyData kek, EncryptedBoxData data) {
 /// is the scope's. The unwrapped key is destroyed at once.
 bool kekOpens(SecretKeyData kek, ScopeReference reference) {
   try {
-    final bytes = _open(kek, reference.wrap, wrapAad(reference.scope, reference.kid, reference.kdf));
+    final bytes = _open(kek, _parts(reference.wrap, wrapAad(reference.scope, reference.kid, reference.kdf)));
     if (bytes is Uint8List) bytes.fillRange(0, bytes.length, 0);
     return bytes.length == keyLength;
   } on SealException {
@@ -194,7 +205,7 @@ SealedField sealBody(SecretKeyData dataKey, String plaintext, String kid) {
 /// integer `dataVersion`. Throws a [SealException] for a wrong key, changed
 /// bytes or another shape.
 Map<String, Object?> openBody(SecretKeyData dataKey, SealedField body, String kid) {
-  final padded = _open(dataKey, body, bodyAad(kid));
+  final padded = _open(dataKey, _bodyParts(body, kid));
   Uint8List? plain;
   try {
     plain = unpad(padded);
@@ -213,6 +224,25 @@ Map<String, Object?> openBody(SecretKeyData dataKey, SealedField body, String ki
     final p = plain;
     if (p != null) p.fillRange(0, p.length, 0);
   }
+}
+
+/// Whether [body] is what [dataKey] sealed for the box [kid]: its tag matches.
+/// Computed over the ciphertext; nothing is decrypted (invariant 3).
+bool bodyAuthentic(SecretKeyData dataKey, SealedField body, String kid) {
+  final ({SecretBox box, List<int> aad}) parts;
+  try {
+    parts = _bodyParts(body, kid);
+  } on SealException {
+    return false;
+  }
+  final algorithm = _cipher.macAlgorithm as DartChacha20Poly1305AeadMacAlgorithm;
+  final mac = algorithm.calculateMacSync(
+    parts.box.cipherText,
+    secretKeyData: dataKey,
+    nonce: parts.box.nonce,
+    aad: parts.aad,
+  );
+  return mac == parts.box.mac;
 }
 
 /// What a key derivation needs, in a form that can be sent to another
