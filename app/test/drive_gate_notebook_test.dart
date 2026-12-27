@@ -654,6 +654,9 @@ void main() {
         final w = await world();
         final other = await Directory('${root.path}/Other').create();
         final s = await w.nb.addBinder(other.path);
+        await w.nb.refreshInbox(
+          work,
+        ); // read and not tidied yet: a tidy would touch the drive
         await idle(w.nb);
         driveSilent();
         asked.clear();
@@ -666,7 +669,7 @@ void main() {
           reason: 'its inbox is looked at',
         );
         // One that isn't read isn't asked.
-        await Directory(other.path).rename('${root.path}/gone');
+        await Directory(other.path).rename(awayFrom(other.path));
         answer(work);
         await realIoUntil(
           () => w.nb.driveGateForTest.heardFrom(work),
@@ -674,6 +677,7 @@ void main() {
         );
         await w.nb.checkFolders();
         await realIoUntil(() => s.missing, 'the binder to be missing');
+        expect(w.nb.binders.map((b) => b.path), contains(other.path));
         await idle(w.nb);
         asked.clear();
         await w.nb.inboxTickForTest();

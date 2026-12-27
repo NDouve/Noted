@@ -31,6 +31,14 @@ void main() {
     );
   });
 
+  // What [answer] has come to by now; null while it is still out.
+  Future<bool?> soon(WidgetTester tester, Future<bool> answer) async {
+    bool? v;
+    unawaited(answer.then((a) => v = a));
+    await tester.pump();
+    return v;
+  }
+
   testWidgets('a folder that answers in time: true, and no timer is left', (
     tester,
   ) async {
@@ -79,8 +87,8 @@ void main() {
       expect(gate.isSilent('/a'), isFalse);
       // The folder hangs again from here on.
       await tester.pump(const Duration(seconds: 60));
-      expect(await gate.answers('/a'), isTrue);
-      expect(await gate.whenAnswered('/a'), isTrue);
+      expect(await soon(tester, gate.answers('/a')), isTrue);
+      expect(await soon(tester, gate.whenAnswered('/a')), isTrue);
       expect(gate.isSilent('/a'), isFalse);
       expect(asked, ['/a']);
       await tester.pump(const Duration(milliseconds: 1));
@@ -99,7 +107,7 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     open['/a']!.complete(null);
     await tester.pump(const Duration(seconds: 3));
-    expect(await gate.answers('/a'), isTrue);
+    expect(await soon(tester, gate.answers('/a')), isTrue);
     expect(asked, ['/a']);
     await tester.pump(const Duration(milliseconds: 1));
     unawaited(gate.answers('/a'));
