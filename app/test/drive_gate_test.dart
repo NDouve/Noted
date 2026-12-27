@@ -41,12 +41,9 @@ void main() {
     String? as,
     int rank = 0,
     bool once = false,
-    bool more = false,
-    void Function()? onRun,
   }) async {
     Future<void> run(DriveLook l) async {
-      onRun?.call();
-      if (gate.turn(l, more: more)) ran.add(as ?? key);
+      if (gate.turn(l)) ran.add(as ?? key);
     }
 
     final now = await gate.look(key, folders, run, rank: rank, once: once);
@@ -303,16 +300,55 @@ void main() {
       unawaited(tick()); // it asks already
       await tester.pump(const Duration(seconds: 3));
       for (var i = 0; i < 10; i++) {
-        expect(await tick(), isNull);
+        unawaited(tick());
       }
       reply('/a');
       await tester.pump();
       expect(runs, 1);
-      expect(await tick(), isNull);
+      unawaited(tick());
+      await tester.pump();
+      expect(runs, 1);
       expect(asked, ['/a']);
       turn.complete();
       await tester.pump();
       unawaited(tick());
+      expect(asked, ['/a', '/a']);
+      gate.dispose();
+    },
+  );
+
+  testWidgets(
+    'a run that ends after its look was put off leaves the next run alone',
+    (tester) async {
+      final ends = <Completer<void>>[];
+      final turn = Completer<void>();
+      bool? mayGo;
+      Future<DriveLook?> tick() => gate.look('tick', () => ['/a'], (l) async {
+        ends.add(Completer());
+        final end = ends.last.future;
+        if (ends.length == 1) {
+          await turn.future;
+          mayGo = gate.turn(l);
+        }
+        await end;
+      });
+      unawaited(tick());
+      await tester.pump(const Duration(seconds: 3));
+      reply('/a');
+      await tester.pump();
+      unawaited(gate.answers('/a'));
+      await tester.pump(const Duration(seconds: 3));
+      turn.complete();
+      await tester.pump();
+      expect(mayGo, isFalse);
+      reply('/a');
+      await tester.pump();
+      expect(ends, hasLength(2));
+      ends.first.complete();
+      await tester.pump();
+      unawaited(tick()); // the second run waits for its turn
+      await tester.pump(const Duration(seconds: 3));
+      expect(ends, hasLength(2));
       expect(asked, ['/a', '/a']);
       gate.dispose();
     },

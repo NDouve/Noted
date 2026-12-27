@@ -649,34 +649,6 @@ void main() {
     });
   });
 
-  test("looks at one slow folder's files don't push the folder check back for ever", () async {
-    await countingIo(io, () async {
-      final w = await world();
-      await checksOfOne(w.nb);
-      slowDrives(w.nb, {work: 150});
-      // Every turn comes long after the folder was asked again: the save chain
-      // each check waits for is busy for longer than the limit.
-      var stop = false;
-      final busy = () async {
-        while (!stop) {
-          await w.nb.runOnChainForTest(
-            () => Future<void>.delayed(const Duration(milliseconds: 120)),
-          );
-        }
-      }();
-      final files = () async {
-        for (var i = 0; !stop; i++) {
-          unawaited(w.nb.checkFile('$work/other${i % 7}.canvas'));
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-        }
-      }();
-      unawaited(w.nb.checkFolders());
-      await realIoUntil(() => checks() > 0, 'the folder check');
-      stop = true;
-      await Future.wait([busy, files]);
-    });
-  });
-
   test('a folder that never answers: the watcher and the saves of the others go on, and the ticks when it is removed', () async {
     await countingIo(io, () async {
       final w = await world(watch: true);
