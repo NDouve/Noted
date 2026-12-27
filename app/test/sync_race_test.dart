@@ -2878,7 +2878,8 @@ void main() {
         expect(recorded().toSet(), {'r-b', 'r-c'});
         final away = nb.currentId!;
         await nb.open(id);
-        nb.current!.resolveKeepMine('ai', conflict: diskBox('ai').conflicts.firstWhere((k) => k.inner.isNotEmpty));
+        // B: the merge records C beside it, lifted out ([flatRecords]).
+        nb.current!.resolveKeepMine('ai', conflict: diskBox('ai').conflicts[recorded().indexOf('r-b')]);
         await nb.flush();
         await nb.open(away);
         expect(recorded(), ['r-c']);
