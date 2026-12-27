@@ -136,7 +136,7 @@ void main() {
             expect(w.saved, plan(left: 1));
             expect(
               edited.notice!.text,
-              'The plan changed, so what you were ${open == _Open.number ? 'typing' : 'drawing'} was dropped.',
+              'The plan changed, so what you ${open == _Open.number ? 'typed wasn\'t used: 8' : 'were drawing was dropped.'}',
             );
           case 'the box deleted by sync':
             expect(w.record, isNull);

@@ -167,8 +167,7 @@ final class PlanAnalysis {
     }
     for (final (id, points) in [
       for (final room in _data.rooms) (room.id, [room.at]),
-      // A size is bounded like a coordinate.
-      for (final symbol in _data.symbols) (symbol.id, [symbol.at, PlanPoint(symbol.width, symbol.height)]),
+      for (final symbol in _data.symbols) (symbol.id, symbol.bounded),
       for (final pin in _data.pins) (pin.id, [pin.at]),
     ]) {
       if (points.any(isPointOutOfBounds)) yield PlanProblem._(PlanProblemKind.outOfBounds, id);
