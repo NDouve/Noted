@@ -361,6 +361,21 @@ void main() {
       expect(c.page.node('a'), isNotNull, reason: 'it has a text');
     });
 
+    testWidgets('stays when another device emptied it, not the draft', (t) async {
+      c = CanvasController(
+        tpage([tbox('a', type, const Bounds(0, 0, 100, 40), 'text')]),
+        ModuleRegistry()..register(const TModule(type), isDefault: true),
+      );
+      addTearDown(c.dispose);
+      c.addEditorCommit(a = () {}, boxId: 'a');
+      c.setEditing('a', true);
+      c.setEditing('a', false);
+      c.applyExternal(c.page.replaceNode(tbox('a', type, const Bounds(0, 0, 100, 40), '')), save: false);
+      c.removeEditorCommit(a);
+      await t.pump();
+      expect(c.page.node('a'), isNotNull);
+    });
+
     testWidgets('goes at once when the only draft is in another box', (t) async {
       open();
       c.removeEditorCommit(a);

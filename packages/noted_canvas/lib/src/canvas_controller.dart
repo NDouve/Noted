@@ -501,7 +501,8 @@ class CanvasController extends ChangeNotifier {
     }
   }
 
-  // Boxes that lost the keyboard while an editor in them held a draft.
+  // Boxes that lost the keyboard while an editor in them held a draft. One that
+  // an outside change empties leaves it: that is not for this device to delete.
   final Set<String> _leftWithDraft = {};
 
   void _discard(String id) {
@@ -1592,7 +1593,15 @@ class CanvasController extends ChangeNotifier {
     final shown = _reflowed(page);
     // The reflow moved something the file doesn't have: it is saved too.
     save = save || !identical(shown, page);
+    final filled = [
+      for (final id in _leftWithDraft)
+        if (!_isEmpty(id)) id,
+    ];
     _page = shown;
+    _leftWithDraft.removeAll([
+      for (final id in filled)
+        if (_isEmpty(id)) id,
+    ]);
     if (_selectedId != null && _page.node(_selectedId!) == null) {
       _selectedId = null;
     }
