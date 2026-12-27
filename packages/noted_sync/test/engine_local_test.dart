@@ -124,6 +124,19 @@ void main() {
       expect(h.engine.issues, hasIssue('p1.canvas'));
     });
 
+    test('a page is read again after an hour, an attachment is not', () async {
+      addTearDown(() => storedReadObserver = null);
+      h.fake.addFile('Noted/p0.assets/a.png', Harness.b('image'));
+      await pulled(1);
+      h.restart();
+      final read = <String>[];
+      storedReadObserver = (path) => read.add(path.split(RegExp(r'[\\/]')).last);
+      await h.round();
+      h.clock.advance(const Duration(hours: 1));
+      await h.round();
+      expect(read, ['p0.canvas', 'p0.canvas']);
+    });
+
     test('an unchanged file is not read each round', () async {
       addTearDown(() => storedReadObserver = null);
       await pulled(2);

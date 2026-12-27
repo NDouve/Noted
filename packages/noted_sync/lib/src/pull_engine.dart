@@ -113,8 +113,8 @@ class PullEngine {
   /// entries carry a version for every change.
   final bool binderRoot;
 
-  /// A local file of its base's size and time is read again when its last full
-  /// read is this old.
+  /// A local file of its base's size and time, other than an attachment, is read
+  /// again when its last full read is this old.
   static const Duration recheckAfter = Duration(hours: 1);
 
   /// How many bytes of such files one round reads again, so that a round on a
@@ -1282,11 +1282,14 @@ class PullEngine {
   /// The files whose size and time are their base's and that are due for a full
   /// read, those picked longest ago first, up to [recheckBytes]. A picked file
   /// goes to the back of the queue, and stays due until a read of it finishes.
+  /// Attachments are left out: a pull never replaces one that is here, and
+  /// reading them all each hour would read a binder whole.
   Set<String> _pickRechecks(RemoteView view, Journal j, int now) {
     final due = <(int, FileRecord)>[];
     for (final key in view.desired.keys) {
       final rec = j.files[key];
       if (rec == null || rec.retained || rec.base == null) continue;
+      if (view.desired[key]!.isAttachment) continue;
       final at = _reads[rec.path]?.at;
       // A time ahead of the clock is one from before it was set back.
       if (at != null && at <= now && now - at < recheckAfter.inMilliseconds) {
@@ -1315,7 +1318,8 @@ class PullEngine {
 
   /// A file of its base's size and time counts as the base without being read,
   /// unless this run read it as something else, its identity or finer time
-  /// moved since it was read, or it is due again ([_pickRechecks]).
+  /// moved since it was read, or it is due again ([_pickRechecks], never an
+  /// attachment).
   Future<(_Local, ContentIdentity?)> _localState(
     String rel,
     FileRecord rec,
