@@ -12,7 +12,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
-import 'package:noted_core/src/merge/merge_rules.dart' as rules show contentHash, unstampedRev;
+import 'package:noted_core/src/merge/merge_rules.dart' as rules show contentHash, mergedRev, unstampedRev;
 
 import 'support/line_support.dart';
 
@@ -45,8 +45,13 @@ class _Open {
   // A save that gave no answer, and whether it is in the file.
   ({NotedPage page, bool landed})? sent;
 
-  // Each file this device had, as text, and their headers.
-  final had = <String>{}, headers = <String>{};
+  // Each file this device had, as text, and their headers and AI access.
+  final had = <String>{}, headers = <String>{}, accesses = <String>{};
+
+  void sees(NotedPage file) {
+    headers.add(file.meta.fields.toRaw().text);
+    accesses.add('${file.meta.aiAccess}');
+  }
 
   bool get saved => writePage(page) == writePage(file);
 }
@@ -124,7 +129,7 @@ class _Run {
     if (!d.older) d.line.saved(d.file, d.page, at: clock * minute);
     files.add(d.file = d.page);
     d.had.add(writePage(d.file));
-    d.headers.add(d.file.meta.fields.toRaw().text);
+    d.sees(d.file);
   }
 
   void maybeSave(_Open d) {
@@ -184,10 +189,20 @@ class _Run {
       if (m.page.meta.fields.toRaw() != d.page.meta.fields.toRaw()) bad('the header went back');
       if ('${order(m.page)}' != '${order(d.page)}') bad('the order went back');
     } else if (isLooser(m.page, d.page.meta.aiAccess)) {
-      final header = file.meta.fields.toRaw();
-      loosened = d.headers.contains(header.text) ? 'of a header from before, with something new beside it' : 'set on another device';
+      // Its device was behind: a box is an earlier version, or made from one.
+      final isBehind = file.nodes.cast<BoxRecord>().any((n) {
+        final now = line.newest!.node(n.id);
+        final hash = rules.contentHash(n);
+        // An earlier text chosen again there, maybe over the newest one.
+        final isChosen = json.contains(hash) || n.rev == rules.mergedRev(n.baseRev, now is BoxRecord ? now.rev : null, hash);
+        return now is BoxRecord &&
+            now.rev != n.rev &&
+            (goesBack || now.rev != n.baseRev && !isChosen && known.contains('${n.id} ${n.baseRev}'));
+      });
+      if (isBehind && d.accesses.contains('${file.meta.aiAccess}')) bad('an AI access of before came back');
+      loosened = isBehind ? 'one this device never had' : 'set there, no box older';
     }
-    d.headers.add(file.meta.fields.toRaw().text);
+    d.sees(file);
     line.took(m, at: clock * minute, written: closed);
     final page = _tokens(writePage(m.page));
 

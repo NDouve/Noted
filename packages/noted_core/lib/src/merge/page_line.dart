@@ -5,6 +5,7 @@
 import 'dart:convert';
 import 'dart:math' show max;
 
+import '../ai/ai_access.dart';
 import '../box_api/codec_registry.dart';
 import '../format/page_format.dart';
 import '../json/raw_json.dart';
@@ -221,12 +222,7 @@ final class PageLine {
     final from = <String, CanvasNode?>{};
     final finish = <String, BoxRecord Function(BoxRecord r)>{};
     final before = _byId(base), here = _byId(mine);
-    // Most of a file is as it was: what is known of that needs no hashing.
-    for (final t in file.nodes) {
-      for (final x in [here[t.id], before[t.id]]) {
-        if (x != null && x.toRaw() == t.toRaw()) shareHashes(x, t);
-      }
-    }
+    _shareKnown([here, before], file);
     final theirs = _stamped(file, here), there = _byId(theirs);
     final old = _isOld(file, theirs);
     for (final t in theirs.nodes) {
@@ -252,7 +248,7 @@ final class PageLine {
       if (!m.conflicts.any((c) => c.deleted)) kept.add(m.id);
     }
     final used = from.isEmpty ? base : _withNodes(base, from, mine);
-    final merged = mergePage(used, mine, old ? _headedAs(theirs, used) : theirs, codecs, theirsTime: theirsTime);
+    final merged = mergePage(used, mine, old ? _headedAs(theirs, used) : _withHeader(theirs, used, mine), codecs, theirsTime: theirsTime);
     final conflicted = {...merged.conflictedIds};
     final changed = <String, BoxRecord>{};
     late final time = _timeOf(theirs) ?? theirsTime;
@@ -267,6 +263,16 @@ final class PageLine {
       if (now.conflicts.length > r.conflicts.length) conflicted.add(r.id);
     }
     return (page: _replaced(merged.page, changed), base: used, theirs: theirs, conflictedIds: conflicted);
+  }
+
+  // Most of a page is as it was: what is known of that needs no hashing.
+  static void _shareKnown(List<Map<String, CanvasNode>> known, NotedPage page) {
+    for (final n in page.nodes) {
+      for (final nodes in known) {
+        final x = nodes[n.id];
+        if (x != null && !identical(x, n) && x.toRaw() == n.toRaw()) shareHashes(x, n);
+      }
+    }
   }
 
   // [file] with a revision for each box that another program edited without one: its
@@ -285,6 +291,29 @@ final class PageLine {
       edits[t.id] = withStamps(t, rev: unstampedRev(v.rev, v.hash), baseRev: v.rev, device: t.device, at: t.editedAt);
     }
     return _replaced(file, edits);
+  }
+
+  // [file], in which something is new, as far as its header says anything. One this
+  // page had before says nothing when a box is of an earlier version too, or made
+  // from one: its device didn't have the newest header. Nor does, in another header,
+  // an AI access of before that is looser than the one of [mine].
+  NotedPage _withHeader(NotedPage file, NotedPage base, NotedPage mine) {
+    bool isBehind(CanvasNode n) {
+      final line = _lines[n.id], now = line?.now;
+      final v = n is BoxRecord ? _Version.of(n) : null;
+      if (now == null || v == null || v.key == now.key) return false;
+      if (line!.find(v.key) != null) return true;
+      final from = line.parentsOf(v);
+      // Not an earlier text chosen again: that may have been done to the newest.
+      return from.isNotEmpty && from.last.key != now.key && !line.past.any((x) => x.hash == v.hash);
+    }
+
+    int rank(NotedPage p) => aiAccessRank(p.meta, topOfChain: false);
+    final known = _seen.contains(_headerHash(file));
+    final looser = rank(file) < rank(mine) && _seen.contains(_accessOf(file));
+    if (!known && !looser || !file.nodes.any(isBehind)) return file;
+    if (known) return NotedPage.fromParts(base.top, base.meta, file.nodes);
+    return file.withMeta(stricterAiAccess(file.meta, base.meta, topOfChain: false));
   }
 
   // The old [file] with the header, the other fields and the order of [base]: what a
@@ -343,6 +372,19 @@ final class PageLine {
     if (box != null && !old && inLine != null && mv == bv && _sameRecords(m, box) && _recorded(box).contains(v.key)) {
       return (from: null, finish: (r) => _record(r, [m, ..._boxesIn(m)], theirsTime, except: v.key, also: m.conflicts));
     }
+    // The newest text here under a revision made from the newest one: taken, whatever
+    // the file was before and also when the line has it as an earlier one, or two
+    // devices would put back each other's revision for ever.
+    if (mv == now.key && v.key != mv && v.hash == now.hash && v.isFrom(now) && now.node != null) {
+      // One the line has was there before, and one by another program is no choice:
+      // neither settles anything recorded here.
+      final open = [
+        for (final c in m.conflicts)
+          if ((inLine != null || isUnstampedEdit(t)) && !c.deleted) c,
+      ];
+      // What was recorded only here, since that file, it can't have settled.
+      return (from: bv == mv ? box : now.node, finish: (r) => _record(r, const [], theirsTime, also: open));
+    }
     if (inLine != null) {
       final isNow = v.key == now.key;
       final from = _seen.contains(nodeHash(t)) ? t : _placedAs(t, isNow ? now.node : box);
@@ -376,15 +418,31 @@ final class PageLine {
         },
       );
     }
-    // The content here under another revision: as the file has it.
-    if (sameBoxContent(t, m)) return null;
+    final ancestors = line.parentsOf(v);
+    // The content here under another revision: as the file has it. But made from an
+    // earlier version than the newest one, it settles nothing recorded here, unless
+    // it is an earlier text chosen again or made from one recorded here: that may
+    // be a choice in this conflict.
+    if (sameBoxContent(t, m)) {
+      final open = [
+        for (final c in m.conflicts)
+          if (!c.deleted) c,
+      ];
+      if (open.isEmpty ||
+          ancestors.isEmpty ||
+          ancestors.last.key == now.key ||
+          line.past.any((x) => x.hash == v.hash) ||
+          _boxesIn(m).any((x) => x.rev != null && v.isFromRev(x.rev!))) {
+        return null;
+      }
+      return (from: box, finish: (r) => _record(r, const [], theirsTime, also: open));
+    }
     final byOther = isUnstampedEdit(t);
     // Two contents that other programs gave one revision: nothing says which came
     // first, and each device may have the other one.
     if (byOther && isUnstampedEdit(m) && t.baseRev == m.baseRev) {
       return (from: _placedAs(t, box), finish: (r) => _record(r, [t], theirsTime, also: t.conflicts));
     }
-    final ancestors = line.parentsOf(v);
     final at = v.editedAt, newestAt = now.editedAt;
     // An earlier text chosen again, with one of the two versions of that choice not
     // known here: as late as ours, so it may well have been made after it.
@@ -524,6 +582,8 @@ final class PageLine {
   /// this device then ([mergeBaseInDoubt] stays the base of [merge]).
   bool saved(NotedPage? base, NotedPage page, {required int at}) {
     final held = _held([?_newest]);
+    if (base != null) _shareKnown([_byId(_newest)], base);
+    _shareKnown([_byId(_newest), _byId(base)], page);
     var forgot = false;
     final before = _byId(base == null ? null : _stamped(base, const {})), newest = _byId(_newest);
     for (final n in page.nodes) {
@@ -570,6 +630,8 @@ final class PageLine {
     final newest = _newest;
     if (newest == null) return saved(from, to, at: at);
     final made = _byId(from), had = _byId(newest), written = _byId(to);
+    _shareKnown([had], from);
+    _shareKnown([had, made], to);
     bool isNewest(String id) {
       final now = _lines[id]?.now;
       if (now == null) return true;
@@ -798,7 +860,7 @@ final class PageLine {
           .toList();
 
   void _see(NotedPage file) {
-    for (final h in _hashesOf(file)) {
+    for (final h in [..._hashesOf(file), _accessOf(file)]) {
       _seen
         ..remove(h)
         ..add(h);
@@ -1039,14 +1101,19 @@ final class PageLine {
 
   static Iterable<String> _hashesOf(NotedPage file) sync* {
     yield* file.nodes.map(nodeHash);
-    yield hash128(
-      jsonEncode([
-        file.meta.fields.toRaw().text,
-        for (final (k, v) in file.top.entries)
-          if (k != 'nodes' && k != 'noted') [k, v.text],
-      ]),
-    );
+    yield _headerHash(file);
   }
+
+  static String _headerHash(NotedPage file) => hash128(
+    jsonEncode([
+      file.meta.fields.toRaw().text,
+      for (final (k, v) in file.top.entries)
+        if (k != 'nodes' && k != 'noted') [k, v.text],
+    ]),
+  );
+
+  // The page's own AI access, as it is remembered beside the hashes.
+  static String _accessOf(NotedPage file) => 'ai ${file.meta.rawAiAccess?.text}';
 }
 
 /// What [PageLine.merge] and [PageLine.repair] make of a page.

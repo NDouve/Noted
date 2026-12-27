@@ -807,13 +807,37 @@ void main() {
       expect(linesOf(a.box()), ['0', 'PRIVATE', 'more']);
     });
 
-    test('only the header went back, or something in the file is new: as mergePage does it', () {
+    Device again(NotedPage file) =>
+        Device(a.file)
+          ..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!
+          ..take(file);
+
+    test('an edit made elsewhere from the older file, of another box or of this one: the header stays whole', () {
+      a.save();
+      for (final (id, text) in [('c', 'z'), ('b', '0')]) {
+        final d = again(older.replaceNode(edited(boxOf(older, id), [text, 'there'], rev: 'n', at: 9 * minute)));
+        expect(headOf(d.page), headOf(a.page), reason: id);
+        expect(texts(d.page, id).expand((x) => x), contains('there'), reason: id);
+        expect(texts(d.page).expand((x) => x), contains('PRIVATE'), reason: id);
+      }
+    });
+
+    test('another title there, with the access of before: the title is taken, the looser access is not', () {
+      a.save();
+      final edit = older.replaceNode(edited(boxOf(older, 'c'), ['z', 'there'], rev: 'n', at: 9 * minute));
+      final d = again(edit.withMeta(edit.meta.withTitle('Theirs')));
+      expect((d.page.meta.title, d.page.meta.aiAccess), ('Theirs', AiAccess.guarded));
+      // An access this page never had is one chosen there.
+      final chosen = again(edit.withMeta(edit.meta.withAiAccess(AiAccess.privileged)));
+      expect(chosen.page.meta.aiAccess, AiAccess.privileged);
+    });
+
+    test('no box goes back with it: as mergePage does it', () {
       a.save();
       final onlyHeader = headed(a.file, 'Old', AiAccess.open, '{ "a": 1.0 }');
-      final news = older.replaceNode(edited(boxOf(older, 'c'), ['z', 'there'], rev: 'c1', at: 9 * minute));
+      final news = onlyHeader.replaceNode(edited(boxOf(a.file, 'c'), ['z', 'there'], rev: 'n', at: 9 * minute));
       for (final file in [onlyHeader, news]) {
-        final d = Device(a.file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
-        d.take(file);
+        final d = again(file);
         expect((d.page.meta.title, d.page.meta.aiAccess), ('Old', AiAccess.open));
       }
     });
@@ -985,6 +1009,73 @@ void main() {
     }
   });
 
+  group('the text shown here arrives under another revision', () {
+    late Device a;
+    late BoxRecord older;
+    setUp(() {
+      older = para(['new'], rev: 'n');
+      a = Device(pageOf([older]))..save();
+      a.put(edited(older, ['later'], rev: 'l'));
+      a.save();
+      final later = a.box().toRaw();
+      a.put(edited(older, ['kept'], rev: 'k1').withConflict(BoxConflict.other(node: later, at: 1)));
+      a.save();
+    });
+
+    test('not made from the version here: what is recorded here stays, on both devices', () {
+      final file = pageOf([edited(older, ['kept'], rev: 'k2')]);
+      final b = Device(file, name: 'B')..save();
+      a.take(file);
+      expect(texts(a.page), [
+        ['kept'],
+        ['later'],
+      ]);
+      a.save();
+      b.take(a.file);
+      expect(writePage(b.page), writePage(a.file));
+    });
+
+    test('the same text made from the newest one, over an older file: taken, and it ends', () {
+      final v0 = para(['0'], rev: 'v0');
+      final b = Device(pageOf([v0]), name: 'B')..save();
+      final r3 = v0.withLayoutChange(v0.rawLayout, newRev: 'r3'), r6 = r3.withLayoutChange(r3.rawLayout, newRev: 'r6');
+      b.put(r3);
+      b.save();
+      b.take(pageOf([v0]));
+      expect(b.box().rev, 'r3', reason: 'control');
+      b.take(pageOf([r6]));
+      expect(b.box().rev, 'r6');
+    });
+
+    test('made from it, which has another version recorded only here: that stays', () {
+      final file = a.file.replaceNode(a.box().withoutConflicts());
+      final d = Device(file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+      d.page = a.page;
+      d.take(file.replaceNode(d.box().withoutConflicts().withLayoutChange(null, newRev: 'next')));
+      expect(d.box().rev, 'next');
+      expect(texts(d.page), [
+        ['kept'],
+        ['later'],
+      ]);
+    });
+
+    test('made from it, or from one not known here: settled there', () {
+      final once = keepMine(a.file, 'b'), chosen = boxOf(once);
+      final twice = once.replaceNode(edited(chosen, ['kept'], rev: 'again'));
+      // The other version chosen first, then this one, which is one from before.
+      a.save();
+      final before = a.file.replaceNode(edited(older, ['new'], rev: 'n2').withConflicts(a.box().conflicts));
+      final back = pageOf([edited(older, ['new'], rev: 'n3')]);
+      for (final (from, file) in [(a.file, once), (a.file, twice), (before, back)]) {
+        final d = Device(a.file)..line = PageLine.tryRead(jsonDecode(jsonEncode(a.line.toJson())))!;
+        d.page = from;
+        d.save();
+        d.take(file);
+        expect(d.box().conflicts, isEmpty);
+      }
+    });
+  });
+
   test('a choice made from the newest version here: taken, whatever else had an earlier revision', () {
     final old = para(['0'], rev: 'r0', at: 0);
     final a = Device(pageOf([old]))..save();
@@ -1063,6 +1154,12 @@ void main() {
     test('a save: the boxes that changed, once each', () {
       expect(hashed(() => a.line.saved(was, next, at: 2)), inInclusiveRange(box ~/ 2, box + small));
       expect(hashed(() => a.line.saved(next, next, at: 3)), lessThan(small));
+    });
+
+    test('a save of pages read anew: the boxes that changed, once each', () {
+      expect(hashed(() => a.line.saved(reread(was), reread(next), at: 2)), lessThan(box + small));
+      a.type('more', id: 'b0');
+      expect(hashed(() => a.line.wrote(reread(next), reread(a.page), at: 3)), lessThan(2 * box + small));
     });
 
     test('a file with one older box: that box once, and nothing again when it is taken', () {
