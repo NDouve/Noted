@@ -6175,6 +6175,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (waiting) throw const NotebookException('Still downloading. Delete again once the files are here.');
       if (unreadable) throw const NotebookException("A folder of this page can't be read.");
     }
+    // Rule 4 again, on the exact texts that go: the steward box may have changed
+    // since the retire. Before the earlier Undo is let go.
+    for (var i = 0; i < ids.length; i++) {
+      await _stewardBeforeTextGoes(locs[i], texts[i]);
+    }
     final previous = _lastDeleted;
     if (previous != null) discardDeleted(previous);
     // Each page's assets folder is set aside, so undo can bring it back.
@@ -9229,6 +9234,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final (:held, :unreadable) = _notDownloadedIn([_assetsDir(fromLoc, p)]);
       if (held.isNotEmpty) throw _downloadRefusal(held, unreadable: unreadable, page: nameOf(p), place: _placeName(toLoc));
     }
+    // Rule 4 again, on the texts the copies are made from.
+    for (final text in copiedText) {
+      await _stewardBeforeTextGoes(fromLoc, text);
+    }
     // Only the moved page's parent and order change; its subpages keep theirs.
     final moved = [
       for (var i = 0; i < originals.length; i++)
@@ -9694,6 +9703,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
       final pageCopy = !sameRoot && ids.any((p) => _isPlaceholder(fromStore.pathFor(p)));
+      if (!forceCopyMoveForTest && !pageCopy) {
+        // Rule 4 again: the steward box may have changed since the retire.
+        for (final p in ids) {
+          await _stewardBeforeRename(fromLoc, p);
+        }
+      }
       if (!forceCopyMoveForTest && !pageCopy && await _renameTree(
         ids,
         fromLoc: fromLoc,
