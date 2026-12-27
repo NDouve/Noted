@@ -2,7 +2,7 @@
 
 `noted_mcp.exe` lets an AI app that speaks the Model Context Protocol, such as Claude Code or the Claude desktop app, read your Noted pages and read and write its own AI boxes. It is a separate program (invariant 4): it reads the saved page files only, has no key access and no decryption code, and never sees what the running app has on screen. The only files it writes are its own access log and, while Noted is closed, an AI box that allows it, whose page's previous bytes can stay beside it as a conflict copy (see "While Noted is closed"). While Noted runs, everything that needs a **code** goes through the app, which checks the code and decides (see "Codes" and "Writing: the app decides").
 
-The source is `packages/noted_mcp` (version 0.14.0). It is pure Dart and uses the Dart team's `dart_mcp` package over stdio.
+The source is `packages/noted_mcp` (version 0.15.0). It is pure Dart and uses the Dart team's `dart_mcp` package over stdio.
 
 ## What an AI can see without a code
 
