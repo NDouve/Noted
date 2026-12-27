@@ -775,13 +775,20 @@ final class NotedLibrary {
       // counts as unreadable, never as a page without the box (rule 4).
       var listed = <FileSystemEntity>[];
       var replacing = <String>{};
+      // Every page name a listing showed: one that the last listing no longer
+      // shows is unreadable too, never no page.
+      final shown = <String>{};
       for (var tries = 0; ; tries++) {
         listed = await Directory(folder).list(followLinks: false).toList();
         replacing = pagesBeingReplaced(listed);
+        shown
+          ..addAll(_pageNames(listed))
+          ..addAll(replacing);
+        await listedHookForTest?.call(folder, tries);
         if (replacing.isEmpty || tries == 4) break;
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
-      for (final name in replacing) {
+      for (final name in {...replacing, ...shown.difference(_pageNames(listed))}) {
         final path = '$folder${Platform.pathSeparator}$name';
         out.add(StewardPageFile.unreadable(path, mayBe: nameIds(path)));
       }
@@ -812,6 +819,20 @@ final class NotedLibrary {
     }
     return out;
   }
+
+  // The page names [listed] shows: each `*.canvas` file, a cloud stub as the
+  // page it stands for.
+  static Set<String> _pageNames(List<FileSystemEntity> listed) => {
+    for (final e in listed)
+      if (e is File)
+        if (e.path.split(RegExp(r'[\\/]')).last case final name)
+          if (stubTargetName(name) ?? name case final real)
+            if (real.endsWith('.canvas')) real,
+  };
+
+  /// Test seam: awaited after each of [stewardPageFiles]'s listings of a folder
+  /// ([tries] counts them from 0).
+  static Future<void> Function(String folder, int tries)? listedHookForTest;
 
   /// Test seam: awaited after [stewardPageFiles] lists a folder, before it
   /// reads the files.
