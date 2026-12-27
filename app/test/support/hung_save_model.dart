@@ -498,8 +498,10 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
   Future<void> gone(Notebook nb) async {
     for (var i = 0; i < 60; i++) {
       await clock.forward(const Duration(seconds: 2), () => realIoPause(4));
-      for (var n = 0; nb.inFlightForTest != null; n++) {
-        if (n == 1000) fail('timed out waiting for the work to end: ${nb.inFlightForTest}');
+      // In real time, as the recovery disk may take that ([recoverySlow]).
+      final end = DateTime.now().add(const Duration(seconds: 60) * realIoScale);
+      while (nb.inFlightForTest != null) {
+        if (DateTime.now().isAfter(end)) fail('timed out waiting for the work to end: ${nb.inFlightForTest}');
         await clock.forward(const Duration(milliseconds: 100), () => realIoPause(4));
         await realIoPause(4);
       }
