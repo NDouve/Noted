@@ -1320,31 +1320,71 @@ class PageCanvasState extends State<PageCanvas>
           child: Padding(
             // The name lines up with the text of a box that fills the area.
             padding: EdgeInsets.symmetric(horizontal: m.space2, vertical: m.space1),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    widget.boxTypeName?.call(box.typeId) ?? 'Box',
-                    style: type.body.copyWith(color: scheme.onSurfaceVariant),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+            child: LayoutBuilder(
+              builder: (context, strip) => Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      widget.boxTypeName?.call(box.typeId) ?? 'Box',
+                      style: type.body.copyWith(color: scheme.onSurfaceVariant),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-                TextButton.icon(
-                  key: const ValueKey('leave-focus-view'),
-                  onPressed: _c.leaveFocusView,
-                  style: TextButton.styleFrom(
-                    minimumSize: Size(m.controlSize, m.controlSize),
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    textStyle: type.bodyStrong,
-                  ),
-                  icon: Icon(Icons.fullscreen_exit_rounded, size: m.icon),
-                  label: const Text(leaveFocusViewLabel),
-                ),
-              ],
+                  _leaveFocusView(scheme, m, type, strip.maxWidth),
+                ],
+              ),
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  // The way back, labelled. Where [room] is too narrow for the label (a small
+  // phone with large text), its icon alone, named by a tooltip and for screen
+  // readers.
+  Widget _leaveFocusView(ColorScheme scheme, NotedMetrics m, NotedTypography type, double room) {
+    const key = ValueKey('leave-focus-view');
+    const padding = 14.0;
+    // The widest gap a TextButton leaves between its icon and label.
+    const gap = 8.0;
+    final label = TextPainter(
+      text: TextSpan(
+        text: leaveFocusViewLabel,
+        style: DefaultTextStyle.of(context).style.merge(type.bodyStrong),
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final labelled = 2 * padding + m.icon + gap + label.width;
+    label.dispose();
+    if (labelled <= room) {
+      return TextButton.icon(
+        key: key,
+        onPressed: _c.leaveFocusView,
+        style: TextButton.styleFrom(
+          minimumSize: Size(m.controlSize, m.controlSize),
+          padding: const EdgeInsets.symmetric(horizontal: padding),
+          textStyle: type.bodyStrong,
+        ),
+        icon: Icon(Icons.fullscreen_exit_rounded, size: m.icon),
+        label: const Text(leaveFocusViewLabel),
+      );
+    }
+    return Tooltip(
+      message: leaveFocusViewLabel,
+      // The icon says it; once is enough.
+      excludeFromSemantics: true,
+      child: IconButton(
+        key: key,
+        onPressed: _c.leaveFocusView,
+        style: IconButton.styleFrom(
+          minimumSize: Size(m.controlSize, m.controlSize),
+          foregroundColor: scheme.primary,
+        ),
+        icon: Icon(Icons.fullscreen_exit_rounded, size: m.icon, semanticLabel: leaveFocusViewLabel),
       ),
     );
   }
