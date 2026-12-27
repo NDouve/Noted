@@ -618,7 +618,8 @@ class _Versions {
   // isn't downloaded would download it: that waits until something else does.
   Future<({String? text, NotedPage? page, int time})?> _read(String id, String loc) async {
     final path = _nb._storeOf(loc).pathFor(id);
-    if (!await _nb._driveAnswers(path)) return null;
+    // For a limited time: this is a save-chain job, and saves in other folders wait.
+    if (!await _nb._folderAnswers(_folderOf(loc))) return null;
     try {
       if ((await _statesOf([path])).single.away) {
         _leaveAlone(id, writable: true);
