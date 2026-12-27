@@ -2902,9 +2902,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Deletes the file of [e] in [tx], as the user asked. False: the file is there and holds
-  // something else, or can't be read or removed now, and is kept.
-  Future<bool> _deleteExactly(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e) async {
-    rec.guardRetire(e.gen, () => true);
+  // something else, or can't be read or removed now, and is kept. [stillHeld]:
+  // asked at the unlink; false keeps the file.
+  Future<bool> _deleteExactly(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e, {bool Function()? stillHeld}) async {
+    rec.guardRetire(e.gen, stillHeld ?? () => true);
     RetireOutcome? outcome;
     try {
       await tx.delete(e, guarded: true, byUser: true);
@@ -22699,23 +22700,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // One the file holds all the same (another writer put it back) is taken as
     // the file has it: it stands for itself, never for a missing box of the copy,
     // and the redo leaves it alone.
-    var redo = e.page;
-    if (m.touched.isNotEmpty || m.resolved.isNotEmpty || m.dismissed.isNotEmpty) {
-      redo = NotedPage.fromParts(redo.top, redo.meta, [
-        for (final n in redo.nodes) ?((m.touched.contains(n.id) ? null : _settledOf(m, n)) ?? disk.node(n.id)),
-      ]);
+    // It depends on the page it is asked of: a redo asks again of the one it reads.
+    NotedPage required(NotedPage of) {
+      var redo = e.page;
+      if (m.touched.isNotEmpty || m.resolved.isNotEmpty || m.dismissed.isNotEmpty) {
+        final codecs = _mergeCodecs(id, [of, e.page]);
+        redo = NotedPage.fromParts(redo.top, redo.meta, [
+          for (final n in redo.nodes)
+            ?((m.touched.contains(n.id) ? null : _settledOf(m, n, of, codecs)) ?? of.node(n.id)),
+        ]);
+      }
+      if (m.headerTouched) {
+        final raw = m.userAi;
+        final fields = raw == null ? redo.meta.fields.remove(aiAccessKey) : redo.meta.fields.set(aiAccessKey, raw);
+        redo = redo.withMeta(PageMeta.tryRead(fields) ?? redo.meta);
+      }
+      return redo;
     }
-    if (m.headerTouched) {
-      final raw = m.userAi;
-      final fields = raw == null ? redo.meta.fields.remove(aiAccessKey) : redo.meta.fields.set(aiAccessKey, raw);
-      redo = redo.withMeta(PageMeta.tryRead(fields) ?? redo.meta);
-    }
+
+    final asked = required(disk);
     final missing = consumedCopyHeld(
       disk,
-      redo,
+      asked,
       ownEnds: m.ownEnds,
       topOfChain: _topOfChain(at, disk),
-      codecs: _mergeCodecs(id, [disk, redo]),
+      codecs: _mergeCodecs(id, [disk, asked]),
     );
     if (missing == null) {
       // The copy holds a file the page lost: back into the page first, and the
@@ -22741,7 +22750,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       for (var attempt = 0; ; attempt++) {
         try {
-          await _mergeConflictCopy(at, null, path, redo, m.copyTime, '');
+          await _mergeConflictCopy(at, null, path, e.page, m.copyTime, '', required: required);
           break;
         } on _SourceChanged {
           if (attempt >= 4) {
@@ -22910,18 +22919,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (b == null) continue;
       if (b.landed != null && n.landed == null) cleared.add(n.id);
       // Only a plain "keep mine" settles a record: the box is still base's
-      // version, and no box of mine holds the recorded one (Place both, a
-      // merged result or Keep theirs carry it forward, so it stays required:
-      // after a revert it may be recorded again, but it is never lost).
-      final kept = sameBoxVersion(n, b);
-      if (!kept) continue;
-      settled[n.id] = [
-        for (final k in b.conflicts)
-          if (!n.conflicts.contains(k) && !mineBoxes.any((x) => _recordIsVersion(k, x))) k,
-      ];
+      // version, which records the other one no more, at any depth, and no box
+      // of mine holds it (Place both, a merged result or Keep theirs carry it
+      // forward, so it stays required: after a revert it may be recorded
+      // again, but it is never lost).
+      if (!sameBoxVersion(n, b)) continue;
+      settled[n.id] = recordsSettledBetween(b, n, mineBoxes);
     }
     final ai = mine.meta.rawAiAccess;
-    return (kept: kept, deleted: ids, settled: settled, cleared: cleared, mineBoxes: mineBoxes, ai: ai, header: base.meta.rawAiAccess != ai);
+    return (kept: kept, deleted: ids, settled: settled, cleared: cleared, baseBoxes: baseBoxes, mineBoxes: mineBoxes, ai: ai, header: base.meta.rawAiAccess != ai);
   }
 
   static void _applyOwnEdits(_ConsumedCopy m, _OwnEdits o) {
@@ -22930,10 +22936,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ..addAll(o.deleted);
     for (final n in o.mineBoxes) {
       final r = m.resolved[n.id];
-      if (r != null) r.removeAll(n.conflicts);
+      final base = o.baseBoxes[n.id], held = m.settledOn[n.id];
+      // Followed only from the version it is, so never to a file put back.
+      final follows = r == null || base != null && held != null && sameBoxVersion(base, held);
+      if (r != null) r.removeAll(recordsStillOpen(r, n, o.mineBoxes));
       final s = o.settled[n.id];
       if (s != null && s.isNotEmpty) (m.resolved[n.id] ??= {}).addAll(s);
       if (m.resolved[n.id]?.isEmpty ?? false) m.resolved.remove(n.id);
+      if (!m.resolved.containsKey(n.id)) {
+        m.settledOn.remove(n.id);
+      } else if (follows) {
+        m.settledOn[n.id] = n;
+      }
       if (n.landed != null) m.dismissed.remove(n.id);
     }
     m.dismissed.addAll(o.cleared);
@@ -22947,36 +22961,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // Whether [b] holds the version recorded in [k] (sameBoxVersion): the user kept it, in that box.
-  static bool _recordIsVersion(BoxConflict k, BoxRecord b) {
-    final node = k.node;
-    if (node == null || !node.isObject) return false;
-    try {
-      final x = BoxRecord.tryRead(RawObject.parse(node.text), node);
-      if (x == null) return false;
-      return sameBoxVersion(x, b);
-    } on FormatException {
-      return false;
-    }
-  }
-
-  // The copy's node [n] as a consumed copy's re-check requires it, without
-  // what the user settled since the merge (0120): null when [n] is itself a
-  // version the user resolved away; otherwise [n] without its resolved
-  // recorded versions and, when dismissed, its landed marker.
-  static CanvasNode? _settledOf(_ConsumedCopy m, CanvasNode n) {
+  // The copy's node [n] as a consumed copy's re-check requires it of the page
+  // [disk], without what the user settled since the merge (0120): the landed
+  // marker they dismissed and the versions they resolved away, [n] itself
+  // perhaps ([withoutSettledRecords]), unless [disk]'s box lacks what those
+  // revoke. Null when nothing of it is still open.
+  static CanvasNode? _settledOf(_ConsumedCopy m, CanvasNode n, NotedPage disk, CodecRegistry codecs) {
     if (n is! BoxRecord) return n;
+    final b = m.dismissed.contains(n.id) && n.landed != null ? n.withoutLanded() : n;
     final r = m.resolved[n.id];
-    var b = n;
-    if (r != null) {
-      final own = n.toRaw();
-      final bare = n.withConflicts(const []).toRaw();
-      // A record this build can't read was never settled: the box stays required.
-      if (r.any((k) => k.node == own || k.node == bare) && conflictsAllReadable(n)) return null;
-      b = withoutConflictRecords(b, {for (final k in r) k.raw.text});
-    }
-    if (m.dismissed.contains(n.id) && b.landed != null) b = b.withoutLanded();
-    return b;
+    if (r == null) return b;
+    final on = disk.node(n.id);
+    return withoutSettledRecords(b, r, disk, codec: codecs.codecFor(on is BoxRecord ? on.typeId : n.typeId), kept: m.settledOn[n.id]);
   }
 
   // A delete holding page(s) [d] was let go: their marks are decided by the
@@ -27647,16 +27643,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // merge is verified, the copy is kept in recovery (_keepConsumedCopy) and only
   // then deleted; the entry goes once a later read shows the file still holds
   // it (_recheckConsumedCopy). A null [copyPath] is that re-check's redo: the
-  // entry is the copy, so the merge is all there is to do.
+  // entry is the copy, so the merge is all there is to do. [required]: what of
+  // [source] to merge into the original as it was read (null: all of it).
   Future<void> _mergeConflictCopy(
     String loc,
     String? copyPath,
     String originalPath,
-    NotedPage copy,
+    NotedPage source,
     int time,
-    String consumed,
-  ) async {
-    final id = copy.id;
+    String consumed, {
+    NotedPage Function(NotedPage original)? required,
+  }) async {
+    final id = source.id;
     final st = _storeOf(loc);
     bool openHere() {
       final c = _current;
@@ -27666,6 +27664,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The page on screen: merge into it, keeping unsaved edits, and save it.
     Future<({String? failure, bool passing})> openBranch(CanvasController c) async {
       final original = c.page;
+      final copy = required?.call(original) ?? source;
       final top = _topOfChain(loc, original);
       final codecs = _mergeCodecs(id, [original, copy]);
       final merged = (conflictMergeHook ?? (p) => p)(
@@ -27729,6 +27728,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A file replaced by another page's bytes is not this page's original:
       // nothing is merged or written (the copy is kept and listed).
       if (original.id != id) throw _OriginalBad('the page file holds another page');
+      final copy = required?.call(original) ?? source;
       final top = _topOfChain(loc, original);
       final codecs = _mergeCodecs(id, [original, copy]);
       var merged = (conflictMergeHook ?? (p) => p)(
@@ -27856,7 +27856,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw const _SourceChanged();
     }
     if (current != consumed) throw const _SourceChanged();
-    await _keepAndDeleteCopy(st, copyPath, copy, time, consumed);
+    await _keepAndDeleteCopy(st, copyPath, source, time, consumed);
   }
 
   // Retires the conflict copy [copyPath], whose text [consumed] (holding
@@ -32403,6 +32403,7 @@ typedef _OwnEdits = ({
   Set<String> deleted,
   Map<String, List<BoxConflict>> settled,
   Set<String> cleared,
+  Map<String, BoxRecord> baseBoxes,
   List<BoxRecord> mineBoxes,
   RawJson? ai,
   bool header,
@@ -32440,6 +32441,10 @@ class _ConsumedCopy {
   // ([nextOwnEnd]). Memory only: after a restart a box edited more than once
   // counts as another version, and the merge is redone.
   final Map<String, BoxRecord> ownEnds = {};
+  // The box each of [resolved] was settled on, as this app last had it: its own
+  // restrictions must outlive a revert too. Not saved with the entry: unknown
+  // after a restart, when the settled versions alone say what must hold.
+  final Map<String, BoxRecord> settledOn = {};
   Timer? timer;
   // This process changed [touched] and the rest itself (a process without the
   // recovery lock then keeps them when it reads the entry again).
@@ -32466,6 +32471,7 @@ class _ConsumedCopy {
     headerTouched = c.hasAiAccess;
     userAi = c.aiAccess == null ? null : RawJson.parse(c.aiAccess!);
     resolved.clear();
+    settledOn.clear();
     for (final e in c.resolved.entries) {
       final set = <BoxConflict>{
         for (final text in e.value) ?BoxConflict.tryRead(RawJson.parse(text)),

@@ -89,6 +89,8 @@ const List<String> logPhrases = [
   'A replay in "',
   'A step after a delete failed (',
   'A temp of Inbox.md stays: ',
+  'A kept entry of page ',
+  'A kept entry stays: the entry that was to replace it is not there any more',
   'Adding the binder in ',
   'Adopting a landed mark failed: ',
   'Adopting the landed marks failed: ',

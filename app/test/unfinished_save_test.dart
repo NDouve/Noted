@@ -621,6 +621,27 @@ void main() {
       },
     );
 
+    test('keeps the entry when the save it could not remove goes before the unlink', () async {
+      page().writeAsStringSync(_old);
+      temp().writeAsStringSync(_more);
+      final nb = await start();
+      nb.syncHook = (p, _) async {
+        if (p == 'unfinished-kept') endCoordinator(w.pages.path); // the temp can't be removed now
+      };
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete' && temp().existsSync()) temp().deleteSync(); // another program
+      };
+      addTearDown(() => debugResetCoordination([w.pages.path]));
+      await expectLater(
+        nb.keepUnfinishedSave(temp().path),
+        throwsA(isA<NotebookException>()),
+      );
+      expect(
+        temp().existsSync() || w.recFiles().any((f) => f.readAsStringSync().contains('only in the save')),
+        isTrue,
+      );
+    });
+
     test('leaves a save that changed meanwhile, and says so', () async {
       page().writeAsStringSync(_old);
       temp().writeAsStringSync(_more);

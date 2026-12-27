@@ -445,6 +445,20 @@ codeTest('a draft whose file is damaged waits and says why', (t) async {
     expect(out, [0xEF, 0xBB, 0xBF, ...utf8.encode('one\r\ntwo!\r\n')]);
   });
 
+  // Review 2026-12-26, area R-3.
+  codeTest('a U+FEFF after the BOM survives an edit of the last character', (t) async {
+    final store = FakeStore();
+    final raw = [0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, 0x61, 0x62, 0x63];
+    final ref = await storeIncoming(IncomingFile('two.txt', Uint8List.fromList(raw)), store);
+    final h = await TextHarness.pump(t, store: store, data: TextFileData(file: ref, preview: 'abc'));
+    await h.focusEditor(t);
+    expect(h.controllerIn(t).text, '\uFEFFabc');
+    h.controllerIn(t).selection = const CodeLineSelection(baseIndex: 0, baseOffset: 3, extentIndex: 0, extentOffset: 4);
+    await h.type(t, 'X');
+    await h.blur(t);
+    expect(store.folder[h.saved.file.file!]!, [0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, 0x61, 0x62, 0x58]);
+  });
+
   codeTest('an outside change of the file loads the other text into the editor', (t) async {
     final store = FakeStore();
     final data = await textData(store, 'one');
