@@ -82,7 +82,21 @@ void main() {
         _Open.number => 'its typed length',
       };
       final stays = isKept && open != _Open.move;
-      testWidgets('$name ${stays ? 'keeps' : 'drops'} $what', (t) async {
+      // What is typed is written before another device's change or the end of
+      // editing takes it away (0020).
+      final writes =
+          open == _Open.number &&
+          const {
+            'an outside change',
+            'the box deleted by sync',
+            'the module off',
+            'a page that turns read-only',
+          }.contains(name);
+      testWidgets('$name ${stays
+          ? 'keeps'
+          : writes
+          ? 'writes'
+          : 'drops'} $what', (t) async {
         store.folder[fileNameOf(bytes)] = bytes;
         final w = PlanWorld(t, plan(), store: store);
         await w.pump(field: false);
@@ -129,15 +143,20 @@ void main() {
         expect((input.awaitsScale, input.isAnchored), (stays && open == _Open.line, stays && open == _Open.line));
         expect(edited.text?.controller.text, stays && open == _Open.number ? '8' : null);
         if (open == _Open.move) expect(input.preview, isNull);
+        if (writes) {
+          await press.up();
+          await w.settle();
+          expect(w.saved.image!.metersPerPixel, isNot(plan().image!.metersPerPixel));
+          expect(w.record!.conflicts, hasLength(name == 'an outside change' || name == 'the box deleted by sync' ? 1 : 0));
+          expect(t.takeException(), isNull);
+          return;
+        }
         switch (name) {
           case 'undo':
             expect(w.saved.image!.isLocked, isTrue, reason: 'the last step is undone');
           case 'an outside change':
             expect(w.saved, plan(left: 1));
-            expect(
-              edited.notice!.text,
-              'The plan changed, so what you were ${open == _Open.number ? 'typing' : 'drawing'} was dropped.',
-            );
+            expect(edited.notice!.text, 'The plan changed, so what you were drawing was dropped.');
           case 'the box deleted by sync':
             expect(w.record, isNull);
           default:

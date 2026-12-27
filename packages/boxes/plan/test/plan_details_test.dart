@@ -775,7 +775,7 @@ void main() {
     });
 
     group('with a change elsewhere', () {
-      testWidgets('drops a number, and never writes it over the new one', (t) async {
+      testWidgets('keeps a number for one that is as it was, and writes it in the new plan', (t) async {
         final w = await _open(t, select: ['s']);
         await _type(w, 'x', '-3');
         final other = switch (PlanCommands(w.saved).setWallLength('s', 5)) {
@@ -784,15 +784,18 @@ void main() {
         };
         w.outside(other);
         await w.settle();
-        expect(w.plan.text, isNull);
+        expect(_shown(w, 'x'), '-3');
         expect(_shown(w, 'length'), other.labels.length(5));
         await _enter(w);
         await t.tap(find.byKey(outsideKey));
         await w.settle();
-        expect(encoded(w.saved), encoded(other));
+        final wall = w.saved['s']! as PlanWall;
+        expect(wall.a.x, closeTo(-3, 1e-9));
+        expect(wall.length, closeTo(5, 1e-9), reason: 'the other change is there');
+        expect(w.record!.isConflicted, isFalse);
       });
 
-      testWidgets('keeps a name while its item is there', (t) async {
+      testWidgets('keeps a name beside the one from elsewhere', (t) async {
         final w = await _open(t, data: _named, select: ['r']);
         await _type(w, 'name', 'Library');
         w.outside(
@@ -805,8 +808,8 @@ void main() {
         );
         await w.settle();
         expect(_shown(w, 'name'), 'Library');
-        await _enter(w);
         expect(w.saved.rooms.single.name, 'Library');
+        expect(w.record!.conflicts, hasLength(1));
       });
 
       testWidgets('writes a name to no other item', (t) async {
@@ -823,7 +826,9 @@ void main() {
         await w.settle();
         expect(w.plan.text, isNull);
         await _enter(w);
-        expect(w.saved.rooms.single.name, 'Studio');
+        final kept = w.saved.rooms.single;
+        expect((kept.id, kept.name), ('r', 'Library'));
+        expect(w.record!.conflicts, hasLength(1), reason: 'the other version is there');
       });
     });
 
@@ -851,19 +856,19 @@ void main() {
       });
     }
 
-    for (final (name, end) in <(String, Future<void> Function(PlanWorld))>[
-      ('the page turns read-only', (w) async => w.c.readOnly = true),
-      ('the type is disallowed', (w) async => w.c.disallowedTypes = const {PlanCodec.id}),
-      ('Focus view is left', (w) async => w.c.leaveFocusView()),
+    for (final (name, isDropped, end) in <(String, bool, Future<void> Function(PlanWorld))>[
+      ('the page turns read-only', false, (w) async => w.c.readOnly = true),
+      ('the type is disallowed', false, (w) async => w.c.disallowedTypes = const {PlanCodec.id}),
+      ('Focus view is left', true, (w) async => w.c.leaveFocusView()),
     ]) {
-      testWidgets('writes a name and drops a number when $name', (t) async {
+      testWidgets('writes a name and ${isDropped ? 'drops' : 'writes'} a number when $name', (t) async {
         for (final (field, text) in [('name', 'Library'), ('length', '7')]) {
           final w = await _open(t, data: _named, select: [field == 'name' ? 'r' : 's']);
           await _type(w, field, text);
           await end(w);
           await w.settle();
           expect(w.saved.rooms.single.name, field == 'name' ? 'Library' : 'Office');
-          expect((w.saved['s']! as PlanWall).length, 4);
+          expect((w.saved['s']! as PlanWall).length, field == 'length' && !isDropped ? 7 : 4);
           expect(t.takeException(), isNull);
           await t.pumpWidget(const SizedBox());
         }

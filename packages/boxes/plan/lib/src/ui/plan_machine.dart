@@ -265,7 +265,10 @@ final class PlanMachine extends ChangeNotifier {
   bool get isAskingPage => _request != null;
 
   /// Whether something would be lost.
-  bool get isBusy => _drag != null || _anchor != null || (_opening?.isPending ?? false) || isAskingPage || _awaitsScale;
+  bool get isBusy => isDrawing || isAskingPage;
+
+  /// The same, but for a page that is being chosen.
+  bool get isDrawing => _drag != null || _anchor != null || (_opening?.isPending ?? false) || _awaitsScale;
 
   PlanPreview? get preview {
     switch (_drag) {
@@ -337,15 +340,16 @@ final class PlanMachine extends ChangeNotifier {
     }
   }
 
-  /// Drops everything that is under way.
-  void reset() {
+  /// Drops everything that is under way, but with [keepsPage] not a page that is
+  /// being chosen, and with [keepsLine] not the line that was measured.
+  void reset({bool keepsPage = false, bool keepsLine = false}) {
     _refused = null;
     _refusedWith = null;
     _press = null;
     _drag = null;
     _anchor = null;
     _endLine();
-    _measured = null;
+    if (!keepsLine) _measured = null;
     _awaitsScale = false;
     _candidate = null;
     _raw = null;
@@ -354,7 +358,7 @@ final class PlanMachine extends ChangeNotifier {
     _face = null;
     _hovered = null;
     _pointer = null;
-    _request = null;
+    if (!keepsPage) _request = null;
     _arrows.clear();
     _tapTime = null;
     notifyListeners();

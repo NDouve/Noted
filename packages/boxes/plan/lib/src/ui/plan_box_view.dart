@@ -293,8 +293,8 @@ class PlanBoxViewState extends State<PlanBoxView> {
     )..addListener(_planChanged);
     _afterFrame(() {
       if (!identical(plan, _plan)) return;
-      module.active.enter(plan);
       if (plan.notice case final notice?) _announce(notice.text);
+      module.active.enter(plan);
     });
   }
 
