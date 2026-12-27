@@ -357,12 +357,18 @@ final class SheetCommands {
       if (isSource || sources.containsKey(down ? column : row)) return;
       cells[placeOf(row, column)] = null;
     });
+    // The copies alone can be over the cap many times: the box they would make
+    // is never built.
+    var copied = 0;
+    late final now = encodedBytes(data);
     for (final MapEntry(key: line, value: source) in sources.entries) {
       for (var by = 1; by <= copies; by++) {
         final row = down ? range.top + by : line, column = down ? line : range.left + by;
         final old = sheet.cellAt(row, column);
         final copy = _copy(source, down ? by : 0, down ? 0 : by);
         if (_overLength(copy?.content, old?.content) case final reason?) return _refused(reason);
+        copied += copy?.bytes ?? 0;
+        if (copied > limits.encodedBytes && copied > now) return _refused(SheetRefusalReason.tooLarge);
         if (copy != old) cells[placeOf(row, column)] = copy;
       }
     }
