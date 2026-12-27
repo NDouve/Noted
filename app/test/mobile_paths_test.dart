@@ -1373,7 +1373,39 @@ void _recoveryTests() {
         });
       }
     }
+    // An old-form file the re-key pass leaves alone (its generation landed), with
+    // a settle mark its copy lacks: the listing carries the mark, then drops it.
+    Future<(RecoveryStore, File)> listedTwice(String point, void Function(File old, File twin) change) async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+      final probe = store();
+      await probe.indexReadOnly();
+      final gen = probe.indexEntries.single.gen;
+      await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t1);
+      final old = oldFile();
+      final twin = newFile();
+      rewrite(old, {'landed': {'done': true}});
+      var ran = false;
+      final s = store(hook: (p) async {
+        if (p != point || ran) return;
+        ran = true;
+        change(old, twin);
+      });
+      s.markLanded(gen);
+      return (s, old);
+    }
 
+    test('the old file is replaced at mark-read: the new edit is still there after a restart', () async {
+      final (s, _) = await listedTwice('mark-read', (old, _) => rewrite(old, {'page': other, 'time': t2.toIso8601String(), 'landed': null}));
+      await s.list();
+      final l = await store().list();
+      expect(titles(l), contains('other'), reason: 'the edit written since');
+    });
+
+    test('the kept copy is replaced before the old file is dropped: the old file stays', () async {
+      final (s, old) = await listedTwice('mark-final-check', (_, twin) => rewrite(twin, {'page': other}));
+      await s.list();
+      expect(old.existsSync(), isTrue);
+    });
   });
 
   test('a crash after the done mark and after one of three alias deletes: nothing replays after the restart', () async {

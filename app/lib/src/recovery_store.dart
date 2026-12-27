@@ -1887,6 +1887,21 @@ class RecoveryStore {
     env.consumed,
   );
 
+  // The envelope [e] was listed from.
+  _Env _envOf(RecoveryEntry e) => _Env(
+    e.storedFolder,
+    e.pageId,
+    e.time,
+    e.time.millisecondsSinceEpoch != 0,
+    e.baseText,
+    e.pageText,
+    _locKey(e.storedFolder),
+    _key(e.storedFolder),
+    landed: e.landed,
+    ai: e.ai,
+    consumed: e.consumed,
+  );
+
   // [e] with another mark (the same file, the same generation).
   RecoveryEntry _withLanded(RecoveryEntry e, RecoveryLanded? mark) => RecoveryEntry._(
     e.storedFolder,
@@ -1946,6 +1961,7 @@ class RecoveryStore {
     // Entries of an old app container are moved to the current key before the
     // index is built, so no replay ever sees both keys.
     await _rekeyPass(tx, problems, damaged);
+    final oldBytes = <String, List<int>>{};
     final names = <String>[];
     await for (final f in directory.list()) {
       if (f is File && f.path.endsWith('.entry')) {
@@ -1956,15 +1972,20 @@ class RecoveryStore {
       try {
         // A readable entry in a `_dup` slot is an entry like any other (a
         // fresh slot is written on purpose), so it is not reported.
-        final l = _listed('$base.entry', await File('$base.entry').readAsBytes());
-        if (l.entry != null) entries.add(l.entry!);
+        final bytes = await File('$base.entry').readAsBytes();
+        final l = _listed('$base.entry', bytes);
+        if (l.entry != null) {
+          entries.add(l.entry!);
+          // Only an old-form copy can be dropped as listed twice.
+          if (_isOldForm(l.entry!.storedFolder)) oldBytes[l.entry!.file.path] = bytes;
+        }
         if (l.damagedAi != null) damagedAi.add(l.damagedAi!);
       } on Object catch (e) {
         _report(problems, damaged, base, _why(e));
       }
     }
     if (tx.abandoned) throw const RecoveryTimeout();
-    await _listOnce(entries, tx);
+    await _listOnce(entries, oldBytes, tx);
     for (final e in entries) {
       if (_landedOld.contains(e.gen)) _landed.add(e.gen);
     }
@@ -1978,8 +1999,10 @@ class RecoveryStore {
   // unchanged. Copies of one form are left as they are.
   //
   // A mark the dropped copy carries and the kept one lacks is written to the
-  // kept one first (G); if that isn't published, the copy is not dropped.
-  Future<void> _listOnce(List<RecoveryEntry> entries, RecoveryTx tx) async {
+  // kept one first (G); if that isn't published, the copy is not dropped. It goes
+  // only by the bytes it was listed from ([oldBytes], by path), and while the
+  // kept one still holds the entry: a file that changed since stays listed.
+  Future<void> _listOnce(List<RecoveryEntry> entries, Map<String, List<int>> oldBytes, RecoveryTx tx) async {
     final groups = <String, List<RecoveryEntry>>{};
     for (final e in entries) {
       final id = contentHash(utf8.encode(jsonEncode([e.pageId, _locKey(e.storedFolder), e.baseText, e.pageText, e.ai?.toJson(), e.consumed?.toJson()])));
@@ -2000,8 +2023,11 @@ class RecoveryStore {
           if (at >= 0) entries[at] = marked;
           keep = marked;
         }
+        final bytes = oldBytes[other.file.path];
+        if (bytes == null) continue;
+        final kept = keep;
         try {
-          final r = await (deleteForTest ?? deleteFileIfUnchanged)(other.file.path, await other.file.readAsBytes());
+          final r = await _deleteCopy(other.file.path, bytes, () => _stillHolds(kept.file.path, _envOf(kept)));
           if (!r.deleted && r.outcome != DeleteOutcome.absent) continue; // changed: keep listing it
         } on FileSystemException {
           // Can't be deleted now: listed once all the same, and landed with its twin.
