@@ -262,7 +262,8 @@ class _Model {
   // the page's file of a device that had them.
   final Map<String, Set<String>> lacked = {'a': {}, 'b': {}};
   final Map<String, Set<String>> had = {'a': {}, 'b': {}};
-  String? lostBox;
+  final Map<String, Set<String>> missing = {'a': {}, 'b': {}};
+  String? get lostBox => [for (final MapEntry(:key, :value) in missing.entries) for (final id in value) '$id on $key, which no user deleted and no file lacked'].firstOrNull;
   final Set<String> blocked = {};
   final List<Future<void>> running = [];
   int titles = 0;
@@ -339,8 +340,10 @@ class _Model {
       if (text == null) continue; // the page is deleted, or being replaced
       final now = {for (final n in readPage(text).nodes) n.id};
       for (final id in had[x.name]!.difference(now)) {
-        if (!lacked[x.name]!.contains(id)) lostBox ??= '$id on ${x.name}, which no user deleted and no file lacked';
+        // It may only wait for a repair.
+        if (!lacked[x.name]!.contains(id)) missing[x.name]!.add(id);
       }
+      missing[x.name]!.removeWhere((id) => now.contains(id) || lacked[x.name]!.contains(id));
       had[x.name] = now;
     }
   }
@@ -526,6 +529,8 @@ class _Model {
     for (final page in [?x.fileText, if (x.c != null) writePage(x.c!.page)]) {
       for (final n in readPage(page).nodes) {
         if (text.contains('"${n.id}"')) continue;
+        // One that shows an earlier text of a box is an old file, which deletes nothing.
+        if (x.files.contains(text) && x.own.containsAll(now) && its.difference(now).any((t) => x.own.contains(t) && page.contains('"${boxOf[t]}"'))) continue;
         everDeleted.add(n.id);
         lacked[x.name]!.add(n.id);
       }
@@ -680,6 +685,7 @@ Future<String?> _run(_Model m, List<String> steps) async {
   }
 
   if (m.lostBox case final box?) return bad('a box is gone: $box');
+  m.looksForBoxes();
   // Before anything else comes, and before a folder check: what each device made of
   // the files that came.
   bool goneBox(String t) => m.everDeleted.contains(m.boxOf[t]);
