@@ -321,3 +321,4 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0317 Active: Kept text can be read while its folder is away
 - 0318 Active: After a page is named with Enter, typing starts a note
 - 0319 Active: In a read-only folder, "Discard kept changes" appears by itself
+- 0320 Active: A version recorded inside another one is settled after it
