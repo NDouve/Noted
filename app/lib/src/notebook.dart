@@ -22978,14 +22978,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_disposed) return false;
     final c = _current;
     if (c == null || c.page.id != openId) return true;
+    var wrote = false;
     await _untilCovered(c, () async {
       final known = _known[key];
       final page = c.page;
       // Already blocked: the page is read-only, so its entry is still current.
-      // (A pull-only page has no edits to keep.)
-      if (_diskBlockId == openId || pageFileText(page, known) == known || _pullOnly(loc)) return;
+      // (A pull-only page has no edits to keep.) A page without edits needs no
+      // entry, unless one was kept here already and an Undo came after: that one
+      // would replay what was undone, so this page takes its place.
+      if (_diskBlockId == openId || (!wrote && pageFileText(page, known) == known) || _pullOnly(loc)) return;
       final s = _session;
       final keep = _blockKeep = await _keepForRecovery(loc, _storeOf(loc), page, session: s, seq: s?.seq ?? 0);
+      wrote |= keep.safe;
       // A recovery write that failed is the loud state, so leaving asks.
       if (s != null && identical(s, _session) && !keep.safe) {
         _troubleFrom(s, page, keep, reason: why == _downloadingWhy ? 'the page file is still downloading' : "its file couldn't be read", folderGone: false);

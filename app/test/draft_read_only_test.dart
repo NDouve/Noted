@@ -237,6 +237,43 @@ void main() {
       });
     }
 
+    for (final how in ['gone', 'unreadable']) {
+      test('$how, with a deletion undone while it is kept: the box is there when the page is opened again', () async {
+        final c = nb.current!..commitOpenEditors();
+        await nb.flush();
+        final was = pageFile().readAsStringSync();
+        c.delete(box);
+        // Holds the write of the page without its box until the Undo.
+        final gate = Completer<void>();
+        final held = nb.recoveryStoreForTest!.transaction((_) => gate.future);
+        openDraft(c, () {});
+        final locking = lock(how);
+        await realIoUntil(() => !c.hasOpenEditorCommits, 'the keep to begin');
+        await realIoPause(50);
+        c.undo();
+        expect((c.readOnly, writePage(c.page) == was), (false, true));
+        gate.complete();
+        await held;
+        await locking;
+        expect((c.readOnly, writePage(c.page) == was), (true, true));
+        final kept = nb.recoveryStoreForTest!.indexEntries.where((e) => e.pageId == page);
+        expect([for (final e in kept) e.page.node(box) != null], [true], reason: 'the page as it locked');
+        await nb.createPage();
+        if (how == 'gone') {
+          Directory('${folder.path}-away').renameSync(folder.path);
+          await nb.checkFolders();
+        } else {
+          pageFile().writeAsStringSync(was);
+          await nb.checkFile(pageFile().path);
+        }
+        await nb.open(page);
+        await nb.flush();
+        expect(typedIn(nb.current!.page), isTrue);
+        expect(nb.current!.hasConflicts, isFalse);
+        expect(pageFile().readAsStringSync(), was, reason: 'nothing is replayed');
+      });
+    }
+
     test('folder goes away, then another binder holds it: nothing is written there', () async {
       final other = Binder.create(title: 'Other', color: binderPalette[2]).write();
       await lock('gone');
@@ -316,6 +353,36 @@ void main() {
     expect(nb.tree[c.page.id], isNull);
     await nb.flush();
     expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [2]);
+  });
+
+  test('a page folder goes away with a deletion undone while it is kept: the box is there when it is back', () async {
+    final w = TroubleWorld();
+    await w.init();
+    addTearDown(w.dispose);
+    final nb = w.make();
+    await nb.load();
+    final c = nb.current!..createBoxAt(const Bounds(300, 300, 0, 0));
+    await nb.flush();
+    final file = w.pageFile(c.page.id), was = file.readAsStringSync();
+    c.delete(c.page.nodes.single.id);
+    final gate = Completer<void>();
+    final held = nb.recoveryStoreForTest!.transaction((_) => gate.future);
+    openDraft(c, () {});
+    w.pages.renameSync('${w.pages.path}-away');
+    final checking = nb.checkFolders();
+    await realIoUntil(() => !c.hasOpenEditorCommits, 'the keep to begin');
+    await realIoPause(50);
+    c.undo();
+    expect((c.readOnly, writePage(c.page) == was), (false, true));
+    gate.complete();
+    await held;
+    await checking;
+    expect((c.readOnly, writePage(c.page) == was), (true, true));
+    expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [1]);
+    Directory('${w.pages.path}-away').renameSync(w.pages.path);
+    await nb.checkFolders();
+    await nb.flush();
+    expect((boxCount(nb.current!.page), file.readAsStringSync()), (1, was));
   });
 
   // A folder check is at another file when a page is opened, and its folder goes
