@@ -310,6 +310,24 @@ void main() {
       expect(savedFlow(page, box).itemsById['s1']!.status, 'todo');
     });
 
+    test('closed page: a drive that falls silent refuses the write (busy), and nothing is written later (0316)', () async {
+      final stewardPage = nb.currentId!;
+      page = await nb.createPage(binderPath: binderPath);
+      await nb.open(stewardPage);
+      box = await createdOn(code, page);
+      await nb.flush();
+      final answer = Completer<void>();
+      final r = await queued({'page_id': page, 'box_id': box, 'ops': rename}, () {
+        nb.driveGateForTest
+          ..limit = const Duration(milliseconds: 60)
+          ..question = (_) => answer.future;
+      }).timeout(const Duration(seconds: 20));
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      answer.complete();
+      await nb.flush();
+      expect(savedFlow(page, box).itemsById['s1']!.title, 'Ops');
+    });
+
     test('an editor open in the box refuses the write (busy) and changes nothing', () async {
       nb.current!.setEditing(box, true);
       final r = await tool(code, 'edit_flow_box', {'page_id': page, 'box_id': box, 'ops': rename});

@@ -277,6 +277,23 @@ void main() {
       expect(File(pathOf(w.top)).readAsStringSync(), before);
     });
 
+    on('a rename that waits while its page is moved: the user is told that it was not made', () async {
+      final w = await world();
+      fallSilent();
+      Object? error;
+      final renamed = w.nb
+          .rename(w.top, 'New')
+          .catchError((Object e) => error = e);
+      await realIoUntil(() => w.notices.isNotEmpty, 'the notice');
+      final moved = w.nb.moveToLocation(w.top);
+      final there = File('${root.path}/pages/${w.top}.canvas');
+      await realIoUntil(there.existsSync, 'the move');
+      answer();
+      await Future.wait([renamed, moved]);
+      expect(error, isA<NotebookException>());
+      expect(readPage(there.readAsStringSync()).meta.title, isNot('New'));
+    });
+
     on('a steward inbox is refused as busy', () async {
       final w = await world();
       fallSilent();
@@ -526,6 +543,27 @@ void main() {
       expect(onDisk(w.top).nodes, hasLength(1));
     });
 
+    on('files kept for a page: no call that blocks, and they land at the next folder check', () async {
+      final w = await world();
+      final folder = assetsFolderName(w.top);
+      final bytes = [1, 2, 3];
+      final name = attachmentFileName(
+        ContentIdentity.ofBytes(bytes).sha256,
+        'txt',
+      );
+      final from = await Directory('${root.path}/app/recovery/$folder')
+          .create(recursive: true);
+      await File('${from.path}/$name').writeAsBytes(bytes);
+      fallSilent();
+      await w.nb.recoverNowForTest();
+      expectNoCall();
+      expect(File('${from.path}/$name').existsSync(), isTrue);
+      answer();
+      await w.nb.folderTickForTest();
+      await realIoUntil(() => !from.existsSync(), 'the files to land');
+      expect(File('$work/$folder/$name').readAsBytesSync(), bytes);
+    });
+
     on('newer edits are kept meanwhile: both land, once', () async {
       final w = await world();
       final base = onDisk(w.top);
@@ -562,6 +600,38 @@ void main() {
       expect(w.nb.current!.page.nodes, hasLength(1));
       expect(onDisk(w.top).nodes, hasLength(1));
     });
+
+    on('they are discarded meanwhile: they do not land', () async {
+      final w = await world();
+      final base = onDisk(w.top);
+      final before = File(pathOf(w.top)).readAsStringSync();
+      final e = await keep(w.nb, withBox(base, 0), base);
+      await replay(w.nb);
+      await w.nb.recoveryStoreForTest!.delete(e, byUser: true);
+      answer();
+      await aWhile();
+      expect(File(pathOf(w.top)).readAsStringSync(), before);
+    });
+
+    on(
+      'the page is busy when it answers: they wait until it is free',
+      () async {
+        final w = await world();
+        final base = onDisk(w.top);
+        final before = File(pathOf(w.top)).readAsStringSync();
+        await keep(w.nb, withBox(base, 0), base);
+        await replay(w.nb);
+        w.nb.setBusyForTest(w.top, true);
+        answer();
+        await aWhile();
+        expect(w.nb.isBusy(w.top), isTrue);
+        expect(File(pathOf(w.top)).readAsStringSync(), before);
+        expect(kept(w.nb), hasLength(1));
+        w.nb.setBusyForTest(w.top, false);
+        await realIoUntil(() => kept(w.nb).isEmpty, 'the edits to land');
+        expect(onDisk(w.top).nodes, hasLength(1));
+      },
+    );
 
     on('the binder is removed meanwhile: they stay kept', () async {
       final w = await world();

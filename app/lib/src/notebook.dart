@@ -7061,13 +7061,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Asks the folders of [ids] before a delete touches them (0316). One that gives no
-  // answer in time refuses it, as one whose files can't be read, and so does a page
-  // that is elsewhere by then: nothing is deleted later by itself.
+  // answer in time refuses it, as one whose files can't be read: nothing is deleted
+  // later by itself. The pages are busy meanwhile, so they stay where they are.
   Future<void> _assertDeleteAnswered(String loc, List<String> ids) async {
-    final before = [for (final p in ids) _loc[p]];
-    final answers = await Future.wait([for (final l in {for (final l in before) l ?? loc}) _folderAnswers(_storeOf(l).directory.path)]);
+    final answers = await Future.wait([for (final l in {for (final p in ids) _loc[p] ?? loc}) _folderAnswers(_storeOf(l).directory.path)]);
     if (answers.contains(false)) throw FileSystemException("The drive isn't responding", _storeOf(loc).directory.path);
-    if (!listEquals(before, [for (final p in ids) _loc[p]])) throw const FileSystemException('The page was moved');
   }
 
   // The sessions whose unsaved changes the user agreed to delete with their page, by
