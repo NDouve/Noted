@@ -256,7 +256,7 @@ void main() {
     );
     // What has no editor on the page is selected: a file, and the boxes that are
     // edited in Focus view.
-    const selectedOnly = {'noted.file.insert', 'noted.plan.insert', 'noted.map.insert'};
+    const selectedOnly = {'noted.file.insert', 'noted.plan.insert', 'noted.map.insert', 'noted.model.insert'};
     final wrong = <String>[];
     // Where the focus is, by the labels from the focused node up to the box.
     String at() {

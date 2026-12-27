@@ -323,6 +323,7 @@ const List<String> insertBoxTools = [
   'noted.sheet.insert',
   'noted.plan.insert',
   'noted.map.insert',
+  'noted.model.insert',
   'noted.ai.insertDecisionLog',
   'noted.encrypted.insert',
 ];
