@@ -80,7 +80,6 @@ const Set<String> knownErrorTypes = {
 /// A source test checks each one is still printed, and that every such line has
 /// one.
 const List<String> logPhrases = [
-  'A box failed to take dropped files: ',
   'A file taker failed: ',
   'Adding the binder in ',
   'Adopting a landed mark failed: ',
