@@ -1176,6 +1176,24 @@ void main() {
     expect(writePage(b.file), writePage(a.file));
   });
 
+  test('recorded here, and live there with a record that is new here: that one stays too', () {
+    final start = pageOf([para(['0'], rev: 'r0', at: 0)]);
+    final a = Device(start)..save(), b = Device(start, name: 'B')..save();
+    b.saved('t4');
+    b.saved('t8');
+    a
+      ..put(edited(a.box(), ['0', 't2'], rev: 'a1', at: minute))
+      ..take(b.file)
+      ..save();
+    b.put(b.box().withConflict(BoxConflict.other(node: para(['c'], rev: 'c1').toRaw(), at: 5)));
+    a.take(b.save());
+    expect(texts(a.page), [
+      ['0', 't2'],
+      ['0', 't4', 't8'],
+      ['c'],
+    ]);
+  });
+
   test('a box deleted here that comes back: a file with the text of before the deletion is an old one', () {
     final start = pageOf([para(['0'], rev: 'r0', at: 0), para(['z'], id: 'z', rev: 'z0', at: 0)]);
     final a = Device(start)..save(), d = Device(start, name: 'D')..save();

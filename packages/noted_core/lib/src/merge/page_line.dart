@@ -385,7 +385,13 @@ final class PageLine {
     // Recorded here, and never the newest: it was shown there all along. A choice has
     // a revision of its own.
     final isUnchanged = box != null && mv == bv && _sameRecords(m, box) && line.parentsOf(v).isEmpty;
-    if (inLine == null && (old || isUnchanged) && _recorded(m).contains(v.key)) return (from: _placedAs(t, box), finish: (r) => r);
+    if (inLine == null && (old || isUnchanged) && _recorded(m).contains(v.key)) {
+      final news = [
+        for (final c in t.conflicts)
+          if (!c.deleted && _isNews(line, c)) c,
+      ];
+      return (from: _placedAs(t, box), finish: (r) => _record(r, const [], theirsTime, also: news));
+    }
     // Recorded here, and now shown there: someone's choice.
     if (box != null && !old && inLine != null && mv == bv && _sameRecords(m, box) && _recorded(box).contains(v.key)) {
       return (from: null, finish: (r) => _record(r, [m, ..._boxesIn(m)], theirsTime, except: v.key, also: m.conflicts));
