@@ -76,6 +76,22 @@ void main() {
     expectRecovered(now, commit(now, from: twice));
   });
 
+  test('its row was there twice and changed: the other one is not it, so it is recovered', () {
+    for (final (cell, other) in [('A6', 'A7'), ('A7', 'A6')]) {
+      final twice = SheetDraft.begin(data, at(data, cell));
+      final now = changed(SheetCommands(data).commitText(at(data, cell), 'outside')).data;
+      expect(twice.locate(now), isNull);
+      expectRecovered(now, commit(now, from: twice));
+      expect(contentAt(now, other), 'TextValue(twice)');
+    }
+  });
+
+  test('its row was there twice and the other one changed: it stays', () {
+    final twice = SheetDraft.begin(data, at(data, 'A6'));
+    final now = changed(SheetCommands(data).commitText(at(data, 'A7'), 'outside')).data;
+    expect(commit(now, from: twice).at, at(data, 'A6'));
+  });
+
   test('its row is there twice, once at its place: it stays', () {
     final twice = SheetDraft.begin(data, at(data, 'A6'));
     expect(commit(data, from: twice).at, at(data, 'A6'));
