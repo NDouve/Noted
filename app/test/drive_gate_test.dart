@@ -420,6 +420,39 @@ void main() {
   );
 
   testWidgets(
+    'while a look waits for its turn, newer answers count for it, and between its turns its folders stay held',
+    (tester) async {
+      late DriveLook mine;
+      unawaited(
+        gate.look('move', () => ['/a'], (l) {
+          mine = l;
+          return Completer<void>().future;
+        }),
+      );
+      await tester.pump(const Duration(seconds: 3));
+      reply('/a');
+      await tester.pump();
+      await tester.pump(const Duration(minutes: 2));
+      unawaited(gate.answers('/a'));
+      reply('/a');
+      await tester.pump(const Duration(minutes: 1));
+      expect(gate.turn(mine, more: true), isTrue);
+      // Put off at the next turn, it holds the folder until its last one.
+      unawaited(gate.answers('/a'));
+      await tester.pump(const Duration(seconds: 3));
+      expect(gate.turn(mine, more: true), isFalse);
+      reply('/a');
+      await tester.pump();
+      expect(gate.turn(mine, more: true), isTrue);
+      unawaited(gate.answers('/a'));
+      expect(times('/a'), 3);
+      expect(gate.turn(mine), isTrue);
+      expect(times('/a'), 4);
+      gate.dispose();
+    },
+  );
+
+  testWidgets(
     'from its first turn on, asking again is a new look, unless it was asked for once',
     (tester) async {
       final ends = <Completer<void>>[];
