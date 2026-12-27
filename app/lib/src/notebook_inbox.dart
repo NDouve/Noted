@@ -2031,7 +2031,7 @@ extension NotebookInbox on Notebook {
       );
       return p.insertNode(record);
     }).onError<_StewardDenied>(
-      (e, _) => throw NotebookException(denial ?? inboxUnavailableText),
+      (e, _) => throw NotebookException(denial ?? (e is _DriveSilent ? Notebook._stewardBusyText : inboxUnavailableText)),
     );
     if (refusal != null) throw NotebookException(refusal!);
   }

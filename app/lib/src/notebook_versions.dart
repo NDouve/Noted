@@ -590,7 +590,7 @@ class _Versions {
   // isn't downloaded would download it: that waits until something else does.
   Future<({String? text, NotedPage? page, int time})?> _read(String id, String loc) async {
     final path = _nb._storeOf(loc).pathFor(id);
-    await Notebook._driveAnswers(path);
+    if (!await _nb._driveAnswers(path)) return null;
     try {
       if ((await _statesOf([path])).single.away) {
         _leaveAlone(id, writable: true);
