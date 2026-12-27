@@ -2237,6 +2237,54 @@ void main() {
       expect(state().record(h)!.filedN, 1);
     });
 
+    for (final mode in ['still downloading', 'an unreadable copy']) {
+      test('a new identical occurrence is filed onto another page while the first target is $mode (run diff 2, R-3)', () async {
+        final other = await nb.createPage(binderPath: binderPath);
+        await nb.flush();
+        outsideAppend(text);
+        if (mode == 'still downloading') {
+          debugMarkDataless(pagePath);
+        } else {
+          File(pagePath).deleteSync();
+          File(copyPath()).writeAsStringSync('this is not a page');
+        }
+        final n = await startFresh([]);
+        final i = (await n.refreshInbox(binderPath)).items.single;
+        expect((i.count, i.covered, i.boxGone), (2, 1, false));
+        await n.inboxFileToPage(binderPath, h, other);
+        expect(boxesOf(h, page: other), 1);
+        expect(state().record(h)!.filedN, 2);
+        expect(state().record(h)!.filed.map((t) => t.page), [pageId, other]);
+        expect((await n.refreshInbox(binderPath)).items, isEmpty);
+        // Nothing is open now: it can't be filed once more.
+        await expectLater(n.inboxFileToPage(binderPath, h, other), throwsA(isA<NotebookException>()));
+        expect(state().record(h)!.filedN, 2);
+      });
+    }
+
+    test('a target that turns up again during File holds back only its own occurrence: a new one is filed (run diff 2, R-3)', () async {
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      outsideAppend(text);
+      final bytes = File(pagePath).readAsBytesSync();
+      File(pagePath).deleteSync();
+      final n = await startFresh([]);
+      File(pagePath).writeAsBytesSync(bytes);
+      var renamed = false;
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        if (phase == 'reading' && !renamed) {
+          renamed = true;
+          File(pagePath).renameSync(copyPath());
+        }
+        return null;
+      };
+      addTearDown(() => NotebookSteward.stewardPageReadHookForTest = null);
+      await n.inboxFileToPage(binderPath, h, other);
+      expect(renamed, isTrue);
+      expect(boxesOf(h, page: other), 1);
+      expect(state().record(h)!.filedN, 2);
+    });
+
     test('D-4 (R-4): two entries filed onto a page whose copy is evicted while it is read: the download is asked once', () async {
       final t = entry('2026-12-15T11:00:00Z', 'B', 'second');
       outsideAppend(t);

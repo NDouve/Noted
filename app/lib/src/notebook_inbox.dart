@@ -71,6 +71,7 @@ final class InboxItem {
     required this.covered,
     required this.filed,
     required this.boxGone,
+    this.reopened = false,
   });
 
   final String hash;
@@ -88,6 +89,10 @@ final class InboxItem {
   /// Every filed box it points at is gone: the entry shows open again ("Its
   /// filed box is gone") and keeps its targets.
   final bool boxGone;
+
+  /// Every open occurrence was filed before and is open only because its box is
+  /// gone: with a box still there, none would be.
+  final bool reopened;
 
   /// The occurrences still open.
   int get openCount => count - covered;
@@ -993,6 +998,7 @@ extension NotebookInbox on Notebook {
               covered: covered,
               filed: rec?.filed ?? const [],
               boxGone: gone,
+              reopened: gone && inboxCovered(rec, count, true) == count,
             ),
           );
         }
@@ -1437,8 +1443,9 @@ extension NotebookInbox on Notebook {
     final item = _inboxItemOrThrow(data, hash);
     // The scan's copy index was made before its target reads were awaited: an
     // earlier target judged absent is looked at again, with a fresh listing,
-    // before the entry may go onto another page (0215, 0294).
-    for (final t in item.filed) {
+    // before the entry may go onto another page (0215, 0294). An occurrence that
+    // was never filed doesn't depend on those pages and is filed whatever they are.
+    for (final t in item.reopened ? item.filed : const <InboxTarget>[]) {
       if (_loc[t.page] == binderPath) continue;
       if (await _inboxUnregisteredTarget(binderPath, t.page, null) !=
           _BoxFound.absent) {
