@@ -16,6 +16,7 @@ import 'package:noted_box_model/model_model.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_box_view.dart';
+import 'package:noted_box_report/noted_box_report.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -196,6 +197,7 @@ void main() {
       (t) => goRound(t, const TextFileCodec(), back: back),
     );
     testWidgets('$keys in a note in Focus view', variant: _desktop, (t) => goRound(t, const NoteCodec(), back: back));
+    testWidgets('$keys in a chart in Focus view', variant: _desktop, (t) => goRound(t, const VisualCodec(), back: back));
     testWidgets('$keys in a map in Focus view', variant: _desktop, (t) => goRound(t, const MapCodec(), back: back));
     testWidgets('$keys in a model in Focus view', variant: _desktop, (t) => goRound(t, const ModelCodec(), back: back));
   }
