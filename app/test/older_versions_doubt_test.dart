@@ -46,7 +46,11 @@ void main() {
     for (var i = 0; i < 2; i++) {
       await d.pass(_minute * 2);
       // A merged conflict copy is looked at again first (0183).
-      await untilTrue(() => d.nb.consumedCopiesForTest.values.every((parked) => parked), 'the merged copies');
+      for (var left = 100; d.nb.consumedCopiesForTest.values.any((parked) => !parked); left--) {
+        if (left == 0) fail('a merged copy stays');
+        await d.pass(const Duration(seconds: 1));
+        await realIoPause(20);
+      }
       await d.settle();
       await d.check();
       await d.pass(_minute * 2);
