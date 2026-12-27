@@ -161,7 +161,8 @@ DecodedTextFile? decodeTextFile(Uint8List bytes) {
       bytes[2] == 0xBF;
   final String raw;
   try {
-    raw = utf8.decode(bom ? Uint8List.sublistView(bytes, 3) : bytes);
+    // Takes one leading mark away, so a U+FEFF after it stays text.
+    raw = utf8.decode(bytes);
   } on FormatException {
     return null;
   }
