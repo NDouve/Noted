@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
@@ -707,6 +708,346 @@ void main() {
       expect(w.recFiles(), isEmpty, reason: 'deleted, not merged');
       expect(w.pageFile(id).existsSync(), isFalse, reason: 'the deleted page did not come back');
     });
+    // The page is listed in one folder, an edit of it waits in another, and the
+    // page's own folder has an entry of the same text and base that stands for
+    // something else: the edit is never dropped for it.
+    for (final (name, landed, own) in [
+      ('a done entry kept before it', (String _) => const RecoveryLanded.done(), false),
+      ('a superseded entry', (String text) => RecoveryLanded.settle(out: text, superseded: true), false),
+      ('the entry of a merged copy, whose box the user deleted', (String _) => null, true),
+    ]) {
+      test('an edit waiting for a page that moved is not dropped for $name', () async {
+        final nb = w.make();
+        await nb.load();
+        final id = nb.currentId!;
+        await nb.flush();
+        final text = w.pageFile(id).readAsStringSync();
+        await nb.addStandaloneFolder(w.other.path);
+        await nb.createPage(); // the page is not open
+        final edited = readPage(text).insertNode(
+          BoxRecord.create(id: 'added1', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'added', rev: 'r-added1'),
+        );
+        final t = DateTime.now();
+        final s = RecoveryStore(w.rec);
+        await s.write(
+          folder: w.pages.path,
+          page: edited,
+          baseText: text,
+          time: t.subtract(const Duration(minutes: 5)),
+          landed: landed(text),
+          consumed: own ? RecoveryConsumed(copyTime: 1, deleted: {'added1'}) : null,
+        );
+        await s.write(folder: w.other.path, page: edited, baseText: text, time: t);
+        await nb.refreshRecoveryIndexForTest();
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw accessDenied(); // the other entry stays for the pass
+        };
+        await nb.recoverNowForTest();
+        nb.recoveryStoreForTest!.hook = null;
+        await nb.recoverNowForTest();
+        expect(w.pageFile(id).readAsStringSync(), contains('added1'));
+      });
+    }
+
+    // Deletes of an entry whose edits another entry holds as well: each looks at
+    // that entry again right before the unlink.
+    group('an entry goes only while the other copy of its edits is still there:', () {
+      late String text;
+      late String id;
+      late NotedPage edited;
+
+      List<File> entriesIn(Directory d) => [
+        for (final f in w.recFiles())
+          if ('${(jsonDecode(f.readAsStringSync()) as Map<String, dynamic>)['folder']}'.split(RegExp(r'[\\/]')).last == d.path.split(RegExp(r'[\\/]')).last) f,
+      ];
+
+      // The page is listed in `pages` and is not open; `added1` is in no file.
+      Future<Notebook> start({RecoveryLock? lock}) async {
+        final nb = w.make(lock: lock);
+        await nb.load();
+        id = nb.currentId!;
+        await nb.flush();
+        text = w.pageFile(id).readAsStringSync();
+        await nb.addStandaloneFolder(w.other.path);
+        await nb.createPage();
+        edited = readPage(text).insertNode(
+          BoxRecord.create(id: 'added1', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'added', rev: 'r-added1'),
+        );
+        return nb;
+      }
+
+      Future<void> keepIn(Directory d, {RecoveryLanded? landed, NotedPage? page, DateTime? time}) => RecoveryStore(w.rec).write(
+        folder: d.path,
+        page: page ?? edited,
+        baseText: text,
+        time: time ?? DateTime.now(),
+        landed: landed,
+      );
+
+      // Another program removes the entries of [d] when the first delete begins;
+      // from there on no page can be saved, so only an entry can hold the edit.
+      void removedAtDelete(Notebook nb, Directory d) {
+        var ran = false;
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'delete' || ran) return;
+          ran = true;
+          final there = entriesIn(d);
+          expect(there, isNotEmpty);
+          for (final f in there) {
+            f.deleteSync();
+          }
+          for (final s in [w.pages, w.other]) {
+            w.storeFor(s).failWith = accessDenied();
+          }
+        };
+      }
+
+      void expectKept() => expect(w.recFiles().map((f) => f.readAsStringSync()).join('\n'), contains('added1'), reason: 'the last entry with the edit');
+
+      test('an identical entry where the page is listed', () async {
+        final nb = await start();
+        await keepIn(w.pages);
+        await keepIn(w.other);
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.pages);
+        await nb.recoverNowForTest();
+        expectKept();
+      });
+
+      test('an identical entry, when the delete fails: the entry is not marked done', () async {
+        final nb = await start();
+        await keepIn(w.pages);
+        await keepIn(w.other);
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.pages);
+        final remove = nb.recoveryStoreForTest!.hook!;
+        nb.recoveryStoreForTest!.hook = (p) async {
+          await remove(p);
+          if (p == 'delete') throw accessDenied();
+        };
+        await nb.recoverNowForTest();
+        expectKept();
+        expect(entriesIn(w.other).single.readAsStringSync(), isNot(contains('"done":true')));
+      });
+
+      test('a marked copy written where the page is listed', () async {
+        final nb = await start();
+        await keepIn(w.other, landed: RecoveryLanded.settle(out: writePage(edited)));
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.pages);
+        await nb.recoverNowForTest();
+        expectKept();
+      });
+
+      test('an entry the edits were folded into where the page is listed', () async {
+        final nb = await start();
+        await keepIn(w.other);
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.pages);
+        await nb.recoverNowForTest();
+        expectKept();
+      });
+
+      test('a marked copy that does not read back: the entry it was made from', () async {
+        void Function()? onCheck;
+        final nb = await start(lock: _CheckedLock(File('${w.root.path}/app/recovery.lock'), () => onCheck?.call()));
+        await keepIn(w.other, landed: RecoveryLanded.settle(out: writePage(edited)));
+        await nb.refreshRecoveryIndexForTest();
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'verify' || onCheck != null) return;
+          final copy = entriesIn(w.pages).single;
+          final bytes = copy.readAsBytesSync();
+          copy.writeAsStringSync('{'); // unreadable for the read-back only
+          onCheck = () {
+            onCheck = () {};
+            copy.writeAsBytesSync(bytes);
+            removedAtDelete(nb, w.other);
+          };
+        };
+        await nb.recoverNowForTest();
+        expect(onCheck, isNotNull);
+        expect(entriesIn(w.other), isEmpty, reason: 'the entry was removed');
+        expectKept();
+      });
+
+      test('the entry of the target folder after a move', () async {
+        final nb = await start();
+        await keepIn(w.pages);
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.other);
+        await nb.moveToFolder(id, w.other.path);
+        expectKept();
+      });
+
+      test('an entry of the target folder the edits were folded into by a move', () async {
+        final nb = await start();
+        await keepIn(w.pages);
+        await keepIn(w.other, page: readPage(text).withMeta(readPage(text).meta.withTitle('Kept')));
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.other);
+        await nb.moveToFolder(id, w.other.path);
+        expectKept();
+      });
+
+      test('the entry of the source folder after a move that failed', () async {
+        final nb = await start();
+        await keepIn(w.pages);
+        await nb.refreshRecoveryIndexForTest();
+        removedAtDelete(nb, w.pages);
+        nb.syncHook = (p, _) async {
+          if (p == 'move-rekeyed') throw accessDenied();
+        };
+        await expectLater(nb.moveToFolder(id, w.other.path), throwsA(isA<NotebookException>()));
+        nb.syncHook = null;
+        expectKept();
+      });
+
+      // The copy at the target could not be deleted, so it is marked done. Nothing
+      // landed from it: it never stands for the edit that still waits.
+      test('not the done copy of a move that failed, once sync moves the page', () async {
+        final nb = await start();
+        await keepIn(w.pages, time: DateTime.now().subtract(const Duration(minutes: 5)));
+        await nb.refreshRecoveryIndexForTest();
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw accessDenied();
+        };
+        nb.syncHook = (p, _) async {
+          if (p == 'move-rekeyed') throw accessDenied();
+        };
+        await expectLater(nb.moveToFolder(id, w.other.path), throwsA(isA<NotebookException>()));
+        nb.syncHook = null;
+        expect(entriesIn(w.other).single.readAsStringSync(), contains('"landed":{"done":true}'));
+        w.crash(nb);
+        final from = w.pageFile(id);
+        final to = File('${w.other.path}/${from.path.split(RegExp(r'[\\/]')).last}');
+        from.renameSync(to.path);
+        final nb2 = w.make();
+        nb2.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw accessDenied();
+        };
+        await nb2.load();
+        await nb2.recoverNowForTest();
+        nb2.recoveryStoreForTest!.hook = null;
+        await nb2.recoverNowForTest();
+        expect(to.readAsStringSync(), contains('added1'));
+      });
+    });
+
+    // A keep deletes the older entries of the page once it wrote one that holds
+    // their edits: that one is looked at again right before each unlink.
+    group('a keep deletes an older entry only while the one it wrote is still there:', () {
+      // At the first delete, the entry just written (the first slot) is removed,
+      // or replaced by one without the edits.
+      void lostAtDelete(Notebook nb, File written, String how) {
+        var ran = false;
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'delete') return;
+          if (!ran) {
+            ran = true;
+            final m = jsonDecode(written.readAsStringSync()) as Map<String, dynamic>;
+            written.deleteSync();
+            if (how == 'replaced') {
+              written.writeAsStringSync(jsonEncode({...m, 'page': m['base'], 'time': DateTime.now().toUtc().toIso8601String()}));
+            }
+          }
+          if (how == 'removed, and the delete fails') throw accessDenied();
+        };
+      }
+
+      for (final how in ['removed', 'replaced', 'removed, and the delete fails']) {
+        test('the open page ($how)', () async {
+          final nb = w.make();
+          await w.editedPage(nb);
+          w.storeFor(w.pages).failWith = accessDenied();
+          await nb.flush();
+          final first = w.recFiles().single;
+          final kept = first.readAsStringSync();
+          // This window's entry is in the second slot, so the next goes to the first.
+          final older = first.renameSync(first.path.replaceFirst('.entry', '_dup2.entry'));
+          await nb.refreshRecoveryIndexForTest();
+          lostAtDelete(nb, first, how);
+          nb.current!.createBoxAt(const Bounds(200, 200, 0, 0));
+          await nb.flush();
+          expect(older.existsSync(), isTrue, reason: 'the last entry with the edits');
+          expect(older.readAsStringSync(), kept, reason: 'and it is not marked');
+          expect(nb.trouble.kind, TroubleKind.recoveryFailing, reason: 'the edits on screen are not said to be kept');
+          nb.recoveryStoreForTest!.hook = null;
+          await nb.retrySave();
+          if (how == 'replaced') {
+            expect(w.recFiles(), hasLength(2), reason: 'an entry this window did not write is not replaced, and none is added');
+          } else {
+            expect(w.recFiles(), hasLength(1), reason: 'the next keep replaces it');
+            expect(readPage((jsonDecode(w.recFiles().single.readAsStringSync()) as Map<String, dynamic>)['page'] as String).nodes, hasLength(nb.current!.page.nodes.length));
+            expect(nb.trouble.kind, TroubleKind.failing);
+          }
+        });
+
+        test('a closed page ($how)', () async {
+          final nb = w.make();
+          final id = await w.editedPage(nb);
+          await nb.flush();
+          await nb.createPage();
+          final text = w.pageFile(id).readAsStringSync();
+          final base = readPage(text);
+          NotedPage withBox(String box) => base.insertNode(
+            BoxRecord.create(id: box, typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: box, rev: 'r-$box'),
+          );
+          final s = RecoveryStore(w.rec);
+          final first = await s.write(folder: w.pages.path, page: withBox('added1'), baseText: text, time: DateTime.now());
+          final older = await s.write(folder: w.pages.path, page: withBox('added2'), baseText: text, time: DateTime.now(), freshSlot: true);
+          final kept = older.file.readAsStringSync();
+          await nb.refreshRecoveryIndexForTest();
+          lostAtDelete(nb, first.file, how);
+          final out = await nb.keepClosedForTest(withBox('added3'), base, w.pages.path);
+          expect(older.file.existsSync(), isTrue, reason: 'the last entry with the edit');
+          expect(older.file.readAsStringSync(), kept, reason: 'and it is not marked');
+          expect(out.safe, isFalse, reason: 'nothing holds the writer\'s edits');
+          nb.recoveryStoreForTest!.hook = null;
+          final again = await nb.keepClosedForTest(withBox('added3'), base, w.pages.path);
+          expect(again.kind, KeepKind.kept, reason: again.why);
+          expect(w.recFiles().single.readAsStringSync(), allOf(contains('added2'), contains('added3')), reason: 'one entry, with both');
+        });
+      }
+
+      void markDone(File f) => f.writeAsStringSync(
+        jsonEncode({...jsonDecode(f.readAsStringSync()) as Map<String, dynamic>, 'landed': const RecoveryLanded.done().toJson()}),
+      );
+
+      // A done entry needs no other one to go, but the keep still has to stand.
+      test('the open page, when the older one is done: quitting is refused', () async {
+        final nb = w.make();
+        await w.editedPage(nb);
+        w.storeFor(w.pages).failWith = accessDenied();
+        await nb.flush();
+        final first = w.recFiles().single;
+        markDone(first.renameSync(first.path.replaceFirst('.entry', '_dup2.entry')));
+        await nb.refreshRecoveryIndexForTest();
+        lostAtDelete(nb, first, 'removed');
+        nb.current!.createBoxAt(const Bounds(200, 200, 0, 0));
+        nb.questioner = (_, _) async => false;
+        expect(await nb.prepareToExit(), isFalse);
+        expect(w.recFiles(), isEmpty, reason: 'nothing on disk holds the edits');
+        expect(nb.trouble.kind, TroubleKind.recoveryFailing);
+      });
+
+      test('a closed page, when the older one is done', () async {
+        final nb = w.make();
+        final id = await w.editedPage(nb);
+        await nb.flush();
+        await nb.createPage();
+        final text = w.pageFile(id).readAsStringSync();
+        final base = readPage(text);
+        final s = RecoveryStore(w.rec);
+        final first = await s.write(folder: w.pages.path, page: base, baseText: text, time: DateTime.now());
+        markDone(first.file.renameSync(first.file.path.replaceFirst('.entry', '_dup2.entry')));
+        await nb.refreshRecoveryIndexForTest();
+        lostAtDelete(nb, first.file, 'removed');
+        final out = await nb.keepClosedForTest(base.withMeta(base.meta.withTitle('Kept')), base, w.pages.path);
+        expect(w.recFiles(), isEmpty);
+        expect(out.safe, isFalse, reason: 'nothing holds the writer\'s edits');
+      });
+    });
+
     test('quit: a landed entry whose done mark could not be written is left unmarked, so the notice warns', () async {
       final nb = w.make();
       await nb.load();
@@ -1346,6 +1687,56 @@ void main() {
       expect(textOf(w.pageFile(id)).contains(x) || files.any((f) => textOf(f).contains(x)), isTrue, reason: 'X was not lost');
     });
 
+    // 0156: a page changed outside drops the superseded mark, and the entry waits to be
+    // settled. It is not another window's, so the open page's next failed save is kept.
+    Future<void> failedSaveIsKept(Notebook nb, String id, String x) async {
+      final before = textOf(w.recFiles().single);
+      expect(before, contains(x));
+      expect(nb.supersededCountForTest, 1);
+      // Another device's version of the page, absorbed by the open page.
+      final p = readPage(textOf(w.pageFile(id)));
+      w.pageFile(id).writeAsStringSync(writePage(p.removeNode(x)));
+      await nb.checkFile(w.pageFile(id).path);
+      expect(nb.supersededCountForTest, 0, reason: 'the mark is dropped');
+      final store = w.storeFor(w.pages)..failWith = accessDenied(); // the page file can't be written
+      final had = {for (final n in nb.current!.page.nodes) n.id};
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      final y = nb.current!.page.nodes.map((n) => n.id).firstWhere((n) => !had.contains(n));
+      await nb.flush();
+      expect(w.recFiles().where((f) => textOf(f).contains(y)), hasLength(1), reason: 'the new edit is kept: ${nb.trouble.reason}');
+      expect(nb.trouble.kind, isNot(TroubleKind.recoveryFailing));
+      expect(w.recFiles().where((f) => textOf(f).contains(x) && !textOf(f).contains(y)), hasLength(1), reason: 'the settle entry is passed over, not replaced');
+      store.failWith = null;
+      w.crash(nb);
+      final again = w.make();
+      await again.load();
+      await again.checkFolders();
+      expect(textOf(w.pageFile(id)), contains(y), reason: 'and lands after a restart');
+    }
+
+    test('a failed save after a check of the file dropped the superseded mark is kept in recovery', () async {
+      final (nb, id, x) = await keptEdit();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      nb.recoveryStoreForTest!.hook = null; // recovery works from here on
+      await failedSaveIsKept(nb, id, x);
+    });
+
+    test('the same after the page was closed and opened again with its superseded entry', () async {
+      final (nb, id, x) = await keptEdit();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      await nb.createPage();
+      await nb.open(id);
+      expect(nb.trouble.kind, isNot(TroubleKind.preview), reason: 'the page opens editable');
+      nb.recoveryStoreForTest!.hook = null;
+      await failedSaveIsKept(nb, id, x);
+    });
+
     test('no recovery lock at the delete: the entry stays and is not marked landed', () async {
       final lock = _LostLock(File('${w.root.path}/app/recovery.lock'))..acquireSync(tries: 1);
       addTearDown(lock.releaseForTest);
@@ -1497,6 +1888,31 @@ void main() {
         planted,
         reason: 'byte-identical',
       );
+    });
+
+    test('a refused keep says why in the log', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      final disk = readPage(w.pageFile(id).readAsStringSync());
+      await RecoveryStore(w.rec).write(
+        folder: w.pages.path,
+        page: disk.withMeta(disk.meta.withTitle('from a backup')),
+        baseText: writePage(disk),
+        time: DateTime.now(),
+      );
+      await nb.refreshRecoveryIndexForTest();
+      w.storeFor(w.pages).failWith = accessDenied();
+      final log = <String>[];
+      final print = debugPrint;
+      debugPrint = (m, {wrapWidth}) => log.add(m ?? '');
+      try {
+        await nb.flush();
+      } finally {
+        debugPrint = print;
+      }
+      expect(nb.trouble.kind, TroubleKind.recoveryFailing);
+      expect(log.join('\n'), contains('changes for this page that this window did not write'));
+      expect(log.join('\n'), isNot(contains('from a backup')), reason: 'no page content in the log');
     });
 
     test('a file added to the slot from outside is not replaced even if the index does not list it', () async {
@@ -1766,4 +2182,17 @@ class _LostLock extends RecoveryLock {
 
   @override
   bool ensure() => !lost && super.ensure();
+}
+
+/// A lock that is always there and says when it is asked for.
+class _CheckedLock extends RecoveryLock {
+  _CheckedLock(super.file, this.asked);
+
+  final void Function() asked;
+
+  @override
+  bool check() {
+    asked();
+    return true;
+  }
 }
