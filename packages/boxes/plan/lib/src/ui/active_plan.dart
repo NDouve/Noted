@@ -1915,7 +1915,10 @@ final class ActivePlan extends ChangeNotifier {
       WallLength(:final id) => now[id] is PlanWall && has(id),
       ItemNumber(:final id) => has(id),
       SelectionNumber() => _selection.selected.every(has),
-      ImageNumber() || ScaleLength(ofImage: true) => now.image?.isVisible == true && !now.image!.isLocked,
+      // As [PlanCommands.showImage] and [PlanCommands.changeImage] take them.
+      ImageNumber(number: PlanImageNumber.opacity) => now.image != null,
+      ImageNumber() => now.image?.isLocked == false,
+      ScaleLength(ofImage: true) => now.image?.isVisible == true && !now.image!.isLocked,
       ScaleLength() => true,
     };
   }

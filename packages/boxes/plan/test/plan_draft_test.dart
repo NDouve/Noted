@@ -659,6 +659,57 @@ void main() {
     }
   });
 
+  group('a number of the image stays open while it can be changed:', () {
+    const typed = {'x': ('1', 1.0), 'y': ('1', 1.0), 'angle': ('30', 30.0), 'opacity': ('40', 0.4)};
+    double? valueOf(PlanData data, String name) => switch (name) {
+      'x' => data.image?.at.x,
+      'y' => data.image?.at.y,
+      'angle' => data.image?.angle,
+      _ => data.image?.opacity,
+    };
+
+    // Whether the image is hidden and locked when the field is open, and what
+    // becomes of it elsewhere.
+    for (final (what, isHidden, isLocked, change) in <(String, bool, bool, PlanOutcome Function(PlanCommands))>[
+      ('it is hidden', true, false, (c) => c.changeSymbol('lamp', label: 'Lit')),
+      ('it is locked', false, true, (c) => c.changeSymbol('lamp', label: 'Lit')),
+      ('it is hidden and locked', true, true, (c) => c.changeSymbol('lamp', label: 'Lit')),
+      ('it is hidden elsewhere', false, false, (c) => c.showImage(visible: false)),
+      ('it is locked elsewhere', false, false, (c) => c.showImage(locked: true)),
+    ]) {
+      for (final name in typed.keys) {
+        // A locked one has no field for its place and its angle.
+        if (isLocked && name != 'opacity') continue;
+        final (text, value) = typed[name]!;
+        final ends = what == 'it is locked elsewhere' && name != 'opacity';
+        testWidgets('$name, $what${ends ? ': it ends' : ''}', (t) async {
+          final before = isHidden || isLocked
+              ? _after(_plan, (c) => c.showImage(visible: !isHidden, locked: isLocked))
+              : _plan;
+          final theirs = _after(before, change);
+          final w = PlanWorld(t, before, details: true);
+          await w.pump(window: const Size(1200, 1600));
+          await w.enter();
+          _toPlanTab(w.plan);
+          await w.settle();
+          final field = find.byKey(planFieldKey('image-$name'));
+          await t.ensureVisible(field);
+          await t.enterText(field, text);
+          w.outside(theirs);
+          await w.settle();
+          if (ends) return _expectUnused(w, text, theirs);
+          expect((w.saved, w.plan.text?.controller.text, w.plan.notice), (theirs, text, null));
+          await _enter(w);
+          expect(valueOf(w.saved, name), closeTo(value, 1e-6));
+          final now = w.saved.image!, image = theirs.image!;
+          expect((now.isVisible, now.isLocked), (image.isVisible, image.isLocked));
+          expect(_symbol(w.saved, 'lamp').label, _symbol(theirs, 'lamp').label);
+          expect((w.plan.text, w.c.hasConflicts), (null, false));
+        });
+      }
+    }
+  });
+
   group('a type that isn\'t available is never decoded:', () {
     for (final field in _fields) {
       for (final (how, text) in [('', field.typed), (' with a refused text in it', field.wrong)]) {
