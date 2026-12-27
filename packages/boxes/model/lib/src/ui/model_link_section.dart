@@ -76,7 +76,7 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
       setState(() => _error = ModelText.badLink);
       return;
     }
-    control.setLink(typed);
+    control.saveLink(typed);
     _close();
   }
 

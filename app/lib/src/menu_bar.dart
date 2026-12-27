@@ -1379,6 +1379,9 @@ class AppMenuBarState extends State<AppMenuBar> {
             // Said outright: left out, the widget reads it back from the scope,
             // which answers false while it is shut out, and keeps it false.
             descendantsAreFocusable: true,
+            // With nothing in it to focus, Tab would end on the scope itself,
+            // where no key reaches the page.
+            skipTraversal: _excluding && !_toggleHeld,
             child: ExcludeFocus(
               excluding: _excluding && !_toggleHeld,
               child: Padding(
