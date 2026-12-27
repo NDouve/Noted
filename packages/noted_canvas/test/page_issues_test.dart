@@ -923,7 +923,9 @@ void main() {
         final c = controllerOf([conflictedUnknown()]);
         await pump(t, c);
         await choose(t, 'conflict-keep-mine');
-        expect((c.page.node('u')! as BoxRecord).toRaw(), unknownMine().toRaw());
+        final n = c.page.node('u')! as BoxRecord, mine = unknownMine();
+        expect(n.rev, isNot(mine.rev), reason: 'a revision of its own');
+        expect(n.toRaw(), mine.withLayoutRestored(mine.rawLayout, rev: n.rev, baseRev: mine.rev).toRaw());
       });
 
       testWidgets('keep the other version takes its data byte for byte', (t) async {
@@ -985,7 +987,9 @@ void main() {
           final c = controllerOf([conflictedNewer()]);
           await pump(t, c);
           await choose(t, 'conflict-keep-mine');
-          expect((c.page.node('n')! as BoxRecord).toRaw(), newer('mine').toRaw());
+          final n = c.page.node('n')! as BoxRecord, mine = newer('mine');
+          expect(n.rev, isNot(mine.rev), reason: 'a revision of its own');
+          expect(n.toRaw(), mine.withLayoutRestored(mine.rawLayout, rev: n.rev, baseRev: mine.rev).toRaw());
           expect(_decodes, 0);
         });
 
