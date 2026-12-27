@@ -68,7 +68,12 @@ class BoxHost extends StatefulWidget {
     this.toolActive,
     this.presentation = BoxPresentation.normal,
     this.fillSize,
+    this.onRequestBounds,
   });
+
+  /// Takes the module's measurements of a box that isn't in the page, instead
+  /// of the controller.
+  final ValueChanged<Bounds>? onRequestBounds;
 
   final BoxPresentation presentation;
 
@@ -1069,7 +1074,9 @@ class _BoxHostState extends State<BoxHost> {
 
   void _requestBounds(String id, Rect r) {
     void apply() {
-      if (mounted) widget.controller.requestBounds(id, r.bounds);
+      if (!mounted) return;
+      final other = widget.onRequestBounds;
+      other == null ? widget.controller.requestBounds(id, r.bounds) : other(r.bounds);
     }
 
     // Never change the model in the middle of build, layout or paint.

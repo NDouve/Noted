@@ -121,12 +121,16 @@ const Map<String, (int, String)> _callers = {
   ),
   // --- noted_canvas --------------------------------------------------------
   'packages/noted_canvas/lib/src/canvas_controller.dart|commitBox': (
-    4,
-    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record',
+    5,
+    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record; withTypedData takes a box newTypedBox made, not yet in the page (0318): never sealed',
   ),
   'packages/noted_canvas/lib/src/canvas_controller.dart|withLabel': (
     1,
     'setLabel: canSetLabel is false for a sealed record; callers handle the false',
+  ),
+  'packages/noted_canvas/lib/src/page_canvas.dart|commit': (
+    1,
+    'the box typing just made (0318), through CanvasController.commit: a new box, never sealed, and commit returns for a sealed record',
   ),
   'packages/noted_canvas/lib/src/page_canvas.dart|commitBox': (
     2,

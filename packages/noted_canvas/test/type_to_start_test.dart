@@ -37,7 +37,7 @@ class _Module extends BoxModule<String> {
   @override
   BoxCodec<String> get codec => const _Codec();
   @override
-  bool get takesTypedText => takes;
+  String? dataForTypedText(String text) => takes ? text : null;
   @override
   Widget buildEditor(BuildContext context, BoxContext<String> box) => Text(box.data);
   @override
@@ -69,14 +69,29 @@ void main() {
     t.testTextInput.updateEditingValue(const TextEditingValue(text: 'ab'));
     await t.pump();
     final box = c.page.nodes.single.id;
+    expect((c.page.nodes.single as BoxRecord).data!.decode(), 'ab');
     expect(c.takeTypedText('other'), isNull);
     expect(c.takeTypedText(box), 'ab');
     expect(c.takeTypedText(box), isNull);
     expect(t.testTextInput.hasAnyClients, isFalse);
   });
 
+  testWidgets('a composition is shown, not put in the page; an unmounted canvas keeps it', (t) async {
+    final c = await pump(t);
+    t.testTextInput.updateEditingValue(const TextEditingValue(text: 'ni', composing: TextRange(start: 0, end: 2)));
+    await t.pump();
+    expect(c.page.nodes, isEmpty);
+    expect(c.canUndo, isFalse);
+    expect(find.text('ni'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    await t.pump();
+    expect((c.page.nodes.single as BoxRecord).data!.decode(), 'ni');
+    c.undo();
+    expect(c.page.nodes, isEmpty);
+  });
+
   for (final (what, takes, readOnly, disallowed) in [
-    ('a module that does not take typed text', false, false, <String>{}),
+    ('a module that gives no data for typed text', false, false, <String>{}),
     ('a read-only page', true, true, <String>{}),
     ('a page that does not allow the type', true, false, {'test.text'}),
   ]) {

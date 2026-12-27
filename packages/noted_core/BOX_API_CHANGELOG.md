@@ -9,10 +9,10 @@ version.
 Versions are listed newest first.
 
 ## 0.37 — 2026-12-26
-- `BoxModule.takesTypedText` in noted_canvas (default false) and `CanvasController.takeTypedText(String boxId)`: after a page is named with Enter, the first character typed makes a box of the default module (0318); its editor takes what was typed before it had the keyboard. The note does.
+- `BoxModule.dataForTypedText(String text)` in noted_canvas (default null) and `CanvasController.takeTypedText(String boxId)`: after a page is named with Enter, typing starts a box of the default module (0318), made with that data; its editor asks for the text once it has the keyboard. The note gives both.
 - Additive: a member with a default and a member of the host's controller class. Under 0.x `canHost` matches the exact version, so every 0.36 module must be rebuilt for 0.37.
 
-Host-only (not the Box API), same change: `CanvasController.offerTypedText`, `PageCanvasState.typeToStart`, and in noted_core `PageHistory.lastAdded` (the first typing in such a box is one undo step with the box).
+Host-only (not the Box API), same change: `CanvasController.offerTypedText`, `dropTypedText`, `newTypedBox`, `withTypedData`, `laidOut` and `addTypedBox`, `PageCanvasState.typeToStart`, `BoxHost.onRequestBounds`, and in noted_core `PageHistory.lastAdded` (the first typing in such a box is one undo step with the box).
 
 ## 0.36 — 2026-12-26
 - `BoxCodec.snapshotPicture(D data)` (lane model, default null): the picture snapshot 0035 allows, PNG bytes shown where the box can't run, with `snapshotText` as its description. `createBox` and `commitBox` ask for it on every content write and store it as `noted.picture`, base64, beside `noted.data` under the same `rev`; a write without one removes the key. More than 64 KiB (`boxPictureMaxBytes`), a side over 1,024 px (`boxPictureMaxSide`), an animated PNG, bytes that aren't a PNG (`isBoxPicture`) or a throw count as null.

@@ -82,10 +82,11 @@ abstract class BoxModule<D> {
   /// The live box on the canvas.
   Widget buildEditor(BuildContext context, BoxContext<D> box);
 
-  /// Whether a new box's editor takes the text typed to make it, through
-  /// [CanvasController.takeTypedText] (Box API 0.37, additive). Typing starts
-  /// such a box only when the default module says so (0318).
-  bool get takesTypedText => false;
+  /// The data of a box holding the plain [text] someone typed, lines separated
+  /// by `\n` (Box API 0.37, additive). Where the default module gives it, typing
+  /// after naming a page starts such a box (0318), and its editor asks
+  /// [CanvasController.takeTypedText] for the caret. Null: typing starts none.
+  D? dataForTypedText(String text) => null;
 
   /// How Focus view shows this module's boxes (Box API 0.27).
   FocusLayout get focusLayout => FocusLayout.fill;
@@ -180,6 +181,9 @@ abstract class BoxModule<D> {
   /// Untyped [export], for the host.
   Future<ExportedFile?> hostExport(Object? data, ExportFormat format, ExportContext context) async =>
       data is D ? await export(data, format, context) : null;
+
+  /// Untyped [dataForTypedText], for the canvas.
+  Object? hostDataForTypedText(String text) => dataForTypedText(text);
 
   /// Untyped [createFromFile], for the canvas.
   Future<(Object?, Size)?> hostCreateFromFile(IncomingFile file, AttachmentStore store) async =>

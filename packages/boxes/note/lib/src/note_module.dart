@@ -47,7 +47,22 @@ final class NoteModule extends BoxModule<NoteData> {
   BoxCodec<NoteData> get codec => const NoteCodec();
 
   @override
-  bool get takesTypedText => true;
+  NoteData dataForTypedText(String text) => NoteData({
+    'document': {
+      'type': 'page',
+      'children': [
+        for (final line in text.split('\n'))
+          {
+            'type': 'paragraph',
+            'data': {
+              'delta': [
+                if (line.isNotEmpty) {'insert': line},
+              ],
+            },
+          },
+      ],
+    },
+  });
 
   @override
   Widget buildEditor(BuildContext context, BoxContext<NoteData> box) =>
@@ -441,29 +456,28 @@ class _NoteEditorState extends State<_NoteEditor>
     _canvas?.editorHistory.changed();
   }
 
-  // Puts what was typed to make this note (0318) at its start, once the editor
-  // has the keyboard: after appflowy has opened its own text input.
+  // A note made by typing (0318) holds its text already. Once its editor has
+  // the keyboard (after appflowy has opened its own text input), the text is
+  // put again as a step of the editor's, so Undo takes it, with the caret after.
   void _takeTypedSoon() => scheduleMicrotask(_takeTyped);
 
   void _takeTyped() {
     final editor = _editor;
     if (!mounted || editor == null || editor.isDisposed || !_focus.hasFocus) return;
-    final caret = editor.selection;
-    final node = editor.getNodeAtPath([0]);
-    if (caret == null || node == null || node.delta == null) return;
+    if (editor.selection == null || editor.document.root.children.isEmpty) return;
     final text = _canvas?.takeTypedText(widget.box.boxId);
     if (text == null || text.isEmpty) return;
     final lines = text.split('\n');
-    final transaction = editor.transaction..insertText(node, 0, lines.first);
+    final clear = editor.transaction
+      ..deleteNodes([...editor.document.root.children])
+      ..insertNode([0], paragraphNode());
+    unawaited(editor.apply(clear, options: const ApplyOptions(source: TransactionSource.none), withUpdateSelection: false));
+    final put = editor.transaction..insertText(editor.getNodeAtPath([0])!, 0, lines.first);
     if (lines.length > 1) {
-      transaction.insertNodes([1], [for (final line in lines.skip(1)) paragraphNode(text: line)]);
+      put.insertNodes([1], [for (final line in lines.skip(1)) paragraphNode(text: line)]);
     }
-    transaction.afterSelection = Selection.collapsed(
-      lines.length > 1
-          ? Position(path: [lines.length - 1], offset: lines.last.length)
-          : Position(path: [0], offset: caret.end.offset + lines.first.length),
-    );
-    editor.apply(transaction);
+    put.afterSelection = Selection.collapsed(Position(path: [lines.length - 1], offset: lines.last.length));
+    unawaited(editor.apply(put));
   }
 
   // The canvas's Undo and Redo use the editor's own steps first, as Ctrl+Z and
