@@ -19207,7 +19207,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       settled[n.id] = recordsSettledBetween(b, n, mineBoxes);
     }
     final ai = mine.meta.rawAiAccess;
-    return (kept: kept, deleted: ids, settled: settled, cleared: cleared, mineBoxes: mineBoxes, ai: ai, header: base.meta.rawAiAccess != ai);
+    return (kept: kept, deleted: ids, settled: settled, cleared: cleared, baseBoxes: baseBoxes, mineBoxes: mineBoxes, ai: ai, header: base.meta.rawAiAccess != ai);
   }
 
   static void _applyOwnEdits(_ConsumedCopy m, _OwnEdits o) {
@@ -19216,10 +19216,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ..addAll(o.deleted);
     for (final n in o.mineBoxes) {
       final r = m.resolved[n.id];
+      final base = o.baseBoxes[n.id], held = m.settledOn[n.id];
+      // Followed only from the version it is, so never to a file put back.
+      final follows = r == null || base != null && held != null && sameBoxVersion(base, held);
       if (r != null) r.removeAll(recordsStillOpen(r, n, o.mineBoxes));
       final s = o.settled[n.id];
       if (s != null && s.isNotEmpty) (m.resolved[n.id] ??= {}).addAll(s);
       if (m.resolved[n.id]?.isEmpty ?? false) m.resolved.remove(n.id);
+      if (!m.resolved.containsKey(n.id)) {
+        m.settledOn.remove(n.id);
+      } else if (follows) {
+        m.settledOn[n.id] = n;
+      }
       if (n.landed != null) m.dismissed.remove(n.id);
     }
     m.dismissed.addAll(o.cleared);
@@ -19236,14 +19244,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The copy's node [n] as a consumed copy's re-check requires it of the page
   // [disk], without what the user settled since the merge (0120): the landed
   // marker they dismissed and the versions they resolved away, [n] itself
-  // perhaps ([withoutSettledRecords]). Null when nothing of it is still open.
+  // perhaps ([withoutSettledRecords]), unless [disk]'s box lacks what those
+  // revoke. Null when nothing of it is still open.
   static CanvasNode? _settledOf(_ConsumedCopy m, CanvasNode n, NotedPage disk, CodecRegistry codecs) {
     if (n is! BoxRecord) return n;
     final b = m.dismissed.contains(n.id) && n.landed != null ? n.withoutLanded() : n;
     final r = m.resolved[n.id];
     if (r == null) return b;
     final on = disk.node(n.id);
-    return withoutSettledRecords(b, r, disk, codec: on is BoxRecord ? codecs.codecFor(on.typeId) : null);
+    return withoutSettledRecords(b, r, disk, codec: codecs.codecFor(on is BoxRecord ? on.typeId : n.typeId), kept: m.settledOn[n.id]);
   }
 
   // A delete holding page(s) [d] was let go: their marks are decided by the
@@ -27488,6 +27497,7 @@ typedef _OwnEdits = ({
   Set<String> deleted,
   Map<String, List<BoxConflict>> settled,
   Set<String> cleared,
+  Map<String, BoxRecord> baseBoxes,
   List<BoxRecord> mineBoxes,
   RawJson? ai,
   bool header,
@@ -27520,6 +27530,10 @@ class _ConsumedCopy {
   // and "held" leave them out, as for [touched].
   final Map<String, Set<BoxConflict>> resolved = {};
   final Set<String> dismissed = {};
+  // The box each of [resolved] was settled on, as this app last had it: its own
+  // restrictions must outlive a revert too. Not saved with the entry: unknown
+  // after a restart, when the settled versions alone say what must hold.
+  final Map<String, BoxRecord> settledOn = {};
   Timer? timer;
   // This process changed [touched] and the rest itself (a process without the
   // recovery lock then keeps them when it reads the entry again).
@@ -27546,6 +27560,7 @@ class _ConsumedCopy {
     headerTouched = c.hasAiAccess;
     userAi = c.aiAccess == null ? null : RawJson.parse(c.aiAccess!);
     resolved.clear();
+    settledOn.clear();
     for (final e in c.resolved.entries) {
       final set = <BoxConflict>{
         for (final text in e.value) ?BoxConflict.tryRead(RawJson.parse(text)),

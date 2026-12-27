@@ -1368,7 +1368,7 @@ void main() {
         final n = note('C !1');
         final from = recording(note('B'), '[${entry(n)}]');
         BoxRecord? asked(BoxRecord on, BoxCodec<Object?>? codec) =>
-            withoutSettledRecords(from, [record(note('B'))], pageOf([on, n.withId('sibling')]), codec: codec);
+            withoutSettledRecords(from, [record(note('B'))], pageOf([on, n.withId('sibling')]), codec: codec, kept: on);
         expect(asked(note('A'), const _Revoking())!.conflicts, [record(n)]);
         expect(asked(note('A !2'), const _Revoking())!.conflicts, [record(n)]);
         expect(asked(note('A !2 !1'), const _Revoking()), isNull);
@@ -1381,6 +1381,50 @@ void main() {
         expect(asked(odd, const _Revoking())!.conflicts, [record(n)]);
         // A type without settings has nothing to hold.
         expect(withoutSettledRecords(copy, [record(b)], pageOf([mine, c.withId('s'), d.withId('t')])), isNull);
+      });
+
+      // R-9: settling C changes nothing on a box that revokes the same, and the
+      // file may have another version of that box.
+      group('a settled version whose restrictions the box of the page lacks', () {
+        BoxRecord note(String text) => version(text, type: 'noted.note');
+        final c = note('C !1'), b = note('B'), from = recording(b, '[${entry(c)}]');
+        BoxRecord? asked(BoxRecord? on, {BoxCodec<Object?>? codec = const _Revoking(), BoxRecord? kept, BoxRecord? copy}) =>
+            withoutSettledRecords(copy ?? from, [record(c)], pageOf([?on]), codec: codec, kept: kept);
+
+        test('is recorded on it, once', () {
+          expect(asked(b)!.toRaw(), b.withConflicts([record(c)]).toRaw());
+          expect(asked(b.withConflicts([record(c)]))!.toRaw(), b.toRaw());
+          expect(asked(note('Old'))!.toRaw(), b.withConflicts([record(c)]).toRaw());
+          expect(asked(b, copy: b)!.toRaw(), b.withConflicts([record(c)]).toRaw(), reason: 'the copy did not record it');
+          expect(asked(note('Old'), copy: c)!.conflicts, [record(c)], reason: 'the copy is the settled version');
+          expect(asked(null)!.toRaw(), b.withConflicts([record(c)]).toRaw(), reason: 'no box: the copy\'s comes back with it');
+          expect(asked(null, copy: c), isNull);
+        });
+
+        test('is not when the box holds them, or it has none', () {
+          final a = recording(note('A !1'), '[${entry(b)}]');
+          expect(asked(a), isNull);
+          expect(asked(recording(note('A'), '[${entry(b)},${entry(note('D !1'))}]')), isNull, reason: 'a version recorded on it holds them');
+          final plain = note('C');
+          expect(withoutSettledRecords(recording(b, '[${entry(plain)}]'), [record(plain)], pageOf([b]), codec: const _Revoking())!.toRaw(), b.toRaw());
+        });
+
+        test('is when that is not known, unless it is the box it was settled on', () {
+          final a = recording(note('A !1'), '[${entry(b)}]');
+          expect(asked(a, codec: null)!.conflicts, [record(c)]);
+          expect(asked(a, codec: null, kept: note('A !1')), isNull);
+        });
+
+        test('the box it was settled on is recorded for what it revokes itself', () {
+          final kept = note('A !1 !2');
+          expect(asked(b, kept: kept)!.conflicts.map((k) => k.node), [c.toRaw(), kept.toRaw()]);
+          expect(asked(b, kept: note('A !1'))!.conflicts, [record(c)]);
+        });
+
+        test('an entry that does not read stays beside it', () {
+          final odd = recording(b, '[7,${entry(c)}]');
+          expect(asked(b, copy: odd)!.noted['conflicts']!.text, '[7,${entry(c)}]');
+        });
       });
     });
   });

@@ -12,7 +12,7 @@ import '../model/ids.dart';
 import '../model/page.dart';
 import '../steward/steward_rules.dart' show stewardBoxTypeId;
 import '../steward/steward_settings.dart' show stewardBoxIsEncrypted;
-import 'conflict_copy.dart' show sameBoxVersion, withoutConflictRecords;
+import 'conflict_copy.dart' show sameBoxVersion, withConflictRecords, withoutConflictRecords;
 
 /// Whether [a] and [b] share a rectangle of positive area. Edges that only
 /// touch don't overlap.
@@ -347,15 +347,42 @@ Set<BoxConflict> _everyRecord(BoxRecord box) {
 /// say nothing about this one's (0249). Without one that isn't known for a type
 /// that may hold settings. While an entry on [box] can't be read here, only the
 /// entries settled as written go.
+///
+/// Settling a version changed nothing on a box that held what it revokes, and
+/// [disk] may have another version of that box. So the result also records each
+/// settled version, and [kept], the box they were settled on when it is known,
+/// whose restrictions [disk]'s box lacks or can't be shown to hold (0249).
 BoxRecord? withoutSettledRecords(
   BoxRecord box,
   Iterable<BoxConflict> settled,
   NotedPage disk, {
   BoxCodec<Object?>? codec,
+  BoxRecord? kept,
 }) {
-  if (!conflictsAllReadable(box)) return withoutConflictRecords(box, {for (final k in settled) k.raw.text});
-  final id = box.id;
   final gone = settled.toList();
+  final open = _withoutSettled(box, gone, disk, codec);
+  final on = disk.node(box.id);
+  if (on is BoxRecord && kept != null && sameBoxVersion(on, kept)) return open;
+  // The box that will hold them; without one, nothing grants what they revoke.
+  final onto = on is BoxRecord ? on : open;
+  if (onto == null) return null;
+  final id = box.id;
+  final there = [..._everyRecord(onto), if (open != null) ..._everyRecord(open)];
+  final owed = <BoxConflict>[];
+  for (final k in [...gone, if (kept != null) BoxConflict.other(node: kept.toRaw(), at: 0)]) {
+    final other = _otherOf(k, id);
+    if (other == null || _isThere(k.node!, id, const [], [...there, ...owed])) continue;
+    final versions = [onto, for (final r in [...there, ...owed]) ?_otherOf(r, id)];
+    if (versions.any((v) => _Settled(v, v, codec).holds(other))) continue;
+    owed.add(k.inner.isEmpty ? k : _withInner(k, const []));
+  }
+  return owed.isEmpty ? open : withConflictRecords(open ?? onto.withoutConflicts(), owed);
+}
+
+// [withoutSettledRecords] by content alone: what is still open of [box].
+BoxRecord? _withoutSettled(BoxRecord box, List<BoxConflict> gone, NotedPage disk, BoxCodec<Object?>? codec) {
+  if (!conflictsAllReadable(box)) return withoutConflictRecords(box, {for (final k in gone) k.raw.text});
+  final id = box.id;
   final own = box.conflicts;
   final records = _withoutVersions([
     for (final k in own)
