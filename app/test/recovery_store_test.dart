@@ -2429,6 +2429,25 @@ void main() {
         expect(entry.readAsStringSync(), other, reason: 'written meanwhile, never replaced');
         expect(tmp.existsSync() ? tmp.readAsStringSync() : null, left, reason: 'nothing else holds it');
       });
+
+      test('a leftover tmp, $name: the tmp is replaced at the last check, both files stay', () async {
+        final (tmp, entry) = await setUp();
+        final before = entry.readAsStringSync();
+        final page = writePage(_page('p1', 'other'));
+        final left = tmp.readAsStringSync();
+        final other = left.startsWith('{"format"') ? jsonEncode({...jsonDecode(left) as Map<String, dynamic>, 'page': page}) : page;
+        var ran = false;
+        await store(
+          hook: (p) async {
+            if (p != 'tmp-settle' || ran) return;
+            ran = true;
+            tmp.writeAsStringSync(other);
+          },
+        ).list();
+        expect(ran, isTrue);
+        expect(entry.readAsStringSync(), before);
+        expect(tmp.existsSync() ? tmp.readAsStringSync() : null, other, reason: 'nothing else holds it');
+      });
     }
 
     test('a tmp without the mark the slot has is dropped', () async {

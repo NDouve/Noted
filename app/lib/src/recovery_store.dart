@@ -2041,18 +2041,21 @@ class RecoveryStore {
     }
     for (final g in groups.values) {
       if (g.length < 2) continue;
-      final first = g.where((e) => !_isOldForm(e.storedFolder)).firstOrNull;
-      if (first == null) continue;
-      var keep = first;
+      final current = [for (final e in g) if (!_isOldForm(e.storedFolder)) e];
       for (final other in g) {
-        if (identical(other, keep) || _key(other.storedFolder) == _key(keep.storedFolder)) continue;
-        if (!_oneEntry(_envOf(keep), _envOf(other))) continue;
+        if (!_isOldForm(other.storedFolder)) continue;
+        // Any of them may be its copy, not only the first: one kept earlier and
+        // done says nothing of it.
+        final i = current.indexWhere((e) => _oneEntry(_envOf(e), _envOf(other)));
+        if (i < 0) continue;
+        var keep = current[i];
         if (other.landed != null && keep.landed == null) {
           final m = await _markNow(keep, other.landed, tx);
           if (m.outcome != LandedMarkOutcome.published) continue;
           final marked = _withLanded(keep, other.landed);
           final at = entries.indexOf(keep);
           if (at >= 0) entries[at] = marked;
+          current[i] = marked;
           keep = marked;
         }
         final bytes = oldBytes[other.file.path];
@@ -2084,7 +2087,14 @@ class RecoveryStore {
   // right before the unlink. Otherwise it stays.
   Future<DeleteResult> _deleteCopy(String path, List<int> bytes, bool Function() stillHeld) async {
     final test = deleteForTest;
-    if (test == null) return deleteFileIfMatches(path, bytes: bytes, stillRedundant: stillHeld);
+    if (test == null) {
+      return deleteFileIfMatches(
+        path,
+        bytes: bytes,
+        beforeDelete: () async => await hook?.call('copy-compared'),
+        stillRedundant: stillHeld,
+      );
+    }
     if (!stillHeld()) return const DeleteResult(DeleteOutcome.changed);
     return test(path, bytes);
   }
@@ -2201,6 +2211,8 @@ class RecoveryStore {
     // old file go; one we published must be the same generation.
     final back = await _peek(slot.file);
     if (back == null || !_oneEntry(back, twin)) return;
+    // The old file's mark too: without it the twin would be replayed again.
+    if (env.landed != null && (slot.published ? back.landed != env.landed : back.landed == null)) return;
     final newGen = _generationOf(back.folder, back.time, back.base, back.text);
     if (slot.published && newGen != _generationOf(newFolder, env.time, env.base, env.text)) return;
     if (tx.abandoned) return;

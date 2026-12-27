@@ -1372,8 +1372,48 @@ void _recoveryTests() {
           expect(ran, 1);
           expect(stayed, isTrue, reason: 'the old file may be the only copy: deleted $deletes');
         });
+
+        // The delete the app does, with the old file compared already.
+        test('the ${held ? 'copy found in its slot' : 'published copy'} is ${c.key} once the old file was compared: the old file stays', () async {
+          await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+          if (held) await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t1);
+          final before = oldFile().readAsStringSync();
+          var ran = 0;
+          await store(hook: (p) async {
+            if (p == 'copy-compared' && ran++ == 0) c.value(newFile());
+          }).list();
+          expect(ran, 1);
+          expect(entryFiles().map((f) => f.readAsStringSync()), contains(before), reason: 'the old file may be the only copy');
+        });
       }
     }
+
+    for (final mark in [const RecoveryLanded.done(), RecoveryLanded.settle(out: other)]) {
+      test('the published copy loses its ${mark.done ? 'done' : 'settle'} mark before it is read back: the mark is still there after', () async {
+        await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+        rewrite(oldFile(), {'landed': mark.toJson()});
+        var ran = 0;
+        await store(hook: (p) async {
+          if (p == 'rekey-published' && ran++ == 0) rewrite(newFile(), {'landed': null});
+        }).list();
+        expect(ran, 1);
+        final l = await store().list();
+        expect(l.entries.map((e) => e.landed), [mark], reason: 'without it the landed edit is replayed again');
+      });
+    }
+
+    // Two done entries of one text, and an old file of the later one that can't be
+    // deleted and has no mark: it is found to be the later one's copy.
+    test('an old file is matched with every entry of its text in the current form, not only the first', () async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t2);
+      for (final t in [t1, t2]) {
+        await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, landed: const RecoveryLanded.done());
+      }
+      expect(entryFiles(), hasLength(3));
+      final s = store()..deleteForTest = (path, _) async => throw FileSystemException('held', path);
+      final l = await s.list();
+      expect(l.entries.where((e) => !s.isLanded(e.gen)), isEmpty, reason: 'the edit landed: it is never replayed');
+    });
     // An old-form file the re-key pass leaves alone (its generation landed), with
     // a settle mark its copy lacks: the listing carries the mark, then drops it.
     Future<(RecoveryStore, File)> listedTwice(String point, void Function(File old, File twin) change) async {
@@ -1402,11 +1442,13 @@ void _recoveryTests() {
       expect(titles(l), contains('other'), reason: 'the edit written since');
     });
 
-    test('the kept copy is replaced before the old file is dropped: the old file stays', () async {
-      final (s, old) = await listedTwice('mark-final-check', (_, twin) => rewrite(twin, {'page': other}));
-      await s.list();
-      expect(old.existsSync(), isTrue);
-    });
+    for (final point in ['mark-final-check', 'copy-compared']) {
+      test('the kept copy is replaced at $point, before the old file is dropped: the old file stays', () async {
+        final (s, old) = await listedTwice(point, (_, twin) => rewrite(twin, {'page': other}));
+        await s.list();
+        expect(old.existsSync(), isTrue);
+      });
+    }
 
     test('an old entry kept later than a done one of the same text in the current form is moved beside it, still waiting', () async {
       await writeOld(oldFolder('pages'), _page('p1', 'one'), t2);
