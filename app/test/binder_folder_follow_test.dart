@@ -688,6 +688,31 @@ void main() {
       expect(entries(), isEmpty);
     });
 
+    // 2026-12-26: a copy goes only while the entry it was made from is read again at the unlink.
+    test('a stopped try\'s copy stays when the entry it was made from goes before the unlink', () async {
+      final t = await started();
+      final old = await keep(t, t.page, 'Kept');
+      renameOnDisk('Old', 'New');
+      t.nb.binderHook = (point, _) async {
+        if (point == 'find-kept-carried') throw StateError('stop');
+      };
+      await t.nb.checkFolders();
+      t.nb.binderHook = null;
+      expect(keptFor(), ['New', 'Old']);
+      t.nb.binderHook = (point, _) async {
+        if (point != 'find-kept-read') return;
+        // The next delete is of the copy the stopped try left.
+        t.nb.recoveryStoreForTest!.hook = (point) async {
+          if (point == 'delete' && old.file.existsSync()) old.file.deleteSync(); // another program
+          if (point == 'write' && !old.file.existsSync()) throw const FileSystemException('no room'); // and no copy is made again
+        };
+      };
+      await t.nb.checkFolders();
+      t.nb.binderHook = null;
+      t.nb.recoveryStoreForTest!.hook = null;
+      expect(titleNow(t.page) == 'Kept' || entries().any((f) => f.readAsStringSync().contains('Kept')), isTrue);
+    });
+
     test('a stop after the binder was listed there and before the old entries went: the edit lands once', () async {
       final t = await started();
       await keep(t, t.page, 'Kept');
@@ -778,6 +803,16 @@ void main() {
         await rec.transaction((tx) => tx.delete(rec.indexEntries.singleWhere((e) => last(e.folder) == 'New')));
         await t.nb.checkFolders();
         expect(entries(), isEmpty, reason: 'or a start would bring back what was discarded');
+      });
+
+      test('and the copy\'s file is removed by another program: the old entry stays', () async {
+        refused.add('${t.page}.canvas');
+        await t.nb.checkFolders();
+        final rec = t.nb.recoveryStoreForTest!;
+        File(rec.indexEntries.singleWhere((e) => last(e.folder) == 'New').file.path).deleteSync();
+        await t.nb.recoverNowForTest();
+        await t.nb.checkFolders();
+        expect(entries().any((f) => f.readAsStringSync().contains('Kept')), isTrue);
       });
 
       test('and it landed but could not be settled: the next start copies the entry with that mark', () async {

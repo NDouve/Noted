@@ -1101,7 +1101,8 @@ extension NotebookFolders on Notebook {
         if (c.landed case final m? when !m.done && e.landed == null) {
           if (await rec.transaction((tx) => tx.mark(e, m)) != LandedMarkOutcome.published) return null;
         }
-        await _deleteEntry(rec, c);
+        // Only while [e], read again at the unlink, still stands for it.
+        if (!await _deleteTwin(rec, c, e.gen)) return null;
       }
       if (of(to).isNotEmpty || _disposed) return null;
       final List<_Rekey> keys;
@@ -1139,11 +1140,17 @@ extension NotebookFolders on Notebook {
       final copy = index.any((e) => e.gen == c.key.freshGen);
       // A copy that a listing only couldn't read is still there.
       if (!copy && File(c.file).existsSync() && !index.any((e) => e.file.path == c.file)) continue;
-      final landed = !copy || rec.isLanded(c.key.freshGen);
-      if (!landed && !_listSaved(c.to, c.id)) continue;
+      // Gone, and not through this app, whose delete of it takes the old one first ([goesFirst]):
+      // the old one may be all that keeps the edit, and stays.
+      final landed = rec.isLanded(c.key.freshGen);
+      if (copy && !landed && !_listSaved(c.to, c.id)) continue;
       if (_disposed || !_carriedKept.remove(c)) continue;
       rec.goesFirst.remove(c.file);
-      landed ? await _deleteEntry(rec, c.key.old) : await _settleRekeys([c.key], {c.key.id});
+      if (landed) {
+        await _deleteEntry(rec, c.key.old);
+      } else if (copy) {
+        await _settleRekeys([c.key], {c.key.id});
+      }
     }
   }
 
