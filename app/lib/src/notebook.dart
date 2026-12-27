@@ -28861,8 +28861,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         : unsure
         ? theirs
         : before;
-    // The file says that the save landed.
-    if (unsure && !inDoubt && _loc[theirs.id] != null) _versions.saved(_loc[theirs.id]!, before, sent.page);
     final p = _preview;
     if (base == null) noBaseMergesForTest++;
     if (base == null && p != null) {
