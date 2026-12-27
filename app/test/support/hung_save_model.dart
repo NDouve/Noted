@@ -128,6 +128,20 @@ Future<void> settle(Notebook nb, Duration d) async {
   }
 }
 
+// Adds the binder folder at [path]. "Kept edits can't be checked right now. Try
+// again.": so does the user (a slow machine can't read recovery in time once).
+Future<void> addBinder(Notebook nb, String path) async {
+  for (var n = 0;; n++) {
+    try {
+      await over(nb.addBinder(path));
+      return;
+    } on NotebookException catch (e) {
+      if (n == 3 || !e.message.contains('Try again')) rethrow;
+      await settle(nb, const Duration(seconds: 2));
+    }
+  }
+}
+
 // Plays [script], or draws one from [random]. What is wrong at the end.
 Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play(Script? script, [Random? random]) async {
   final stop = script?.stop ?? Stop.values[random!.nextInt(Stop.values.length)];
@@ -139,7 +153,7 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
   await over(nb.flush());
   final other = await over(nb.createPage());
   final to = Directory('${w.root.path}/binder')..createSync();
-  await over(nb.addBinder(to.path));
+  await addBinder(nb, to.path);
   await over(nb.open(id));
   final note = box('note 0.', -100);
   nb.current!.insertBox(note);
@@ -338,7 +352,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
   await over(nb.flush());
   final other = await over(nb.createPage());
   final to = Directory('${w.root.path}/binder');
-  if (then.startsWith('move')) await over(nb.addBinder((to..createSync()).path));
+  if (then.startsWith('move')) await addBinder(nb, (to..createSync()).path);
   await over(nb.open(id));
   final saved = live(nb.current!.page);
   store.stopAt(nb, stop);

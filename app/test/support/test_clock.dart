@@ -43,7 +43,13 @@ class TestClock {
     _step();
   }
 
+  /// How long [forward] waits, in real time, for the work that a timer started
+  /// before the next timer may end.
+  static const Duration _stuck = Duration(seconds: 2);
+
   /// Lets [d] pass, a timer at a time; [settled] waits for what one started.
+  /// Work that itself waits for a timer (a file in use is tried again after a
+  /// while) would never end: then time passes meanwhile, also beyond [d].
   Future<void> forward(Duration d, Future<void> Function() settled) async {
     final end = now + d;
     while (true) {
@@ -52,7 +58,23 @@ class TestClock {
       if (due.first.at > now) now = due.first.at;
       _timers.remove(due.first);
       due.first.end();
-      await settled();
+      var over = false;
+      final work = settled().whenComplete(() => over = true);
+      while (true) {
+        final wake = Completer<void>();
+        final timer = Zone.root.createTimer(_stuck, wake.complete);
+        try {
+          await Future.any([work, wake.future]);
+        } finally {
+          timer.cancel();
+        }
+        if (over) break;
+        if (_timers.isEmpty) continue;
+        final next = _timers.reduce((a, b) => b.at < a.at ? b : a);
+        if (next.at > now) now = next.at;
+        _timers.remove(next);
+        next.end();
+      }
     }
     if (now < end) now = end;
   }

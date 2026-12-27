@@ -46,13 +46,29 @@ void main() {
     expect(others, 0, reason: 'the clock itself stood still');
   }, timeout: const Timeout(Duration(seconds: 20)));
 
+  test('work that waits for a timer of its own ends too, and later timers keep their order', () async {
+    final clock = TestClock();
+    final ended = <String>[];
+    await clock.run(() async {
+      Timer(const Duration(seconds: 1), () => ended.add('first'));
+      Timer(const Duration(seconds: 5), () => ended.add('later'));
+      await clock.forward(const Duration(seconds: 1), () async {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        ended.add('work');
+      });
+    });
+    expect(ended, ['first', 'work']);
+    expect(clock.now, const Duration(milliseconds: 1200));
+  }, timeout: const Timeout(Duration(seconds: 20)));
+
   test('a timer of the same length that is not such a wait goes by the clock', () async {
     final clock = TestClock();
     var ended = false;
-    clock.run(() => Timer(const Duration(milliseconds: 200), () => ended = true));
-    await Future<void>.delayed(const Duration(milliseconds: 400));
+    final timer = clock.run(() => Timer(const Duration(milliseconds: 200), () => ended = true));
+    expect(timer, isA<TestClockTimer>());
+    await clock.forward(const Duration(milliseconds: 199), () async {});
     expect(ended, isFalse);
-    await clock.forward(const Duration(milliseconds: 200), () async {});
+    await clock.forward(const Duration(milliseconds: 1), () async {});
     expect(ended, isTrue);
   });
 }
