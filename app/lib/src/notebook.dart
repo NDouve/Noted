@@ -25125,6 +25125,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var readsOk = true;
     final found = <String, List<({String path, String title})>>{};
     final seenFolders = <String>{};
+    final skipped = <String>{}; // claimed (an earlier pass may be adding them): not looked at
     final sep = Platform.pathSeparator;
     // The pass that could close an upgrade lists without the caps (once), so it
     // can record what it saw; any other pass keeps them and says what it cut.
@@ -25177,7 +25178,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final path in folders) {
         if (_disposed) return;
         final k = _key(path);
-        if (listed.contains(k) || standalone.contains(k) || _claimed(path)) continue;
+        if (_claimed(path)) skipped.add(k);
+        if (listed.contains(k) || standalone.contains(k) || skipped.contains(k)) continue;
         if (!seenFolders.add(k)) continue;
         final file = '$path$sep$binderFileName';
         if (await FileSystemEntity.type(file, followLinks: false) != FileSystemEntityType.file) {
@@ -25286,9 +25288,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _capNotes = capNotes;
     _movedTo = movedTo;
     _duplicateIds = duplicates;
-    // One that is held stays until a complete pass doesn't find it any more.
+    // One that is held stays until a complete pass looks there and doesn't find it any more.
     final holds = _keptHolds.length;
-    if (rootsOk && readsOk) _keptHolds.removeWhere((key, _) => !adds.any((a) => _key(a.path) == key));
+    if (rootsOk && readsOk) _keptHolds.removeWhere((key, _) => !skipped.contains(key) && !adds.any((a) => _key(a.path) == key));
     // The upgrade closes when every root that exists was listed and every
     // candidate was read; only then does `binderIds` get written.
     var closed = false;
