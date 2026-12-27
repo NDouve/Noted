@@ -173,8 +173,12 @@ const Map<String, (int, String)> _callers = {
     2,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',
   ),
+  'packages/boxes/flow/lib/src/flow_view.dart|commitBox': (
+    2,
+    '_commitOn, the two sides of a merge with newer data: _flowRecord is null for a sealed record first (a FlowOpError)',
+  ),
   'packages/boxes/flow/lib/src/flow_view.dart|commit': (
-    5,
+    4,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses. setLayoutMode (Auto to Manual) returns first unless widget.editable, which only the editable binding sets',
   ),
   'packages/boxes/flow/lib/src/flow_view.dart|editBox': (
