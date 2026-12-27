@@ -938,6 +938,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     hookDraft();
   }
 
+  @override
+  String get draftBoxId => widget.box.boxId;
+
   /// The notebook is about to save and close the page, or an approval is about
   /// to look at the box: an open draft (a cell, a flowchart title, a Roadmap
   /// title or step) is committed now (R-2). The Roadmap commits its own.
