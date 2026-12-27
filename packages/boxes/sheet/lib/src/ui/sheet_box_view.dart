@@ -163,6 +163,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     _sheet = widget.module.shownSheet(_data, _id);
     _sheetId = _shownSheet.id;
     if (!widget.box.offscreen) {
+      widget.module.opened(_id, this, () => (_data, _sheetId));
       _calculator = SheetCalculator(clock: widget.module.clock, onChanged: _calculated)..load(_data);
     }
     _syncText();
@@ -201,7 +202,11 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   @override
   void didUpdateWidget(SheetBoxView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.module, widget.module)) oldWidget.module.active.leave(this);
+    if (!identical(oldWidget.module, widget.module)) {
+      oldWidget.module.active.leave(this);
+      oldWidget.module.closed(oldWidget.box.boxId, this);
+      if (!widget.box.offscreen) widget.module.opened(_id, this, () => (_data, _sheetId));
+    }
     if (oldWidget.editable != widget.editable) _afterFrame(_syncActive);
     if (identical(widget.box.data, _data)) return;
     final raw = switch (_canvas?.page.node(_id)) {
@@ -236,6 +241,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
       );
     }
     _leaveCanvas();
+    widget.module.closed(_id, this);
     final active = widget.module.active;
     SchedulerBinding.instance.addPostFrameCallback((_) => active.leave(this));
     _calculator?.dispose();
@@ -532,6 +538,8 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _showSheet(int sheet) {
     if (!_commitDraft()) return;
+    // An export takes the sheet picked last, also when it shows already.
+    if (sheet == _sheet) widget.module.showsSheet(_id, _sheetId);
     if (sheet == _sheet || sheet < 0 || sheet >= _data.sheets.length) return;
     _endRename();
     _left[_sheetId] = (_selection, _scroll);
