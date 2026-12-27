@@ -2750,6 +2750,49 @@ void main() {
       }
     }
 
+    // A version of a node Noted doesn't own can only be told by its bytes, and
+    // settling a version recorded inside it changes them (R-6).
+    for (final both in [false, true]) {
+      test('(f) Keep mine against C of a foreign F(C)${both ? ', then F' : ''}, then a revert: ${both ? 'neither is' : 'only F is'} asked about', () async {
+        await start();
+        final codec = modules.codecs.codecFor('noted.note')!;
+        await withCopy(
+          shape: (c) {
+            final inner = BoxConflict.other(node: commitBox(box, codec, codec.decode(doc('C'), 1)).toRaw(), at: 5);
+            final foreign = RawJson.parse(
+              '{"id":"${box.id}","type":"file","file":"only-in-F.png","x":0,"y":0,"width":9,"height":9,"noted":{"later":1.0,"conflicts":[${inner.raw.text}]}}',
+            );
+            return c.replaceNode(box.withConflicts([inner, BoxConflict.other(node: foreign, at: 6)]));
+          },
+        );
+        await nb.checkFile(copy);
+        List<String> asked() => [
+          for (final k in diskBox(box.id).conflicts) ...[
+            k.node!.text.contains('only-in-F') ? 'F' : 'C',
+            for (final _ in k.inner) 'C in it',
+          ],
+        ];
+        expect(asked(), ['C', 'F', 'C in it']);
+        final away = nb.currentId!;
+        await nb.open(id);
+        for (final _ in [if (both) 1, 2]) {
+          nb.current!.resolveKeepMine(box.id, conflict: (nb.current!.page.node(box.id)! as BoxRecord).conflicts.first);
+          await nb.flush();
+        }
+        await nb.open(away);
+        final open = both ? <String>[] : ['F'];
+        expect(asked(), open);
+
+        revert();
+        await recheck();
+        expect(asked(), open);
+        expect(ids(), {box.id, extra.id});
+        await recheck();
+        expect(asked(), open);
+        expect(await entries(), isEmpty);
+      });
+    }
+
     test('(f) opened inside the window: editable; a box deleted there stays deleted after a revert', () async {
       await start();
       final more = noteBox('also from the copy', at: const Bounds(400, 100, 200, 40));

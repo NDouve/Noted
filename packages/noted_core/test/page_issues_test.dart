@@ -1320,6 +1320,28 @@ void main() {
         expect(between('[]'), hasLength(2));
         expect(recordsStillOpen([record(b), record(c)], recording(mine, '[${entry(b)}]'), const []), [record(b)]);
       });
+
+      test('a foreign version: the same one with and without the versions recorded inside it', () {
+        BoxConflict foreign(String noted) => BoxConflict.tryRead(
+          RawJson.parse('{"node":{"id":"a","type":"file","file":"x.png","noted":{$noted"later":1.0}},"at":5}'),
+        )!;
+        final f = foreign(''), fc = foreign('"conflicts":[${entry(c)}],');
+        final base = recording(mine, '[${entry(c)},${fc.raw.text}]');
+        // C settled: F stays, without it, and is still asked for.
+        final one = boxOf(keepMine(pageOf([base]), 'a', conflict: record(c)), 'a');
+        expect(one.conflicts, [f]);
+        expect(recordsSettledBetween(base, one, [one]), [record(c)]);
+        expect(withoutSettledRecords(base, [record(c)], page)!.toRaw(), one.toRaw());
+        // Then F, by the bytes it has now.
+        final two = boxOf(keepMine(pageOf([one]), 'a'), 'a');
+        expect(two.conflicts, isEmpty);
+        expect(recordsSettledBetween(one, two, [two]), [f]);
+        expect(withoutSettledRecords(base, [record(c), f], page)!.conflicts, isEmpty);
+        // F alone: C is not settled by it.
+        expect(withoutSettledRecords(base, [f], page)!.conflicts, [record(c)]);
+        // Other bytes are another version.
+        expect(recordsStillOpen([fc], recording(mine, '[${foreign('"more":1,').raw.text}]'), const []), isEmpty);
+      });
     });
   });
 }

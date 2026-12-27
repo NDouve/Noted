@@ -416,13 +416,26 @@ BoxConflict _withInner(BoxConflict k, List<BoxConflict> inner) {
   return BoxConflict.tryRead(RawJson.trusted(text))!;
 }
 
+// [node] without the versions it records; itself when it records none that
+// read here.
+RawJson _withoutRecords(RawJson node) {
+  final k = BoxConflict.tryRead(BoxConflict.other(node: node, at: 0).raw);
+  return k == null || k.inner.isEmpty ? node : _withInner(k, const []).node!;
+}
+
 // Whether the version [node], recorded for box [boxId], is one of [nodes]
 // (live or placed) or [records] already: the same version for a Noted box
 // ([sameBoxVersion]: `rev` and content, 0199), the same bytes for any other.
+// Neither counts the versions recorded inside it: settling one of those takes
+// it out of there and changes the bytes.
 bool _isThere(RawJson node, String boxId, Iterable<CanvasNode> nodes, Iterable<BoxConflict> records) {
   final version = readNode(node, fallbackId: boxId);
+  final bytes = version is BoxRecord ? node : _withoutRecords(node);
   bool same(CanvasNode n) =>
-      n.toRaw() == node || version is BoxRecord && n is BoxRecord && sameBoxVersion(version, n);
+      n.toRaw() == node ||
+      (version is BoxRecord
+          ? n is BoxRecord && sameBoxVersion(version, n)
+          : n is! BoxRecord && _withoutRecords(n.toRaw()) == bytes);
   return nodes.any(same) ||
       records.any((k) => k.node != null && same(readNode(k.node!, fallbackId: boxId)));
 }
