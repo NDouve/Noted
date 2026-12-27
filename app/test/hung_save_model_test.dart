@@ -28,6 +28,9 @@ const _refusals = _all
     ? [(0, 1), (0, 2), (0, 3), (0, 6), (1, 1), (1, 2), (1, 4), (2, 1), (2, 2), (2, 4), (3, 1), (3, 2), (3, 4), (4, 1), (4, 3), (5, 2), (6, 2)]
     : [(0, 6), (1, 4)];
 
+// The maintainer decides: entries with different bases are combined at a re-key.
+const _untilAmended = 'fails until 0227 is amended';
+
 typedef Script = ({Stop stop, End end, List<String> steps});
 
 // A page whose saves stop, while the user edits, undoes, leaves, moves or deletes
@@ -393,11 +396,15 @@ void main() {
     nb.current!.insertBox(box('word 99.', 9900));
     await over(nb.flush());
     final other = await over(nb.createPage());
+    final to = Directory('${w.root.path}/binder');
+    if (then.startsWith('move')) await over(nb.addBinder((to..createSync()).path));
     await over(nb.open(id));
+    final saved = live(nb.current!.page);
     store.stopAt(nb, stop);
     debugAfterMoveAside = (_) => store.pause(Stop.publish);
     nb.syncHook = (point, path) => point == 'check-start' && samePath(path, page.path) ? store.pause(Stop.read) : Future.value();
     nb.current!.insertBox(box('word 0.'));
+    final older = live(nb.current!.page);
     await forward(nb, const Duration(seconds: 6));
     for (final s in since) {
       switch (s) {
@@ -443,9 +450,12 @@ void main() {
 
     final states = <String, (String, Map<String, List<int>>)>{};
     var (work, left) = refusals;
+    // What the user has been told of a Discard: nothing yet, that it was done or refused.
+    var told = '';
     void see(String at) {
-      final d = disk();
-      states.putIfAbsent(keyOf(d), () => (at, d));
+      final d = disk(), key = keyOf(d);
+      if (told.isNotEmpty) states.remove(key);
+      states.putIfAbsent(key, () => ('$told$at', d));
     }
 
     void watch(Notebook nb) {
@@ -459,7 +469,19 @@ void main() {
       nb.syncHook = (point, _) async => see(point);
     }
 
-    if (then == 'killed') {
+    // A Discard, and what the user hears.
+    Future<void> discard(Future<void> Function() work) async {
+      try {
+        await over(work());
+        told = 'done, ';
+      } on NotebookException {
+        told = 'refused, ';
+      }
+      store.failWith = null;
+      see('then');
+    }
+
+    if (then == 'killed' || then.startsWith('move') || then.startsWith('discard kept')) {
       final now = disk();
       w.crash(nb);
       store.at = null;
@@ -468,9 +490,47 @@ void main() {
       store.returns.completeError(const FileSystemException('killed'));
       await settle(nb, const Duration(seconds: 6));
       restore(now);
-      w.onMake = watch;
-      nb = await over(start(id));
+      if (then.endsWith('swapped')) {
+        // The older one in the later slot: its place was free again when the newer was kept.
+        final [a, b] = [for (final f in w.recFiles()) f.path]..sort();
+        final bytes = File(a).readAsBytesSync();
+        File(a).writeAsBytesSync(File(b).readAsBytesSync());
+        File(b).writeAsBytesSync(bytes);
+      }
+      if (then.startsWith('moved elsewhere')) {
+        page.renameSync('${to.path}/$id.canvas');
+        w.onMake = watch;
+      } else if (then != 'killed') {
+        store.failWith = accessDenied();
+      } else {
+        w.onMake = watch;
+      }
+      nb = await over(start(then.startsWith('move') ? other : id));
       w.onMake = null;
+      if (then.startsWith('move, ') || then == 'move') {
+        await forward(nb, const Duration(seconds: 5));
+        watch(nb);
+        store.failWith = null;
+        await over(nb.moveToLocation(id, binderPath: to.path));
+      } else if (then.startsWith('discard')) {
+        for (var i = 0; !nb.trouble.canDiscardKept; i++) {
+          if (i == 60) fail('timed out waiting for Discard');
+          await forward(nb, const Duration(seconds: 5));
+        }
+        nb.cancelBackoffForTest();
+        watch(nb);
+        await discard(nb.discardKept);
+      }
+    } else if (then == 'discard') {
+      store.failWith = accessDenied();
+      store.at = null;
+      debugAfterMoveAside = null;
+      store.returns.future.ignore();
+      store.returns.completeError(const FileSystemException('the drive is gone'));
+      await forward(nb, const Duration(seconds: 1));
+      expect(nb.recoveryStoreForTest!.entriesOfPage(id), hasLength(2), reason: 'set-up');
+      watch(nb);
+      await discard(nb.discardChanges);
     } else {
       watch(nb);
       if (then.startsWith('typed')) {
@@ -501,15 +561,34 @@ void main() {
         await over(next.open(other).then<void>((_) {}, onError: (Object _) {}));
         await gone(next);
       }
-      final got = live(readPage(page.readAsStringSync()));
+      final files = [
+        for (final d in [w.pages, if (to.existsSync()) to])
+          for (final f in d.listSync().whereType<File>())
+            if (f.path.contains(id) && f.path.endsWith('.canvas')) f,
+      ];
+      final text = files.first.readAsStringSync(), got = live(readPage(text));
+      if (then.startsWith('discard') && !(at.startsWith('refused') && then == 'discard')) {
+        // Not over yet: what is still kept can be there. Never the older one alone,
+        // which has what the user undid.
+        final some = at.startsWith('done') ? [saved] : [saved, wants.last, if (since case ['word 1.']) {...saved, 'word 1.'} else if (since case ['delete']) <String>{}];
+        final why = [
+          if (!some.any((x) => x.length == got.length && x.containsAll(got))) got.containsAll(older) && older.containsAll(got) ? 'the older alone' : 'is $got',
+          if (text.contains('"conflicts"')) 'a version nobody made',
+          if (edits(next) > 0) '${edits(next)} still kept',
+          if (files.length != 1) 'a copy',
+        ];
+        if (why.isNotEmpty) bad.add('killed at $at with ${d.keys.where((p) => p.endsWith('.entry')).length} kept: ${why.join(', ')}');
+        w.crash(next);
+        continue;
+      }
       // Killed while more is typed: what had been kept by then.
       final want = at == 'the end' ? wants.last : wants.firstWhere((x) => x.length == got.length && x.containsAll(got), orElse: () => wants.last);
       final why = [
         if (want.difference(got).isNotEmpty) 'missing ${want.difference(got)}',
         if (got.difference(want).isNotEmpty) 'came back ${got.difference(want)}',
-        if (page.readAsStringSync().contains('"conflicts"')) 'a version nobody made',
+        if (text.contains('"conflicts"')) 'a version nobody made',
         if (edits(next) > 0) '${edits(next)} still kept',
-        if (w.pages.listSync().where((f) => f.path.contains(id) && f.path.endsWith('.canvas')).length != 1) 'a copy',
+        if (files.length != 1) 'a copy',
       ];
       if (why.isNotEmpty) bad.add('killed at $at with ${d.keys.where((p) => p.endsWith('.entry')).length} kept: ${why.join(', ')}');
       w.crash(next);
@@ -542,6 +621,35 @@ void main() {
         expect(states, greaterThan(20), reason: 'set-up');
         expect(wrong, isEmpty);
       }), timeout: const Timeout(Duration(minutes: 9)));
+    }
+  }
+
+  // The user discards the changes or moves the page, or another device has moved it.
+  for (final then in ['discard', 'discard kept', 'discard kept, swapped', 'move', 'move, swapped', 'moved elsewhere', 'moved elsewhere, swapped']) {
+    for (final refused in ['both', 'delete', 'mark-landed']) {
+      if (then.startsWith('discard') && refused == 'mark-landed') continue; // it marks nothing
+      void run(String name, List<List<String>> edits, {String? skip}) => test('two entries$name, then $then, $refused refused, and an end at any step', () => clock.run(() async {
+        final wrong = <String>[];
+        for (final since in edits) {
+          for (final refusals in [(0, 0), (1, 1), if (_all) (0, 1), ..._refusals]) {
+            final r = await killedAnywhere(Stop.write, since, then, refused, refusals);
+            for (final b in r.bad) {
+              wrong.add('$since, refused $refusals: $b');
+            }
+            await clock.run(w.dispose);
+            w = TroubleWorld();
+            await w.init();
+            store = StopStore(w.pages);
+            w.stores[w.pages.path] = store;
+          }
+        }
+        expect(wrong, isEmpty);
+      }), timeout: const Timeout(Duration(minutes: 9)), skip: skip);
+
+      // The two are combined into one over the page of the older, which no file holds.
+      final apart = then.startsWith('moved elsewhere');
+      run('', [['undo'], if (!apart) ['delete'], if (_all || apart) ['undo', 'delete', 'word 1.'], if (!apart) ['word 1.']]);
+      if (apart) run(' of which the older has an edit that stays', [['delete'], ['word 1.']], skip: _untilAmended);
     }
   }
 
