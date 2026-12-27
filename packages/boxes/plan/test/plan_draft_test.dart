@@ -244,6 +244,9 @@ Future<PlanWorld> _typed(WidgetTester t, _Field field, {String? text}) async {
 
 Future<void> _type(PlanWorld w, _Field field, {String? text}) async {
   final t = w.t;
+  for (final data in [_plan, _after(_plan, field.clash), _after(_plan, field.gone)]) {
+    expect(field.has(data), isFalse, reason: 'only typing gives the plan this');
+  }
   await w.pump(window: const Size(1200, 1600));
   await w.enter();
   w.plan.select(field.select);
@@ -397,11 +400,6 @@ BoxRecord _unwritable(BoxRecord old, {required bool isNewer}) => isNewer
 void main() {
   for (final field in _fields) {
     group('${field.name}, typed and not submitted:', () {
-      test('the changes are what the cases need', () {
-        expect(field.has(_plan), isFalse);
-        expect(field.has(_after(_plan, field.clash)), isFalse);
-        expect(field.has(_after(_plan, field.gone)), isFalse);
-      });
 
       if (field.isNumber) return _numberCases(field);
 
