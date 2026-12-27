@@ -130,13 +130,13 @@ void main() {
     await holds(['typed 9', 'old']);
   });
 
-  test('put back twice: both texts are kept', () async {
+  test('put back twice: the newer text stays each time', () async {
     final old = await save('old');
     await save('new');
     await arrives(old);
     await nb.flush();
     await arrives(old);
-    await holds(['old', 'new']);
+    await holds(['new', 'old']);
   });
 
   test('the newer file comes back after it: no conflict is left (guard)', () async {
