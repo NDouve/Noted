@@ -1033,7 +1033,8 @@ Future<String?> _putBack(File aside, String target, void Function()? hook) async
 /// ([definitelyRefused]) with nothing at the target, and whose original was put
 /// back there: the new file was never there. Any other failure of a replace, one
 /// that left the original under its set-aside name included, does not say whether
-/// the new file is or was at the target.
+/// the new file is or was at the target. A new page's file refused the same way,
+/// with nothing at its path, throws it too (`PageStore.saveNewText`).
 class PublishNotInstalled extends FileSystemException {
   const PublishNotInstalled(super.message, super.path, super.osError);
 }

@@ -6633,6 +6633,58 @@ void main() {
       });
     }
 
+    // The page came with a conflict in another box that the app hasn't heard of:
+    // a write taken in after its error says so in the page list, as a save would.
+    test('closed page: an append that lands and then fails, on a page synced in with a conflict: the page is listed as conflicted', () async {
+      final store = _SyncingStore(pages);
+      final t = await page(true, store: store);
+      final disk = readPage(fileOf(t.a).readAsStringSync());
+      fileOf(t.a).writeAsStringSync(
+        writePage(disk.insertNode(box('bc', text: 'mine').withConflict(BoxConflict.other(node: box('bc', text: 'theirs').toRaw(), at: 5)))),
+      );
+      expect(t.nb.hasConflict(t.a), isFalse);
+      store.afterWrite = () async => throw const FileSystemException('late error');
+      expectWritten(await append(t.nb, t.code), duplicate: false);
+      expect(store.afterWrite == null, isTrue);
+      expect(t.nb.hasConflict(t.a), isTrue);
+    });
+
+    test('closed page: an append without a revision whose every publish try meets a sharing violation: void, and sent again after another append it lands', () async {
+      final t = await page(true);
+      final bytes = fileOf(t.a).readAsBytesSync();
+      var refused = 0;
+      void restore() {
+        debugPublishAsAndroid = null;
+        nonLinkPublisher = null;
+        debugSharingAsWindows = null;
+        debugSharingRetryDelays = null;
+      }
+
+      addTearDown(restore);
+      debugSharingAsWindows = true;
+      debugSharingRetryDelays = const [Duration.zero, Duration.zero];
+      debugPublishAsAndroid = true;
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+        hook?.call();
+        if (to.endsWith('${t.a}.canvas') && File(from).readAsStringSync().contains('wombat')) {
+          refused++;
+          throw FileSystemException('held', to, const OSError('', 32));
+        }
+        if (File(to).existsSync()) return false;
+        File(from).renameSync(to);
+        return true;
+      };
+      final r = await append(t.nb, t.code, id: 'e1');
+      restore();
+      expect(refused, 3, reason: 'every try of the publish was refused');
+      expect((r as AiLinkError).message, AiLinkCode.saveFailed.defaultMessage);
+      expect(fileOf(t.a).readAsBytesSync(), bytes);
+      expect(states(), ['started', 'void']);
+      expectWritten(await append(t.nb, t.code, id: 'e2', content: 'another entry'), duplicate: false);
+      expectWritten(await append(t.nb, t.code, id: 'e1'), duplicate: false);
+      expect(copies(savedText(t.a)), 1);
+    });
+
     // Every try of the publish refused by the system with a sharing violation and
     // the original put back: nothing was installed, so the try is void.
     for (final closed in [true, false]) {
