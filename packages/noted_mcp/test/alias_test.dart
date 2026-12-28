@@ -574,10 +574,30 @@ void main() {
     });
   });
 
-  test('the server is 0.15.0', () async {
+  test('the instructions and the descriptions say what a call without a code reads, choose_alias and project_key', () async {
+    final s = await connect();
+    final instructions = lastInit.instructions!;
+    expect(instructions, contains('binders the user chose in Noted'));
+    expect(instructions, contains('never Guarded ones'));
+    expect(instructions, contains('choose_alias'));
+    expect(instructions, contains('"project_key"'));
+    final tools = {for (final t in (await s.listTools(ListToolsRequest())).tools) t.name: t};
+    for (final name in ['list_pages', 'read_page', 'read_box', 'search', 'list_binder']) {
+      expect(tools[name]!.description, contains('the user chose in Noted'), reason: name);
+      expect(tools[name]!.description, contains('Guarded'), reason: name);
+    }
+    expect(tools['write_box']!.description, contains('choose_alias'));
+    for (final t in tools.values) {
+      final properties = t.inputSchema.properties!;
+      expect((properties['project_key']! as Map)['description'], contains('a binder the user bound to that project'));
+      expect((properties['code_alias']! as Map)['description'], contains('choose_alias'));
+    }
+  });
+
+  test('the server is 0.16.0', () async {
     await connect();
     final init = lastInit;
-    expect(init.serverInfo.version, '0.15.0');
+    expect(init.serverInfo.version, '0.16.0');
   });
 
   test('the link client sends a request for Writer codes only to an app that lists alias1', () async {

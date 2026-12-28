@@ -44,10 +44,12 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.15.0'),
+         implementation: Implementation(name: 'noted', version: '0.16.0'),
          instructions:
-             'Access to the user\'s Noted pages. Without a code you see only '
-             'pages the user set to Open, and boxes only by their id. If the '
+             'Access to the user\'s Noted pages. Without a code you see '
+             'the pages the user set to Open and the pages of the binders the '
+             'user chose in Noted for the AI apps on this computer, never '
+             'Guarded ones, and boxes only by their id. If the '
              'user saved a code in Noted under a name, pass that name as '
              '"code_alias" on every call: a page or binder code also lets you '
              'read the Privileged pages it covers, and a box code lets you '
@@ -55,6 +57,13 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
              'code in the chat: the user saves it in Noted, in the dialog '
              'that shows it ("Save for a local AI as..."), and gives you only '
              'the name. A code the user pasted by hand still works as "code". '
+             'In a chosen binder a call that needs a code finds the saved one '
+             'by itself; when several fit, nothing is done and the answer is '
+             'choose_alias with their names: call again with the right one as '
+             '"code_alias". A binder can be bound to a project: if your '
+             'project instructions give a project key, pass it as '
+             '"project_key" on every call; without it such a binder is missing '
+             'or read-only. Never ask the user for it. '
              'Start with list_pages or search, then read_page. While Noted '
              'runs it checks codes; while it is closed the server checks them '
              'against the saved codes, and the user must have approved the '
@@ -193,15 +202,22 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         : toolbox.proposeMerge(code: code, requestId: _arg(r, 'request_id'), content: content);
   }
 
-  /// The argument of every tool, here and of a remote connection's.
+  /// The argument of every tool of a remote connection.
   static final Schema projectKeyProperty = Schema.string(
     description: 'The Noted project key, only if your project instructions give one. Never ask the user for it.',
+  );
+
+  static final Schema _projectKey = Schema.string(
+    description:
+        'The Noted project key, only if your project instructions give one: it opens a binder the user bound to that '
+        'project. Pass it on every call. Never ask the user for it.',
   );
 
   static final Schema _aliasProperty = Schema.string(
     description:
         'The name the user saved a code under in Noted. Pass it on every call '
-        'you were given one for. Never ask the user for a code in the chat.',
+        'you were given one for, or one of the names a choose_alias answer lists. '
+        'Never ask the user for a code in the chat.',
   );
 
   static final Schema _codeProperty = Schema.string(
@@ -215,9 +231,9 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     description:
         'Lists the Noted pages you may see, as JSON: id, title, parent page id, '
         'access (open or privileged) and folder or binder. Without a code_alias that '
-        'is the Open pages; with the alias of a page or '
+        'is the Open pages and those of the binders the user chose in Noted, never Guarded ones; with the alias of a page or '
         'binder code, also the pages it covers. A box code does not list pages.',
-    inputSchema: Schema.object(properties: {'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': projectKeyProperty}),
+    inputSchema: Schema.object(properties: {'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': _projectKey}),
     annotations: ToolAnnotations(readOnlyHint: true),
   );
 
@@ -243,12 +259,13 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'name], each with its size. A flow box is an outline of its items, statuses and links, '
         'then its data as JSON. Code, text file, plan, map and sheet boxes are fenced text. '
         'AI boxes are markdown too, and what an AI wrote is marked '
-        '<ai-written>. Pass the alias of the code the user saved for a Privileged page '
-        'or its binder. You see boxes only by their id.',
+        '<ai-written>. Without a code_alias it reads an Open page or a page of a binder the user chose in Noted; '
+        'for another Privileged page pass the alias of the code the user saved for it '
+        'or its binder. A Guarded page is never read. You see boxes only by their id.',
     inputSchema: Schema.object(
       properties: {
         ...pageArguments,
-        'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': projectKeyProperty,
+        'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': _projectKey,
       },
       required: ['page_id'],
     ),
@@ -262,7 +279,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'lists the ranges it left out, and range reads one of them; a formula follows its value in ⟦ ⟧. With the alias of a box code the '
         'user saved (a Reader or Writer code) this reads that AI box and '
         'tells you nothing about its page. Without a code_alias it reads a box on '
-        'an Open page.',
+        'an Open page or on a page of a binder the user chose in Noted, never on a Guarded one.',
     inputSchema: Schema.object(
       properties: {
         ...boxArguments,
@@ -270,7 +287,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
           description: 'The page the box is on (box ids are only unique per page). Optional; a box code ignores it.',
         ),
         ...rangeArguments,
-        'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': projectKeyProperty,
+        'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': _projectKey,
       },
       required: ['box_id'],
     ),
@@ -285,10 +302,11 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         '${NotedTools.searchLimitText} '
         'Returns JSON with page ids and a snippet of each match, and '
         'in a code, text file, sheet, plan or map box where it is (a sheet\'s cell or '
-        'row can be given to read_box as range). A line in matches that says something was not searched is not a match. It looks only at the pages you can read: the Open ones, and with a page '
+        'row can be given to read_box as range). A line in matches that says something was not searched is not a match. It looks only at the pages you can read: the Open ones, those of the '
+        'binders the user chose in Noted (never Guarded ones), and with a page '
         'or binder code the pages it covers.',
     inputSchema: Schema.object(
-      properties: {...searchArguments, 'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': projectKeyProperty},
+      properties: {...searchArguments, 'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': _projectKey},
       required: ['query'],
     ),
     annotations: ToolAnnotations(readOnlyHint: true),
@@ -298,7 +316,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     name: 'write_box',
     description:
         'Writes markdown to an AI box with the alias of its Writer code '
-        '(code_alias). While Noted runs it decides (the user may have to allow this '
+        '(code_alias). In a binder the user chose in Noted it may be left out: the saved code that fits is used, and '
+        'when several fit nothing is written and the answer is choose_alias with their names. While Noted runs it decides (the user may have to allow this '
         'code or each write); while Noted is closed the write goes through '
         'only if the user allowed closed-app writes for the box. The user '
         'sets what a Writer code may do per box (its Writer permission): '
@@ -329,7 +348,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       properties: {
         'box_id': Schema.string(description: 'The id of the AI box.'),
         'code_alias': _aliasProperty,
-        'code': _codeProperty, 'project_key': projectKeyProperty,
+        'code': _codeProperty, 'project_key': _projectKey,
         'content': Schema.string(description: 'The markdown to write.'),
         'mode': Schema.string(
           description:
@@ -371,7 +390,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     inputSchema: Schema.object(
       properties: {
         'code_alias': _aliasProperty,
-        'code': _codeProperty, 'project_key': projectKeyProperty,
+        'code': _codeProperty, 'project_key': _projectKey,
       },
     ),
     annotations: ToolAnnotations(readOnlyHint: true),
@@ -391,7 +410,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     inputSchema: Schema.object(
       properties: {
         'code_alias': _aliasProperty,
-        'code': _codeProperty, 'project_key': projectKeyProperty,
+        'code': _codeProperty, 'project_key': _projectKey,
         'request_id': Schema.string(description: 'The request id from merge_requests.'),
         'content': Schema.string(description: 'The merged box content, as markdown.'),
       },
@@ -426,7 +445,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       Tool(
         name: name,
         description: description,
-        inputSchema: Schema.object(properties: {'code_alias': _aliasProperty, 'code': _stewardCode, ...props, 'project_key': projectKeyProperty}, required: required),
+        inputSchema: Schema.object(properties: {'code_alias': _aliasProperty, 'code': _stewardCode, ...props, 'project_key': _projectKey}, required: required),
         annotations: ToolAnnotations(readOnlyHint: read, destructiveHint: false),
       );
 
@@ -442,7 +461,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       [],
       read: true,
     ),
-    _stewardTool('list_binder', 'The pages of the binder this steward reaches, with titles, parents and order.', {}, [], read: true),
+    _stewardTool('list_binder', 'The pages of the binder this steward reaches, with titles, parents and order. '
+        'Without a code_alias: those of the binders the user chose in Noted, never Guarded ones.', {}, [], read: true),
     _stewardTool(
       'read_inbox',
       "This steward's inbox entries (its own, and those the user addressed to it).",
@@ -613,7 +633,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'binder (by id), your role (reader or writer) and when it expires. '
         'Needs Noted running.',
     inputSchema: Schema.object(
-      properties: {'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': projectKeyProperty},
+      properties: {'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': _projectKey},
     ),
     annotations: ToolAnnotations(readOnlyHint: true),
   );
