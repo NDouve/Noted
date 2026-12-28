@@ -259,14 +259,15 @@ edit, which removes grants.
 |---|---|
 | `owner` | The box's owner: the binder's steward that made it (`steward`, its `steward.id`; absent in boxes older builds made) and the code that made it (`code`). A reader owns the box when its steward holds `code` (live or revoked, bound to the binder) or is `steward`, so rotating the code keeps ownership; the file is never rewritten for that. A box whose owner no steward resolves to is an orphan: the steward's settings offer to assign it (one box, a page or the binder), which writes the new owner and Organize. Absent means the user. |
 | `access` | An AI box's codes (the key's hash only), tombstones and Writer settings. A code grants only in the record whose box id is `box` on the page whose id is `page`; any other copy holds it inert, and so does a sealed box (4.1), whose `owner` and `steward` levels grant nothing either. Tombstones are never dropped. |
-| `steward` | The box's steward settings: each Organize code's level, and the steward's (`access`: keys are code ids or the steward id; values `read`, `write` or `organize`; the lowest entry among the steward's keys applies; with none, the owner has organize and anyone else read), the legacy `autoCommit` list (each code in it is `write` until `access` names it; setting a level removes it) and, for a note box, the hash of the document as its owning code last wrote it (`text`). `replaceOthers` maps a steward id to `true` where the user lets that steward replace text it didn't write in this note box; anything else is off, and it counts only with `write` or `organize`. Additive: a Noted that doesn't know it keeps it and refuses the replace. |
+| `steward` | The box's steward settings: each Organize code's level, and the steward's (`access`: keys are code ids or the steward id; values `read`, `write` or `organize`; the lowest entry among the steward's keys applies; with none, the owner has organize and anyone else read), the legacy `autoCommit` list (each code in it is `write` until `access` names it; setting a level removes it) and, for a note box, the hash of the document as its owning code last wrote it (`text`; it counts only for the steward that owns the box, and goes when the box is given to another steward). `replaceOthers` maps a steward id to `true` where the user lets that steward replace text it didn't write in this note box; anything else is off, and it counts only with `write` or `organize`. Additive: a Noted that doesn't know it keeps it and refuses the replace. |
 
 Unknown keys are kept. Merges never conflict over `settings`: codes and
 tombstones merge as sets (a removal or revocation from either side wins), and
 a scalar both sides changed takes the restrictive value, and so does a
 steward level both sides changed (an absent entry counts as read). For each
 steward in `replaceOthers` the side that switched it wins; both changed, or no
-common version: off. A copy of
+common version: off. Settling a conflicted box keeps off what any of its
+versions switched off. A copy of
 a box (keep both, a template) loses its codes, owner, levels, `autoCommit` and `replaceOthers`
 and keeps its tombstones. Approval, the activity log, last use and the steward
 levels confirmed on this machine (`stewardApprovals[].levelsConfirmed`:
