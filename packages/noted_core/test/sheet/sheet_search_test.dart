@@ -17,7 +17,7 @@ List<String> find(SheetSearchTexts texts, String words) {
     final cells = row.cells.where((cell) => query.matchesFolded(foldString(cell.text)));
     if (cells.isNotEmpty) {
       places.addAll(cells.map((cell) => cell.place));
-    } else if (query.matchesFolded(foldString(row.text))) {
+    } else if (query.matchesFolded(foldString([for (final cell in row.cells) cell.text].join('\n')))) {
       places.add(row.place);
     }
   }
