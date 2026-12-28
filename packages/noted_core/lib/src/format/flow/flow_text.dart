@@ -143,7 +143,11 @@ List<String>? flowRoadmapLines(FlowData data) {
 /// indented lines; `Links:`; then any unknown top-level keys except
 /// `settings` (the host's, never shown). Each content
 /// character appears once, plus bounded framing per item and per link.
-String flowSnapshot(FlowData data) {
+String flowSnapshot(FlowData data) => _snapshot(data);
+
+// [flowSnapshot], with [sentences] the links of a known kind as an AI reads
+// them (`B depends on A`). What is saved and exported keeps the arrows.
+String _snapshot(FlowData data, {bool sentences = false}) {
   final b = StringBuffer(flowSummaryLine(data));
   final roadmap = flowRoadmapLines(data);
   if (roadmap != null) b.write('\nRoadmap:\n${roadmap.join('\n')}');
@@ -224,7 +228,16 @@ String flowSnapshot(FlowData data) {
         return shown[t]! > 1 ? '$t #${place[i.id]}' : t;
       }
 
-      b.write('\n- ${end(l.from)} → ${end(l.to)} (${flowOneLine(_kindText(l))})');
+      final from = end(l.from), to = end(l.to);
+      final sentence = !sentences
+          ? null
+          : switch (l.linkKind) {
+              FlowLinkKind.depends => '$to depends on $from',
+              // A reports link goes from the subordinate to the manager.
+              FlowLinkKind.leads || FlowLinkKind.reports => '$from ${_kindText(l)} $to',
+              _ => null,
+            };
+      b.write('\n- ${sentence ?? '$from → $to (${flowOneLine(_kindText(l))})'}');
       if (l.label != null) b.write(' · ${flowOneLine(l.label!)}');
       if (violated.contains(l.id)) b.write(' · violated');
       b.write(_unknown(l));
@@ -255,8 +268,9 @@ String _filterLinks(String text, String? Function(String href)? linkTarget, bool
       .replaceAllMapped(anyCase ? _bareNotedAnyCase : _bareNoted, (m) => linkTarget(m.group(0)!) ?? '');
 }
 
-/// What an AI reads of a flow box: the snapshot, then the canonical data in a
-/// fenced `json` block, both without `settings`. The fence is one backtick longer than the longest run
+/// What an AI reads of a flow box: the snapshot, with its links as sentences,
+/// then the canonical data in a fenced `json` block, both without `settings`.
+/// The fence is one backtick longer than the longest run
 /// of backticks in the data, and at least three. Links in notes go through
 /// [linkTarget] in both parts (the MCP server's filter; none in the app). With
 /// [anyCase] a bare address goes through it whatever the case of its scheme, as
@@ -298,7 +312,7 @@ String flowAiText(
     if (m.group(0)!.length > longest) longest = m.group(0)!.length;
   }
   final fence = '`' * (longest + 1 < 3 ? 3 : longest + 1);
-  var snapshot = flowSnapshot(shown);
+  var snapshot = _snapshot(shown, sentences: true);
   // Always says how the Flowchart is placed, even for a box with no stored key.
   if (!shown.top.containsKey('layout') && !shown.top.containsKey('direction')) snapshot += '\n${flowLayoutLine(shown)}';
   // Whether an exit line is confirmed is worked out from the saved data: the

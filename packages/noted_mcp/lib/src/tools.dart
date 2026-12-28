@@ -461,7 +461,8 @@ final class NotedTools {
   }
 
   /// The content of box [n] as text for AI: a note as markdown, a drawing
-  /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`, a
+  /// as `[drawing]`, an image as `[image: alt]` and a file as `[file: name]`,
+  /// each with its size ([_imageText], [_fileText]), a
   /// flow as its snapshot and canonical data (`flowAiText`), a code block as a
   /// fenced block (`codeBlockAiText`), a text file as its name and fenced text
   /// (`textFileAiText`), a plan or a map as its stored snapshot, fenced (`snapshotAiText`), a
@@ -493,12 +494,9 @@ final class NotedTools {
       case aiBoxTypeId:
         return noteToMarkdown(data, markAi: true, linkTarget: _linkTarget);
       case 'noted.image':
-        final alt = data is Map && data['alt'] is String ? (data['alt']! as String).trim() : '';
-        return '[image: $alt]';
+        return _imageText(data);
       case 'noted.file':
-        final file = data is Map ? data['file'] : null;
-        final name = file is Map && file['name'] is String ? file['name']! as String : '';
-        return '[file: $name]';
+        return _fileText(data);
       case 'noted.flow':
         return _flowText(data, ai: true, page: page, boxId: box.id);
       case 'noted.code':
@@ -508,6 +506,30 @@ final class NotedTools {
     }
     return '[unsupported box]';
   }
+
+  // An image box for AI: its description and its size in pixels, from the saved
+  // data only. A size that isn't a positive whole number is left out.
+  String _imageText(Object? data) {
+    if (data is! Map || data['image'] is! Map) return '[image, empty]';
+    final alt = _mediaName(_string(data['alt']).trim(), maxRunes: null);
+    final (width, height) = (data['width'], data['height']);
+    final size = width is int && width > 0 && height is int && height > 0 ? ' ($width × $height px)' : '';
+    return '${alt.isEmpty ? '[image, no description]' : '[image: $alt]'}$size';
+  }
+
+  // A file box for AI: its name and size. The file isn't looked for.
+  String _fileText(Object? data) {
+    final file = data is Map ? data['file'] : null;
+    if (file is! Map) return '[file, empty]';
+    final size = file['size'];
+    return '[file: ${_mediaName(_string(file['name']))}]${size is int && size > 0 ? ' (${formatByteSize(size)})' : ''}';
+  }
+
+  // A description or file name: hidden addresses cut, then one line, as a text
+  // file's name.
+  String _mediaName(String s, {int? maxRunes = 255}) => aiNameText(_withoutHiddenAddresses(s), maxRunes: maxRunes).trim();
+
+  static String _string(Object? v) => v is String ? v : '';
 
   // A Sheet box's cells, or those of [range]. Data over [sheetReadMaxLength]
   // isn't decoded. Only a refused range is an error.
@@ -635,11 +657,22 @@ final class NotedTools {
   static final RegExp _notedScheme = RegExp('noted:', caseSensitive: false);
   static final RegExp _bareLink = RegExp(r'noted:[^\s)\]]+', caseSensitive: false);
 
-  // What search matches in box [n]: a flow's snapshot, any other box's text.
-  // A text file's name is searched as it is, not as escaped for Markdown.
+  // What search matches in box [n]: a flow's snapshot, an image's description
+  // and a file's name alone, any other box's text. A text file's name is
+  // searched as it is, not as escaped for Markdown.
   String _searchText(CanvasNode n) {
     final type = boxType(n);
     if (type == 'flow') return _flowText(_decodeSafe(n as BoxRecord), ai: false);
+    // Not [boxText]'s words and sizes, which a search would then match.
+    if (type == 'image') {
+      final data = _decodeSafe(n as BoxRecord);
+      return '[image: ${data is Map ? _string(data['alt']).trim() : ''}]';
+    }
+    if (type == 'file') {
+      final data = _decodeSafe(n as BoxRecord);
+      final file = data is Map ? data['file'] : null;
+      return '[file: ${file is Map ? _string(file['name']) : ''}]';
+    }
     if (n is BoxRecord && n.typeId == 'noted.textfile' && type == boxReadOnlyNames[n.typeId]) {
       return textFileAiText(
             _decodeSafe(n),

@@ -84,7 +84,7 @@ void main() {
     expect(out.text, contains('**flow** · box `flow1`'));
     expect(out.text, contains('2 items: 1 not started, 1 in progress'));
     expect(out.text, contains('- [In progress] Design review · owner Sam · 2026-12-01 → 2026-12-05'));
-    expect(out.text, contains('Links:\n- Design review → Build (depends on)'));
+    expect(out.text, contains('Links:\n- Build depends on Design review'));
     expect(out.text, contains('```json'));
     final json = RegExp(r'```json\n([\s\S]*?)\n```').firstMatch(out.text)!.group(1)!;
     expect((jsonDecode(json) as Map<String, Object?>)['items'], hasLength(2));
@@ -96,6 +96,35 @@ void main() {
     expect(text, isNot(contains(Ids.hidden)));
     expect(text, contains('See diary and'));
     expect(text, contains(Ids.public));
+  });
+
+  test('read_page and read_box say each link as a sentence; a label link and an unknown kind keep the arrow', () async {
+    final flow = {
+      'items': [
+        {'id': 'a', 'title': 'Strip out', 'start': '2026-12-01', 'end': '2026-12-05', 'order': 'a'},
+        {'id': 'b', 'title': 'Rewiring', 'start': '2026-12-03', 'order': 'b'},
+      ],
+      'links': [
+        for (final (id, kind) in [('l1', 'depends'), ('l2', 'leads'), ('l3', 'reports'), ('l4', 'label'), ('l5', 'blocks'), ('l6', null)])
+          {'id': id, 'from': 'a', 'to': 'b', 'kind': ?kind, if (id == 'l1') 'label': 'cables', if (id == 'l1') 'x': 1},
+      ],
+    };
+    final p = page(_flowPage, 'Flow page', ai: 'open', nodes: [flowBox('flow1', flow, 1)]);
+    File('${data.path}/pages/$_flowPage.canvas').writeAsStringSync(writePage(p));
+    final tools = NotedTools(await NotedLibrary.load(data));
+    for (final text in [tools.readBox('flow1').text, tools.readPage(_flowPage).text]) {
+      final at = text.indexOf('Links:\n');
+      final lines = text.substring(at).split('\n').skip(1).take(6).toList();
+      expect(lines[0], allOf(startsWith('- Rewiring depends on Strip out · cables · violated'), contains('x')));
+      expect(lines[1], '- Strip out leads to Rewiring');
+      expect(lines[2], '- Strip out reports to Rewiring');
+      expect(lines[3], '- Strip out → Rewiring (label)');
+      expect(lines[4], startsWith('- Strip out → Rewiring (blocks)'));
+      expect(lines[5], startsWith('- Strip out → Rewiring (no kind)'));
+    }
+    // Search keeps the saved text.
+    expect(tools.search('"Strip out → Rewiring (leads to)"').text, contains(_flowPage));
+    expect(tools.search('"Strip out leads to"').text, isNot(contains(_flowPage)));
   });
 
   test('a note of 256 Ki "[" is read in linear work', () async {

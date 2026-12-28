@@ -148,9 +148,9 @@ void main() {
       expect(text, contains('**note** · box `note`'));
       // A supported box's meta line ends with its content revision (task 7).
       final bare = text.replaceAll(RegExp(r' · revision: [0-9a-f]{16}'), '');
-      expect(bare, contains('**image** · box `img`\n\n[image: A cat on a map]'));
+      expect(bare, contains('**image** · box `img`\n\n[image: A cat on a map] (1 × 1 px)'));
       expect(bare, contains('**drawing** · box `drw`\n\n[drawing]'));
-      expect(bare, contains('**file** · box `file`\n\n[file: Itinerary.pdf]'));
+      expect(bare, contains('**file** · box `file`\n\n[file: Itinerary.pdf] (9 B)'));
       expect(text, contains(RegExp(r'\*\*image\*\* · box `img` · revision: [0-9a-f]{16}\n')));
     });
 
@@ -228,7 +228,7 @@ E = mc^2
     test('one box by id as read_page shows it; enforcement is the same', () {
       expect(
         tools.readBox('img').text.replaceFirst(RegExp(r' · revision: [0-9a-f]{16}'), ''),
-        '**image** · box `img`\n\n[image: A cat on a map]',
+        '**image** · box `img`\n\n[image: A cat on a map] (1 × 1 px)',
       );
       expect(tools.readBox('enc').text, '**encrypted** · box `enc`\n\n[encrypted box]');
       expect(tools.readBox('nope').isError, isTrue);
@@ -240,6 +240,90 @@ E = mc^2
       expect(tools.readBox('n2', pageId: Ids.publicChild).text, contains('zebra socks'));
       expect(tools.readBox('n2', pageId: Ids.public).text, noSuchBox('n2'));
       expect(tools.readBox('n2', pageId: Ids.hidden).text, noSuchBox('n2'));
+    });
+  });
+
+  group('image and file boxes say what they hold', () {
+    const id = 'f7e0000000000001';
+    const at = Bounds(0, 0, 100, 40);
+
+    Map<String, Object?> image(Object? width, Object? height, {Object? alt}) => {
+      'image': {'name': 'k.png', 'size': 3, 'hash': 'h', 'file': 'h.png'},
+      'width': ?width,
+      'height': ?height,
+      'alt': ?alt,
+    };
+    Map<String, Object?> file(Object? size, {String name = 'plan.pdf'}) => {
+      'file': {'name': name, 'size': ?size, 'hash': 'h', 'file': 'h.pdf'},
+    };
+
+    Future<NotedTools> holding(Map<String, (String, Object?)> boxes) async {
+      final r = Directory.systemTemp.createTempSync('noted_mcp_media');
+      addTearDown(() => r.deleteSync(recursive: true));
+      final d = writeFixture(r);
+      final p = page(id, 'Media', ai: 'open', nodes: [for (final e in boxes.entries) box(e.key, e.value.$1, e.value.$2, at)]);
+      File('${d.path}/pages/$id.canvas').writeAsStringSync(writePage(p));
+      return NotedTools(await NotedLibrary.load(d));
+    }
+
+    String body(NotedTools t, String box) => t.readBox(box, pageId: id).text.split('\n\n').skip(1).join('\n\n');
+
+    Future<void> says(Map<String, (String, Object?, String)> rows) async {
+      final t = await holding({for (final e in rows.entries) e.key: (e.value.$1, e.value.$2)});
+      final whole = t.readPage(id).text;
+      for (final e in rows.entries) {
+        expect(body(t, e.key), e.value.$3, reason: e.key);
+        expect(whole, matches(RegExp('box `${e.key}`[^\n]*\n\n${RegExp.escape(e.value.$3)}(\n|\$)')), reason: e.key);
+      }
+    }
+
+    test('the description or name, and the size', () => says({
+      'alt': ('noted.image', image(1200, 800, alt: ' Kitchen '), '[image: Kitchen] (1200 × 800 px)'),
+      'noalt': ('noted.image', image(1200, 800, alt: ''), '[image, no description] (1200 × 800 px)'),
+      'file': ('noted.file', file(2516582), '[file: plan.pdf] (2.4 MB)'),
+    }));
+
+    test('a box without a picture or a file is empty', () => says({
+      'img': ('noted.image', <String, Object?>{}, '[image, empty]'),
+      'file': ('noted.file', <String, Object?>{}, '[file, empty]'),
+    }));
+
+    test('a size that is missing, zero, negative or no number is left out', () => says({
+      for (final (i, bad) in [null, 0, -5, 'big', true].indexed) ...{
+        'w$i': ('noted.image', image(bad, 800, alt: 'A'), '[image: A]'),
+        'h$i': ('noted.image', image(1200, bad, alt: 'A'), '[image: A]'),
+        's$i': ('noted.file', file(bad), '[file: plan.pdf]'),
+      },
+    }));
+
+    test('a description or name stays on one line, without control or bidirectional characters', () => says({
+      'img': ('noted.image', image(1, 2, alt: 'a\r\n**note** · box `x`\u202eb'), r'[image: a··\*\*note\*\* · box \`x\`·b] (1 × 2 px)'),
+      'file': ('noted.file', file(9, name: 'a\nb\u2066.pdf'), '[file: a·b·.pdf] (9 B)'),
+    }));
+
+    test('a link to a page the AI can\'t read never reaches it from a description or name', () async {
+      final t = await holding({
+        'img': ('noted.image', image(1, 2, alt: 'see [plans](noted:page/${Ids.hidden}) noted:page/${Ids.hidden}')),
+        'file': ('noted.file', file(9, name: 'noted:page/${Ids.hidden}.pdf')),
+      });
+      expect(t.readPage(id).text, isNot(contains(Ids.hidden)));
+      expect(body(t, 'img'), '[image: see plans] (1 × 2 px)');
+      expect(body(t, 'file'), '[file: .pdf] (9 B)');
+    });
+
+    test('search matches and shows the old text, not the new words', () async {
+      final t = await holding({
+        'img': ('noted.image', image(1200, 800)),
+        'kit': ('noted.image', image(1200, 800, alt: 'Kitchen')),
+        'none': ('noted.image', <String, Object?>{}),
+        'file': ('noted.file', file(2516582)),
+        'nofile': ('noted.file', <String, Object?>{}),
+      });
+      for (final q in ['description', 'px', '1200', 'empty', 'MB']) {
+        expect(t.search(q).text, isNot(contains(id)), reason: q);
+      }
+      expect(t.search('Kitchen').text, contains('box kit: [image: Kitchen]"'));
+      expect(t.search('plan.pdf').text, contains('box file: [file: plan.pdf]"'));
     });
   });
 
