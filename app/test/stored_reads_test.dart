@@ -37,6 +37,7 @@ const String _pullPrivate = "the in-app pull's private folder (nothing evicts th
 const String _mcp = 'the MCP server: guarded just before (0190)';
 const String _writeOnly = 'a write-only open (append or write mode, no read)';
 const String _notFile = 'not a file';
+const String _program = 'a program file of this app, never in a storage location';
 const String _failClosed = 'outside the lock; any error counts as not holding (design t8 N1)';
 
 typedef _Allowed = ({int count, String reason});
@@ -53,11 +54,18 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/ai/ai_entry_log.dart::AiEntryLog._read::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_entry_log.dart::AiEntryLog.trim::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_link_server.dart::AiLinkServer._ownsFile::readAsStringSync': (count: 1, reason: _appState),
+  // The installed AI server and the one beside the app, compared byte for byte.
+  'app/lib/src/ai/local_server.dart::_check::readAsBytesSync': (count: 2, reason: _program),
+  'app/lib/src/ai/local_server.dart::_check::readAsStringSync': (count: 1, reason: _program),
   'packages/noted_core/lib/src/ai/ai_access_store.dart::AiAccessStore.read::readAsStringSync': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/ai/ai_activity_log.dart::AiActivityLog._read::readAsStringSync': (count: 1, reason: _appState),
+  'packages/noted_core/lib/src/ai/local_grant_store.dart::LocalGrantStore.read::readAsBytesSync': (count: 1, reason: _appState),
+  'packages/noted_core/lib/src/ai/local_grant_store.dart::LocalGrantStore._holds::readAsBytesSync': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/ai/ai_alias_store.dart::AiAliasStore._read::readAsBytesSync': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/ai/ai_alias_store.dart::AiAliasStore.readOnce::readAsBytesSync': (count: 1, reason: _appState),
-  'packages/noted_mcp/lib/src/alias_reader.dart::AliasReader.resolve::readAsBytes': (count: 1, reason: _mcp),
+  'packages/noted_mcp/lib/src/alias_reader.dart::AliasReader._read::readAsBytes': (count: 1, reason: _mcp),
+  'packages/noted_mcp/lib/src/local_grant_reader.dart::LocalGrantReader.read::readAsBytes': (count: 1, reason: _mcp),
+  'packages/noted_mcp/lib/src/local_grant_reader.dart::LocalGrantReader.revisionNow::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/onedrive_sync.dart::OneDriveSync._loadChosen::readAsString': (count: 1, reason: _appState),
   'app/lib/src/webdav_sync.dart::WebDavSync._scan::readAsString': (count: 1, reason: _appState),
   'packages/noted_sync/lib/src/journal.dart::JournalStore.load::readAsString': (count: 1, reason: _appState),
@@ -193,6 +201,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/notebook.dart::Notebook.pagesThatLostAiAccess::open': (count: 1, reason: _notFile),
   'app/lib/src/notebook.dart::HeldAiWrite.tooltip::copy': (count: 1, reason: _notFile),
   'packages/noted_mcp/lib/src/tools.dart::NotedTools._canRead::open': (count: 1, reason: _notFile),
+  'packages/noted_mcp/lib/src/local_access.dart::LocalAccess._fits::open': (count: 1, reason: _notFile),
   'app/lib/src/notebook_link_host.dart::NotebookLinkHost._show::open': (count: 1, reason: _notFile),
   'packages/noted_canvas/lib/src/noted_link_host.dart::openNotedLink::open': (count: 1, reason: _notFile),
   // The remote server's data folder, store and journal, whose files are read and
@@ -372,6 +381,7 @@ class Foo {
       _mcp,
       _writeOnly,
       _notFile,
+      _program,
       _failClosed,
     };
     for (final e in _allowed.entries) {

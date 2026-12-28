@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:noted_core/noted_core.dart';
 
 import 'ai_access_service.dart';
+import 'ai_grants_basis.dart';
 import 'ai_merge_service.dart';
 import 'approval_attention.dart';
 
@@ -395,6 +396,10 @@ abstract interface class AiLinkHost {
   /// already sees.
   Future<String?> aiTargetName(AiCodeTarget target);
 
+  /// The folder page [pageId] is saved in; empty for one saved in none that
+  /// was chosen, null if it isn't listed.
+  String? aiFolderOf(String pageId);
+
   /// The ids of the pages the code target covers that an AI with the code may
   /// read: Open or Privileged by effective access, never Guarded, never a page
   /// of a locked binder.
@@ -437,8 +442,8 @@ abstract interface class AiLinkHost {
 
   /// Carries out the steward write [op] with [args] for the code of [hit]
   /// through the app's own save path, checking the code again right before
-  /// each change with [recheck] (null: still valid). Returns what changed, or
-  /// a refusal.
+  /// each change with [recheck] (null: still valid), and that every folder it
+  /// goes to is the one [request] names. Returns what changed, or a refusal.
   Future<AiLinkResponse> aiStewardWrite(
     String op,
     Map<String, Object?> args,
@@ -446,6 +451,7 @@ abstract interface class AiLinkHost {
     required AiLinkCode? Function() recheck,
     Future<AiConfirmAnswer> Function(String boxName, StewardLevel level)? confirmAutoCommit,
     AiWriterCodePlan? writerCode,
+    AiLinkRequest? request,
   });
 
   /// Checks the boxes of a request_writer_code for the Organize code of [hit],
@@ -701,12 +707,31 @@ class AiLinkAuthority {
 
   /// Answers [request]. [clientOpen] says whether the client is still
   /// connected; a write is not applied once it isn't.
+  ///
+  /// A request that rests on the grants of this computer stops the same way once
+  /// they aren't at the revision it names: every check right before a change
+  /// asks `open` first (discovery R-3).
   Future<AiLinkResponse> handle(AiLinkRequest request, {bool Function()? clientOpen}) async {
+    final client = clientOpen ?? () => true;
+    if (request.grants == null) return _handle(request, client);
+    final r = await _handle(request, () => client() && _grantsStand(request));
+    if (r is AiLinkError && r.code == AiLinkCode.busy && r.message == AiLinkCode.busy.defaultMessage && !_grantsStand(request)) {
+      return AiLinkResponse.error(AiLinkCode.busy, localGrantsChangedText);
+    }
+    return r;
+  }
+
+  // Whether the grants file still has the revision [request] rests on, and no
+  // folder it goes to was found to be another one than was chosen (the host
+  // looks at that, where it knows the folder).
+  bool _grantsStand(AiLinkRequest request) =>
+      !grantsFolderRefused(request) && grantsStandAt(service.aliases?.dir, request.grants);
+
+  Future<AiLinkResponse> _handle(AiLinkRequest request, bool Function() open) async {
     if (request is AiLinkMalformed) {
       return AiLinkResponse.error(AiLinkCode.badRequest, request.message);
     }
     final deadline = DateTime.now().add(timings.deadline);
-    final open = clientOpen ?? () => true;
     if (request is AiLinkSteward) return _steward(request, deadline, open);
     final first = await _verify(request.code);
     // An Organize code reads as a binder Reader (0239): the pages its steward
@@ -961,6 +986,7 @@ class AiLinkAuthority {
         req.args,
         h,
         recheck: recheck,
+        request: req,
         confirmAutoCommit: (name, level) => _askAutoCommit(_appName(req), code, name, level, deadline),
       ),
     );
@@ -1145,7 +1171,10 @@ class AiLinkAuthority {
       for (final p in mine) {
         // The cutoff passed, or the client is gone: this box and the rest are
         // not started (busy in the answer).
-        if (abandoned || recheck() != null) return;
+        if (abandoned || recheck() != null) {
+          if (!_grantsStand(req)) p.refusal ??= AiLinkError(AiLinkCode.busy, localGrantsChangedText);
+          continue;
+        }
         try {
           final r = await host.aiStewardWrite(
             'request_writer_code',
@@ -1153,8 +1182,11 @@ class AiLinkAuthority {
             hit,
             recheck: recheck,
             writerCode: p,
+            request: req,
           );
-          if (r is AiLinkError && p.recordedToken == null) p.refusal ??= r;
+          if (r is AiLinkError && p.recordedToken == null) {
+            p.refusal ??= r.code == AiLinkCode.busy && !_grantsStand(req) ? AiLinkError(AiLinkCode.busy, localGrantsChangedText) : r;
+          }
         } on Object catch (e, s) {
           // A job that throws, in time or after the answer: a refusal for the
           // box unless a code was recorded (that one stays). Ids only.
@@ -1300,6 +1332,7 @@ class AiLinkAuthority {
       if (aliasArg == null) return bad('$at$stewardCodesAliasMissingText');
       final alias = aliasArg is String ? cleanAiAliasName(aliasArg) : null;
       if (alias == null) return bad('${at}alias: $aiAliasNameRule');
+      if (isLocalReaderAlias(alias)) return bad('${at}alias: $aliasReservedText');
       final sameAlias = seenAlias[alias];
       if (sameAlias != null) return bad('${at}repeats the alias of boxes[$sameAlias]: each box needs its own alias.');
       seenAlias[alias] = i;
@@ -2184,6 +2217,9 @@ class AiLinkAuthority {
     if (refusal != null) return AiLinkResponse.error(refusal);
     final service = merges;
     if (service == null) return AiLinkResponse.error(AiLinkCode.noRequest);
+    if (service.pageOf(req.request) case final page? when !grantsFolderStands(req, [host.aiFolderOf(page)])) {
+      return AiLinkResponse.error(AiLinkCode.busy);
+    }
     return service.propose(code, req.request, req.content);
   }
 

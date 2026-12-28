@@ -240,8 +240,17 @@ const String aiLinkFeatureEntry = 'entry1';
 /// `request_writer_code` with the alias, never the code (0272).
 const String aiLinkFeatureAlias = 'alias1';
 
+/// The feature that says the app compares `grants` with the grants file right
+/// before it changes anything ([AiLinkRequest.grants]).
+const String aiLinkFeatureGrants = 'grants1';
+
 /// What this build of the app takes beyond the base protocol.
-const List<String> aiLinkFeatures = [aiLinkFeatureRevision, aiLinkFeatureEntry, aiLinkFeatureAlias];
+const List<String> aiLinkFeatures = [
+  aiLinkFeatureRevision,
+  aiLinkFeatureEntry,
+  aiLinkFeatureAlias,
+  aiLinkFeatureGrants,
+];
 
 /// The proof line (without the newline) the app answers a hello with.
 /// [features] is [aiLinkFeatures] for the app; an empty list is left out.
@@ -333,7 +342,7 @@ enum AiLinkAction {
 
 /// A request from the MCP server to the app.
 sealed class AiLinkRequest {
-  const AiLinkRequest({required this.code, required this.session, this.app});
+  const AiLinkRequest({required this.code, required this.session, this.app, this.grants, this.grantsFolder});
 
   /// The whole code, `noted_<id>_<key>`.
   final String code;
@@ -343,6 +352,16 @@ sealed class AiLinkRequest {
 
   /// The MCP client's name, if it said.
   final String? app;
+
+  /// For a change that rests on the grants of this computer: the revision of
+  /// the set it was allowed by. The app refuses it once the file holds another.
+  /// Null for every other request, and not sent to an app that lacks
+  /// [aiLinkFeatureGrants].
+  final String? grants;
+
+  /// Beside [grants], when one of them gave the request its code: the identity
+  /// of the folder the user chose. The app changes nothing in another folder.
+  final String? grantsFolder;
 
   /// The `op` on the wire.
   String get op;
@@ -356,6 +375,8 @@ sealed class AiLinkRequest {
     'code': code,
     'session': session,
     if (app != null) 'app': app,
+    if (grants != null) 'grants': grants,
+    if (grantsFolder != null) 'grantsFolder': grantsFolder,
     ..._fields(),
   });
 
@@ -390,6 +411,14 @@ sealed class AiLinkRequest {
       return const AiLinkMalformed('The app name is too long.');
     }
     final app = appValue as String?;
+    final grants = json['grants'];
+    if (grants != null && (grants is! String || grants.isEmpty || grants.length > 64)) {
+      return const AiLinkMalformed('grants must be text of at most 64 characters.');
+    }
+    final folder = json['grantsFolder'];
+    if (folder != null && (grants == null || folder is! String || folder.isEmpty || folder.length > 64)) {
+      return const AiLinkMalformed('grantsFolder must be text of at most 64 characters, beside grants.');
+    }
     switch (json['op']) {
       case 'write_box':
         final box = json['box'];
@@ -411,6 +440,8 @@ sealed class AiLinkRequest {
           code: code,
           session: session,
           app: app,
+          grants: grants as String?,
+          grantsFolder: folder as String?,
           box: box,
           mode: mode,
           content: content,
@@ -446,6 +477,8 @@ sealed class AiLinkRequest {
           code: code,
           session: session,
           app: app,
+          grants: grants as String?,
+          grantsFolder: folder as String?,
           stewardOp: stewardOp,
           args: args == null ? const {} : {for (final e in (args as Map).entries) '${e.key}': e.value},
         );
@@ -461,6 +494,8 @@ sealed class AiLinkRequest {
           code: code,
           session: session,
           app: app,
+          grants: grants as String?,
+          grantsFolder: folder as String?,
           request: request,
           content: content,
         );
@@ -475,6 +510,8 @@ final class AiLinkWriteBox extends AiLinkRequest {
     required super.code,
     required super.session,
     super.app,
+    super.grants,
+    super.grantsFolder,
     required this.box,
     required this.mode,
     required this.content,
@@ -564,6 +601,8 @@ final class AiLinkProposeMerge extends AiLinkRequest {
     required super.code,
     required super.session,
     super.app,
+    super.grants,
+    super.grantsFolder,
     required this.request,
     required this.content,
   });
@@ -632,6 +671,8 @@ final class AiLinkSteward extends AiLinkRequest {
     required super.code,
     required super.session,
     super.app,
+    super.grants,
+    super.grantsFolder,
     required this.stewardOp,
     this.args = const {},
   });

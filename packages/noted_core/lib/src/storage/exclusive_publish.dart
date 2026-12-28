@@ -318,7 +318,57 @@ int? debugFileIdError;
 /// lock, a lost network) may pass, so it is doubt.
 bool fileIdUnsupported(int error) => error == 1 || error == 50 || error == 87 || error == 124;
 
-Object? _stampWindows(String path) {
+/// The identity of the folder at [path], as text: its volume and its own id
+/// there on Windows, its inode elsewhere ([posixFolderIdentity]). Null when it
+/// can't be had: no folder, a link, an unknown ABI, or a file system without file
+/// ids (FAT, exFAT on Windows). Looked up by the path on every call, so a folder
+/// put there in the other's place has another one. Metadata only, as
+/// [publicationStamp].
+String? folderIdentity(String path) {
+  try {
+    if (debugFileIdError != null) return null;
+    if (Platform.isWindows) return _stampWindows(path, folder: true) as String?;
+    final abi = Abi.current();
+    final stat = lstatKnown(abi) ? lstatBytes(path) : null;
+    return stat == null ? null : posixFolderIdentity(stat, abi);
+  } on Object {
+    return null;
+  }
+}
+
+/// Whether the folder at [path] is now the one that has [identity], a link on
+/// the way followed. False when it can't be told. No wait between this and a
+/// step after it, so it can stand right before a write.
+bool isFolderOfIdentity(String path, String identity) {
+  if (folderIdentity(path) case final own?) return own == identity;
+  try {
+    return folderIdentity(Directory(path).resolveSymbolicLinksSync()) == identity;
+  } on FileSystemException {
+    return false;
+  }
+}
+
+/// [folderIdentity] from the raw `struct stat` of a path on [abi]: the inode of
+/// a directory, null for anything else. The device number is left out, since it
+/// can change when the computer restarts or the volume is mounted again.
+String? posixFolderIdentity(Uint8List stat, Abi abi) {
+  final d = ByteData.sublistView(stat);
+  return _posixMode(d, abi) & 0xF000 == 0x4000 ? _hex(d.getInt64(8, Endian.little)) : null;
+}
+
+bool _appleAbi(Abi abi) =>
+    abi == Abi.macosX64 || abi == Abi.macosArm64 || abi == Abi.iosArm64 || abi == Abi.iosX64;
+
+// The mode is at 4 (16 bits) on Apple's systems, at 24 on x86-64 Linux and
+// Android, and at 16 on their other ABIs.
+int _posixMode(ByteData d, Abi abi) => _appleAbi(abi)
+    ? d.getUint16(4, Endian.little)
+    : d.getUint32(abi == Abi.linuxX64 || abi == Abi.androidX64 ? 24 : 16, Endian.little);
+
+String _hex(int value) => BigInt.from(value).toUnsigned(64).toRadixString(16).padLeft(16, '0');
+
+// With [folder] the path must be a folder, and the answer is [folderIdentity]'s.
+Object? _stampWindows(String path, {bool folder = false}) {
   final k32 = DynamicLibrary.open('kernel32.dll');
   final createFile = k32.lookupFunction<_CreateFileC, _CreateFileD>('CreateFileW');
   // Leaf calls, so GetLastError is the file id query's own.
@@ -346,7 +396,7 @@ Object? _stampWindows(String path) {
       final attrs = d.getUint32(32, Endian.little);
       // A folder, offline or recall-on-access data: not a publication that
       // can be confirmed.
-      if (attrs & (0x10 | 0x1000 | 0x40000 | 0x400000) != 0) return null;
+      if (folder ? attrs & 0x10 == 0 : attrs & (0x10 | 0x1000 | 0x40000 | 0x400000) != 0) return null;
       // A reparse point is a link unless its tag says otherwise (a Cloud Files
       // file is one too); a failed tag read counts as a link.
       if (attrs & 0x400 != 0) {
@@ -356,7 +406,8 @@ Object? _stampWindows(String path) {
       }
       // Last, once the file is known to be plain and downloaded.
       final idError = debugFileIdError ?? (getInfo(h, 18, (buf + 64).cast(), 24) == 0 ? lastError() : null);
-      if (idError != null) return fileIdUnsupported(idError) ? noStampsHere : null;
+      if (idError != null) return !folder && fileIdUnsupported(idError) ? noStampsHere : null;
+      if (folder) return [for (final at in const [64, 72, 80]) _hex(d.getInt64(at, Endian.little))].join('-');
       final id = [for (var i = 0; i < 16; i++) d.getUint8(72 + i)].join(',');
       return (d.getInt64(64, Endian.little), id, d.getInt64(48, Endian.little), d.getInt64(16, Endian.little));
     } finally {
@@ -370,22 +421,19 @@ Object? _stampWindows(String path) {
 
 Object? _stampPosix(String path) {
   final abi = Abi.current();
-  final apple = abi == Abi.macosX64 || abi == Abi.macosArm64 || abi == Abi.iosArm64 || abi == Abi.iosX64;
   final bytes = lstatBytes(path);
   if (bytes == null) return null;
   final d = ByteData.sublistView(bytes);
-  if (apple) {
+  if (_posixMode(d, abi) & 0xF000 != 0x8000) return null;
+  if (_appleAbi(abi)) {
     // dev (32 bits) at 0, mode (16 bits) at 4, ino at 8, mtime at 48, size at
     // 96, flags at 116.
-    if (d.getUint16(4, Endian.little) & 0xF000 != 0x8000) return null;
     if (d.getUint32(116, Endian.little) & sfDataless != 0) return null;
     if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
     return (d.getInt32(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(96, Endian.little), d.getInt64(48, Endian.little), d.getInt64(56, Endian.little));
   }
   // Linux and Android: dev at 0, ino at 8, mode at 24 (x86-64) or 16, size at
   // 48, mtime at 88.
-  final mode = d.getUint32(abi == Abi.linuxX64 || abi == Abi.androidX64 ? 24 : 16, Endian.little);
-  if (mode & 0xF000 != 0x8000) return null;
   if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
   return (d.getInt64(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(48, Endian.little), d.getInt64(88, Endian.little), d.getInt64(96, Endian.little));
 }

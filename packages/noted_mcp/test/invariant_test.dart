@@ -125,7 +125,7 @@ void main() {
   const linkClient = 'package:noted_mcp/src/link_client.dart';
   const closedWriter = 'package:noted_mcp/src/closed_writer.dart';
   const runningProbe = 'package:noted_mcp/src/running_probe.dart';
-  const remoteTools = 'package:noted_mcp/src/remote_tools.dart';
+  const projectKeys = 'package:noted_mcp/src/project_keys.dart';
   const exclusivePublish = 'package:noted_core/src/storage/exclusive_publish.dart';
   const dropVerifiedLib = 'package:noted_core/src/storage/drop_verified.dart';
 
@@ -253,8 +253,8 @@ void main() {
                 !(e.key == exclusivePublish && w.key == 'open') &&
                 // The checked drop renames and deletes once each (checked below).
                 !(e.key == dropVerifiedLib && (w.key == 'rename' || w.key == 'delete')) &&
-                // The remote tools derive the project key in an isolate (checked below).
-                !(e.key == remoteTools && w.key == 'Isolate') &&
+                // The project keys are derived in an isolate (checked below).
+                !(e.key == projectKeys && w.key == 'Isolate') &&
                 w.value.hasMatch(e.value))
               '${e.key}: ${w.key}',
     ];
@@ -270,9 +270,9 @@ void main() {
             if (!modelConstructors.contains(m.group(1))) '${e.key}: ${m.group(0)}',
     ];
     expect(badCreate, isEmpty);
-    final remote = sources[remoteTools]!;
-    expect(writes['Isolate']!.allMatches(remote).length, 1);
-    expect(remote, contains('Isolate.run(() => deriveProjectKey(phrase, salt))'));
+    final keys = sources[projectKeys]!;
+    expect(writes['Isolate']!.allMatches(keys).length, 1);
+    expect(keys, contains('Isolate.run(() => deriveProjectKey(phrase, salt))'));
     final probe = sources[runningProbe]!;
     expect(writes['open']!.allMatches(probe).length, 1);
     expect(probe, contains('FileMode.read'));
@@ -437,6 +437,19 @@ void main() {
     });
     // No Noted library in the graph writes a file named for the store.
     expect([for (final e in sources.entries) if (e.key != reader && e.key != parse && e.value.contains('aiAliasFileName')) e.key], isEmpty);
+  });
+
+  test('the server only reads the grants file: its parse is pure, and the app\'s publisher is unreachable', () {
+    const reader = 'package:noted_mcp/src/local_grant_reader.dart';
+    const parse = 'package:noted_core/src/ai/local_grants.dart';
+    final sources = notedSources();
+    expect(sources.keys, containsAll([reader, parse, for (final n in ['local_access', 'local_view']) 'package:noted_mcp/src/$n.dart']));
+    expect(graph, isNot(contains('package:noted_core/src/ai/local_grant_store.dart')));
+    final src = sources[reader]!;
+    expect(RegExp(r'\.readAsBytes\(').allMatches(src).length, 1);
+    expect(RegExp(r'\.(open|create|rename|delete|copy|lock|unlock|writeAs\w+|openWrite)\w*\(').hasMatch(src), isFalse);
+    expect(sources[parse], isNot(contains('dart:io')));
+    expect([for (final e in sources.entries) if (e.key != reader && e.key != parse && e.value.contains('localGrantsFileName')) e.key], isEmpty);
   });
 
   test('the gate is the only user of the running lock (run 2026-11-06-02)', () {

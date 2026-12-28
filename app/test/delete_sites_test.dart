@@ -165,6 +165,12 @@ const List<Site> deleteSites = [
     _unique,
   ),
   (
+    'packages/noted_core/lib/src/ai/local_grant_store.dart',
+    'if (f.existsSync()) f.deleteSync();',
+    1,
+    "the grants store's own leftover temp files (name.RANDOM.tmp), removed under its lock",
+  ),
+  (
     'packages/noted_core/lib/src/ai/ai_alias_store.dart',
     'if (f.existsSync()) f.deleteSync();',
     1,
@@ -434,6 +440,18 @@ final List<Site> renameSites = [
     _ownTemp,
   ),
   (
+    'packages/noted_core/lib/src/ai/local_grant_store.dart',
+    'tmp.renameSync(file.path);',
+    1,
+    "its own restricted temp renamed over the grants file under the store's lock, once",
+  ),
+  (
+    'packages/noted_core/lib/src/ai/local_grant_store.dart',
+    "file.renameSync('\${file.path}.damaged-\${randomBytesBase64Url(8)}');",
+    1,
+    "Start over: the damaged grants file kept beside, under a new random name, under the store's lock",
+  ),
+  (
     'packages/noted_core/lib/src/ai/ai_alias_store.dart',
     'tmp.renameSync(file.path);',
     1,
@@ -664,6 +682,8 @@ const List<Site> writeSites = [
   ('packages/noted_core/lib/src/ai/locked_file.dart', 'if (!dir.existsSync()) dir.createSync(recursive: true);', 2, _appState),
   ('packages/noted_core/lib/src/ai/locked_file.dart', "final lock = File('\${file.path}.lock').openSync(mode: FileMode.append);", 1, _appState),
   ('packages/noted_core/lib/src/ai/locked_file.dart', 'tmp.writeAsStringSync(text, flush: true);', 1, _appTemp),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.createSync(exclusive: true);', 1, _freshTemp),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.writeAsBytesSync(bytes, flush: true);', 1, _freshTemp),
   ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'dir.createSync(recursive: true);', 1, _appState),
   ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'tmp.createSync(exclusive: true);', 2, _freshTemp),
   ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'tmp.writeAsBytesSync(', 1, _freshTemp),

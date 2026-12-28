@@ -197,6 +197,21 @@ final class NotedLibrary {
     return null;
   }
 
+  /// This library without the folders at [paths] ([LibraryLocation.path]), as if
+  /// they weren't listed; an id with a copy in one stays [ambiguous].
+  NotedLibrary without(Set<String> paths) => paths.isEmpty
+      ? this
+      : NotedLibrary._(
+          [for (final p in pages) if (!paths.contains(p.location.path)) p],
+          [for (final f in folders) if (!paths.contains(f)) f],
+          [for (final f in standalone) if (!paths.contains(f)) f],
+          sources,
+          ambiguous,
+          allAmbiguous,
+          [for (final b in binders) if (!paths.contains(b.path)) b],
+          [for (final b in unusableBinders) if (!paths.contains(b.path)) b],
+        );
+
   /// Reads the folders listed by the app in [dataDir]: its `pages` folder,
   /// the default page folder in `settings.json`, and the standalone folders
   /// and binders in `binders.json`.
