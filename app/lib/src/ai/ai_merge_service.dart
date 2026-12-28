@@ -314,6 +314,10 @@ class AiMergeService implements PageAiMerge {
     return out;
   }
 
+  /// The page of request [requestId]; null if the request is gone.
+  String? pageOf(String requestId) =>
+      _asks.values.map((a) => a.request).nonNulls.where((r) => r.id == requestId).firstOrNull?.pageId;
+
   /// The AI's merged [markdown] for request [requestId], as [code] sent it:
   /// attaches it to the request and wakes the dialog. `no_request` if the
   /// request is gone or [code] doesn't cover its page.

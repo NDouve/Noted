@@ -17,6 +17,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/folder_walk.dart' show debugListDir;
 
 import 'ai/ai_access_service.dart';
+import 'ai/ai_grants_basis.dart';
 import 'ai/ai_link_authority.dart';
 import 'ai/ai_merge_service.dart';
 import 'ai/approval_attention.dart';
@@ -2125,6 +2126,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final ai = e.ai!;
     final service = aiAccess;
     if (service == null || _undelivered.contains(ai.code)) return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
+    if (!grantsStandAt(service.aliases?.dir, ai.grants)) return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
     final stamp = _aiCodesStamp(service);
     final now = DateTime.now();
     if (!fresh && stamp != null) {
@@ -2209,6 +2211,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!_aiApproved.contains(e.gen)) {
       final a = _aiCodeAllows(e, fresh: true, on: page);
       if (!a.allowed) return a.code;
+      if (!folderStandsFor(loc, e.ai!.folder)) return AiLinkCode.badCode;
     }
     return _aiTargetRefusal(page, loc, e.ai!.box);
   }
@@ -12673,6 +12676,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   @override
+  String? aiFolderOf(String pageId) => _loc[pageId];
+
+  @override
   List<String> aiReadablePages(AiCodeTarget target) {
     final Iterable<String> covered;
     switch (target.kind) {
@@ -12953,6 +12959,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // change itself.
     final gone = recheck();
     if (gone != null) return gone;
+    if (!grantsFolderStands(req, [loc])) return AiLinkCode.busy;
     if (isDocumentCode(code)) {
       // A code in the box's settings (0239): decided by the record as [page]
       // holds it, right before the change.
@@ -13285,6 +13292,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     required AiLinkCode? Function() recheck,
     Future<AiConfirmAnswer> Function(String boxName, StewardLevel level)? confirmAutoCommit,
     AiWriterCodePlan? writerCode,
+    AiLinkRequest? request,
   }) async {
     if (!await aiWaitLoaded(const Duration(seconds: 30))) return AiLinkResponse.error(AiLinkCode.busy);
     String? str(String k) => args[k] is String ? args[k]! as String : null;
@@ -13388,6 +13396,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiLinkCode? authorize() {
       final r = recheck();
       if (r != null) return r;
+      if (!grantsFolderStands(request, [?hit.binderPath, for (final id in writes) _loc[id]])) return AiLinkCode.busy;
       if (hit.code.toAiCode().isExpired(DateTime.now())) return AiLinkCode.expired;
       final c = _current;
       if (hit.inFile) {
@@ -17005,7 +17014,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           return AiLinkCode.busy;
         },
         // What a kept answer records: the authority the write was made under.
-        RecoveryAiOrigin(code: code.id, hash: code.hash, box: req.box, mode: req.mode.name),
+        RecoveryAiOrigin(code: code.id, hash: code.hash, box: req.box, mode: req.mode.name, grants: req.grants, folder: req.grantsFolder),
       );
     } on _SaveRefused catch (e) {
       if (row != null) {

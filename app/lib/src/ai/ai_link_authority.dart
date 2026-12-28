@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:noted_core/noted_core.dart';
 
 import 'ai_access_service.dart';
+import 'ai_grants_basis.dart';
 import 'ai_merge_service.dart';
 import 'approval_attention.dart';
 
@@ -395,6 +396,10 @@ abstract interface class AiLinkHost {
   /// already sees.
   Future<String?> aiTargetName(AiCodeTarget target);
 
+  /// The folder page [pageId] is saved in; empty for one saved in none that
+  /// was chosen, null if it isn't listed.
+  String? aiFolderOf(String pageId);
+
   /// The ids of the pages the code target covers that an AI with the code may
   /// read: Open or Privileged by effective access, never Guarded, never a page
   /// of a locked binder.
@@ -437,8 +442,8 @@ abstract interface class AiLinkHost {
 
   /// Carries out the steward write [op] with [args] for the code of [hit]
   /// through the app's own save path, checking the code again right before
-  /// each change with [recheck] (null: still valid). Returns what changed, or
-  /// a refusal.
+  /// each change with [recheck] (null: still valid), and that every folder it
+  /// goes to is the one [request] names. Returns what changed, or a refusal.
   Future<AiLinkResponse> aiStewardWrite(
     String op,
     Map<String, Object?> args,
@@ -446,6 +451,7 @@ abstract interface class AiLinkHost {
     required AiLinkCode? Function() recheck,
     Future<AiConfirmAnswer> Function(String boxName, StewardLevel level)? confirmAutoCommit,
     AiWriterCodePlan? writerCode,
+    AiLinkRequest? request,
   });
 
   /// Checks the boxes of a request_writer_code for the Organize code of [hit],
@@ -715,12 +721,11 @@ class AiLinkAuthority {
     return r;
   }
 
-  // Whether the grants file still has the revision [request] rests on. One that
-  // can't be read has none.
-  bool _grantsStand(AiLinkRequest request) {
-    final dir = service.aliases?.dir;
-    return request.grants == null || (dir != null && LocalGrantStore(dir).read().grants?.revision == request.grants);
-  }
+  // Whether the grants file still has the revision [request] rests on, and no
+  // folder it goes to was found to be another one than was chosen (the host
+  // looks at that, where it knows the folder).
+  bool _grantsStand(AiLinkRequest request) =>
+      !grantsFolderRefused(request) && grantsStandAt(service.aliases?.dir, request.grants);
 
   Future<AiLinkResponse> _handle(AiLinkRequest request, bool Function() open) async {
     if (request is AiLinkMalformed) {
@@ -981,6 +986,7 @@ class AiLinkAuthority {
         req.args,
         h,
         recheck: recheck,
+        request: req,
         confirmAutoCommit: (name, level) => _askAutoCommit(_appName(req), code, name, level, deadline),
       ),
     );
@@ -1176,6 +1182,7 @@ class AiLinkAuthority {
             hit,
             recheck: recheck,
             writerCode: p,
+            request: req,
           );
           if (r is AiLinkError && p.recordedToken == null) {
             p.refusal ??= r.code == AiLinkCode.busy && !_grantsStand(req) ? AiLinkError(AiLinkCode.busy, localGrantsChangedText) : r;
@@ -2210,6 +2217,9 @@ class AiLinkAuthority {
     if (refusal != null) return AiLinkResponse.error(refusal);
     final service = merges;
     if (service == null) return AiLinkResponse.error(AiLinkCode.noRequest);
+    if (service.pageOf(req.request) case final page? when !grantsFolderStands(req, [host.aiFolderOf(page)])) {
+      return AiLinkResponse.error(AiLinkCode.busy);
+    }
     return service.propose(code, req.request, req.content);
   }
 
