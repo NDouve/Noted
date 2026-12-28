@@ -69,6 +69,9 @@ const int sheetSearchCharacters = 16 * 1024 * 1024;
 /// A text this long is filtered and cleaned once, however many cells show it.
 const int _longText = 64;
 
+/// What follows a value kept from the file a box was made of.
+const String sheetImportedMark = '(from the imported file)';
+
 /// The answer for data over one of these limits.
 const String sheetTextTooLarge = '[sheet too large to read]';
 
@@ -183,7 +186,7 @@ final class SheetSearchTexts {
           final cell = stored.cells[i];
           if (!cell.isFilled) continue;
           final column = stored.columnAt(i);
-          final (:value, :formula, imported: _, :pending) = _cells.read(cell, CellAddress(sheet, row, column));
+          final (:value, :formula, :imported, :pending) = _cells.read(cell, CellAddress(sheet, row, column));
           final place = '$name!${columnLetters(column)}${row + 1}';
           final length = value.length + (formula?.length ?? 0);
           if (_characters + length > _most) {
@@ -197,6 +200,7 @@ final class SheetSearchTexts {
               place,
               pending ? '' : _cells.oneLine(value),
               formula == null ? null : _cells.oneLine(formula),
+              imported: imported,
             ),
           );
         }
@@ -227,7 +231,7 @@ final class SheetSearchRow {
 }
 
 final class SheetSearchCell {
-  SheetSearchCell._(this.place, this.value, this.formula);
+  SheetSearchCell._(this.place, this.value, this.formula, {this.imported = false});
 
   /// Such as `Budget!B17`.
   final String place;
@@ -237,6 +241,10 @@ final class SheetSearchCell {
 
   /// The formula's source, on one line; null for any other cell.
   final String? formula;
+
+  /// Whether [value] is from the file the box was made of, so it can be out of
+  /// date: it is shown with [sheetImportedMark].
+  final bool imported;
 
   /// The value, and the formula on a line of its own.
   String get text => formula == null ? value : '$value\n$formula';
@@ -445,7 +453,7 @@ final class _CellTexts {
   ({String text, bool pending}) show(SheetCell cell, CellAddress at, {bool whole = false, bool formula = true}) {
     final (:value, formula: source, :imported, :pending) = read(cell, at);
     final text = StringBuffer(_cut(value, whole: whole));
-    if (imported) text.write(' (from the imported file)');
+    if (imported) text.write(' $sheetImportedMark');
     if (formula && source != null) text.write(' ⟦${_cut(source, whole: whole)}⟧');
     return (text: text.toString(), pending: pending);
   }
