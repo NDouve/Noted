@@ -241,6 +241,15 @@ void main() {
       expect((f.requests[5] as AiLinkAccess).target, 'giraffe');
     });
 
+    test('a search that is refused for its query never asks the app', () async {
+      final f = await fake();
+      f.answer = (_) => pagesGrant([Ids.priv]);
+      for (final (query, text) in refusedSearches) {
+        expect(await toolbox().search(query, code: codeR), (text: text, isError: true));
+      }
+      expect(f.received, isEmpty);
+    });
+
     test('a grant never opens a Guarded page or a locked binder, even if it names one', () async {
       final f = await fake();
       f.answer = (_) => pagesGrant([...guardedIds, ...privilegedIds]);
