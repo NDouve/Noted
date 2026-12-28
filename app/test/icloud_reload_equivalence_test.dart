@@ -61,7 +61,7 @@ import '../../packages/noted_mcp/lib/src/closed_writer.dart';
 
 import 'support/busy_retry.dart';
 import 'support/icloud_world.dart';
-import 'support/io_trace.dart' show IoTrace, TracingIoOverrides, listOrderForTest;
+import 'support/io_trace.dart' show IoTrace, TracingIoOverrides, listOrderForTest, openFilesStay;
 import 'support/pending_excuse.dart';
 import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
 import 'support/preservation.dart';
@@ -930,7 +930,9 @@ class _Sim {
   // Since the coordinator was put in place, the channel got one `coordinate`
   // for each call the coordinator had: the hook is called once per outermost
   // call, and nothing else asks the channel.
-  void checkSegment() {
+  Future<void> checkSegment() async {
+    // A call the coordinator just had reaches the channel within this turn.
+    await Future<void>.delayed(Duration.zero);
     final channel = w.channel.callsOf('coordinate').length - _segChannel;
     final ours = coordCalls - _segCoord;
     if (channel != ours) {
@@ -1030,7 +1032,7 @@ class _Sim {
     nb.dispose();
     _launched =
         false; // what is still running after this is a process that is gone
-    checkSegment();
+    await checkSegment();
     w.notebooks.remove(nb);
     f.dispose();
     onEnded?.call();
@@ -1121,7 +1123,7 @@ class _Sim {
       } on FileSystemException catch (e) {
         final code = e.osError?.errorCode;
         final busy =
-            Platform.isWindows &&
+            openFilesStay &&
             (code == 5 || code == 32 || code == 33 || code == 145);
         if (!busy || i > 400) rethrow;
         sleep(const Duration(milliseconds: 5));
@@ -3043,7 +3045,7 @@ class _Sim {
         );
       }
     }
-    checkSegment();
+    await checkSegment();
     await releaseDeclinedStrays();
     problems.addAll(await attachmentProblems());
     auditTemplates();

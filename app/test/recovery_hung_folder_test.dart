@@ -935,6 +935,7 @@ void main() {
       unawaited(nb.recoverNowForTest());
       await realIoUntil(() => started == 1, 'the replay to start');
       await clock.forward(const Duration(seconds: 6), ioOf(nb));
+      await realIoUntil(() => kept().length == 2, 'the entry of the other folder to land');
       var gone = false;
       unawaited(nb.prepareToExit().then((v) => gone = v));
       for (var i = 0; i < 20 && !gone; i++) {

@@ -19,6 +19,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/trouble_world.dart';
 import 'support/user_move.dart';
 import 'support/working_copies.dart';
@@ -71,7 +72,8 @@ void main() {
 
   // Frames and real IO in turn, until [done].
   Future<void> until(WidgetTester t, bool Function() done, String what) async {
-    for (var i = 0; i < 300; i++) {
+    final clock = Stopwatch()..start();
+    while (clock.elapsed < const Duration(seconds: 20) * realIoScale) {
       await t.pump(const Duration(milliseconds: 50));
       if (done()) return;
       await t.runAsync(

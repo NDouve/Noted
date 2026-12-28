@@ -36,7 +36,8 @@ import 'support/user_move.dart';
 // goes into the other, and never goes because of what the other holds.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); // the canvas asks the scheduler
-  const soon = Duration(milliseconds: 30);
+  // Longer than one try takes on a slow disk: tries that overlap make each other wait.
+  const soon = Duration(milliseconds: 500);
   const id = 'same';
   // What the reason of edits that wait for another page than the listed one says.
   const elsewhere = 'A copy of this page is in';
@@ -130,7 +131,7 @@ void main() {
     // A copy of the whole binder folder is refused, as long as the first is listed.
     copyFolder(b1, b2);
     await expectLater(nb.addBinder(b2.path), throwsA(isA<NotebookException>()));
-    b2.deleteSync(recursive: true);
+    await userDelete(b2, recursive: true);
     // But the page file can be copied into the folder of another binder.
     b2.createSync();
     await nb.addBinder(b2.path);
@@ -207,17 +208,17 @@ void main() {
 
     pageIn(b2).writeAsStringSync('{"half');
     await waits('damaged');
-    pageIn(b2).deleteSync();
+    await userDelete(pageIn(b2));
     Directory(pageIn(b2).path).createSync(); // no file can be read there
     await waits('not readable');
-    Directory(pageIn(b2).path).deleteSync();
+    await userDelete(Directory(pageIn(b2).path));
     pageIn(b2).writeAsBytesSync(whole);
     debugMarkDataless(pageIn(b2).path);
     await waits('not downloaded');
     debugDatalessPaths = null;
     await waits('there');
     // The user deletes the copy's page: only one is left, and it takes the edits.
-    pageIn(b2).deleteSync();
+    await userDelete(pageIn(b2));
     await realIoUntil(() => keptFor(b2).isEmpty && keptFor(b1).isEmpty, 'the edits to land');
     expect(textIn(b1), contains('of the copy'));
     expect(keptFor(b2), isEmpty);
@@ -291,7 +292,7 @@ void main() {
       expect(keptFor(b2), hasLength(1));
       expect(nb.recoveryProblems.join(), contains(elsewhere));
       // As long as one of its files holds the page.
-      File(w.storeFor(b2).pathFor(id)).deleteSync();
+      await userDelete(File(w.storeFor(b2).pathFor(id)));
       await tries(nb);
       expect(textIn(b1), isNot(contains('of the copy')));
       expect(keptFor(b2), hasLength(1));
@@ -595,7 +596,7 @@ void main() {
       expect(nb.current!.disallowedTypes, contains(FileCodec.id), reason: 'own: $own');
       w.crash(nb);
       for (final d in [Directory('${b1.path}-away'), b2, w.rec]) {
-        if (d.existsSync()) d.deleteSync(recursive: true);
+        if (d.existsSync()) await userDelete(d, recursive: true);
       }
       w.settings.deleteSync();
       b1.createSync();

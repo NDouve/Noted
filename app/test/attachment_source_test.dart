@@ -23,6 +23,7 @@ import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 import 'support/same_path.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied;
+import 'support/user_move.dart';
 
 // The bytes of an embedded image or file after "Move attachments to folder":
 // some file on disk must hold them after a restart, whatever sync does to the
@@ -844,7 +845,7 @@ void main() {
     Future<({String page, String box, String gone, BoxRecord last, NotedPage file})> saved() async {
       final k = await kept('a landed save');
       for (final f in rec.listSync().whereType<File>()) {
-        if (f.path.endsWith('.entry')) f.deleteSync();
+        if (f.path.endsWith('.entry')) await userDelete(f);
       }
       return (page: k.page, box: k.box, gone: k.gone, last: k.last, file: readPage(pageFile(k.page).readAsStringSync()));
     }
@@ -1122,7 +1123,8 @@ void main() {
     test('an old temporary beside a folder-only entry', () async {
       final x = await forms();
       final old = await keep(x.e, null);
-      final file = old.file.renameSync('${old.file.path}.1-1.tmp');
+      final file = File('${old.file.path}.1-1.tmp');
+      await userMove(old.file, file.path);
       await keep(x.f, null, at: 5);
       final nb = make();
       await nb.load();
@@ -1136,7 +1138,8 @@ void main() {
     test('an older entry, replaced by a temporary that only refers to the file', () async {
       final x = await forms();
       final kept = await keep(x.f, null, at: 5);
-      final file = kept.file.renameSync('${kept.file.path}.1-1.tmp');
+      final file = File('${kept.file.path}.1-1.tmp');
+      await userMove(kept.file, file.path);
       await keep(x.e, null);
       final nb = make();
       await nb.load();

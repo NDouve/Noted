@@ -16,6 +16,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 import 'support/alias_helpers.dart';
 import 'support/alias_world.dart';
 import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 // What happens to an alias when its code changes, through a real notebook
 // (0272). The alias store is the only copy of a saved code, so most tests here
@@ -409,7 +410,7 @@ void main() {
       w = await AliasWorld.boot();
       final s = await bareSetup();
       final copy = File('${w.binderPath}/${w.p1}-NOTED-MCP-0123456789abcdef.canvas');
-      s.file.deleteSync();
+      await userDelete(s.file);
       copy.writeAsStringSync(s.live);
       await w.nb.filesChanged([s.file.path, copy.path]);
       await w.nb.open(w.p1);

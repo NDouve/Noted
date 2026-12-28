@@ -18,6 +18,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/shell_world.dart' show shellNote;
 import 'support/trouble_world.dart';
 
@@ -140,7 +141,7 @@ void main() {
         // Another writer's change is saved while the draft is open, and fails.
         final store = w.storeFor(w.pages)..failWith = accessDenied();
         nb.current!.insertBox(shellNote('n1', 'from a steward'));
-        for (var i = 0; i < 40 && !nb.trouble.isTrouble; i++) {
+        for (final going = inRealTime(); !nb.trouble.isTrouble && going();) {
           await settle(t);
         }
         expect(nb.trouble.kind, TroubleKind.failing);
@@ -159,7 +160,7 @@ void main() {
         // It goes by itself when the next save lands.
         store.failWith = null;
         nb.current!.insertBox(shellNote('n2', 'again'));
-        for (var i = 0; i < 40 && nb.trouble.isTrouble; i++) {
+        for (final going = inRealTime(); nb.trouble.isTrouble && going();) {
           await settle(t);
         }
         await settle(t);
@@ -170,13 +171,13 @@ void main() {
         // Its actions work there.
         store.failWith = accessDenied();
         nb.current!.insertBox(shellNote('n3', 'once more'));
-        for (var i = 0; i < 40 && !nb.trouble.isTrouble; i++) {
+        for (final going = inRealTime(); !nb.trouble.isTrouble && going();) {
           await settle(t);
         }
         await settle(t);
         store.failWith = null;
         await t.tap(find.byKey(const ValueKey('save-trouble-retry')));
-        for (var i = 0; i < 40 && nb.trouble.isTrouble; i++) {
+        for (final going = inRealTime(); nb.trouble.isTrouble && going();) {
           await settle(t);
         }
         await settle(t);

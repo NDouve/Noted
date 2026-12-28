@@ -19,6 +19,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/ended_app.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 /// Refuses each page that [refuses] says, as a locked file would.
 class _Store extends FailStore {
@@ -215,7 +216,7 @@ void main() {
         if (!((jsonDecode(text) as Map)['page'] as String).contains('newer-box')) continue;
         switch (fate) {
           case _Fate.dropped:
-            f.deleteSync();
+            await userDelete(f);
           case _Fate.halfWritten:
             f.writeAsStringSync(text.substring(0, text.length ~/ 2));
           case _:
@@ -400,7 +401,7 @@ void main() {
           await endedWork(nb);
           if (lost) {
             for (final f in w.recFiles()) {
-              if (((jsonDecode(f.readAsStringSync()) as Map)['page'] as String).contains('newer-box')) f.deleteSync();
+              if (((jsonDecode(f.readAsStringSync()) as Map)['page'] as String).contains('newer-box')) await userDelete(f);
             }
           }
           _Store.refuses = null;

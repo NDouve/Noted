@@ -55,7 +55,7 @@ void main() {
 
   test('with changes kept and the file gone for good, the preview says it is not there (as before)', () async {
     final (nb, id, _) = await kept();
-    w.pageFile(id).deleteSync();
+    await userDelete(w.pageFile(id));
     await nb.open(id);
     expect(nb.trouble.kind, TroubleKind.preview);
     expect(nb.trouble.reason, "the page file isn't there");
@@ -90,7 +90,7 @@ void main() {
     'a preview refresh whose read ends absent falls back to another page',
     () async {
       final (nb, id, other) = await kept();
-      w.pageFile(id).deleteSync();
+      await userDelete(w.pageFile(id));
       await nb.open(id);
       expect(nb.trouble.reason, "the page file isn't there");
       nb.questioner = (question, title) async => true;

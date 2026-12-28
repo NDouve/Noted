@@ -1993,7 +1993,7 @@ void main() {
         expect(entryText(), contains('"landed"'));
         final src = pageFile(extra, x);
         pageFile(pages, x).writeAsStringSync(src.readAsStringSync());
-        src.deleteSync();
+        await userDelete(src);
         return x;
       }
 
@@ -2524,7 +2524,7 @@ void main() {
         await nb.open(b);
         final f = pageFile(pages, a);
         final text = f.readAsStringSync();
-        f.deleteSync();
+        await userDelete(f);
         await nb.checkFile(f.path); // gone: the page leaves the tree
         expect(nb.tree[a], isNull);
         expect(nb.recoveryProblems, hasLength(1));
@@ -2858,7 +2858,7 @@ void main() {
     final a = nb.currentId!;
     nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
     final moved = Directory('${root.path}/pages-away');
-    await pages.rename(moved.path);
+    await userMove(pages, moved.path);
     await nb.checkFolders();
     expect((await nb.pendingRecovery()).entries, hasLength(1));
     quit(nb);
@@ -4009,7 +4009,7 @@ void main() {
       await nb.load();
       nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
       final moved = Directory('${root.path}/pages-away');
-      await pages.rename(moved.path);
+      await userMove(pages, moved.path);
       await nb.checkFolders();
       expect((await nb.pendingRecovery()).entries, hasLength(1));
       // The page is closed, as replay (R-1 v5) only works on pages that are not open.
@@ -4038,7 +4038,7 @@ void main() {
       expect(nb.recoveryDamaged.single.reason, contains('could not be saved into the page file'));
       expect(nb.recoveryDamaged.single.reason, isNot(contains('injected')));
 
-      await pages.rename(moved.path);
+      await userMove(pages, moved.path);
       await nb.checkFolders();
       st.failWrite = false;
       await moved.rename(pages.path);
@@ -4052,7 +4052,7 @@ void main() {
       await nb.load();
       nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
       final moved = Directory('${root.path}/pages-away');
-      await pages.rename(moved.path);
+      await userMove(pages, moved.path);
       await nb.checkFolders();
       quit(nb);
       await moved.rename(pages.path);

@@ -37,6 +37,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(() => realIoPause(50));
     }
+    await letWorkEnd(tester, nb);
     await tester.pumpAndSettle();
   }
 
@@ -90,7 +91,8 @@ void main() {
   /// of real time, for a slow CI runner), then settles. [done] should cover
   /// everything the test then checks, not just the first step.
   Future<void> until(WidgetTester tester, bool Function() done) async {
-    for (var i = 0; i < 300 && !done(); i++) {
+    final going = inRealTime();
+    while (!done() && going()) {
       await tester.pump(const Duration(milliseconds: 50));
       await tester.runAsync(() => realIoPause(30));
     }

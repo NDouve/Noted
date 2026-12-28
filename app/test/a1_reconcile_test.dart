@@ -426,7 +426,7 @@ void main() {
       });
       await nb.checkFile(s.copy);
       expect(only().kind, PendingKind.transient);
-      Directory(pathOf(s.id)).deleteSync();
+      await userDelete(Directory(pathOf(s.id)));
       File(pathOf(s.id)).writeAsStringSync(text);
       await nb.checkFolders();
       expectMerged(s);
@@ -579,7 +579,7 @@ void main() {
         });
         await nb.checkFile(s.copy);
         expect(only().kind, PendingKind.transient);
-        Directory(s.copy).deleteSync();
+        await userDelete(Directory(s.copy));
       },
     );
 
@@ -1119,7 +1119,7 @@ void main() {
       await nb.checkFile(c2);
       nb.syncHook = null;
       expect(only().kind, PendingKind.transient);
-      await work.delete(recursive: true);
+      await userDelete(work, recursive: true);
       await nb.checkFolders();
       await nb.checkFolders();
       expect(only().kind, PendingKind.transient);
@@ -1161,7 +1161,7 @@ void main() {
 
       // (a) the copy became the page's file because its original is gone.
       final s = await closedWithCopy();
-      File(pathOf(s.id)).deleteSync();
+      await userDelete(File(pathOf(s.id)));
       await nb.checkFile(pathOf(s.id));
       await nb.checkFile(s.copy);
       await hitByR1AndR2(s.id, s.copy, 'promoted');
@@ -1197,7 +1197,7 @@ void main() {
       await nb.adoptUnlistedPageFile(chosen, id);
       // The chosen file is seen gone once (the choice is kept until a later check
       // finds it still gone), then it is back, and its first look fails.
-      File(chosen).deleteSync();
+      await userDelete(File(chosen));
       await nb.checkFile(chosen);
       File(chosen).writeAsStringSync(text);
       final hits = faultHits;
@@ -1555,7 +1555,7 @@ void main() {
     test('3b. backstop: the own file absent (deleted, renamed back by a sync client)', () async {
       final s = await openWithCopy();
       final text = File(s.p).readAsStringSync();
-      File(s.p).deleteSync();
+      await userDelete(File(s.p));
       await nb.checkFile(s.copy);
       expect(onScreen(s.x.id), isFalse, reason: 'the copy is not the page');
       expect(only().kind, PendingKind.transient);
@@ -1572,7 +1572,7 @@ void main() {
       final s = await openWithCopy();
       final text = File(s.p).readAsStringSync();
       final goodCopy = File(s.copy).readAsStringSync();
-      File(s.p).deleteSync();
+      await userDelete(File(s.p));
       File(s.copy).writeAsBytesSync(const [0xff, 0xfe, 0x80]);
       await nb.checkFile(s.copy);
       expect(only().cause, PendingCause.copyBad);
@@ -1648,7 +1648,7 @@ void main() {
     test('6. a page registered at a copy-named file (0215): kept in the tree, nothing listed; the original reading gives it back', () async {
       final s = await closedWithCopy();
       final good = File(pathOf(s.id)).readAsStringSync();
-      File(pathOf(s.id)).deleteSync();
+      await userDelete(File(pathOf(s.id)));
       await nb.checkFile(pathOf(s.id));
       await nb.checkFile(s.copy); // the page is shown from the copy
       expect(nb.tree[s.id], isNotNull);

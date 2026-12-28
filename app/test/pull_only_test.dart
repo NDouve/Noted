@@ -309,7 +309,7 @@ void main() {
       final nb = w.pull();
       await nb.load();
       await nb.open(w.pS);
-      File('${w.work.path}/$binderFileName').deleteSync();
+      await userDelete(File('${w.work.path}/$binderFileName'));
       await nb.filesChanged(['${w.work.path}/$binderFileName']);
       await expectLater(nb.open(w.pB), _refused);
     });
@@ -628,10 +628,10 @@ void main() {
       final text = File('$oldPath/$binderFileName').readAsStringSync();
       File('${w.acct.path}/Copy 1/$binderFileName').writeAsStringSync(text);
       File('${w.acct.path}/Copy 2/$binderFileName').writeAsStringSync(text);
-      File('$oldPath/$binderFileName').deleteSync();
+      await userDelete(File('$oldPath/$binderFileName'));
       await nb.discoverBinders();
       expect(nb.binders.single.path, oldPath, reason: 'two places hold the id');
-      File('${w.acct.path}/Copy 2/$binderFileName').deleteSync();
+      await userDelete(File('${w.acct.path}/Copy 2/$binderFileName'));
       Directory('${w.acct.path}/Copy 2').deleteSync();
       // A place no earlier pass read (reads are reused while the file is unchanged).
       await rename('${w.acct.path}/Copy 1', '${w.acct.path}/Copy 3');
@@ -731,7 +731,7 @@ void main() {
       await nb.filesChanged([away, orig]);
       expect(nb.isPullOnlyPage(w.pB), isTrue);
       expect(boxTexts(nb.current!.page).containsKey('bwritable00001'), isFalse);
-      File(away).deleteSync();
+      await userDelete(File(away));
       await nb.filesChanged([away]);
       // Into another pull-only folder, with new content and attachments beside it.
       final src = Directory('${w.work.path}/${assetsFolderName(w.pB)}');
@@ -782,7 +782,7 @@ void main() {
       final copy = File('$path/$binderFileName.1-2.tmp')..writeAsStringSync(text);
       await nb.refreshBinderCopies(path);
       final row = nb.binderCopyRows(nb.binders.single).single;
-      File('$path/$binderFileName').deleteSync(); // so only the pull-only guard refuses Put back
+      await userDelete(File('$path/$binderFileName')); // so only the pull-only guard refuses Put back
       await nb.refreshBinderCopies(path);
       final after = nb.binderCopyRows(nb.binders.single).single;
       expect(after.canDelete, isFalse);
@@ -918,7 +918,7 @@ void main() {
       final nb = w.pull();
       await nb.load();
       await nb.open(w.pB);
-      File('${w.work.path}/$binderFileName').deleteSync();
+      await userDelete(File('${w.work.path}/$binderFileName'));
       await nb.checkFolders();
       expect(nb.binders.single.missing, isTrue);
       expect(nb.currentId, w.pB);
@@ -1122,7 +1122,7 @@ void main() {
       await nb.load();
       await nb.open(w.pB);
       final orig = w.path(w.work, w.pB);
-      File(orig).deleteSync();
+      await userDelete(File(orig));
       await nb.filesChanged([orig]);
       await nb.open(w.pB2);
       expect(nb.pageTitleOf(w.pB), isNotNull);

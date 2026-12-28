@@ -63,7 +63,7 @@ void main() {
       }
       release.complete();
       await sub.asFuture<void>();
-      if (Platform.isWindows) {
+      if (openFilesStay) {
         expect(error, isA<FileSystemException>(), reason: 'Windows refuses to rename a file being read');
         expect(lines.first, contains('rename failed with errno 32'));
         expect(lines.join('\n'), contains('STILL RUNNING'));

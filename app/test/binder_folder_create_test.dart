@@ -228,7 +228,8 @@ void main() {
           final nb = build('c');
           await nb.load();
           final e = await keep(nb, oldContainer('Other'), asOldApp: true);
-          final f = e.renameSync('${e.parent.path}$sep${k.value(stemOf(e))}');
+          final f = File('${e.parent.path}$sep${k.value(stemOf(e))}');
+          await userMove(e, f.path);
           final bytes = f.readAsBytesSync();
           final void Function() restore;
           if (how.startsWith('held')) {
@@ -336,7 +337,7 @@ void main() {
       final e = await RecoveryStore(Directory(recDir('c'))).write(folder: inBinders(nb, 'Other'), page: stray(), baseText: null, time: DateTime.now());
       final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>..['folder'] = bad;
       final f = File('${recDir('c')}$sep${_legacyName(bad, pageId)}.entry')..writeAsStringSync(jsonEncode(j));
-      e.file.deleteSync();
+      await userDelete(e.file);
       await expectLater(nb.createBinder(name: 'Work'), refusal);
       expect(Directory(inBinders(nb, 'Work')).existsSync(), isFalse);
       // Discarded as "Discard kept changes" does it: deleted in a recovery
@@ -374,7 +375,9 @@ void main() {
       await dottedIsForeign((nb) async {
         final e = await RecoveryStore(Directory(recDir('c')))
             .write(folder: inBinders(nb, 'Work'), page: stray(), baseText: null, time: DateTime.now());
-        return [e.file.renameSync(e.file.path.replaceFirst(RegExp(r'\.entry$'), '.backup.entry'))];
+        final to = File(e.file.path.replaceFirst(RegExp(r'\.entry$'), '.backup.entry'));
+        await userMove(e.file, to.path);
+        return [to];
       });
     });
 
@@ -505,7 +508,8 @@ void main() {
       await nb.load();
       final absent = inBinders(nb, 'Work');
       final e = await keep(nb, absent);
-      final aside = e.renameSync('${e.path}.12-ab-cd.cas-old');
+      final aside = File('${e.path}.12-ab-cd.cas-old');
+      await userMove(e, aside.path);
       var atMake = false;
       nb.binderHook = (point, path) async {
         if (point == 'recheck') atMake = aside.existsSync();
@@ -575,7 +579,7 @@ void main() {
       final rec = recDir('c');
       final work = await keep(nb, inBinders(nb, 'Work'));
       final other = await keep(nb, inBinders(nb, 'Other'));
-      other.renameSync('${other.path}.12-ab-cd.cas-old');
+      await userMove(other, '${other.path}.12-ab-cd.cas-old');
       final copy = await keep(nb, oldContainer('Third'), asOldApp: true);
       await userMove(copy, '${copy.parent.path}$sep${stemOf(copy)}-conflict-abcdef12.entry');
       File('$rec${sep}torn.entry.1-1.tmp').writeAsStringSync('{ torn');
@@ -777,7 +781,8 @@ void main() {
         ];
       } else {
         final e = await keep(nb, work);
-        placed = [e.renameSync(e.path.replaceFirst(RegExp(r'\.entry$'), '.backup.entry'))];
+        placed = [File(e.path.replaceFirst(RegExp(r'\.entry$'), '.backup.entry'))];
+        await userMove(e, placed.single.path);
       }
       final bytes = [for (final f in placed) f.readAsBytesSync()];
       await nb.recoverNowForTest();

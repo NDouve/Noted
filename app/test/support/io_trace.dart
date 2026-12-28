@@ -32,6 +32,35 @@ bool get ioTraceEnabled => Platform.environment['NOTED_IO_TRACE'] == '1';
 /// lock file on purpose get it every time, and it says nothing about a holder.
 const Set<int> _busyCodes = {32, 33, 145};
 
+/// What a probe (io_probe.dart) adds to each file step; null, as in every normal run:
+/// nothing.
+abstract interface class IoRules {
+  /// Whether files that are open can't be deleted or renamed, as on Windows.
+  bool get refuses;
+
+  /// Throws when [op] is refused; else what is to be called at its end.
+  void Function() begin(String op, String path, {String? to});
+
+  /// Runs [step], an asynchronous [op], with [path] open as long as it takes.
+  Future<T> run<T>(String op, String path, Future<T> Function() step, {String? to});
+
+  /// [bytes] of the file [path], which is open until they are read.
+  Stream<List<int>> stream(String path, Stream<List<int>> bytes);
+
+  /// [f], known to be open until it is closed.
+  RandomAccessFile handle(RandomAccessFile f);
+}
+
+IoRules? ioRules;
+
+/// Whether an open file can't be deleted or renamed here: on Windows, or in the probe.
+bool get openFilesStay => Platform.isWindows || (ioRules?.refuses ?? false);
+
+/// Runs [f], which asks the disk something, for as long as the probe wants.
+Future<T> _slowed<T>(Future<T> Function() f) => ioRules?.run('stat', '', f) ?? f();
+
+RandomAccessFile _handle(RandomAccessFile f) => ioRules?.handle(f) ?? f;
+
 class _Event {
   _Event(this.id, this.op, this.path, this.to, this.startUs, this.label);
   final int id;
@@ -189,6 +218,9 @@ class IoTrace {
     return error.runtimeType.toString();
   }
 
+  /// Whether the test itself makes this call, and not Noted.
+  static bool get calledByTest => _caller() == 'test code';
+
   static final RegExp _frame = RegExp(r'^#\d+\s+(\S+)\s+\((package:[^)]*)\)');
 
   /// The first frames in the application's or the packages' code.
@@ -233,7 +265,7 @@ class TracingFile implements File {
   Future<T> _run<T>(String op, Future<T> Function() f, {String? to}) async {
     final id = _t.begin(op, _f.path, to: to);
     try {
-      final r = await f();
+      final r = await (ioRules == null ? f() : ioRules!.run(op, _f.path, f, to: to));
       _t.end(id);
       return r;
     } catch (e) {
@@ -245,6 +277,7 @@ class TracingFile implements File {
   T _runSync<T>(String op, T Function() f, {String? to}) {
     final id = _t.begin(op, _f.path, to: to);
     try {
+      ioRules?.begin(op, _f.path, to: to)();
       final r = f();
       _t.end(id);
       return r;
@@ -274,7 +307,7 @@ class TracingFile implements File {
   @override
   Stream<List<int>> openRead([int? start, int? end]) {
     final id = _t.begin('openRead', _f.path);
-    return _f.openRead(start, end).transform(
+    return (ioRules?.stream(_f.path, _f.openRead(start, end)) ?? _f.openRead(start, end)).transform(
       StreamTransformer.fromHandlers(
         handleError: (e, s, sink) {
           _t.failed(id, 'openRead', _f.path, e);
@@ -291,15 +324,17 @@ class TracingFile implements File {
   // The returned handle is not followed: it stays in the trace as opened.
   @override
   Future<RandomAccessFile> open({FileMode mode = FileMode.read}) =>
-      _run(mode == FileMode.read ? 'open' : 'openWrite', () => _f.open(mode: mode));
+      _run(mode == FileMode.read ? 'open' : 'openWrite', () => ioRules == null ? _f.open(mode: mode) : _f.open(mode: mode).then(_handle));
   @override
   RandomAccessFile openSync({FileMode mode = FileMode.read}) =>
-      _runSync(mode == FileMode.read ? 'openSync' : 'openWriteSync', () => _f.openSync(mode: mode));
+      _runSync(mode == FileMode.read ? 'openSync' : 'openWriteSync', () => _handle(_f.openSync(mode: mode)));
 
   @override
   IOSink openWrite({FileMode mode = FileMode.write, Encoding encoding = utf8}) {
     final id = _t.begin('openWrite', _f.path);
+    final over = ioRules?.begin('openWrite', _f.path);
     final sink = _f.openWrite(mode: mode, encoding: encoding);
+    if (over != null) Zone.root.run(() => sink.done.then<void>((_) => over(), onError: (Object _) => over()));
     unawaited(
       sink.done.then<void>(
         (_) => _t.end(id),
@@ -373,13 +408,13 @@ class TracingFile implements File {
   void deleteSync({bool recursive = false}) => _runSync('deleteSync', () => _f.deleteSync(recursive: recursive));
 
   @override
-  Future<int> length() => _f.length();
+  Future<int> length() => _slowed(() => _f.length());
   @override
   int lengthSync() => _f.lengthSync();
   @override
   File get absolute => TracingFile(_f.absolute, _t);
   @override
-  Future<DateTime> lastAccessed() => _f.lastAccessed();
+  Future<DateTime> lastAccessed() => _slowed(() => _f.lastAccessed());
   @override
   DateTime lastAccessedSync() => _f.lastAccessedSync();
   @override
@@ -387,7 +422,7 @@ class TracingFile implements File {
   @override
   void setLastAccessedSync(DateTime time) => _f.setLastAccessedSync(time);
   @override
-  Future<DateTime> lastModified() => _f.lastModified();
+  Future<DateTime> lastModified() => _slowed(() => _f.lastModified());
   @override
   DateTime lastModifiedSync() => _f.lastModifiedSync();
   @override
@@ -399,7 +434,7 @@ class TracingFile implements File {
   @override
   Uri get uri => _f.uri;
   @override
-  Future<bool> exists() => _f.exists();
+  Future<bool> exists() => _slowed(() => _f.exists());
   @override
   bool existsSync() => _f.existsSync();
   @override
@@ -407,7 +442,7 @@ class TracingFile implements File {
   @override
   String resolveSymbolicLinksSync() => _f.resolveSymbolicLinksSync();
   @override
-  Future<FileStat> stat() => _f.stat();
+  Future<FileStat> stat() => _slowed(() => _f.stat());
   @override
   FileStat statSync() => _f.statSync();
   @override
@@ -445,7 +480,7 @@ class TracingDirectory implements Directory {
   Future<T> _run<T>(String op, Future<T> Function() f, {String? to}) async {
     final id = _t.begin(op, _d.path, to: to);
     try {
-      final r = await f();
+      final r = await (ioRules == null ? f() : ioRules!.run(op, _d.path, f, to: to));
       _t.end(id);
       return r;
     } catch (e) {
@@ -457,6 +492,7 @@ class TracingDirectory implements Directory {
   T _runSync<T>(String op, T Function() f, {String? to}) {
     final id = _t.begin(op, _d.path, to: to);
     try {
+      ioRules?.begin(op, _d.path, to: to)();
       final r = f();
       _t.end(id);
       return r;
@@ -475,7 +511,7 @@ class TracingDirectory implements Directory {
     } on FileSystemException {
       return; // a listing no one awaits for an error: a process that is gone lists nothing
     }
-    final all = await _d.list(recursive: recursive, followLinks: followLinks).toList();
+    final all = await _slowed(() => _d.list(recursive: recursive, followLinks: followLinks).toList());
     for (final e in listingOrder(all)) {
       yield _wrap(e);
     }
@@ -488,7 +524,7 @@ class TracingDirectory implements Directory {
 
   @override
   Future<Directory> create({bool recursive = false}) async {
-    await _d.create(recursive: recursive);
+    await _slowed(() => _d.create(recursive: recursive));
     return this;
   }
 
@@ -522,7 +558,7 @@ class TracingDirectory implements Directory {
   @override
   Future<bool> exists() async {
     _t.guard('exists', _d.path);
-    return _d.exists();
+    return _slowed(() => _d.exists());
   }
 
   @override
@@ -532,7 +568,7 @@ class TracingDirectory implements Directory {
   @override
   String resolveSymbolicLinksSync() => _d.resolveSymbolicLinksSync();
   @override
-  Future<FileStat> stat() => _d.stat();
+  Future<FileStat> stat() => _slowed(() => _d.stat());
   @override
   FileStat statSync() => _d.statSync();
   @override

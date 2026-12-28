@@ -23,6 +23,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/trouble_world.dart';
 
@@ -173,7 +174,7 @@ void main() {
 
     Future<void> expectOnlyEncrypted(String when, {int entries = 1}) async {
       // Each step of the file work takes one of the test's: many are needed.
-      for (var i = 0; i < 400 && !kept().any((f) => f.readAsStringSync().contains(body()!)); i++) {
+      for (final going = inRealTime(); going() && !kept().any((f) => f.readAsStringSync().contains(body()!));) {
         await pass(1);
       }
       expect(kept(), hasLength(entries), reason: when);

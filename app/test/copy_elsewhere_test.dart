@@ -182,8 +182,8 @@ void main() {
       );
       await sub.cancel();
       w.crash(nb);
-      own.deleteSync();
-      w.settings.deleteSync();
+      await userDelete(own);
+      await userDelete(w.settings);
     }
   });
 
@@ -253,7 +253,7 @@ void main() {
           put('pages', copyName, 'copy');
         },
       );
-      own.deleteSync();
+      await userDelete(own);
       await nb.checkFile(own.path);
       await nb.checkFolders();
       expect(nb.pageTitleOf(id), 'copy');
@@ -284,7 +284,7 @@ void main() {
                 .path,
           );
         } else {
-          chosen.deleteSync();
+          await userDelete(chosen);
           await nb.checkFile(chosen.path);
           await nb.checkFolders();
           await nb.checkFolders();
@@ -411,7 +411,7 @@ void main() {
         await again.load();
         expect(again.pageTitleOf(id), isNull);
         for (final f in [own, File('${own.parent.path}/.$id.canvas.icloud')]) {
-          if (f.existsSync()) f.deleteSync();
+          if (f.existsSync()) await userDelete(f);
         }
         await again.checkFile(own.path);
         await again.checkFolders();
@@ -639,10 +639,10 @@ void main() {
     shownFromOwn(nb, own, [copy]);
   });
 
-  for (final (name, change, says) in <(String, void Function(File), String)>[
+  for (final (name, change, says) in <(String, FutureOr<void> Function(File), String)>[
     (
       'is gone',
-      (f) => f.deleteSync(),
+      userDelete,
       "The page itself is in own, which can't be reached now.",
     ),
     (
@@ -670,7 +670,7 @@ void main() {
         );
         final file = File('${at('own')}/$binderFileName'),
             was = file.readAsStringSync();
-        change(file);
+        await change(file);
         await nb.reopenForTest(nb.binders.single.path);
         expect(nb.otherVersion(row(nb, copy))!.text, endsWith(says));
         await nb.openOtherVersion(row(nb, copy));

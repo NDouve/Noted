@@ -5,6 +5,7 @@
 // The waits of the tests read files that Noted is replacing: one that is not
 // there, or is held, for a moment is waited for, and any other error is not.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -19,21 +20,14 @@ FileSystemException _error(int code) =>
     FileSystemException('Cannot open file', 'p.canvas', OSError('', code));
 
 void main() {
-  final waits = <String, Future<void> Function(bool Function() done)>{
-    'realIoUntil': (done) =>
-        realIoUntil(done, 'the save', limit: const Duration(milliseconds: 50)),
-    'fakeUntil': (done) =>
-        fakeUntil(done, 'the save', limit: const Duration(milliseconds: 50)),
-    'until': (done) => until(
-      done,
-      what: 'the save',
-      within: const Duration(milliseconds: 200),
-    ),
-    'waitFor': (done) => waitFor(
-      done,
-      what: 'the save',
-      within: const Duration(milliseconds: 200),
-    ),
+  // [within] is short only where time has to run out.
+  const short = Duration(milliseconds: 200);
+  const long = Duration(seconds: 20);
+  final waits = <String, Future<void> Function(bool Function() done, Duration within)>{
+    'realIoUntil': (done, within) => realIoUntil(done, 'the save', limit: within),
+    'fakeUntil': (done, within) => fakeUntil(done, 'the save', limit: within),
+    'until': (done, within) => until(done, what: 'the save', within: within),
+    'waitFor': (done, within) => waitFor(done, what: 'the save', within: within),
   };
   for (final MapEntry(key: name, value: wait) in waits.entries) {
     test(
@@ -46,14 +40,14 @@ void main() {
         await wait(() {
           if (++looks == 2) page.writeAsStringSync('new');
           return page.readAsStringSync() == 'new';
-        });
+        }, long);
         expect(looks, 2);
       },
     );
 
     test('$name: a file that stays away is named when time runs out', () async {
       await expectLater(
-        wait(() => throw _error(2)),
+        wait(() => throw _error(2), short),
         throwsA(
           predicate(
             (e) =>
@@ -75,7 +69,7 @@ void main() {
           wait(() {
             looks++;
             throw error;
-          }),
+          }, long),
           throwsA(same(error)),
         );
         expect(looks, 1);
@@ -114,4 +108,22 @@ void main() {
       await realIoUntil(() => hold.asked, 'the read');
     },
   );
+
+  testWidgets('pumpRealUntil: a file step begun in the test\'s own zone gets its time and its frames, however many it takes', (t) async {
+    final dir = Directory.systemTemp.createTempSync('noted_waits');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    var steps = 0;
+    Future<void> work() async {
+      for (; steps < 40; steps++) {
+        await File('${dir.path}/$steps').writeAsString('$steps');
+      }
+    }
+
+    unawaited(work());
+    await pumpRealUntil(t, () => steps == 40, 'the files');
+    await expectLater(
+      pumpRealUntil(t, () => false, 'what never comes', limit: const Duration(milliseconds: 50)),
+      throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('what never comes'))),
+    );
+  });
 }

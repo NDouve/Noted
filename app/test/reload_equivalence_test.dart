@@ -419,6 +419,7 @@ import '../../packages/boxes/encrypted/test/support.dart'
 import '../../packages/noted_sync/test/helpers.dart' show FakeClock;
 import 'support/android_publish.dart';
 import 'support/binder_seams.dart';
+import 'support/io_trace.dart' show openFilesStay;
 import 'support/real_io.dart' show Polled, realIoScale, realIoUntil;
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
@@ -487,7 +488,7 @@ Future<T> _busyRetry<T>(Future<T> Function() op) async {
       return await op();
     } on FileSystemException catch (e) {
       final code = e.osError?.errorCode;
-      final busy = Platform.isWindows && (code == 5 || code == 32);
+      final busy = openFilesStay && (code == 5 || code == 32);
       if (!busy || DateTime.now().isAfter(end)) rethrow;
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }
@@ -504,7 +505,7 @@ T _busySync<T>(T Function() op) {
       return op();
     } on FileSystemException catch (e) {
       final code = e.osError?.errorCode;
-      final busy = Platform.isWindows && (code == 5 || code == 32);
+      final busy = openFilesStay && (code == 5 || code == 32);
       if (!busy || DateTime.now().isAfter(end)) rethrow;
       sleep(const Duration(milliseconds: 25));
     }
@@ -2704,7 +2705,7 @@ class _Run {
     final m = model[id]!;
     final st = storeOf(m.loc);
     await _openEdit(id);
-    if (rec.existsSync()) rec.deleteSync(recursive: true);
+    if (rec.existsSync()) await userDelete(rec, recursive: true);
     File(rec.path).writeAsStringSync('in the way');
     st.publishFailures = 5000;
     await nb.flush();
@@ -2964,7 +2965,7 @@ class _Run {
     restoreRename?.call();
     nb.syncHook = null;
     for (final f in taken) {
-      if (f.existsSync()) f.deleteSync();
+      if (f.existsSync()) await userDelete(f);
       await nb.checkFile(f.path);
     }
     if (taken.isNotEmpty) await nb.checkFolders();
@@ -3109,7 +3110,7 @@ class _Run {
     }
     // Clean up what the scenario planted.
     for (final f in rec.listSync()) {
-      if (f is File && f.path.endsWith('.entry')) f.deleteSync();
+      if (f is File && f.path.endsWith('.entry')) await userDelete(f);
     }
     _drop();
     nb = _make();
@@ -3732,7 +3733,7 @@ class _Run {
     }
     restoreHook?.call();
     if (taken != null && taken!.existsSync()) {
-      taken!.deleteSync();
+      await userDelete(taken!);
       await nb.checkFile(taken!.path);
       await nb.checkFolders();
     }
@@ -3782,7 +3783,7 @@ class _Run {
   /// The user's removal of what a step left in both places.
   Future<void> _removeDups() async {
     for (final d in _dups) {
-      File(d.path).deleteSync();
+      await userDelete(File(d.path));
       await nb.checkFile(d.path);
     }
     _dups.clear();

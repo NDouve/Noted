@@ -48,6 +48,14 @@ extension on PlanImageLoader {
     expect(state, wanted);
   }
 
+  /// Until [store] was read [times] times.
+  Future<void> untilRead(_SlowStore store, int times) async {
+    for (var i = 0; store.reads < times && i < 400; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(store.reads, times);
+  }
+
   void open(Map<String, Object?>? image, AttachmentStore? store) =>
       show(image == null ? null : planOf(more: {'image': image}).image!, store);
 }
@@ -212,11 +220,11 @@ void main() {
       final gate = store.readGate = Completer();
       store.folder.clear();
       loader.open(file(bytes), store);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(store.reads, 1);
+      await loader.untilRead(store, 1);
       store.notifyListeners();
       gate.complete();
       store.readGate = null;
+      await loader.untilRead(store, 2);
       await loader.until(PlanImageState.missing);
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(store.reads, 2);
@@ -230,6 +238,7 @@ void main() {
       store.folder.clear();
       final reads = store.reads;
       store.notifyListeners();
+      await loader.untilRead(store, reads + 1);
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect((store.reads, loader.state), (reads + 1, PlanImageState.damaged));
       end();

@@ -15,6 +15,7 @@ import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -180,7 +181,7 @@ void main() {
       await nb.flush();
       nb.dispose();
       opened.clear();
-      await extra.delete(recursive: true);
+      await userDelete(extra, recursive: true);
 
       nb = make();
       await nb.load();
@@ -245,6 +246,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
         await tester.runAsync(() => realIoPause(50));
       }
+      await letWorkEnd(tester, nb);
       await tester.pumpAndSettle();
     }
 
@@ -275,7 +277,8 @@ void main() {
     }
 
     Future<void> until(WidgetTester tester, bool Function() done) async {
-      for (var i = 0; i < 100 && !done(); i++) {
+      final going = inRealTime();
+      while (!done() && going()) {
         await tester.pump(const Duration(milliseconds: 50));
         await tester.runAsync(() => realIoPause(30));
       }
@@ -355,7 +358,7 @@ void main() {
         await nb.flush();
         nb.dispose();
         opened.clear();
-        await extra.delete(recursive: true);
+        await userDelete(extra, recursive: true);
         nb = make(pick: () async => null);
         await nb.load();
       });

@@ -22,6 +22,7 @@ import 'support/binder_seams.dart';
 import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart' show FailStore, until;
+import 'support/user_move.dart';
 
 const _idea = {'op': 'addItem', 'title': 'Idea', 'type': 'feature', 'priority': 'p2', 'parent': 'inbox'};
 
@@ -95,6 +96,19 @@ void main() {
       if (n is BoxRecord && n.typeId == typeId) return n.id;
     }
     return null;
+  }
+
+  // The readings that the set-up's own changes ask for a moment later (the steward's
+  // among them, which tells the listeners) are over.
+  Future<void> quiet() async {
+    final still = Stopwatch()..start();
+    void told() => still.reset();
+    nb.addListener(told);
+    await until(() {
+      if (nb.trackerBusyForTest || nb.inFlightForTest != null) still.reset();
+      return still.elapsedMilliseconds > 300;
+    }, what: 'the readings after the set-up');
+    nb.removeListener(told);
   }
 
   Future<AiLinkResponse> tool(String code, String op, [Map<String, Object?> args = const {}]) =>
@@ -658,10 +672,11 @@ void main() {
       final b = savedBinder().withTrackerProposals([TrackerProposalEntry.of(r)]);
       File('$binderPath/$binderFileName').writeAsStringSync(b.write());
       await nb.checkBinderFile('$binderPath/$binderFileName', force: true);
-      await Future<void>.delayed(const Duration(milliseconds: 600));
+      await until(() => nb.trackerProposalsFor(page, box).isNotEmpty, what: 'the check to read the proposal');
       await nb.flush();
       expect(nb.trackerProposalsFor(page, box).map((v) => v.proposal.id), ['synced001'], reason: 'no refresh call: the check of the file did it');
       expect(nb.trackerPendingCount(binderPath), 1);
+      await quiet();
       var told = 0;
       void listener() => told++;
       nb.addListener(listener);
@@ -675,6 +690,7 @@ void main() {
     test('N-1: a member that is no array tells nobody however often it is read', () async {
       final text = savedBinder().write();
       File('$binderPath/$binderFileName').writeAsStringSync(text.replaceFirst(RegExp(r'\}\s*$'), ',"trackerProposals":"x"}\n'));
+      await quiet();
       var told = 0;
       void listener() => told++;
       nb.addListener(listener);
@@ -1102,9 +1118,9 @@ void main() {
 
     // R-1: a binder file that can't be read now can't say the proposal is still
     // open: nothing is approved, no draft is committed.
-    for (final (name, damage) in <(String, void Function(File))>[
+    for (final (name, damage) in <(String, FutureOr<void> Function(File))>[
       ('unreadable', (f) => f.writeAsStringSync('{ not a binder')),
-      ('missing', (f) => f.deleteSync()),
+      ('missing', userDelete),
       ('from a newer version', (f) {
         final j = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
         j['format'] = 999;
@@ -1127,7 +1143,7 @@ void main() {
         await until(() => !nb.trackerBusyForTest && nb.inFlightForTest == null, what: 'the readings of the proposals to end');
         await settleNotebooks(notebooks: [nb]);
         await until(() => !nb.trackerBusyForTest && nb.inFlightForTest == null, what: 'the readings of the proposals to end');
-        damage(File('$binderPath/$binderFileName'));
+        await damage(File('$binderPath/$binderFileName'));
         var committed = 0;
         await expectLater(
           nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: (_) { committed++; return null; }),

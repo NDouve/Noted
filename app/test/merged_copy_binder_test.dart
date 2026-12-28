@@ -185,7 +185,7 @@ void main() {
     test('through _reopenBinder: the first re-check after it does not retire; it retires one wait later', () async {
       await start();
       final original = binderFile().readAsStringSync();
-      binderFile().deleteSync();
+      await userDelete(binderFile());
       await nb.checkBinderFile(binderFile().path);
       clock = clock.add(const Duration(hours: 2));
       binderFile().writeAsStringSync(original);
@@ -234,7 +234,7 @@ void main() {
     await start();
     final original = binderFile().readAsStringSync();
     await nb.delete(pageId);
-    binderFile().deleteSync();
+    await userDelete(binderFile());
     await nb.checkBinderFile(binderFile().path);
     await nb.discardPendingDelete();
     expect(await entries(), hasLength(1));

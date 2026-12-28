@@ -442,7 +442,7 @@ void main() {
         final dir = await Directory('${root.path}/Elsewhere').create();
         final s = await setup(dir, dir);
         await s.nb.open(s.id);
-        File(s.orig).deleteSync();
+        await userDelete(File(s.orig));
         await s.nb.checkFile(s.orig);
         final copyBytes = File(s.copy).readAsBytesSync();
         await openExistingFile(s.nb, s.copy);
@@ -474,7 +474,7 @@ void main() {
         await s.nb.open(await s.nb.createPage());
         await settled(s.nb);
         final copyText = File(s.copy).readAsStringSync();
-        File(s.copy).deleteSync();
+        await userDelete(File(s.copy));
         await s.nb.checkFile(s.copy);
         // Seen missing once: nothing is promoted until a later check agrees.
         expect(s.nb.pageTitleOf(s.id), isNull);
@@ -512,7 +512,7 @@ void main() {
         await s.nb.open(await s.nb.createPage());
         await settled(s.nb);
         final copyText = File(s.copy).readAsStringSync();
-        File(s.copy).deleteSync();
+        await userDelete(File(s.copy));
         await s.nb.checkFile(s.copy);
         File(s.copy).writeAsStringSync(copyText);
         await s.nb.checkFile(s.copy);
@@ -562,7 +562,7 @@ void main() {
           await s.nb.open(await s.nb.createPage());
           await settled(s.nb);
           final copyText = File(s.copy).readAsStringSync();
-          File(s.copy).deleteSync();
+          await userDelete(File(s.copy));
           await s.nb.checkFile(s.copy);
           File(s.copy).writeAsBytesSync(damage(copyText));
           await s.nb.checkFolders(); // the confirming tick
@@ -587,7 +587,7 @@ void main() {
         await s.nb.checkFile(shaped);
         await s.nb.open(await s.nb.createPage());
         await settled(s.nb);
-        File(s.copy).deleteSync();
+        await userDelete(File(s.copy));
         await s.nb.checkFile(s.copy);
         await s.nb.checkFolders();
         expect(s.nb.pageTitleOf(s.id), 'Original');
@@ -601,7 +601,7 @@ void main() {
         final dir = await Directory('${root.path}/Elsewhere').create();
         final s = await setup(dir, dir);
         await openExistingFile(s.nb, s.copy);
-        File(s.copy).deleteSync();
+        await userDelete(File(s.copy));
         await s.nb.checkFile(s.copy);
         expect(s.nb.currentId, s.id);
         await s.nb.open(await s.nb.createPage());
@@ -710,7 +710,7 @@ void main() {
         final s = await setup(dir, dir);
         await openExistingFile(s.nb, s.copy);
         final origBytes = File(s.orig).readAsBytesSync();
-        File(s.copy).deleteSync();
+        await userDelete(File(s.copy));
         await s.nb.checkFile(s.copy);
         final loc = s.nb.standaloneFolders.single.path;
         await s.nb.scanLocationForTest(loc);
@@ -973,7 +973,7 @@ void main() {
           final dir = await Directory('${root.path}/Elsewhere').create();
           final s = await setup(dir, dir);
           await leave(s);
-          File(s.copy).deleteSync();
+          await userDelete(File(s.copy));
           await s.nb.checkFile(s.copy);
           await s.nb.scanLocationForTest(loc0(s.nb));
           expect(s.nb.standaloneFolders.first.store!.pathFor(s.id), endsWith('copy-of-${s.id}.canvas'));
@@ -989,7 +989,7 @@ void main() {
           final dir = await Directory('${root.path}/Elsewhere').create();
           final s = await setup(dir, dir);
           await leave(s);
-          File(s.copy).deleteSync();
+          await userDelete(File(s.copy));
           await s.nb.scanLocationForTest(loc0(s.nb));
           expect(s.nb.standaloneFolders.first.store!.pathFor(s.id), endsWith('copy-of-${s.id}.canvas'));
           expect(reasons(s.nb), contains('duplicate page id ${s.id}'));
@@ -1232,9 +1232,10 @@ void main() {
               final y = await foreignPage();
               final origBytes = bytes(s.orig);
               await openExistingFile(s.nb, s.copy);
-              s.nb.current!.updateMeta(s.nb.current!.page.meta.withTitle('Unsaved'));
               final away = '${dir.path}-away';
               await userMove(dir, away);
+              // After the move: that can take a moment, and an autosave in it would land the title.
+              s.nb.current!.updateMeta(s.nb.current!.page.meta.withTitle('Unsaved'));
               await s.nb.checkFolders();
               await userMove(Directory(away), dir.path);
               File(s.copy).writeAsStringSync(y.text);
@@ -1343,7 +1344,7 @@ void main() {
           await leave(s);
           truncate(s.copy);
           await s.nb.checkFile(s.copy); // listed unreadable, no longer in the index
-          File(s.copy).deleteSync();
+          await userDelete(File(s.copy));
           await s.nb.checkFile(s.copy); // seen gone once, found by the page's choice
           expect(s.nb.pageTitleOf(s.id), isNull);
           await s.nb.checkFolders();
@@ -1386,7 +1387,7 @@ void main() {
           final s = await setup(dir, dir);
           await leave(s);
           final text = File(s.copy).readAsStringSync();
-          File(s.copy).deleteSync();
+          await userDelete(File(s.copy));
           await s.nb.checkFile(s.copy); // seen gone once
           final stub = File('${dir.path}/.copy-of-${s.id}.canvas.icloud')..writeAsStringSync('');
           await s.nb.checkFolders();
@@ -1405,7 +1406,7 @@ void main() {
           final base = readPage(File(s.copy).readAsStringSync());
           final keep = await s.nb.keepClosedForTest(base.withMeta(base.meta.withTitle('Kept')), base, dir.path);
           expect(keep.safe, isTrue);
-          File(s.copy).deleteSync();
+          await userDelete(File(s.copy));
           await s.nb.scanLocationForTest(loc0(s.nb)); // seen gone once, registered still
           s.nb.syncHook = (point, path) async {
             if (point == 'confirm-gone-read') {

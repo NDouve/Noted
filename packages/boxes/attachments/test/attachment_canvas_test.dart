@@ -14,6 +14,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'fake_store.dart';
+import 'image_page.dart' show realUntil;
 
 BoxRecord _box(BoxCodec<Object?> codec, String id, Object? data, Bounds at) =>
     BoxRecord.create(
@@ -445,16 +446,15 @@ void main() {
         const Bounds(300, 40, 280, 64),
       );
       await pump(t, nodes: [image, file]);
+      await realUntil(t, () => find.byKey(const ValueKey('still-syncing')).evaluate().length == 2, 'the files to be looked for');
       await settleReal(t);
       expect(find.byKey(const ValueKey('still-syncing')), findsNWidgets(2));
       expect(find.byKey(const ValueKey('image-box-picture')), findsNothing);
 
       // Real time: the box reads the file and decodes it.
-      await t.runAsync(() async {
-        store.arrive('$hash.png', redPng);
-        store.arrive('${contentHash(pdf)}.pdf', pdf);
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      });
+      store.arrive('$hash.png', redPng);
+      store.arrive('${contentHash(pdf)}.pdf', pdf);
+      await realUntil(t, () => find.byKey(const ValueKey('image-box-picture')).evaluate().isNotEmpty, 'the picture');
       await settleReal(t);
       expect(find.byKey(const ValueKey('still-syncing')), findsNothing);
       expect(find.byKey(const ValueKey('image-box-picture')), findsOneWidget);

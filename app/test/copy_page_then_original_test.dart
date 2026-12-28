@@ -236,7 +236,7 @@ void main() {
       box('only in the original', 200),
     );
     kill(first);
-    File(pathOf('$id.canvas')).deleteSync();
+    await userDelete(File(pathOf('$id.canvas')));
     File(pathOf('$id-icloud-c0ffee01.canvas'))
         .writeAsStringSync(writePage(base.insertNode(s.inIcloud)));
     File(pathOf('$id-recovered-c0ffee02.canvas'))
@@ -497,7 +497,7 @@ void main() {
     Future<_S> promoted({bool open = false}) async {
       final s = await begin();
       await s.nb.adoptUnlistedPageFile(dupOf(s), s.id);
-      File(dupOf(s)).deleteSync();
+      await userDelete(File(dupOf(s)));
       await s.nb.filesChanged([dupOf(s)]);
       await s.nb.checkFolders();
       await s.nb.checkFolders();

@@ -258,7 +258,7 @@ void main() {
     await keptRuns(1);
     await nb.checkFile(damaged); // run 2
     await keptRuns(2);
-    File(damaged).deleteSync(); // the obstruction is gone
+    await userDelete(File(damaged)); // the obstruction is gone
     final paused = Completer<void>();
     final gate = Completer<void>();
     hook = (point, path) async {

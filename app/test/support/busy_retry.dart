@@ -4,6 +4,8 @@
 
 import 'dart:io';
 
+import 'io_trace.dart' show openFilesStay;
+
 /// Runs [op], trying again while Windows reports the file as in use (the
 /// watching notebook reads these files at the same moment, and a rename or
 /// delete over a file being read is refused), or reports a folder being deleted
@@ -20,7 +22,7 @@ Future<T> busyRetry<T>(Future<T> Function() op, {bool? windows}) async {
       // deleted) on Windows are transient here; anything else is a real
       // failure and is reported at once.
       final code = e.osError?.errorCode;
-      final busy = (windows ?? Platform.isWindows) && (code == 5 || code == 32 || code == 145);
+      final busy = (windows ?? openFilesStay) && (code == 5 || code == 32 || code == 145);
       if (!busy || DateTime.now().isAfter(end)) rethrow;
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }

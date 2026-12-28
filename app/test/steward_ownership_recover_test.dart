@@ -25,6 +25,7 @@ import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 // Replace, the end of a steward, and reassign (task 4b): what keeps and what
 // recovers the boxes a steward made.
@@ -233,7 +234,7 @@ void main() {
       result(await tool(b, 'edit_box', {'page_id': p2, 'box_id': boxes.note, 'content': 'x', 'mode': 'append'}));
       // The explicit level makes another machine confirm it before using it:
       // here, with no confirmation, move_box asks.
-      File('${data.path}/ai-access.json').deleteSync();
+      await userDelete(File('${data.path}/ai-access.json'));
       await reload();
       result(await tool(b, 'steward_info'));
       asked.clear();
@@ -561,10 +562,9 @@ void main() {
       await pump(t);
       await t.runAsync(() async {
         await t.tap(find.byKey(ValueKey('steward-revoke-$aId')));
-        await realIoPause(300);
       });
+      await waitFor(t, find.text('This code owns 5 boxes. Revoking leaves them with no steward.'));
       await t.pumpAndSettle();
-      expect(find.text('This code owns 5 boxes. Revoking leaves them with no steward.'), findsOneWidget);
       expect(find.byKey(const ValueKey('steward-revoke-replace')), findsOneWidget);
       await t.tap(find.byKey(const ValueKey('steward-revoke-confirm')));
       await t.pump();
@@ -637,8 +637,7 @@ void main() {
       });
       await t.pump(const Duration(milliseconds: 100));
       await waitFor(t, find.byKey(const ValueKey('steward-assign-result')));
-      await waitFor(t, find.byKey(const ValueKey('steward-orphans-state')));
-      expect(find.text('No boxes without a steward'), findsOneWidget);
+      await waitFor(t, find.text('No boxes without a steward'));
       expect(find.byKey(const ValueKey('steward-orphans-again')), findsOneWidget);
       await drain(t);
     });
@@ -664,8 +663,8 @@ void main() {
       await pump(t);
       await t.runAsync(() async {
         await t.tap(find.byKey(ValueKey('steward-revoke-${parseAiToken(a)!.id}')));
-        await realIoPause(300);
       });
+      await waitFor(t, find.byKey(const ValueKey('steward-revoke-confirm')));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('steward-revoke-warning')), findsNothing);
       expect(find.byKey(const ValueKey('steward-revoke-replace')), findsNothing);

@@ -153,7 +153,7 @@ void main() {
       final p = await renamed(work, job);
       final far = '${root.path}/far';
       await userMove(Directory(job), far);
-      Directory('${root.path}/app/binders').deleteSync();
+      await userDelete(Directory('${root.path}/app/binders'));
       final nb = await start();
       final made = Directory('${root.path}/app/binders');
       if (made.existsSync()) made.deleteSync();

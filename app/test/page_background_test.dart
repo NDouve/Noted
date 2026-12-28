@@ -27,6 +27,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(() => realIoPause(50));
     }
+    await letWorkEnd(tester, nb);
     await tester.pumpAndSettle();
   }
 

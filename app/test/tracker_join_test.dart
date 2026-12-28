@@ -61,7 +61,7 @@ void main() {
 
   // Test-clock time and real IO taking turns until [done], with no fixed wait.
   Future<void> until(WidgetTester t, bool Function() done, String what) async {
-    for (var i = 0; i < 300; i++) {
+    for (final going = inRealTime(); going();) {
       if (done()) return;
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => realIoPause(10));

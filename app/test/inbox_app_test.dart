@@ -167,7 +167,7 @@ void main() {
       final d = await refresh();
       expect(d.problems.single, startsWith('Inbox.md.$hex.noted-tmp'));
       // Five taken names in a row: busy, nothing published.
-      inboxFile().deleteSync();
+      await userDelete(inboxFile());
       for (var i = 0; i < 5; i++) {
         final p = Random(9);
         // The draws of attempt i of a fresh seeded Random(9).
@@ -1336,7 +1336,7 @@ void main() {
       await nb.inboxFileToPage(binderPath, h, pageId);
       await nb.flush();
       // The page is still the open one in the notebook, which holds the box in memory.
-      pageFile(pageId).deleteSync();
+      await userDelete(pageFile(pageId));
       final i = await item(h);
       expect(i.boxGone, isTrue);
       expect(i.openCount, 1);
@@ -1353,7 +1353,7 @@ void main() {
       final other = await Directory('${root.path}/Other2').create();
       await nb.addBinder(other.path);
       pageFile(pageId).copySync('${other.path}$sep$pageId.canvas');
-      pageFile(pageId).deleteSync();
+      await userDelete(pageFile(pageId));
       await nb.checkFolders();
       expect((await item(h)).boxGone, isTrue);
       expect(File('${other.path}$sep$pageId.canvas').readAsStringSync(), contains(inboxEntryId(h)));
@@ -1512,7 +1512,7 @@ void main() {
     }
 
     test('Create disposed after its temp is written: nothing is published', () async {
-      inboxFile(path).deleteSync();
+      await userDelete(inboxFile(path));
       final binderBefore = binderFile(path).readAsBytesSync();
       nb3.inboxSeamForTest = (s) {
         if (s == 'create-temp-written') nb3.dispose();
@@ -1523,7 +1523,7 @@ void main() {
     });
 
     test('Create disposed while it waits for the folder lock: no temp, no Inbox.md', () async {
-      inboxFile(path).deleteSync();
+      await userDelete(inboxFile(path));
       final before = Directory(path).listSync().map((e) => e.path).toList()..sort();
       final gate = Completer<void>();
       unawaited(nb3.folderLocks.run(Directory(path), () => gate.future));
@@ -1841,7 +1841,7 @@ void main() {
     });
 
     test('a target page whose file vanished before the read: a message, the entry stays open', () async {
-      pageFile(pageId).deleteSync();
+      await userDelete(pageFile(pageId));
       await expectLater(nb.inboxFileToPage(binderPath, h, pageId), throwsA(isA<NotebookException>()));
       expect((await refresh()).items.single.hash, h);
     });
@@ -2106,7 +2106,7 @@ void main() {
     }
 
     test('R-1 remainder: a copy-shaped file of the page that is not a page (unreadable) holds the entry, never absent', () async {
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       File(copyPath()).writeAsStringSync('this is not a page');
       final n = await startFresh([]);
       final d = await n.refreshInbox(binderPath);
@@ -2118,7 +2118,7 @@ void main() {
       final other = await nb.createPage(binderPath: binderPath);
       await nb.flush();
       final otherBytes = pageFile(other).readAsBytesSync();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       File(copyPath()).writeAsBytesSync(otherBytes);
       addByteOrderMark(File(copyPath()));
       addByteOrderMark(File(copyPath()));
@@ -2132,7 +2132,7 @@ void main() {
       final other = await nb.createPage(binderPath: binderPath);
       await nb.flush();
       final otherBytes = pageFile(other).readAsBytesSync();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       File(copyPath()).writeAsBytesSync(otherBytes);
       final n = await startFresh([]);
       final i = (await n.refreshInbox(binderPath)).items.single;
@@ -2173,7 +2173,7 @@ void main() {
         await nb.inboxFileToPage(binderPath, hashOf(t), pageId);
       }
       await nb.flush();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       final n = await startFresh([]);
       await n.refreshInbox(binderPath);
       final before = inboxListCountForTest;
@@ -2190,9 +2190,9 @@ void main() {
         await refresh();
         await nb.inboxFileToPage(binderPath, hashOf(t), p);
         await nb.flush();
-        File(pageFile(p).path).deleteSync();
+        await userDelete(File(pageFile(p).path));
       }
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       final n = await startFresh([]);
       await n.refreshInbox(binderPath);
       final before = inboxListCountForTest;
@@ -2203,7 +2203,7 @@ void main() {
 
     test('VR-2: a failed listing holds the read as busy, with no further listings', () async {
       final bytes = File(pagePath).readAsBytesSync();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       final n = await startFresh([]);
       await n.refreshInbox(binderPath);
       File(pagePath).writeAsBytesSync(bytes);
@@ -2221,7 +2221,7 @@ void main() {
       final other = await nb.createPage(binderPath: binderPath);
       await nb.flush();
       final bytes = File(pagePath).readAsBytesSync();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       final n = await startFresh([]);
       File(pagePath).writeAsBytesSync(bytes);
       var renamed = false;
@@ -2246,7 +2246,7 @@ void main() {
       await nb.flush();
       // The page is not registered when the notebook starts; its copy arrives readable afterwards.
       final bytes = File(pagePath).readAsBytesSync();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       final asked = <String>[];
       final n = await startFresh(asked);
       File(copyPath()).writeAsBytesSync(bytes);
@@ -2290,7 +2290,7 @@ void main() {
     test('D-1 (R-1): the original\'s stub arriving is seen by an automatic refresh with the other files unchanged', () async {
       await userMove(File(pagePath), copyPath());
       final n = await startFresh([]);
-      File(copyPath()).deleteSync();
+      await userDelete(File(copyPath()));
       await n.checkFile(copyPath());
       final first = await n.refreshInbox(binderPath);
       expect(first.items, hasLength(1), reason: 'nothing there: open');
@@ -2302,7 +2302,7 @@ void main() {
     });
 
     test('controls: a deleted target, and a target that is not a page, still show the entry open with its box gone', () async {
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       var n = await startFresh([]);
       var i = (await n.refreshInbox(binderPath)).items.single;
       expect((i.boxGone, i.openCount), (true, 1));

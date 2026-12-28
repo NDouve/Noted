@@ -22,9 +22,11 @@ import 'package:noted_mcp/noted_mcp.dart';
 import 'support/alias_helpers.dart';
 import 'support/gate_store.dart';
 import 'support/held_reads.dart';
+import 'support/io_trace.dart' show openFilesStay;
 import 'support/real_io.dart';
 import 'support/notebook_folder.dart';
 import 'support/spy_ai_module.dart';
+import 'support/user_move.dart';
 
 // A steward's Writer code is issued by publishing the page file first, and
 // nothing is committed in memory before that (run 2026-12-07-03, task 1;
@@ -1597,7 +1599,7 @@ void main() {
           hook?.call(); // yes (every call asks again)
           if (calls++ == 0) {
             sleep(const Duration(milliseconds: 2400)); // past the cutoff (2 s), without yielding
-            throw FileSystemException('refused', to, OSError('', Platform.isWindows ? 5 : 13));
+            throw FileSystemException('refused', to, OSError('', openFilesStay ? 5 : 13));
           }
           return false;
         };
@@ -1749,7 +1751,7 @@ void main() {
           hook?.call();
           if (from.endsWith('.tmp')) {
             refusals++;
-            throw FileSystemException('the OS refused the publish', to, OSError('', Platform.isWindows ? 5 : 13));
+            throw FileSystemException('the OS refused the publish', to, OSError('', openFilesStay ? 5 : 13));
           }
           File(from).renameSync(to);
           return true;
@@ -1845,7 +1847,7 @@ void main() {
         final earlier = service.aliases!.read().aliases.length;
         final bad = damage(s.published, s.box);
         s.show(bad ?? '');
-        if (bad == null) page2().deleteSync();
+        if (bad == null) await userDelete(page2());
         await changed(page2().path);
         await service.sweepAliases();
         expect(pending(s.box), isTrue, reason: 'the plan stays');
@@ -1884,7 +1886,7 @@ void main() {
       await boot();
       final s = await pendingReplacement(keepCopy: true);
       s.show(s.published);
-      page2().deleteSync();
+      await userDelete(page2());
       await changed(page2().path);
       final copy = keptCopies().single;
       expect(page2().existsSync(), isFalse);
@@ -2065,7 +2067,7 @@ void main() {
       await changed(page2().path);
       expect(service.aliases!.read().named(s.alias) == null, isTrue, reason: 'no alias for a deleted page');
       expect(pending(s.box), isTrue, reason: 'the plan waits');
-      page2().deleteSync();
+      await userDelete(page2());
       await changed(page2().path);
       await nb.undoDelete(deleted);
       await ended();
@@ -2645,7 +2647,7 @@ void main() {
     // original could go back.
     for (final (what, codes) in [
       ('network errors', [64]),
-      ('one unknown error among definite ones', [Platform.isWindows ? 5 : 13, 64, Platform.isWindows ? 5 : 13]),
+      ('one unknown error among definite ones', [openFilesStay ? 5 : 13, 64, openFilesStay ? 5 : 13]),
     ]) {
       test('verification 3 R-8: installed, taken away by sync, and the original back, with $what: the code is revoked, and stays so when the published version comes back', () async {
         await boot();
@@ -2732,7 +2734,7 @@ void main() {
       final s = await publishedOverExisting((from, to, original, box) {
         tries++;
         nb.current!.setEditing(box, true); // the next last check says no
-        throw FileSystemException('held', to, OSError('', Platform.isWindows ? 32 : 13));
+        throw FileSystemException('held', to, OSError('', openFilesStay ? 32 : 13));
       }, page: p1);
       nb.current!.setEditing(s.box, false);
       await ended();

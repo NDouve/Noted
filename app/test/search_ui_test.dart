@@ -81,7 +81,8 @@ void main() {
   }
 
   Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 100 && !done(); i++) {
+    final going = inRealTime();
+    while (!done() && going()) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => realIoPause(30));
     }

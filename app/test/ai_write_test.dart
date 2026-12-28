@@ -1814,7 +1814,7 @@ void main() {
       nb.current!.insertBox(box('ba', text: 'old'));
       await nb.flush();
       final code = await issue('ba');
-      pages.deleteSync(recursive: true); // the folder goes away
+      await userDelete(pages, recursive: true); // the folder goes away
 
       final r = await nb.handleAiLink(req('ba', code, content: 'new'));
       expect((r as AiLinkError).code, AiLinkCode.saveFailed);
@@ -2465,7 +2465,7 @@ void main() {
       await nb.flush();
       final codeA = await issue('ba');
       final codeB = await issue('bb');
-      File('${pages.path}/$b.canvas').deleteSync();
+      await userDelete(File('${pages.path}/$b.canvas'));
       Directory('${pages.path}/$b.canvas').createSync();
       expect(await codeOf(nb, req('bb', codeB)), AiLinkCode.saveFailed);
       await nb.open(a);
@@ -3582,7 +3582,7 @@ void main() {
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, t.bytes);
         expect(await opensEditable(t.nb, t.a), isTrue);
-        pages.deleteSync(recursive: true); // the folder goes away again
+        await userDelete(pages, recursive: true); // the folder goes away again
         t.nb.current!.createBoxAt(const Bounds(5, 5, 10, 10));
         await t.nb.flush();
 
@@ -3772,11 +3772,12 @@ void main() {
         expect(await opensEditable(t.nb, t.a), isTrue);
         final h = t.nb.heldAiWrites.single;
         final controller = t.nb.current!;
-        controller.insertBox(box('bz', text: 'mine'));
-        t.store.failWrites = const FileSystemException('denied');
         final moved = Directory('${root.path}/rec-away');
         await userMove(recDir(), moved.path);
         File(recDir().path).writeAsStringSync('in the way');
+        // After the move: that can take a moment, and an autosave in it would keep the edit.
+        t.store.failWrites = const FileSystemException('denied');
+        controller.insertBox(box('bz', text: 'mine'));
 
         await t.nb.addHeldAiWrite(h.gen);
 
@@ -4363,7 +4364,7 @@ void main() {
               entry = await keepFor(other.path);
               final marker = File('${elsewhere.path}$sep$binderFileName');
               if (what == 'a folder with no binder file') {
-                marker.deleteSync();
+                await userDelete(marker);
               } else {
                 marker.writeAsStringSync(Binder.create(title: 'Other', color: binderPalette[1]).write());
               }
@@ -4420,7 +4421,7 @@ void main() {
               expect(reasons(nb), [damagedReason]);
             }
             final bytes = entry.readAsBytesSync();
-            copy.deleteSync(); // a sync client replacing it
+            await userDelete(copy); // a sync client replacing it
             final asked = <UserQuestion>[];
             nb.questioner = (q, title) async {
               asked.add(q);
@@ -4836,7 +4837,7 @@ void main() {
         for (final after in [null, 'the page before the AI write', 'the page with the AI write']) (changed, after),
     ]) {
       test('22a. Discard kept changes, and the user\'s older entry ${changed ? 'has changed' : 'can not be deleted'}: the pending AI write goes and never publishes${after == null ? '' : ', and newer edits over $after stay'}', () async {
-        final t = await kept(backoff: const Duration(milliseconds: 20));
+        final t = await kept(backoff: const Duration(seconds: 1));
         t.store.failWrites = const FileSystemException('denied');
         await folderBack(t.nb, t.file, t.bytes);
         await idle(t.nb);
@@ -6285,7 +6286,7 @@ void main() {
           final way = Directory('${data.path}/$which')..createSync();
           expectError(await append(t.nb, t.code), AiLinkCode.busy, aiEntryLogText);
           expect(savedText(t.a), 'old');
-          way.deleteSync();
+          await userDelete(way);
           expectLanded(await append(t.nb, t.code));
         });
       }

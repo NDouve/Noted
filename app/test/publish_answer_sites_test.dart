@@ -276,7 +276,7 @@ void main() {
             baseText: text,
             time: DateTime.now().toUtc(),
           );
-          if (gone) File(path).deleteSync();
+          if (gone) await userDelete(File(path));
           final sent = loseNextPublish(isAt(path), Lost.replaced, saysTaken: taken, newer: theirPage);
           await nb.recoverNowForTest();
           expect(sent, hasLength(1), reason: 'gone: $gone');
@@ -461,7 +461,7 @@ void main() {
         final nb = await started();
         var t = DateTime(2030);
         nb.now = () => t;
-        settings.deleteSync();
+        await userDelete(settings);
         expect(await nb.retrySettings(), isFalse);
         t = t.add(const Duration(seconds: 31));
         const newer = '{"format":1,"binders":[],"binderIds":{},"x":"theirs"}';
@@ -744,7 +744,7 @@ void main() {
             baseText: text,
             time: DateTime.now().toUtc(),
           );
-          if (gone) File(path).deleteSync();
+          if (gone) await userDelete(File(path));
           final sent = loseNextPublish(isAt(path), lost, saysTaken: taken, newer: theirPage);
           await nb.recoverNowForTest();
           if (!not) expect(sent, hasLength(1), reason: 'gone: $gone');

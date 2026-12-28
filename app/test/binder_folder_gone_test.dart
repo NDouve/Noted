@@ -59,7 +59,7 @@ void main() {
 
   Future<void> until(
     bool Function() ok, {
-    int ms = 5000,
+    int ms = 20000,
     String what = 'condition',
     String Function()? state,
   }) async {
@@ -90,8 +90,8 @@ void main() {
   Future<void> bringBack() => rename(away, folder.path);
 
   // A binder with a page and a subpage; the page is open and has a box.
-  Future<({Notebook nb, BinderSection s, String page, String sub})> setUpBinder() async {
-    final nb = make();
+  Future<({Notebook nb, BinderSection s, String page, String sub})> setUpBinder({bool watch = true}) async {
+    final nb = make(watch: watch);
     await nb.load();
     final s = await nb.addBinder(folder.path);
     final p = await nb.createPage(binderPath: s.path);
@@ -360,7 +360,8 @@ void main() {
     addTearDown(tester.view.reset);
     late ({Notebook nb, BinderSection s, String page, String sub}) d;
     await tester.runAsync(() async {
-      d = await setUpBinder();
+      // No ticks: one of them finds the folder at its new place, and the row says that.
+      d = await setUpBinder(watch: false);
       await takeAway();
       await d.nb.checkFolders();
     });

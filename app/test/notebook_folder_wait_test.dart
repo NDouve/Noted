@@ -13,6 +13,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 Future<void> _wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
 
@@ -97,7 +98,7 @@ void main() {
     expect(seen, isEmpty);
     (gate, held) = hold(pages);
     create = nb.createPage();
-    await _wait(600);
+    await realIoUntil(() => nb.waitingForFolder.value, 'the note');
     expect(nb.waitingForFolder.value, isTrue);
     gate.complete();
     await held;
@@ -131,7 +132,7 @@ void main() {
     final deleted = await nb.delete(first);
     final (gate, held) = hold(pages);
     final undo = nb.undoDelete(deleted);
-    await _wait(600);
+    await realIoUntil(() => nb.waitingForFolder.value, 'the note');
     expect(nb.waitingForFolder.value, isTrue);
     gate.complete();
     await held;
@@ -148,7 +149,7 @@ void main() {
 
     var (gate, held) = hold(other);
     var move = nb.moveToLocation(id, binderPath: section.path);
-    await _wait(600);
+    await realIoUntil(() => nb.waitingForFolder.value, 'the note');
     expect(nb.waitingForFolder.value, isTrue, reason: 'moveToLocation');
     gate.complete();
     await held;
@@ -159,7 +160,7 @@ void main() {
     await nb.moveToLocation(id);
     (gate, held) = hold(other);
     move = nb.move(id, parentId: inBinder);
-    await _wait(600);
+    await realIoUntil(() => nb.waitingForFolder.value, 'the note');
     expect(nb.waitingForFolder.value, isTrue, reason: 'move');
     gate.complete();
     await held;
@@ -176,7 +177,7 @@ void main() {
 
     final (gate, held) = hold(other);
     final move = nb.moveRelative(id, inBinder, after: true);
-    await _wait(600);
+    await realIoUntil(() => nb.waitingForFolder.value, 'the note');
     expect(nb.waitingForFolder.value, isTrue, reason: 'moveRelative');
     expect(nb.folderWaitersForTest, 1);
     gate.complete();
@@ -194,7 +195,7 @@ void main() {
 
     final (gate, held) = hold(other);
     final move = nb.moveToFolder(id, other.path);
-    await _wait(600);
+    await realIoUntil(() => nb.waitingForFolder.value, 'the note');
     expect(nb.waitingForFolder.value, isTrue);
     expect(nb.folderWaitersForTest, 1);
     gate.complete();
@@ -215,7 +216,7 @@ void main() {
     );
     final (gate, held) = hold(other);
     final made = nb.createPageFromTemplate(template, binderPath: section.path);
-    await _wait(600);
+    await realIoUntil(() => nb.waitingForFolder.value, 'the note');
     expect(nb.waitingForFolder.value, isTrue);
     gate.complete();
     await held;
@@ -293,12 +294,13 @@ void main() {
     final x = await Directory('${root.path}${sep}x').create();
     final (gate1, held1) = hold(x);
     final create = nb.createPage(folderPath: x.path);
-    await _wait(50);
+    await realIoUntil(() => nb.folderWaitersForTest > 0, 'the scan to be queued');
     // Queued behind the action's join scan, ahead of its page write.
     final (gate2, held2) = hold(x);
     gate1.complete();
     await held1;
     await _wait(200);
+    await realIoUntil(() => nb.folderWaitersForTest > 0, 'the write to be queued');
     // Queued behind the page write, ahead of the scan the watcher will ask for.
     final (gate3, held3) = hold(x);
     final theirs = NotedPage.create(

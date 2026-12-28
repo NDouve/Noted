@@ -21,6 +21,7 @@ import 'package:noted_box_plan/src/ui/plan_image_loader.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 
@@ -44,7 +45,8 @@ void main() {
 
   /// Until [done], with frames and real time for files.
   Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 200 && !done(); i++) {
+    final going = inRealTime();
+    while (!done() && going()) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }

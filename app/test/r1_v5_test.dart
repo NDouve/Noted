@@ -1510,7 +1510,7 @@ void main() {
       final disk = readPage(w.pageFile(id).readAsStringSync());
       final foreign = RecoveryStore(w.rec);
       final slot = w.recFiles().single;
-      slot.deleteSync();
+      await userDelete(slot);
       await foreign.write(
         folder: w.pages.path,
         page: disk.withMeta(disk.meta.withTitle('backup')),
@@ -1700,7 +1700,7 @@ void main() {
       };
       final id = await w.editedPage(nb);
       final file = w.pageFile(id);
-      file.deleteSync();
+      await userDelete(file);
       File('${w.pages.path}/.$id.canvas.icloud').writeAsStringSync('');
       await nb.flush();
       expect(nb.trouble.kind, TroubleKind.failing);
