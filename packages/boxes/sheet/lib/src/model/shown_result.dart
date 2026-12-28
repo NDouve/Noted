@@ -4,8 +4,7 @@
 
 import 'dart:math' as math;
 
-import '../engine/value.dart';
-import 'json_value.dart';
+import 'package:noted_core/sheet.dart';
 
 /// Whether [result] is what the imported file showed for a formula: a
 /// [CellValue], or the code of an error Noted doesn't have.

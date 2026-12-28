@@ -41,6 +41,7 @@ export 'src/format/flow/flow_steward.dart';
 export 'src/format/flow/flow_text.dart';
 export 'src/format/flow/flow_tracker.dart';
 export 'src/format/flow/flow_tree.dart';
+export 'src/format/code_box_text.dart';
 export 'src/format/export_links.dart';
 export 'src/format/inbox_file.dart';
 export 'src/format/inbox_state.dart';
@@ -53,6 +54,7 @@ export 'src/format/note_snapshot.dart';
 export 'src/format/page_format.dart'
     hide pageParseCount, resetPageParseCount;
 export 'src/format/page_splice.dart';
+export 'src/format/snapshot_box_text.dart';
 export 'src/json/raw_json.dart';
 export 'src/merge/conflict_copy.dart';
 export 'src/merge/page_issues.dart';
