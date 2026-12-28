@@ -110,6 +110,7 @@ void main() {
       await none(writer(idWriterA, box: 'aiA', page: Ids.aiOpen));
       await none(codeOf(idWriterA, const AiCodeTarget.box('aiT', page: aiPage)));
       await none(writer(idWriterA), mode: 'replace');
+      expect(b.log, isEmpty, reason: 'a name that was only looked at made no call');
       b.codes(more: [writer(idWriterA)], boxes: allow(['aiT'], 'full'));
       expect((await b.call('write_box', write('aiT', 'replace'))).text, isNot(contains(noCode)));
     });
@@ -159,6 +160,12 @@ void main() {
     expect(today.every((r) => r.error), isTrue);
     b.choose([b.grant('Trips')]);
     expect([await b.call('describe_code'), await b.call('merge_requests')], today);
+    // One in the grants is setup's, whatever its form.
+    final g = b.grant('Trips');
+    b.names({'Plain': idTrips});
+    b.choose([LocalGrant(binderId: g.binderId, folderId: g.folderId, identity: g.identity, permission: g.permission, readerAlias: 'Plain')]);
+    expect(await b.call('describe_code'), today.first);
+    b.choose([g]);
     // A name setup makes, of a binder no longer among the grants, is known by its form.
     b.names({localReaderAlias('33000000000000a9'): idTrips});
     expect(await b.call('describe_code'), today.first);
