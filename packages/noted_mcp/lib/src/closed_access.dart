@@ -119,6 +119,7 @@ final class ClosedAccess {
     this.holdLimit = defaultClosedHoldLimit,
     this.greets,
     this.decode = decodeBoxData,
+    this.quiet = false,
   }) :
        _clock = clock ?? DateTime.now;
 
@@ -140,6 +141,9 @@ final class ClosedAccess {
 
   /// Whether Noted's link greets (asked under the hold). Null: never.
   final Future<bool> Function()? greets;
+
+  /// Nothing is logged: to look at a code when no call uses it ([probe]).
+  final bool quiet;
 
   /// The MCP client's name (and version), as sent to the app; recorded in the
   /// log, cleaned.
@@ -195,17 +199,20 @@ final class ClosedAccess {
     AiCodeTarget target,
     String op,
     String result,
-  ) => writer.appendLog(
-    AiMcpLogEntry(
-      time: _clock().toUtc(),
-      code: code.id,
-      target: target,
-      op: op,
-      app: _clean(app ?? '', aiLinkMaxAppLength),
-      label: _clean(code.label, 200),
-      result: result,
-    ).encode(),
-  );
+  ) async {
+    if (quiet) return;
+    await writer.appendLog(
+      AiMcpLogEntry(
+        time: _clock().toUtc(),
+        code: code.id,
+        target: target,
+        op: op,
+        app: _clean(app ?? '', aiLinkMaxAppLength),
+        label: _clean(code.label, 200),
+        result: result,
+      ).encode(),
+    );
+  }
 
   // Checks [token] up to approval. Returns the code and the store, or the
   // error to answer with (logged when the code is known). A code that lives in
@@ -553,6 +560,86 @@ final class ClosedAccess {
       for (final p in pages)
         if (!p.locked && p.access != AiAccess.guarded) p.id,
     ];
+  }
+
+  // ---------------------------------------------------------------------------
+  // looking at a code without a call (the local grants)
+
+  /// Why a call with the code [token] would read no page now, by the saved files;
+  /// null when it would.
+  Future<AiLinkCode?> readRefusal(String token) async {
+    final r = await _check(token, '');
+    return r.error?.code ?? (r.code!.canRead ? null : AiLinkCode.wrongRole);
+  }
+
+  /// The folders of [library] where the code [id] belongs, by path: those of its
+  /// page, its box or its binder. Its key isn't checked. Empty when the saved
+  /// files don't say.
+  Future<Set<String>> homesOf(String id, NotedLibrary library) async {
+    final out = <String>{};
+    final target = (await _store())?.code(id)?.target;
+    bool holds(LibraryPage? p) => p?.page.node(target!.id) is BoxRecord;
+    // A box id is only unique on its page: the page the code names comes first.
+    final named = target?.page == null ? null : library.page(target!.page!);
+    for (final p in library.pages) {
+      final at = switch (target?.kind) {
+        AiCodeTargetKind.page => p.id == target!.id,
+        AiCodeTargetKind.box => holds(p) && (p.id == named?.id || !holds(named)),
+        _ => false,
+      };
+      if (at || findDocCode(p.page, id, _settingsOf).any((h) => h.bound)) out.add(p.location.path);
+    }
+    for (final l in library.binders) {
+      final whole = target?.kind == AiCodeTargetKind.binder && target!.id == l.binder!.id;
+      if (whole || l.binder!.steward?.data.code(id) != null) out.add(l.path);
+    }
+    for (final b in _stewardBoxes(library)) {
+      if (b.data?.code(id) != null) out.add(b.page.location.path);
+    }
+    return out;
+  }
+
+  /// Whether [token] has the key of a code that is there and hasn't expired,
+  /// approved or not.
+  Future<bool> holdsKey(String token, String op, NotedLibrary library) async {
+    bool known(AiLinkCode? c) => !const {AiLinkCode.badCode, AiLinkCode.busy, AiLinkCode.expired}.contains(c);
+    if (known((await _check(token, op, library: library)).error?.code)) return true;
+    final steward = await _stewardCheck(token, op, library);
+    return steward is! AiLinkError || known(steward.code);
+  }
+
+  /// What the code [token] is good for in a call of [op], checked against
+  /// [library] and the store as a call with it is. Null: refused.
+  Future<ProbedCode?> probe(String token, String op, NotedLibrary library) async {
+    final r = await _check(token, op, library: library);
+    if (r.error != null) {
+      if (r.error!.code != AiLinkCode.badCode) return null;
+      final steward = await _stewardCheck(token, op, library);
+      return steward is _StewardChecked ? ProbedCode._(binderId: steward.binder, organizes: true) : null;
+    }
+    final code = r.code!;
+    final target = code.target;
+    switch (target.kind) {
+      case AiCodeTargetKind.binder:
+        return ProbedCode._(binderId: target.id, readsPages: code.canRead);
+      case AiCodeTargetKind.page:
+        final page = library.page(target.id);
+        return page == null ? null : ProbedCode._(page: page, readsPages: code.canRead);
+      case AiCodeTargetKind.box:
+        final found = _pageOfBox(library, target.id, target.page);
+        final page = found.page;
+        if (page == null || found.ambiguous) return null;
+        if (isDocumentCode(code) && page.id != target.page) return null;
+        final box = page.page.node(target.id);
+        if (box is BoxRecord && boxRefusesCode(box, code.id, _settingsOf)) return null;
+        return ProbedCode._(
+          page: page,
+          writesBox: code.canWriteBox ? target.id : null,
+          permission: r.hit?.access.writerPermission ?? r.view!.writerPermission(target.id),
+        );
+      case null:
+        return null;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -3087,6 +3174,27 @@ class _Deny {
   final AiLinkCode code;
   final String? message;
   final String? result;
+}
+
+/// What a saved code is good for ([ClosedAccess.probe]).
+final class ProbedCode {
+  const ProbedCode._({this.page, this.binderId, this.organizes = false, this.readsPages = false, this.writesBox, this.permission});
+
+  /// The page it is for, or the page of its box; null for a binder's code.
+  final LibraryPage? page;
+
+  /// The binder it is for, when it is a binder's.
+  final String? binderId;
+
+  /// An Organize code.
+  final bool organizes;
+
+  /// A page or binder code that reads.
+  final bool readsPages;
+
+  /// The box it writes, and what it may do there.
+  final String? writesBox;
+  final AiWriterPermission? permission;
 }
 
 // What [ClosedAccess._check] found: the code and the store, or an error.

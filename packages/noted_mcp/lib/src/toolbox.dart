@@ -13,6 +13,7 @@ import 'closed_access.dart';
 import 'closed_writer.dart' show ClosedWriter;
 import 'library.dart';
 import 'link_client.dart';
+import 'local_view.dart';
 import 'running_probe.dart';
 import 'tools.dart';
 
@@ -222,6 +223,9 @@ final class NotedToolbox {
   /// Only then is the link used; otherwise the server works closed.
   Future<bool> _running() async => await isNotedRunning(dataDir) || await _client.greets();
 
+  /// The saved codes, looked at without a call: nothing is logged or written.
+  ClosedAccess get quietAccess => ClosedAccess(dataDir, clock: closedClock, decode: boxDecode, quiet: true);
+
   ClosedAccess get _closed => ClosedAccess(
     dataDir,
     app: app,
@@ -282,7 +286,62 @@ final class NotedToolbox {
     return c == null || c.isEmpty ? null : c;
   }
 
-  Future<NotedLibrary> _load() => NotedLibrary.load(dataDir);
+  // The saved pages, without the binders that don't exist for this call.
+  Future<NotedLibrary> _load() async {
+    final library = await NotedLibrary.load(dataDir);
+    return await LocalCall.current?.visible(library) ?? library;
+  }
+
+  // What the app or the saved files say when a Reader code isn't good (any more).
+  static const Set<AiLinkCode> _refusals = {
+    AiLinkCode.badCode,
+    AiLinkCode.expired,
+    AiLinkCode.notApproved,
+    AiLinkCode.wrongRole,
+    AiLinkCode.noBox,
+  };
+
+  // The tools of a read without a code: the Open pages, and the Privileged pages
+  // of the binders the user chose that [wanted] asks for. Behind each such binder
+  // is a Reader code that setup made, checked and logged as one the AI gives. A
+  // refused one leaves the Open pages; a running Noted that doesn't answer gives
+  // the error a call with a code gets. That is the [ToolOutput].
+  Future<Object> _uncoded(AiLinkAction action, String? target, [bool Function(LibraryPage p)? wanted]) async {
+    var library = await _load();
+    final call = LocalCall.current;
+    if (call == null || call.view.chosen.isEmpty) return NotedTools(library, decode: boxDecode);
+    final chosen = (await call.view.foldersOf(library)).chosen;
+    final asked = {
+      for (final p in library.pages)
+        if (chosen.containsKey(p.location.path) && p.access == AiAccess.privileged && !p.locked && (wanted == null || wanted(p)))
+          p.location.path,
+    };
+    final given = <String, Set<String>>{};
+    for (final path in asked) {
+      final grant = chosen[path]!;
+      final code = await call.readerOf(grant);
+      if (code == null) continue;
+      final (response, byApp) = await _ask(code, action, target);
+      switch (response) {
+        case AiLinkGranted(grant: AiLinkPagesGrant(:final pages)):
+          given[path] = pages.toSet();
+          call.readers[grant.readerAlias] = (code: code, byApp: byApp);
+        case AiLinkError() when byApp && !_refusals.contains(response.code):
+          return linkErrorOutput(response);
+        default:
+      }
+    }
+    // The pages as they are after the answer, which may have waited for the user.
+    if (asked.isNotEmpty) library = await _load();
+    return NotedTools(
+      library,
+      granted: {
+        for (final p in library.pages)
+          if (given[p.location.path]?.contains(p.id) ?? false) p.id,
+      },
+      decode: boxDecode,
+    );
+  }
 
   // ---------------------------------------------------------------------------
   // reads
@@ -304,7 +363,11 @@ final class NotedToolbox {
   /// unique per page); a box code ignores it. [range] is a part of a Sheet box.
   Future<ToolOutput> readBox(String boxId, {String? code, String? pageId, String? range}) async {
     final c = _clean(code);
-    if (c == null) return NotedTools(await _load(), decode: boxDecode).readBox(boxId, pageId: pageId, range: range);
+    if (c == null) {
+      final onPage = pageId == null || pageId.isEmpty ? null : pageId;
+      final tools = await _uncoded(AiLinkAction.readBox, boxId, (p) => (onPage == null || p.id == onPage) && p.page.node(boxId) != null);
+      return tools is NotedTools ? tools.readBox(boxId, pageId: pageId, range: range) : tools as ToolOutput;
+    }
     final grant = await _grant(c, AiLinkAction.readBox, boxId);
     if (grant is ToolOutput) return grant;
     switch (grant) {
@@ -326,38 +389,44 @@ final class NotedToolbox {
     ToolOutput Function(NotedTools tools) run,
   ) async {
     final c = _clean(code);
-    var granted = <String>{};
-    if (c != null) {
-      final grant = await _grant(c, action, target);
-      if (grant is ToolOutput) return grant;
-      switch (grant) {
-        case AiLinkPagesGrant():
-          granted = grant.pages.toSet();
-        case AiLinkBoxGrant():
-          // A box code is for one box, not pages.
-          return linkErrorOutput(AiLinkError(AiLinkCode.wrongRole));
-        default:
-          return _error("Noted's answer wasn't understood.");
-      }
+    if (c == null) {
+      final tools = await _uncoded(action, target, action == AiLinkAction.readPage ? (p) => p.id == target : null);
+      return tools is NotedTools ? run(tools) : tools as ToolOutput;
     }
-    return run(NotedTools(await _load(), granted: granted, decode: boxDecode));
+    final grant = await _grant(c, action, target);
+    if (grant is ToolOutput) return grant;
+    switch (grant) {
+      case AiLinkPagesGrant():
+        return run(NotedTools(await _load(), granted: grant.pages.toSet(), decode: boxDecode));
+      case AiLinkBoxGrant():
+        // A box code is for one box, not pages.
+        return linkErrorOutput(AiLinkError(AiLinkCode.wrongRole));
+      default:
+        return _error("Noted's answer wasn't understood.");
+    }
   }
 
   /// Asks the app for a grant: an [AiLinkGrant], or the [ToolOutput] error to
   /// return (a malformed code never reaches the app).
   Future<Object> _grant(String code, AiLinkAction action, String? target) async {
     if (parseAiToken(code) == null) return _badCode;
-    final response = await _running()
-        ? _ifNoAnswer(
-            await _client.send(AiLinkAccess(code: code, session: session, app: app, action: action, target: target)),
-          )
-        : await _closed.grant(code, action, target: target);
+    final (response, _) = await _ask(code, action, target);
     return switch (response) {
       AiLinkGranted(:final grant) => grant,
       AiLinkError() => linkErrorOutput(response),
       _ => _error("Noted's answer wasn't understood."),
     };
   }
+
+  // The running app's answer, or with Noted closed the saved files'.
+  Future<(AiLinkResponse, bool byApp)> _ask(String code, AiLinkAction action, String? target) async => await _running()
+      ? (
+          _ifNoAnswer(
+            await _client.send(AiLinkAccess(code: code, session: session, app: app, action: action, target: target)),
+          ),
+          true,
+        )
+      : (await _closed.grant(code, action, target: target), false);
 
   // ---------------------------------------------------------------------------
   // write_box and describe_code
@@ -448,7 +517,7 @@ final class NotedToolbox {
   /// of the running lock (0241).
   Future<ToolOutput> steward(String op, {required String? code, Map<String, Object?> args = const {}}) async {
     final c = _clean(code);
-    if (c == null) return _error(noCodeText('The steward tools'));
+    if (c == null) return op == 'list_binder' ? _listChosen() : _error(noCodeText('The steward tools'));
     if (parseAiToken(c) == null) return _badCode;
     if (!aiLinkStewardOps.contains(op)) return _error('Unknown steward tool.');
     // A flow box's create and edit go as their own link ops, so an older app
@@ -559,6 +628,16 @@ final class NotedToolbox {
       AiLinkError() => linkErrorOutput(response),
       _ => _error("Noted's answer wasn't understood."),
     };
+  }
+
+  // `list_binder` without a code: the visible pages of the chosen binders.
+  Future<ToolOutput> _listChosen() async {
+    final view = LocalCall.current?.view;
+    if (view == null || view.chosen.isEmpty) return _error(noCodeText('The steward tools'));
+    final tools = await _uncoded(AiLinkAction.listPages, null);
+    if (tools is! NotedTools) return tools as ToolOutput;
+    final chosen = (await view.foldersOf(tools.library)).chosen;
+    return chosen.isEmpty ? _error(noCodeText('The steward tools')) : tools.listBinders(chosen.keys.toSet());
   }
 
   // A call that came with an alias never says "expired": that read the same

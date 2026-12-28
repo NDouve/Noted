@@ -216,17 +216,7 @@ final class NotedTools {
   /// What [listPages] lists.
   List<Map<String, Object?>> pageEntries() {
     final shown = {for (final p in visible) p.id: p};
-    final metas = {for (final q in library.pages) q.id: q.page.meta};
-    String? parentOf(LibraryPage p) {
-      final seen = <String>{p.id};
-      var at = p.page.meta.parentId;
-      while (at != null && seen.add(at)) {
-        if (shown.containsKey(at)) return at;
-        at = metas[at]?.parentId;
-      }
-      return null;
-    }
-
+    final parentOf = _parents(shown.keys.toSet());
     final pages = [
       for (final p in shown.values)
         {
@@ -242,6 +232,40 @@ final class NotedTools {
       return l != 0 ? l : '${a['title']}'.compareTo('${b['title']}');
     });
     return pages;
+  }
+
+  /// The visible pages of the binders whose folders are [paths], as the steward's
+  /// `list_binder` gives those of one, each with its binder's name.
+  ToolOutput listBinders(Set<String> paths) {
+    final shown = [
+      for (final p in library.pages)
+        if (p.location.binder != null && paths.contains(p.location.path) && _canRead(p)) p,
+    ];
+    final parentOf = _parents({for (final p in shown) p.id});
+    return (
+      text: const JsonEncoder.withIndent('  ').convert({
+        'pages': [
+          for (final p in shown)
+            {'id': p.id, 'title': p.title, 'parent': parentOf(p), 'order': p.page.meta.order, 'binder': p.location.name},
+        ],
+      }),
+      isError: false,
+    );
+  }
+
+  // Each page's nearest ancestor in [shown], so a hidden one in between is not
+  // revealed.
+  String? Function(LibraryPage) _parents(Set<String> shown) {
+    final metas = {for (final q in library.pages) q.id: q.page.meta};
+    return (p) {
+      final seen = <String>{p.id};
+      var at = p.page.meta.parentId;
+      while (at != null && seen.add(at)) {
+        if (shown.contains(at)) return at;
+        at = metas[at]?.parentId;
+      }
+      return null;
+    };
   }
 
   // ---------------------------------------------------------------------------

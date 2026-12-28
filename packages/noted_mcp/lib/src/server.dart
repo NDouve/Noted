@@ -9,6 +9,8 @@ import 'package:dart_mcp/server.dart';
 import 'package:noted_core/noted_core_read.dart' show aiEntryIdText;
 
 import 'alias_reader.dart';
+import 'local_access.dart';
+import 'project_keys.dart' show DeriveProjectKey;
 import 'toolbox.dart';
 import 'tools.dart';
 
@@ -32,6 +34,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     Duration? connectTimeout,
     Duration? greetingTimeout,
     Duration? responseTimeout,
+    DeriveProjectKey? deriveKey,
   }) : _aliases = AliasReader(aliasDir),
        toolbox = NotedToolbox(
          dataDir,
@@ -62,16 +65,17 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
              'binder code, merge the two versions, and send the result with '
              'propose_merge.',
        ) {
-    _tool(listPagesTool, (r, code) => _run(() => toolbox.listPages(code: code)));
-    _tool(readPageTool, (r, code) => _run(() => toolbox.readPage(_arg(r, 'page_id'), code: code)));
-    _tool(readBoxTool, (r, code) => _run(() => toolbox.readBox(_arg(r, 'box_id'), code: code, pageId: _opt(r, 'page_id'), range: _opt(r, 'range'))));
-    _tool(searchTool, (r, code) => _run(() => toolbox.search(_arg(r, 'query'), code: code)));
+    local = LocalAccess(aliasDir, _aliases, toolbox, deriveKey: deriveKey);
+    _tool(listPagesTool, (r, code) => toolbox.listPages(code: code));
+    _tool(readPageTool, (r, code) => toolbox.readPage(_arg(r, 'page_id'), code: code));
+    _tool(readBoxTool, (r, code) => toolbox.readBox(_arg(r, 'box_id'), code: code, pageId: _opt(r, 'page_id'), range: _opt(r, 'range')));
+    _tool(searchTool, (r, code) => toolbox.search(_arg(r, 'query'), code: code));
     _tool(writeBoxTool, _writeBox);
-    _tool(describeCodeTool, (r, code) => _run(() => toolbox.describeCode(code)));
-    _tool(mergeRequestsTool, (r, code) => _run(() => toolbox.mergeRequests(code)));
+    _tool(describeCodeTool, (r, code) => toolbox.describeCode(code));
+    _tool(mergeRequestsTool, (r, code) => toolbox.mergeRequests(code));
     _tool(proposeMergeTool, _proposeMerge);
     for (final t in stewardTools) {
-      _tool(t, (r, code) => _run(() => toolbox.steward(t.name, code: code, args: {...?r.arguments})));
+      _tool(t, (r, code) => toolbox.steward(t.name, code: code, args: {...?r.arguments}));
     }
   }
 
@@ -80,25 +84,32 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
 
   final AliasReader _aliases;
 
+  /// Which of the user's binders a call may use without a code, and what a
+  /// project's phrase opens.
+  late final LocalAccess local;
+
   /// What every tool's call goes through (0272). The tool is registered
   /// without the library's own argument check, which would echo a value of the
   /// wrong type: here `code`, `code_alias` and `alias` (nested ones too) are
   /// checked first and refused with a fixed text, then the schema's own
   /// validation runs on the rest. The alias resolves here, in one place; an
   /// alias that doesn't resolve becomes a fresh code that was never issued, so
-  /// the call goes on as one with a revoked code. `code` and `code_alias` are
-  /// removed from the arguments [impl] gets, which sees the code only as its
-  /// second argument; the alias name is never logged or echoed.
-  void _tool(Tool tool, FutureOr<CallToolResult> Function(CallToolRequest r, String? code) impl) {
+  /// the call goes on as one with a revoked code. `code`, `code_alias` and
+  /// `project_key` are removed from the arguments [impl] gets, which sees the code
+  /// only as its second argument; an alias or a phrase is never logged or echoed.
+  /// What of the user's binders the call may use is [local]'s.
+  void _tool(Tool tool, Future<ToolOutput> Function(CallToolRequest r, String? code) impl) {
     registerTool(tool, (r) async {
       final args = r.arguments ?? const <String, Object?>{};
       if (_hasNonText(args)) return _fail('code, code_alias and alias must be text.');
+      if (args['project_key'] case final Object key when key is! String) return _fail('project_key must be text.');
       final code = args['code'] as String?;
       final alias = args['code_alias'] as String?;
       if (code != null && alias != null) return _fail('Give either code_alias or code, not both.');
       final rest = {...args}
         ..remove('code')
-        ..remove('code_alias');
+        ..remove('code_alias')
+        ..remove('project_key');
       final errors = tool.inputSchema.validate(rest);
       if (errors.isNotEmpty) {
         // The kind and the path only: the value is the caller's, and may be a code.
@@ -109,11 +120,15 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
           isError: true,
         );
       }
-      final String? resolved = alias == null ? code : (await _aliases.resolve(alias) ?? neverIssuedCode());
-      return runZoned(
-        () => impl(CallToolRequest(name: r.name, arguments: rest, meta: r.meta), resolved),
-        zoneValues: {viaAliasKey: alias != null},
+      final out = await local.answer(
+        tool: tool.name,
+        args: rest,
+        code: code,
+        alias: alias,
+        projectKey: args['project_key'] as String?,
+        run: (code) => impl(CallToolRequest(name: r.name, arguments: rest, meta: r.meta), code),
       );
+      return CallToolResult(content: [TextContent(text: out.text)], isError: out.isError);
     }, validateArguments: false);
   }
 
@@ -148,44 +163,40 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     return v is String ? v : null;
   }
 
-  Future<CallToolResult> _run(Future<ToolOutput> Function() tool) async {
-    final out = await tool();
-    return CallToolResult(content: [TextContent(text: out.text)], isError: out.isError);
-  }
-
-  Future<CallToolResult> _writeBox(CallToolRequest r, String? code) {
+  Future<ToolOutput> _writeBox(CallToolRequest r, String? code) async {
     final content = r.arguments?['content'];
     final expect = r.arguments?['expect_revision'];
     final entry = r.arguments?['entry_id'];
-    return _run(
-      () async => content is! String
-          ? (text: 'content is required (markdown).', isError: true)
-          // A condition that is not a string is refused, never dropped: the
-          // write would otherwise land unconditionally.
-          : expect != null && expect is! String
-          ? (text: 'expect_revision must be a revision from a read (16 hex characters).', isError: true)
-          // Nor is an entry_id: the append could then land twice.
-          : entry != null && entry is! String
-          ? (text: aiEntryIdText, isError: true)
-          : toolbox.writeBox(
-              boxId: _arg(r, 'box_id'),
-              code: code,
-              mode: _arg(r, 'mode'),
-              content: content,
-              expectRevision: _opt(r, 'expect_revision'),
-              entryId: entry as String?,
-            ),
-    );
+    return content is! String
+        ? (text: 'content is required (markdown).', isError: true)
+        // A condition that is not a string is refused, never dropped: the
+        // write would otherwise land unconditionally.
+        : expect != null && expect is! String
+        ? (text: 'expect_revision must be a revision from a read (16 hex characters).', isError: true)
+        // Nor is an entry_id: the append could then land twice.
+        : entry != null && entry is! String
+        ? (text: aiEntryIdText, isError: true)
+        : toolbox.writeBox(
+            boxId: _arg(r, 'box_id'),
+            code: code,
+            mode: _arg(r, 'mode'),
+            content: content,
+            expectRevision: _opt(r, 'expect_revision'),
+            entryId: entry as String?,
+          );
   }
 
-  Future<CallToolResult> _proposeMerge(CallToolRequest r, String? code) {
+  Future<ToolOutput> _proposeMerge(CallToolRequest r, String? code) async {
     final content = r.arguments?['content'];
-    return _run(
-      () async => content is! String
-          ? (text: 'content is required (the merged markdown).', isError: true)
-          : toolbox.proposeMerge(code: code, requestId: _arg(r, 'request_id'), content: content),
-    );
+    return content is! String
+        ? (text: 'content is required (the merged markdown).', isError: true)
+        : toolbox.proposeMerge(code: code, requestId: _arg(r, 'request_id'), content: content);
   }
+
+  /// The argument of every tool, here and of a remote connection's.
+  static final Schema projectKeyProperty = Schema.string(
+    description: 'The Noted project key, only if your project instructions give one. Never ask the user for it.',
+  );
 
   static final Schema _aliasProperty = Schema.string(
     description:
@@ -206,7 +217,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'access (open or privileged) and folder or binder. Without a code_alias that '
         'is the Open pages; with the alias of a page or '
         'binder code, also the pages it covers. A box code does not list pages.',
-    inputSchema: Schema.object(properties: {'code_alias': _aliasProperty, 'code': _codeProperty}),
+    inputSchema: Schema.object(properties: {'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': projectKeyProperty}),
     annotations: ToolAnnotations(readOnlyHint: true),
   );
 
@@ -237,7 +248,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     inputSchema: Schema.object(
       properties: {
         ...pageArguments,
-        'code_alias': _aliasProperty, 'code': _codeProperty,
+        'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': projectKeyProperty,
       },
       required: ['page_id'],
     ),
@@ -259,7 +270,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
           description: 'The page the box is on (box ids are only unique per page). Optional; a box code ignores it.',
         ),
         ...rangeArguments,
-        'code_alias': _aliasProperty, 'code': _codeProperty,
+        'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': projectKeyProperty,
       },
       required: ['box_id'],
     ),
@@ -277,7 +288,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'row can be given to read_box as range). A line in matches that says something was not searched is not a match. It looks only at the pages you can read: the Open ones, and with a page '
         'or binder code the pages it covers.',
     inputSchema: Schema.object(
-      properties: {...searchArguments, 'code_alias': _aliasProperty, 'code': _codeProperty},
+      properties: {...searchArguments, 'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': projectKeyProperty},
       required: ['query'],
     ),
     annotations: ToolAnnotations(readOnlyHint: true),
@@ -318,7 +329,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       properties: {
         'box_id': Schema.string(description: 'The id of the AI box.'),
         'code_alias': _aliasProperty,
-        'code': _codeProperty,
+        'code': _codeProperty, 'project_key': projectKeyProperty,
         'content': Schema.string(description: 'The markdown to write.'),
         'mode': Schema.string(
           description:
@@ -360,7 +371,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     inputSchema: Schema.object(
       properties: {
         'code_alias': _aliasProperty,
-        'code': _codeProperty,
+        'code': _codeProperty, 'project_key': projectKeyProperty,
       },
     ),
     annotations: ToolAnnotations(readOnlyHint: true),
@@ -380,7 +391,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     inputSchema: Schema.object(
       properties: {
         'code_alias': _aliasProperty,
-        'code': _codeProperty,
+        'code': _codeProperty, 'project_key': projectKeyProperty,
         'request_id': Schema.string(description: 'The request id from merge_requests.'),
         'content': Schema.string(description: 'The merged box content, as markdown.'),
       },
@@ -415,7 +426,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       Tool(
         name: name,
         description: description,
-        inputSchema: Schema.object(properties: {'code_alias': _aliasProperty, 'code': _stewardCode, ...props}, required: required),
+        inputSchema: Schema.object(properties: {'code_alias': _aliasProperty, 'code': _stewardCode, ...props, 'project_key': projectKeyProperty}, required: required),
         annotations: ToolAnnotations(readOnlyHint: read, destructiveHint: false),
       );
 
@@ -602,7 +613,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'binder (by id), your role (reader or writer) and when it expires. '
         'Needs Noted running.',
     inputSchema: Schema.object(
-      properties: {'code_alias': _aliasProperty, 'code': _codeProperty},
+      properties: {'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': projectKeyProperty},
     ),
     annotations: ToolAnnotations(readOnlyHint: true),
   );
