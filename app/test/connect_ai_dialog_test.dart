@@ -13,6 +13,7 @@ import 'package:noted/src/ai/local_server.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/app_theme.dart';
 import 'package:noted/src/connect_ai_dialog.dart';
+import 'package:noted/src/notebook.dart' show NotebookInbox;
 import 'package:noted/src/settings_menu.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError;
@@ -111,13 +112,14 @@ void main() {
     for (final said in [
       "Every AI app using this computer's Noted server gets this access.",
       'Reading includes Privileged pages. Guarded pages stay private.',
+      "Read and file to Inbox also lets AI apps add entries to the binder's Inbox, even while Noted is closed.",
       'Pages set to Open can be read in every binder, as before.',
     ]) {
       expect(find.text(said), findsOneWidget);
     }
     expect(find.text('Codes you already made keep working.'), findsOneWidget);
     expect(find.textContaining('Reader code'), findsNothing);
-    expect(find.text('Read and file to Inbox'), findsNothing);
+    expect(find.text('Read and file to Inbox'), findsNWidgets(2));
     expect(key('connect-ai-disconnect'), findsNothing);
     expect(selected(t, 'connect-ai-none-${w.first}'), isTrue);
 
@@ -128,6 +130,43 @@ void main() {
     expect(now(t, w.first), 'Allowed now: read');
     expect(now(t, w.second), 'Allowed now: nothing');
     expect(w.onDisk, hasLength(1));
+  });
+
+  testWidgets('Read and file to Inbox is saved and shown, and back to Read', (t) async {
+    await boot(t);
+    await show(t);
+    await tap(t, 'connect-ai-file-${w.first}');
+    await tap(t, 'connect-ai-save');
+    expect(w.onDisk.single.permission, LocalGrantPermission.readAndFile);
+    expect(now(t, w.first), 'Allowed now: read and file to Inbox');
+    w.ai = w.service();
+    await show(t);
+    expect(selected(t, 'connect-ai-file-${w.first}'), isTrue);
+    expect(key('connect-ai-inbox-${w.first}'), findsNothing);
+    await tap(t, 'connect-ai-read-${w.first}');
+    await tap(t, 'connect-ai-save');
+    expect(w.onDisk.single.permission, LocalGrantPermission.read);
+    expect(now(t, w.first), 'Allowed now: read');
+  });
+
+  testWidgets('a binder whose Inbox.md is the user\'s own file says that nothing can be filed there', (t) async {
+    await boot(t);
+    final path = w.world.nb.binders.first.path;
+    await t.runAsync(() async {
+      File('$path/Inbox.md').writeAsStringSync('My own list\n');
+      await w.world.nb.refreshInbox(path);
+    });
+    final own = LocalAiService.of(w.world.nb)!;
+    addTearDown(own.dispose);
+    await t.runAsync(own.refresh);
+    expect(own.rows.first.inboxNotChosen, isTrue);
+    w.ai = w.service(inboxNotChosen: (p) => w.world.nb.inboxData(p)?.headerless ?? false);
+    await show(t);
+    expect(key('connect-ai-inbox-${w.first}'), findsNothing);
+    await tap(t, 'connect-ai-file-${w.first}');
+    expect(text(t, 'connect-ai-inbox-${w.first}'), contains('choose Use Inbox.md as the inbox'));
+    await tap(t, 'connect-ai-file-${w.second}');
+    expect(key('connect-ai-inbox-${w.second}'), findsNothing);
   });
 
   testWidgets('a change to Nothing takes the binder away, and a failure says what is still allowed', (t) async {

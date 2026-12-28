@@ -124,11 +124,16 @@ const Map<String, _Allowed> _allowed = {
   // The MCP server (its own guarded funnel, behind isDataless).
   'packages/noted_mcp/lib/src/running_probe.dart::LockIdentity.readBytes::readAsBytes': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/running_probe.dart::LockGate.take::open': (count: 1, reason: _mcp),
-  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.replacePage::readAsBytes': (count: 4, reason: _mcp),
+  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter._replace::readAsBytes': (count: 4, reason: _mcp),
+  // Each behind isDataless: the binder files, the list and the codes; the inbox.
+  'packages/noted_mcp/lib/src/local_filing.dart::LocalFiling._bytesNow::readAsBytesSync': (count: 1, reason: _mcp),
+  'packages/noted_mcp/lib/src/local_filing.dart::_LocalPlace.look::readAsBytes': (count: 1, reason: _mcp),
+  // The server's own access log, when its lock can't be had.
+  'packages/noted_mcp/lib/src/local_filing.dart::LocalFiling._unheld::readAsBytes': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/storage/archive_holds.dart::archiveHoldsSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.archiveHoldsFileSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'app/lib/src/notebook.dart::Notebook._stewardRollover::readAsBytes': (count: 1, reason: _failClosed),
-  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.replacePage::readAsBytesSync': (count: 1, reason: _mcp),
+  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter._replace::readAsBytesSync': (count: 1, reason: _mcp),
   // R-2: the page re-read before the aside goes, behind isDataless and hasStub.
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter._holdsSync::readAsBytesSync': (count: 1, reason: _failClosed),
 
@@ -156,7 +161,8 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/install_id.dart::InstallId.load::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/recovery_lock.dart::RecoveryLock._tryOnce::openSync': (count: 1, reason: _writeOnly),
   'packages/noted_core/lib/src/ai/locked_file.dart::withFileLock::openSync': (count: 1, reason: _writeOnly),
-  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.appendLog::open': (count: 1, reason: _writeOnly),
+  // Append mode; a filing reads its receipts through the same handle.
+  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.holdLog::open': (count: 1, reason: _appState),
   'packages/noted_connector/lib/src/data_folder.dart::DataFolder.DataFolder.open::openSync': (count: 1, reason: _writeOnly), // the lock file
   'packages/noted_connector/lib/src/data_folder.dart::DataFolder.isLockRefused::openSync': (count: 1, reason: _writeOnly), // the lock file
   'packages/noted_connector/lib/src/data_folder.dart::StoreFiles.append::openSync': (count: 1, reason: _writeOnly),

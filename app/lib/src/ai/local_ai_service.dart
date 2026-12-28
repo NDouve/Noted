@@ -9,14 +9,9 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:noted_core/noted_core.dart';
 
-import '../notebook.dart' show BinderSection, Notebook;
+import '../notebook.dart' show BinderSection, Notebook, NotebookInbox;
 import 'ai_access_service.dart';
 import 'local_server.dart';
-
-/// Whether the screen offers "Read and file to Inbox". The AI server has no tool
-/// that files yet; everything else is in place for
-/// [LocalGrantPermission.readAndFile].
-const bool localFilingOffered = false;
 
 /// The label of every Reader code Connect an AI makes. The name it is saved under
 /// is another one: a label is shown and logged, a name never.
@@ -60,6 +55,7 @@ final class LocalBinderRow {
     this.renamed = false,
     this.readerGone = false,
     this.guarded = false,
+    this.inboxNotChosen = false,
   });
 
   /// The folder's path in Noted's list, or the binder's id when it is
@@ -92,13 +88,21 @@ final class LocalBinderRow {
   /// The binder's own AI access is Guarded.
   final bool guarded;
 
+  /// Its `Inbox.md` is a file of the user's own that wasn't chosen as the inbox,
+  /// as far as Noted has read it: nothing can be filed there.
+  final bool inboxNotChosen;
+
   /// What the AI apps may do in it now, beyond the pages set to Open.
   String get nowText {
     final g = grant;
     if (g == null) return 'Allowed now: nothing';
-    final works = state == LocalBinderState.ready && !moved && !readerGone && !guarded;
-    final base = !works
+    final works = state == LocalBinderState.ready && !moved && !readerGone;
+    final files = g.permission == LocalGrantPermission.readAndFile;
+    // Guarded is about reading.
+    final base = !works || guarded && !files
         ? 'nothing'
+        : guarded
+        ? 'file to Inbox'
         : g.permission == LocalGrantPermission.read
         ? 'read'
         : 'read and file to Inbox';
@@ -167,6 +171,7 @@ class LocalAiService extends ChangeNotifier {
     required this.access,
     required this.grants,
     required this._binders,
+    this._inboxNotChosen,
     LocalKeyDerive? derive,
     Future<LocalServer> Function()? findServer,
   }) : _derive = derive ?? _deriveInIsolate,
@@ -181,6 +186,7 @@ class LocalAiService extends ChangeNotifier {
       access: access,
       grants: dir == null ? null : LocalGrantStore(dir),
       binders: () => notebook.binders,
+      inboxNotChosen: (path) => notebook.inboxData(path)?.headerless ?? false,
     );
   }
 
@@ -189,6 +195,7 @@ class LocalAiService extends ChangeNotifier {
   /// Null when Noted can't find its folder on this computer.
   final LocalGrantStore? grants;
   final List<BinderSection> Function() _binders;
+  final bool Function(String binderPath)? _inboxNotChosen;
   final LocalKeyDerive _derive;
   final Future<LocalServer> Function() _findServer;
 
@@ -373,6 +380,7 @@ class LocalAiService extends ChangeNotifier {
           renamed: renamed,
           readerGone: grant != null && !_readerStands(grant.readerAlias, grant.binderId),
           guarded: (s.binder?.aiAccess ?? defaultAiAccess) == AiAccess.guarded,
+          inboxNotChosen: _inboxNotChosen?.call(s.path) ?? false,
         ),
       );
     }

@@ -338,6 +338,10 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
         Text("Every AI app using this computer's Noted server gets this access.", style: theme.textTheme.bodyMedium),
         gap,
         Text('Reading includes Privileged pages. Guarded pages stay private.', style: muted),
+        Text(
+          "Read and file to Inbox also lets AI apps add entries to the binder's Inbox, even while Noted is closed.",
+          style: muted,
+        ),
         Text('Pages set to Open can be read in every binder, as before.', style: muted),
         Text('Codes you already made keep working.', style: muted),
         if (ai.access.aliasNotice case final notice?) Text(notice, style: red),
@@ -447,15 +451,21 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
                   d.permission == LocalGrantPermission.read,
                   canRead ? () => d.permission = LocalGrantPermission.read : null,
                 ),
-                if (localFilingOffered || d.permission == LocalGrantPermission.readAndFile)
-                  chip(
-                    'file',
-                    'Read and file to Inbox',
-                    d.permission == LocalGrantPermission.readAndFile,
-                    canRead ? () => d.permission = LocalGrantPermission.readAndFile : null,
-                  ),
+                chip(
+                  'file',
+                  'Read and file to Inbox',
+                  d.permission == LocalGrantPermission.readAndFile,
+                  canRead ? () => d.permission = LocalGrantPermission.readAndFile : null,
+                ),
               ],
             ),
+            if (row.inboxNotChosen && d.permission == LocalGrantPermission.readAndFile)
+              Text(
+                "Nothing can be filed here yet: Inbox.md has no Noted header. On this binder's Inbox page, choose "
+                'Use Inbox.md as the inbox.',
+                key: ValueKey('connect-ai-inbox-$id'),
+                style: red,
+              ),
             if (d.permission == null && row.grant?.binding != null) Text('Its project phrase goes too.', style: muted),
             if (d.permission != null) ..._phrase(row, d, muted, chip, set, free),
           ],

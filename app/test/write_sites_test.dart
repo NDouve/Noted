@@ -570,7 +570,7 @@ const List<Site> writeSites = [
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await raf.writeString(\'\$lead\$line\\n\');',
+    '_raf.writeStringSync(\'\$lead\$line\\n\');',
     1,
     _private,
   ),
