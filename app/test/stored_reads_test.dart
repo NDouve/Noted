@@ -128,7 +128,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_mcp/lib/src/running_probe.dart::LockGate.take::open': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter._replace::readAsBytes': (count: 4, reason: _mcp),
   // Each behind isDataless: the binder files, the list and the codes; the inbox.
-  'packages/noted_mcp/lib/src/local_filing.dart::LocalFiling._bytesNow::readAsBytesSync': (count: 1, reason: _mcp),
+  'packages/noted_mcp/lib/src/local_view.dart::bytesNow::readAsBytesSync': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/local_filing.dart::_LocalPlace.look::readAsBytes': (count: 1, reason: _mcp),
   // The server's own access log, when its lock can't be had.
   'packages/noted_mcp/lib/src/local_filing.dart::LocalFiling._unheld::readAsBytes': (count: 1, reason: _appState),

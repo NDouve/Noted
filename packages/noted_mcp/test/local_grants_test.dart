@@ -367,6 +367,36 @@ void main() {
       });
     }
 
+    // The binder is chosen from one read of its file and its pages come from the
+    // next: between them its Reader code is asked for.
+    final edits = <String, Map<String, Object?> Function(Map<String, Object?>)>{
+      'locked': (j) => {...j, 'locked': true},
+      'another binder': (j) => {...j, 'binderId': 'zz000000000000000000000000'},
+    };
+    for (final MapEntry(key: name, value: edit) in edits.entries) {
+      for (final (howLong, back) in [('for good', false), ('for a moment', true)]) {
+        test('the binder file is replaced $howLong while its Reader is asked, $name: not one answer of both', () async {
+          b.choose([b.grant('Trips')]);
+          await b.connect();
+          final file = File('${b.folder('Trips')}/$binderFileName');
+          final whole = file.readAsStringSync();
+          var asked = 0;
+          await b.run((r) {
+            if (asked++ == 0) file.writeAsStringSync(jsonEncode(edit(jsonDecode(whole) as Map<String, Object?>)));
+            return const AiLinkResponse.granted(AiLinkPagesGrant(pages: [Ids.binderPriv])).encode();
+          });
+          final tries = <int>[];
+          b.server.local.beforeCheck = (n) async {
+            tries.add(n);
+            if (back) file.writeAsStringSync(whole);
+          };
+          final r = await b.call('read_page', {'page_id': Ids.binderPriv});
+          expect(r.text, back ? contains('zebra binder privileged') : noSuchPage(Ids.binderPriv));
+          expect(tries, [0, 1]);
+        });
+      }
+    }
+
     test('a binder is bound during a read: the answer is the bound one', () async {
       b.choose([b.grant('Trips')]);
       await b.connect();

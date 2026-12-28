@@ -173,6 +173,116 @@ void main() {
       await late(() => b().choose([]));
       expect(await f.file('one'), ('unknown', InboxFiler.withdrawn));
     });
+
+    // An earlier try may have added the entry: the word stays, and what the binder
+    // is like is told only to who may still ask.
+    final unknowns = <String, (void Function(), String)>{
+      'more than one file moved aside': (
+        () {
+          f.inbox.deleteSync();
+          for (final i in [0, 1]) {
+            File('${b().folder('Trips')}/Inbox-NOTED-MCP-000000000000000$i.md').writeAsStringSync(before);
+          }
+        },
+        LocalFiling.asides,
+      ),
+      'a changed inbox': (() => f.inbox.writeAsStringSync(before), InboxFiler.notFound),
+      'a binder file that can\'t be read': (
+        () => File('${b().folder('Trips')}/$binderFileName').writeAsStringSync('{"half'),
+        LocalFiling.unreadable,
+      ),
+    };
+    for (final MapEntry(key: name, value: (make, told)) in unknowns.entries) {
+      test('an entry that may be in there, $name, and the binder taken off the list', () async {
+        f.inbox.writeAsStringSync(before);
+        await f.crash('one', 'drop');
+        make();
+        expect(await f.file('one'), ('unknown', told));
+        await late(() => b().choose([]));
+        expect(await f.file('one'), ('unknown', LocalFiling.lost));
+      });
+    }
+  });
+
+  group('the binder file replaced while a binder is looked for', () {
+    // Taxes is in two places: the second is looked at once the library was read,
+    // before the file of Trips is needed.
+    Future<void> change(Map<String, Object?> Function(Map<String, Object?> json) edit) async {
+      final copy = Directory('${b().root.path}${Platform.pathSeparator}Copy')..createSync();
+      File('${b().folder('Taxes')}/$binderFileName').copySync('${copy.path}/$binderFileName');
+      b().list(copy.path);
+      b().choose([b().grant('Trips', file: true), b().grant('Taxes')]);
+      f.inbox.writeAsStringSync(before);
+      await b().connect();
+      final at = f.filing.identityOf;
+      var done = false;
+      f.filing.identityOf = (path) {
+        if (!done && path == copy.path) {
+          done = true;
+          final file = File('${b().folder('Trips')}/$binderFileName');
+          file.writeAsStringSync(jsonEncode(edit(jsonDecode(file.readAsStringSync()) as Map<String, Object?>)));
+        }
+        return at(path);
+      };
+      addTearDown(() => expect(done, isTrue));
+    }
+
+    final edits = <String, Map<String, Object?> Function(Map<String, Object?>)>{
+      'locked': (j) => {...j, 'locked': true},
+      'encrypted': (j) => {...j, 'encryption': <String, Object?>{}},
+      'renamed': (j) => {...j, 'title': 'Journeys'},
+      'another binder': (j) => {...j, 'binderId': 'zz000000000000000000000000'},
+    };
+    for (final MapEntry(key: name, value: edit) in edits.entries) {
+      test('$name: as a call after it, nothing is filed', () async {
+        await change(edit);
+        expect(await f.file('one'), ('no_such_binder', null));
+        expect(f.inbox.readAsStringSync(), before);
+        expect(f.names, ['Inbox.md']);
+        expect(f.receipts, isEmpty);
+      });
+    }
+
+    test('nothing that matters: the entry is filed', () async {
+      await change((j) => {...j, 'x-other': 1});
+      expect(await f.file('one'), ('filed', null));
+      expect(f.entries, ['kept', 'text of one']);
+    });
+  });
+
+  group('every listed folder is looked at for a copy', () {
+    for (final (name, make) in <(String, void Function())>[
+      ('a chosen one', () {}),
+      ('a chosen one whose Reader has no saved name', () => b().names({b().trips: idTrips})),
+      ('a chosen one whose Reader is revoked', () => b().codes(readers: [codeOf(idTrips, AiCodeTarget.binder(b().idOf('Trips')))])),
+      ('one that isn\'t chosen', () => b().choose([b().grant('Trips', file: true)])),
+    ]) {
+      for (final at in ['the file is moved aside', 'the new one is published', 'the first is made']) {
+        test('$name gets the binder before $at', () async {
+          b().choose([b().grant('Trips', file: true), b().grant('Taxes')]);
+          make();
+          final first = at == 'the first is made';
+          if (!first) f.inbox.writeAsStringSync(before);
+          var done = false;
+          Future<void> act() async {
+            if (done) return;
+            done = true;
+            File('${b().folder('Trips')}/$binderFileName').copySync('${b().folder('Taxes')}/$binderFileName');
+          }
+
+          f.hook = (w) => switch (at) {
+            'the file is moved aside' => w.beforeAside = act,
+            'the new one is published' => w.beforePublish = act,
+            _ => w.beforeCreate = act,
+          };
+          expect(await f.file('one'), ('not_filed', InboxFiler.withdrawn));
+          expect(done, isTrue);
+          expect(f.names, first ? isEmpty : ['Inbox.md']);
+          if (!first) expect(f.inbox.readAsStringSync(), before);
+          expect(await f.file('one'), ('ambiguous_binder', null));
+        });
+      }
+    }
   });
 
   group('taken back while the entry is on its way', () {

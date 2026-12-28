@@ -3,9 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async' show Zone;
-import 'dart:io' show Directory, FileSystemException;
+import 'dart:io' show Directory, File, FileSystemException;
+import 'dart:typed_data' show Uint8List;
 
 import 'package:noted_core/noted_core_read.dart';
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/dataless.dart' show isDataless;
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/exclusive_publish.dart' show folderIdentity, isFolderOfIdentity;
 
@@ -13,6 +16,16 @@ import 'alias_reader.dart';
 import 'library.dart';
 import 'local_grant_reader.dart';
 import 'project_keys.dart';
+
+/// A file's bytes in one step; null when it isn't there, isn't downloaded or
+/// can't be read.
+Uint8List? bytesNow(String path) {
+  try {
+    return isDataless(path) ? null : File(path).readAsBytesSync();
+  } on FileSystemException {
+    return null;
+  }
+}
 
 /// What the grants of this computer mean for one call: the binders the user
 /// chose, and what a bound one still gives a call without its project's phrase.
@@ -71,8 +84,22 @@ final class LocalView {
     ]);
   }
 
-  /// Whether the folder of each grant that counted is still the chosen one.
-  bool get foldersStand => _found.entries.every((e) => folderIdentity(e.value) == e.key.identity);
+  // Which binder each folder held in the libraries this view was asked about, and
+  // whether two of them differed.
+  final Map<String, ({String id, bool isLocked})> _held = {};
+  bool _differed = false;
+
+  static ({String id, bool isLocked}) _holds(Binder binder) => (id: binder.id, isLocked: isLockedBinder(binder));
+
+  /// Whether the folder of each grant that counted is still the chosen one, and
+  /// each folder holds, and held in every library, the binder it was judged by.
+  bool get foldersStand =>
+      !_differed &&
+      _found.entries.every((e) => folderIdentity(e.value) == e.key.identity) &&
+      _held.entries.every((e) {
+        final now = NotedLibrary.binderOf(bytesNow(NotedLibrary.binderFilePath(e.key)));
+        return now != null && _holds(now) == e.value;
+      });
 
   // The path of [g]'s folder, or null: not there, or not the one that was chosen.
   static Future<String?> _find(LocalGrant g, NotedLibrary library) async {
@@ -108,6 +135,7 @@ final class LocalView {
     for (final folder in library.folders) {
       final at = await normalizedPath(folder);
       final binder = usable[folder];
+      if (binder != null && _held.putIfAbsent(folder, () => _holds(binder)) != _holds(binder)) _differed = true;
       // A folder whose binder file says nothing is known by where it is too.
       bool isOf(LocalGrant g) =>
           binder != null ? binder.id == g.binderId : recorded[folder] == g.binderId || paths[g] == at;
@@ -186,8 +214,10 @@ final class LocalCall {
   Future<String?> readerOf(LocalGrant grant) => _aliases.resolve(grant.readerAlias);
 
   /// [library] without the folders that don't exist for the call.
-  Future<NotedLibrary> visible(NotedLibrary library) async =>
-      view.restricts ? library.without((await view.foldersOf(library)).hidden) : library;
+  Future<NotedLibrary> visible(NotedLibrary library) async {
+    final folders = await view.foldersOf(library);
+    return view.restricts ? library.without(folders.hidden) : library;
+  }
 
   static const Object _zone = #notedLocalCall;
 

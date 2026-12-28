@@ -241,10 +241,12 @@ final class LocalFiling {
     final dir = _toolbox.dataDir;
     final sep = Platform.pathSeparator;
     // Read before what is decided by them.
-    final files = {for (final f in ['binders.json', aiAccessFileName]) '${dir.path}$sep$f': _bytesNow('${dir.path}$sep$f')};
+    final files = <String, List<int>?>{for (final f in ['binders.json', aiAccessFileName]) '${dir.path}$sep$f': bytesNow('${dir.path}$sep$f')};
     final grants = await _grants.read();
     final view = await LocalView.of(grants, phrase, _keys);
-    final library = await NotedLibrary.load(dir);
+    // Each binder file is read once, here: what is decided from it and what the
+    // last check expects are the same bytes.
+    final library = await NotedLibrary.load(dir, keepSources: true);
     final folders = await view.foldersOf(library);
     final access = _toolbox.quietAccess;
     final basis = _Basis(revision: view.revision, files: files, chosen: {for (final g in view.chosen) g.binderId});
@@ -277,10 +279,11 @@ final class LocalFiling {
       }
     }
 
+    // Every listed folder, the chosen ones too, whatever became of their Reader.
     final others = {
       for (final l in library.binders) l.path: l.binder!.id,
       for (final u in library.unusableBinders) u.path: u.binderId,
-    }..removeWhere((path, _) => folders.chosen.containsKey(path));
+    };
     for (final path in others.keys) {
       basis.others[path] = _holds(path, basis.chosen);
     }
@@ -292,15 +295,15 @@ final class LocalFiling {
       if (reader.refusal == AiLinkCode.busy) return _Unclear(basis, storeUnreadableText);
       if (reader.refusal != null || !(await access.homesOf(parseAiToken(reader.code!)!.id, library)).contains(path)) continue;
       final at = NotedLibrary.binderFilePath(path);
-      final file = files[at] = _bytesNow(at);
-      final read = NotedLibrary.binderOf(file);
-      if (file == null || read == null || read.id != grant.binderId) return _Unclear(basis, unreadable);
+      final file = files[at] = library.sources!.files[at]!;
+      final held = library.binders.firstWhere((l) => l.path == path);
       // Other folders that hold this binder. One folder can be reached by two paths.
       var hasCopy = false, mayHaveCopy = false;
       for (final MapEntry(key: other, value: wasId) in others.entries) {
-        final held = basis.others[other];
-        if ((held?.binderId ?? wasId) != grant.binderId) continue;
-        final folder = held == null ? _folderOf(other) : held.folder;
+        if (other == path) continue;
+        final now = basis.others[other];
+        if ((now?.binderId ?? wasId) != grant.binderId) continue;
+        final folder = now == null ? _folderOf(other) : now.folder;
         if (folder == grant.identity) continue;
         if (_inDoubt(other, folder)) {
           mayHaveCopy = true;
@@ -312,12 +315,12 @@ final class LocalFiling {
         _Target(
           basis,
           path: path,
-          name: library.binders.firstWhere((l) => l.path == path).name,
+          name: held.name,
           grant: grant,
           mayFile: grant.permission == LocalGrantPermission.readAndFile && !folders.readOnly.contains(path),
           hasCopy: hasCopy,
           mayHaveCopy: mayHaveCopy,
-          adopted: read.inboxState.adopted,
+          adopted: held.binder!.inboxState.adopted,
           binderFile: file,
         ),
       );
@@ -378,18 +381,8 @@ final class LocalFiling {
   // Which of the [chosen] binders the folder at [path] holds now, and which folder
   // that is; null for any other and for one that can't be read.
   _Holds? _holds(String path, Set<String> chosen) {
-    final id = NotedLibrary.binderOf(_bytesNow(NotedLibrary.binderFilePath(path)))?.id;
+    final id = NotedLibrary.binderOf(bytesNow(NotedLibrary.binderFilePath(path)))?.id;
     return id == null || !chosen.contains(id) ? null : (binderId: id, folder: _folderOf(path));
-  }
-
-  // A file's bytes in one step; null when it isn't there, isn't downloaded or
-  // can't be read.
-  static Uint8List? _bytesNow(String path) {
-    try {
-      return isDataless(path) ? null : File(path).readAsBytesSync();
-    } on FileSystemException {
-      return null;
-    }
   }
 
   static bool _same(List<int>? a, List<int>? b) {
@@ -408,7 +401,7 @@ final class LocalFiling {
   bool _stands(_Basis basis) =>
       _grants.revisionNow() == basis.revision &&
       basis.folders.entries.every((e) => isFolderOfIdentity(e.key, e.value)) &&
-      basis.files.entries.every((e) => _same(_bytesNow(e.key), e.value)) &&
+      basis.files.entries.every((e) => _same(bytesNow(e.key), e.value)) &&
       basis.readers.entries.every((e) => _aliases.codeNow(e.key) == e.value.code && (e.value.refusal != null || !_isOver(e.value.expires))) &&
       basis.others.entries.every((e) => _holds(e.key, basis.chosen) == e.value);
 }
@@ -432,7 +425,7 @@ final class _Basis {
 
   // The list of folders, the codes and the chosen binders' files by path, with
   // what they held (null: not there).
-  final Map<String, Uint8List?> files;
+  final Map<String, List<int>?> files;
 
   // The ids of the binders the grants give this call.
   final Set<String> chosen;
@@ -443,7 +436,7 @@ final class _Basis {
   // By saved name.
   final Map<String, _Reader> readers = {};
 
-  // Every other listed binder folder by path, also one that couldn't be read.
+  // Every listed binder folder by path, also one that couldn't be read.
   final Map<String, _Holds?> others = {};
 }
 
@@ -522,7 +515,7 @@ final class _Target extends _Found {
   final bool hasCopy;
   final bool mayHaveCopy;
   final bool adopted;
-  final Uint8List binderFile;
+  final List<int> binderFile;
 
   @override
   String get binder => grant.binderId;
