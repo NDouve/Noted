@@ -1411,6 +1411,24 @@ void main() {
       expect(w.derived, 0);
     });
 
+    test('a search that is refused for its query is so before the key, the storage and the library', () async {
+      final s = _Served(_binder('Trips'), [_note(_page, 'Tents', _box, _word)]);
+      var asked = 0;
+      final w = _World([s])
+        ..onFolders = () {
+          asked++;
+          throw const StorageUnavailable('A fixed sentence.');
+        };
+      w.grants = [w.grant(s, Permission.read, w.bound(Fallback.nothing))];
+      for (final (query, text) in refusedSearches) {
+        expect(await w.call('search', {'query': query}, key: _phrase), ('invalid_arguments', text));
+      }
+      expect((asked, w.derived), (0, 0));
+      expect([for (final e in w.log) (e.op, e.result)], List.filled(refusedSearches.length, ('search', 'invalid_arguments')));
+      expect(await w.call('search', {'query': _word}, key: _phrase), ('storage_unavailable', 'A fixed sentence.'));
+      expect(asked, 1);
+    });
+
     test('a search of over 32 words and phrases or 1,000 characters is refused with the limit, without the query', () async {
       final s = _Served(_binder('Trips'), [_note(_page, 'Tents', _box, 'An $_word')]);
       final w = _World([s]);

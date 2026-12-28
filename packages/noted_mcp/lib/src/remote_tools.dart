@@ -197,7 +197,9 @@ final class RemoteTools {
     if (definition == null) return _refused(connectionId, tool, 'no_such_tool');
     final key = arguments['project_key'];
     final args = {...arguments}..remove('project_key');
-    final problem = _argumentProblem(definition, key, args, snapshot.connection.label);
+    var problem = _argumentProblem(definition, key, args, snapshot.connection.label);
+    SearchQuery? query;
+    if (problem == null && tool == 'search') (query, problem) = NotedTools.parseSearch(args['query']! as String);
     if (problem != null) return _refused(connectionId, tool, 'invalid_arguments', problem);
 
     final permissions = await _permissions(snapshot, key as String?);
@@ -222,7 +224,7 @@ final class RemoteTools {
     if (tool == 'file_to_inbox') {
       result = await _file(snapshot, permissions, read, binders, args, warning);
     } else {
-      result = _read(NotedTools.remote(library, permissions), binders, tool, args);
+      result = _read(NotedTools.remote(library, permissions), binders, tool, args, query);
       if (!await _stillGranted(snapshot)) return _refused(connectionId, tool, 'try_again');
     }
     final logged = await _log(connectionId, tool, result);
@@ -301,7 +303,7 @@ final class RemoteTools {
     return got.length == want.length && want.containsAll(got) && got.toSet().length == got.length;
   }
 
-  static _Result _read(NotedTools tools, List<LibraryLocation> binders, String tool, Map<String, Object?> args) {
+  static _Result _read(NotedTools tools, List<LibraryLocation> binders, String tool, Map<String, Object?> args, SearchQuery? query) {
     final all = [for (final l in binders) _binder(l)];
     String? binderOf(String page) => tools.library.page(page)?.location.binder?.id;
     switch (tool) {
@@ -309,9 +311,7 @@ final class RemoteTools {
         return _Result('ok', tools.pageEntries(), all);
       case 'search':
         // Without the query, which the local tool repeats: it may hold a key.
-        final query = args['query']! as String;
-        final results = tools.searchEntries(query);
-        return results == null ? _Result('invalid_arguments', NotedTools.searchRefusal(query)) : _Result('ok', results, all);
+        return _Result('ok', tools.searchResults(query!), all);
       case 'read_page':
         final id = args['page_id']! as String;
         final page = tools.renderPage(id);

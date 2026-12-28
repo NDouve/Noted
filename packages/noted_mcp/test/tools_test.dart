@@ -311,13 +311,23 @@ E = mc^2
       ]) {
         test('$name are refused with the limit, without the query and before a page is searched', () {
           expect(counted.search(query), (text: 'A search takes at most 32 words and phrases, and 1,000 characters.', isError: true));
-          expect(counted.searchEntries(query), isNull);
           expect(decoded, 0);
         });
       }
 
       test('the tool says so', () {
         expect(NotedMcpServer.searchTool.description, contains(NotedTools.searchLimitText));
+      });
+
+      test('a query is parsed in one place, and a search uses that', () {
+        final parses = [
+          for (final f in Directory('lib').listSync(recursive: true).whereType<File>())
+            for (final _ in 'SearchQuery.parse('.allMatches(f.readAsStringSync())) f.uri.pathSegments.last,
+        ];
+        expect(parses, ['tools.dart']);
+        final (parsed, refusal) = NotedTools.parseSearch('zebra');
+        expect(refusal, isNull);
+        expect(counted.searchParsed('nothingatall', parsed!).text, contains(Ids.public));
       });
     });
   });

@@ -762,10 +762,13 @@ final class NotedTools {
   /// snippet of each match, and where in the box it is for a code block, a text
   /// file, a sheet, a plan and a map. Only visible pages are looked at.
   ToolOutput search(String query) {
-    final results = searchEntries(query);
-    if (results == null) return (text: searchRefusal(query)!, isError: true);
-    return (text: const JsonEncoder.withIndent('  ').convert({'query': query, 'results': results}), isError: false);
+    final (parsed, refusal) = parseSearch(query);
+    return parsed == null ? (text: refusal!, isError: true) : searchParsed(query, parsed);
   }
+
+  /// [search] with [query] as [parseSearch] gave it.
+  ToolOutput searchParsed(String query, SearchQuery parsed) =>
+      (text: const JsonEncoder.withIndent('  ').convert({'query': query, 'results': searchResults(parsed)}), isError: false);
 
   static const String noSearchWords = 'Give one or more words to search for.';
 
@@ -777,18 +780,18 @@ final class NotedTools {
   /// The limits, as the tool's description and a refusal give them.
   static const String searchLimitText = 'A search takes at most $searchMaxTerms words and phrases, and 1,000 characters.';
 
-  /// Why [query] isn't searched for, or null. Never repeats it.
-  static String? searchRefusal(String query) {
-    if (query.length > searchMaxLength) return searchLimitText; // before it is parsed
-    final terms = SearchQuery.parse(query).terms.length;
-    if (terms > searchMaxTerms) return searchLimitText;
-    return terms == 0 ? noSearchWords : null;
+  /// [query] parsed, or why it isn't searched for, which never repeats it. The
+  /// one place a query is parsed: a caller does it before it asks for a grant or
+  /// the library.
+  static (SearchQuery? parsed, String? refusal) parseSearch(String query) {
+    if (query.length > searchMaxLength) return (null, searchLimitText);
+    final parsed = SearchQuery.parse(query);
+    if (parsed.terms.length > searchMaxTerms) return (null, searchLimitText);
+    return parsed.isEmpty ? (null, noSearchWords) : (parsed, null);
   }
 
-  /// The results of [search], or null when [searchRefusal] refuses [query].
-  List<Map<String, Object?>>? searchEntries(String query) {
-    if (searchRefusal(query) != null) return null;
-    final q = SearchQuery.parse(query);
+  /// The results of [search] for [q].
+  List<Map<String, Object?>> searchResults(SearchQuery q) {
     final results = <Map<String, Object?>>[];
     for (final p in visible) {
       final matches = <String>[];
