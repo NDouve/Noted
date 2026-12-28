@@ -179,49 +179,8 @@ void main() {
   });
 
   group('the steward tools', () {
-    void install(String binder, String pageId, String code) {
-      final entry = StewardCode.entry(
-        id: code,
-        label: 'Steward',
-        hash: aiKeyHash(token(code).split('_').last),
-        created: DateTime.utc(2026),
-        binder: b.idOf(binder),
-        box: 'stw',
-      );
-      final f = File('${b.folder(binder)}/$pageId.canvas');
-      f.writeAsStringSync(
-        writePage(
-          readPage(f.readAsStringSync()).insertNode(
-            BoxRecord.create(
-              id: 'stw',
-              typeId: stewardBoxTypeId,
-              dataVersion: 1,
-              bounds: const Bounds(0, 200, 300, 100),
-              data: RawJson.encode(StewardBoxData.empty().withClosedWrites(true).withCode(entry).json),
-              snapshotText: '',
-              rev: 'r-stw',
-            ),
-          ),
-        ),
-      );
-      final store = File('${b.data.path}/ai-access.json');
-      final m = jsonDecode(store.readAsStringSync()) as Map<String, Object?>;
-      m['stewardApprovals'] = [
-        {
-          'code': code,
-          'binder': b.idOf(binder),
-          'box': 'stw',
-          'approved': '2026-01-02T00:00:00.000Z',
-          'grantedUnder': {'closedWrites': true},
-          'autoCommitConfirmed': <Object?>[],
-          'levelsConfirmed': <Object?>[],
-        },
-      ];
-      store.writeAsStringSync(jsonEncode(m));
-    }
-
     test('one Organize name fits: its page is written; list_binder with it is the answer of today', () async {
-      install('Trips', Ids.binderPage, idSteward);
+      b.steward('Trips', Ids.binderPage, idSteward);
       b.names({b.trips: idTrips, 'Steward': idSteward});
       final today = await b.call('list_binder', {'code_alias': 'Steward'});
       expect(today.error, isFalse, reason: today.text);
@@ -241,8 +200,22 @@ void main() {
       expect(await b.call('steward_info'), chooseOf(['Another', 'Steward']));
     });
 
+    test('a box id on several pages, given without the page: no name is used, as when none fits', () async {
+      b.steward('Trips', Ids.binderPage, idSteward);
+      b.names({'Steward': idSteward});
+      b.choose([b.grant('Trips')]);
+      final args = {'entry_id': 'e1', 'status': 'filed', 'box_id': 'n10'};
+      final one = await b.call('update_inbox_entry', args);
+      expect(one.text, isNot(contains(noCodeText('The steward tools'))));
+      File('${b.folder('Trips')}/d300000000000003.canvas').writeAsStringSync(
+        writePage(page('d300000000000003', 'Twin', nodes: [box('n10', 'noted.note', simpleNote('the twin'), const Bounds(0, 0, 100, 40))])),
+      );
+      expect((await b.call('update_inbox_entry', args)).text, noCodeText('The steward tools'));
+      expect((await b.call('update_inbox_entry', {...args, 'page_id': Ids.binderPage})).text, isNot(contains(noCodeText('The steward tools'))));
+    });
+
     test('a code of a binder that was not chosen is not offered', () async {
-      install('Taxes', Ids.privBinderPage, idSteward);
+      b.steward('Taxes', Ids.privBinderPage, idSteward);
       b.names({'Steward': idSteward});
       b.choose([b.grant('Trips')]);
       expect((await b.call('steward_info')).text, contains(noCodeText('The steward tools')));
@@ -251,7 +224,7 @@ void main() {
     });
 
     test('a bound read-only binder: the steward reads and changes nothing', () async {
-      install('Trips', Ids.binderPage, idSteward);
+      b.steward('Trips', Ids.binderPage, idSteward);
       b.names({'Steward': idSteward});
       b.choose([b.grant('Trips', fallback: LocalGrantFallback.readOnly)]);
       final before = b.fileOf('Trips', Ids.binderPage);

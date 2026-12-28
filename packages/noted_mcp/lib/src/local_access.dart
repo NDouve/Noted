@@ -76,22 +76,38 @@ final class LocalAccess {
     required Future<ToolOutput> Function(String? code) run,
   }) async {
     final explicit = alias != null || (code != null && code.trim().isNotEmpty);
+    final refused = NotedToolbox.refusedArguments(tool, args);
+    final changes = !_reads.contains(tool);
     for (var attempt = 0; ; attempt++) {
       final last = attempt == tries;
-      final view = await LocalView.of(await _grants.read(), projectKey, _keys, grantsCount: !last);
-      final call = LocalCall(view, _aliases);
+      final grants = await _grants.read();
+      // What no code could do is told before any grant counts. A malformed code
+      // comes first, as without grants.
+      if (refused != null && grants != null && grants.grants.isNotEmpty) {
+        if (!explicit || alias != null || parseAiToken(code!.trim()) != null) return refused;
+      }
+      final view = await LocalView.of(grants, projectKey, _keys, grantsCount: !last);
+      final call = LocalCall(view, _aliases, _grants);
       var token = alias == null ? code : (await _aliases.resolve(alias) ?? neverIssuedCode());
       var viaAlias = alias != null;
       ToolOutput? out;
       if (explicit) {
-        if (view.restricts) (token, out) = await _restricted(view, tool, token!);
+        if (view.restricts || view.binds && changes) {
+          final (t, o, rests) = await _restricted(view, tool, token!);
+          (token, out) = (t, o);
+          call.restsOnGrants = rests && changes;
+        }
       } else if (!_needNoCode.contains(tool) && view.chosen.isNotEmpty) {
         final fits = await _fitting(view, tool, args);
-        if (fits.length > 1) out = _choose(fits);
-        if (fits.length == 1) (token, viaAlias) = (fits.single.code, true);
+        if (fits == null) out = _unreadable();
+        if (fits != null && fits.length > 1) out = _choose(fits);
+        if (fits?.length == 1) {
+          (token, viaAlias) = (fits!.single.code, true);
+          call.restsOnGrants = changes;
+        }
       }
       Future<ToolOutput> go() => runZoned(() => run(token), zoneValues: {...call.zoneValues, viaAliasKey: viaAlias});
-      if (_reads.contains(tool)) out ??= await go();
+      if (!changes) out ??= await go();
       if (!last) {
         await beforeCheck?.call(attempt);
         if (!await _stands(call)) continue;
@@ -115,6 +131,8 @@ final class LocalAccess {
     return true;
   }
 
+  static ToolOutput _unreadable() => linkErrorOutput(AiLinkError(AiLinkCode.busy, storeUnreadableText));
+
   static ToolOutput _choose(List<AiAlias> fits) => (
     text: const JsonEncoder.withIndent('  ').convert({
       'status': 'choose_alias',
@@ -127,24 +145,33 @@ final class LocalAccess {
   // from it: the code, or one that was never issued when its binder doesn't exist
   // for the call (or the saved files don't say where the code belongs). A change
   // in a read-only binder is refused, by its reason only to who holds the key.
-  Future<(String, ToolOutput?)> _restricted(LocalView view, String tool, String token) async {
+  // Last: whether a binding applies to the code, also one the phrase opened.
+  Future<(String, ToolOutput?, bool)> _restricted(LocalView view, String tool, String token) async {
     final id = parseAiToken(token)?.id;
-    if (id == null) return (token, null);
+    if (id == null) return (token, null, false);
     final library = await NotedLibrary.load(_toolbox.dataDir);
     final folders = await view.foldersOf(library);
     final access = _toolbox.quietAccess;
+    // Not a bad code: where it belongs can't be told until the codes are read.
+    if (await access.storeUnreadable) return (token, view.restricts ? _unreadable() : null, true);
     final homes = await access.homesOf(id, library);
-    if (homes.isEmpty || homes.any(folders.hidden.contains)) return (neverIssuedCode(), null);
-    if (_reads.contains(tool) || !homes.any(folders.readOnly.contains)) return (token, null);
-    if (!await access.holdsKey(token, tool, library)) return (neverIssuedCode(), null);
-    return (token, (text: projectReadOnlyText, isError: true));
+    final bound = homes.isEmpty || homes.any(folders.bound.contains);
+    if (!view.restricts) return (token, null, bound);
+    if (homes.isEmpty || homes.any(folders.hidden.contains)) return (neverIssuedCode(), null, false);
+    if (_reads.contains(tool) || !homes.any(folders.readOnly.contains)) return (token, null, bound);
+    if (!await access.holdsKey(token, tool, library)) return (neverIssuedCode(), null, false);
+    return (token, (text: projectReadOnlyText, isError: true), false);
   }
 
   // The saved names whose code would do this call: approved, not expired or
   // revoked, of the right role, its target in a chosen binder and visible. A name
-  // setup made is never one.
-  Future<List<AiAlias>> _fitting(LocalView view, String tool, Map<String, Object?> args) async {
-    final saved = await _aliases.saved();
+  // setup made is never one. Null: there are names, and their codes can't be read.
+  Future<List<AiAlias>?> _fitting(LocalView view, String tool, Map<String, Object?> args) async {
+    final setup = {for (final g in view.chosen) g.readerAlias};
+    final saved = [
+      for (final a in await _aliases.saved())
+        if (!setup.contains(a.name) && !isLocalReaderAlias(a.name)) a,
+    ];
     if (saved.isEmpty) return const [];
     final library = await NotedLibrary.load(_toolbox.dataDir);
     final folders = await view.foldersOf(library);
@@ -153,17 +180,36 @@ final class LocalAccess {
         if (_reads.contains(tool) || !folders.readOnly.contains(f)) f,
     };
     if (open.isEmpty) return const [];
-    final setup = {for (final g in view.chosen) g.readerAlias};
     final access = _toolbox.quietAccess;
+    if (await access.storeUnreadable) return null;
     return [
       for (final a in saved)
-        if (!setup.contains(a.name) && !isLocalReaderAlias(a.name))
-          if (await access.probe(a.code, tool, library) case final code?)
-            if (_fits(code, tool, args, library, open)) a,
+        if (await access.probe(a.code, tool, library) case final code?)
+          if (_fits(code, tool, args, library, open, folders)) a,
     ];
   }
 
-  static bool _fits(ProbedCode code, String tool, Map<String, Object?> args, NotedLibrary library, Set<String> open) {
+  static bool _fits(
+    ProbedCode code,
+    String tool,
+    Map<String, Object?> args,
+    NotedLibrary library,
+    Set<String> open,
+    LocalFolders folders,
+  ) {
+    // A box id is only unique on its page: without the page, one that this call
+    // can see on several says no box.
+    bool single(Object? boxId) =>
+        library.pages
+            .where(
+              (p) =>
+                  !p.locked &&
+                  !folders.hidden.contains(p.location.path) &&
+                  (p.access == AiAccess.open || p.access == AiAccess.privileged && folders.chosen.containsKey(p.location.path)) &&
+                  p.page.node('$boxId') != null,
+            )
+            .length <
+        2;
     bool visible(LibraryPage p) =>
         open.contains(p.location.path) && !p.locked && p.access != AiAccess.guarded && !library.isAmbiguous(p.id);
     final page = code.page;
@@ -178,7 +224,7 @@ final class LocalAccess {
         return code.readsPages;
       case 'write_box':
         final mode = AiLinkMode.fromWire('${args['mode']}');
-        return code.writesBox == args['box_id'] && (mode == null || code.permission!.allows(mode));
+        return code.writesBox == args['box_id'] && single(args['box_id']) && (mode == null || code.permission!.allows(mode));
     }
     if (!code.organizes) return false;
     final pages = [
@@ -188,6 +234,7 @@ final class LocalAccess {
     bool there(Object? pageId, Object? boxId) {
       final none = pageId is! String || pageId.isEmpty;
       if (boxId is! String || boxId.isEmpty) return none || pages.any((p) => p.id == pageId);
+      if (none && !single(boxId)) return false;
       return pages.any((p) => (none || p.id == pageId) && p.page.node(boxId) != null);
     }
 

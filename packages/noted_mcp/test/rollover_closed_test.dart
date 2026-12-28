@@ -317,6 +317,49 @@ void main() {
     });
   });
 
+  group('the grants it rests on are changed (discovery R-3)', () {
+    // As [roll], under a name the grants gave; at [step] they are gone.
+    Future<ToolOutput> rollGranted(String? step) async {
+      final file = File('${root.path}/$localGrantsFileName');
+      final grants = LocalGrants(revision: 'r' * 43, salt: newProjectSalt(), grants: const []);
+      file.writeAsStringSync(grants.write());
+      final call = LocalCall(
+        await LocalView.of(grants, null, ProjectKeys()),
+        AliasReader(null),
+        LocalGrantReader(root),
+      )..restsOnGrants = true;
+      if (step == 'start') file.deleteSync();
+      return runZoned(
+        () => roll(
+          seam: (s, _) async {
+            if (s == step) file.deleteSync();
+          },
+        ),
+        zoneValues: call.zoneValues,
+      );
+    }
+
+    test('before the copy is made: nothing is written', () async {
+      final live = File(pagePath(livePage)).readAsStringSync();
+      final archive = File(pagePath(archivePage)).readAsStringSync();
+      expect(await rollGranted('start'), (text: localGrantsChangedText, isError: true));
+      expect(File(pagePath(livePage)).readAsStringSync(), live);
+      expect(File(pagePath(archivePage)).readAsStringSync(), archive);
+    });
+
+    test('before the box is cleared: the copy stays, the box is as it was, and the answer says so', () async {
+      final live = File(pagePath(livePage)).readAsStringSync();
+      expect(await rollGranted('beforeClear'), (text: localGrantsChangedCopyText, isError: true));
+      expect(File(pagePath(livePage)).readAsStringSync(), live);
+      expect(texts(copies().single), ['one', 'two', 'three']);
+    });
+
+    test('not changed: rolled over', () async {
+      expect((await rollGranted(null)).isError, isFalse);
+      expect(texts(liveBox()), ['']);
+    });
+  });
+
   group('the append race', () {
     test('an entry appended after verify and before the clear stays; the copy holds the original blocks', () async {
       final out = await roll(

@@ -8,7 +8,7 @@ import 'dart:io';
 
 import 'package:dart_mcp/client.dart';
 import 'package:dart_mcp/stdio.dart';
-import 'package:flutter_test/flutter_test.dart' show addTearDown;
+import 'package:flutter_test/flutter_test.dart' show addTearDown, expect;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/exclusive_publish.dart' show folderIdentity;
 import 'package:noted_mcp/noted_mcp.dart';
@@ -68,6 +68,10 @@ final class LocalBench {
   final String salt = newProjectSalt();
   int derived = 0, _revision = 0;
 
+  /// Called in a write while Noted is closed, with the number of its try: before
+  /// it takes the running lock, and before it replaces the file.
+  void Function(int attempt)? beforeHold, beforeReplace;
+
   /// Every answer so far, for what must never be in one.
   final List<String> answers = [];
 
@@ -101,9 +105,12 @@ final class LocalBench {
     binding: fallback == null ? null : binding(fallback),
   );
 
+  /// Of the set last published.
+  String get revision => '$_revision'.padLeft(43, 'r');
+
   /// Publishes [grants] as the whole set, with a new revision.
   void choose(List<LocalGrant> grants) => grantsFile.writeAsStringSync(
-    LocalGrants(revision: '${_revision++}'.padLeft(43, 'r'), salt: salt, grants: grants).write(),
+    LocalGrants(revision: (++_revision, revision).$2, salt: salt, grants: grants).write(),
   );
 
   /// The saved codes: the two Reader codes, and [more]. [boxes] as the store has them.
@@ -126,6 +133,49 @@ final class LocalBench {
     }),
   );
 
+  /// Puts a steward on [pageId] of [binder] with the Organize code [code],
+  /// approved here, also for writes while Noted is closed.
+  void steward(String binder, String pageId, String code) {
+    final entry = StewardCode.entry(
+      id: code,
+      label: 'Steward',
+      hash: aiKeyHash(token(code).split('_').last),
+      created: DateTime.utc(2026),
+      binder: idOf(binder),
+      box: 'stw',
+    );
+    final f = File('${folder(binder)}/$pageId.canvas');
+    f.writeAsStringSync(
+      writePage(
+        readPage(f.readAsStringSync()).insertNode(
+          BoxRecord.create(
+            id: 'stw',
+            typeId: stewardBoxTypeId,
+            dataVersion: 1,
+            bounds: const Bounds(0, 200, 300, 100),
+            data: RawJson.encode(StewardBoxData.empty().withClosedWrites(true).withCode(entry).json),
+            snapshotText: '',
+            rev: 'r-stw',
+          ),
+        ),
+      ),
+    );
+    final store = File('${data.path}/ai-access.json');
+    final m = jsonDecode(store.readAsStringSync()) as Map<String, Object?>;
+    m['stewardApprovals'] = [
+      {
+        'code': code,
+        'binder': idOf(binder),
+        'box': 'stw',
+        'approved': '2026-01-02T00:00:00.000Z',
+        'grantedUnder': {'closedWrites': true},
+        'autoCommitConfirmed': <Object?>[],
+        'levelsConfirmed': <Object?>[],
+      },
+    ];
+    store.writeAsStringSync(jsonEncode(m));
+  }
+
   /// Takes [binder] out of the folders Noted lists, as if it had never been there.
   void unlist(String binder) => _binders((l) => l.where((p) => !p.endsWith(binder)).toList());
 
@@ -147,9 +197,14 @@ final class LocalBench {
       stdioChannel(input: toServer.stream, output: toClient.sink),
       dataDir: data,
       aliasDir: aliasDir,
-      session: 's',
-      greetingTimeout: const Duration(milliseconds: 500),
-      responseTimeout: const Duration(seconds: 2),
+      toolboxForTest: NotedToolbox(
+        data,
+        session: 's',
+        greetingTimeout: const Duration(milliseconds: 500),
+        responseTimeout: const Duration(seconds: 2),
+        beforeClosedHold: (n) async => beforeHold?.call(n),
+        beforeClosedReplace: (n) async => beforeReplace?.call(n),
+      ),
       deriveKey: (phrase, salt) async {
         derived++;
         return deriveProjectKey(phrase, salt, iterations: 1);
@@ -184,8 +239,11 @@ final class LocalBench {
     return {for (final p in (jsonDecode(r.text) as Map)['pages'] as List) (p as Map)['id'] as String};
   }
 
-  Future<FakeNoted> run(FutureOr<String?> Function(AiLinkRequest) answer) async {
-    final f = await FakeNoted.start(data, features: const [aiLinkFeatureAlias]);
+  Future<FakeNoted> run(
+    FutureOr<String?> Function(AiLinkRequest) answer, {
+    List<String> features = const [aiLinkFeatureAlias, aiLinkFeatureGrants],
+  }) async {
+    final f = await FakeNoted.start(data, features: features);
     f.answer = answer;
     addTearDown(() async {
       await f.close();
@@ -212,8 +270,8 @@ final class LocalBench {
     required String aiBox,
     String word = 'zebra',
     Map<String, Object?> auth = const {},
-  }) async => {
-    for (final (tool, args) in [
+  }) async {
+    final calls = [
       ('list_pages', <String, Object?>{}),
       ('read_page', {'page_id': page}),
       ('read_page', {'page_id': linkPage}),
@@ -230,7 +288,22 @@ final class LocalBench {
       ('read_inbox', <String, Object?>{}),
       ('create_box', {'page_id': page, 'content': 'x'}),
       ('create_page', {'title': 'x', 'parent_id': page}),
-    ])
-      '$tool $args': await call(tool, {...args, ...auth}),
-  };
+      ('add_inbox_entry', {'text': 'x', 'type': 'question'}),
+      ('update_inbox_entry', {'entry_id': 'e1', 'status': 'filed', 'page_id': page, 'box_id': box}),
+      ('request_delete', {'page_id': page, 'box_id': box, 'reason': 'x'}),
+      ('rename_page', {'page_id': page, 'title': 'x'}),
+      ('set_page_layout', {'page_id': page, 'layout': 'managed'}),
+      ('move_page', {'page_id': page}),
+      ('edit_box', {'page_id': page, 'box_id': box, 'content': 'x', 'mode': 'append'}),
+      ('move_box', {'page_id': page, 'box_id': box, 'x': '1', 'y': '1'}),
+      ('rollover_box', {'page_id': page, 'box_id': box, 'reason': 'x', 'archive_page': page}),
+      (
+        'request_writer_code',
+        {'page_id': page, 'box_id': aiBox, 'alias': 'x', 'label': 'x', 'permission': 'append', 'closed_writes': false},
+      ),
+    ];
+    final tools = (await (await connect()).listTools()).tools;
+    expect({for (final (tool, _) in calls) tool}, {for (final t in tools) t.name}, reason: 'every tool is called');
+    return {for (final (tool, args) in calls) '$tool $args': await call(tool, {...args, ...auth})};
+  }
 }

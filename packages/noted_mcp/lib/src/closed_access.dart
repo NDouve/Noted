@@ -120,6 +120,7 @@ final class ClosedAccess {
     this.greets,
     this.decode = decodeBoxData,
     this.quiet = false,
+    this.grantsStand,
   }) :
        _clock = clock ?? DateTime.now;
 
@@ -141,6 +142,10 @@ final class ClosedAccess {
 
   /// Whether Noted's link greets (asked under the hold). Null: never.
   final Future<bool> Function()? greets;
+
+  /// Whether the grants of this computer a change rests on are still those it was
+  /// allowed by, asked right before each publish; null when it rests on none.
+  final bool Function()? grantsStand;
 
   /// Nothing is logged: to look at a code when no call uses it ([probe]).
   final bool quiet;
@@ -322,6 +327,7 @@ final class ClosedAccess {
   // its conflicts is kept on the hit ([DocCodeHit.isRevoked]).
   DocCodeHit? _docHit(NotedLibrary library, String id) {
     for (final p in library.pages) {
+      if (quiet && !_typeAllowed(library, p, aiBoxTypeId)) continue;
       for (final h in findDocCode(p.page, id, _settingsOf)) {
         if (h.bound) return h;
       }
@@ -574,10 +580,13 @@ final class ClosedAccess {
 
   /// The folders of [library] where the code [id] belongs, by path: those of its
   /// page, its box or its binder. Its key isn't checked. Empty when the saved
-  /// files don't say.
+  /// files don't say. A box its page disallows isn't read (0266): it counts where
+  /// this computer last found the code.
   Future<Set<String>> homesOf(String id, NotedLibrary library) async {
     final out = <String>{};
-    final target = (await _store())?.code(id)?.target;
+    final store = await _store();
+    final target = store?.code(id)?.target;
+    final row = store?.localRow(id);
     bool holds(LibraryPage? p) => p?.page.node(target!.id) is BoxRecord;
     // A box id is only unique on its page: the page the code names comes first.
     final named = target?.page == null ? null : library.page(target!.page!);
@@ -587,7 +596,10 @@ final class ClosedAccess {
         AiCodeTargetKind.box => holds(p) && (p.id == named?.id || !holds(named)),
         _ => false,
       };
-      if (at || findDocCode(p.page, id, _settingsOf).any((h) => h.bound)) out.add(p.location.path);
+      final inBox = _typeAllowed(library, p, aiBoxTypeId)
+          ? findDocCode(p.page, id, _settingsOf).any((h) => h.bound)
+          : row != null && p.id == row.page && row.box != null && p.page.node(row.box!) is BoxRecord;
+      if (at || inBox) out.add(p.location.path);
     }
     for (final l in library.binders) {
       final whole = target?.kind == AiCodeTargetKind.binder && target!.id == l.binder!.id;
@@ -598,6 +610,10 @@ final class ClosedAccess {
     }
     return out;
   }
+
+  /// Whether the saved codes are there and can't be read.
+  Future<bool> get storeUnreadable async =>
+      await _store() == null && await File('${dataDir.path}${Platform.pathSeparator}$aiAccessFileName').exists();
 
   /// Whether [token] has the key of a code that is there and hasn't expired,
   /// approved or not.
@@ -630,6 +646,7 @@ final class ClosedAccess {
         final page = found.page;
         if (page == null || found.ambiguous) return null;
         if (isDocumentCode(code) && page.id != target.page) return null;
+        if (!_typeAllowed(library, page, aiBoxTypeId)) return null;
         final box = page.page.node(target.id);
         if (box is BoxRecord && boxRefusesCode(box, code.id, _settingsOf)) return null;
         return ProbedCode._(
@@ -828,6 +845,7 @@ final class ClosedAccess {
     // temporary file is written, so the commit asks the clock (no I/O).
     DateTime? codeExpires;
     var passedExpiry = false;
+    var grantsGone = false;
     // The move aside failed on a sharing violation and will be tried again: the
     // page has not changed, so the limit applies again, and has passed if it ran
     // out meanwhile (0144).
@@ -844,6 +862,10 @@ final class ClosedAccess {
       final until = codeExpires;
       if (until != null && !_clock().isBefore(until)) {
         passedExpiry = true;
+        return false;
+      }
+      if (grantsStand?.call() == false) {
+        grantsGone = true;
         return false;
       }
       committed = true;
@@ -1002,6 +1024,8 @@ final class ClosedAccess {
         // After either of these the page may or may not hold the write: a try
         // of an entry stays `started`, and the box settles it later.
         case PageReplace.busy:
+          // Asked before anything moved: nothing was published.
+          if (grantsGone) return stop(_Refusal(AiLinkCode.busy, page, localGrantsChangedText));
           return _Refusal(passedExpiry ? AiLinkCode.expired : AiLinkCode.busy, page);
         // Published but not confirmed (discovery R-7): it may have landed. No
         // landed row, no retry; a `started` row stays for the box to settle.
@@ -1752,6 +1776,7 @@ final class ClosedAccess {
       unawaited(hold.release());
     });
     DateTime? codeExpires;
+    var grantsGone = false;
     // As in the replace above: a failed move aside that is tried again.
     void uncommit() {
       committed = false;
@@ -1765,6 +1790,10 @@ final class ClosedAccess {
       if (expired) return false;
       final until = codeExpires;
       if (until != null && !_clock().isBefore(until)) return false;
+      if (grantsStand?.call() == false) {
+        grantsGone = true;
+        return false;
+      }
       committed = true;
       return true;
     }
@@ -1856,6 +1885,8 @@ final class ClosedAccess {
     }
     if (outcome == null) return null;
     if (outcome is ClosedWriteResult) return outcome;
+    // After a rollover's copy was made (committed), the copy stays.
+    if (grantsGone) return done(AiLinkError(AiLinkCode.busy, committed ? localGrantsChangedCopyText : localGrantsChangedText));
     return done(outcome as AiLinkResponse);
   }
 

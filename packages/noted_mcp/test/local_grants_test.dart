@@ -83,7 +83,16 @@ void main() {
     b.list(b.folder('Taxes'));
     b.choose([b.grant('Trips'), b.grant('Taxes')]);
     final chosen = await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes');
-    expect([for (final k in there.keys) if (chosen[k] != there[k]) k.split(' ').first], ['list_pages', 'read_page', 'read_box', 'read_box', 'search', 'search', 'list_binder']);
+    expect([for (final k in there.keys) if (chosen[k] != there[k]) k.split(' ').first], [
+      'list_pages',
+      'read_page',
+      'read_page', // the page that links to it
+      'read_box',
+      'read_box',
+      'search',
+      'search',
+      'list_binder',
+    ]);
   });
 
   group('no grants at all, as before there were any', () {

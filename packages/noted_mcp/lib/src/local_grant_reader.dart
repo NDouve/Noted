@@ -20,6 +20,19 @@ final class LocalGrantReader {
   final Directory? dir;
   final Duration retryFor;
 
+  /// The revision of the grants now, read in one step for the moment right
+  /// before a change; null as [read] gives, and for a file in use.
+  String? revisionNow() {
+    final d = dir;
+    if (d == null) return null;
+    try {
+      final bytes = File('${d.path}${Platform.pathSeparator}$localGrantsFileName').readAsBytesSync();
+      return LocalGrantsFile.parse(utf8.decode(bytes)).grants?.revision;
+    } on Object {
+      return null;
+    }
+  }
+
   /// The grants, or null for a file that is missing, can't be read or isn't
   /// exactly the format. The caller never says which.
   Future<LocalGrants?> read() async {

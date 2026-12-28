@@ -35,8 +35,9 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     Duration? greetingTimeout,
     Duration? responseTimeout,
     DeriveProjectKey? deriveKey,
+    NotedToolbox? toolboxForTest,
   }) : _aliases = AliasReader(aliasDir),
-       toolbox = NotedToolbox(
+       toolbox = toolboxForTest ?? NotedToolbox(
          dataDir,
          session: session,
          connectTimeout: connectTimeout,

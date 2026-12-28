@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async' show Zone;
+import 'dart:io' show Directory, FileSystemException;
 
 import 'package:noted_core/noted_core_read.dart';
 // ignore: implementation_imports
@@ -10,28 +11,39 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show folderIdenti
 
 import 'alias_reader.dart';
 import 'library.dart';
+import 'local_grant_reader.dart';
 import 'project_keys.dart';
 
 /// What the grants of this computer mean for one call: the binders the user
 /// chose, and what a bound one still gives a call without its project's phrase.
 final class LocalView {
-  const LocalView._(this.revision, this.chosen, this._hidden, this._readOnly);
+  LocalView._(this.revision, this.chosen, this._hidden, this._readOnly, this._bound);
 
   /// No grants: a call is answered as before there were any.
-  static const LocalView none = LocalView._(null, [], [], []);
+  static LocalView get none => LocalView._(null, const [], const [], const [], const []);
 
   /// Of the grants it was made from; null without any.
   final String? revision;
 
-  /// The grants that count: the folder is still the one that was chosen, and
-  /// its binding (if any) leaves this call at least reads.
+  /// The grants whose binding (if any) leaves this call at least reads. One
+  /// counts where [foldersOf] finds the folder that was chosen.
   final List<LocalGrant> chosen;
+
+  // Where each chosen folder was found: at the path of its grant, or under its
+  // new name beside it.
+  final Map<LocalGrant, String> _found = {};
 
   // The bound binders whose phrase the call doesn't have, by what is left. They
   // hold wherever the binder is now: a restriction never ends because its folder
   // was replaced or can't be looked up.
   final List<LocalGrant> _hidden;
   final List<LocalGrant> _readOnly;
+
+  // Every grant with a binding, the opened ones too.
+  final List<LocalGrant> _bound;
+
+  /// Whether any binder is bound to a project.
+  bool get binds => _bound.isNotEmpty;
 
   /// Whether a binding takes something from this call.
   bool get restricts => _hidden.isNotEmpty || _readOnly.isNotEmpty;
@@ -51,21 +63,48 @@ final class LocalView {
         }
         readOnly.add(g);
       }
-      if (grantsCount && folderIdentity(g.folderId) == g.identity) chosen.add(g);
+      if (grantsCount) chosen.add(g);
     }
-    return LocalView._(grants.revision, chosen, hidden, readOnly);
+    return LocalView._(grants.revision, chosen, hidden, readOnly, [
+      for (final g in grants.grants)
+        if (g.binding != null) g,
+    ]);
   }
 
   /// Whether the folder of each grant that counted is still the chosen one.
-  bool get foldersStand => chosen.every((g) => folderIdentity(g.folderId) == g.identity);
+  bool get foldersStand => _found.entries.every((e) => folderIdentity(e.value) == e.key.identity);
+
+  // The path of [g]'s folder, or null: not there, or not the one that was chosen.
+  static Future<String?> _find(LocalGrant g, NotedLibrary library) async {
+    if (folderIdentity(g.folderId) == g.identity) return g.folderId;
+    final named = <({String path, String? binderId, String? identity})>[];
+    for (final l in library.binders) {
+      if (l.binder!.id != g.binderId) continue;
+      var path = l.path;
+      try {
+        path = await Directory(path).resolveSymbolicLinks();
+      } on FileSystemException {
+        continue;
+      }
+      named.add((path: path, binderId: g.binderId, identity: folderIdentity(path)));
+    }
+    return renamedGrantFolder(g, named);
+  }
 
   /// Which folders of [library] this view is about.
   Future<LocalFolders> foldersOf(NotedLibrary library) async {
-    if (chosen.isEmpty && !restricts) return const LocalFolders({}, {}, {});
-    final paths = {for (final g in {...chosen, ..._hidden, ..._readOnly}) g: await normalizedPath(g.folderId)};
+    if (chosen.isEmpty && !binds) return const LocalFolders({}, {}, {}, {});
+    final paths = {for (final g in _bound) g: await normalizedPath(g.folderId)};
+    final places = <LocalGrant, String>{};
+    for (final g in chosen) {
+      final at = await _find(g, library);
+      if (at == null) continue;
+      _found[g] = at;
+      places[g] = await normalizedPath(at);
+    }
     final usable = {for (final l in library.binders) l.path: l.binder!};
     final recorded = {for (final u in library.unusableBinders) u.path: u.binderId};
-    final out = LocalFolders({}, {}, {});
+    final out = LocalFolders({}, {}, {}, {});
     for (final folder in library.folders) {
       final at = await normalizedPath(folder);
       final binder = usable[folder];
@@ -74,9 +113,10 @@ final class LocalView {
           binder != null ? binder.id == g.binderId : recorded[folder] == g.binderId || paths[g] == at;
       if (_hidden.any(isOf)) out.hidden.add(folder);
       if (_readOnly.any(isOf)) out.readOnly.add(folder);
+      if (_bound.any(isOf)) out.bound.add(folder);
       if (binder == null || isLockedBinder(binder)) continue;
       for (final g in chosen) {
-        if (binder.id == g.binderId && paths[g] == at) out.chosen[folder] = g;
+        if (binder.id == g.binderId && places[g] == at) out.chosen[folder] = g;
       }
     }
     return out;
@@ -85,7 +125,7 @@ final class LocalView {
 
 /// The folders of one library a [LocalView] is about, by [LibraryLocation.path].
 final class LocalFolders {
-  const LocalFolders(this.chosen, this.hidden, this.readOnly);
+  const LocalFolders(this.chosen, this.hidden, this.readOnly, this.bound);
 
   final Map<String, LocalGrant> chosen;
 
@@ -94,18 +134,42 @@ final class LocalFolders {
 
   /// Folders the call may change nothing in.
   final Set<String> readOnly;
+
+  /// Folders of a binder bound to a project, with or without its phrase.
+  final Set<String> bound;
 }
 
 /// One try to answer a call: its view, and the Reader codes that have granted it
 /// something, checked again before the answer leaves.
 final class LocalCall {
-  LocalCall(this.view, this._aliases);
+  LocalCall(this.view, this._aliases, this._grants);
 
   final LocalView view;
   final AliasReader _aliases;
+  final LocalGrantReader _grants;
+
+  /// Whether the change this call makes rests on the grants: they gave it its
+  /// code, or a binding applies to where the code belongs.
+  bool restsOnGrants = false;
+
+  /// What goes with such a change: the revision it was allowed by.
+  String? get grantsRevision => restsOnGrants ? view.revision : null;
+
+  /// For such a change, whether the file still holds that revision, asked in the
+  /// step before anything is written; else null.
+  bool Function()? get grantsStandNow => restsOnGrants ? () => _grants.revisionNow() == view.revision : null;
 
   /// By saved name: the code, and whether the running app granted it.
   final Map<String, ({String code, bool byApp})> readers = {};
+
+  /// The pages a Reader code opened for the call, by the path of their folder.
+  final Map<String, Set<String>> given = {};
+
+  /// Of [library]'s pages, those that [given] opens.
+  Set<String> granted(NotedLibrary library) => {
+    for (final p in library.pages)
+      if (given[p.location.path]?.contains(p.id) ?? false) p.id,
+  };
 
   /// The code behind [grant]'s Privileged pages, or null.
   Future<String?> readerOf(LocalGrant grant) => _aliases.resolve(grant.readerAlias);
