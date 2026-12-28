@@ -109,9 +109,12 @@ final class LocalFiling {
         }
       }
       await beforeAnswer?.call();
-      // What became of an entry stays true. Any other answer tells of a binder.
-      final fate = {InboxOutcome.filed, InboxOutcome.alreadyFiled, InboxOutcome.unknown}.any((o) => o.wire == held.answer.status);
-      return fate || _stands(held.basis) ? held.answer : (status: held.unsent, data: InboxFiler.withdrawn);
+      final (:status, :data) = held.answer;
+      if (_stands(held.basis)) return held.answer;
+      // What became of an entry stays true. All else tells of a binder.
+      if (status == InboxOutcome.filed.wire || status == InboxOutcome.alreadyFiled.wire) return (status: status, data: null);
+      if (status == InboxOutcome.unknown.wire) return (status: status, data: data == InboxFiler.withdrawn ? data : lost);
+      return (status: held.unsent, data: InboxFiler.withdrawn);
     } on Object {
       // It may have been written.
       return (status: InboxOutcome.unknown.wire, data: lost);
