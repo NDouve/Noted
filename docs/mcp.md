@@ -11,7 +11,7 @@ Each page has an **AI access** value, set in the page settings (binders have one
 | Access | What a chat without a code gets |
 | --- | --- |
 | **Open** | The whole page: listed, found by search, readable, linked. |
-| **Privileged** | Nothing. The page is invisible: not listed, not found, not searched, and a link to it shows only its text. Asking for it gives the same answer as for a page that doesn't exist. A chat holding a page or binder code that covers it can read it. |
+| **Privileged** | Nothing, unless the user chose its binder (see "Chosen binders"). The page is invisible: not listed, not found, not searched, and a link to it shows only its text. Asking for it gives the same answer as for a page that doesn't exist. A chat holding a page or binder code that covers it can read it. |
 | **Guarded** (the default for new pages and binders) | Nothing, with or without a code. Same answer as a missing page. |
 
 A page follows its parent page, then its binder, then the app default (Guarded). A page can only **tighten** what it inherits (Open, then Privileged, then Guarded); a looser choice is ignored. A top-level page in no binder is the top of its own chain and may choose any value. A page whose recorded parent can't be read (missing, unreadable or looping) starts from Guarded, in a binder too. A stored `page` is read as Open; `off`, `box` and any other value as Guarded.
@@ -26,9 +26,11 @@ Whatever the access:
 - The AI sees boxes **by id only**. Page AI never writes page content.
 - Every call reads the files afresh. With no code this works with Noted closed.
 
+The grants file described under "Chosen binders" can add to this without a code, and a project binding there can take away.
+
 ## Tools
 
-Every tool takes an optional `code_alias` (see "Code aliases"); `list_pages`, `read_page`, `read_box` and `search` also take an optional `code`. The AI passes the alias the user gave it; no tool asks the AI for a code.
+Every tool takes an optional `code_alias` (see "Code aliases"); `list_pages`, `read_page`, `read_box` and `search` also take an optional `code`. The AI passes the alias the user gave it; no tool asks the AI for a code. Every tool also takes an optional `project_key` (see "Chosen binders").
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
@@ -259,6 +261,7 @@ dart compile exe packages\noted_mcp\bin\noted_mcp.dart -o noted_mcp.exe
 - **`ai_test.dart`** runs the tools against a fake Noted over the link: grants (page and box), box-code isolation (no title or page list), the session id and app name on every request, `write_box` (success and each refusal), `describe_code`, every error code, and Noted not running.
 - **`closed_test.dart`** runs the server with Noted not running: code reads (box, page and binder codes, unapproved, expired, revoked), the log (appended, never rewritten, no key), closed-app writes (each mode against each Writer permission, the switch, ask-before-write, type, conflict, locked binder, bytes outside the box unchanged, rev and baseRev, the retry and `busy`), running mode still going to the app, and the narrow writer's path checks.
 - **`tools_test.dart`** runs the page tools against pages with each access value (Open, Privileged, Guarded, the legacy values, inheritance and tightening, binders, a locked binder) and checks that hidden pages appear in no output.
+- **`local_grants_test.dart`** and **`choose_alias_test.dart`** check the chosen binders: what a call without a code reads, a binder that wasn't chosen against one that isn't there (every tool, compared as text), a damaged, newer or missing grants file, a replaced folder, a bad Reader code, project bindings, changes during a call, and which saved name a call means.
 - **`duplicates_test.dart`** checks the pages with more than one copy: hidden from every tool, box codes and the closed write refused, files the server can't use counted by their header or name, and copies arriving under a closed write's hold.
 - **`stdio_test.dart`** starts the executable and talks to it as an MCP client.
 - **`closed_hold_test.dart`** checks that a closed write holds the running lock until it publishes (0144).
@@ -274,7 +277,7 @@ Each box gives each steward a level, set in the box's menu ("Steward: Read / Wri
 | Tool | Does |
 |---|---|
 | `steward_info` | The rules, whether it writes while Noted is closed, its inbox, and the boxes it may write with their level (`confirmed: false` when not yet confirmed here) and each box's `revision` (task 7: the value `write_box` takes as `expect_revision`) |
-| `list_binder` | The pages it reaches: Open or Privileged in effect, not locked |
+| `list_binder` | The pages it reaches: Open or Privileged in effect, not locked. Without a code: the visible pages of the chosen binders (see "Chosen binders") |
 | `read_inbox(status?)` | Its own entries and those addressed to it |
 | `add_inbox_entry`, `update_inbox_entry`, `request_delete` | Inbox entries; a delete request is a button for the user, nothing is deleted |
 | `create_page`, `rename_page`, `move_page` | Pages it reaches; a move never loosens access or box types. A page `create_page` makes has managed layout from its first bytes |
@@ -308,6 +311,18 @@ A user saves a code in Noted under a name (an alias); the AI passes the name as 
 - **The server only reads.** It resolves `code_alias` in one place, before the tool runs, retrying sharing violations for up to 1 s. Given both `code` and `code_alias`, the call is `bad_request`. A wrong-typed `code`, `code_alias` or `alias` is refused with a fixed text. An alias that resolves to nothing is replaced by a fresh well-formed code nobody holds, so the answer looks like a revoked code, and a name is never echoed or logged. When the call used an alias, an `expired` answer reads as `bad_code`. `bad_code` says: "The code or alias is not valid: it may be mistyped, revoked or expired. Ask the user to check it in Noted. Don't ask for a code in the chat."
 - **Saving and removing** are in Noted: "Save for a local AI as..." beside each new code, and Remove beside each saved name in the connections lists. Revoking or retiring a code removes its aliases.
 - **`request_writer_code`** names an `alias` for each box (required). The code never crosses the link: Noted saves it under the alias and the answer holds `alias`, to be passed as `code_alias`. The app lists `alias1` in its handshake `features`. A new server with an older app refuses the request and sends nothing ("Update Noted"); an older server with this app sends no alias and is refused ("Update the AI server"). If the alias can't be saved, Noted revokes the new code with a page write of its own and says so; if that fails too, the answer says a code nobody holds is left, to revoke in Noted.
+
+## Chosen binders
+
+The user can choose binders for the AI apps on this computer. The choice is a file, `local-grants.json`, in the folder of the code aliases. Only Noted writes it; the server reads it on every call. A file inside a binder grants nothing. A file that is missing, unreadable, of a newer format or not exactly the format gives no grants at all, and every tool then answers as if there were none.
+
+- **A grant** holds the binder's id, its folder, the folder's identity (the volume and the folder's own id there), the permission, and the alias of a Reader code made for it. Another folder at the same path has another identity and gets nothing. A volume that gives no such id (FAT, exFAT) can't be chosen.
+- **Reads without a code** (`list_pages`, `read_page`, `read_box`, `search`) also cover the Privileged pages of a chosen binder. That Reader code stands behind each one, with the checks and the log entry of a code the AI gives; if it is refused, the Open pages are left. While Noted runs it is asked, and if it doesn't answer, the call gets the error a call with a code gets. Guarded pages stay unread.
+- **`list_binder` without a code** gives the visible pages of the chosen binders: `id`, `title`, `parent`, `order` and `binder` (its title).
+- **A call that needs a code and has none** uses the saved alias that fits its target: approved, not expired or revoked, allowed to do it, in a chosen binder, on a page that isn't Guarded. With several, nothing is done and the answer is `{"status": "choose_alias", "aliases": [...]}`: pass one as `code_alias`. With none, the answer is that of a call without a code. An alias or a code that was given is never replaced, and the aliases of the Reader codes above are never offered.
+- **`project_key`**: a binder can be bound to a project's phrase. Without the right one the binder is either not there for any tool, also with a code, or read-only: nothing is changed and no code is issued. A wrong phrase and none get the same answer. The file holds a salted verifier, never the phrase.
+- **Before an answer leaves**, the file, the folders and the Reader codes are looked at again. If something changed, a read is answered anew; after three tries it is answered without grants, with every binding still in force. A change is checked just before it is made.
+- A binder that wasn't chosen answers like one that isn't there, except for its Open pages and with a code. No phrase, code or alias is in an answer (aliases only in `choose_alias`) or in the log.
 
 ## The remote connector (`noted_connector`)
 
