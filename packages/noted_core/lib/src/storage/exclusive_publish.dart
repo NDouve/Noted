@@ -318,7 +318,25 @@ int? debugFileIdError;
 /// lock, a lost network) may pass, so it is doubt.
 bool fileIdUnsupported(int error) => error == 1 || error == 50 || error == 87 || error == 124;
 
-Object? _stampWindows(String path) {
+/// The identity of the folder at [path], as text: its volume and its own id
+/// there. Null when it can't be had: no folder, a link, an unknown ABI, or a
+/// file system without file ids (FAT, exFAT). Looked up by the path on every
+/// call, so a folder put there in the other's place has another one. Metadata
+/// only, as [publicationStamp].
+String? folderIdentity(String path) {
+  try {
+    if (debugFileIdError != null) return null;
+    if (Platform.isWindows) return _stampWindows(path, folder: true) as String?;
+    return lstatKnown(Abi.current()) ? _stampPosix(path, folder: true) as String? : null;
+  } on Object {
+    return null;
+  }
+}
+
+String _hex(int value) => BigInt.from(value).toUnsigned(64).toRadixString(16).padLeft(16, '0');
+
+// With [folder] the path must be a folder, and the answer is [folderIdentity]'s.
+Object? _stampWindows(String path, {bool folder = false}) {
   final k32 = DynamicLibrary.open('kernel32.dll');
   final createFile = k32.lookupFunction<_CreateFileC, _CreateFileD>('CreateFileW');
   // Leaf calls, so GetLastError is the file id query's own.
@@ -346,7 +364,7 @@ Object? _stampWindows(String path) {
       final attrs = d.getUint32(32, Endian.little);
       // A folder, offline or recall-on-access data: not a publication that
       // can be confirmed.
-      if (attrs & (0x10 | 0x1000 | 0x40000 | 0x400000) != 0) return null;
+      if (folder ? attrs & 0x10 == 0 : attrs & (0x10 | 0x1000 | 0x40000 | 0x400000) != 0) return null;
       // A reparse point is a link unless its tag says otherwise (a Cloud Files
       // file is one too); a failed tag read counts as a link.
       if (attrs & 0x400 != 0) {
@@ -356,7 +374,8 @@ Object? _stampWindows(String path) {
       }
       // Last, once the file is known to be plain and downloaded.
       final idError = debugFileIdError ?? (getInfo(h, 18, (buf + 64).cast(), 24) == 0 ? lastError() : null);
-      if (idError != null) return fileIdUnsupported(idError) ? noStampsHere : null;
+      if (idError != null) return !folder && fileIdUnsupported(idError) ? noStampsHere : null;
+      if (folder) return [for (final at in const [64, 72, 80]) _hex(d.getInt64(at, Endian.little))].join('-');
       final id = [for (var i = 0; i < 16; i++) d.getUint8(72 + i)].join(',');
       return (d.getInt64(64, Endian.little), id, d.getInt64(48, Endian.little), d.getInt64(16, Endian.little));
     } finally {
@@ -368,7 +387,8 @@ Object? _stampWindows(String path) {
   }
 }
 
-Object? _stampPosix(String path) {
+Object? _stampPosix(String path, {bool folder = false}) {
+  final kind = folder ? 0x4000 : 0x8000;
   final abi = Abi.current();
   final apple = abi == Abi.macosX64 || abi == Abi.macosArm64 || abi == Abi.iosArm64 || abi == Abi.iosX64;
   final bytes = lstatBytes(path);
@@ -377,7 +397,8 @@ Object? _stampPosix(String path) {
   if (apple) {
     // dev (32 bits) at 0, mode (16 bits) at 4, ino at 8, mtime at 48, size at
     // 96, flags at 116.
-    if (d.getUint16(4, Endian.little) & 0xF000 != 0x8000) return null;
+    if (d.getUint16(4, Endian.little) & 0xF000 != kind) return null;
+    if (folder) return '${_hex(d.getInt32(0, Endian.little))}-${_hex(d.getInt64(8, Endian.little))}';
     if (d.getUint32(116, Endian.little) & sfDataless != 0) return null;
     if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
     return (d.getInt32(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(96, Endian.little), d.getInt64(48, Endian.little), d.getInt64(56, Endian.little));
@@ -385,7 +406,8 @@ Object? _stampPosix(String path) {
   // Linux and Android: dev at 0, ino at 8, mode at 24 (x86-64) or 16, size at
   // 48, mtime at 88.
   final mode = d.getUint32(abi == Abi.linuxX64 || abi == Abi.androidX64 ? 24 : 16, Endian.little);
-  if (mode & 0xF000 != 0x8000) return null;
+  if (mode & 0xF000 != kind) return null;
+  if (folder) return '${_hex(d.getInt64(0, Endian.little))}-${_hex(d.getInt64(8, Endian.little))}';
   if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
   return (d.getInt64(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(48, Endian.little), d.getInt64(88, Endian.little), d.getInt64(96, Endian.little));
 }
