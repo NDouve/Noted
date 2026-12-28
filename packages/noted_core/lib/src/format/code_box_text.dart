@@ -14,6 +14,8 @@ import 'dart:convert';
 import 'byte_size.dart';
 import 'note_blocks_build.dart' show cutUtf8;
 
+export 'byte_size.dart' show formatByteSize;
+
 /// The most of a code block's text shown: 256 KiB of UTF-8 (0282).
 const int codeBlockReadMaxBytes = 256 * 1024;
 
@@ -137,7 +139,7 @@ String? textFileAiText(
   final total = draft is String ? _utf8Length(draft) : size;
   final fence = codeFenceFor(shown);
   return [
-    '[text file: ${_displayName(filter == null ? name : filter(name), escape: escapeName)}]',
+    '[text file: ${aiNameText(filter == null ? name : filter(name), escape: escapeName)}]',
     if (draft is String) 'Unsaved changes, not yet saved to the file:',
     fence,
     shown,
@@ -149,15 +151,16 @@ String? textFileAiText(
   ].join('\n');
 }
 
-// A file name as plain text inside markdown, on one line: control and
-// bidirectional characters replaced, cut to 255 characters, and only the
-// characters that could open a link, tag or code span escaped.
-// With [escape] false (for search) the characters are left as they are.
-String _displayName(String name, {bool escape = true}) {
+/// A file name or a picture's description as plain text inside markdown, on
+/// one line: control and bidirectional characters replaced, cut to [maxRunes]
+/// characters (null: whole), and only the characters that could open a link,
+/// tag or code span escaped. With [escape] false (for search) the characters
+/// are left as they are.
+String aiNameText(String name, {bool escape = true, int? maxRunes = _nameMaxRunes}) {
   var s = name.replaceAll(_nameControls, '\u00b7');
   final runes = s.runes.toList();
-  if (runes.length > _nameMaxRunes) {
-    s = '${String.fromCharCodes(runes.take(_nameMaxRunes - 1))}…';
+  if (maxRunes != null && runes.length > maxRunes) {
+    s = '${String.fromCharCodes(runes.take(maxRunes - 1))}…';
   }
   return escape ? s.replaceAllMapped(_nameMarkdown, (m) => '\\${m[0]}') : s;
 }
