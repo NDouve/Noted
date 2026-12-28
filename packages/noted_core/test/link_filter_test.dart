@@ -32,4 +32,13 @@ void main() {
       }
     });
   }
+
+  for (final tail in [']', '\n', '](noted:a)', '](noted:a ']) {
+    test('the work is linear in a long line of "[" that ends in "${tail.replaceAll('\n', r'\n')}"', () {
+      final text = '[' * size + tail;
+      resetLinkFilterSteps();
+      filterMarkdownLinks(text, (a) => a);
+      expect(linkFilterSteps, inInclusiveRange(size, 3 * size));
+    });
+  }
 }
