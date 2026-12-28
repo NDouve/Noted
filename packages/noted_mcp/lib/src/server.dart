@@ -228,8 +228,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     description:
         'Reads a page as markdown: its title, then each box top to bottom and '
         'left to right, each with its type and box id. Notes are markdown; '
-        'drawings, images and files are [drawing], [image: alt text], [file: '
-        'name]. A flow box is an outline of its items, statuses and links, '
+        'drawings are [drawing]; images are [image: alt text] and files [file: '
+        'name], each with its size. A flow box is an outline of its items, statuses and links, '
         'then its data as JSON. Code, text file, plan, map and sheet boxes are fenced text. '
         'AI boxes are markdown too, and what an AI wrote is marked '
         '<ai-written>. Pass the alias of the code the user saved for a Privileged page '
@@ -271,6 +271,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     description:
         'Finds pages whose title or text holds every word (put a phrase in '
         'quotes). Only whole words match, ignoring case and accents (tile does not find tiles), so try other forms of a word too. '
+        '${NotedTools.searchLimitText} '
         'Returns JSON with page ids and a snippet of each match, and '
         'in a code, text file, sheet, plan or map box where it is (a sheet\'s cell or '
         'row can be given to read_box as range). A line in matches that says something was not searched is not a match. It looks only at the pages you can read: the Open ones, and with a page '
