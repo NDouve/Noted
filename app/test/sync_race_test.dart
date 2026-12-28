@@ -4408,6 +4408,7 @@ void main() {
       while (!done() && going()) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
+      if (!done()) fail('Gave up waiting for the condition.');
     }
 
     test('2: a page recovery holds is written back by the backoff, without a relaunch', () async {

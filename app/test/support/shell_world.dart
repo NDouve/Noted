@@ -202,8 +202,7 @@ extension ShellWorldOpen on ShellWorld {
     );
     final clock = Stopwatch()..start();
     while (!done && clock.elapsed < const Duration(seconds: 20) * realIoScale) {
-      await t.pump(const Duration(milliseconds: 1));
-      await t.runAsync(() => realIoPause(10));
+      await pumpIoRound(t);
     }
     if (error != null) throw error!;
     expect(done, isTrue, reason: 'the notebook change finished');
@@ -225,8 +224,7 @@ extension ShellWorldOpen on ShellWorld {
       if (DateTime.now().isAfter(end)) {
         fail('timed out waiting for page $id to open; in flight: ${nb.inFlightForTest ?? 'nothing'}');
       }
-      await t.pump(const Duration(milliseconds: 1));
-      await t.runAsync(() => realIoPause(10));
+      await pumpIoRound(t);
     }
     await settle(t);
   }

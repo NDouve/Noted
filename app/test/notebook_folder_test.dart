@@ -13,6 +13,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/onedrive_world.dart';
 import 'support/real_io.dart';
+import 'support/settle_saves.dart';
 import 'support/trouble_world.dart' show FailStore;
 
 void main() {
@@ -53,6 +54,38 @@ void main() {
     hold.complete();
     await settleNotebooks(notebooks: [nb]);
     expectSettled([nb]);
+  });
+
+  testWidgets('letWorkEnd does not wait for a change that only the test clock saves', (t) async {
+    await settleSaves(t, nb); // its start
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    final before = t.binding.clock.now();
+
+    await letWorkEnd(t, nb);
+
+    expect(t.binding.clock.now(), before, reason: 'no round was made');
+    expect(nb.inFlightForTest, contains('autosave timer'), reason: 'not saved: that is the test\'s to do');
+    await settleSaves(t, nb);
+  });
+
+  testWidgets('letWorkEnd waits for other work beside such a change, and names it when it does not end', (t) async {
+    final hold = Completer<void>();
+    unawaited(nb.runOnChainForTest(() => hold.future));
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+
+    String? told;
+    try {
+      await letWorkEnd(t, nb, limit: const Duration(milliseconds: 300));
+    } on TestFailure catch (e) {
+      told = e.message;
+    }
+    expect(told, contains('save chain'));
+
+    Timer(const Duration(milliseconds: 5), hold.complete); // a few rounds from now
+    await letWorkEnd(t, nb);
+    expect(hold.isCompleted, isTrue);
+    expect(nb.inFlightForTest, isNot(contains('save chain')));
+    await settleSaves(t, nb);
   });
 
   // Each kind of work the notebook reports, held open, makes settling give up

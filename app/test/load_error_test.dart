@@ -120,6 +120,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
     }
+    if (!done()) fail('Gave up waiting for the condition.');
   }
 
   testWidgets('a late success, or a Retry, tells loadSucceeded (OneDrive sync starts then)', (t) async {
