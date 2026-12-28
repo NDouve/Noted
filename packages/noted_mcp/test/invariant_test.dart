@@ -213,14 +213,15 @@ void main() {
     expect(names, contains('package:noted_core/src/ai/ai_access.dart'));
     expect(names, contains('package:noted_core/src/ai/ai_link.dart'));
     expect(names, contains(dropVerifiedLib));
-    expect(names, containsAll([for (final n in ['connection', 'inbox_append', 'remote_tools']) 'package:noted_mcp/src/$n.dart']));
+    expect(names, contains('package:noted_core/src/ai/inbox_receipt_log.dart'));
+    expect(names, containsAll([for (final n in ['connection', 'inbox_append', 'inbox_filing', 'local_filing', 'remote_tools'])'package:noted_mcp/src/$n.dart']));
     expect(names.where((n) => n.startsWith('file:')), isNotEmpty, reason: 'the executable\'s entry');
   });
 
   test('file-writing APIs appear only in the narrow writer: no Noted library it reaches writes a file', () {
     final writes = {
       'open': RegExp(r'\.open(Sync)?\s*\('),
-      'RandomAccessFile write': RegExp(r'\.(writeString|writeFrom|writeByte|truncate(Sync)?)\s*\('),
+      'RandomAccessFile write': RegExp(r'\.(writeString|writeFrom|writeByte|truncate)(Sync)?\s*\('),
       'writeAsString': RegExp(r'\bwriteAsString(Sync)?\s*\('),
       'writeAsBytes': RegExp(r'\bwriteAsBytes(Sync)?\s*\('),
       'openWrite': RegExp(r'\bopenWrite\s*\('),
@@ -387,14 +388,20 @@ void main() {
     expect(src, contains('followLinks: false'), reason: 'never through a link');
     expect(src, contains('resolveSymbolicLinks'), reason: 'inside a listed folder, by real path');
     expect(src, isNot(contains('Socket')));
+    // Beside page files it touches one more name, `Inbox.md` in exactly this case,
+    // and its own moved-aside form of it (invariant 4 (4)).
+    expect(src, contains('!(await inboxNames(File(path).parent.path)).isExact'));
+    expect(src, contains(r"RegExp(r'^Inbox-NOTED-MCP-[0-9a-f]{16}\.md$')"));
+    expect(RegExp(r"'\.\w+'").allMatches(src).map((m) => m.group(0)).toSet(), {"'.canvas'", "'.md'"}, reason: 'no other kind of file');
     // Nothing else in the package reaches the writer's methods except the
-    // closed-app access (and its tests).
-    for (final e in sources.entries) {
-      if (!e.key.startsWith('package:noted_mcp/') || e.key == closedWriter) continue;
-      if (e.value.contains('replacePage(') || e.value.contains('appendLog(')) {
-        expect(e.key, 'package:noted_mcp/src/closed_access.dart');
-      }
-    }
+    // closed-app access, and for the inbox and the log it holds meanwhile the
+    // local filing (and the tests of both).
+    List<String> callers(RegExp call) => [
+      for (final e in sources.entries)
+        if (e.key.startsWith('package:noted_mcp/') && e.key != closedWriter && call.hasMatch(e.value)) e.key,
+    ];
+    expect(callers(RegExp(r'\b(replacePage|createPage|appendLog)\(')), ['package:noted_mcp/src/closed_access.dart']);
+    expect(callers(RegExp(r'\b(replaceInbox|createInbox|restoreInbox|holdLog)\(')), ['package:noted_mcp/src/local_filing.dart']);
     // The binder file writer lives in the full core only.
     expect(sources.keys, isNot(contains('package:noted_core/src/binder/binder_store.dart')));
     expect(sources.keys, contains('package:noted_core/src/binder/binder.dart'));

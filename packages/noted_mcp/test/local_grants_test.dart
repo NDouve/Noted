@@ -75,14 +75,14 @@ void main() {
 
   test('a binder that was not chosen answers every tool exactly as one that is not there', () async {
     b.choose([b.grant('Trips')]);
-    final there = await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes');
+    final there = await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes', binder: 'Taxes');
     b.unlist('Taxes');
-    expect(await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes'), there);
+    expect(await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes', binder: 'Taxes'), there);
     expect('$there', isNot(contains('Tax page')));
     // What makes it a guard: chosen, most of them say something else.
     b.list(b.folder('Taxes'));
     b.choose([b.grant('Trips'), b.grant('Taxes')]);
-    final chosen = await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes');
+    final chosen = await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes', binder: 'Taxes');
     expect([for (final k in there.keys) if (chosen[k] != there[k]) k.split(' ').first], [
       'list_pages',
       'read_page',
@@ -92,6 +92,7 @@ void main() {
       'search',
       'search',
       'list_binder',
+      'file_to_inbox', // it may only be read
     ]);
   });
 

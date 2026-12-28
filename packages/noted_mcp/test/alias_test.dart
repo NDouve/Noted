@@ -221,7 +221,8 @@ void main() {
       final texts = <String>[];
       for (final t in tools) {
         final props = t.inputSchema.properties ?? const {};
-        expect(props.keys, contains('code_alias'), reason: t.name);
+        // file_to_inbox takes no code: it goes by the user's grants alone.
+        expect(props.keys, t.name == 'file_to_inbox' ? isNot(contains('code_alias')) : contains('code_alias'), reason: t.name);
         texts.add(
           (await call(s, t.name, {
             'code_alias': 'Reader one',
@@ -590,18 +591,20 @@ void main() {
     for (final t in tools.values) {
       final properties = t.inputSchema.properties!;
       expect((properties['project_key']! as Map)['description'], contains('a binder the user bound to that project'));
+      if (t.name == 'file_to_inbox') continue; // it takes no code
       expect((properties['code_alias']! as Map)['description'], contains('choose_alias'));
     }
+    expect(tools['file_to_inbox']!.description, allOf(contains('no code'), contains('add_inbox_entry'), contains('the user chose in Noted')));
   });
 
   test('the version the app offers is the one this package has', () {
     expect(File('pubspec.yaml').readAsLinesSync(), contains('version: $notedServerVersion'));
   });
 
-  test('the server is 0.16.0', () async {
+  test('the server is 0.17.0', () async {
     await connect();
     final init = lastInit;
-    expect(init.serverInfo.version, '0.16.0');
+    expect(init.serverInfo.version, '0.17.0');
   });
 
   test('the link client sends a request for Writer codes only to an app that lists alias1', () async {

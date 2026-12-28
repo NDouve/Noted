@@ -11,6 +11,7 @@ import 'package:noted_core/noted_core_read.dart';
 import 'alias_reader.dart';
 import 'closed_access.dart';
 import 'library.dart';
+import 'local_filing.dart';
 import 'local_grant_reader.dart';
 import 'local_view.dart';
 import 'project_keys.dart';
@@ -46,6 +47,10 @@ final class LocalAccess {
   /// still hold, with the number of the try. For a read the answer is made and
   /// logged by then.
   Future<void> Function(int attempt)? beforeCheck;
+
+  /// Files entries to the inboxes of the chosen binders. `file_to_inbox` takes no
+  /// code, so it doesn't go through [answer].
+  late final LocalFiling filing = LocalFiling(_grants, _aliases, _keys, _toolbox);
 
   // The tools that change nothing and issue nothing.
   static const Set<String> _reads = {
