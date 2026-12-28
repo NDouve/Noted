@@ -327,13 +327,16 @@ void main() {
       expect(nb.stewardReplacesOthers(box, codeId), isTrue, reason: "the other steward's right stays");
     });
 
-    test('a choice made after another page opened changes nothing', () async {
+    test('a choice made after another page opened changes nothing, also where that page has the box id', () async {
       await boot();
       final box = await note(on: false);
       final let = menuOf(box).first;
+      final twin = nb.current!.page.node(box)! as BoxRecord;
       final p2 = await nb.createPage(binderPath: nb.binderOfPage(p1)!);
       await nb.open(p2);
+      nb.current!.insertBox(twin);
       await expectLater(let.run(), throwsA(isA<NotebookException>()));
+      expect(stored(box), isFalse);
       expect(jsonEncode(dataOf(inFile(p1, box))), isNot(contains('replaceOthers')));
     });
 
@@ -840,7 +843,7 @@ void main() {
     }
 
     testWidgets('the dialog: heading, focus on the list, a mark on the chosen row, a place per version', (tester) async {
-      await versions(tester);
+      await versions(tester, first: 'zinnia by the user, ' * 200);
       await until(tester, () => shows('line 59'));
       expect(find.text('Replaced text'), findsOneWidget);
       final rows = find.byType(ListTile);
@@ -858,7 +861,8 @@ void main() {
       final was = place().pixels;
       expect(was, greaterThan(0));
       await tester.tap(rows.last);
-      await until(tester, () => shows(oldText));
+      await until(tester, () => shows('zinnia by the user'));
+      expect(place().maxScrollExtent, greaterThan(was));
       expect(place().pixels, 0);
       expect(find.descendant(of: rows.last, matching: find.byIcon(Icons.check_rounded)), findsOneWidget);
       await tester.tap(rows.first);
@@ -883,12 +887,14 @@ void main() {
       await until(tester, () => !jsonEncode(nb.current!.boxSettingsOf(box)).contains('replaceOthers'));
     });
 
-    testWidgets('the dialog refuses once another page is open', (tester) async {
-      await versions(tester);
+    testWidgets('the dialog refuses once another page is open, also one with the box id', (tester) async {
+      final box = await versions(tester);
       await until(tester, () => shows('line 59'));
+      final twin = nb.current!.page.node(box)! as BoxRecord;
       await tester.runAsync(() async {
         final p2 = await nb.createPage(binderPath: nb.binderOfPage(p1)!);
         await nb.open(p2);
+        nb.current!.insertBox(twin);
       });
       final restore = tester.widget<FilledButton>(find.byKey(const ValueKey('versions-restore')));
       restore.onPressed!();

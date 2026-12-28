@@ -1049,10 +1049,15 @@ void main() {
 
     testWidgets('a disallowed box has none', (t) async {
       await setUpWorld(t, nodes: [tbox('a', 'test.off', ba, 'alpha')], disallowed: {'test.off'});
-      w.boxCommands = made;
+      final asked = <String>[];
+      w.boxCommands = (id) {
+        asked.add(id);
+        return made(id);
+      };
       await w.rebuild();
       await w.rightClick(w.at(const Offset(200, 200)));
       expect(w.entries(), [CanvasCommands.delete]);
+      expect(asked, isEmpty);
     });
   });
 

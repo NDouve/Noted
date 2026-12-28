@@ -339,7 +339,7 @@ void main() {
     }
 
     test('a right the user switches on after settling stays on when the page is merged later', () {
-      final p = page(off);
+      final p = _page([recording(_box(_note(on, text: 'm'), rev: 'rm'), _box(_note(off, text: 'b'), rev: 'rb'))]);
       final settled = keepMine(p, 'b1', codec: const _NoteCodec());
       final kept = settled.node('b1')! as BoxRecord;
       final again = kept.withContent(
