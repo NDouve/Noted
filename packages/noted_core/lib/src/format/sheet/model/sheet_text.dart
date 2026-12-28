@@ -549,9 +549,9 @@ final class _Answer {
     final startBytes = _bytes;
     var right = math.min(part.right, part.left + sheetTextColumns - 1);
 
-    // A heading as long as any the part can have.
-    _take(_heading(part));
-    _take(_columns(part.left, right));
+    // The empty line above, a heading as long as any the part can have, and the
+    // columns: the part is begun only when all three fit.
+    if (!_take('\n${_heading(part)}\n${_columns(part.left, right)}')) return _Shown.nothing;
     String? header;
     if (sheet.header && part.top > 0) {
       if (sheet.rowAt(0) case final row?) {

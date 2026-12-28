@@ -279,6 +279,37 @@ void main() {
       expect(below(200), [startsWith('2\tx')]);
     });
 
+    test('16 KiB over the end of one sheet and the start of the next', () {
+      int bytesOf(List<String> lines) => utf8.encode(lines.join('\n')).length;
+      var shown = 0, listed = 0;
+      for (var last = 180; last <= 260; last++) {
+        final lines = linesOf(
+          boxOf([
+            sheetOf('A', [
+              for (var row = 0; row < 32; row++) ['a' * 500],
+              ['b' * last],
+            ]),
+            sheetOf('QuarterlyForecast', [
+              ['x'],
+            ]),
+          ]),
+        );
+        final rest = restOf(lines);
+        final start = lines.indexOf('');
+        final end = rest.isEmpty ? lines.length : lines.lastIndexOf('');
+        expect(bytesOf(lines.sublist(start, end)), lessThanOrEqualTo(sheetTextBytes), reason: '$last');
+        if (lines.contains('QuarterlyForecast!A1')) {
+          expect(lines.sublist(lines.indexOf('QuarterlyForecast!A1')), ['QuarterlyForecast!A1', '\tA', '1\tx']);
+          expect(rest, isEmpty);
+          shown++;
+        } else {
+          expect(rest.last, "'QuarterlyForecast'!A1", reason: '$last');
+          listed++;
+        }
+      }
+      expect((shown > 0, listed > 0), (true, true));
+    });
+
     test('10 "Not shown" lines and 50 sheets', () {
       final json = boxOf([
         for (var i = 0; i < 60; i++)
