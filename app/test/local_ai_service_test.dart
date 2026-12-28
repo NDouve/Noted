@@ -200,7 +200,7 @@ void main() {
       'no name': await make(null),
       'another label': await make(own(), label: 'x'),
       'a label like the name': await make(null, label: own()),
-      'another role': await make(own(), role: AiCodeRole.writer, target: AiCodeTarget.box(newId())),
+      'another role': await make(own(), role: AiCodeRole.organize),
       'another target': await make(own(), target: AiCodeTarget.page(newId())),
     };
     expect(await w.ai.save({w.second: _read}), isNull);
@@ -249,8 +249,23 @@ void main() {
     renamed = true;
     List<String>? first;
     w.grants.onPublished = (_) => first ??= [for (final g in w.onDisk) g.folderId];
-    expect(await ai.save({}), isNull);
+    expect(await ai.save({w.first: _read}), isNull);
     expect(first, [w.row(to).folderId]);
+  });
+
+  test('a folder replaced while the screen was open is not allowed', () async {
+    final sections = w.world.nb.binders;
+    final ai = w.ai = w.service(binders: () => sections);
+    await ai.refresh();
+    final away = '${w.first}-away';
+    Directory(w.first).renameSync(away);
+    Directory(w.first).createSync();
+    File('$away/$binderFileName').copySync('${w.first}/$binderFileName');
+    expect(await ai.save({w.first: _read}), contains('changed meanwhile'));
+    expect(w.onDisk, isEmpty);
+    expect(w.liveReaders, isEmpty);
+    expect(await ai.save({w.first: _read}), isNull);
+    expect(w.onDisk.single.identity, folderIdentity(Directory(w.first).resolveSymbolicLinksSync()));
   });
 
   test('a second publication that is not confirmed is said as that', () async {
