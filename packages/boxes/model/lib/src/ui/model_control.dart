@@ -226,7 +226,8 @@ final class ModelControl extends ChangeNotifier {
     if (_isDisposed) return;
     dropTitle();
     if (typed == null || typed == _titleWas) return;
-    if (!_mergedOver(_titleWas!, typed, (d) => d.title, (c, v) => c.setTitle(v))) setTitle(typed);
+    // The field may still hold a space the box left out.
+    if (!_mergedOver(_titleWas!.trim(), typed, (d) => d.title.trim(), (c, v) => c.setTitle(v))) setTitle(typed);
   }
 
   /// Links the box to a web address or a page; empty for none.
@@ -248,21 +249,22 @@ final class ModelControl extends ChangeNotifier {
   }
 
   void dropLink() {
-    linkDraft = null;
+    linkDraft = _linkWas = null;
     _drafting?.removeEditorCommit(commitLink);
     _drafting = null;
   }
 
   /// Adds the typed address, if it is one.
   void commitLink() {
-    final typed = linkDraft;
+    final typed = linkDraft, was = _linkWas;
     dropLink();
-    if (typed != null && ModelLink.tryParse(typed) != null) saveLink(typed);
+    if (typed != null && ModelLink.tryParse(typed) != null) _saveLink(typed, was);
   }
 
   /// [setLink] for a typed address.
-  void saveLink(String link) {
-    final was = _linkWas;
+  void saveLink(String link) => _saveLink(link, _linkWas);
+
+  void _saveLink(String link, String? was) {
     if (was == null || !_mergedOver(was, link, (d) => d.linkText, (c, v) => c.setLink(v))) setLink(link);
   }
 
