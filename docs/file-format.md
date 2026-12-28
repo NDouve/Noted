@@ -264,11 +264,13 @@ edit, which removes grants.
 Unknown keys are kept. Merges never conflict over `settings`: codes and
 tombstones merge as sets (a removal or revocation from either side wins), and
 a scalar both sides changed takes the restrictive value, and so does a
-steward level both sides changed (an absent entry counts as read). A copy of
+steward level both sides changed (an absent entry counts as read). For each
+steward in `replaceOthers` the side that switched it wins; both changed, or no
+common version: off. A copy of
 a box (keep both, a template) loses its codes, owner, levels, `autoCommit` and `replaceOthers`
 and keeps its tombstones. Approval, the activity log, last use and the steward
 levels confirmed on this machine (`stewardApprovals[].levelsConfirmed`:
-`{page, box, level}`) and, per steward, `stewardLevelsConfirmed` (`{binder, steward, page, box, level}`, which takes the place of those rows) stay local to each machine in `ai-access.json`. Two merged records whose owners name the same steward or code give each key of the group the same level (the lowest).
+`{page, box, level}`) and, per steward, `stewardLevelsConfirmed` (`{binder, steward, page, box, level}`, which takes the place of those rows) and `stewardReplaceConfirmed` (`{binder, steward, page, box}`: `replaceOthers` confirmed here) stay local to each machine in `ai-access.json`. Two merged records whose owners name the same steward or code give each key of the group the same level (the lowest).
 
 ### 4.1.2 Steward inbox entries
 
