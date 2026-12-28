@@ -56,9 +56,9 @@ class LocalAiWorld {
   /// The service, over other [binders] than the notebook's when given.
   LocalAiService service({
     List<BinderSection> Function()? binders,
-    bool Function(String binderPath)? inboxNotChosen,
+    String? Function(String binderPath)? inboxProblem,
   }) => LocalAiService(
-    inboxNotChosen: inboxNotChosen,
+    inboxProblem: inboxProblem,
     access: access,
     grants: grants,
     binders: binders ?? () => world.nb.binders,

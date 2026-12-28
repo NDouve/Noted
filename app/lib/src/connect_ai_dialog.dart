@@ -459,12 +459,10 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
                 ),
               ],
             ),
-            if (row.inboxNotChosen && d.permission == LocalGrantPermission.readAndFile)
-              Text(
-                "Nothing can be filed here yet: Inbox.md has no Noted header. On this binder's Inbox page, choose "
-                'Use Inbox.md as the inbox.',
-                key: ValueKey('connect-ai-inbox-$id'),
-                style: red,
+            if (row.inboxProblem case final p? when d.permission == LocalGrantPermission.readAndFile)
+              Semantics(
+                liveRegion: true,
+                child: Text('Nothing can be filed here yet: $p', key: ValueKey('connect-ai-inbox-$id'), style: red),
               ),
             if (d.permission == null && row.grant?.binding != null) Text('Its project phrase goes too.', style: muted),
             if (d.permission != null) ..._phrase(row, d, muted, chip, set, free),

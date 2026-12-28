@@ -159,14 +159,74 @@ void main() {
     final own = LocalAiService.of(w.world.nb)!;
     addTearDown(own.dispose);
     await t.runAsync(own.refresh);
-    expect(own.rows.first.inboxNotChosen, isTrue);
-    w.ai = w.service(inboxNotChosen: (p) => w.world.nb.inboxData(p)?.headerless ?? false);
+    expect(own.rows.first.inboxProblem, contains('no Noted header'));
+    w.ai = w.service(inboxProblem: (p) => inboxFilingProblem(w.world.nb.inboxData(p)));
     await show(t);
     expect(key('connect-ai-inbox-${w.first}'), findsNothing);
     await tap(t, 'connect-ai-file-${w.first}');
     expect(text(t, 'connect-ai-inbox-${w.first}'), contains('choose Use Inbox.md as the inbox'));
     await tap(t, 'connect-ai-file-${w.second}');
     expect(key('connect-ai-inbox-${w.second}'), findsNothing);
+  });
+
+  // What is in the way of a filing, and the reason the screen gives.
+  final inTheWay = <String, (String, void Function(File inbox))>{
+    'too large': (
+      'Inbox.md is too large',
+      (f) => f.writeAsBytesSync([...inboxNewFileBytes(), ...List.filled(inboxFileMaxBytes, 0x61)]),
+    ),
+    'of a newer Noted': (
+      'Inbox.md is from a newer Noted. Update Noted.',
+      (f) => f.writeAsStringSync(
+        utf8.decode(inboxNewFileBytes()).replaceFirst('$inboxFormatVersion:', '${inboxFormatVersion + 1}:'),
+      ),
+    ),
+    'not UTF-8': ('UTF-8', (f) => f.writeAsBytesSync([...inboxNewFileBytes(), 0xFF, 0x0A])),
+    'a folder': ("Inbox.md isn't a regular file", (f) => Directory(f.path).createSync()),
+    'not downloaded': (
+      'Inbox.md is still downloading',
+      (f) => File('${f.parent.path}/.Inbox.md.icloud').writeAsStringSync('stub'),
+    ),
+  };
+  for (final MapEntry(key: name, value: (reason, make)) in inTheWay.entries) {
+    testWidgets('an Inbox.md that can\'t take entries says why: $name', (t) async {
+      await boot(t);
+      final path = w.world.nb.binders.first.path;
+      await t.runAsync(() async {
+        make(File('$path/Inbox.md'));
+        await w.world.nb.refreshInbox(path);
+      });
+      w.ai = w.service(inboxProblem: (p) => inboxFilingProblem(w.world.nb.inboxData(p)));
+      await show(t);
+      await tap(t, 'connect-ai-file-${w.first}');
+      expect(key('connect-ai-inbox-${w.first}'), findsOneWidget);
+      expect(
+        text(t, 'connect-ai-inbox-${w.first}'),
+        allOf(startsWith('Nothing can be filed here yet: '), contains(reason), endsWith('.')),
+      );
+    });
+  }
+
+  testWidgets('a missing or an empty inbox is no reason, and a warning is announced', (t) async {
+    await boot(t);
+    final [one, two] = [for (final b in w.world.nb.binders.take(2)) b.path];
+    await t.runAsync(() async {
+      File('$two/Inbox.md').writeAsBytesSync(inboxNewFileBytes());
+      await w.world.nb.refreshInbox(one);
+      await w.world.nb.refreshInbox(two);
+    });
+    expect(inboxFilingProblem(w.world.nb.inboxData(one)), isNull);
+    expect(inboxFilingProblem(w.world.nb.inboxData(two)), isNull);
+    w.ai = w.service(inboxProblem: (_) => 'why.');
+    await show(t);
+    await tap(t, 'connect-ai-file-${w.first}');
+    expect(
+      find.ancestor(
+        of: key('connect-ai-inbox-${w.first}'),
+        matching: find.byWidgetPredicate((x) => x is Semantics && x.properties.liveRegion == true),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('a change to Nothing takes the binder away, and a failure says what is still allowed', (t) async {
