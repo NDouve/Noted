@@ -1822,8 +1822,9 @@ final class ActivePlan extends ChangeNotifier {
   // symbols; or it is kept until the plan is edited again, when the page takes no
   // box now or the user deleted this one.
   //
-  // None beside a sealed box, whose text must not be written in the clear. A
-  // notice has what goes in no box, unless one can be made of it again.
+  // None beside a sealed box: its text stays with it, so a name it can take is
+  // its other version. A notice has what goes in no box, unless one can be made
+  // of it again.
   void _keepTyped(PlanTextEntry entry, String? why, {required bool isTakenAway}) {
     const codec = PlanCodec();
     final typed = entry.controller.text;
