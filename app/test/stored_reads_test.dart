@@ -64,6 +64,8 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_core/lib/src/ai/ai_alias_store.dart::AiAliasStore._read::readAsBytesSync': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/ai/ai_alias_store.dart::AiAliasStore.readOnce::readAsBytesSync': (count: 1, reason: _appState),
   'packages/noted_mcp/lib/src/alias_reader.dart::AliasReader._read::readAsBytes': (count: 1, reason: _mcp),
+  // The same store, read in the step right before a filing's commit.
+  'packages/noted_mcp/lib/src/alias_reader.dart::AliasReader.codeNow::readAsBytesSync': (count: 1, reason: _appState),
   'packages/noted_mcp/lib/src/local_grant_reader.dart::LocalGrantReader.read::readAsBytes': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/local_grant_reader.dart::LocalGrantReader.revisionNow::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/onedrive_sync.dart::OneDriveSync._loadChosen::readAsString': (count: 1, reason: _appState),
