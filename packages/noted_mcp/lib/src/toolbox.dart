@@ -365,8 +365,11 @@ final class NotedToolbox {
       if (!pages.every((p) => chosen.containsKey(p.location.path))) continue;
       for (final p in pages) {
         final path = p.location.path;
-        // No answer leaves the link out: the page itself was asked for and is there.
-        if (!call.given.containsKey(path)) await _askReader(call, path, chosen[path]!, AiLinkAction.readPage, p.id);
+        if (call.given.containsKey(path)) continue;
+        // A refused code leaves the link out. No answer is told, as in [_uncoded]:
+        // an answer without the link would look complete.
+        final e = await _askReader(call, path, chosen[path]!, AiLinkAction.readPage, p.id);
+        if (e != null) return linkErrorOutput(e);
       }
     }
     if (call.given.length == before) return out;

@@ -181,6 +181,13 @@ final class LocalBench {
 
   void list(String path) => _binders((l) => [...l, path]);
 
+  /// Lists [path] as a folder of pages, beside what else it is listed as.
+  void listAlone(String path) {
+    final f = File('${data.path}/binders.json');
+    final m = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+    m['standaloneFolders'] = [...?(m['standaloneFolders'] as List?), path];
+    f.writeAsStringSync(jsonEncode(m));
+  }
   void _binders(List<String> Function(List<String> l) change) {
     final f = File('${data.path}/binders.json');
     final m = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;

@@ -198,7 +198,9 @@ final class LocalAccess {
     LocalFolders folders,
   ) {
     // A box id is only unique on its page: without the page, one that this call
-    // can see on several says no box.
+    // can see on several says no box. A folder listed twice (as a binder and on
+    // its own) gives each page two entries: still one page. Two files with one
+    // page id are never here: such a page is Guarded.
     bool single(Object? boxId) =>
         library.pages
             .where(
@@ -208,6 +210,8 @@ final class LocalAccess {
                   (p.access == AiAccess.open || p.access == AiAccess.privileged && folders.chosen.containsKey(p.location.path)) &&
                   p.page.node('$boxId') != null,
             )
+            .map((p) => p.id)
+            .toSet()
             .length <
         2;
     bool visible(LibraryPage p) =>

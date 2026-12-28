@@ -112,6 +112,43 @@ void main() {
       expect(r.text, isNot(contains(toTaxes)));
     });
 
+    // The page linked to is Privileged in Taxes; Noted answers for Trips only.
+    Future<void> taxesUnanswered() async {
+      b.choose([b.grant('Trips'), b.grant('Taxes')]);
+      final trips = [Ids.binderPage, Ids.binderPriv, aiPage, linkPage];
+      await b.run((r) => r.code == token(idTrips) ? AiLinkResponse.granted(AiLinkPagesGrant(pages: trips)).encode() : null);
+    }
+
+    for (final (tool, args) in [
+      ('read_page', {'page_id': linkPage}),
+      ('read_box', {'box_id': 'lnk'}),
+      ('search', {'query': 'zebra'}),
+      ('list_pages', <String, Object?>{}),
+      ('list_binder', <String, Object?>{}),
+    ]) {
+      test('$tool: Noted runs and does not answer for the page behind it: busy, as with its code', () async {
+        await taxesUnanswered();
+        final coded = await b.call('read_page', {'page_id': Ids.privBinderPage, 'code': token(idTaxes)});
+        expect(coded.error, isTrue);
+        expect(await b.call(tool, args), coded);
+      });
+    }
+
+    test('read_page of a sealed box, whose source has its title there: busy too', () async {
+      final sealed = box('s1', 'noted.note', richNote(linkedOff: Ids.binderPage, linkedOn: Ids.binderPage), small)
+          .withSeal(BoxSeal(rev: 'r', at: 1, by: 'steward', source: const BoxSealSource(page: Ids.privBinderPage, box: null, title: 'Tax')));
+      save('Trips', page(linkPage, 'Trip links', nodes: [sealed]));
+      await taxesUnanswered();
+      final coded = await b.call('read_page', {'page_id': Ids.privBinderPage, 'code': token(idTaxes)});
+      expect(await b.call('read_page', {'page_id': linkPage}), coded);
+    });
+
+    test('Noted runs and refuses the code behind it: the page is read, without the link', () async {
+      b.choose([b.grant('Trips'), b.grant('Taxes')]);
+      await b.run((_) => AiLinkResponse.error(AiLinkCode.badCode).encode());
+      final r = await b.call('read_page', {'page_id': linkPage});
+      expect((r.error, r.text.contains(toTaxes)), (false, false));
+    });
     test('the grant behind it is taken back during the read: the link is gone', () async {
       b.choose([b.grant('Taxes')]);
       await b.connect();
@@ -145,6 +182,22 @@ void main() {
       expect(b.fileOf('Trips', aiPage), isNot(contains('grebe')));
     });
 
+    test('its folder is listed on its own too: one page, so the name is used', () async {
+      setUpWriter();
+      b.steward('Trips', Ids.binderPage, idSteward);
+      for (final id in [aiPage, Ids.binderPage]) {
+        final p = saved('Trips', id);
+        save('Trips', p.withMeta(PageMeta.tryRead(p.meta.fields.set(aiAccessKey, RawJson.encode('open')))!));
+      }
+      b.listAlone(b.folder('Trips'));
+      final library = await NotedLibrary.load(b.data);
+      expect(library.pages.where((p) => p.id == aiPage), hasLength(2), reason: 'the control');
+      expect((await b.call('write_box', write())).text, startsWith('Written'));
+      // A steward's box, named without its page.
+      b.names({'Steward': idSteward});
+      final r = await b.call('update_inbox_entry', {'entry_id': 'e1', 'status': 'filed', 'box_id': 'n10'});
+      expect(r.text, isNot(noCodeText('update_inbox_entry')));
+    });
     test('write_box: a page the call can not see does not count', () async {
       setUpWriter();
       second('guarded');
