@@ -106,7 +106,9 @@ _Snapshot _snapshotOf(PlanData data, {_Places? openings, _Places? symbols}) {
         unlabelled[item] = (unlabelled[item] ?? 0) + 1;
       }
     }
-    text.listIfWhole('Symbols without a label', [for (final e in unlabelled.entries) '${e.key}: ${e.value}']);
+    if (!text.listIfWhole('Symbols without a label', [for (final e in unlabelled.entries) '${e.key}: ${e.value}'])) {
+      text.line('The list of rooms with symbols without a label is too long to show.');
+    }
   }
 
   for (final layer in PlanLayer.values) {
@@ -187,15 +189,17 @@ final class _Snapshot {
   }
 
   /// Writes [items] under [title] when all of them fit in what the lists before
-  /// this one left.
-  void listIfWhole(String title, List<String> items) {
+  /// this one left. False when they don't, and nothing is written.
+  bool listIfWhole(String title, List<String> items) {
+    if (items.isEmpty) return true;
     final size = items.fold(utf8Bytes(title) + 2, (sum, item) => sum + utf8Bytes(item) + 3);
-    if (items.isEmpty || size > _spare) return;
+    if (size > _spare) return false;
     line('$title:');
     for (final item in items) {
       line('- $item');
     }
     _spare -= size;
+    return true;
   }
 
   @override

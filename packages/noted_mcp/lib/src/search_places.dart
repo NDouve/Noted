@@ -5,7 +5,7 @@
 import 'dart:convert';
 
 import 'package:noted_core/noted_core_read.dart';
-import 'package:noted_core/sheet.dart' show SheetSearchCell, SheetSearchRow, SheetSearchTexts;
+import 'package:noted_core/sheet.dart' show SheetSearchCell, SheetSearchRow, SheetSearchTexts, sheetImportedMark;
 
 /// The most places the search names in one box.
 const int searchPlacesMax = 3;
@@ -62,7 +62,7 @@ SearchPlaces? sheetPlaces(SearchQuery q, SheetSearchTexts texts) {
     return (shown: [for (final row in rows.items) (place: row.place, snippet: _rowSnippet(q, held, row))], more: rows.more);
   }
   final found = cells.count > 0 ? cells : any;
-  return (shown: [for (final cell in found.items) (place: cell.place, snippet: _snippet(q, cell.text))], more: found.more);
+  return (shown: [for (final cell in found.items) (place: cell.place, snippet: _cellSnippet(q, cell))], more: found.more);
 }
 
 /// The lines of a code block's text for AI ([codeBlockAiText]), or null when
@@ -111,6 +111,12 @@ String? fencedText(String text) {
 
 String _snippet(SearchQuery q, String text) => snippetOf(text, q.termRangesIn(text)).text.trim();
 
+// An imported value is marked as read_box marks it. The value and the formula
+// have a snippet each, so a long one can't cut the mark off.
+String _cellSnippet(SearchQuery q, SheetSearchCell cell) => cell.imported
+    ? '${_snippet(q, cell.value)} $sheetImportedMark ${_snippet(q, cell.formula ?? '')}'.trim()
+    : _snippet(q, cell.text);
+
 // The snippets of the first cell with each word.
 String _rowSnippet(SearchQuery q, _HeldTerms held, SheetSearchRow row) {
   final left = {for (var i = 0; i < q.terms.length; i++) i};
@@ -118,7 +124,7 @@ String _rowSnippet(SearchQuery q, _HeldTerms held, SheetSearchRow row) {
   for (final cell in row.cells) {
     final before = left.length;
     left.removeAll(held.of(cell));
-    if (left.length < before) out.add(_snippet(q, cell.text));
+    if (left.length < before) out.add(_cellSnippet(q, cell));
     if (left.isEmpty) break;
   }
   return out.join(' … ');
