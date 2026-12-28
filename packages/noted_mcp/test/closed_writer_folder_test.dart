@@ -190,6 +190,136 @@ void main() {
         });
       });
 
+      Future<PageCreate> create({bool Function()? mayCommit}) => kind == 'page'
+          ? w.createPage(folder.path, '0123456789abcdef', fresh, mayCommit: mayCommit)
+          : w.createInbox(folder.path, fresh, mayCommit: mayCommit ?? () => true);
+
+      group('its temporary file:', () {
+        File staged() => folder.listSync().whereType<File>().singleWhere((f) => f.path.endsWith('.tmp'));
+
+        // Its folder's place taken by one with the same page, or without any.
+        void swapBefore() {
+          folder.renameSync('${folder.path} old');
+          folder.createSync();
+          if (File('${folder.path} old$_sep${file.uri.pathSegments.last}').existsSync()) file.writeAsStringSync('old');
+        }
+
+        test('the folder replaced during the first read: nothing is made in the new one', () async {
+          w.beforeStaging = () async => swapBefore();
+          expect(await replace(), PageReplace.busy);
+          expect(holds(folder.path), {file.uri.pathSegments.last: 'old'});
+          expect(holds('${folder.path} old'), {file.uri.pathSegments.last: 'old'});
+        });
+
+        test('the folder replaced before a new one is made: nothing is made in the new one', () async {
+          file.deleteSync();
+          w.beforeStaging = () async => swapBefore();
+          // Never through its name in between.
+          final seen = <String>[];
+          w.beforeCreate = () async => seen.addAll(holds(folder.path).keys);
+          expect(await create(), PageCreate.busy);
+          expect(seen, isEmpty);
+          expect(holds(folder.path), isEmpty);
+        });
+
+        test('the folder replaced once it is written: it isn\'t moved there', () async {
+          w.beforeProbe = () async => swap();
+          expect(await replace(), PageReplace.busy);
+          nothingTouched();
+        });
+
+        final others = <String, void Function(File)>{
+          'written into': (t) => t.writeAsStringSync('theirs'),
+          'replaced': (t) {
+            t.deleteSync();
+            t.writeAsStringSync('theirs');
+          },
+          'replaced with the same text': (t) {
+            t.renameSync('${t.path}.away');
+            t.writeAsStringSync('new');
+          },
+        };
+        for (final MapEntry(key: name, value: change) in others.entries) {
+          final left = name.endsWith('text') ? 'new' : 'theirs';
+          String? path;
+          setUp(() => path = null);
+          Future<void> act() async {
+            path ??= staged().path;
+            change(File(path!));
+          }
+
+          test('$name, and the change is refused: it stays', () async {
+            w.beforeAside = act;
+            expect(await replace(mayCommit: () => false), PageReplace.busy);
+            expect(File(path!).readAsStringSync(), left);
+            expect(file.readAsStringSync(), 'old');
+          });
+
+          test('$name before it is first moved: it stays, and nothing is published', () async {
+            w.beforeProbe = act;
+            expect(await replace(), PageReplace.busy);
+            expect(File(path!).readAsStringSync(), left);
+            expect(file.readAsStringSync(), 'old');
+          });
+
+          test('$name before publishing: it stays, and the old one is put back', () async {
+            w.beforePublish = act;
+            expect(await replace(), PageReplace.busy);
+            expect(File(path!).readAsStringSync(), left);
+            expect(file.readAsStringSync(), 'old');
+          });
+
+          test('$name before a new one is published: it stays', () async {
+            file.deleteSync();
+            w.beforeCreate = act;
+            expect(await create(), PageCreate.busy);
+            expect(File(path!).readAsStringSync(), left);
+            expect(file.existsSync(), isFalse);
+          });
+
+          test('$name, and the new one is refused: it stays', () async {
+            file.deleteSync();
+            w.beforeCreate = act;
+            expect(await create(mayCommit: () => false), PageCreate.busy);
+            expect(File(path!).readAsStringSync(), left);
+          });
+        }
+
+        test('the folder isn\'t the one the user chose: nothing is made in it', () async {
+          final asked = <String>[];
+          var made = false;
+          w
+            ..isGranted = ((f) {
+              asked.add(f);
+              return false;
+            })
+            ..beforeProbe = (() async => made = true)
+            ..beforeCreate = () async => made = true;
+          expect(await replace(), PageReplace.busy);
+          file.deleteSync();
+          expect(await create(), PageCreate.busy);
+          expect(asked, [folder.path, folder.path]);
+          expect(made, isFalse);
+        });
+
+        test('replaced after the first look of its delete: it stays under its name', () async {
+          String? path;
+          w
+            ..beforeAside = (() async => path = staged().path)
+            ..beforeStagedCheck = (p) async => File(p).writeAsStringSync('theirs');
+          expect(await replace(mayCommit: () => false), PageReplace.busy);
+          expect(holds(folder.path), {file.uri.pathSegments.last: 'old', File(path!).uri.pathSegments.last: 'theirs'});
+        });
+
+        test('its own is deleted when the change is refused', () async {
+          expect(await replace(mayCommit: () => false), PageReplace.busy);
+          expect(holds(folder.path), {file.uri.pathSegments.last: 'old'});
+          file.deleteSync();
+          expect(await create(mayCommit: () => false), PageCreate.busy);
+          expect(holds(folder.path), isEmpty);
+        });
+      });
+
       test('moved aside and not readable: it is put back as it was', () async {
         w.afterAside = (_) async => throw const FileSystemException('a lock');
         expect(await replace(), PageReplace.refused);

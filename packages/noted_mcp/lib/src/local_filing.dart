@@ -527,7 +527,9 @@ final class _Target extends _Found {
 
 // One binder's `Inbox.md` in its folder, for one try.
 final class _LocalPlace implements InboxPlace {
-  _LocalPlace(this._filing, this._to, this._receipts) : _writer = _filing.makeWriter(_filing._toolbox.dataDir, [_to.path]);
+  _LocalPlace(this._filing, this._to, this._receipts)
+    : _writer = _filing.makeWriter(_filing._toolbox.dataDir, [_to.path])
+        ..isGranted = ((folder) => isFolderOfIdentity(folder, _to.grant.identity));
 
   final LocalFiling _filing;
   final _Target _to;

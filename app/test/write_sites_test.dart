@@ -576,19 +576,19 @@ const List<Site> writeSites = [
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await made.create(exclusive: true);',
-    2,
-    _ownTemp,
-  ),
-  (
-    'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await tmp.writeAsBytes(text, flush: true);',
+    'file.createSync(exclusive: true);',
     1,
     _ownTemp,
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await made.writeAsBytes(text, flush: true);',
+    'final raf = file.openSync(mode: FileMode.writeOnlyAppend);',
+    1,
+    _ownTemp,
+  ),
+  (
+    'packages/noted_mcp/lib/src/closed_writer.dart',
+    'raf.writeFromSync(text);',
     1,
     _ownTemp,
   ),
@@ -705,7 +705,8 @@ const List<Site> uncoordinatedCallers = [
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
     'final dropped = await dropVerified(',
-    1,
+    // The aside, and the temporary file.
+    2,
     'the MCP server registers no coordinator (invariant 4), so its call is direct',
   ),
 ];

@@ -287,20 +287,26 @@ void main() {
     final allowedHere = {
       'open',
       'RandomAccessFile write',
-      'writeAsBytes',
       'FileMode.write/append',
       'rename',
-      'delete',
       'create/copy',
+      'createSync',
     };
-    expect(count(writes['create/copy']!), 2, reason: 'the temporary files of a replacement and of a steward\'s new page, each created exclusively');
-    expect(src, contains('create(exclusive: true)'));
+    expect(count(writes['create/copy']!), 1, reason: 'the temporary file of a replacement or of a steward\'s new page, created exclusively');
+    expect(src, contains('file.createSync(exclusive: true);'));
     expect([for (final w in writes.entries) if (!allowedHere.contains(w.key) && w.value.hasMatch(src)) w.key], isEmpty);
-    expect(count(writes['open']!), 1, reason: 'one open: the log, for appending');
+    expect(count(writes['open']!), 2, reason: 'the log, for appending; the temporary file just made');
     expect(count(RegExp(r'\bFileMode\.append\b')), 1);
-    expect(count(RegExp(r'\bFileMode\.(write|writeOnly|writeOnlyAppend)\b')), 0);
-    expect(count(writes['RandomAccessFile write']!), 1, reason: 'the log line');
-    expect(count(writes['writeAsBytes']!), 2, reason: 'the new text of a replacement and of a new page, each into its exclusive temporary file');
+    expect(count(RegExp(r'\bFileMode\.(write|writeOnly|writeOnlyAppend)\b')), 1);
+    expect(src, contains('final raf = file.openSync(mode: FileMode.writeOnlyAppend);'));
+    expect(count(writes['RandomAccessFile write']!), 3, reason: 'the log line; the new text into the temporary file, emptied again when it doesn\'t fit');
+    expect(src, contains('raf.writeFromSync(text);'));
+    expect(src, contains('raf.truncateSync(0);'));
+    // Filled only once the handle is known to be of the file made, in its folder.
+    expect(
+      src.indexOf('if (!home.stands || publicationStamp(file.path) != made) return false;'),
+      inInclusiveRange(src.indexOf('FileMode.writeOnlyAppend'), src.indexOf('raf.writeFromSync(text);')),
+    );
     // Move-aside publication, by shape. The new text goes to a temporary
     // file (one create, one write); the page file is moved aside once; every
     // other move goes through the exclusive publisher, which never replaces.
@@ -310,24 +316,27 @@ void main() {
     expect(src, contains('publish = publish ?? publishExclusive'));
     expect(
       count(RegExp(r'\bpublish\(')),
-      5,
-      reason: 'the exclusivity probe; publish the new text; put the aside back; give a kept inbox a copy\'s name again; publish a new page',
+      6,
+      reason:
+          'the exclusivity probe; publish the new text; put the aside back; give a kept inbox a copy\'s name again; publish a new page; '
+          'give another\'s file at the temporary name its name again',
     );
+    expect(src, contains('if (dropped.file?.path == drop && await tmp.home.standsSoon()) await publish(File(drop), name);'));
     expect(src, contains('await home.standsSoon() && await publish(aside, file.path);'), reason: 'put back in its own folder only');
     expect(src, contains('if (!await home.standsSoon() || await publish(kept, name)) return;'));
     // A new page is published only at a name nothing holds, after the hold's check.
-    expect(src, contains('if (!await publish(made, target)) return PageCreate.taken;'));
-    expect(src.indexOf('if (mayCommit != null && !mayCommit()) return PageCreate.busy;'), lessThan(src.indexOf('publish(made, target)')));
-    expect(src, contains('if (!await publish(tmp, probe.path)) return PageReplace.refused;'));
+    expect(src, contains('if (!await publish(staged.file, target)) return PageCreate.taken;'));
+    expect(src.indexOf('if (mayCommit != null && !mayCommit()) return PageCreate.busy;'), lessThan(src.indexOf('publish(staged.file, target)')));
+    expect(src, contains('if (!staged.stands) return PageReplace.busy;\n      if (!await publish(staged.file, probe.path)) return PageReplace.refused;'));
     // The exclusivity probe comes before anything moves.
-    expect(src.indexOf('publish(tmp, probe.path)'), lessThan(src.indexOf('await file.rename(aside.path);')));
-    expect(src, contains('published = await publish(tmp, file.path);'));
-    // Deletes: a temporary file here (a replacement's or a new page's, in the
-    // folder it was made in); the aside only through the checked drop.
-    expect(count(writes['delete']!), 1);
-    expect(src, contains('if (await home.standsSoon() && tmp.existsSync()) tmp.deleteSync();'));
-    expect(count(RegExp(r'\baside\.delete\(\)')), 0);
-    expect(count(RegExp(r'\bdropVerified\(')), 1);
+    expect(src.indexOf('publish(staged.file, probe.path)'), lessThan(src.indexOf('await file.rename(aside.path);')));
+    expect(src, contains('published = await publish(staged.file, file.path);'));
+    // Deletes: none of its own. A temporary file (a replacement's or a new
+    // page's) and the aside go only through the checked drop.
+    expect(count(writes['delete']!), 0);
+    expect(count(RegExp(r'\bdropVerified\(')), 2);
+    expect(src, contains('if (!await tmp.home.standsSoon() || !tmp.isOwn()) return;'));
+    expect(src, contains('stillAllowed: () => tmp.home.stands && (tmp.isOwn(drop) || tmp.isOwn(name)),'));
     expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, noStampsHere, verifiedSuffix;"));
     final afterAside = src.substring(src.indexOf('await file.rename(aside.path);'), src.indexOf('Future<bool> _putBack'));
     // The aside is dropped only once the new text is published, never in a
@@ -488,7 +497,7 @@ void main() {
     final open = RegExp(r'\.open\s*\(');
     expect(open.allMatches(src.substring(start, end)).length, 1, reason: 'the one open in appendLog');
     expect(src.substring(start, end), contains('_log.open(mode: FileMode.append)'), reason: 'on the log file');
-    expect(open.allMatches(src).length, 1, reason: 'no other open in the writer');
+    expect(open.allMatches(src).length, 1, reason: 'no other asynchronous open in the writer');
   });
 
   test('only the link client touches a socket, HTTP or WebSocket API', () {
@@ -538,6 +547,7 @@ void main() {
       seams,
       containsAll([
         'beforePublish', 'beforeAsideDelete', 'afterFinalRead', 'stampOf', 'sharingRetryDelays', 'afterAside', 'beforeCreate', //
+        'beforeStaging', 'beforeProbe', 'beforeStagedCheck',
         'clock', 'lockWait', 'makeWriter', 'writeLine', 'beforeTry', 'afterReceipt', 'beforeAnswer', 'identityOf',
       ]),
     );

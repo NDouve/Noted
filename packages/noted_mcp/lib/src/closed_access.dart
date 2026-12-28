@@ -849,6 +849,8 @@ final class ClosedAccess {
     DateTime? codeExpires;
     var passedExpiry = false;
     var grantsGone = false;
+    bool granted(String folder) => !(grantsGone = grantsStand?.call(folder) == false);
+    writer.isGranted = granted;
     // The move aside failed on a sharing violation and will be tried again: the
     // page has not changed, so the limit applies again, and has passed if it ran
     // out meanwhile (0144).
@@ -867,10 +869,7 @@ final class ClosedAccess {
         passedExpiry = true;
         return false;
       }
-      if (grantsStand?.call(File(page.path!).parent.path) == false) {
-        grantsGone = true;
-        return false;
-      }
+      if (!granted(File(page.path!).parent.path)) return false;
       committed = true;
       return true;
     }
@@ -1773,6 +1772,7 @@ final class ClosedAccess {
     });
     DateTime? codeExpires;
     var grantsGone = false;
+    bool granted(String folder) => !(grantsGone = grantsStand?.call(folder) == false);
     // As in the replace above: a failed move aside that is tried again.
     void uncommit() {
       committed = false;
@@ -1787,10 +1787,7 @@ final class ClosedAccess {
       if (expired) return false;
       final until = codeExpires;
       if (until != null && !_clock().isBefore(until)) return false;
-      if (grantsStand?.call(folder) == false) {
-        grantsGone = true;
-        return false;
-      }
+      if (!granted(folder)) return false;
       committed = true;
       return true;
     }
@@ -1814,7 +1811,7 @@ final class ClosedAccess {
       final plan2 = p2 as _StewardPlan;
       if (plan2.path != first.path) return null;
       codeExpires = checked2.ai.expires;
-      final writer = ClosedWriter(dataDir: dataDir, folders: again.folders);
+      final writer = ClosedWriter(dataDir: dataDir, folders: again.folders)..isGranted = granted;
       final roll = plan2.rollover;
       if (roll != null) {
         // The archive page is the same one the first plan named.
@@ -1828,6 +1825,7 @@ final class ClosedAccess {
           plan: plan2,
           attempt: attempt,
           alive: () => !expired,
+          granted: granted,
           mayCommit: mayCommit,
           abandonCommit: uncommit,
         );
@@ -2938,13 +2936,14 @@ final class ClosedAccess {
     required _StewardPlan plan,
     required int attempt,
     required bool Function() alive,
+    required bool Function(String folder) granted,
     required bool Function(String folder) mayCommit,
     required void Function() abandonCommit,
   }) async {
     final r = plan.rollover!;
     final device = _computerName();
     final code = checked.code.id;
-    final writer = ClosedWriter(dataDir: dataDir, folders: library.folders);
+    final writer = ClosedWriter(dataDir: dataDir, folders: library.folders)..isGranted = granted;
     final archivePath = r.archive.path!;
     final livePath = plan.path;
     var archiveWritten = false;
@@ -3092,7 +3091,7 @@ final class ClosedAccess {
       if (last != null) return last;
       // The archive file read once more, right before the live file moves, and
       // again right before the old bytes are retired.
-      final w = ClosedWriter(dataDir: dataDir, folders: library.folders);
+      final w = ClosedWriter(dataDir: dataDir, folders: library.folders)..isGranted = granted;
       if (rolloverSeam != null) await rolloverSeam!('live-writer', w);
       final res = await w.replacePage(
         livePath,

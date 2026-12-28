@@ -74,6 +74,7 @@ final class LocalBench {
 
   /// Called at each step of a rollover while Noted is closed.
   void Function(String step)? rolloverStep;
+  void Function(String step, ClosedWriter writer)? rolloverWriter;
 
   /// Every answer so far, for what must never be in one.
   final List<String> answers = [];
@@ -225,7 +226,10 @@ final class LocalBench {
         responseTimeout: const Duration(seconds: 2),
         beforeClosedHold: (n) async => beforeHold?.call(n),
         beforeClosedReplace: (n) async => beforeReplace?.call(n),
-        closedRolloverSeam: (step, _) async => rolloverStep?.call(step),
+        closedRolloverSeam: (step, writer) async {
+          rolloverStep?.call(step);
+          rolloverWriter?.call(step, writer);
+        },
       ),
       deriveKey: (phrase, salt) async {
         derived++;

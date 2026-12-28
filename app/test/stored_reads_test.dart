@@ -136,6 +136,9 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.archiveHoldsFileSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'app/lib/src/notebook.dart::Notebook._stewardRollover::readAsBytes': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter._replace::readAsBytesSync': (count: 1, reason: _mcp),
+  // Its own temporary file, made and read again in the same call.
+  'packages/noted_mcp/lib/src/closed_writer.dart::_Staged.make::openSync': (count: 1, reason: _writeOnly),
+  'packages/noted_mcp/lib/src/closed_writer.dart::_Staged.holds::readAsBytesSync': (count: 1, reason: _ownTemp),
   // R-2: the page re-read before the aside goes, behind isDataless and hasStub.
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter._holdsSync::readAsBytesSync': (count: 1, reason: _failClosed),
 

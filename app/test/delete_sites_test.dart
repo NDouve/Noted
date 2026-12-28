@@ -195,14 +195,6 @@ const List<Site> deleteSites = [
     'deleteFileIfMatches: the verified file renamed to a fresh name, checked again just before',
   ),
   (
-    'packages/noted_mcp/lib/src/closed_writer.dart',
-    // The replacement's temporary file or the new page's (0241), in the folder it
-    // was made in only.
-    'if (await home.standsSoon() && tmp.existsSync()) tmp.deleteSync();',
-    1,
-    _unique,
-  ),
-  (
     'app/lib/src/notebook.dart',
     // Delete… on a steward's delete request (B4): the canvas's own box
     // delete, one undo step of the open page.
@@ -744,13 +736,12 @@ const List<Site> writeSites = [
   ('packages/noted_mcp/lib/src/closed_writer.dart', 'final raf = await _log.open(mode: FileMode.append);', 1, '$_outsideMark: the server\'s own access log'),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await made.create(exclusive: true);',
-    // The replacement's temporary file and the steward's new page's (0241).
-    2,
+    // The replacement's temporary file or the steward's new page's (0241).
+    'file.createSync(exclusive: true);',
+    1,
     '$_outsideMark: the server registers no coordinator (invariant 4), so its writes are direct',
   ),
-  ('packages/noted_mcp/lib/src/closed_writer.dart', 'await tmp.writeAsBytes(text, flush: true);', 1, _freshTemp),
-  ('packages/noted_mcp/lib/src/closed_writer.dart', 'await made.writeAsBytes(text, flush: true);', 1, _freshTemp),
+  ('packages/noted_mcp/lib/src/closed_writer.dart', 'final raf = file.openSync(mode: FileMode.writeOnlyAppend);', 1, _freshTemp),
   ('packages/noted_mcp/lib/src/running_probe.dart', 'raf = await File(path).open(mode: FileMode.read);', 1, '$_outsideMark: a read, in app data'),
   ('packages/noted_sync/lib/src/graph_client.dart', 'final sink = dest.openWrite();', 1, '$_outsideMark: the fresh download temp in the app-private state folder'),
   ('packages/noted_sync/lib/src/webdav/webdav_client.dart', 'final sink = dest.openWrite();', 1, '$_outsideMark: the fresh download temp in the app-private state folder'),

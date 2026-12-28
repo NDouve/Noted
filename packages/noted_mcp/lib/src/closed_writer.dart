@@ -70,8 +70,9 @@ enum PageReplace {
 /// temporary file and aside (the aside is deleted only after being renamed to a
 /// fresh name and found, twice, to still hold the page's previous bytes, while
 /// the page still holds the new text; in any doubt it stays for Noted's
-/// sweep; and once another folder is where its own was it touches nothing
-/// there), and never follows a link out of the folders: the page file
+/// sweep; the temporary file is moved and deleted only while it is the very file
+/// made here, with the bytes written to it, and stays in any doubt; and once
+/// another folder is where its own was it touches nothing there), and never follows a link out of the folders: the page file
 /// must itself be a plain file (not a link) whose real folder is one of the
 /// given folders' real paths. The invariant test checks that no other file in
 /// the server (or the core it imports) calls a file-writing API.
@@ -122,6 +123,17 @@ final class ClosedWriter {
 
   /// Publishes a finished file at a path without replacing.
   final Future<bool> Function(File tmp, String target) publish;
+
+  /// Whether a folder is one the caller may write in now (the folder the user
+  /// chose), asked in the step a temporary file is made. Null: any it was given.
+  bool Function(String folder)? isGranted;
+
+  /// Test seams for the temporary file: called before it is made; once it holds
+  /// the text of a replacement, before it is first moved; and, with the path it
+  /// was renamed to, before the last check of its delete.
+  Future<void> Function()? beforeStaging;
+  Future<void> Function()? beforeProbe;
+  Future<void> Function(String path)? beforeStagedCheck;
 
   /// A test seam: called after the first look at the page, before it is moved aside.
   Future<void> Function()? beforeAside;
@@ -345,8 +357,9 @@ final class ClosedWriter {
   }) async {
     bool up() => alive == null || alive();
     final inbox = extension == _inboxExtension;
-    File? tmp, away;
-    _Home? home;
+    File? away;
+    _Staged? tmp;
+    final at = _Home.of(File(path).parent.path);
     try {
       final file = await _checked(path, extension);
       if (file == null) {
@@ -358,7 +371,6 @@ final class ClosedWriter {
       if (!up()) return PageReplace.busy;
       // A page that is not downloaded is never read.
       if (isDataless(path) || hasStub(path)) return PageReplace.busy;
-      final at = home = _Home.of(file.parent.path);
       // Which folder it is can't be told now, on a volume that would say.
       if (!at.isKnown && publicationStamp(path) != noStampsHere) return PageReplace.busy;
       final first = await file.readAsBytes();
@@ -366,21 +378,21 @@ final class ClosedWriter {
       if (!_same(first, expected)) return PageReplace.changed;
       final name = path.split(RegExp(r'[\\/]')).last;
       final stem = name.substring(0, name.length - extension.length);
-      // A random name, created exclusively: two writers never share a file.
-      final made = File('${file.parent.path}$_sep.$name.noted_mcp-$pid-${_suffix()}.tmp');
-      await made.create(exclusive: true);
-      tmp = made;
-      if (!up()) return PageReplace.busy;
-      await tmp.writeAsBytes(text, flush: true);
+      if (beforeStaging != null) await beforeStaging!();
+      if (!up() || isGranted?.call(file.parent.path) == false) return PageReplace.busy;
+      final staged = tmp = _Staged(File(_tempPath(file.parent.path, name)), at);
+      if (!staged.make(text)) return PageReplace.busy;
+      if (beforeProbe != null) await beforeProbe!();
       if (!up()) return PageReplace.busy;
       // Probe: can this volume publish exclusively at all (hard links on
       // POSIX)? Publishing the finished file to a second temporary name finds
       // out with the page untouched; if it throws, the answer is `refused`
       // (the outer handler) and nothing has moved. The probed name is then
       // the file to publish.
-      final probe = File('${file.parent.path}$_sep.$name.noted_mcp-$pid-${_suffix()}.tmp');
-      if (!await publish(tmp, probe.path)) return PageReplace.refused;
-      tmp = probe;
+      final probe = File(_tempPath(file.parent.path, name));
+      if (!staged.stands) return PageReplace.busy;
+      if (!await publish(staged.file, probe.path)) return PageReplace.refused;
+      staged.file = probe;
       if (!up()) return PageReplace.busy;
       final aside = File('${file.parent.path}$_sep$stem-NOTED-MCP-${_suffix()}$extension');
       if (beforeAside != null) await beforeAside!();
@@ -396,6 +408,7 @@ final class ClosedWriter {
             if (isDataless(path) || hasStub(path)) return PageReplace.busy;
             if (!_same(await file.readAsBytes(), expected)) return PageReplace.changed;
           }
+          if (!staged.isOwn()) return PageReplace.busy;
           // The last step before the page changes: the caller says whether the hold still stands.
           if (mayCommit != null && !mayCommit()) return PageReplace.busy;
           if (!at.stands) return PageReplace.busy;
@@ -429,7 +442,13 @@ final class ClosedWriter {
         return await _putBack(aside, file, at) ? PageReplace.changed : PageReplace.busy;
       }
       if (beforePublish != null) await beforePublish!();
+      // What is published is the text this writer wrote.
+      final own = staged.isOwn();
       away = null;
+      if (!own) {
+        await _putBack(aside, file, at);
+        return PageReplace.busy;
+      }
       if (inbox && !mayCommit!()) {
         await _putBack(aside, file, at);
         return PageReplace.busy;
@@ -438,7 +457,7 @@ final class ClosedWriter {
       if (!at.stands) return PageReplace.busy;
       final bool published;
       try {
-        published = await publish(tmp, file.path);
+        published = await publish(staged.file, file.path);
       } on Object {
         final back = await _putBack(aside, file, at);
         return back || !inbox ? PageReplace.refused : PageReplace.unconfirmed;
@@ -497,19 +516,35 @@ final class ClosedWriter {
       return PageReplace.done;
     } on Object {
       // Not put back: nothing was published, and the aside is a conflict copy.
-      if (away != null && !await _putBack(away, File(path), home!)) return PageReplace.busy;
+      if (away != null && !await _putBack(away, File(path), at)) return PageReplace.busy;
       return PageReplace.refused;
     } finally {
-      if (tmp != null) await _cleanUp(tmp, home!);
+      if (tmp != null) await _cleanUp(tmp);
     }
   }
 
-  // Removes this writer's temporary file, while the folder is the one it was
-  // made in. Left behind at worst; it is not a page file.
-  static Future<void> _cleanUp(File tmp, _Home home) async {
+  // The path of a new temporary file for [name] in [folder]: a random name, so
+  // two writers never share a file. It is not a page file.
+  static String _tempPath(String folder, String name) => '$folder$_sep.$name.noted_mcp-$pid-${_suffix()}.tmp';
+
+  // Deletes the temporary file [tmp] while it is this writer's own and unchanged,
+  // in the folder it was made in. Any other file, and one in doubt, stays.
+  Future<void> _cleanUp(_Staged tmp) async {
     try {
-      if (await home.standsSoon() && tmp.existsSync()) tmp.deleteSync();
-    } on FileSystemException {
+      if (!await tmp.home.standsSoon() || !tmp.isOwn()) return;
+      final name = tmp.file.path, drop = '$name.$pid-${_suffix()}.tmp';
+      final dropped = await dropVerified(
+        tmp.file,
+        drop,
+        (f) async => tmp.isOwn(f.path),
+        (f) => tmp.holds(f.path),
+        beforeFinalCheck: beforeStagedCheck,
+        late: false,
+        stillAllowed: () => tmp.home.stands && (tmp.isOwn(drop) || tmp.isOwn(name)),
+      );
+      // Someone else's after all: under its own name again.
+      if (dropped.file?.path == drop && await tmp.home.standsSoon()) await publish(File(drop), name);
+    } on Object {
       // Left behind.
     }
   }
@@ -679,7 +714,7 @@ final class ClosedWriter {
     bool Function()? mayCommit,
   }) async {
     bool up() => alive == null || alive();
-    File? tmp;
+    _Staged? tmp;
     final home = _Home.of(folder);
     try {
       final dir = Directory(folder);
@@ -688,22 +723,20 @@ final class ClosedWriter {
       if (await FileSystemEntity.type(target, followLinks: false) != FileSystemEntityType.notFound || hasStub(target)) {
         return PageCreate.taken;
       }
-      if (!up()) return PageCreate.busy;
-      final made = File('${dir.path}$_sep.$name.noted_mcp-$pid-${_suffix()}.tmp');
-      await made.create(exclusive: true);
-      tmp = made;
-      await made.writeAsBytes(text, flush: true);
+      if (beforeStaging != null) await beforeStaging!();
+      if (!up() || isGranted?.call(folder) == false) return PageCreate.busy;
+      final staged = tmp = _Staged(File(_tempPath(dir.path, name)), home);
+      if (!staged.make(text)) return PageCreate.busy;
       if (beforeCreate != null) await beforeCreate!();
-      if (!up()) return PageCreate.busy;
+      if (!up() || !staged.isOwn()) return PageCreate.busy;
       if (mayCommit != null && !mayCommit()) return PageCreate.busy;
-      // Another folder is there now, or which one can't be told.
-      if (home.isKnown ? !home.stands : publicationStamp(made.path) != noStampsHere) return PageCreate.busy;
-      if (!await publish(made, target)) return PageCreate.taken;
+      if (!home.stands) return PageCreate.busy;
+      if (!await publish(staged.file, target)) return PageCreate.taken;
       return PageCreate.done;
     } on Object {
       return PageCreate.refused;
     } finally {
-      if (tmp != null) await _cleanUp(tmp, home);
+      if (tmp != null) await _cleanUp(tmp);
     }
   }
 
@@ -796,6 +829,70 @@ final class _Home {
       return null;
     }
   }
+}
+
+// A temporary file of the writer: which file it is and what it holds, so that no
+// other file at its name is ever filled, moved or deleted in its place.
+final class _Staged {
+  _Staged(this.file, this.home);
+
+  // Where it is now.
+  File file;
+
+  // The folder it is made in.
+  final _Home home;
+
+  // Its identity (null: not made, or in doubt), and its bytes.
+  Object? _stamp;
+  List<int> _text = const [];
+
+  // Makes it with [text], in one step with a look at the folder. False when
+  // another folder is there or it can't be told which file or folder this is.
+  bool make(List<int> text) {
+    if (!home.stands) return false;
+    file.createSync(exclusive: true);
+    final made = _stamp = publicationStamp(file.path);
+    if (made == null || !home.isKnown && made != noStampsHere) return false;
+    final raf = file.openSync(mode: FileMode.writeOnlyAppend);
+    var full = false;
+    try {
+      // Written through the handle, once that is known to be of the file made.
+      if (!home.stands || publicationStamp(file.path) != made) return false;
+      _stamp = null;
+      try {
+        raf.writeFromSync(text);
+        raf.flushSync();
+        full = true;
+      } finally {
+        // A disk that is full: nothing of it stays.
+        if (!full) raf.truncateSync(0);
+      }
+    } finally {
+      raf.closeSync();
+      _stamp ??= publicationStamp(file.path);
+    }
+    _text = text;
+    return isOwn();
+  }
+
+  // Whether the file at [path] is this one with its bytes. Throws when it can't
+  // be read now.
+  bool holds(String path) {
+    if (_stamp == null || publicationStamp(path) != _stamp) return false;
+    return ClosedWriter._same(File(path).readAsBytesSync(), _text) && publicationStamp(path) == _stamp;
+  }
+
+  // [holds], at its own name without [path]; false when it can't be read.
+  bool isOwn([String? path]) {
+    try {
+      return holds(path ?? file.path);
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  // Whether it may be moved now.
+  bool get stands => isOwn() && home.stands;
 }
 
 /// The access log, held by [ClosedWriter.holdLog].

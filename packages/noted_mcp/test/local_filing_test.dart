@@ -153,6 +153,20 @@ void main() {
       expect(await f.file('one'), ('filed', null));
     }, skip: Platform.isWindows ? false : 'locks are only advisory here');
 
+    test('a damaged list of binders refuses the tools until it is repaired', () async {
+      final list = File('${b().data.path}/binders.json');
+      final whole = list.readAsBytesSync();
+      const read = {'page_id': Ids.binderPage};
+      final page = await b().call('read_page', read);
+      expect(page.error, isFalse);
+      list.writeAsStringSync('{"binders": [');
+      expect(await f.file('one'), ('no_such_binder', null));
+      expect((await b().call('read_page', read)).error, isTrue);
+      list.writeAsBytesSync(whole);
+      expect(await f.file('one'), ('filed', null));
+      expect(await b().call('read_page', read), page);
+    });
+
     test('a Guarded binder that may be filed to: nothing is read there, and entries go in', () async {
       final file = File('${b().folder('Trips')}/$binderFileName');
       final json = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
@@ -728,6 +742,22 @@ void main() {
         });
       }
     }
+
+    test('the folder is asked about where a temporary file is made', () async {
+      for (final has in [true, false]) {
+        if (has) f.inbox.writeAsStringSync(before);
+        final said = <bool?>[];
+        f.hook = (w) => w.beforeStaging = () async {
+          said.add(w.isGranted?.call(b().folder('Trips')));
+          b().replaceFolder('Trips');
+          said.add(w.isGranted?.call(b().folder('Trips')));
+        };
+        expect((await f.file('one')).$1, 'not_filed');
+        expect(said, [true, false]);
+        expect(f.names, [if (has) 'Inbox.md']);
+        f = FilingBench();
+      }
+    });
 
     test('a change of nothing that matters is looked at again, and the entry filed', () async {
       f.inbox.writeAsStringSync(before);
