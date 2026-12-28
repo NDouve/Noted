@@ -389,6 +389,13 @@ void main() {
       await refused(code, {'page_id': p1}, AiLinkCode.badRequest);
     });
 
+    test('an alias of the kind Noted makes for its own Readers: bad_request, and nothing is issued', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      await refused(code, {...one(p1, box), 'alias': localReaderAlias(newId())}, AiLinkCode.badRequest, text: aliasReservedText);
+    });
+
     test('the first bad box refuses the whole batch, by its index, and issues nothing', () async {
       await boot();
       final code = await connected();

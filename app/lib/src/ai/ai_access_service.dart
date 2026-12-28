@@ -76,6 +76,10 @@ abstract interface class AiBoxSettingsHost {
 const String aliasesUnavailableText =
     "Names for a local AI can't be saved on this computer: Noted can't find the folder to keep them in. Copy the code instead.";
 
+/// Why a code can't be saved under a name of the kind Connect an AI makes for its
+/// own Reader codes ([isLocalReaderAlias]).
+const String aliasReservedText = 'Noted keeps names like this for itself. Choose another one.';
+
 /// The app's end of the per-box codes, and of the codes on pages and binders
 /// (run 2026-11-01-02): the local store `ai-access.json` and the activity log
 /// `ai-activity.json`, both in the data folder (beside binders.json and settings.json on desktop).
@@ -716,6 +720,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
         return AiAliasHolder(codeId: id, revoked: state == AiAliasCodeState.revoked);
       },
       save: (name, seen) async {
+        if (isLocalReaderAlias(cleanAiAliasName(name) ?? '')) return const AiAliasOutcome.failed(aliasReservedText);
         // Under the lock the save only compares: the name is free, or still holds
         // the code id seen here.
         final r = s.save(name, code, replacesCodeId: seen?.codeId);

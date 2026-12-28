@@ -7,7 +7,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
-import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/alias_helpers.dart';

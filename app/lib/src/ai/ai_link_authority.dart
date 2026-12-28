@@ -1325,6 +1325,7 @@ class AiLinkAuthority {
       if (aliasArg == null) return bad('$at$stewardCodesAliasMissingText');
       final alias = aliasArg is String ? cleanAiAliasName(aliasArg) : null;
       if (alias == null) return bad('${at}alias: $aiAliasNameRule');
+      if (isLocalReaderAlias(alias)) return bad('${at}alias: $aliasReservedText');
       final sameAlias = seenAlias[alias];
       if (sameAlias != null) return bad('${at}repeats the alias of boxes[$sameAlias]: each box needs its own alias.');
       seenAlias[alias] = i;
