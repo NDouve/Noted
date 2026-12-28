@@ -241,7 +241,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'Adds one entry to the inbox of a binder the user chose in Noted for "Read and file to Inbox". It needs no code and '
         'works whether or not Noted is open. Use it for anything the user wants kept in a binder. add_inbox_entry is only for a '
         'binder\'s steward, with its code. If the answer is unknown or lost, send the same call again with the same entry_id: '
-        'it never adds the entry twice. already_filed means an earlier call had added it. not_filed means it was not added; an '
+        'an entry_id is remembered for 90 days, so the entry isn\'t added twice. already_filed means an earlier call had added it. not_filed means it was not added; an '
         'entry_id already used for another text or binder answers that too. unknown again means it can\'t be told whether it was '
         'added: tell the user to look in the inbox, and don\'t file it again under a new entry_id without asking them.',
     inputSchema: ObjectSchema(

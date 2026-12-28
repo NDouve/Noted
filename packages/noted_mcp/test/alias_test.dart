@@ -597,6 +597,24 @@ void main() {
     expect(tools['file_to_inbox']!.description, allOf(contains('no code'), contains('add_inbox_entry'), contains('the user chose in Noted')));
   });
 
+  test('what is said of the writes is what they are: the 90 days, the guide and the package', () async {
+    final s = await connect();
+    final tools = (await s.listTools(ListToolsRequest())).tools;
+    final filing = tools.singleWhere((t) => t.name == 'file_to_inbox').description!;
+    expect(filing, contains('for ${inboxReceiptKept.inDays} days'));
+    expect(filing, isNot(contains('never adds')));
+    // The guide names the tools that take no code_alias.
+    final takeNone = [
+      for (final t in tools)
+        if (!(t.inputSchema.properties ?? const {}).containsKey('code_alias')) t.name,
+    ];
+    final guide = File('../../docs/mcp.md').readAsLinesSync();
+    final line = guide.singleWhere((l) => l.contains('takes an optional `code_alias`'));
+    expect(line, startsWith('Every tool except ${takeNone.map((n) => '`$n`').join(', ')} takes'));
+    final package = File('pubspec.yaml').readAsLinesSync().singleWhere((l) => l.startsWith('description:'));
+    expect(package, allOf(contains('access log'), contains('AI box'), contains('steward'), contains('Inbox.md')));
+  });
+
   test('the version the app offers is the one this package has', () {
     expect(File('pubspec.yaml').readAsLinesSync(), contains('version: $notedServerVersion'));
   });
