@@ -547,6 +547,28 @@ void main() {
       });
     }
 
+    for (final open in [true, false]) {
+      test('page ${open ? 'open' : 'closed'}: a held box in conflict is not_writable${open ? ', one being edited busy' : ''}', () async {
+        final (page, _, held) = await heldOnManaged(open: true);
+        Future<AiLinkCode> refusal() async =>
+            ((await tool('move_box', {'page_id': page, 'box_id': held, 'area': 'side'})) as AiLinkError).code;
+        final c = nb.current!;
+        if (open) {
+          c.setEditing(held, true);
+          expect(await refusal(), AiLinkCode.busy);
+          c.setEditing(held, false);
+        }
+        final box = c.page.node(held)! as BoxRecord;
+        c.delete(held);
+        c.insertBox(box.withConflict(BoxConflict.deleted(at: 5)));
+        await nb.flush();
+        if (!open) await nb.open(pageS);
+        expect(await refusal(), AiLinkCode.notWritable);
+        await nb.flush();
+        expect((onDisk(page).node(held)! as BoxRecord).layout, isNull);
+      });
+    }
+
     test('refused where move_box is refused, and a layout box is still placed with its area in the answer', () async {
       final (page, one, held) = await heldOnManaged(open: false);
       // The user's own box: no Organize in it.

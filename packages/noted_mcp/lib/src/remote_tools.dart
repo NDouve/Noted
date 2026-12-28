@@ -118,7 +118,8 @@ final class RemoteTools {
     _tool(
       'read_page',
       'Reads a page as markdown: its title, then each box top to bottom and left to right, each with its type and box id. '
-          'Drawings, images and files are [drawing], [image: alt text], [file: name]. A flow box is an outline of its items, '
+          'Drawings are [drawing]; images are [image: alt text] and files [file: name], each with its size. '
+          'A flow box is an outline of its items, '
           'then its data as JSON. Code, text file, plan, map and sheet boxes are fenced text. What an AI wrote in an AI box is marked <ai-written>.',
       NotedMcpServer.pageArguments,
       const ['page_id'],
@@ -139,6 +140,7 @@ final class RemoteTools {
       'Finds pages whose title or text holds every word (put a phrase in quotes): page ids and a snippet of each match, '
           'and in a code, text file, sheet, plan or map box where it is (a sheet\'s cell or row can be given to read_box as range). '
           'Only whole words match, ignoring case and accents (tile does not find tiles), so try other forms of a word too. '
+          '${NotedTools.searchLimitText} '
           'A line in matches that says something was not searched is not a match.',
       NotedMcpServer.searchArguments,
       const ['query'],
@@ -196,7 +198,9 @@ final class RemoteTools {
     if (definition == null) return _refused(connectionId, tool, 'no_such_tool');
     final key = arguments['project_key'];
     final args = {...arguments}..remove('project_key');
-    final problem = _argumentProblem(definition, key, args, snapshot.connection.label);
+    var problem = _argumentProblem(definition, key, args, snapshot.connection.label);
+    SearchQuery? query;
+    if (problem == null && tool == 'search') (query, problem) = NotedTools.parseSearch(args['query']! as String);
     if (problem != null) return _refused(connectionId, tool, 'invalid_arguments', problem);
 
     final permissions = await _permissions(snapshot, key as String?);
@@ -221,7 +225,7 @@ final class RemoteTools {
     if (tool == 'file_to_inbox') {
       result = await _file(snapshot, permissions, read, binders, args, warning);
     } else {
-      result = _read(NotedTools.remote(library, permissions), binders, tool, args);
+      result = _read(NotedTools.remote(library, permissions), binders, tool, args, query);
       if (!await _stillGranted(snapshot)) return _refused(connectionId, tool, 'try_again');
     }
     final logged = await _log(connectionId, tool, result);
@@ -300,7 +304,7 @@ final class RemoteTools {
     return got.length == want.length && want.containsAll(got) && got.toSet().length == got.length;
   }
 
-  static _Result _read(NotedTools tools, List<LibraryLocation> binders, String tool, Map<String, Object?> args) {
+  static _Result _read(NotedTools tools, List<LibraryLocation> binders, String tool, Map<String, Object?> args, SearchQuery? query) {
     final all = [for (final l in binders) _binder(l)];
     String? binderOf(String page) => tools.library.page(page)?.location.binder?.id;
     switch (tool) {
@@ -308,8 +312,7 @@ final class RemoteTools {
         return _Result('ok', tools.pageEntries(), all);
       case 'search':
         // Without the query, which the local tool repeats: it may hold a key.
-        final results = tools.searchEntries(args['query']! as String);
-        return results == null ? _Result('invalid_arguments', NotedTools.noSearchWords) : _Result('ok', results, all);
+        return _Result('ok', tools.searchResults(query!), all);
       case 'read_page':
         final id = args['page_id']! as String;
         final page = tools.renderPage(id);
