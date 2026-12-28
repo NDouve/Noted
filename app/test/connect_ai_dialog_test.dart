@@ -325,7 +325,7 @@ void main() {
     expect(w.onDisk, isEmpty);
   });
 
-  testWidgets("an untouched binder follows the disk while the user's own changes wait", (t) async {
+  testWidgets("a list another window changed: an untouched binder follows it, and the user's own changes go", (t) async {
     await boot(t);
     await show(t);
     await tap(t, 'connect-ai-read-${w.second}');
@@ -338,8 +338,95 @@ void main() {
     });
     await t.pumpAndSettle();
     expect(selected(t, 'connect-ai-read-${w.first}'), isTrue);
+    expect(selected(t, 'connect-ai-none-${w.second}'), isTrue);
+    expect(text(t, 'connect-ai-message'), startsWith("What you set for Home isn't kept"));
+    await tap(t, 'connect-ai-read-${w.second}');
     await tap(t, 'connect-ai-save');
     expect(w.onDisk, hasLength(2));
+  });
+
+  // Another window's change, while this one makes a key.
+  void whileDeriving(void Function() change) => w.onDerive = () {
+    w.onDerive = null;
+    change();
+  };
+  String dropped(String titles) => "What you set for $titles isn't kept, because the list or a folder changed";
+
+  testWidgets('a grant taken away while another binder fails its check: what was set is dropped, and said', (t) async {
+    await boot(t);
+    await t.runAsync(() => w.allow([w.first]));
+    await show(t);
+    await tap(t, 'connect-ai-phrase-needed-${w.first}');
+    await t.enterText(key('connect-ai-phrase-${w.first}'), 'p1');
+    await tap(t, 'connect-ai-read-${w.second}');
+    await tap(t, 'connect-ai-phrase-needed-${w.second}');
+    whileDeriving(() => expect(w.grants.removeAll(), LocalGrantSave.saved));
+    await tap(t, 'connect-ai-save');
+    expect(text(t, 'connect-ai-message'), startsWith('Type the project phrase for Home. ${dropped('Work, Home')}'));
+    expect(selected(t, 'connect-ai-none-${w.first}'), isTrue);
+    expect(selected(t, 'connect-ai-none-${w.second}'), isTrue);
+
+    await tap(t, 'connect-ai-read-${w.second}');
+    await tap(t, 'connect-ai-save');
+    expect(w.onDisk.single.binderId, w.row(w.second).binderId);
+  });
+
+  testWidgets('a folder replaced behind a failed save that could not tell its identity is not allowed', (t) async {
+    await boot(t);
+    final sections = w.world.nb.binders;
+    w.ai = w.service(binders: () => sections);
+    addTearDown(() => debugFileIdError = null);
+    await show(t);
+    await tap(t, 'connect-ai-read-${w.first}');
+    await tap(t, 'connect-ai-read-${w.second}');
+    await tap(t, 'connect-ai-phrase-needed-${w.first}');
+    await t.enterText(key('connect-ai-phrase-${w.first}'), 'p1');
+    await tap(t, 'connect-ai-phrase-needed-${w.second}');
+    // The drive can't say which folder it is any more, and Home has no phrase.
+    whileDeriving(() => debugFileIdError = 1);
+    await tap(t, 'connect-ai-save');
+    expect(text(t, 'connect-ai-message'), startsWith('Type the project phrase for Home. ${dropped('Work, Home')}'));
+    Directory(w.first).renameSync('${w.first}-away');
+    Directory(w.first).createSync();
+    File('${w.first}-away/$binderFileName').copySync('${w.first}/$binderFileName');
+    debugFileIdError = null;
+    await t.runAsync(w.ai.refresh);
+    await t.pumpAndSettle();
+    await tap(t, 'connect-ai-save');
+    expect(w.onDisk, isEmpty);
+  });
+
+  testWidgets('a refresh by itself drops what was set on another folder, and says so', (t) async {
+    await boot(t);
+    final sections = w.world.nb.binders;
+    w.ai = w.service(binders: () => sections);
+    await show(t);
+    await tap(t, 'connect-ai-read-${w.first}');
+    await tap(t, 'connect-ai-read-${w.second}');
+    Directory(w.first).renameSync('${w.first}-away');
+    Directory(w.first).createSync();
+    File('${w.first}-away/$binderFileName').copySync('${w.first}/$binderFileName');
+    await t.runAsync(w.ai.refresh);
+    await t.pumpAndSettle();
+    expect(text(t, 'connect-ai-message'), startsWith(dropped('Work')));
+    expect(selected(t, 'connect-ai-none-${w.first}'), isTrue);
+    expect(selected(t, 'connect-ai-read-${w.second}'), isTrue);
+    await tap(t, 'connect-ai-save');
+    expect(w.onDisk.single.binderId, w.row(w.second).binderId);
+  });
+
+  testWidgets('a failure that changed nothing keeps what was set; a success says only that', (t) async {
+    await boot(t);
+    await show(t);
+    await tap(t, 'connect-ai-read-${w.first}');
+    w.mayRestrict = false;
+    await tap(t, 'connect-ai-save');
+    expect(text(t, 'connect-ai-message'), isNot(contains("isn't kept")));
+    expect(selected(t, 'connect-ai-read-${w.first}'), isTrue);
+    w.mayRestrict = true;
+    await tap(t, 'connect-ai-save');
+    expect(text(t, 'connect-ai-message'), 'Saved.');
+    expect(w.onDisk, hasLength(1));
   });
 
   testWidgets('closing asks first while something set is not saved', (t) async {

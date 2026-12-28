@@ -132,6 +132,10 @@ final class LocalBinderRow {
   bool get canAllow => state == LocalBinderState.ready;
 }
 
+/// What a choice for a binder was made on: the list's revision, and which binder
+/// and folder it was.
+typedef LocalBasis = ({String? revision, String? binderId, String? identity});
+
 /// What the user chose for one binder.
 final class LocalChoice {
   const LocalChoice({required this.permission, this.fallback, this.phrase, this.again = false});
@@ -225,6 +229,20 @@ class LocalAiService extends ChangeNotifier {
 
   /// Whether something is allowed, so there is something to disconnect.
   bool get anyAllowed => _current?.grants.isNotEmpty ?? false;
+
+  LocalBasis basisOf(LocalBinderRow row) =>
+      (revision: _current?.revision, binderId: row.binderId, identity: row.identity);
+
+  /// Whether a choice made on [basis] is still about what [rows] show. A list, a
+  /// binder or a folder that can't be told, then or now, never is.
+  bool standsOn(String key, LocalBasis basis) {
+    final row = rows.where((r) => r.key == key).firstOrNull;
+    return row != null &&
+        problemText == null &&
+        row.binderId != null &&
+        row.identity != null &&
+        basis == basisOf(row);
+  }
 
   /// What to say in the place of the binders; null: they can be set.
   String? get problemText => grants == null
@@ -476,7 +494,10 @@ class LocalAiService extends ChangeNotifier {
       final (was, row) = (seen[key], now[key]);
       // Null: it couldn't be read, now or then.
       bool same(String? a, String? b) => a == b || a == null || b == null;
+      // A folder that gets a new grant was known when it was chosen.
+      final fresh = choice.permission != null && (row?.grant == null || choice.again);
       if (row == null ||
+          (fresh && row.canAllow && (was?.identity == null || was?.binderId == null)) ||
           !same(was?.binderId, row.binderId) ||
           (choice.permission != null && !same(was?.identity, row.identity))) {
         return _outdated();
@@ -595,7 +616,7 @@ class LocalAiService extends ChangeNotifier {
     }
     // Unconfirmed, they may be allowed: only the rows can say.
     if (failure != null && first && !unsure) {
-      failure = "Your other changes were saved, but the binders you added aren't allowed yet. Save again.";
+      failure = "Your other changes were saved, but the binders you added aren't allowed yet.";
     }
     // By what the disk holds now, whatever the steps above answered.
     final left = await _revokeLeftovers(made: made);

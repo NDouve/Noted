@@ -53,6 +53,10 @@ class ConnectAiDialog extends StatefulWidget {
 class _Draft {
   // Set by the user, so it is sent at Save and no longer follows the row.
   bool touched = false;
+
+  // What it was set on, and the binder's name then.
+  LocalBasis? basis;
+  String title = '';
   LocalGrantPermission? permission;
   bool phraseNeeded = false;
   LocalGrantFallback fallback = LocalGrantFallback.nothing;
@@ -84,16 +88,21 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
   String? _message;
   bool _failed = false;
 
+  // While a change runs: the binders whose drafts a refresh dropped.
+  List<String>? _dropped;
+
   LocalAiService get ai => widget.service;
 
   @override
   void initState() {
     super.initState();
+    ai.addListener(_dropStale);
     unawaited(ai.refresh());
   }
 
   @override
   void dispose() {
+    ai.removeListener(_dropStale);
     _forget();
     _saveFocus.dispose();
     _closeFocus.dispose();
@@ -101,12 +110,35 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
     super.dispose();
   }
 
-  void _forget() {
-    for (final d in _drafts.values) {
+  // The binders something was set for.
+  List<String> _forget([bool Function(String key, _Draft d)? which]) {
+    final titles = <String>[];
+    _drafts.removeWhere((key, d) {
+      if (which != null && !which(key, d)) return false;
+      if (d.touched) titles.add(d.title);
       d.phrase.dispose();
-    }
-    _drafts.clear();
+      return true;
+    });
+    return titles;
   }
+
+  // What was set on another list or folder than there is now must not be saved.
+  void _dropStale() {
+    final titles = _forget((key, d) => d.touched && !ai.standsOn(key, d.basis!));
+    if (titles.isEmpty) return;
+    if (_dropped case final dropped?) {
+      dropped.addAll(titles);
+    } else {
+      setState(() {
+        _failed = true;
+        _message = _droppedText(titles);
+      });
+    }
+  }
+
+  static String _droppedText(List<String> titles) =>
+      "What you set for ${titles.join(', ')} isn't kept, because the list or a folder changed or can't be checked. "
+      'Set it again.';
 
   _Draft _draft(LocalBinderRow row) => (_drafts[row.key] ??= _Draft())..follow(row);
 
@@ -117,14 +149,20 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
   // [all]: the change was about every binder, so nothing set before it is left.
   Future<void> _change(Future<String?> Function() change, String done, {bool all = false}) async {
     setState(() => _message = null);
+    final dropped = _dropped = [];
     final error = await change();
+    _dropped = null;
     if (!mounted) return;
     setState(() {
-      _failed = error != null;
-      _message = error ?? done;
       // A phrase is never shown again; after a failure the user can go on, unless
       // the rows are others now.
-      if (error == null || all || ai.outdated) _forget();
+      if (error == null || all) {
+        _forget();
+      } else if (ai.outdated) {
+        dropped.addAll(_forget());
+      }
+      _failed = error != null;
+      _message = error == null ? done : [error, if (dropped.isNotEmpty) _droppedText(dropped)].join(' ');
     });
     // The button that was pressed was disabled, and may be gone.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -359,7 +397,12 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
     final keeps = row.grant != null;
     final free = !ai.busy;
     void set(VoidCallback change) => setState(() {
-      d.touched = true;
+      if (!d.touched) {
+        d
+          ..touched = true
+          ..basis = ai.basisOf(row)
+          ..title = row.title;
+      }
       change();
     });
     ChoiceChip chip(String key, String label, bool selected, VoidCallback? onTap) => ChoiceChip(

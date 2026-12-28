@@ -268,6 +268,16 @@ void main() {
     expect(w.onDisk.single.identity, folderIdentity(Directory(w.first).resolveSymbolicLinksSync()));
   });
 
+  test('a folder that could not be told apart when it was chosen is not allowed', () async {
+    debugFileIdError = 1;
+    addTearDown(() => debugFileIdError = null);
+    await w.ai.refresh();
+    debugFileIdError = null;
+    expect(await w.ai.save({w.first: _read}), contains('changed meanwhile'));
+    expect(w.onDisk, isEmpty);
+    expect(await w.ai.save({w.first: _read}), isNull);
+  });
+
   test('a second publication that is not confirmed is said as that', () async {
     await w.allow([w.first]);
     var written = 0;
