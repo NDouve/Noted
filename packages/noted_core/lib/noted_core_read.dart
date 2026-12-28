@@ -12,7 +12,8 @@
 /// `applyFlowOps`, `flowRollup`) and the steward's flow writes, and,
 /// read-only, the code store (`AiAccessView`, `AiCode`, `verifyAiCode`) and
 /// the server's access log format (`AiMcpLogEntry`, `parseAiMcpLog`), the
-/// project keys of remote connections (`deriveProjectKey`) and the inbox
+/// project keys of AI connections (`deriveProjectKey`), the parse of the
+/// grants file (`LocalGrantsFile`) and the inbox
 /// file's format (`InboxFile`).
 ///
 /// The MCP server (`packages/noted_mcp`, invariant 4) imports only this. Its
@@ -36,6 +37,7 @@ export 'src/ai/ai_link.dart';
 export 'src/ai/box_revision.dart';
 export 'src/ai/ai_mcp_log.dart';
 export 'src/ai/box_settings.dart';
+export 'src/ai/local_grants.dart';
 export 'src/ai/project_binding.dart';
 export 'src/binder/binder.dart';
 export 'src/format/code_box_text.dart';

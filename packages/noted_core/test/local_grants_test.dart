@@ -1,0 +1,264 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart';
+
+// The grants file of the AI apps on this computer: a parse that gives the whole
+// set or none of it, and the app's publisher. Scratch folders only.
+void main() {
+  final salt = newProjectSalt();
+  final bindingSalt = newProjectSalt();
+  final hash = projectKeyHash(deriveProjectKey('a phrase', salt, iterations: 1), bindingSalt);
+  final revision = 'r' * 43;
+
+  LocalGrant grant(String id, {LocalGrantBinding? binding}) => LocalGrant(
+    binderId: id,
+    folderId: '/notes/$id',
+    identity: 'volume-$id',
+    permission: LocalGrantPermission.read,
+    readerAlias: 'Local reader $id',
+    binding: binding,
+  );
+  final bound = LocalGrantBinding(bindingSalt, hash, LocalGrantFallback.readOnly);
+
+  group('the parse', () {
+    Map<String, Object?> file() =>
+        jsonDecode(LocalGrants(revision: revision, salt: salt, grants: [grant('a', binding: bound), grant('b')]).write())
+            as Map<String, Object?>;
+    Map<String, Object?> first(Map<String, Object?> f) => (f['grants']! as List).first as Map<String, Object?>;
+
+    test('gives back what was written', () {
+      final r = LocalGrantsFile.parse(jsonEncode(file()));
+      expect(r.problem, isNull);
+      expect(r.grants!.revision, revision);
+      expect(r.grants!.salt, salt);
+      expect(r.grants!.grants, [grant('a', binding: bound), grant('b')]);
+    });
+
+    final wrong = <String, void Function(Map<String, Object?>)>{
+      'an unknown key': (f) => f['more'] = 1,
+      'an unknown key in a grant': (f) => first(f)['more'] = 1,
+      'an unknown key in a binding': (f) => (first(f)['binding']! as Map)['more'] = 1,
+      'no revision': (f) => f.remove('revision'),
+      'a short revision': (f) => f['revision'] = 'r',
+      'a bad salt': (f) => f['salt'] = 'salt',
+      'grants that are no list': (f) => f['grants'] = <String, Object?>{},
+      'a grant that is no object': (f) => (f['grants']! as List)[1] = 'b',
+      'an old format': (f) => f['format'] = 0,
+      'a format that is text': (f) => f['format'] = '1',
+      'no binder': (f) => first(f).remove('binderId'),
+      'an empty binder': (f) => first(f)['binderId'] = '',
+      'a relative folder': (f) => first(f)['folderId'] = 'notes/a',
+      'a folder with ..': (f) => first(f)['folderId'] = '/notes/../a',
+      'no identity': (f) => first(f)['identity'] = '',
+      'an unknown permission': (f) => first(f)['permission'] = 'write',
+      'a name that is none': (f) => first(f)['readerAlias'] = 'noted_x',
+      'a null binding': (f) => first(f)['binding'] = null,
+      'an unknown fallback': (f) => (first(f)['binding']! as Map)['fallback'] = 'all',
+      'a bad hash': (f) => (first(f)['binding']! as Map)['hash'] = 'x',
+      'a binder twice': (f) => first(f)['binderId'] = 'b',
+      'a folder twice': (f) => first(f)['folderId'] = '/notes/b/',
+      'an identity twice': (f) => first(f)['identity'] = 'volume-b',
+    };
+    for (final MapEntry(key: name, value: change) in wrong.entries) {
+      test('$name: no grants at all', () {
+        final f = file();
+        change(f);
+        final r = LocalGrantsFile.parse(jsonEncode(f));
+        expect((r.grants, r.problem), (null, LocalGrantsProblem.damaged));
+      });
+    }
+
+    test('one Windows folder written two ways is there twice', () {
+      final f = file();
+      first(f)['folderId'] = r'C:\Notes\B';
+      ((f['grants']! as List)[1] as Map)['folderId'] = 'c:/notes/b/';
+      expect(LocalGrantsFile.parse(jsonEncode(f)).problem, LocalGrantsProblem.damaged);
+    });
+
+    test('a key there twice, at any depth: no grants at all', () {
+      final text = jsonEncode(file());
+      for (final (key, again) in [
+        ('"salt":"$salt"', '"salt":"$salt"'),
+        ('"grants":[', r'"\u0067rants":[],"grants":['),
+        ('"identity":"volume-a"', '"identity":"volume-c"'),
+        ('"fallback":"readOnly"', '"fallback":"nothing"'),
+      ]) {
+        final twice = again.endsWith('[') ? text.replaceFirst(key, again) : text.replaceFirst(key, '$again,$key');
+        expect(twice, isNot(text));
+        expect(jsonDecode(twice), isA<Map<String, Object?>>(), reason: 'a plain reader takes it');
+        expect(LocalGrantsFile.parse(twice).problem, LocalGrantsProblem.damaged, reason: key);
+      }
+    });
+
+    test('text that is no store, and a newer format', () {
+      for (final t in ['', '[]', '{', '{}', 'null', '${jsonEncode(file())} x']) {
+        expect(LocalGrantsFile.parse(t).problem, LocalGrantsProblem.damaged, reason: t);
+      }
+      final f = file()
+        ..['format'] = 2
+        ..['more'] = 1;
+      expect(LocalGrantsFile.parse(jsonEncode(f)).problem, LocalGrantsProblem.newer);
+    });
+  });
+
+  group('the publisher', () {
+    late Directory dir;
+    setUp(() => dir = Directory.systemTemp.createTempSync('noted_local_grants'));
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    LocalGrantStore store({
+      void Function(String)? onStep,
+      bool Function(File)? restrict,
+      bool Function(Directory)? restrictFolder,
+      Duration lockTimeout = const Duration(milliseconds: 100),
+    }) => LocalGrantStore(
+      dir,
+      lockTimeout: lockTimeout,
+      renameWindow: const Duration(milliseconds: 100),
+      restrict: restrict ?? (_) => true,
+      restrictFolder: restrictFolder ?? (_) => true,
+      onStep: onStep,
+    );
+    List<String> temporaries() => [
+      for (final e in dir.listSync())
+        if (e.path.endsWith('.tmp')) e.path,
+    ];
+    List<int> bytes() => store().file.readAsBytesSync();
+    LocalGrants now() => store().read().grants!;
+
+    void first() =>
+        expect(store().publish([grant('a', binding: bound), grant('b')], salt: salt, replaces: null), LocalGrantSave.saved);
+
+    test('publishes a whole set, reads it back, and each publish has a new revision', () {
+      expect(store().read().problem, LocalGrantsProblem.missing);
+      first();
+      final one = now();
+      expect(one.grants, [grant('a', binding: bound), grant('b')]);
+      expect(one.salt, salt);
+      expect(store().publish([grant('b')], salt: salt, replaces: one.revision), LocalGrantSave.saved);
+      expect(now().grants, [grant('b')]);
+      expect(now().revision, isNot(one.revision));
+      expect(temporaries(), isEmpty);
+    });
+
+    test('a set over one the caller did not read changes nothing', () {
+      first();
+      final before = bytes();
+      expect(store().publish([], salt: salt, replaces: null), LocalGrantSave.changed);
+      expect(store().publish([], salt: salt, replaces: 'x' * 43), LocalGrantSave.changed);
+      expect(bytes(), before);
+    });
+
+    test('a set the server would refuse is not written', () {
+      first();
+      final before = bytes();
+      final r = now().revision;
+      expect(store().publish([grant('a'), grant('a')], salt: salt, replaces: r), LocalGrantSave.invalid);
+      expect(store().publish([grant('a')], salt: 'x', replaces: r), LocalGrantSave.invalid);
+      expect(bytes(), before);
+      expect(temporaries(), isEmpty);
+    });
+
+    test('a stop at any step before the rename leaves the old file whole', () {
+      first();
+      final before = bytes();
+      final r = now().revision;
+      for (final at in ['lock', 'read', 'created', 'restricted', 'written']) {
+        expect(
+          () => store(onStep: (s) => s == at ? throw const _Crash() : null).publish([], salt: salt, replaces: r),
+          throwsA(isA<_Crash>()),
+          reason: at,
+        );
+        expect(bytes(), before, reason: at);
+      }
+      // What the stop left behind goes with the next change.
+      expect(temporaries(), isNotEmpty);
+      expect(store().publish([], salt: salt, replaces: r), LocalGrantSave.saved);
+      expect(temporaries(), isEmpty);
+    });
+
+    test('rights that can not be limited, a lock held and a failed write leave the old file', () {
+      first();
+      final before = bytes();
+      final r = now().revision;
+      expect(store(restrict: (_) => false).publish([], salt: salt, replaces: r), LocalGrantSave.notRestricted);
+      expect(store(restrictFolder: (_) => false).publish([], salt: salt, replaces: r), LocalGrantSave.notRestricted);
+      expect(store(restrictFolder: (_) => false).removeAll(), LocalGrantSave.notRestricted);
+      expect(
+        withFileLock(store().file, () => store().removeAll(), timeout: const Duration(seconds: 1)),
+        LocalGrantSave.busy,
+      );
+      // The temporary file is gone when it is time to rename it.
+      expect(
+        store(onStep: (s) {
+          if (s == 'written') File(temporaries().single).deleteSync();
+        }).removeAll(),
+        LocalGrantSave.failed,
+      );
+      expect(bytes(), before);
+      expect(temporaries(), isEmpty);
+    });
+
+    test('what is taken away is gone the moment the rename is done, and a file that changed after it is not called saved', () {
+      first();
+      List<LocalGrant>? atRename;
+      final saved = store(onStep: (s) {
+        if (s == 'renamed') atRename = now().grants;
+      }).publish([grant('b'), grant('c')], salt: salt, replaces: now().revision);
+      expect(saved, LocalGrantSave.saved);
+      expect(atRename, [grant('b'), grant('c')]);
+      expect(
+        store(onStep: (s) {
+          if (s == 'renamed') store().file.writeAsStringSync('x');
+        }).removeAll(),
+        LocalGrantSave.unconfirmed,
+      );
+    });
+
+    test('removing everything keeps the salt, and makes no file where there is none', () {
+      expect(store().removeAll(), LocalGrantSave.saved);
+      expect(dir.listSync(), isEmpty);
+      first();
+      final before = now().revision;
+      expect(store().removeAll(), LocalGrantSave.saved);
+      expect(now().grants, isEmpty);
+      expect(now().salt, salt);
+      expect(now().revision, isNot(before));
+    });
+
+    test('a damaged or newer file is never overwritten', () {
+      for (final (text, problem) in [
+        ('{"format":1', LocalGrantsProblem.damaged),
+        ('{"format":2}', LocalGrantsProblem.newer),
+      ]) {
+        store().file.writeAsStringSync(text);
+        expect(store().read().problem, problem);
+        expect(store().publish([], salt: salt, replaces: null), LocalGrantSave.unusable);
+        expect(store().removeAll(), LocalGrantSave.unusable);
+        expect(store().file.readAsStringSync(), text);
+      }
+    });
+
+    test('the file is limited to the current user before it holds anything', () {
+      final sizes = <int>[];
+      expect(
+        store(restrict: (f) {
+          sizes.add(f.lengthSync());
+          return restrictToCurrentUser(f);
+        }).publish([grant('a')], salt: salt, replaces: null),
+        LocalGrantSave.saved,
+      );
+      expect(sizes, [0]);
+    });
+  });
+}
+
+final class _Crash implements Exception {
+  const _Crash();
+}

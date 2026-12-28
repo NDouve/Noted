@@ -421,6 +421,8 @@ const List<Site> writeSites = [
     1,
     _private,
   ),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.createSync(exclusive: true);', 1, _private),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.writeAsBytesSync(bytes, flush: true);', 1, _private),
   (
     'packages/noted_core/lib/src/ai/ai_alias_store.dart',
     'tmp.createSync(exclusive: true);',
