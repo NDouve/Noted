@@ -114,6 +114,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   String? _renaming;
   String _nameWas = '';
   final TextEditingController _name = TextEditingController();
+  ScaffoldMessengerState? _messenger;
   // Whether the name's field is about to get the keyboard, so the grid's keys
   // are its; and which rename waits.
   bool _nameComing = false;
@@ -178,6 +179,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
     final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     if (identical(canvas, _canvas)) return;
     _leaveCanvas();
@@ -272,10 +274,19 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
       if (typed.isNotEmpty) _keepBeside(canvas, id, typed);
       return;
     }
-    if (change(SheetCommands(now)) case SheetChanged(:final data, :final undo)) {
-      canvas.editBox(id, data, undo: undo);
+    switch (change(SheetCommands(now))) {
+      case SheetChanged(:final data, :final undo):
+        canvas.editBox(id, data, undo: undo);
+      case SheetRefused(:final message) when typed.isNotEmpty:
+        _offer(typed, message);
+      case _:
     }
   }
+
+  // [typed] can't be written, because of [why], and its field is going: a notice
+  // has it.
+  void _offer(String typed, String why) =>
+      showTypedTextNotice(_messenger, message: "What you typed isn't saved. $why", text: typed);
 
   // Sync brought a box this version can't read, or not write, over the one with
   // the open text: that box stays as it is, and the text goes to a new one below
@@ -582,13 +593,17 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   }
 
   // The typed name ends: it is written, or left with Escape.
-  void _renamed({required bool write}) {
+  void _renamed({required bool write, bool byHost = false}) {
     final id = _renaming;
     // A field that goes away with its box says so while the tree is locked.
     if (!mounted || id == null) return;
     _endName();
     final name = _name.text;
-    if (write) _write((commands) => _renameIn(commands, id, _nameWas, name), oneCell: true);
+    if (write) {
+      final outcome = _write((commands) => _renameIn(commands, id, _nameWas, name), oneCell: true);
+      // The reason in the bar goes with the box.
+      if (byHost && name.isNotEmpty && outcome is SheetRefused) _offer(name, outcome.message);
+    }
     _update();
     if (_root.hasFocus) _grid.requestFocus();
   }
@@ -601,7 +616,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     return sheet < 0 ? const SheetUnchanged() : commands.renameSheet(sheet, name);
   }
 
-  void _hostName() => _renamed(write: true);
+  void _hostName() => _renamed(write: true, byHost: true);
 
   void _endName() {
     _renaming = null;

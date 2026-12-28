@@ -314,6 +314,31 @@ void main() {
       expect((w.saved.sheets.single.name, theirs(w)), ('Costs', (99, RawJson.encode(newer))));
     });
 
+    // Such a name has no cell to go to: a notice has it.
+    for (final (name, what) in [('a/b', 'with a sign it can\'t have'), ('n' * 40, 'that is too long')]) {
+      for (final (how, end) in <(String, Future<void> Function(WidgetTester, SheetWorld))>[
+        ('a newer version', (t, w) async => outside(w, 99, newer)),
+        ('a page switch', (t, w) async => w.c.commitOpenEditors()),
+        ('the box taken away', (t, w) => t.pumpWidget(const MaterialApp(debugShowCheckedModeBanner: false, home: Scaffold()))),
+      ]) {
+        testWidgets('$how, and a sheet name $what: a notice has it', (t) async {
+          final w = SheetWorld(t, start);
+          await w.pump();
+          await w.click('B2');
+          await w.run(SheetTool.renameSheet.id);
+          await t.enterText(find.byKey(const ValueKey('sheet-name-field')), name);
+          await end(t, w);
+          await t.pump(const Duration(minutes: 5));
+          await t.pump(const Duration(seconds: 1));
+          expect(find.byKey(const ValueKey('typed-text-notice')), findsOneWidget);
+          expect(find.textContaining('What you typed isn\'t saved.'), findsOneWidget);
+          expect(find.text(name), findsOneWidget);
+          expect(find.text('Copy'), findsOneWidget);
+          expect(w.c.page.nodes, hasLength(1));
+        });
+      }
+    }
+
     testWidgets('a draft that changed nothing adds no box', (t) async {
       final w = await typing(t, text: 'e');
       outside(w, 99, newer);

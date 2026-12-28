@@ -383,6 +383,41 @@ void main() {
       expect(w.c.page.nodes, hasLength(1));
     });
 
+    // Opens the dialog that names a [what].
+    Future<void> openName(CollectionWorld w, String what) async {
+      await w.click('r2', 'choice');
+      await w.run(switch (what) {
+        'field' => CollectionTool.renameField,
+        'view' => CollectionTool.renameView,
+        'new field' => CollectionTool.addField,
+        _ => CollectionTool.fieldSettings,
+      });
+      await w.settle();
+      if (what != 'choice') return;
+      await w.t.tap(find.text(w.saved.field('choice')!.choices.first.name).last);
+      await w.settle();
+    }
+
+    // No draft of the box: the dialog is over the page, and stays.
+    for (final what in ['field', 'view', 'new field', 'choice']) {
+      testWidgets('a newer version while a $what is named: a notice has the name', (t) async {
+        final w = CollectionWorld(t, small);
+        await w.pump();
+        await openName(w, what);
+        await t.enterText(find.byKey(collectionNameFieldKey), 'Typed name');
+        w.c.applyExternal(w.c.page.replaceNode(arrived(w, 2, RawJson.encode({'v': 2}))), save: false);
+        await w.settle();
+        await t.tap(find.byKey(const ValueKey('collection-name-done')));
+        await w.settle();
+        await t.pump(const Duration(minutes: 5));
+        await t.pump(const Duration(seconds: 1));
+        expect(find.byKey(const ValueKey('typed-text-notice')), findsOneWidget);
+        expect(find.text('Typed name'), findsOneWidget);
+        expect((w.record.dataVersion, w.record.data!.text), (2, '{"v":2}'), reason: 'it stays as it came');
+        expect(t.takeException(), isNull);
+      });
+    }
+
     testWidgets('nothing typed, no new box', (t) async {
       final w = CollectionWorld(t, small);
       await w.pump();

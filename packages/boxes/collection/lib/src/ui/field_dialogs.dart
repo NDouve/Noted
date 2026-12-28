@@ -134,7 +134,9 @@ class _FieldSettingsState extends State<_FieldSettings> {
         _ => null,
       },
     );
-    if (name != null && mounted) _write((commands) => commands.renameChoice(widget.field, choice.id, name));
+    if (name == null || !mounted) return;
+    _write((commands) => commands.renameChoice(widget.field, choice.id, name));
+    if (_problem case final why?) offerCollectionName(ScaffoldMessenger.maybeOf(context), name, why);
   }
 
   Future<void> _deleteChoice(CollectionChoice choice) async {

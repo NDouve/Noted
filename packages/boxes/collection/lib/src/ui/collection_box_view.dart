@@ -1159,6 +1159,20 @@ class CollectionBoxViewState extends State<CollectionBoxView>
 
   static String? _problemOf(CollectionOutcome outcome) => outcome is CollectionRefused ? outcome.message : null;
 
+  // Writes [name], typed in a dialog that has closed. When the box went meanwhile, or
+  // refuses it now, a notice has it.
+  CollectionOutcome? _writeName(String name, CollectionOutcome Function(CollectionCommands commands) change) {
+    if (!mounted) {
+      offerCollectionName(_messenger, name, collectionLeftNotice);
+      return null;
+    }
+    final outcome = _editor.write(change);
+    if (outcome == null || outcome is CollectionRefused) {
+      offerCollectionName(_messenger, name, _editor.notice?.text ?? collectionBlockedNotice);
+    }
+    return outcome;
+  }
+
   Future<void> _addField() async {
     final view = _editor.view!.id;
     final answer = await _ask(
@@ -1167,9 +1181,9 @@ class CollectionBoxViewState extends State<CollectionBoxView>
         problem: (name, type, unit) => _problemOf(_editor.commands.addField(name, type, unit: unit)),
       ),
     );
-    if (answer == null || !mounted) return;
+    if (answer == null) return;
     final (name, type, unit) = answer;
-    final outcome = _editor.write((commands) => commands.addField(name, type, unit: unit, inView: view));
+    final outcome = _writeName(name, (commands) => commands.addField(name, type, unit: unit, inView: view));
     if (outcome case CollectionChanged(item: final id?)) {
       final column = _editor.columnOf(id);
       if (column >= 0) _editor.select(TableSelection(_editor.selection.row, column));
@@ -1186,7 +1200,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
         problem: (name) => _problemOf(_editor.commands.renameField(field.id, name)),
       ),
     );
-    if (name != null && mounted) _editor.write((commands) => commands.renameField(field.id, name));
+    if (name != null) _writeName(name, (commands) => commands.renameField(field.id, name));
   }
 
   Future<void> _deleteField(CollectionField field) async {
@@ -1207,7 +1221,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
         problem: (name) => _problemOf(_editor.commands.renameView(id, name)),
       ),
     );
-    if (name != null && mounted) _editor.write((commands) => commands.renameView(id, name));
+    if (name != null) _writeName(name, (commands) => commands.renameView(id, name));
   }
 
   void _moveView(String id, String to) {

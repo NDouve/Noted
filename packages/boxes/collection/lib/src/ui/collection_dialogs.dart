@@ -28,6 +28,11 @@ Future<String?> askCollectionName(
   return answer?.$1;
 }
 
+/// Says that [name], typed in a dialog that has closed, isn't saved because of [why],
+/// and offers it.
+void offerCollectionName(ScaffoldMessengerState? messenger, String name, String why) =>
+    showTypedTextNotice(messenger, message: "What you typed isn't saved. $why", text: name);
+
 /// The name, the type and the unit of a new field. Only a number has a unit.
 typedef NewField = (String name, CollectionFieldType type, String? unit);
 
