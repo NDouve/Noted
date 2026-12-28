@@ -123,6 +123,33 @@ void main() {
     }
   }
 
+  // A whole try that the backoff makes by itself, begun after this is called. Watched
+  // closely: one takes a few ms.
+  Future<void> ownTry(Notebook nb) async {
+    bool runs() => nb.inFlightForTest?.contains('trying what waits again') ?? false;
+    final going = inRealTime();
+    for (final want in [false, true, false]) {
+      while (runs() != want) {
+        if (!going()) fail('No retry by the backoff: ${nb.inFlightForTest}, scheduled: ${nb.backoffScheduledForTest}');
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+    }
+  }
+
+  test('edits of the copy wait through the tries that come by themselves', () async {
+    final page = blank();
+    final nb = await both(page);
+    await keep(nb, b2, page.insertNode(words('of the copy')), page);
+    await nb.recoverNowForTest(); // the first; what follows is the backoff's
+    for (var i = 0; i < 2; i++) {
+      await ownTry(nb);
+      expect(textIn(b1), isNot(contains('of the copy')));
+      expect(textIn(b2), isNot(contains('of the copy')));
+      expect(keptFor(b2).single, contains('of the copy'));
+      expect(nb.recoveryProblems.join(), contains(elsewhere));
+    }
+  });
+
   test('as a user gets there: edits kept while the other copy was away stay with their own binder', () async {
     var nb = await start();
     await nb.addBinder(b1.path);
