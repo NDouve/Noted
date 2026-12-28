@@ -13,26 +13,30 @@ part of 'notebook.dart';
 /// The answer when the old text couldn't be kept.
 const String stewardCorrectionNotKeptText = "Noted couldn't keep the old text, so nothing was replaced.";
 
-// The kept texts of one notebook, and when old ones were last deleted.
+// The kept texts of one notebook, and the timer that deletes old ones.
 class _StewardHistoryWatch {
   _StewardHistoryWatch(this.history);
 
   final StewardHistory history;
-  DateTime? _expired;
+  Timer? _daily;
 
-  // Every page read or written comes by here: what was kept of a box that is
-  // encrypted or sealed now is deleted at once, and what is too old once a day.
+  // What is too old is deleted now and once a day, whatever pages are read.
+  void start() {
+    if (_daily != null) return;
+    _daily = Timer.periodic(const Duration(days: 1), (_) => unawaited(_quiet(history.expire())));
+    unawaited(_quiet(history.expire()));
+  }
+
+  void stop() => _daily?.cancel();
+
+  // Every page read, written, installed or merged on the screen comes by here:
+  // what was kept of a box that is encrypted or sealed now is deleted at once.
   void saw(NotedPage p) {
     for (final n in p.nodes) {
       if (n is BoxRecord && (n.isSealed || isEncryptedBox(n))) {
         unawaited(_quiet(history.forget(p.id, n.id)));
       }
     }
-    final now = DateTime.now();
-    final last = _expired;
-    if (last != null && now.difference(last).abs() < const Duration(days: 1)) return;
-    _expired = now;
-    unawaited(_quiet(history.expire()));
   }
 
   static Future<void> _quiet(Future<void> job) async {
@@ -89,13 +93,26 @@ extension NotebookCorrect on Notebook {
     }
   }
 
+  // An edit_box that doesn't say what to put there, or that carries a label
+  // beside a revision: refused before anything is asked or written, as the
+  // server refuses it.
+  AiLinkResponse? _malformedReplace(Map<String, Object?> args) {
+    final why = args['label'] != null && args[stewardExpectRevisionKey] != null
+        ? stewardLabelWithRevisionText
+        : args['mode'] == 'replace' && args['content'] is! String
+        ? stewardReplaceNeedsContentText
+        : null;
+    return why == null ? null : AiLinkResponse.error(AiLinkCode.badRequest, why);
+  }
+
   // Asks the user here before the first correction of a box whose right was
   // switched on on another computer ([confirm]); null: go on. Asked only for a
-  // call that would otherwise be made: the revision is there and current.
+  // call that would otherwise be made: the revision is there and is the saved
+  // file's, and an open page shows the same box.
   Future<AiLinkResponse?> _confirmReplaceRight(
     Map<String, Object?> args,
     StewardHit hit,
-    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level, {bool replaceOthers}) confirm,
+    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level, {String? replaceIn}) confirm,
   ) async {
     final pageId = args['page_id'], boxId = args['box_id'];
     if (args['mode'] != 'replace' || pageId is! String || boxId is! String) return null;
@@ -103,7 +120,11 @@ extension NotebookCorrect on Notebook {
     if (loc == null) return null;
     final NotedPage page;
     try {
-      page = _current?.page.id == pageId ? _current!.page : await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
+      final open = _current?.page.id == pageId ? _current!.page : null;
+      final known = open == null ? null : _known[Notebook._key(_storeOf(loc).pathFor(pageId))];
+      if (open != null && known == null) return null;
+      page = known == null ? await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId)) : readPage(known);
+      if (open != null && open.node(boxId)?.toRaw() != page.node(boxId)?.toRaw()) return null;
     } on Object {
       return null;
     }
@@ -111,7 +132,7 @@ extension NotebookCorrect on Notebook {
     if (v == null || v.refusal != stewardReplaceUnconfirmed) return null;
     if (args[stewardExpectRevisionKey] != _contentRevision(page, boxId)) return null;
     final first = v.live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
-    final answer = await confirm(first.length > 60 ? '${first.substring(0, 60)}…' : first, StewardLevel.write, replaceOthers: true);
+    final answer = await confirm(first.length > 60 ? '${first.substring(0, 60)}…' : first, StewardLevel.write, replaceIn: boxId);
     if (answer == AiConfirmAnswer.missed) return AiLinkResponse.error(AiLinkCode.timeout);
     if (answer == AiConfirmAnswer.unshown) return AiLinkResponse.error(AiLinkCode.busy);
     if (answer != AiConfirmAnswer.allowed) return AiLinkResponse.error(AiLinkCode.notApproved);
@@ -125,10 +146,9 @@ extension NotebookCorrect on Notebook {
 
   // The correction -------------------------------------------------------------
 
-  // What the rules say of replacing note box [boxId] on [page] as a correction;
-  // null when it isn't one (the box can't be written, or its text is the
-  // steward's own, or the right is off: today's path answers).
-  ({({BoxRecord box, BoxCodec<Object?> codec, Object? data}) live, String? refusal})? _correctionVerdict(NotedPage page, String boxId, StewardHit hit) {
+  // What the rules say of replacing note box [boxId] on [page], and whether that
+  // is a correction; null when the box can't be written.
+  ({({BoxRecord box, BoxCodec<Object?> codec, Object? data}) live, String? refusal, bool correction})? _correctionVerdict(NotedPage page, String boxId, StewardHit hit) {
     final live = _stewardLive(page, boxId, 'noted.note');
     if (live == null || !isStewardWritable(live.box.typeId, live.box.dataVersion) || !live.codec.hasBoxSettings) return null;
     final json = live.codec.encode(live.data);
@@ -140,11 +160,22 @@ extension NotebookCorrect on Notebook {
       replaceConfirmed: _replaceConfirmed(hit, page.id, boxId),
       steward: _stewardRef(hit),
     );
-    return v.correction ? (live: live, refusal: v.refusal) : null;
+    return (live: live, refusal: v.refusal, correction: v.correction);
   }
 
-  // edit_box `replace` inside its job on the save chain, when it is a
-  // correction; null: it isn't, and today's path makes or refuses the write.
+  // Whether closed page [pageId] of [loc] has an edit waiting in recovery, which
+  // may switch the right off or change the text; also while that isn't known yet.
+  bool _editWaits(String loc, String pageId) {
+    final rec = _recovery;
+    if (rec == null) return false;
+    if (!rec.indexed) return true;
+    final folder = _normalizePath(_storeOf(loc).directory.path);
+    return rec.entriesFor(folder, pageId).any((e) => _waitingEntry(rec, e));
+  }
+
+  // edit_box `replace` inside its job on the save chain, when it is a correction
+  // or names a revision for the steward's own text; null: it is neither, and
+  // today's path makes or refuses the write.
   Future<AiLinkResponse?> _stewardCorrect(Map<String, Object?> args, StewardHit hit, AiLinkCode? Function() authorize) async {
     final pageId = args['page_id']! as String;
     final boxId = args['box_id'] is String ? args['box_id']! as String : '';
@@ -155,24 +186,30 @@ extension NotebookCorrect on Notebook {
     if (loc == null) return null;
     final c = _current?.page.id == pageId ? _current : null;
     final session = _session;
+    bool ours(NotedPage p) {
+      final v = _correctionVerdict(p, boxId, hit);
+      return v != null && (v.correction || (want != null && v.refusal == null));
+    }
+
     if (c != null) {
       // Read-only and unsaved pages are refused as today.
       if (c.readOnly || (_trouble.isTrouble && _trouble.pageId == pageId)) return null;
-      if (_correctionVerdict(c.page, boxId, hit) == null) return null;
+      if (!ours(c.page)) return null;
     }
 
     // Why the page is no longer the one this began on; null: it is.
     AiLinkResponse? away() {
       final busy = AiLinkResponse.error(AiLinkCode.busy, Notebook._stewardBusyText);
       if (_disposed || _chain.generation != queuedOn || _loc[pageId] != loc || _isBusy(pageId) || _deleteHolds(pageId)) return busy;
-      if (c == null) return _current?.page.id == pageId || _openingId == pageId || _waitingAbsentId == pageId ? busy : null;
+      if (c == null) return _current?.page.id == pageId || _openingId == pageId || _waitingAbsentId == pageId || _editWaits(loc, pageId) ? busy : null;
       if (!identical(_current, c) || session == null || !identical(_session, session)) return busy;
       if (c.readOnly) return AiLinkResponse.error(AiLinkCode.locked);
       return _trouble.isTrouble && _trouble.pageId == pageId ? _aiTroubled() : null;
     }
 
     // Everything that decides the write, in one synchronous step, on the page
-    // [saved] as its file holds it and on the screen (0229).
+    // [saved] as its file holds it and on the screen (0229): the revision
+    // before the right and its confirmation here.
     AiLinkResponse? judge(NotedPage saved) {
       if (away() case final a?) return a;
       final denied = authorize();
@@ -187,11 +224,14 @@ extension NotebookCorrect on Notebook {
       }
       final v = _correctionVerdict(saved, boxId, hit);
       if (v == null) return AiLinkResponse.error(AiLinkCode.busy);
-      if (v.refusal == stewardReplaceUnconfirmed || v.refusal == stewardAutoCommitUnconfirmed) return AiLinkResponse.error(AiLinkCode.notApproved);
-      if (v.refusal != null) return AiLinkResponse.error(AiLinkCode.notPermitted, v.refusal);
-      if (want is! String) return AiLinkResponse.error(AiLinkCode.badRequest, stewardCorrectionNeedsRevisionText);
+      // The level, as for any write.
+      if (v.refusal == stewardAutoCommitUnconfirmed) return AiLinkResponse.error(AiLinkCode.notApproved);
+      if (!v.correction && v.refusal != null) return AiLinkResponse.error(AiLinkCode.notPermitted, v.refusal);
+      if (want == null) return AiLinkResponse.error(AiLinkCode.badRequest, stewardCorrectionNeedsRevisionText);
       final now = _contentRevision(saved, boxId);
-      return want == now ? null : AiLinkResponse.error(AiLinkCode.stale, aiStaleText(now));
+      if (want != now) return AiLinkResponse.error(AiLinkCode.stale, aiStaleText(now));
+      if (v.refusal == stewardReplaceUnconfirmed) return AiLinkResponse.error(AiLinkCode.notApproved);
+      return v.refusal == null ? null : AiLinkResponse.error(AiLinkCode.notPermitted, v.refusal);
     }
 
     AiLinkResponse failed(String why) => AiLinkResponse.error(AiLinkCode.saveFailed, '$why, so nothing was replaced.');
@@ -214,26 +254,27 @@ extension NotebookCorrect on Notebook {
         _noteDiskText(path, text);
       }
       saved = readPage(text);
-    } on NotebookException catch (e) {
-      return AiLinkResponse.error(AiLinkCode.locked, e.message);
-    } on PageFormatException {
-      return failed("This page's file can't be read");
-    } on FileSystemException {
-      return AiLinkResponse.error(AiLinkCode.busy);
+    } on Object catch (e) {
+      // A closed page that can't be read is answered as without the setting.
+      if (c == null) return null;
+      if (e is NotebookException) return AiLinkResponse.error(AiLinkCode.locked, e.message);
+      if (e is PageFormatException) return failed("This page's file can't be read");
+      if (e is FileSystemException) return AiLinkResponse.error(AiLinkCode.busy);
+      rethrow;
     }
+    if (c == null && (saved.id != pageId || !ours(saved))) return null;
     if (saved.id != pageId) return failed("This page's file holds a different page");
-    if (c == null && _correctionVerdict(saved, boxId, hit) == null) return null;
     if (judge(saved) case final no?) return no;
 
-    // The page as it will be. The text is not marked as the steward's own: its
-    // next replace needs the right and the revision again.
-    final live = _correctionVerdict(saved, boxId, hit)!.live;
+    // The page as it will be. A correction is not marked as the steward's own
+    // text: its next replace needs the right and the revision again.
+    final (:live, refusal: _, :correction) = _correctionVerdict(saved, boxId, hit)!;
     final settings = live.codec.boxSettings(live.data);
     final written = live.codec.stewardWrite(
       live.data,
       StewardWrite(content: content, mode: StewardWriteMode.replace, code: stewardWriteCode(settings, _stewardRef(hit), hit.code.id)),
     );
-    final data = written == null ? null : live.codec.withBoxSettings(written, settingsWithoutStewardText(live.codec.boxSettings(written)));
+    final data = written == null || !correction ? written : live.codec.withBoxSettings(written, settingsWithoutStewardText(live.codec.boxSettings(written)));
     final old = live.box.data?.decode();
     final document = old is Map<String, Object?> ? old['document'] : null;
     if (data == null || document is! Map<String, Object?>) return AiLinkResponse.error(AiLinkCode.notWritable);
@@ -243,19 +284,21 @@ extension NotebookCorrect on Notebook {
     final after = _contentRevision(candidate, boxId)!;
 
     final history = _stewardHistory?.history;
-    final kept = await history?.keep(
-      binderId: hit.binderId,
-      pageId: pageId,
-      boxId: boxId,
-      beforeRevision: want! as String,
-      afterRevision: after,
-      document: document,
-      by: hit.code.label,
-    );
-    if (history == null || kept == null) return AiLinkResponse.error(AiLinkCode.saveFailed, stewardCorrectionNotKeptText);
+    final kept = !correction
+        ? null
+        : await history?.keep(
+            binderId: hit.binderId,
+            pageId: pageId,
+            boxId: boxId,
+            beforeRevision: want! as String,
+            afterRevision: after,
+            document: document,
+            by: hit.code.label,
+          );
+    if (correction && kept == null) return AiLinkResponse.error(AiLinkCode.saveFailed, stewardCorrectionNotKeptText);
     // Nothing was replaced, for certain: the record says something that never happened.
     Future<AiLinkResponse> unused(AiLinkResponse why) async {
-      await history.forget(pageId, boxId, id: kept);
+      if (kept != null) await history!.forget(pageId, boxId, id: kept);
       return why;
     }
 
@@ -331,7 +374,7 @@ extension NotebookCorrect on Notebook {
     for (final g in carried) {
       await _persistLanded(rec!, g);
     }
-    return AiLinkStewardDone({'page': pageId, 'box': boxId, 'revision': after, 'replaced_others': true, if (rolloverDue(next)) 'rollover_due': true});
+    return AiLinkStewardDone({'page': pageId, 'box': boxId, 'revision': after, if (correction) 'replaced_others': true, if (rolloverDue(next)) 'rollover_due': true});
   }
 
   // Previous versions ----------------------------------------------------------
@@ -368,20 +411,24 @@ extension NotebookCorrect on Notebook {
     return await _stewardHistory?.history.listFor(page.id, boxId) ?? const [];
   }
 
-  /// The document of the earlier text [id]; null when it is gone.
-  Future<Map<String, Object?>?> previousVersion(String id) async => _stewardHistory?.history.read(id);
+  /// The document of the earlier text [id] of box [boxId] on the open page; null
+  /// when it is gone or belongs to another box.
+  Future<Map<String, Object?>?> previousVersion(String boxId, String id) async {
+    final history = _stewardHistory?.history;
+    if (history == null || !(await previousVersions(boxId)).any((e) => e.id == id)) return null;
+    return history.read(id);
+  }
 
   /// Puts the earlier text [id] into box [boxId] on the open page: the user's own
   /// change, one undo step, saved as any edit. The box's settings stay. The text
-  /// it replaces is kept first, unless the same text is kept already.
+  /// it replaces is kept first, always as a record of its own.
   Future<void> restorePreviousVersion(String boxId, String id) async {
     final c = _current;
     final history = _stewardHistory?.history;
     if (restoreRefusal(boxId) case final why?) throw NotebookException(why);
     final pageId = c!.page.id;
-    final document = await history?.read(id);
+    final document = await previousVersion(boxId, id);
     if (history == null || document == null) throw const NotebookException("That version can't be read any more.");
-    final entries = await history.listFor(pageId, boxId);
     if (!identical(_current, c)) throw const NotebookException('The box is no longer on this page.');
     if (restoreRefusal(boxId) case final why?) throw NotebookException(why);
     final box = c.page.node(boxId)! as BoxRecord;
@@ -399,24 +446,21 @@ extension NotebookCorrect on Notebook {
       throw const NotebookException("That version can't be read any more.");
     }
     if (now == after) return;
-    String? kept;
-    if (!entries.any((e) => e.beforeRevision == now)) {
-      kept = before is! Map<String, Object?>
-          ? null
-          : await history.keep(
-              binderId: _binderOf(pageId)?.id ?? '',
-              pageId: pageId,
-              boxId: boxId,
-              beforeRevision: now,
-              afterRevision: after,
-              document: before,
-            );
-      if (kept == null) throw const NotebookException("Noted couldn't keep the text that is there now, so nothing was restored.");
-    }
+    final kept = before is! Map<String, Object?>
+        ? null
+        : await history.keep(
+            binderId: _binderOf(pageId)?.id ?? '',
+            pageId: pageId,
+            boxId: boxId,
+            beforeRevision: now,
+            afterRevision: after,
+            document: before,
+          );
+    if (kept == null) throw const NotebookException("Noted couldn't keep the text that is there now, so nothing was restored.");
     final same = identical(_current, c) && c.page.node(boxId)?.toRaw() == box.toRaw();
     final why = same ? restoreRefusal(boxId) : 'The box changed meanwhile. Nothing was restored.';
     if (why != null || c.replaceBoxData({boxId: data}) == 0) {
-      if (kept != null) await history.forget(pageId, boxId, id: kept);
+      await history.forget(pageId, boxId, id: kept);
       throw NotebookException(why ?? "This box can't be changed here.");
     }
     await flush();

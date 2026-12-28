@@ -3505,6 +3505,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Reads the folders and opens the first standalone page, creating one if
   /// there is none.
   Future<void> load() async {
+    _stewardHistory?.start();
     try {
       await _load();
       await _strayCheck(); // O: a folder left behind by a move that stopped
@@ -13304,7 +13305,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
-    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level, {bool replaceOthers})? confirmAutoCommit,
+    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level, {String? replaceIn})? confirmAutoCommit,
     AiWriterCodePlan? writerCode,
     AiLinkRequest? request,
   }) async {
@@ -13374,6 +13375,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // (B6).
     bool topLevelReached() => stewardReaches(effectiveAiAccess(const [], binder: topBinder()).value);
     if (op == 'create_page' && parentArg == null && !topLevelReached()) return notReachable;
+    if (op == 'edit_box') {
+      if (_malformedReplace(args) case final no?) return no;
+    }
     // An append to a box whose auto-commit for this code was set on another
     // computer: asked here first, outside the job (B8).
     // A write to a box whose steward level was loosened on another computer:
@@ -13533,7 +13537,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // page's controller: the publish is the save, so there is no flush and no
       // save-failure check after it.
       // So is a correction.
-      if (writerCode != null || (response is AiLinkStewardDone && response.result['replaced_others'] == true)) return response;
+      if (writerCode != null || (response is AiLinkStewardDone && response.result.containsKey('revision'))) return response;
       // A change made through the open page's controller is saved now, after
       // the job; a save that fails is reported.
       if (response.ok && writes.contains(_current?.page.id)) {
@@ -15135,8 +15139,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final why = stewardEditRefusal(json, code, mode, confirmedHere: _confirmedLevel(hit, pageId, boxId), steward: _stewardRef(hit));
           if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
           if (why != null) return AiLinkResponse.error(AiLinkCode.notPermitted, why);
-          final want = replaces ? args[stewardExpectRevisionKey] : null;
-          if (want != null && want != _contentRevision(p, boxId)) return AiLinkResponse.error(AiLinkCode.stale, aiStaleText(_contentRevision(p, boxId)));
+          // [_stewardCorrect] makes every replace with a revision: the box changed since.
+          if (replaces && args[stewardExpectRevisionKey] != null) return AiLinkResponse.error(AiLinkCode.busy, _stewardBusyText);
           final next = live.codec.stewardWrite(live.data, StewardWrite(content: str('content') ?? '', mode: mode, code: stewardWriteCode(live.codec.hasBoxSettings ? live.codec.boxSettings(live.data) : null, _stewardRef(hit), code)));
           return next == null ? AiLinkCode.notWritable : (live, next);
         }
@@ -16215,6 +16219,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // A page's content landed from a restore, a merge or a conflict copy: it is
   // told to the search, and an alias may name a code it just revoked.
   void _pageLanded(String location, NotedPage page) {
+    _stewardHistory?.saw(page);
     onPageContent?.call(location, page);
     _aiDocumentsChanged();
   }
@@ -21481,6 +21486,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final changed = writePage(merged) != writePage(c.page);
     if (changed) {
       c.applyExternal(merged); // not an undo step
+      _stewardHistory?.saw(merged);
       _syncDisallowed(); // the merged header may disallow a type
     }
     // The save of the merged page (or of the page as it is when nothing
@@ -23680,6 +23686,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (dropped != null) return (failure: dropped, passing: false);
       if (writePage(merged) != writePage(original)) {
         c.applyExternal(merged);
+        _stewardHistory?.saw(merged);
         _syncDisallowed();
       }
       await flush();
@@ -26778,6 +26785,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _baseMarked = _isMarked(text);
     _metas[id] = page.meta;
     _setConflict(id, hasConflicts(page));
+    _stewardHistory?.saw(page);
     _preview = null;
     final session = _session = SaveSession(id);
     // A change reported by a controller that is no longer the open one (a
@@ -26918,6 +26926,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _base = page;
     _baseMarked = _isMarked(text);
     _metas[id] = built.shown.meta;
+    _stewardHistory?.saw(merged);
     final problem = _replayProblems.entries
         .where((p) => entries.any((e) => p.key == _entryKey(e)))
         .map((p) => p.value.why)
@@ -27275,7 +27284,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // create, every attachment publish and the page's publish, never a fresh one (t2c).
     final saveCheck = captureCoordinationCheck([dir.path]);
     final newPageId = newId();
-    final copy = page.withMeta(page.meta.withId(newPageId).withPlacement(parentId: null, order: 0));
+    // Cleaned as every other copy: no codes, owner, steward right or seal.
+    final copy = withoutCopiedSettings(
+      page.withMeta(page.meta.withId(newPageId).withPlacement(parentId: null, order: 0)),
+      modules.codecs,
+      skipTypes: disallowedBoxTypesFor(oldId),
+    );
     final left = <String>[];
     final sources = <Directory>[
       ?(loc == null ? null : Directory('${_storeOrFolder(loc).directory.path}${Platform.pathSeparator}${assetsFolderName(oldId)}')),
@@ -27682,6 +27696,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @override
   void dispose() {
     aiAttention?.dispose();
+    _stewardHistory?.stop();
     _disposed = true;
     for (final t in _stewardRefreshTimers.values) {
       t.cancel();

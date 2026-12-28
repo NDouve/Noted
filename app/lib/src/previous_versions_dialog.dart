@@ -16,19 +16,24 @@ BuildContext? Function()? previousVersionsContextOf;
 Future<void> showPreviousVersionsDialog(Notebook notebook, String boxId) async {
   final context = previousVersionsContextOf?.call();
   if (context == null || !context.mounted) return;
+  // The page the box was chosen on: a box of the same id on another page is not it.
+  final page = notebook.current;
   final entries = await notebook.previousVersions(boxId);
-  if (!context.mounted) return;
+  if (!context.mounted || page == null || !identical(notebook.current, page)) return;
   await showDialog<void>(
     context: context,
-    builder: (_) => PreviousVersionsDialog(notebook: notebook, boxId: boxId, entries: entries),
+    builder: (_) => PreviousVersionsDialog(notebook: notebook, page: page, boxId: boxId, entries: entries),
   );
 }
 
 /// The earlier texts of one box: a list, the chosen one read-only, and Restore.
 class PreviousVersionsDialog extends StatefulWidget {
-  const PreviousVersionsDialog({super.key, required this.notebook, required this.boxId, required this.entries});
+  const PreviousVersionsDialog({super.key, required this.notebook, required this.page, required this.boxId, required this.entries});
 
   final Notebook notebook;
+
+  /// The open page the dialog is for; it restores into no other.
+  final CanvasController page;
   final String boxId;
   final List<StewardHistoryEntry> entries;
 
@@ -38,7 +43,6 @@ class PreviousVersionsDialog extends StatefulWidget {
 
 class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
   late List<StewardHistoryEntry> _entries = widget.entries;
-  late final CanvasController? _page = widget.notebook.current;
   String? _chosen;
   String? _text;
   String? _error;
@@ -47,15 +51,17 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
   @override
   void initState() {
     super.initState();
-    _page?.addListener(_boxChanged);
+    widget.page.addListener(_boxChanged);
     if (_entries.isNotEmpty) _choose(_entries.first.id);
   }
 
   @override
   void dispose() {
-    _page?.removeListener(_boxChanged);
+    widget.page.removeListener(_boxChanged);
     super.dispose();
   }
+
+  bool get _here => identical(widget.notebook.current, widget.page);
 
   // A box that was encrypted or sealed meanwhile shows no earlier text.
   Future<void> _boxChanged() async {
@@ -74,7 +80,7 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
     _chosen = id;
     _text = null;
     _error = null;
-    final document = await widget.notebook.previousVersion(id);
+    final document = await widget.notebook.previousVersion(widget.boxId, id);
     if (!mounted || _chosen != id) return;
     setState(() {
       if (document == null) {
@@ -88,6 +94,7 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
   Future<void> _restore() async {
     setState(() => _busy = true);
     try {
+      if (!_here) throw const NotebookException('The box is no longer on this page.');
       await widget.notebook.restorePreviousVersion(widget.boxId, _chosen!);
       if (mounted) Navigator.of(context).pop();
     } on Object catch (e) {
@@ -111,7 +118,7 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
     final m = NotedMetrics.of(context);
     final type = NotedTypography.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final refusal = widget.notebook.restoreRefusal(widget.boxId);
+    final refusal = _here ? widget.notebook.restoreRefusal(widget.boxId) : 'The box is no longer on this page.';
     final note = _error ?? refusal;
     final text = _text;
     return AlertDialog(

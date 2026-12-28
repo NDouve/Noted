@@ -56,6 +56,8 @@ class _AiApprovalDialogState extends State<AiApprovalDialog> {
       title: Text(
         r.writerCodes != null
             ? 'Issue Writer codes to the steward?'
+            : r.replaceOthers
+            ? 'Allow replacing text you wrote?'
             : r.perWrite
             ? 'Allow this write?'
             : 'Allow this AI connection?',

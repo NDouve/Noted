@@ -45,11 +45,15 @@ void main() {
   final gates = <GateStore>[];
   final asked = <AiApprovalRequest>[];
   Future<bool> Function(AiApprovalRequest r) decide = (_) async => true;
+  var saveDelay = Duration.zero;
+  var timings = const AiLinkTimings();
 
   Notebook makeNotebook() => Notebook(
     GateStore(Directory('${data.path}/pages')..createSync()),
     buildModules(aiAccess: service),
-    saveDelay: Duration.zero,
+    saveDelay: saveDelay,
+    aiTimings: timings,
+    pickFolder: () async => '${root.path}/Elsewhere',
     storeFactory: (d) {
       final g = GateStore(d);
       gates.add(g);
@@ -95,6 +99,8 @@ void main() {
   }
 
   tearDown(() async {
+    saveDelay = Duration.zero;
+    timings = const AiLinkTimings();
     if (!booted) return;
     booted = false;
     await nb.flush();
@@ -251,7 +257,13 @@ void main() {
       await boot();
       final box = await note();
       unconfirm(p1, box);
-      refused(await replace(p1, box, rev: null), AiLinkCode.notApproved, p1, box);
+      // The revision is judged first: a denial is only what the user denied.
+      final missing = await replace(p1, box, rev: null);
+      refused(missing, AiLinkCode.badRequest, p1, box);
+      expect((missing as AiLinkError).message, stewardCorrectionNeedsRevisionText);
+      final stale = await replace(p1, box, rev: '0' * 16);
+      refused(stale, AiLinkCode.stale, p1, box);
+      expect((stale as AiLinkError).message, contains(revision(p1, box)));
       expect(asked, isEmpty, reason: 'no question for a call that has no current revision');
 
       decide = (_) async => false;
@@ -580,12 +592,12 @@ void main() {
       expect(jsonEncode(nb.current!.boxSettingsOf(box)), settings);
       final after = await nb.previousVersions(box);
       expect(after, hasLength(2), reason: "the steward's text was nowhere else");
-      expect(noteToMarkdown({'document': await nb.previousVersion(after.firstWhere((e) => e.by.isEmpty).id)}).trim(), newText);
+      expect(noteToMarkdown({'document': await nb.previousVersion(box, after.firstWhere((e) => e.by.isEmpty).id)}).trim(), newText);
       nb.current!.undo();
       await nb.flush();
       expect(textOf(inFile(p1, box)), newText);
       await nb.restorePreviousVersion(box, v.id);
-      expect(await nb.previousVersions(box), hasLength(2), reason: 'the text that was there is kept already');
+      expect(await nb.previousVersions(box), hasLength(3), reason: 'an older record of the same text may be gone tomorrow');
     });
 
     testWidgets('the dialog: list, text, Restore; and nothing once the box is encrypted', (tester) async {
@@ -694,7 +706,7 @@ void main() {
       await nb.restorePreviousVersion(box, v.id);
       expect(textOf(inFile(p1, box)), oldText);
       final own = (await nb.previousVersions(box)).firstWhere((e) => e.by.isEmpty);
-      expect(noteToMarkdown({'document': await nb.previousVersion(own.id)}).trim(), 'newer');
+      expect(noteToMarkdown({'document': await nb.previousVersion(box, own.id)}).trim(), 'newer');
     });
 
     test('the box changes while its text is being kept: nothing is restored', () async {
@@ -751,6 +763,307 @@ void main() {
       c.readOnly = false;
       expect(textOf(shown(box)), newText);
     });
+
+    test("a record of another page's box with the same id is not restored", () async {
+      await boot();
+      final box = await note();
+      expect((await replace(p1, box)).ok, isTrue);
+      final v = (await nb.previousVersions(box)).single;
+      final twin = shown(box);
+      final p2 = await nb.createPage(binderPath: nb.binderOfPage(p1)!);
+      await nb.open(p2);
+      nb.current!.insertBox(twin);
+      await nb.flush();
+      expect(textOf(inFile(p2, box)), newText);
+      await expectLater(nb.restorePreviousVersion(box, v.id), throwsA(isA<NotebookException>()));
+      expect(textOf(shown(box)), newText);
+    });
+  });
+
+  // The review of 2026-12-28.
+  group('a replace with a revision', () {
+    // A note the steward wrote; the text is its own.
+    Future<String> own(String text) async {
+      final r = await nb.handleAiLink(
+        AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: 'create_box', args: {'page_id': p1, 'type': 'note', 'content': text}),
+      );
+      expect(r, isA<AiLinkStewardDone>(), reason: r.encode());
+      await nb.flush();
+      return (r as AiLinkStewardDone).result['box']! as String;
+    }
+
+    void type(String box, String text) => nb.current!.replaceBoxData({
+      box: noteCodec().decode({...dataOf(shown(box)), 'document': documentOf(text)}, 1),
+    });
+
+    // Another computer's version of [box] in the page file, by [write].
+    void synced(String box, String text, {String? by}) {
+      final file = File(nb.pageFileForTest(p1)!);
+      final p = readPage(file.readAsStringSync());
+      final b = p.node(box)! as BoxRecord;
+      final codec = noteCodec();
+      final data = by == null
+          ? codec.decode({...dataOf(b), 'document': documentOf(text)}, 1)
+          : codec.stewardWrite(codec.decode(dataOf(b), 1), StewardWrite(content: text, mode: StewardWriteMode.replace, code: by));
+      file.writeAsStringSync(writePage(p.replaceNode(commitBox(b, codec, data))));
+    }
+
+    test('never answers with the revision of what is only on screen', () async {
+      saveDelay = const Duration(minutes: 5);
+      await boot();
+      final box = await own('alpha');
+      final alpha = revision(p1, box);
+      type(box, 'beta');
+      await nb.flush();
+      expect(textOf(inFile(p1, box)), 'beta');
+      nb.current!.undo();
+      expect(textOf(shown(box)), 'alpha');
+      for (final rev in [revision(p1, box), alpha, '0' * 16]) {
+        final r = await replace(p1, box, rev: rev);
+        expect((r as AiLinkError).code, AiLinkCode.stale, reason: r.message);
+        expect(r.message, isNot(contains(alpha)));
+        expect(textOf(shown(box)), 'alpha');
+      }
+      expect(textOf(inFile(p1, box)), 'beta');
+    });
+
+    for (final (name, by) in [('someone', false), ('the same steward elsewhere', true)]) {
+      test("the steward's own text, over a version $name wrote and Noted has not read yet: refused", () async {
+        await boot();
+        final box = await own('alpha');
+        final rev = revision(p1, box);
+        synced(box, 'beta', by: by ? codeId : null);
+        final r = await replace(p1, box, rev: rev);
+        expect(r, isA<AiLinkError>(), reason: r.encode());
+        if (by) expect((r as AiLinkError).code, AiLinkCode.stale);
+        await nb.flush();
+        expect(textOf(inFile(p1, box)), 'beta');
+        expect(textOf(shown(box)), 'beta');
+        expect(dataOf(inFile(p1, box)).toString(), isNot(contains('quokka')));
+        expect(inFile(p1, box).conflicts, isEmpty);
+      });
+    }
+
+    test("the steward's own text: replaced in the file at once, still its own, nothing kept", () async {
+      await boot();
+      final box = await own('alpha');
+      for (final open in [true, false]) {
+        if (!open) await nb.open(await nb.createPage(binderPath: nb.binderOfPage(p1)!));
+        final text = open ? 'beta' : 'gamma';
+        final r = await replace(p1, box, text: text);
+        expect(r, isA<AiLinkStewardDone>(), reason: r.encode());
+        expect((r as AiLinkStewardDone).result['revision'], revision(p1, box));
+        expect(r.result.containsKey('replaced_others'), isFalse);
+        expect(textOf(inFile(p1, box)), text);
+      }
+      expect(records(), isEmpty);
+      expect((await replace(p1, box, text: 'delta', rev: null)).ok, isTrue, reason: 'it is still its own');
+    });
+
+    test('where the right is off, the old answers', () async {
+      await boot();
+      final box = await note(on: false);
+      for (final rev in [null, '0' * 16, revision(p1, box)]) {
+        final r = await replace(p1, box, rev: rev);
+        refused(r, AiLinkCode.notPermitted, p1, box);
+        expect((r as AiLinkError).message, stewardReplaceChangedText);
+      }
+    });
+  });
+
+  group('what the call must say', () {
+    Future<AiLinkResponse> send(String box, Map<String, Object?> args) => nb.handleAiLink(
+      AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: 'edit_box', args: {'page_id': p1, 'box_id': box, 'mode': 'replace', ...args}),
+    );
+
+    test('a label with a revision, and a replace without content, are refused before anything is asked or changed', () async {
+      await boot();
+      final box = await note();
+      unconfirm(p1, box);
+      final rev = revision(p1, box);
+      final before = File(nb.pageFileForTest(p1)!).readAsBytesSync();
+      for (final (args, why) in [
+        ({'content': newText, 'expect_revision': rev, 'label': 'SOURCE'}, stewardLabelWithRevisionText),
+        ({'expect_revision': rev}, stewardReplaceNeedsContentText),
+        ({'content': 7, 'expect_revision': rev}, stewardReplaceNeedsContentText),
+        (<String, Object?>{}, stewardReplaceNeedsContentText),
+      ]) {
+        final r = await send(box, args);
+        refused(r, AiLinkCode.badRequest, p1, box);
+        expect((r as AiLinkError).message, why);
+      }
+      expect(asked, isEmpty);
+      expect(File(nb.pageFileForTest(p1)!).readAsBytesSync(), before);
+    });
+
+    test('an empty text empties the box', () async {
+      await boot();
+      final box = await note();
+      expect((await send(box, {'content': '', 'expect_revision': revision(p1, box)})).ok, isTrue);
+      expect(textOf(inFile(p1, box)), isEmpty);
+      expect(records(), hasLength(1));
+    });
+  });
+
+  group('a closed page with an edit waiting in recovery', () {
+    // [change] is made while page p1 can't be saved, and p1 is left with it.
+    Future<void> leaveUnsaved(Future<void> Function() change) async {
+      final p2 = await nb.createPage(binderPath: nb.binderOfPage(p1)!);
+      await nb.open(p1);
+      for (final g in gates) {
+        g.failReplace = const FileSystemException('disk full');
+      }
+      await change();
+      try {
+        await nb.flush();
+      } on Object {
+        // It stays in recovery.
+      }
+      await nb.open(p2);
+      expect(nb.currentId, p2);
+      for (final g in gates) {
+        g.failReplace = null;
+      }
+    }
+
+    test('a typed change: refused, and it lands', () async {
+      await boot();
+      final box = await note();
+      final rev = revision(p1, box);
+      await leaveUnsaved(() async {
+        nb.current!.replaceBoxData({
+          box: noteCodec().decode({...dataOf(shown(box)), 'document': documentOf('typed')}, 1),
+        });
+      });
+      expect(textOf(inFile(p1, box)), oldText, reason: 'the edit is in recovery alone');
+      refused(await replace(p1, box, rev: rev), AiLinkCode.busy, p1, box);
+      await nb.recoverNowForTest();
+      expect(textOf(inFile(p1, box)), 'typed');
+    });
+
+    test('a pending switch-off: refused, and it lands', () async {
+      await boot();
+      final box = await note();
+      final rev = revision(p1, box);
+      await leaveUnsaved(() async {
+        try {
+          await nb.setStewardReplacesOthers(box, codeId, false);
+        } on Object {
+          // Said to the user; it stays in recovery.
+        }
+      });
+      refused(await replace(p1, box, rev: rev), AiLinkCode.busy, p1, box);
+      await nb.recoverNowForTest();
+      expect(BoxSettings.read(dataOf(inFile(p1, box))['settings'])!.replacesOthers(StewardRef.forCode(codeId)), isFalse);
+    });
+  });
+
+  group('what is kept goes when the box is sealed elsewhere', () {
+    void sealInFile(String box) {
+      final file = File(nb.pageFileForTest(p1)!);
+      final p = readPage(file.readAsStringSync());
+      final b = p.node(box)! as BoxRecord;
+      file.writeAsStringSync(writePage(p.replaceNode(b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward')))));
+    }
+
+    test('the open page takes the version, with nothing to save', () async {
+      await boot();
+      final box = await note();
+      expect((await replace(p1, box)).ok, isTrue);
+      await nb.flush();
+      sealInFile(box);
+      await nb.checkFile(nb.pageFileForTest(p1)!);
+      expect(shown(box).isSealed, isTrue);
+      await realIoUntil(() => records().isEmpty, 'the kept text to be deleted');
+      expect(records(), isEmpty);
+    });
+
+    test('the page is opened', () async {
+      await boot();
+      final box = await note();
+      expect((await replace(p1, box)).ok, isTrue);
+      await nb.open(await nb.createPage(binderPath: nb.binderOfPage(p1)!));
+      sealInFile(box);
+      await nb.open(p1);
+      expect(shown(box).isSealed, isTrue);
+      await realIoUntil(() => records().isEmpty, 'the kept text to be deleted');
+      expect(records(), isEmpty);
+    });
+
+    test('too old: deleted at the start and once a day, with no page read', () async {
+      await boot();
+      final box = await note();
+      expect((await replace(p1, box)).ok, isTrue);
+      await nb.flush();
+      nb.dispose();
+      final daily = <void Function()>[];
+      final zone = Zone.current.fork(
+        specification: ZoneSpecification(
+          createPeriodicTimer: (self, parent, z, period, f) {
+            if (period != const Duration(days: 1)) return parent.createPeriodicTimer(z, period, f);
+            final t = parent.createPeriodicTimer(z, period, f);
+            daily.add(() => f(t));
+            return t;
+          },
+        ),
+      );
+      zone.run(() => nb = makeNotebook());
+      wire();
+      await zone.run(() => nb.load());
+      expect(records(), hasLength(1));
+      now = now.add(const Duration(days: 31));
+      expect(daily, hasLength(1));
+      daily.single();
+      await realIoUntil(() => records().isEmpty, 'the old text to be deleted');
+      expect(records(), isEmpty);
+
+      final late = File('${kept.path}/00000000000000a1.json');
+      late.writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'binderId': 'b',
+          'pageId': 'p',
+          'boxId': 'x',
+          'at': DateTime.utc(2020).toIso8601String(),
+          'beforeRevision': '0' * 16,
+          'afterRevision': '1' * 16,
+          'document': documentOf('old'),
+        }),
+      );
+      nb.dispose();
+      nb = makeNotebook();
+      wire();
+      await nb.load();
+      await realIoUntil(() => !late.existsSync(), 'the old text to be deleted at the start');
+      expect(late.existsSync(), isFalse);
+    });
+  });
+
+  test('a question nobody answered is logged by its right and the box, never its text', () async {
+    timings = const AiLinkTimings(approval: Duration(milliseconds: 200));
+    await boot();
+    final box = await note();
+    unconfirm(p1, box);
+    decide = (_) => Completer<bool>().future;
+    refused(await replace(p1, box), AiLinkCode.timeout, p1, box);
+    final missed = service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
+    expect(missed, hasLength(1));
+    expect(missed.single.extra['asked'], allOf(contains('replace text you wrote'), contains(box)));
+    for (final f in data.listSync(recursive: true).whereType<File>()) {
+      expect(latin1.decode(f.readAsBytesSync()), isNot(contains('zinnia')), reason: f.path);
+    }
+  });
+
+  test('Save a copy elsewhere: the copy has no right to replace, and the page keeps its own', () async {
+    await boot();
+    final box = await note();
+    final before = File(nb.pageFileForTest(p1)!).readAsBytesSync();
+    await nb.saveCopyElsewhere();
+    final copy = Directory('${root.path}/Elsewhere').listSync().whereType<File>().firstWhere((f) => f.path.endsWith('.canvas'));
+    final b = readPage(copy.readAsStringSync()).node(box)! as BoxRecord;
+    expect(textOf(b), oldText);
+    expect(copy.readAsStringSync(), isNot(contains('replaceOthers')));
+    expect(File(nb.pageFileForTest(p1)!).readAsBytesSync(), before);
   });
 }
 

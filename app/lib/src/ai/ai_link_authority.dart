@@ -114,7 +114,10 @@ class AiApprovalRequest {
     final box = autoCommitName;
     if (box != null) {
       final scope = autoCommitLevel == StewardLevel.organize ? 'add to, update, restructure, move and resize' : 'add to and update';
-      final what = replaceOthers ? '$label may replace text you wrote in "$box", set on another computer.' : '$label may $scope "$box", set on another computer.';
+      final where = box.isEmpty ? 'a box that is empty now' : '"$box"';
+      final what = replaceOthers
+          ? '$label may replace text you wrote in $where, set on another computer. The old text is kept for 30 days, under Previous versions in the box\'s menu.'
+          : '$label may $scope "$box", set on another computer.';
       return closedApp ? '$what It asked while Noted was closed. Allow here?' : '$what Allow here?';
     }
     final binder = stewardBinder;
@@ -454,7 +457,7 @@ abstract interface class AiLinkHost {
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
-    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level, {bool replaceOthers})? confirmAutoCommit,
+    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level, {String? replaceIn})? confirmAutoCommit,
     AiWriterCodePlan? writerCode,
     AiLinkRequest? request,
   });
@@ -992,7 +995,7 @@ class AiLinkAuthority {
         h,
         recheck: recheck,
         request: req,
-        confirmAutoCommit: (name, level, {replaceOthers = false}) => _askAutoCommit(_appName(req), code, name, level, deadline, replaceOthers: replaceOthers),
+        confirmAutoCommit: (name, level, {replaceIn}) => _askAutoCommit(_appName(req), code, name, level, deadline, replaceIn: replaceIn),
       ),
     );
   }
@@ -1424,8 +1427,9 @@ class AiLinkAuthority {
   // Asks whether the steward of [code] may add to the note box named [name],
   // whose auto-commit was set on another computer (B8). [AiConfirmAnswer.missed]:
   // a displayed question nobody answered; [AiConfirmAnswer.unshown]: no room or time
-  // to ask (busy, not a refusal).
-  Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {bool closedApp = false, bool replaceOthers = false}) async {
+  // to ask (busy, not a refusal). With [replaceIn], the box's id, it asks about
+  // the right to replace the user's text there.
+  Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {bool closedApp = false, String? replaceIn}) async {
     if (!_canWait(code.id)) return AiConfirmAnswer.unshown;
     _enter(code.id);
     try {
@@ -1440,7 +1444,7 @@ class AiLinkAuthority {
         target: code.target,
         autoCommitName: name,
         autoCommitLevel: level,
-        replaceOthers: replaceOthers,
+        replaceIn: replaceIn,
       );
       return switch (answer) {
         _Answer.allowed => AiConfirmAnswer.allowed,
@@ -1921,7 +1925,7 @@ class AiLinkAuthority {
     String? stewardBinder,
     String? autoCommitName,
     StewardLevel autoCommitLevel = StewardLevel.write,
-    bool replaceOthers = false,
+    String? replaceIn,
     List<AiWriterCodeRow>? writerCodes,
     Future<void>? cut,
     DateTime? cutoffAt,
@@ -1946,7 +1950,7 @@ class AiLinkAuthority {
         stewardBinder: stewardBinder,
         autoCommitName: autoCommitName,
         autoCommitLevel: autoCommitLevel,
-        replaceOthers: replaceOthers,
+        replaceOthers: replaceIn != null,
         writerCodes: writerCodes,
         cut: cut,
         cutoffAt: cutoffAt,
@@ -1968,6 +1972,7 @@ class AiLinkAuthority {
             reachName: info.reachName,
             stewardBinder: stewardBinder,
             autoCommitName: autoCommitName,
+            replaceIn: replaceIn,
             writerCodes: writerCodes,
           ),
         );
@@ -2242,11 +2247,15 @@ class AiLinkAuthority {
     String? reachName,
     String? stewardBinder,
     String? autoCommitName,
+    String? replaceIn,
     List<AiWriterCodeRow>? writerCodes,
   }) {
     final String text;
     if (writerCodes != null) {
       text = 'Writer codes for ${writerCodes.length == 1 ? 'one box' : '${writerCodes.length} boxes'}';
+    } else if (replaceIn != null) {
+      // The box by its id: its first line is the text the right is about.
+      text = 'may replace text you wrote in box $replaceIn';
     } else if (autoCommitName != null) {
       text = 'confirm settings for ${_cleanField(autoCommitName)}';
     } else if (stewardBinder != null) {
