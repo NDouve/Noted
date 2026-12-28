@@ -271,6 +271,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     description:
         'Finds pages whose title or text holds every word (put a phrase in '
         'quotes). Only whole words match, ignoring case and accents (tile does not find tiles), so try other forms of a word too. '
+        '${NotedTools.searchLimitText} '
         'Returns JSON with page ids and a snippet of each match, and '
         'in a code, text file, sheet, plan or map box where it is (a sheet\'s cell or '
         'row can be given to read_box as range). A line in matches that says something was not searched is not a match. It looks only at the pages you can read: the Open ones, and with a page '

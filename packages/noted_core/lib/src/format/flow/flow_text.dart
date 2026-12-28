@@ -4,11 +4,14 @@
 
 import 'dart:convert';
 
+import '../link_filter.dart';
 import 'flow_data.dart';
 import 'flow_proposals.dart';
 import 'flow_rollup.dart';
 import 'flow_tracker.dart';
 import 'flow_tree.dart';
+
+export '../link_filter.dart' show filterMarkdownLinks;
 
 /// Whether the depends link from [a] to [b] is violated: with
 /// `x = a.end ?? a.start` and `y = b.start ?? b.end`, no check when either is
@@ -239,7 +242,6 @@ String flowSnapshot(FlowData data) {
 /// an Auto box; a steward sends no positions to it.
 String flowLayoutLine(FlowData data) => 'Layout: ${data.layoutMode.value} · direction: ${data.direction.value}';
 
-final RegExp _mdLink =RegExp(r'\[([^\]\n]*)\]\(([^)\s]+)\)');
 final RegExp _bareNoted = RegExp(r'noted:[^\s)\]]+');
 final RegExp _bareNotedAnyCase = RegExp(r'noted:[^\s)\]]+', caseSensitive: false);
 
@@ -249,11 +251,8 @@ final RegExp _bareNotedAnyCase = RegExp(r'noted:[^\s)\]]+', caseSensitive: false
 /// [linkTarget] keeps every link.
 String _filterLinks(String text, String? Function(String href)? linkTarget, bool anyCase) {
   if (linkTarget == null) return text;
-  final kept = text.replaceAllMapped(_mdLink, (m) {
-    final href = linkTarget(m.group(2)!);
-    return href == null ? m.group(1)! : '[${m.group(1)}]($href)';
-  });
-  return kept.replaceAllMapped(anyCase ? _bareNotedAnyCase : _bareNoted, (m) => linkTarget(m.group(0)!) ?? '');
+  return filterMarkdownLinks(text, linkTarget)
+      .replaceAllMapped(anyCase ? _bareNotedAnyCase : _bareNoted, (m) => linkTarget(m.group(0)!) ?? '');
 }
 
 /// What an AI reads of a flow box: the snapshot, then the canonical data in a
