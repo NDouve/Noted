@@ -139,6 +139,26 @@ void main() {
     });
   });
 
+  test('a page keeps its file while a scan reads the folder', () async {
+    final page = NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));
+    File('${dir.path}/Named.canvas').writeAsStringSync(writePage(page));
+    final store = PageStore(dir);
+    await store.scan();
+    expect(store.pathFor('p1'), endsWith('Named.canvas'), reason: 'set-up');
+    final during = <String>[];
+    await store.scan(stamps: true, afterFileRead: (_) => during.add(store.pathFor('p1')));
+    expect(during.single, endsWith('Named.canvas'));
+  });
+
+  test('a file adopted while a scan reads the folder, which did not list it, is the one kept', () async {
+    File('${dir.path}/other.canvas')
+        .writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: 'p2', title: 'Two', order: 0))));
+    final store = PageStore(dir);
+    final late = '${dir.path}/Late.canvas';
+    await store.scan(stamps: true, afterFileRead: (_) => store.adopt('p1', late));
+    expect(store.pathFor('p1'), late);
+  });
+
   test('unadopt forgets the choice', () async {
     final page = NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));
     final text = writePage(page);

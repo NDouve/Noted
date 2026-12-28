@@ -152,8 +152,8 @@ class PageStore {
         stillAllowed: stillAllowed,
       );
     }
-    _paths.clear();
     _released = const {};
+    final adoptedBefore = Map.of(_adopted);
     final entries = <PageEntry>[];
     final read = <String, (String, NotedPage)>{}; // by file name
     final stamped = <String, FileStamp>{}; // by path
@@ -211,6 +211,10 @@ class PageStore {
         entries.add(UnreadablePage(f.path, e.message));
       }
     }
+    // Only now, with nothing awaited from here on: while the folder is read,
+    // [pathFor] still gives the file each page has (an open does not wait for a
+    // scan), and never `<id>.canvas` in its place, which may be another file.
+    _paths.clear();
     // Files chosen with [adopt] are listed first, so they are the ones kept.
     bool chosen(MapEntry<String, (String, NotedPage)> e) {
       final a = _adopted[e.value.$2.id];
@@ -304,6 +308,10 @@ class PageStore {
       }
       _paths[page.id] = path;
       entries.add(ReadablePage(path, page.meta, conflicted: hasConflicts(page), stamp: stamped[path]));
+    }
+    // A file chosen while the folder was read may not have been listed yet.
+    for (final a in _adopted.entries) {
+      if (adoptedBefore[a.key] != a.value) _paths.putIfAbsent(a.key, () => a.value);
     }
     return entries;
   }

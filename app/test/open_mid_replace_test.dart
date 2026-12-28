@@ -14,7 +14,10 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/held_reads.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/user_move.dart';
 
 void main() {
@@ -117,7 +120,7 @@ void main() {
   });
 
   test('gone for good: a friendly NotebookException, no raw text, nothing written', () async {
-    File(target).deleteSync();
+    await userDelete(File(target));
     final before = listing();
     Object? error;
     try {
@@ -138,7 +141,7 @@ void main() {
   });
 
   test('bounded: a stale verified leftover and no target end within the cap, writing nothing', () async {
-    File(target).renameSync(aside(verifiedSuffix));
+    await userMove(File(target), aside(verifiedSuffix));
     final before = listing();
     final clock = Stopwatch()..start();
     await expectLater(nb.open(a), throwsA(isA<NotebookException>()));
@@ -162,11 +165,12 @@ void main() {
         error = e;
       }
       pages.createSync();
-      gone.listSync().forEach(
-        (e) => e.renameSync(
+      for (final e in gone.listSync()) {
+        await userMove(
+          e,
           '${pages.path}/${e.uri.pathSegments.where((s) => s.isNotEmpty).last}',
-        ),
-      );
+        );
+      }
       expect(clock.elapsed, lessThan(const Duration(seconds: 7)));
       expect(error, isA<NotebookException>());
       expect(
@@ -319,6 +323,50 @@ void main() {
     expect(nb.current, isNotNull, reason: 'another page is shown, not the spinner');
   });
 
+  // While a folder is read again (a slow disk, many pages), a page is opened from the
+  // file it has, whatever that is called.
+  for (final beside in [false, true]) {
+    test('opened while its folder is scanned, its file ${beside ? 'beside another one of its id' : 'has another name'}: that file is opened and saved', () async {
+      final named = '${pages.path}/Named.canvas';
+      await userMove(File(target), named);
+      await nb.checkFile(target);
+      await nb.checkFile(named);
+      expect(nb.registeredPathForTest(a), isPath(named), reason: 'set-up');
+      final other = File(target);
+      if (beside) other.writeAsStringSync(File(named).readAsStringSync().replaceAll('Untitled page', 'Another'));
+      final hold = HeldReads.install().hold('${pages.path}/$b.canvas');
+      final scan = nb.scanLocationForTest('');
+      await realIoUntil(() => hold.asked, 'the scan to read');
+      await nb.open(a);
+      hold.end();
+      await scan;
+      expect(nb.currentId, a);
+      expect(nb.current!.page.meta.title, isNot('Another'), reason: 'the text of the page\'s own file');
+      nb.current!.updateMeta(nb.current!.page.meta.withTitle('Edited'));
+      await nb.flush();
+      expect(File(named).readAsStringSync(), contains('Edited'));
+      if (beside) expect(other.readAsStringSync(), allOf(contains('Another'), isNot(contains('Edited'))));
+    });
+  }
+
+  test('opened while the check that found its file under another name still scans: that file is opened', () async {
+    final named = '${pages.path}/Named.canvas';
+    await userMove(File(target), named);
+    await nb.checkFile(target);
+    final hold = HeldReads.install().hold('${pages.path}/$b.canvas');
+    final check = nb.checkFile(named);
+    await realIoUntil(() => hold.asked, 'the scan to read');
+    expect(nb.registeredPathForTest(a), isPath(named), reason: 'set-up');
+    await nb.open(a);
+    hold.end();
+    await check;
+    expect(nb.currentId, a);
+    nb.current!.updateMeta(nb.current!.page.meta.withTitle('Edited'));
+    await nb.flush();
+    expect(File(named).readAsStringSync(), contains('Edited'));
+    expect(File(target).existsSync(), isFalse);
+  });
+
   test('a duplicate adopted inside the gap: the original is never installed bound to it', () async {
     final text = File(target).readAsStringSync();
     final dup = '${pages.path}/dup-copy.canvas';
@@ -330,7 +378,9 @@ void main() {
     nb.syncHook = (point, path) async {
       if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
     };
-    final openA = nb.open(a);
+    // It may be refused before the checks below are over.
+    Object? error;
+    final openA = nb.open(a).then<void>((_) {}, onError: (Object e) => error = e);
     await fired.future.timeout(const Duration(seconds: 5));
     await nb.checkFileInChainForTest(target);
     await nb.checkFolders();
@@ -338,12 +388,7 @@ void main() {
     await nb.checkFolders();
     await nb.checkFile(dup);
     File(target).writeAsStringSync(text); // the original returns
-    Object? error;
-    try {
-      await openA;
-    } on Object catch (e) {
-      error = e;
-    }
+    await openA;
     expect(error, isA<NotebookException>());
     expect(
       (error! as NotebookException).message,
@@ -356,7 +401,7 @@ void main() {
   });
 
   test('a failed open falls back to another page, not the spinner', () async {
-    File(target).deleteSync();
+    await userDelete(File(target));
     await expectLater(nb.open(a), throwsA(isA<NotebookException>()));
     expect(nb.current, isNotNull);
     expect(nb.currentId, isNot(a));
@@ -367,10 +412,10 @@ void main() {
     final d = await nb.createPage();
     await nb.open(c);
     await nb.flush();
-    File(target).deleteSync();
-    File(target.replaceFirst('$a.canvas', '$b.canvas')).deleteSync();
+    await userDelete(File(target));
+    await userDelete(File(target.replaceFirst('$a.canvas', '$b.canvas')));
     // The page left is gone too, so it isn't shown again.
-    File(target.replaceFirst('$a.canvas', '$c.canvas')).deleteSync();
+    await userDelete(File(target.replaceFirst('$a.canvas', '$c.canvas')));
     await expectLater(nb.open(a), throwsA(isA<NotebookException>()));
     expect(nb.currentId, d);
   });
@@ -381,9 +426,9 @@ void main() {
     await nb.open(c);
     await nb.flush();
     final bFile = target.replaceFirst('$a.canvas', '$b.canvas');
-    File(target).deleteSync();
-    File(bFile).deleteSync();
-    File(target.replaceFirst('$a.canvas', '$c.canvas')).deleteSync();
+    await userDelete(File(target));
+    await userDelete(File(bFile));
+    await userDelete(File(target.replaceFirst('$a.canvas', '$c.canvas')));
     Future<void>? newer;
     nb.syncHook = (point, path) async {
       if (point == 'open-absent-retry' && path == bFile && newer == null) {

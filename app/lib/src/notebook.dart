@@ -28343,7 +28343,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       // Make the store find files whose names aren't the page id.
       // (Never when the folder is gone: a scan would create it.)
-      if (_key(st.pathFor(id)) != key && await st.directory.exists()) await _scan(st, sweep: _sweepOff == 0 && _mayTouch(st.directory.path));
+      if (_key(st.pathFor(id)) != key && await st.directory.exists()) {
+        // An open does not wait for the scan: the store has the file from now on, not
+        // as a choice (the scan ranks it as registered).
+        if (st.adoptionOf(id) == null) {
+          st.adopt(id, path);
+          st.unadopt(id);
+        }
+        await _scan(st, sweep: _sweepOff == 0 && _mayTouch(st.directory.path));
+      }
       if (_disposed) return;
     }
     _setConflict(id, hasConflicts(page));
