@@ -227,9 +227,6 @@ final class SheetSearchRow {
 
   /// Its filled cells, from left to right.
   final List<SheetSearchCell> cells;
-
-  /// The texts of all its cells, a line each.
-  late final String text = [for (final cell in cells) cell.text].join('\n');
 }
 
 final class SheetSearchCell {
