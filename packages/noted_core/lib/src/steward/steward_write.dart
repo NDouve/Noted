@@ -314,10 +314,13 @@ String? stewardEditRefusal(
   final why = stewardLevelRefusal(StewardLevel.write, levels.stored, levels.confirmed, what);
   if (why != null) return why;
   if (mode == StewardWriteMode.replace && BoxSettings.read(raw)?.stewardText != stewardDocumentHash(data['document'])) {
-    return 'The box was changed in Noted since this steward wrote it, so it can only be appended to.';
+    return stewardReplaceChangedText;
   }
   return null;
 }
+
+/// The refusal of a replace over text that isn't the steward's own last write.
+const String stewardReplaceChangedText = 'The box was changed in Noted since this steward wrote it, so it can only be appended to.';
 
 /// Whether the data [json] of a box of [typeId] reads the way the box's module
 /// reads it (its codec's `decode` does not throw), for the types the closed

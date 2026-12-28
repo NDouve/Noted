@@ -134,6 +134,11 @@ final class AiAccessDoc {
   StewardLevel confirmedStewardLevel(StewardRef steward, {required String binderId, required String page, required String box}) =>
       _view.confirmedStewardLevel(steward, binderId: binderId, page: page, box: box);
 
+  /// Whether replacing others' text in that box is confirmed here for the
+  /// steward ([stewardReplaceConfirmedOf]).
+  bool confirmedStewardReplace(StewardRef steward, {required String binderId, required String page, required String box}) =>
+      _view.confirmedStewardReplace(steward, binderId: binderId, page: page, box: box);
+
   /// Changes this machine's row for the code [id]: an older build's entry in
   /// place (only its local fields should change), or a local-only row
   /// (`"local": true`, no hash, which older builds skip), added when there is
@@ -496,6 +501,26 @@ final class AiAccessStore {
     required String box,
     required StewardLevel level,
   }) => update((d) => _putStewardLevel(d, binder, steward, page, box, level));
+
+  /// Records whether replacing others' text in box [box] on page [page] is
+  /// confirmed on this machine for the steward [steward] of binder [binder]
+  /// (`stewardReplaceConfirmed`): switched [on] in this app, or allowed when
+  /// asked after it was switched on elsewhere. Off removes the row, so another
+  /// computer switching it on again is asked about.
+  void confirmStewardReplaceFor({
+    required String binder,
+    required String steward,
+    required String page,
+    required String box,
+    required bool on,
+  }) => update((d) {
+    d._json['stewardReplaceConfirmed'] = <Object?>[
+      if (d._json['stewardReplaceConfirmed'] is List)
+        for (final e in d._json['stewardReplaceConfirmed']! as List)
+          if (!(e is Map && e['binder'] == binder && e['steward'] == steward && e['page'] == page && e['box'] == box)) e,
+      if (on) {'binder': binder, 'steward': steward, 'page': page, 'box': box},
+    ];
+  });
 
   /// Replace (task 4b): in one write, approves the new code [newCode] of the
   /// steward [steward] on this machine (as [approveSteward]), copies the

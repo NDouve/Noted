@@ -27,7 +27,8 @@ import 'ai_code_format.dart';
 //            "writerPermission":"append|edit|full",
 //            "askBeforeWrite":true, "closedWrites":true}?,
 //  "steward":{"access":{"<code id>":"read|write|organize"},
-//             "autoCommit":["<code id>"] (legacy: write), "text":"<sha256>"}?}
+//             "autoCommit":["<code id>"] (legacy: write), "text":"<sha256>",
+//             "replaceOthers":{"<steward id>":true}?}?}
 // ```
 //
 // Pure Dart with no file access: the app, the box codecs and the MCP server
@@ -39,6 +40,10 @@ const String boxSettingsKey = 'settings';
 
 /// The version of the settings object this build reads and writes.
 const int boxSettingsVersion = 1;
+
+/// The key in `settings.steward` of the stewards that may replace text they
+/// didn't write ([BoxSettings.replacesOthers]).
+const String stewardReplaceOthersKey = 'replaceOthers';
 
 /// Whether [settings] is a settings object this build reads: a JSON object
 /// whose `v` is [boxSettingsVersion]. Anything else (absent, another shape, an
@@ -395,6 +400,16 @@ final class BoxSettings {
     return s.keys.any(access.containsKey);
   }
 
+  /// Whether the user allowed the steward [s] to replace text it didn't write
+  /// in this box (`steward.replaceOthers`): exactly `true` under its id (a code
+  /// without a steward: under the code). It adds to the box's level, it never
+  /// stands in for one.
+  bool replacesOthers(StewardRef s) {
+    final on = _map(_steward[stewardReplaceOthersKey]);
+    if (s.id.isNotEmpty) return on[s.id] == true;
+    return s.held.any((c) => on[c] == true);
+  }
+
   /// The SHA-256 of the box's document as its owning code last wrote it.
   String? get stewardText {
     final t = _steward['text'];
@@ -543,6 +558,29 @@ Map<String, Object?> boxSettingsWithStewardLevelFor(Object? settings, StewardRef
       }
     });
 
+/// [settings] (absent or of a known version) with the right of the steward [s]
+/// to replace text it didn't write switched [on] or off
+/// ([BoxSettings.replacesOthers]). Off removes every entry of the steward.
+/// Only the user's own switch in Noted calls it. Throws a [StateError] for an
+/// unknown version, and for a steward without an id or a code.
+Map<String, Object?> boxSettingsWithReplaceOthers(Object? settings, StewardRef s, {required bool on}) =>
+    boxSettingsWith(settings, (m) {
+      final st = _map(m['steward']);
+      final map = _map(st[stewardReplaceOthersKey]);
+      s.keys.forEach(map.remove);
+      if (on) map[s.id.isNotEmpty ? s.id : s.held.first] = true;
+      if (map.isEmpty) {
+        st.remove(stewardReplaceOthersKey);
+      } else {
+        st[stewardReplaceOthersKey] = map;
+      }
+      if (st.isEmpty) {
+        m.remove('steward');
+      } else {
+        m['steward'] = st;
+      }
+    });
+
 /// [settings] with the owner set to the steward [s] made of the code [code]
 /// (task 4b, reassign): `{"kind":"steward","steward":"<id>","code":"<code>"}`,
 /// and Organize written by [boxSettingsWithStewardLevelFor]. The explicit level
@@ -591,8 +629,8 @@ Map<String, Object?> boxSettingsSetAccess(Object? settings, String key, Object? 
     });
 
 /// The settings a copy of a box keeps (keep-both, a template, a future box
-/// copy and paste): no codes, no owner, no auto-commit, no steward text; the
-/// tombstones and the scalars stay. A settings object this build doesn't read
+/// copy and paste): no codes, no owner, no auto-commit, no steward text, no
+/// right to replace others' text; the tombstones and the scalars stay. A settings object this build doesn't read
 /// is dropped (the copy loses grants, the safe direction). Null: none.
 Object? boxSettingsForCopy(Object? settings) {
   if (settings == null || !isKnownBoxSettings(settings)) return null;
@@ -602,7 +640,8 @@ Object? boxSettingsForCopy(Object? settings) {
     final st = _map(s['steward'])
       ..remove('autoCommit')
       ..remove('access')
-      ..remove('text');
+      ..remove('text')
+      ..remove(stewardReplaceOthersKey);
     if (st.isEmpty) {
       s.remove('steward');
     } else {
@@ -1042,6 +1081,8 @@ typedef BoxSettingsMerge = ({bool ok, Object? value});
 ///   side that changed it wins, the more restrictive when both did;
 /// - `steward.text` takes the side that changed it, and is removed when both
 ///   changed it (so a replace is refused);
+/// - each entry of `steward.replaceOthers` takes the side that switched it, and
+///   is off when both did ([_mergeReplaceOthers]);
 /// - other keys take the side that changed them; a tie is broken the same way
 ///   on every machine.
 ///
@@ -1168,8 +1209,35 @@ Map<String, Object?> _mergeSteward(Map<String, Object?> b, Map<String, Object?> 
   final out = <String, Object?>{};
   _mergeLevels(out, b, m, t, true, owners);
   _put(out, 'text', _three(_get(b, 'text'), _get(m, 'text'), _get(t, 'text'), (_, _) => _absent));
-  _others(out, b, m, t, const {'autoCommit', 'access', 'text'});
+  _mergeReplaceOthers(out, _map(b[stewardReplaceOthersKey]), m, t);
+  _others(out, b, m, t, const {'autoCommit', 'access', 'text', stewardReplaceOthersKey});
   return out;
+}
+
+// `steward.replaceOthers` of the merged object, per steward: on only as `true`.
+// Against the common version [b] the side that switched it wins; without one
+// (null, the user settles a conflict) it is on only where both sides have it on.
+// A value this build doesn't know is off and stays off: it is dropped where the
+// sides differ, and stays where they don't.
+void _mergeReplaceOthers(Map<String, Object?> out, Map<String, Object?>? b, Map<String, Object?> mine, Map<String, Object?> theirs) {
+  if (_eq(_get(mine, stewardReplaceOthersKey), _get(theirs, stewardReplaceOthersKey))) {
+    _put(out, stewardReplaceOthersKey, _get(mine, stewardReplaceOthersKey));
+    return;
+  }
+  final m = _map(mine[stewardReplaceOthersKey]), t = _map(theirs[stewardReplaceOthersKey]);
+  final merged = <String, Object?>{};
+  for (final k in ({...m.keys, ...t.keys}.toList()..sort())) {
+    if (_eq(_get(m, k), _get(t, k))) {
+      merged[k] = m[k];
+      continue;
+    }
+    final mineOn = m[k] == true, theirsOn = t[k] == true;
+    final on = b == null
+        ? mineOn && theirsOn
+        : _three(b[k] == true, mineOn, theirsOn, (_, _) => false) == true;
+    if (on) merged[k] = true;
+  }
+  if (merged.isNotEmpty) out[stewardReplaceOthersKey] = merged;
 }
 
 // What one version of a box gives the steward of [code] (the same rule as
@@ -1406,8 +1474,9 @@ BoxSettingsMerge mergeBoxSettingsTwoWay(Object? mine, Object? theirs) {
     final s = <String, Object?>{};
     _mergeLevels(s, const {}, ms, ts, false, (b: const <String>{}, m: _ownerKeysOf(m['owner']), t: _ownerKeysOf(t['owner']), merged: _ownerKeysOf(out['owner'])));
     _put(s, 'text', pick(_get(ms, 'text'), _get(ts, 'text'), (_, _) => _absent));
+    _mergeReplaceOthers(s, null, ms, ts);
     for (final k in ({...ms.keys, ...ts.keys}.toList()..sort())) {
-      if (k == 'autoCommit' || k == 'access' || k == 'text') continue;
+      if (k == 'autoCommit' || k == 'access' || k == 'text' || k == stewardReplaceOthersKey) continue;
       _put(s, k, pick(_get(ms, k), _get(ts, k), _lower));
     }
     if (s.isNotEmpty) out['steward'] = s;

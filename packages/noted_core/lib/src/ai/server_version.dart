@@ -5,4 +5,4 @@
 /// The version of the AI server (`packages/noted_mcp`) this Noted goes with: what
 /// the server reports, and the only one the app offers. A test holds it to the
 /// server's pubspec.
-const String notedServerVersion = '0.17.0';
+const String notedServerVersion = '0.18.0';
