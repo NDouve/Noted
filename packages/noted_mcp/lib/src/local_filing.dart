@@ -62,6 +62,13 @@ final class LocalFiling {
   /// Test hook: called after each receipt is on the disk, with its state.
   void Function(AiEntryState state)? afterReceipt;
 
+  /// Test hook: called with every answer made, before what it was made from is
+  /// looked at for the last time.
+  Future<void> Function()? beforeAnswer;
+
+  /// Test seam: the identity of a folder that also holds a chosen binder.
+  String? Function(String path) identityOf = folderIdentity;
+
   static const String logBusy = 'Noted or another AI app is using this computer\'s access log. Call again with the same entry_id.';
   static const String logFull = 'This server can\'t write its access log, so it files nothing. Call again later with the same entry_id.';
   static const String receiptUnread =
@@ -80,20 +87,34 @@ final class LocalFiling {
   /// project phrase [phrase]. Never throws.
   Future<InboxAnswer> file(Map<String, Object?> args, {required String label, String? phrase}) async {
     final entryId = args['entry_id']! as String;
+    _Found? found;
+    try {
+      // The slow part, before anyone has to wait for the log.
+      found = await _find(args['binder'] as String?, phrase);
+    } on Object {
+      // Looked for again below.
+    }
     final writer = ClosedWriter(dataDir: _toolbox.dataDir, folders: const []);
     final hold = await writer.holdLog(within: lockWait);
     if (hold == null) return (status: await _unheld(entryId), data: logBusy);
     try {
-      return await _held(hold, args, entryId, label, phrase);
+      final _Held held;
+      try {
+        held = await _held(hold, found, args, entryId, label, phrase);
+      } finally {
+        try {
+          await hold.release();
+        } on FileSystemException {
+          // The answer stands.
+        }
+      }
+      await beforeAnswer?.call();
+      // What became of an entry stays true. Any other answer tells of a binder.
+      final fate = {InboxOutcome.filed, InboxOutcome.alreadyFiled, InboxOutcome.unknown}.any((o) => o.wire == held.answer.status);
+      return fate || _stands(held.basis) ? held.answer : (status: held.unsent, data: InboxFiler.withdrawn);
     } on Object {
       // It may have been written.
       return (status: InboxOutcome.unknown.wire, data: lost);
-    } finally {
-      try {
-        await hold.release();
-      } on FileSystemException {
-        // The answer stands.
-      }
     }
   }
 
@@ -117,7 +138,11 @@ final class LocalFiling {
     }
   }
 
-  Future<InboxAnswer> _held(LogHold hold, Map<String, Object?> args, String entryId, String label, String? phrase) async {
+  // How often a call is looked at anew while what it may do keeps changing.
+  static const int _looks = 3;
+
+  // The filing itself, under the hold: [found] was found before it.
+  Future<_Held> _held(LogHold hold, _Found? found, Map<String, Object?> args, String entryId, String label, String? phrase) async {
     bool log(String result, String binder) => writeLine(
       hold,
       AiMcpLogEntry(
@@ -128,33 +153,41 @@ final class LocalFiling {
         result: result,
       ).encode(),
     );
+    var to = found ?? await _find(args['binder'] as String?, phrase);
+    for (var i = 0; i < _looks && !_stands(to.basis); i++) {
+      to = await _find(args['binder'] as String?, phrase);
+    }
     final _Receipts receipts;
     try {
       receipts = _Receipts.parse(hold.read(), _now());
     } on FileSystemException {
-      return (status: InboxOutcome.unknown.wire, data: logBusy);
+      final status = InboxOutcome.unknown.wire;
+      return (answer: (status: status, data: logBusy), unsent: status, basis: to.basis);
     }
-    InboxAnswer unsent(String why) =>
-        (status: (receipts.mayHold(entryId) ? InboxOutcome.unknown : InboxOutcome.notFiled).wire, data: why);
+    String unsent() => (receipts.mayHold(entryId) ? InboxOutcome.unknown : InboxOutcome.notFiled).wire;
+    _Held say(String status, Object? data) => (answer: (status: status, data: data), unsent: unsent(), basis: to.basis);
 
-    final to = await _find(args['binder'] as String?, phrase);
     if (to is! _Target) {
-      final answer = to is _Unclear ? unsent(to.why) : (to as _Refused).answer;
-      return log(answer.status, to.binder) ? answer : unsent(logFull);
+      final (:status, :data) = switch (to) {
+        _Refused(:final answer) => answer,
+        _Unclear(:final why) => (status: unsent(), data: why),
+        _Target() => throw StateError('a target'),
+      };
+      return log(status, to.binder) ? say(status, data) : say(unsent(), logFull);
     }
     final binder = to.grant.binderId;
     if (receipts.unreadable.contains(entryId)) {
       log(InboxOutcome.unknown.wire, binder);
-      return (status: InboxOutcome.unknown.wire, data: receiptUnread);
+      return say(InboxOutcome.unknown.wire, receiptUnread);
     }
     // A filing is logged before it is sent: one that can't be isn't sent.
-    if (!log('started', binder)) return unsent(logFull);
+    if (!log('started', binder)) return say(unsent(), logFull);
 
     final request = InboxRequest(
       connectionId: localConnectionId,
       binderId: binder,
       folderId: to.grant.identity,
-      revision: to.revision,
+      revision: to.basis.revision!,
       entryId: entryId,
       label: label,
       text: args['text']! as String,
@@ -178,7 +211,8 @@ final class LocalFiling {
         request,
         placeNow: () async {
           await beforeTry?.call(attempt++);
-          final now = await _find(args['binder'] as String?, phrase);
+          if (!_stands(to.basis)) to = await _find(args['binder'] as String?, phrase);
+          final now = to;
           if (now is _Unclear) return (place: null, why: now.why);
           if (now is! _Target ||
               now.grant.binderId != binder ||
@@ -186,7 +220,7 @@ final class LocalFiling {
               now.adopted != request.adopted) {
             return (place: null, why: InboxFiler.withdrawn);
           }
-          return (place: _LocalPlace(this, now), why: '');
+          return (place: _LocalPlace(this, now, receipts), why: '');
         },
       );
     } on _NotKept {
@@ -194,7 +228,7 @@ final class LocalFiling {
       answer = filer.unsent(request, logFull);
     }
     log(answer.outcome.wire, binder);
-    return (status: answer.outcome.wire, data: answer.why);
+    return say(answer.outcome.wire, answer.why);
   }
 
   // Which chosen folder a call with [phrase] means by [name] (null: the only one
@@ -203,63 +237,85 @@ final class LocalFiling {
   Future<_Found> _find(String? name, String? phrase) async {
     final dir = _toolbox.dataDir;
     final sep = Platform.pathSeparator;
-    // Read before what is decided by them, and compared again before a commit.
-    final watched = {for (final f in ['binders.json', aiAccessFileName]) '${dir.path}$sep$f': _bytesNow('${dir.path}$sep$f')};
+    // Read before what is decided by them.
+    final files = {for (final f in ['binders.json', aiAccessFileName]) '${dir.path}$sep$f': _bytesNow('${dir.path}$sep$f')};
     final grants = await _grants.read();
     final view = await LocalView.of(grants, phrase, _keys);
     final library = await NotedLibrary.load(dir);
     final folders = await view.foldersOf(library);
     final access = _toolbox.quietAccess;
+    final basis = _Basis(revision: view.revision, files: files, chosen: {for (final g in view.chosen) g.binderId});
 
-    // A chosen folder that is listed and whose binder file can't be used now, and
-    // whether one of those may be filed to.
+    Future<_Reader> readerOf(LocalGrant grant) async => basis.readers[grant.readerAlias] ??= await _readerOf(grant.readerAlias);
+
+    // Whether a chosen binder can't be told to be here or not, and whether one of
+    // those may be filed to.
     var unclear = false, unclearInbox = false;
     if (view.chosen.isNotEmpty) {
-      if (await access.storeUnreadable) return const _Unclear(storeUnreadableText);
+      if (await access.storeUnreadable) return _Unclear(basis, storeUnreadableText);
       // None at all, and something that may list them couldn't be read.
-      if (library.allAmbiguous && library.binders.isEmpty && library.unusableBinders.isEmpty) return const _Unclear(unreadable);
-      for (final u in library.unusableBinders) {
-        final at = await normalizedPath(u.path);
+      if (library.allAmbiguous && library.binders.isEmpty && library.unusableBinders.isEmpty) return _Unclear(basis, unreadable);
+      final listed = [
+        for (final u in library.unusableBinders) (path: u.path, binderId: u.binderId, usable: false),
+        for (final l in library.binders) (path: l.path, binderId: l.binder!.id, usable: true),
+      ];
+      for (final l in listed) {
+        final at = await normalizedPath(l.path);
         for (final g in view.chosen) {
-          if (u.binderId != g.binderId && at != await normalizedPath(g.folderId)) continue;
+          if (l.binderId != g.binderId && at != await normalizedPath(g.folderId)) continue;
+          // One that can be read is another folder, unless that can't be told.
+          if (l.usable && (l.binderId != g.binderId || folders.chosen.containsValue(g) || !_inDoubt(l.path, _folderOf(l.path)))) continue;
+          final reader = await readerOf(g);
+          if (reader.refusal == AiLinkCode.busy) return _Unclear(basis, storeUnreadableText);
+          if (reader.refusal != null) continue;
           unclear = true;
-          if (g.permission == LocalGrantPermission.readAndFile) unclearInbox = true;
+          if (g.permission == LocalGrantPermission.readAndFile && !folders.readOnly.contains(l.path)) unclearInbox = true;
         }
       }
     }
 
+    final others = {
+      for (final l in library.binders) l.path: l.binder!.id,
+      for (final u in library.unusableBinders) u.path: u.binderId,
+    }..removeWhere((path, _) => folders.chosen.containsKey(path));
+    for (final path in others.keys) {
+      basis.others[path] = _holds(path, basis.chosen);
+    }
+
     final open = <_Target>[];
     for (final MapEntry(key: path, value: grant) in folders.chosen.entries) {
-      final code = await _aliases.resolve(grant.readerAlias);
-      final id = code == null ? null : parseAiToken(code)?.id;
-      if (code == null || id == null) continue;
-      final refusal = await access.readRefusal(code);
-      if (refusal == AiLinkCode.busy) return const _Unclear(storeUnreadableText);
-      if (refusal != null || !(await access.homesOf(id, library)).contains(path)) continue;
-      final binder = library.binders.firstWhere((l) => l.path == path);
-      final file = _bytesNow(NotedLibrary.binderFilePath(path));
+      basis.folders[path] = grant.identity;
+      final reader = await readerOf(grant);
+      if (reader.refusal == AiLinkCode.busy) return _Unclear(basis, storeUnreadableText);
+      if (reader.refusal != null || !(await access.homesOf(parseAiToken(reader.code!)!.id, library)).contains(path)) continue;
+      final at = NotedLibrary.binderFilePath(path);
+      final file = files[at] = _bytesNow(at);
       final read = NotedLibrary.binderOf(file);
-      if (file == null || read == null || read.id != grant.binderId) return const _Unclear(unreadable);
+      if (file == null || read == null || read.id != grant.binderId) return _Unclear(basis, unreadable);
       // Other folders that hold this binder. One folder can be reached by two paths.
-      var copies = library.unusableBinders.where((u) => u.binderId == grant.binderId && folderIdentity(u.path) != grant.identity).length;
-      final others = <String>[];
-      for (final l in library.binders) {
-        if (l.path == path || folderIdentity(l.path) == grant.identity) continue;
-        others.add(l.path);
-        if (l.binder!.id == grant.binderId) copies++;
+      var hasCopy = false, mayHaveCopy = false;
+      for (final MapEntry(key: other, value: wasId) in others.entries) {
+        final held = basis.others[other];
+        if ((held?.binderId ?? wasId) != grant.binderId) continue;
+        final folder = held == null ? _folderOf(other) : held.folder;
+        if (folder == grant.identity) continue;
+        if (_inDoubt(other, folder)) {
+          mayHaveCopy = true;
+        } else {
+          hasCopy = true;
+        }
       }
       open.add(
         _Target(
+          basis,
           path: path,
-          name: binder.name,
+          name: library.binders.firstWhere((l) => l.path == path).name,
           grant: grant,
           mayFile: grant.permission == LocalGrantPermission.readAndFile && !folders.readOnly.contains(path),
-          hasCopy: copies > 0,
+          hasCopy: hasCopy,
+          mayHaveCopy: mayHaveCopy,
           adopted: read.inboxState.adopted,
           binderFile: file,
-          revision: view.revision!,
-          watched: watched,
-          others: others,
         ),
       );
     }
@@ -270,10 +326,10 @@ final class LocalFiling {
         for (final t in open)
           if (t.mayFile) t,
       ];
-      if (unclearInbox) return const _Unclear(unreadableOther);
-      if (writable.isEmpty) return const _Refused('no_filing_access');
+      if (unclearInbox) return _Unclear(basis, unreadableOther);
+      if (writable.isEmpty) return _Refused(basis, 'no_filing_access');
       if (writable.length > 1) {
-        return _Refused('choose_binder', data: {'binders': [for (final t in writable) t.name]..sort()});
+        return _Refused(basis, 'choose_binder', data: {'binders': [for (final t in writable) t.name]..sort()});
       }
       to = writable.single;
     } else {
@@ -281,12 +337,46 @@ final class LocalFiling {
         for (final t in open)
           if (t.name == name) t,
       ];
-      if (named.isEmpty) return unclear ? const _Unclear(unreadable) : const _Refused('no_such_binder');
-      if (named.length > 1) return const _Refused('ambiguous_binder');
-      if (!named.single.mayFile) return _Refused('read_only', binder: named.single.binder);
+      if (named.isEmpty) return unclear ? _Unclear(basis, unreadable) : _Refused(basis, 'no_such_binder');
+      if (named.length > 1) return _Refused(basis, 'ambiguous_binder');
+      if (!named.single.mayFile) return _Refused(basis, 'read_only', binder: named.single.binder);
       to = named.single;
     }
-    return to.hasCopy ? _Refused('ambiguous_binder', binder: to.binder) : to;
+    if (to.hasCopy) return _Refused(basis, 'ambiguous_binder', binder: to.binder);
+    return to.mayHaveCopy ? _Unclear(basis, unreadable) : to;
+  }
+
+  // The Reader code saved under [name], and why it gives nothing now (null: it does).
+  Future<_Reader> _readerOf(String name) async {
+    final code = await _aliases.resolve(name);
+    if (code == null) return (code: null, expires: null, refusal: AiLinkCode.badCode);
+    final (:refusal, :expires) = await _toolbox.quietAccess.readCheck(code);
+    return (code: code, expires: expires, refusal: refusal ?? (_isOver(expires) ? AiLinkCode.expired : null));
+  }
+
+  bool _isOver(DateTime? expires) => expires != null && !_now().isBefore(expires);
+
+  // The identity of the folder at [path], a link on the way followed; null when it
+  // can't be told.
+  String? _folderOf(String path) {
+    if (identityOf(path) case final own?) return own;
+    try {
+      return identityOf(Directory(path).resolveSymbolicLinksSync());
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  // Whether [folder], the identity of the folder at [path], leaves open which
+  // folder it is. One on a volume without identities is none that was chosen.
+  static bool _inDoubt(String path, String? folder) =>
+      folder == null && Directory(path).existsSync() && publicationStamp(NotedLibrary.binderFilePath(path)) != noStampsHere;
+
+  // Which of the [chosen] binders the folder at [path] holds now, and which folder
+  // that is; null for any other and for one that can't be read.
+  _Holds? _holds(String path, Set<String> chosen) {
+    final id = NotedLibrary.binderOf(_bytesNow(NotedLibrary.binderFilePath(path)))?.id;
+    return id == null || !chosen.contains(id) ? null : (binderId: id, folder: _folderOf(path));
   }
 
   // A file's bytes in one step; null when it isn't there, isn't downloaded or
@@ -308,15 +398,50 @@ final class LocalFiling {
     return true;
   }
 
-  // Whether everything [to] was found by still holds, asked in the step of a
-  // commit: the grants, the folder, the binder file, the codes, and that no other
-  // listed folder holds the binder.
-  bool _stands(_Target to) =>
-      _grants.revisionNow() == to.revision &&
-      isFolderOfIdentity(to.path, to.grant.identity) &&
-      _same(_bytesNow(NotedLibrary.binderFilePath(to.path)), to.binderFile) &&
-      to.watched.entries.every((e) => _same(_bytesNow(e.key), e.value)) &&
-      to.others.every((p) => NotedLibrary.binderOf(_bytesNow(NotedLibrary.binderFilePath(p)))?.id != to.grant.binderId);
+  // Whether everything a call was found to be allowed by still holds, in one step:
+  // asked right before each commit and before each answer that tells of a binder.
+  // The bindings, their fallbacks and the permissions are the grants' revision;
+  // the phrase is the call's own.
+  bool _stands(_Basis basis) =>
+      _grants.revisionNow() == basis.revision &&
+      basis.folders.entries.every((e) => isFolderOfIdentity(e.key, e.value)) &&
+      basis.files.entries.every((e) => _same(_bytesNow(e.key), e.value)) &&
+      basis.readers.entries.every((e) => _aliases.codeNow(e.key) == e.value.code && (e.value.refusal != null || !_isOver(e.value.expires))) &&
+      basis.others.entries.every((e) => _holds(e.key, basis.chosen) == e.value);
+}
+
+// A Reader code by its saved name: the code (null: none), when it ends, and why
+// it gives nothing.
+typedef _Reader = ({String? code, DateTime? expires, AiLinkCode? refusal});
+
+// The chosen binder a listed folder holds, and the folder's identity.
+typedef _Holds = ({String binderId, String? folder});
+
+// An answer with what it was made from, and the status if that no longer holds.
+typedef _Held = ({InboxAnswer answer, String unsent, _Basis basis});
+
+// What was read to find out what a call may do ([LocalFiling._stands]).
+final class _Basis {
+  _Basis({required this.revision, required this.files, required this.chosen});
+
+  // Of the grants; null: none.
+  final String? revision;
+
+  // The list of folders, the codes and the chosen binders' files by path, with
+  // what they held (null: not there).
+  final Map<String, Uint8List?> files;
+
+  // The ids of the binders the grants give this call.
+  final Set<String> chosen;
+
+  // The chosen folders by path, with their identity.
+  final Map<String, String> folders = {};
+
+  // By saved name.
+  final Map<String, _Reader> readers = {};
+
+  // Every other listed binder folder by path, also one that couldn't be read.
+  final Map<String, _Holds?> others = {};
 }
 
 /// The label of an entry whose app gives no name.
@@ -344,7 +469,9 @@ typedef InboxAnswer = ({String status, Object? data});
 
 // What a call's binder was found to be.
 sealed class _Found {
-  const _Found();
+  const _Found(this.basis);
+
+  final _Basis basis;
 
   /// The binder's id for the log.
   String get binder => '-';
@@ -352,7 +479,7 @@ sealed class _Found {
 
 // No binder to file to, whatever the entry.
 final class _Refused extends _Found {
-  const _Refused(this.status, {this.data, this.binder = '-'});
+  const _Refused(super.basis, this.status, {this.data, this.binder = '-'});
 
   final String status;
   final Object? data;
@@ -365,39 +492,34 @@ final class _Refused extends _Found {
 
 // Something can't be read now.
 final class _Unclear extends _Found {
-  const _Unclear(this.why);
+  const _Unclear(super.basis, this.why);
 
   final String why;
 }
 
 final class _Target extends _Found {
-  const _Target({
+  const _Target(
+    super.basis, {
     required this.path,
     required this.name,
     required this.grant,
     required this.mayFile,
     required this.hasCopy,
+    required this.mayHaveCopy,
     required this.adopted,
     required this.binderFile,
-    required this.revision,
-    required this.watched,
-    required this.others,
   });
 
   final String path;
   final String name;
   final LocalGrant grant;
   final bool mayFile;
+
+  // Whether another listed folder holds the binder, or that can't be told.
   final bool hasCopy;
+  final bool mayHaveCopy;
   final bool adopted;
   final Uint8List binderFile;
-  final String revision;
-
-  // Files by path, with what they held (null: not there).
-  final Map<String, Uint8List?> watched;
-
-  // The other listed binder folders.
-  final List<String> others;
 
   @override
   String get binder => grant.binderId;
@@ -405,16 +527,21 @@ final class _Target extends _Found {
 
 // One binder's `Inbox.md` in its folder, for one try.
 final class _LocalPlace implements InboxPlace {
-  _LocalPlace(this._filing, this._to) : _writer = _filing.makeWriter(_filing._toolbox.dataDir, [_to.path]);
+  _LocalPlace(this._filing, this._to, this._receipts) : _writer = _filing.makeWriter(_filing._toolbox.dataDir, [_to.path]);
 
   final LocalFiling _filing;
   final _Target _to;
+  final _Receipts _receipts;
   final ClosedWriter _writer;
+
+  // How often a file whose identity can't be had is looked at, and the time between.
+  static const int _stampTries = 5;
+  static const Duration _stampWait = Duration(milliseconds: 50);
 
   String get _path => '${_to.path}${Platform.pathSeparator}$inboxFileName';
 
   @override
-  bool mayGo() => _filing._stands(_to);
+  bool mayGo() => _filing._stands(_to.basis);
 
   @override
   Future<InboxLook> look() async {
@@ -423,6 +550,9 @@ final class _LocalPlace implements InboxPlace {
       if (names.isMissing) {
         if (hasStub(_path)) return const InboxUnread(LocalFiling.notDownloaded);
         if (names.asides.isEmpty) return const InboxAbsent();
+        // What was in the inbox that is gone can't be told from an older file, whether
+        // this server or the user puts it back.
+        if (!_receipts.lose(_to.binder)) return const InboxUnread(LocalFiling.logFull);
         if (names.asides.length > 1) return const InboxUnread(LocalFiling.asides);
         // A filer ended between its two steps: its file first.
         await _writer.restoreInbox(_to.path, mayCommit: mayGo);
@@ -435,10 +565,19 @@ final class _LocalPlace implements InboxPlace {
       final file = File(_path);
       if (await file.length() > inboxFileMaxBytes) return const InboxUnfit(InboxFiler.tooLarge);
       final stampOf = _writer.stampOf ?? publicationStamp;
-      final before = stampOf(_path);
-      final bytes = await file.readAsBytes();
-      if (stampOf(_path) != before) return const InboxUnread(null);
-      return InboxSeen((bytes: bytes, version: _versionOf(before, bytes)));
+      for (var i = 0; i < _stampTries; i++) {
+        if (i > 0) await Future<void>.delayed(_stampWait);
+        final before = stampOf(_path);
+        if (before == null) continue;
+        final bytes = await file.readAsBytes();
+        final after = stampOf(_path);
+        if (after == null) continue;
+        if (after != before) return const InboxUnread(null);
+        // In the chosen folder, not in one put in its place.
+        if (!isFolderOfIdentity(_to.path, _to.grant.identity)) break;
+        return InboxSeen((bytes: bytes, version: _versionOf(before, bytes)));
+      }
+      return const InboxUnread(LocalFiling.unreadable);
     } on FileSystemException {
       return InboxUnread(await Directory(_to.path).exists() && !await File(_path).exists() ? null : LocalFiling.unreadable);
     }
@@ -447,8 +586,8 @@ final class _LocalPlace implements InboxPlace {
   // Never the same for later contents: which file it is and when it was written,
   // with what it holds. Where the volume doesn't say, no two looks agree, and an
   // entry whose fate isn't known is looked for but not sent again.
-  static String _versionOf(Object? stamp, Uint8List bytes) =>
-      stamp == null || stamp == noStampsHere ? 'once ${newId()}' : aiKeyHash('$stamp\n${latin1.decode(bytes)}');
+  static String _versionOf(Object stamp, Uint8List bytes) =>
+      stamp == noStampsHere ? 'once ${newId()}' : aiKeyHash('$stamp\n${latin1.decode(bytes)}');
 
   @override
   Future<String?> make(Uint8List header) async => switch (await _writer.createInbox(_to.path, header, mayCommit: mayGo)) {
@@ -504,6 +643,37 @@ final class _Receipts implements InboxReceipts {
   bool mayHold(String entry) =>
       unreadable.contains(entry) || (_rows[entry]?.state ?? AiEntryState.voided) != AiEntryState.voided;
 
+  // The version of an entry that may have been in an inbox that is gone: no file
+  // has it, so the entry is looked for and never sent again.
+  static const String _lost = 'lost ';
+
+  /// Notes that the inbox of [binder] is gone, for every entry that may have been
+  /// in it. False when that can't be written.
+  bool lose(String binder) {
+    for (final row in [..._rows.values]) {
+      if (row.binder != binder || row.isFinished || row.version.startsWith(_lost)) continue;
+      final lost = InboxReceiptRow(
+        time: now(),
+        connection: row.connection,
+        binder: row.binder,
+        folder: row.folder,
+        entry: row.entry,
+        content: row.content,
+        made: row.made,
+        label: row.label,
+        eol: row.eol,
+        version: '$_lost${newId()}',
+        state: row.state,
+      );
+      if (!append(lost)) return false;
+      _rows[row.entry] = lost;
+    }
+    return true;
+  }
+
+  // Whether [row] is of this binder in a folder another one took the place of.
+  bool _isMoved(InboxReceiptRow row) => row.binder == request.binderId && row.folder != request.folderId;
+
   @override
   InboxReceipt? of(String connectionId, String entryId) {
     final row = _rows[entryId];
@@ -526,18 +696,23 @@ final class _Receipts implements InboxReceipts {
   static Uint8List _heading(InboxReceiptRow row) =>
       utf8.encode('## ${row.made.toIso8601String()}${row.label.isEmpty ? '' : ' · ${row.label}'}\n');
 
-  static InboxReceipt _receipt(InboxReceiptRow row, Uint8List entry) => InboxReceipt(
-    binderId: row.binder,
-    folderId: row.folder,
-    content: row.content,
-    entry: entry,
-    version: row.version,
-    progress: switch (row.state) {
-      AiEntryState.landed => InboxProgress.landed,
-      AiEntryState.voided => InboxProgress.refused,
-      _ => InboxProgress.pending,
-    },
-  );
+  // The folder now chosen for a binder may be a copy of the one an entry was filed
+  // to: whether the entry is in it is what its inbox shows.
+  InboxReceipt _receipt(InboxReceiptRow row, Uint8List entry) {
+    final moved = _isMoved(row);
+    return InboxReceipt(
+      binderId: row.binder,
+      folderId: moved ? request.folderId : row.folder,
+      content: row.content,
+      entry: entry,
+      version: moved ? '$_lost${row.folder}' : row.version,
+      progress: switch (row.state) {
+        AiEntryState.voided => InboxProgress.refused,
+        AiEntryState.landed when !moved => InboxProgress.landed,
+        _ => InboxProgress.pending,
+      },
+    );
+  }
 
   @override
   void keep(String connectionId, String entryId, InboxReceipt receipt) {

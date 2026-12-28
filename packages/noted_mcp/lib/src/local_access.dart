@@ -130,7 +130,7 @@ final class LocalAccess {
     if ((await _grants.read())?.revision != call.view.revision || !call.view.foldersStand) return false;
     for (final MapEntry(key: name, value: reader) in call.readers.entries) {
       if (await _aliases.resolve(name) != reader.code) return false;
-      final refused = await _toolbox.quietAccess.readRefusal(reader.code);
+      final refused = (await _toolbox.quietAccess.readCheck(reader.code)).refusal;
       if (refused == null) continue;
       // The app may have allowed what the file doesn't say yet.
       if (reader.byApp && (refused == AiLinkCode.notApproved || refused == AiLinkCode.busy)) continue;

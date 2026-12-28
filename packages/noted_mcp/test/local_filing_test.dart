@@ -282,21 +282,24 @@ void main() {
   });
 
   group('a server that ends at a step', () {
-    // What its next call answers, and what is left beside the inbox.
+    // What its next call answers, and what is left beside the inbox. Where there is
+    // no inbox, it can't be told whether the entry was in the one that is gone.
     const steps = {
       'started': ('filed', 0),
       'aside': ('filed', 0),
-      'publish': ('filed', 0),
+      'publish': ('unknown', 0),
       'drop': ('already_filed', 1),
       'final': ('already_filed', 1),
       'landed': ('already_filed', 0),
     };
     for (final MapEntry(key: step, value: (then, copies)) in steps.entries) {
-      test('$step: nothing is lost, and a retry has it filed once', () async {
+      test('$step: nothing is lost, and a retry never files it twice', () async {
         f.inbox.writeAsStringSync(before);
         expect(await f.crash('one', step), isNull);
-        expect(await f.elsewhere('one'), (then, null));
-        expect(f.entries, ['kept', 'text of one']);
+        final unknown = then == 'unknown';
+        expect(await f.elsewhere('one'), (then, unknown ? InboxFiler.notFound : null));
+        final kept = ['kept', if (!unknown) 'text of one'];
+        expect(f.entries, kept);
         expect(f.inbox.readAsStringSync(), startsWith(before));
         expect(f.copies, hasLength(copies), reason: 'the previous bytes, as a copy the app shows');
         for (final c in f.copies) {
@@ -304,7 +307,7 @@ void main() {
         }
         // And one filing more.
         expect(await f.elsewhere('two'), ('filed', null));
-        expect(f.entries, ['kept', 'text of one', 'text of two']);
+        expect(f.entries, [...kept, 'text of two']);
       });
     }
 

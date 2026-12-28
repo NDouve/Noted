@@ -573,10 +573,10 @@ final class ClosedAccess {
   // looking at a code without a call (the local grants)
 
   /// Why a call with the code [token] would read no page now, by the saved files;
-  /// null when it would.
-  Future<AiLinkCode?> readRefusal(String token) async {
+  /// null when it would, until the code expires.
+  Future<({AiLinkCode? refusal, DateTime? expires})> readCheck(String token) async {
     final r = await _check(token, '');
-    return r.error?.code ?? (r.code!.canRead ? null : AiLinkCode.wrongRole);
+    return (refusal: r.error?.code ?? (r.code!.canRead ? null : AiLinkCode.wrongRole), expires: r.code?.expires);
   }
 
   /// The folders of [library] where the code [id] belongs, by path: those of its
