@@ -35,6 +35,34 @@ void main() {
     }
   });
 
+  test('a folder that only has another name is found by binder, identity and parent; two of them are none', () {
+    final g = grant('a');
+    ({String path, String? binderId, String? identity}) at(String path, {String? binder = 'a', String? identity = 'volume-a'}) =>
+        (path: path, binderId: binder, identity: identity);
+    final renamed = at('/notes/new name');
+    expect(renamedGrantFolder(g, [at('/notes/b', binder: 'b', identity: 'volume-b'), renamed]), '/notes/new name');
+    expect(renamedGrantFolder(g, [renamed, at('/notes/new name/')]), isNotNull, reason: 'one folder, listed twice');
+    for (final (why, folders) in [
+      ('none', [at('/notes/b', binder: 'b')]),
+      ('moved elsewhere', [at('/other/a')]),
+      ('moved into a folder beside it', [at('/notes/in/a')]),
+      ('another identity', [at('/notes/x', identity: 'volume-x')]),
+      ('no identity', [at('/notes/x', identity: null)]),
+      ('another binder', [at('/notes/x', binder: 'x')]),
+      ('two of them', [renamed, at('/notes/second')]),
+    ]) {
+      expect(renamedGrantFolder(g, folders), isNull, reason: why);
+    }
+    final windows = LocalGrant(
+      binderId: 'a',
+      folderId: r'C:\Notes\A',
+      identity: 'volume-a',
+      permission: LocalGrantPermission.read,
+      readerAlias: 'x',
+    );
+    expect(renamedGrantFolder(windows, [at('c:/notes/New')]), 'c:/notes/New');
+  });
+
   group('the parse', () {
     Map<String, Object?> file() =>
         jsonDecode(LocalGrants(revision: revision, salt: salt, grants: [grant('a', binding: bound), grant('b')]).write())
@@ -200,17 +228,36 @@ void main() {
       expect(temporaries(), isEmpty);
     });
 
-    test('rights that can not be limited, a lock held and a failed write leave the old file', () {
+    test('says which revision it wrote, whatever another window writes right after it', () {
+      LocalGrants? other;
+      final s = store(onStep: (step) {
+        if (step != 'renamed' || other != null) return;
+        final one = now();
+        other = one;
+        store().file.writeAsStringSync(LocalGrants(revision: revision, salt: salt, grants: [grant('c')]).write());
+      });
+      expect(s.wrote, isNull);
+      expect(s.publish([grant('a')], salt: salt, replaces: null), LocalGrantSave.unconfirmed);
+      expect(s.wrote, other!.revision);
+      expect(s.publish([grant('b')], salt: salt, replaces: s.wrote), LocalGrantSave.changed);
+      expect(s.wrote, isNull);
+      expect(now().grants, [grant('c')]);
+    });
+
+    test('rights that can not be limited, a lock held and a failed write leave the old file', () async {
       first();
       final before = bytes();
       final r = now().revision;
       expect(store(restrict: (_) => false).publish([], salt: salt, replaces: r), LocalGrantSave.notRestricted);
       expect(store(restrictFolder: (_) => false).publish([], salt: salt, replaces: r), LocalGrantSave.notRestricted);
       expect(store(restrictFolder: (_) => false).removeAll(), LocalGrantSave.notRestricted);
-      expect(
-        withFileLock(store().file, () => store().removeAll(), timeout: const Duration(seconds: 1)),
-        LocalGrantSave.busy,
-      );
+      // Held by another process: file locks are per process on Linux and macOS.
+      final holder = await Process.start('dart', ['test/lock_holder.dart', '${store().file.path}.lock', 'keep'], runInShell: true);
+      addTearDown(() => holder.stdin.close());
+      expect(await holder.stdout.transform(utf8.decoder).transform(const LineSplitter()).first, 'locked');
+      expect(store().removeAll(), LocalGrantSave.busy);
+      await holder.stdin.close();
+      await holder.exitCode;
       // The temporary file is gone when it is time to rename it.
       expect(
         store(onStep: (s) {

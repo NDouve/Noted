@@ -94,6 +94,11 @@ class LocalGrantStore {
 
   File get file => File('${dir.path}${Platform.pathSeparator}$localGrantsFileName');
 
+  /// The revision the last change wrote, for the caller's next [publish]; null
+  /// when it wrote none. A read after the change could find another window's.
+  String? get wrote => _wrote;
+  String? _wrote;
+
   /// The grants as they are now, or why there are none
   /// ([LocalGrantsFile.problem]). `missing` means nothing was set up; with any
   /// other problem the file is kept as it is and [publish] answers
@@ -151,14 +156,18 @@ class LocalGrantStore {
   });
 
   LocalGrantSave _write(String salt, List<LocalGrant> grants) {
-    final text = LocalGrants(revision: randomBytesBase64Url(32), salt: salt, grants: grants).write();
+    final revision = randomBytesBase64Url(32);
+    final text = LocalGrants(revision: revision, salt: salt, grants: grants).write();
     // What the server would refuse is never written.
     if (LocalGrantsFile.parse(text).problem != null) return LocalGrantSave.invalid;
-    return _publish(utf8.encode(text));
+    final done = _publish(utf8.encode(text));
+    if (done == LocalGrantSave.saved || done == LocalGrantSave.unconfirmed) _wrote = revision;
+    return done;
   }
 
   // Runs [change] with the file as it is under the lock.
   LocalGrantSave _locked(LocalGrantSave Function(LocalGrantsFile cur) change) {
+    _wrote = null;
     try {
       if (!restrictFolder(dir)) return LocalGrantSave.notRestricted;
       return withFileLock(file, () {

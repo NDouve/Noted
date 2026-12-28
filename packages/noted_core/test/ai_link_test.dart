@@ -149,6 +149,23 @@ void main() {
     expect(back.content, 'line 1\nline 2 é 😀');
   });
 
+  test('grants goes with the three requests that change something, and is left out when null', () {
+    AiLinkRequest again(AiLinkRequest r) => AiLinkRequest.parse(r.encode())!;
+    AiLinkRequest write(String? g) =>
+        AiLinkWriteBox(code: 'c', session: 's', box: 'b', mode: AiLinkMode.append, content: 'x', grants: g);
+    AiLinkRequest steward(String? g) => AiLinkSteward(code: 'c', session: 's', stewardOp: 'create_page', grants: g);
+    AiLinkRequest merge(String? g) => AiLinkProposeMerge(code: 'c', session: 's', request: 'r', content: 'x', grants: g);
+    for (final make in [write, steward, merge]) {
+      expect(again(make('rev1')).grants, 'rev1');
+      expect(again(make(null)).grants, isNull);
+      expect(make(null).encode(), isNot(contains('grants')));
+      final json = jsonDecode(make('rev1').encode()) as Map<String, Object?>;
+      for (final bad in [1, '', 'x' * 65, <String>[]]) {
+        expect(AiLinkRequest.parse(jsonEncode({...json, 'grants': bad})), isA<AiLinkMalformed>(), reason: '$bad');
+      }
+    }
+  });
+
   test('write_box modes are append, replace_ai and replace on the wire', () {
     expect(AiLinkMode.values.map((m) => m.wire), ['append', 'replace_ai', 'replace']);
     for (final mode in AiLinkMode.values) {

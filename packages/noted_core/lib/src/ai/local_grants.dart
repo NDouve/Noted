@@ -21,6 +21,19 @@ const String localGrantsFileName = 'local-grants.json';
 /// The `format` this build reads and writes.
 const int localGrantsFormat = 1;
 
+/// What the AI is told when the grants a change rests on were changed before it
+/// was made.
+const String localGrantsChangedText =
+    'The AI access set up on this computer has just changed, so this was not done. Try again.';
+
+/// The same for a rollover that had made its archive copy.
+const String localGrantsChangedCopyText =
+    'The AI access set up on this computer has just changed. The archive copy stays and nothing was removed. Try again.';
+
+/// What the AI is told when the app is too old to compare them: nothing is sent.
+const String localGrantsNotSupportedText =
+    'Noted is older than this server, so it cannot check the AI access set up on this computer. Update Noted.';
+
 /// The name setup saves a Reader code under ([LocalGrant.readerAlias]), with a
 /// random [id] (`newId`). The server never offers such a name to an AI.
 String localReaderAlias(String id) => 'Local reader $id';
@@ -91,6 +104,23 @@ final class LocalGrant {
 
   @override
   int get hashCode => Object.hash(binderId, folderId, identity, permission, readerAlias, binding);
+}
+
+/// Where [grant]'s folder is when it was only given another name: the one of
+/// [folders] with its binder id, its identity and its parent folder. Null when
+/// there is none, or more than one. Paths have their links resolved.
+String? renamedGrantFolder(LocalGrant grant, Iterable<({String path, String? binderId, String? identity})> folders) {
+  String parent(String path) {
+    final key = LocalGrantsFile._folderKey(path);
+    return key.substring(0, key.lastIndexOf(RegExp(r'[\\/]')) + 1);
+  }
+
+  final found = {
+    for (final f in folders)
+      if (f.binderId == grant.binderId && f.identity == grant.identity && parent(f.path) == parent(grant.folderId))
+        LocalGrantsFile._folderKey(f.path): f.path,
+  };
+  return found.length == 1 ? found.values.single : null;
 }
 
 /// Why the file gives no grants.
