@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -77,11 +78,14 @@ String nameOf(BoxRecord b) => codec.decode(b.data!.decode(), 1)!.ref.name;
 // The boxes on the page, not the versions recorded in them.
 Set<String> live(NotedPage p) => {for (final b in p.nodes.whereType<BoxRecord>()) nameOf(b)};
 
-Future<Notebook> start([String? id]) async {
+// [healthy]: nothing hangs, so recovery has its own 10 s, in real time. In the time of
+// [clock], which goes about twenty times as fast here, a slow disk would be a hung one.
+Future<Notebook> start([String? id, bool healthy = false]) async {
   final nb = w.make(saveDelay: const Duration(milliseconds: 500), leaveLimit: const Duration(seconds: 5), backoffFirst: const Duration(seconds: 2), backoffMax: const Duration(seconds: 30));
   nb.questioner = (q, title) async => q != UserQuestion.leaveAndLose; // a delete is meant, a loss is not
+  if (healthy) nb.recoveryStoreForTest!.timerFactory = Zone.root.createTimer;
   await nb.load();
-  nb.recoveryStoreForTest!.uptime = () => clock.now;
+  if (!healthy) nb.recoveryStoreForTest!.uptime = () => clock.now;
   if (id != null) await nb.open(id).then<void>((_) {}, onError: (Object _) {});
   return nb;
 }
@@ -323,11 +327,28 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
   if (next.recoveryStoreForTest!.indexEntries.any(next.isKeptEdit)) bad.add('edits still kept');
   return (bad: bad, missing: missing, cutOff: cutOff, told: told.join('; '));
 }
+
+/// The files in [root] but the locks, by path. One that is moved after it was listed
+/// (Noted's own work goes on) makes it look again: a hook that threw this would tell
+/// Noted that its own file was gone.
+Map<String, List<int>> diskNow(Directory root, {List<int> Function(File f)? read}) {
+  for (var look = 1; ; look++) {
+    try {
+      return {
+        for (final f in root.listSync(recursive: true).whereType<File>())
+          if (!f.path.endsWith('.lock')) f.path: read?.call(f) ?? f.readAsBytesSync(),
+      };
+    } on FileSystemException {
+      if (look == 100) rethrow;
+    }
+  }
+}
+
 // Two entries are kept: the page that a save may have put in place, and over it what
 // was done since. While they are let go, some of their deletes, their marks or both are
 // refused ([refusals]), and Noted can end between any two steps. Each state of the
-// disk on the way is started from: what is wrong then.
-Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> since, String then, String refused, (int, int) refusals) async {
+// disk on the way is started from: what is wrong then. [onRestart] hears each of those.
+Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> since, String then, String refused, (int, int) refusals, {void Function(Notebook nb)? onRestart}) async {
   var nb = await start();
   final id = nb.currentId!, page = w.pageFile(id);
   nb.current!.insertBox(box('word 99.', 9900));
@@ -357,10 +378,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
   final wants = [live(nb.current!.page)];
   expect(nb.recoveryStoreForTest!.entriesOfPage(id), hasLength(2), reason: 'set-up');
 
-  Map<String, List<int>> disk() => {
-    for (final f in w.root.listSync(recursive: true).whereType<File>())
-      if (!f.path.endsWith('.lock')) f.path: f.readAsBytesSync(),
-  };
+  Map<String, List<int>> disk() => diskNow(w.root);
   String keyOf(Map<String, List<int>> d) => ([for (final e in d.entries) '${e.key} ${contentHash(e.value)}']..sort()).join('\n');
   // Not what is kept for its files alone, as of an undone box: that has no base.
   int edits(Notebook nb) => nb.recoveryStoreForTest!.indexEntries.where((e) => e.baseText != null).length;
@@ -376,14 +394,46 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
     }
   }
 
+  // What was wrong is looked into from this: each file of the page and of recovery, with
+  // its words, and of an entry its base, its time and its marks.
+  String words(Object? page) {
+    if (page == null) return 'none';
+    try {
+      return '${live(readPage(page is String ? page : jsonEncode(page)))}';
+    } on PageFormatException catch (e) {
+      return '(${e.message})';
+    }
+  }
+
+  String fileTold(String path, List<int> bytes) {
+    final text = utf8.decode(bytes, allowMalformed: true);
+    if (path.contains('.canvas')) return '${bytes.length} bytes, ${words(text)}${text.contains('"conflicts"') ? ' with a version' : ''}';
+    try {
+      final e = jsonDecode(text) as Map<String, Object?>;
+      return '${words(e['page'])} over ${words(e['base'])}, kept at ${e['time']}${e['landed'] != null ? ', landed' : ''}${e['consumed'] != null ? ', a merged copy' : ''}';
+    } on Object {
+      return '${bytes.length} bytes';
+    }
+  }
+
+  String diskTold(Map<String, List<int>> d, [Map<String, DateTime> changed = const {}]) => [
+    for (final MapEntry(key: path, value: bytes) in d.entries)
+      if (path.contains(id)) '\n    ${path.split(RegExp(r'[\\/]')).last}: ${fileTold(path, bytes)}${changed[path] == null ? '' : ', changed at ${changed[path]!.toUtc().toIso8601String()}'}',
+  ].join();
+  Map<String, DateTime> changes(Map<String, List<int>> d) => {for (final path in d.keys) path: File(path).statSync().modified};
+
   final states = <String, (String, Map<String, List<int>>)>{};
+  final changed = <String, Map<String, DateTime>>{};
   var (work, left) = refusals;
   // What the user has been told of a Discard: nothing yet, that it was done or refused.
   var told = '';
   void see(String at) {
     final d = disk(), key = keyOf(d);
     if (told.isNotEmpty) states.remove(key);
-    states.putIfAbsent(key, () => ('$told$at', d));
+    states.putIfAbsent(key, () {
+      changed[key] = changes(d);
+      return ('$told$at', d);
+    });
   }
 
   void watch(Notebook nb) {
@@ -481,9 +531,11 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
 
   final bad = <String>[];
   var last = nb;
-  for (final (at, d) in states.values) {
+  for (final MapEntry(key: key, value: (at, d)) in states.entries) {
     await putDiskBack(d, [w.root], nb: last);
-    final next = last = await over(start(id));
+    w.onMake = onRestart;
+    final next = last = await over(start(id, true));
+    w.onMake = null;
     await gone(next);
     if (edits(next) > 0) {
       // Landed, and let go of once the page is left.
@@ -495,7 +547,12 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
         for (final f in d.listSync().whereType<File>())
           if (f.path.contains(id) && f.path.endsWith('.canvas')) f,
     ];
-    final text = files.first.readAsStringSync(), got = live(readPage(text));
+    // Beside a copy, the page: a folder lists them in any order.
+    final text = files.firstWhere((f) => f.path.endsWith('$id.canvas'), orElse: () => files.first).readAsStringSync(), got = live(readPage(text));
+    String found() {
+      final now = disk();
+      return '\n  the disk then:${diskTold(d, changed[key]!)}\n  after the restart:${diskTold(now, changes(now))}\n  not merged: ${next.pendingReconcileForTest.map((p) => '${p.kind.name}, ${p.reason}').join('; ')}';
+    }
     if (then.startsWith('discard') && !(at.startsWith('refused') && then == 'discard')) {
       // Not over yet: what is still kept can be there. Never the older one alone,
       // which has what the user undid.
@@ -506,7 +563,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
         if (edits(next) > 0) '${edits(next)} still kept',
         if (files.length != 1) 'a copy',
       ];
-      if (why.isNotEmpty) bad.add('killed at $at with ${d.keys.where((p) => p.endsWith('.entry')).length} kept: ${why.join(', ')}');
+      if (why.isNotEmpty) bad.add('killed at $at with ${d.keys.where((p) => p.endsWith('.entry')).length} kept: ${why.join(', ')}${found()}');
       w.crash(next);
       continue;
     }
@@ -519,7 +576,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
       if (edits(next) > 0) '${edits(next)} still kept',
       if (files.length != 1) 'a copy',
     ];
-    if (why.isNotEmpty) bad.add('killed at $at with ${d.keys.where((p) => p.endsWith('.entry')).length} kept: ${why.join(', ')}');
+    if (why.isNotEmpty) bad.add('killed at $at with ${d.keys.where((p) => p.endsWith('.entry')).length} kept: ${why.join(', ')}${found()}');
     w.crash(next);
   }
   return (bad: bad, states: states.length);
@@ -553,6 +610,41 @@ void endedTests(List<String> thens) {
       }), timeout: const Timeout(Duration(minutes: 9)));
     }
   }
+}
+
+/// The disk is slow at each restart, and answers: that is not a folder that hangs, so
+/// recovery is not given up, neither its list nor the keep of a copy that is merged.
+void slowRestartTest() {
+  test('two entries, and a restart on a slow disk that answers', () => clock.run(() async {
+    var lists = 0;
+    final r = await killedAnywhere(Stop.write, ['undo', 'delete', 'word 1.'], 'typed, returns', 'both', (1, 4), onRestart: (nb) {
+      var listed = false;
+      nb.recoveryStoreForTest!.hook = (point) async {
+        final merging = point == 'tmp-written' && w.pages.listSync().any((f) => f.path.contains('-conflict-'));
+        if (!merging && (point != 'list' || listed)) return;
+        if (point == 'list') {
+          listed = true;
+          if (++lists > 3) return;
+        }
+        await realIoPause(1500);
+      };
+    });
+    expect(lists, greaterThan(3), reason: 'set-up');
+    expect(r.bad, isEmpty);
+  }), timeout: const Timeout(Duration(minutes: 9)));
+}
+
+/// A file that is moved while the model looks at the disk is found where it is then.
+void movedWhileLookedAtTest() {
+  test('a file moved while the model reads the disk is looked for again', () {
+    final from = File('${w.root.path}/a.canvas')..writeAsStringSync('words');
+    final to = '${w.root.path}/a.canvas.1-2.cas-old';
+    final seen = diskNow(w.root, read: (f) {
+      if (File(from.path).existsSync()) from.renameSync(to);
+      return f.readAsBytesSync();
+    });
+    expect([for (final p in seen.keys) if (p.contains('a.canvas')) pathKey(p)], [pathKey(to)]);
+  });
 }
 
 /// Two entries, and the user discards the changes or moves the page, or another device has moved it.
