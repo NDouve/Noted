@@ -18,6 +18,8 @@ import 'package:noted_box_code/noted_box_code.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
+
 void main() {
   testWidgets('an incomplete file at the hash name: the draft stays, the notice shows, the box keeps its file', (t) async {
     t.view.physicalSize = const Size(1000, 700);
@@ -60,7 +62,7 @@ void main() {
     );
     await t.pumpWidget(MaterialApp(home: Scaffold(body: PageCanvas(controller: c, attachments: store))));
     // Real file reads: poll until the save settled (the notice, or a draft that went).
-    for (var i = 0; i < 60; i++) {
+    for (final going = inRealTime(); going();) {
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
       await t.pump();
       final d = codec.decode((c.page.node(box.id)! as BoxRecord).data!.decode(), 1);

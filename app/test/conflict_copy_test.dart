@@ -849,7 +849,7 @@ void main() {
       await nb.checkFile(chosen);
       await nb.adoptUnlistedPageFile(chosen, id);
       expect(nb.unreadable.map((u) => u.path), contains(second));
-      File(chosen).deleteSync();
+      await userDelete(File(chosen));
       await nb.checkFile(chosen);
       await nb.checkFolders();
       expect(nb.tree[id], isNotNull);

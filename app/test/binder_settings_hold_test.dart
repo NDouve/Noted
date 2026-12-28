@@ -21,6 +21,7 @@ import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/trouble_world.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 // A notebook that counts the retries the app asks for.
 class _CountingNotebook extends Notebook {
@@ -136,6 +137,7 @@ void main() {
       expect(nb.standaloneFolders, isEmpty);
       expect(heldNotes(), isEmpty);
       expect(nb.currentId, pageId, reason: 'the page the user was on is open again');
+      await until(() => nb.current?.readOnly == false, what: 'the kept edits to land');
       nb.current!.createBoxAt(const Bounds(60, 60, 0, 0));
       await nb.flush();
       expect((await PageStore(c).load(pageId)).nodes.whereType<BoxRecord>(), hasLength(2));
@@ -145,7 +147,9 @@ void main() {
       expect(await nb.retrySettings(), isFalse);
       await allowSaves();
       await nb.flush();
-      File('${c.path}/$pageId.canvas').deleteSync();
+      // Edits still being kept when the page goes would be shown instead of a fallback.
+      await until(() => nb.inFlightForTest == null, what: 'the kept edits to be dealt with');
+      await userDelete(File('${c.path}/$pageId.canvas'));
       expect(await nb.retrySettings(), isTrue);
       expect(nb.currentId, isNotNull);
       expect(nb.currentId, isNot(pageId));
@@ -233,6 +237,8 @@ void main() {
         await tester.runAsync(() => realIoPause(30));
       }
       expect(find.text("Noted can't read its binder list right now. Try again in a moment."), findsOneWidget);
+      // The refusal had the list read again, which lists the binders afresh.
+      await pumpRealUntil(tester, () => nb.binders.isNotEmpty, 'the binders to be listed again');
       expect(nb.binders.map((b) => b.path), contains(b1), reason: 'refused');
       await finish(tester);
     });

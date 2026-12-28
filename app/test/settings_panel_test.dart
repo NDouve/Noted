@@ -244,11 +244,8 @@ void main() {
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('settings-code')), findsOneWidget);
-      await t.runAsync(() async {
-        await t.tap(find.byKey(const ValueKey('settings-code-copy')));
-        await realIoPause(20);
-      });
-      await t.pump();
+      await t.runAsync(() => t.tap(find.byKey(const ValueKey('settings-code-copy'))));
+      await pumpRealUntil(t, () => find.text('Copied').evaluate().isNotEmpty, 'the code to be copied');
       expect(find.text('Copied'), findsOneWidget);
       await t.tap(find.byKey(const ValueKey('settings-code-done')));
       await t.pumpAndSettle();
@@ -726,17 +723,19 @@ void main() {
 
     testWidgets('a box that keeps changing is reported under the buttons', (t) async {
       await pumpPanel(t, SettingsPanel.page(notebook: churn, pageId: churn.currentId!));
+      final said = find.byKey(const ValueKey('settings-att-notice'));
       await tap(t, 'settings-att-embed');
-      final notice = t.widget<Text>(find.byKey(const ValueKey('settings-att-notice'))).data!;
+      await pumpRealUntil(t, () => said.evaluate().isNotEmpty, 'the notice');
       expect(
-        notice,
+        t.widget<Text>(said).data,
         'Embedded 0 attachments. 1 box changed while this ran and was left as it was; '
         'press Embed attachments again.',
       );
       await tap(t, 'settings-att-to-folder');
-      expect(
-        t.widget<Text>(find.byKey(const ValueKey('settings-att-notice'))).data,
-        endsWith('press Move attachments to folder again.'),
+      await pumpRealUntil(
+        t,
+        () => t.widget<Text>(said).data!.endsWith('press Move attachments to folder again.'),
+        'the notice of the second conversion',
       );
     });
   });

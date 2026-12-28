@@ -612,7 +612,7 @@ void main() {
 
     test('10. guard: a hold that starts inside confirm-gone-read or promote-duplicate-read gives no release and no adopt', () async {
       final w = await world(chosen: true);
-      File(w.b).deleteSync(); // another device deleted the chosen file
+      await userDelete(File(w.b)); // another device deleted the chosen file
       await w.nb.checkFile(w.b);
       var confirmRead = false;
       hook = (point, path) async {
@@ -798,7 +798,7 @@ void main() {
 
     test('12b. A at <id>.canvas in the root\'s folder: the -undo- copy merges into A (known gap) and nothing is lost', () async {
       final s = await split(aName: 'placeholder.canvas');
-      File(s.aPath).deleteSync();
+      await userDelete(File(s.aPath));
       final canonical = '${dir.path}$sep${s.sub}.canvas';
       File(canonical).writeAsStringSync(s.aText);
       await s.nb.checkFile(s.aPath);
@@ -1585,7 +1585,7 @@ void main() {
         // A delete can't start while the save is busy (the guard), so the hold is the seam's: B
         // is unlinked as the delete would, and a rescan makes A the store's path of P.
         w.nb.holdDeleteForTest(w.p);
-        File(w.b).deleteSync();
+        await userDelete(File(w.b));
         await w.nb.scanLocationForTest('');
         expect(
           same(w.store.pathFor(w.p), w.a),

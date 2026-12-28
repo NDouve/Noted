@@ -4,7 +4,9 @@
 
 import 'dart:io';
 
-import 'package:flutter_test/flutter_test.dart' show fail;
+import 'package:flutter_test/flutter_test.dart' show WidgetTester, fail;
+
+import 'io_trace.dart' show openFilesStay;
 
 /// How much longer to let real file IO run in widget tests on a CI runner
 /// (GitHub Actions sets `CI=true`), whose disk is much slower than a
@@ -22,11 +24,19 @@ Future<void> realIoPause(int ms) async {
   }
 }
 
+/// For a loop of frames and real pauses until something is there: true for [limit]
+/// (scaled by [realIoScale]) from now. A number of rounds would be too few on a slow
+/// disk, whatever the pause.
+bool Function() inRealTime([Duration limit = const Duration(seconds: 20)]) {
+  final clock = Stopwatch()..start();
+  return () => clock.elapsed < limit * realIoScale;
+}
+
 /// A condition that is asked until it holds, and may read a file that Noted is
 /// writing: for a moment that file is not there (a save has it aside), or Windows
 /// refuses it. That counts as not yet; every other error goes through at once.
 class Polled {
-  Polled(this._done, {bool? windows}) : _windows = windows ?? Platform.isWindows;
+  Polled(this._done, {bool? windows}) : _windows = windows ?? openFilesStay;
   final bool Function() _done;
   final bool _windows;
   FileSystemException? _last;
@@ -64,6 +74,24 @@ Future<void> realIoUntil(
   while (!asked.holds()) {
     if (DateTime.now().isAfter(end)) fail('timed out waiting for $what${asked.lastError}');
     await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+/// [realIoUntil] for a widget test, not inside `runAsync`: real time and frames in
+/// turns until [done], which looks at the widgets. For what is to come; a fixed pause
+/// ([realIoPause]) only shows that something does not.
+Future<void> pumpRealUntil(
+  WidgetTester t,
+  bool Function() done,
+  String what, {
+  Duration limit = const Duration(seconds: 20),
+}) async {
+  final clock = Stopwatch()..start();
+  final asked = Polled(done);
+  while (!asked.holds()) {
+    if (clock.elapsed > limit * realIoScale) fail('timed out waiting for $what${asked.lastError}');
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await t.pump(const Duration(milliseconds: 10));
   }
 }
 

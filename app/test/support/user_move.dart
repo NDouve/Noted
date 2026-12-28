@@ -14,15 +14,20 @@ import 'io_trace.dart';
 Future<void> userMove(FileSystemEntity from, String to, {bool? windows}) =>
     whenFree(() => from.renameSync(to), from: from.path, to: to, windows: windows);
 
-/// Runs [step], a rename of [from] to [to] made by someone else than Noted (or [what],
-/// said in the failure).
+/// Deletes [what], as the user or a sync client does beside a running Noted.
+Future<void> userDelete(FileSystemEntity what, {bool recursive = false, bool? windows}) =>
+    whenFree(() => what.deleteSync(recursive: recursive), from: what.path, to: what.path, what: 'the delete', windows: windows);
+
+/// Runs [step], a rename of [from] to [to] (or [what], said in the failure) made by
+/// someone else than Noted.
 ///
-/// Windows refuses it (errno 5 or 32) while anything has the file open, or a
-/// file in the folder: also Noted, which reads these files for a moment in its
-/// background checks. The user then tries again, and so does this, for 2 s and
-/// on Windows only. A hold that lasts longer is a fault of the one that has it:
-/// this fails, naming what this process has open there. [windows] stands in for
-/// the platform, for a test.
+/// Windows refuses it (errno 5 or 32, or 145 for a folder that was only half
+/// deleted) while anything has the file open, or a file in the folder: also Noted,
+/// which reads these files for a moment in its background checks. The user then tries
+/// again, and so does this, for 2 s and on Windows only (or in the probe of
+/// io_probe.dart). A hold that lasts longer is a fault of the one that has it: this
+/// fails, naming what this process has open there. [windows] stands in for the
+/// platform, for a test.
 ///
 /// Not from a widget test's own zone (use `runAsync`): real time has to pass.
 Future<void> whenFree(
@@ -46,7 +51,7 @@ Future<void> whenFree(
       }
     } on FileSystemException catch (e) {
       final code = e.osError?.errorCode;
-      if (!(windows ?? Platform.isWindows) || (code != 5 && code != 32)) rethrow;
+      if (!(windows ?? openFilesStay) || !const {5, 32, 145}.contains(code)) rethrow;
       if (clock.elapsed > limit) {
         final running = [for (final n in Notebook.liveForTest) ?n.inFlightForTest];
         fail(

@@ -6623,8 +6623,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _metas[meta.id] = meta;
     _loc[meta.id] = loc;
     if (focusTitle) requestTitleFocus(meta.id);
-    await open(meta.id);
+    await _openNew(loc, meta.id);
     return meta.id;
+  }
+
+  // Opens the page [id] just made in [loc]. It is listed also when the open is
+  // called off (the user stays on the page on screen) or fails: its file is there.
+  Future<void> _openNew(String loc, String id) async {
+    try {
+      await open(id);
+    } finally {
+      if (!_disposed && _metas.containsKey(id) && _treeOf(loc)[id] == null) _rebuildTree();
+    }
   }
 
   // The location a new page goes to; throws if it is not available.
@@ -12663,7 +12673,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     if (focusTitle) requestTitleFocus(page.id);
-    await open(page.id);
+    await _openNew(loc, page.id);
     return page.id;
   }
 
@@ -28343,7 +28353,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       // Make the store find files whose names aren't the page id.
       // (Never when the folder is gone: a scan would create it.)
-      if (_key(st.pathFor(id)) != key && await st.directory.exists()) await _scan(st, sweep: _sweepOff == 0 && _mayTouch(st.directory.path));
+      if (_key(st.pathFor(id)) != key && await st.directory.exists()) {
+        // An open does not wait for the scan: the store has the file from now on.
+        st.place(id, path);
+        await _scan(st, sweep: _sweepOff == 0 && _mayTouch(st.directory.path));
+      }
       if (_disposed) return;
     }
     _setConflict(id, hasConflicts(page));

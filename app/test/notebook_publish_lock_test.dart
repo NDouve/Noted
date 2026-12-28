@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart' show Polled;
+import 'support/user_move.dart';
 
 /// A store whose delete and new-page publish can be intercepted.
 class HookedStore extends PageStore {
@@ -263,7 +264,7 @@ void main() {
       onError: (Object e) => error = e,
     );
     await pump();
-    pages.deleteSync(recursive: true);
+    await userDelete(pages, recursive: true);
     gate.complete();
     await held;
     await create.timeout(const Duration(seconds: 10));

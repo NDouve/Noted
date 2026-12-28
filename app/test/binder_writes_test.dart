@@ -414,8 +414,10 @@ void main() {
 
     test('original, missing, foreign', () async {
       await begin();
+      // The edit after the delete: that can take a moment, and an autosave in it
+      // would land the edit in the folder.
+      await userDelete(binderFile());
       final box = pendingEdit();
-      binderFile().deleteSync();
       await nb.checkBinderFile(binderFile().path);
       expect(nb.binders.single.status, BinderStatus.unavailable);
       expectKept(box);
@@ -439,9 +441,9 @@ void main() {
     test('the folder gone, back with another binder', () async {
       await begin();
       await nb.flush();
-      final box = pendingEdit();
       final moved = Directory('${root.path}/Elsewhere');
       await userMove(folder, moved.path);
+      final box = pendingEdit(); // after the move, as above
       await nb.checkFolders();
       expect(nb.binders.single.missing, isTrue);
       await userMove(moved, folder.path);
@@ -457,7 +459,7 @@ void main() {
 
     test('a replacement between the watcher read and the reopen read', () async {
       await begin();
-      binderFile().deleteSync();
+      await userDelete(binderFile());
       await nb.checkBinderFile(binderFile().path);
       binderFile().writeAsStringSync(original);
       // The checker reads the original; before the reopen reads again, another
@@ -489,7 +491,7 @@ void main() {
 
     test('the same id reopens (guard)', () async {
       await begin();
-      binderFile().deleteSync();
+      await userDelete(binderFile());
       await nb.checkBinderFile(binderFile().path);
       binderFile().writeAsStringSync(original);
       await nb.checkBinderFile(binderFile().path);
@@ -552,7 +554,7 @@ void main() {
       await start();
       final original = fileText();
       await nb.open(pageId);
-      binderFile().deleteSync();
+      await userDelete(binderFile());
       await nb.checkBinderFile(binderFile().path);
       expect(section.status, BinderStatus.unavailable);
       expect(nb.currentId, standalonePage, reason: 'the fallback page');
@@ -568,7 +570,7 @@ void main() {
       await start();
       final original = fileText();
       await nb.open(pageId);
-      binderFile().deleteSync();
+      await userDelete(binderFile());
       await nb.checkBinderFile(binderFile().path);
       final other = await nb.createPage();
       await nb.open(other);
@@ -583,7 +585,7 @@ void main() {
       await start();
       final hold = Completer<void>();
       unawaited(nb.folderLocks.run(folder, () => hold.future));
-      binderFile().deleteSync();
+      await userDelete(binderFile());
       final check = nb.checkBinderFile(binderFile().path);
       await Future<void>.delayed(const Duration(milliseconds: 700));
       expect(section.status, BinderStatus.available, reason: 'not acted on');
@@ -597,7 +599,7 @@ void main() {
       await start();
       final original = fileText();
       File('${folder.path}/$binderFileName.4242-ab12-cd34.cas-old').writeAsStringSync(original);
-      binderFile().deleteSync();
+      await userDelete(binderFile());
       await nb.checkBinderFile(binderFile().path);
       expect(section.status, BinderStatus.available);
       expect(binderFile().existsSync(), isFalse);
@@ -643,7 +645,7 @@ void main() {
       final copy = File('${folder.path}${Platform.pathSeparator}$binderFileName.1-2.tmp')..writeAsStringSync(fileText());
       await nb.filesChanged([copy.path]);
       expect(nb.binderCopyRows(nb.binders.single).map((r) => r.path), [copy.path]);
-      copy.deleteSync();
+      await userDelete(copy);
       await nb.filesChanged([copy.path]);
       expect(nb.binderCopyRows(nb.binders.single), isEmpty);
       await stop();
@@ -718,7 +720,7 @@ void main() {
         foreignCopy = '${folder.path}${Platform.pathSeparator}noted-binder-conflict-ab.json';
         File(valid).writeAsStringSync(fileText());
         File(foreignCopy).writeAsStringSync(foreign().write());
-        binderFile().deleteSync();
+        await userDelete(binderFile());
         await nb.checkBinderFile(binderFile().path);
         await nb.refreshBinderCopies(folder.path);
       });
@@ -814,7 +816,7 @@ void main() {
       seams.beforeMoveAside = null;
       final temp = nb.binderCopyRows(section).firstWhere((r) => r.label == 'an interrupted change');
       final kept = File(temp.path).readAsBytesSync();
-      binderFile().deleteSync();
+      await userDelete(binderFile());
       await nb.checkBinderFile(binderFile().path);
       nb.putBackBeforeDeleteHook = () async {
         final json = jsonDecode(binderFile().readAsStringSync()) as Map<String, dynamic>;
@@ -1402,9 +1404,9 @@ void main() {
       await end(t);
     });
 
-    for (final (name, damage, repair) in <(String, void Function(), void Function(String))>[
+    for (final (name, damage, repair) in <(String, FutureOr<void> Function(), void Function(String))>[
       ('damaged', () => binderFile().writeAsStringSync('{oops'), (o) => binderFile().writeAsStringSync(o)),
-      ('missing', () => binderFile().deleteSync(), (o) => binderFile().writeAsStringSync(o)),
+      ('missing', () => userDelete(binderFile()), (o) => binderFile().writeAsStringSync(o)),
     ]) {
       testWidgets('the typing survives: $name', (t) async {
         await begin(t);
@@ -1446,7 +1448,7 @@ void main() {
       final original = await t.runAsync(() async => fileText());
       await t.enterText(find.byKey(const ValueKey('cover-title')), 'Typed while away');
       await t.pump();
-      await t.runAsync(() async => binderFile().deleteSync());
+      await t.runAsync(() => userDelete(binderFile()));
       await run(t, () => nb.checkBinderFile(binderFile().path));
       expect(nb.binders.single.status, BinderStatus.unavailable);
       expect(nb.coverPendingFor(section.path), hasLength(1));

@@ -1425,7 +1425,7 @@ void main() {
         final (nb, hooks) = await startHeld(locked: false, file: file);
         final t = DateTime(2030);
         nb.now = () => t;
-        file.deleteSync();
+        await userDelete(file);
         return (nb, hooks, () => t);
       }
 
@@ -1435,7 +1435,7 @@ void main() {
         settingsFile().writeAsStringSync('{oops');
         final (nb, hooks) = await startHeld(locked: false);
         nb.now = () => t;
-        settingsFile().deleteSync();
+        await userDelete(settingsFile());
         expect(await nb.retrySettings(), isFalse);
         expect(nb.settingsHoldForTest, 'damaged');
         expect(heldNotes(nb), [checkingNote]);

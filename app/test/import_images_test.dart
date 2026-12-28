@@ -29,6 +29,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/png_builder.dart';
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 import 'support/zip_builder.dart';
@@ -112,7 +113,8 @@ void main() {
 
   // Without [frames] only timers and real time go on: nothing is drawn.
   Future<void> until(WidgetTester t, bool Function() done, {bool frames = true}) async {
-    for (var i = 0; i < 400 && !done(); i++) {
+    final going = inRealTime();
+    while (!done() && going()) {
       await (frames ? t.pump(const Duration(milliseconds: 50)) : t.idle());
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }

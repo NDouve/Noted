@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
 
 import 'notebook_folder.dart';
+import 'real_io.dart';
 
 /// Lets all the work of [nb] finish inside a widget test, before teardown: the
 /// saves and also the reads and file checks (see `notebook_folder.dart`).
@@ -22,3 +23,14 @@ Future<void> settleSaves(
   Notebook nb, {
   Duration limit = const Duration(seconds: 20),
 }) => settleNotebooks(tester: tester, notebooks: [nb], limit: limit);
+
+/// Frames and real time until [nb] has nothing under way, for 5 s at most: a test may
+/// hold some of it on purpose. For after a test's own rounds of frames, whose number
+/// is no measure of a slow disk. The test clock moves 1 ms a round.
+Future<void> letWorkEnd(WidgetTester t, Notebook nb) async {
+  final going = inRealTime(const Duration(seconds: 5));
+  while (nb.inFlightForTest != null && going()) {
+    await t.pump(const Duration(milliseconds: 1));
+    await t.runAsync(() => realIoPause(10));
+  }
+}

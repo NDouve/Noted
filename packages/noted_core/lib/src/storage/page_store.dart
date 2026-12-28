@@ -84,6 +84,10 @@ class PageStore {
   final Map<String, String> _adopted = {};
   // Adopted files the last scan read as a valid page with another id.
   Map<String, String> _released = const {};
+  // Where [adopt] and [place] last put a page, and the how-manieth call that was: a
+  // scan that was reading then may not have seen the file.
+  final Map<String, ({int turn, String path})> _put = {};
+  int _turn = 0;
   static int _tmpCounter = 0;
 
   /// The adopted files (page id to path) that the last [scan] read as a valid
@@ -128,6 +132,8 @@ class PageStore {
     CoordinationCheck? expect,
     bool Function()? stillAllowed,
   }) async {
+    // Before the first await: what is put from here on is newer than [registered].
+    final since = _turn;
     // The caller's coordination (see [withCoordination]): the folder create and
     // the sweep ask it again, so a root released since the caller decided
     // sweeps and creates nothing.
@@ -152,7 +158,6 @@ class PageStore {
         stillAllowed: stillAllowed,
       );
     }
-    _paths.clear();
     _released = const {};
     final entries = <PageEntry>[];
     final read = <String, (String, NotedPage)>{}; // by file name
@@ -211,6 +216,15 @@ class PageStore {
         entries.add(UnreadablePage(f.path, e.message));
       }
     }
+    // Only now, with nothing awaited from here on: while the folder is read,
+    // [pathFor] still gives the file each page has (an open does not wait for a
+    // scan), and never `<id>.canvas` in its place, which may be another file.
+    _paths.clear();
+    // What was put since this scan was asked for is newer than [registered].
+    final put = {
+      for (final p in _put.entries)
+        if (p.value.turn > since) p.key: p.value.path,
+    };
     // Files chosen with [adopt] are listed first, so they are the ones kept.
     bool chosen(MapEntry<String, (String, NotedPage)> e) {
       final a = _adopted[e.value.$2.id];
@@ -265,7 +279,7 @@ class PageStore {
     // Then the file the caller has the page registered at, so a session never
     // switches the page to another file.
     bool regd(MapEntry<String, (String, NotedPage)> e) {
-      final r = registered[e.value.$2.id];
+      final r = put[e.value.$2.id] ?? registered[e.value.$2.id];
       return !chosen(e) && r != null && sameName(_name(r), e.key) && _pathKey(File(r).parent.path) == _pathKey(directory.path);
     }
 
@@ -304,6 +318,17 @@ class PageStore {
       }
       _paths[page.id] = path;
       entries.add(ReadablePage(path, page.meta, conflicted: hasConflicts(page), stamp: stamped[path]));
+    }
+    // A page put while the folder was read is in its chosen file, else in the last one
+    // it was put in, which may not have been listed yet: if that is still there, and
+    // was not read as another page.
+    for (final p in put.entries) {
+      for (final path in [?_adopted[p.key], p.value]) {
+        if (read.entries.any((e) => sameName(e.key, _name(path)) && e.value.$2.id != p.key)) continue;
+        if (!_isThere(path)) continue;
+        _paths[p.key] = path;
+        break;
+      }
     }
     return entries;
   }
@@ -761,10 +786,27 @@ class PageStore {
   void adopt(String pageId, String path) {
     _paths[pageId] = path;
     _adopted[pageId] = path;
+    _put[pageId] = (turn: ++_turn, path: path);
   }
 
+  /// Tells the store that page [pageId] is in the file [path] of this folder now.
+  /// Not a choice: one that was made ([adoptionOf]) stays, and while its file is there
+  /// it is the page's.
+  void place(String pageId, String path) {
+    final chosen = _adopted[pageId];
+    if (chosen != null && _isThere(chosen)) return;
+    _paths[pageId] = path;
+    _put[pageId] = (turn: ++_turn, path: path);
+  }
+
+  // Also as a stub, whose file is not downloaded.
+  static bool _isThere(String path) =>
+      hasStub(path) || FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound;
+
   /// Forgets the choice made with [adopt] for [pageId].
-  void unadopt(String pageId) => _adopted.remove(pageId);
+  void unadopt(String pageId) {
+    if (_adopted.remove(pageId) case final path? when _put[pageId]?.path == path) _put.remove(pageId);
+  }
 
   /// The path of the file holding (or that will hold) page [pageId].
   String pathFor(String pageId) => _pathFor(pageId);

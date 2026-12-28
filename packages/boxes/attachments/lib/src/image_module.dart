@@ -284,9 +284,52 @@ File displayCopyFile(Directory cache, String hash) => File(
   '${cache.path}${Platform.pathSeparator}images${Platform.pathSeparator}$hash-$displayCopyMaxSide.png',
 );
 
+/// Whether [bytes] are a whole PNG file, by its chunks: the length of each leads to the
+/// next one, up to the last. Nothing is decoded. A copy whose write stopped half way is
+/// none.
+bool _isWholePng(Uint8List bytes) {
+  if (!isPngBytes(bytes)) return false;
+  final d = ByteData.sublistView(bytes);
+  // A chunk is its length, its name, its data and a CRC.
+  for (var at = 8; at + 12 <= bytes.length;) {
+    if (d.getUint32(at + 4) == 0x49454E44) return true; // IEND
+    at += 12 + d.getUint32(at);
+  }
+  return false;
+}
+
+int _tmpCounter = 0;
+
+/// Writes [copy] to [cache] under a temporary name of its own, so another box that
+/// writes the same picture never has its half written file renamed. Then removes what
+/// stopped writes of this picture left; a write of another box that still goes on
+/// finds its file gone and leaves the cache as it is.
+Future<void> _cacheDisplayCopy(File cache, Uint8List copy) async {
+  await cache.parent.create(recursive: true);
+  final tmp = File('${cache.path}.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
+  try {
+    await tmp.writeAsBytes(copy, flush: true);
+    await tmp.rename(cache.path);
+  } on FileSystemException {
+    await _dropTemp(tmp);
+    rethrow;
+  }
+  await for (final f in cache.parent.list()) {
+    if (f is File && f.path.startsWith('${cache.path}.') && f.path.endsWith('.tmp')) await _dropTemp(f);
+  }
+}
+
+Future<void> _dropTemp(File tmp) async {
+  try {
+    await tmp.delete();
+  } on FileSystemException {
+    // Gone, or held by its writer: a later write removes it.
+  }
+}
+
 /// The display copy of [ref]: from the cache, or made from the original and
-/// cached. The bytes are null while the original isn't there, isn't verified
-/// or doesn't decode; the state says what the check of the original found. The
+/// cached. A cached copy that isn't whole is made again. The bytes are null
+/// while the original isn't there, isn't verified or doesn't decode; the state says what the check of the original found. The
 /// cache is keyed by the hash, so the original is checked against that hash
 /// before anything is cached (see [readAttachment]). An original whose header
 /// says more than [maxPixels] isn't decoded: the bytes are null.
@@ -308,7 +351,8 @@ Future<AttachmentRead> loadDisplayCopyChecked(
   if (cache != null) {
     try {
       if (await cache.exists()) {
-        return (state: AttachmentState.ok, bytes: await cache.readAsBytes());
+        final copy = await cache.readAsBytes();
+        if (_isWholePng(copy)) return (state: AttachmentState.ok, bytes: copy);
       }
     } on FileSystemException {
       // Fall through and make it again.
@@ -324,10 +368,7 @@ Future<AttachmentRead> loadDisplayCopyChecked(
   final copy = await makeDisplayCopy(original);
   if (copy == null || cache == null) return (state: read.state, bytes: copy);
   try {
-    await cache.parent.create(recursive: true);
-    final tmp = File('${cache.path}.tmp');
-    await tmp.writeAsBytes(copy, flush: true);
-    await tmp.rename(cache.path);
+    await _cacheDisplayCopy(cache, copy);
   } on FileSystemException catch (e) {
     debugPrint('Caching the display copy of ${ref.name} failed: $e');
   }

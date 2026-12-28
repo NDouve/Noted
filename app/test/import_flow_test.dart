@@ -22,6 +22,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 import 'support/zip_builder.dart';
@@ -58,7 +59,8 @@ void main() {
 
   /// Pumps frames and real time until [done].
   Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 300 && !done(); i++) {
+    final going = inRealTime();
+    while (!done() && going()) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }

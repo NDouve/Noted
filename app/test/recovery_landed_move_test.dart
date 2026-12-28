@@ -16,6 +16,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 /// A store whose reads throw while [fail] says so.
 class _FlakyReadStore extends PageStore {
@@ -170,7 +171,7 @@ void main() {
     nb.dispose();
     opened.remove(nb);
     // The helper page is no longer wanted: the folder holds only P.
-    pageFile(a, other).deleteSync();
+    await userDelete(pageFile(a, other));
     return (id: id, baseText: text, xs: xs, parent: q);
   }
 

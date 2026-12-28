@@ -25,6 +25,7 @@ import 'package:noted_core/noted_core.dart' show PageStore;
 import 'package:noted_sync/noted_sync.dart';
 
 import 'support/onedrive_world.dart';
+import 'support/real_io.dart';
 import 'support/webdav_world.dart';
 import 'support/notebook_folder.dart';
 
@@ -532,6 +533,7 @@ void main() {
         unawaited(c.cleanKeychainOnce());
         msStart = ms.start(settings: AppSettings(file), cleaner: c);
         davStart = w.sync.start();
+        await realIoUntil(() => w.log.isNotEmpty, 'the step');
         await Future<void>.delayed(const Duration(milliseconds: 50));
         expect(w.log, ['keychain'], reason: 'WebDAV waits for the step');
         gate!.complete();

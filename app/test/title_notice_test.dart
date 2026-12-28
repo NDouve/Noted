@@ -128,6 +128,7 @@ void main() {
       await work();
       await Future<void>.delayed(const Duration(milliseconds: 20));
     });
+    await letWorkEnd(tester, nb);
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
@@ -358,7 +359,7 @@ void main() {
       final [a] = await home(tester, 1);
       if (open) await shown(tester, () => nb.open(a));
       await give(tester, TitleNotice(pageId: a, theirs: titleOf(a), ours: 'Mine'));
-      putTheirs(pathOf(a), writePage(titled(readPage(File(pathOf(a)).readAsStringSync()), 'Third')));
+      await tester.runAsync(() => putTheirsWhenFree(pathOf(a), writePage(titled(readPage(File(pathOf(a)).readAsStringSync()), 'Third'))));
       await useMine(tester);
       expect(titleOf(a), 'Third');
       expect(find.textContaining('The title was changed again since'), findsOneWidget);
@@ -375,7 +376,7 @@ void main() {
     final [a] = await home(tester, 1);
     await shown(tester, () => nb.open(a));
     await give(tester, TitleNotice(pageId: a, theirs: titleOf(a), ours: 'Mine'));
-    putTheirs(pathOf(a), writePage(titled(readPage(File(pathOf(a)).readAsStringSync()), 'Mine')));
+    await tester.runAsync(() => putTheirsWhenFree(pathOf(a), writePage(titled(readPage(File(pathOf(a)).readAsStringSync()), 'Mine'))));
     await useMine(tester);
     expect(titleOf(a), 'Mine');
     expect(nb.current!.page.meta.title, 'Mine');

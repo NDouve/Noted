@@ -311,7 +311,7 @@ void main() {
       final s = searchOf(nb);
       await s.setText('soon');
       expect(hitIds(s), ['p2']);
-      File('${pages.path}/p2.canvas').deleteSync();
+      await userDelete(File('${pages.path}/p2.canvas'));
       await until(() => !s.index.containsPage('p2'));
       await s.setText('soon');
       expect(s.results, isEmpty);

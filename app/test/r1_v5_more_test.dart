@@ -20,6 +20,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/lock_holder_process.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 void main() {
   late TroubleWorld w;
@@ -442,7 +443,7 @@ void main() {
       await nb.flush();
       await nb.createPage();
       w.storeFor(w.pages).failWith = null;
-      w.pageFile(id).deleteSync();
+      await userDelete(w.pageFile(id));
       await nb.open(id);
       expect(nb.trouble.kind, TroubleKind.preview);
       expect(nb.trouble.reason, "the page file isn't there");

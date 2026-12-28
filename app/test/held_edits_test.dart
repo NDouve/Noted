@@ -23,6 +23,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/real_io.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 enum _Swap { other, damaged, missing }
 
@@ -131,14 +132,14 @@ void main() {
     }
   }
 
-  void swap(_Swap s) {
+  FutureOr<void> swap(_Swap s) {
     switch (s) {
       case _Swap.other:
         binderFile().writeAsStringSync(otherBinder.write());
       case _Swap.damaged:
         binderFile().writeAsStringSync('{ not json');
       case _Swap.missing:
-        binderFile().deleteSync();
+        return userDelete(binderFile());
     }
   }
 
@@ -152,7 +153,7 @@ void main() {
           await start();
           final original = binderFile().readAsStringSync();
           final box = addBox();
-          swap(kind);
+          await swap(kind);
           final swapped = snapshot(folder);
           await check();
           expect(
@@ -984,7 +985,7 @@ void main() {
     await start();
     final original = binderFile().readAsStringSync();
     final box = addBox();
-    swap(_Swap.missing);
+    await swap(_Swap.missing);
     await check();
     expect(kept().single.folder.toLowerCase(), folder.path.toLowerCase());
     // The page's file in another binder, which lists it now.
@@ -1077,7 +1078,7 @@ void main() {
       ..writeAsStringSync(text);
     final drop = File('${folder.path}${sep}noted-binder-LAPTOP-2.json')
       ..writeAsStringSync(text);
-    swap(_Swap.missing);
+    await swap(_Swap.missing);
     await check();
     await nb.refreshBinderCopies(folder.path);
     expect(section().hold, BinderHold.missing);

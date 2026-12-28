@@ -6,6 +6,8 @@ import 'dart:io';
 
 import 'package:noted_core/noted_core.dart';
 
+import 'user_move.dart';
+
 /// Writes a page file the way a test's "somebody else wrote it" step needs: to
 /// a temporary file renamed over whatever is at the page's path, with no
 /// coordination and no check. `PageStore.save` was removed (it had no
@@ -15,7 +17,7 @@ Future<void> savePageDirect(PageStore store, NotedPage page) async {
   final path = store.pathFor(page.id);
   final tmp = File('$path.tmp');
   await tmp.writeAsString(writePage(page), flush: true);
-  await tmp.rename(path);
+  await userMove(tmp, path);
 }
 
 extension PageStoreTestSave on PageStore {

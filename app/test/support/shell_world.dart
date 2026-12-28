@@ -20,6 +20,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'notebook_folder.dart';
 import 'real_io.dart';
+import 'settle_saves.dart';
 import 'test_watchdog.dart';
 
 /// The app window over a real notebook in a temp folder, for the menu bar,
@@ -92,6 +93,7 @@ class ShellWorld {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     }
+    await letWorkEnd(t, nb);
     await t.pump(const Duration(milliseconds: 100));
   }
 
@@ -184,7 +186,8 @@ extension ShellWorldActions on ShellWorld {
 
 extension ShellWorldOpen on ShellWorld {
   /// Runs [action] (a notebook change that saves or waits for a frame), pumping
-  /// the window with real IO time until it is done.
+  /// the window with real IO time until it is done. The test clock moves 1 ms a
+  /// round, as in [untilOpen].
   Future<void> run(WidgetTester t, Future<Object?> Function() action) async {
     var done = false;
     Object? error;
@@ -197,9 +200,10 @@ extension ShellWorldOpen on ShellWorld {
         },
       ),
     );
-    for (var i = 0; i < 300 && !done; i++) {
-      await t.pump(const Duration(milliseconds: 50));
-      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    final clock = Stopwatch()..start();
+    while (!done && clock.elapsed < const Duration(seconds: 20) * realIoScale) {
+      await t.pump(const Duration(milliseconds: 1));
+      await t.runAsync(() => realIoPause(10));
     }
     if (error != null) throw error!;
     expect(done, isTrue, reason: 'the notebook change finished');

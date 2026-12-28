@@ -12,6 +12,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/user_move.dart';
 
 void main() {
@@ -59,13 +60,7 @@ void main() {
   File binderFile() => File('${folder.path}/$binderFileName');
   File pageFile(Directory d, String id) => File('${d.path}/$id.canvas');
 
-  Future<void> until(bool Function() ok, {int ms = 4000}) async {
-    final end = DateTime.now().add(Duration(milliseconds: ms));
-    while (!ok()) {
-      if (DateTime.now().isAfter(end)) fail('condition not reached in time');
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-  }
+  Future<void> until(bool Function() ok) => realIoUntil(ok, 'the condition');
 
   // A binder with a page that has a box, then the binder file is damaged.
   Future<({String page, String sub, String text})> damagedBinder() async {
@@ -191,7 +186,7 @@ void main() {
       final nb = make();
       await nb.load();
       await nb.open(d.page);
-      binderFile().deleteSync();
+      await userDelete(binderFile());
       await nb.checkBinderFile(binderFile().path);
       final s = nb.binders.single;
       expect(s.status, BinderStatus.unavailable);
@@ -225,11 +220,8 @@ void main() {
       );
       expect(find.byKey(const ValueKey('read-only-banner')), findsNothing);
 
-      await tester.runAsync(() async {
-        await tester.tap(row);
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      });
-      await tester.pump();
+      await tester.runAsync(() => tester.tap(row));
+      await pumpRealUntil(tester, () => nb.currentId == d.page, 'the page to open');
       await tester.pump();
       expect(nb.currentId, d.page);
       expect(find.byKey(const ValueKey('read-only-banner')), findsOneWidget);
@@ -316,7 +308,7 @@ void main() {
       await nb.load();
       final a = nb.currentId!;
       final moved = Directory('${root.path}/pages-away');
-      await pages.rename(moved.path);
+      await userMove(pages, moved.path);
       await nb.checkFolders();
       expect(nb.defaultFolderAvailable, isFalse);
       expect(nb.tree[a], isNull);
@@ -332,7 +324,7 @@ void main() {
     });
 
     test('the timer notices both ways and the watcher works again afterwards', () async {
-      final nb = make(watch: true, check: const Duration(milliseconds: 40));
+      final nb = make(watch: true, check: const Duration(seconds: 1)); // longer than one check takes on a slow disk
       await nb.load();
       final x = await nb.createPage(folderPath: extra.path);
       await nb.flush();

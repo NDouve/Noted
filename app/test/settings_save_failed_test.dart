@@ -704,6 +704,8 @@ void main() {
       await w.nb.createPage();
       w.elsewhere(arrives);
       await w.nb.open(page);
+      // The kept edits of the save that failed are only shown until they have landed.
+      await realIoUntil(() => w.nb.current?.readOnly == false, 'the page to be editable');
       expect(await w.write(), isFalse);
       expect(asked, [true]);
     });

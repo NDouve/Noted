@@ -179,6 +179,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(() => realIoPause(50));
     }
+    await letWorkEnd(tester, nb);
     await tester.pumpAndSettle();
   }
 
@@ -195,7 +196,8 @@ void main() {
     String what = 'the condition',
     bool frozenClock = false,
   }) async {
-    for (var i = 0; i < 300 && !done(); i++) {
+    final going = inRealTime();
+    while (!done() && going()) {
       await tester.pump(frozenClock ? Duration.zero : const Duration(milliseconds: 50));
       await tester.runAsync(() => realIoPause(30));
     }
@@ -227,7 +229,8 @@ void main() {
         bindersFile: appDir == null ? null : File('${appDir.path}/binders.json'),
         watchFiles: watch,
         watchDebounce: const Duration(milliseconds: 40),
-        folderCheckInterval: watch ? const Duration(milliseconds: 100) : Duration.zero,
+        // Longer than a check takes: each tick queues one more.
+        folderCheckInterval: watch ? const Duration(seconds: 1) : Duration.zero,
       );
       final s = nb.store;
       if (s is _FailingStore) {
@@ -388,6 +391,7 @@ void main() {
     await tester.pump();
     expect(rootIds(), [a, c]);
     await dragTo(tester, b, const Offset(100, 400));
+    await until(tester, () => rootIds().length == 3, what: 'the move');
     expect(rootIds(), [a, c, b]);
     await finish(tester);
   });
@@ -571,7 +575,8 @@ void main() {
     await settle(tester);
     await tester.tap(find.widgetWithText(OutlinedButton, 'Delete'));
     await tester.pump();
-    await until(tester, () => find.textContaining('Recovery could not keep').evaluate().isNotEmpty);
+    await until(tester, () => find.textContaining('Recovery could not keep').evaluate().isNotEmpty, frozenClock: true);
+    await tester.pump(const Duration(milliseconds: 600));
     expect(find.textContaining('Recovery holds'), findsNothing);
     expect(find.text('Undo'), findsOneWidget);
     expect(File('${dir.path}/$b.canvas').existsSync(), isFalse);
@@ -633,7 +638,7 @@ void main() {
     await settle(tester);
     await tester.tap(find.widgetWithText(OutlinedButton, 'Delete'));
     await tester.pump();
-    await until(tester, () => find.text('Deleted "$title"').evaluate().isNotEmpty);
+    await until(tester, () => find.text('Deleted "$title"').evaluate().isNotEmpty, frozenClock: true);
     await tester.pump(const Duration(milliseconds: 600));
   }
 
@@ -658,7 +663,7 @@ void main() {
     final discardedBefore = spy.discarded.length;
 
     release.complete();
-    await until(tester, () => !spy.undoRunning, what: 'the first Undo to end');
+    await until(tester, () => !spy.undoRunning, what: 'the first Undo to end', frozenClock: true);
     await tester.pump(const Duration(milliseconds: 600));
 
     expect(find.text('Deleted "Gamma"'), findsOneWidget, reason: 'the newer delete\'s bar was not hidden');

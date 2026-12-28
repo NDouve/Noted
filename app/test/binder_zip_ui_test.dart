@@ -12,6 +12,7 @@ import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/binder_zip/binder_zip_flow.dart';
 
+import 'support/real_io.dart';
 import 'support/shell_world.dart';
 
 void main() {
@@ -35,10 +36,7 @@ void main() {
     expect(y('Save as .zip…'), lessThan(y('Remove from sidebar')));
 
     await t.tap(find.text('Save as .zip…'));
-    for (var i = 0; i < 200 && find.text('Saved Work.zip.').evaluate().isEmpty; i++) {
-      await t.pump(const Duration(milliseconds: 50));
-      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
-    }
+    await pumpRealUntil(t, () => find.text('Saved Work.zip.').evaluate().isNotEmpty, 'the .zip to be saved');
     expect(asked, 1);
     expect(find.text('Saved Work.zip.'), findsOneWidget);
     expect(File(target).existsSync(), isTrue);

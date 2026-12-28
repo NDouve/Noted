@@ -25,6 +25,12 @@ const String _primitive = 'the checked primitive itself';
 
 const List<Site> deleteSites = [
   (
+    'packages/boxes/attachments/lib/src/image_module.dart',
+    'await tmp.delete();',
+    1,
+    '$_private: a temporary file of the display-copy cache, its own or one that a write of the same picture left',
+  ),
+  (
     'packages/boxes/plan/lib/src/ui/active_plan.dart',
     '(commands) => commands.delete(marks.selected, places: marks.places),',
     1,
@@ -454,7 +460,7 @@ final List<Site> renameSites = [
     'packages/boxes/attachments/lib/src/image_module.dart',
     'await tmp.rename(cache.path);',
     1,
-    'app-private: the display-copy cache entry, its own fixed-name temp renamed over it',
+    'app-private: the display-copy cache entry, a temp only this writer names renamed over it',
   ),
 ];
 

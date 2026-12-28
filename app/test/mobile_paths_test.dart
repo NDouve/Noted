@@ -208,7 +208,7 @@ void _guardTests() {
     await s.write(folder: folder, page: page, baseText: null, time: time);
     expect(File('${rec.path}/$name.entry').readAsStringSync(), expected);
     // A failed rename: a directory sits where the entry goes.
-    File('${rec.path}/$name.entry').deleteSync();
+    await userDelete(File('${rec.path}/$name.entry'));
     Directory('${rec.path}/$name.entry').createSync();
     await expectLater(s.write(folder: folder, page: page, baseText: null, time: time), throwsA(anything));
     final tmps = [

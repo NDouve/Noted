@@ -82,6 +82,8 @@ void main() {
       c.addEditorCommit(draft);
       await t.pump();
       await goes(t, state);
+      // The kill comes once that save has ended, however slow the disk is.
+      await t.runAsync(() => realIoUntil(() => readPage(file.readAsStringSync()).nodes.length != before, 'the save'));
       expect(readPage(file.readAsStringSync()).nodes, hasLength(before + 2));
       await close(t);
     });
@@ -99,6 +101,7 @@ void main() {
     };
     c.addEditorCommit(draft);
     await goes(t, AppLifecycleState.paused);
+    await t.runAsync(() => realIoUntil(() => w.recFiles().isNotEmpty, 'the kept edits'));
     expect(w.recFiles(), hasLength(1));
     await t.pumpWidget(const SizedBox());
     await t.runAsync(() async {

@@ -1850,7 +1850,7 @@ void main() {
       final a = await nb.createPage(folderPath: extra.path);
       await nb.open(a);
       await attach(nb);
-      extra.deleteSync(recursive: true);
+      await userDelete(extra, recursive: true);
       await nb.checkFolders();
       expect(nb.current!.readOnly, isTrue, reason: 'the page waits for its folder');
       final said = await nb.saveCopyElsewhere();
@@ -1878,7 +1878,7 @@ void main() {
       await nb.open(a);
       await attach(nb);
       await nb.setBoxType(a, FileCodec.id, false);
-      extra.deleteSync(recursive: true);
+      await userDelete(extra, recursive: true);
       await nb.checkFolders();
       final said = await nb.saveCopyElsewhere();
       expect(said, startsWith('Saved a copy to ${dest.path}, but '));
@@ -1913,7 +1913,7 @@ void main() {
       final id = nb.current!.page.nodes.whereType<BoxRecord>().single.id;
       recordVersion(nb, await otherFileVersion(nb, id));
       await nb.setBoxType(a, FileCodec.id, false);
-      extra.deleteSync(recursive: true);
+      await userDelete(extra, recursive: true);
       await nb.checkFolders();
       final said = await nb.saveCopyElsewhere();
       expect(said, contains("attachments folder wasn't available"));
@@ -1942,7 +1942,7 @@ void main() {
       recordVersion(nb, malformed ? RawJson.trusted('{"x":1}') : await otherFileVersion(nb, 'draw1'));
       if (!malformed) await nb.setBoxType(a, FileCodec.id, false);
       await nb.flush();
-      extra.deleteSync(recursive: true);
+      await userDelete(extra, recursive: true);
       await nb.checkFolders();
       return nb.saveCopyElsewhere();
     }
@@ -2001,7 +2001,7 @@ void main() {
       expect(box.hasRecordedConflicts, isTrue);
       c.applyExternal(c.page.replaceNode(box));
       await nb.flush();
-      extra.deleteSync(recursive: true);
+      await userDelete(extra, recursive: true);
       await nb.checkFolders();
       final said = await nb.saveCopyElsewhere();
       expect(said, contains("attachments folder wasn't available"));
@@ -2024,7 +2024,7 @@ void main() {
       final c = nb.current!;
       c.applyExternal(c.page.replaceNode(box));
       await nb.flush();
-      extra.deleteSync(recursive: true);
+      await userDelete(extra, recursive: true);
       await nb.checkFolders();
       return nb.saveCopyElsewhere();
     }
@@ -2107,7 +2107,7 @@ void main() {
       File('${rec.path}/$a.assets/$hash.txt')
         ..createSync(recursive: true)
         ..writeAsBytesSync(bytes);
-      extra.deleteSync(recursive: true);
+      await userDelete(extra, recursive: true);
       await nb.checkFolders();
       final said = await nb.saveCopyElsewhere();
       expect(said, contains("attachments folder wasn't available"));

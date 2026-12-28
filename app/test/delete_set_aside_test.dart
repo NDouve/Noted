@@ -974,7 +974,7 @@ void main() {
 
     test('three kept runs end the record: the page coming back later gets no restore', () async {
       final (nb, a, _, deleted, text) = await restoredButUnlisted();
-      File('${pages.path}/$a.canvas').deleteSync(); // sync's file is a not yet listed page, named for it
+      await userDelete(File('${pages.path}/$a.canvas')); // sync's file is a not yet listed page, named for it
       File('${pages.path}/$a-damaged.canvas').writeAsStringSync('{ not a page');
       nb.discardDeleted(deleted);
       await quiet();
@@ -999,7 +999,7 @@ void main() {
       final (nb, a, _, deleted, text) = await restoredButUnlisted();
       final other = await nb.createPage();
       await nb.flush();
-      File('${pages.path}/$a.canvas').deleteSync();
+      await userDelete(File('${pages.path}/$a.canvas'));
       File('${pages.path}/$a-damaged.canvas').writeAsStringSync('{ not a page'); // the first run is kept
       nb.discardDeleted(deleted);
       await quiet();

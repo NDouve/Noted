@@ -24,6 +24,7 @@ import 'support/ended_app.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
+import 'support/real_io.dart';
 import 'support/same_path.dart';
 import 'support/user_move.dart';
 
@@ -435,7 +436,7 @@ void main() {
 
     test('a read error is not treated as a missing file', () async {
       final (id, mine) = await editedPage();
-      File(pathOf(id)).deleteSync();
+      await userDelete(File(pathOf(id)));
       Directory(pathOf(id)).createSync(); // present, but can't be read as a file
       final writes = counting.saves;
       await nb.flush();
@@ -448,11 +449,11 @@ void main() {
     test('a read error that passes is rechecked on the folder timer', () async {
       final (id, mine) = await editedPage();
       final original = File(pathOf(id)).readAsStringSync();
-      File(pathOf(id)).deleteSync();
+      await userDelete(File(pathOf(id)));
       Directory(pathOf(id)).createSync();
       await nb.flush();
       expect(nb.readOnlyReason, isNotNull);
-      Directory(pathOf(id)).deleteSync();
+      await userDelete(Directory(pathOf(id)));
       File(pathOf(id)).writeAsStringSync(original); // no watcher event
       await nb.checkFolders();
       expect(nb.readOnlyReason, isNull);
@@ -474,7 +475,7 @@ void main() {
             final text =
                 bytes ??
                 writePage(onDisk(id)).replaceFirst(RegExp(r'"format"\s*:\s*1'), '"format":99');
-            File(pathOf(id)).deleteSync();
+            await userDelete(File(pathOf(id)));
             await nb.checkFile(pathOf(id)); // the delete event
             File(pathOf(id)).writeAsStringSync(text);
             if (withCreateEvent) await nb.checkFile(pathOf(id));
@@ -490,7 +491,7 @@ void main() {
 
     test('a file that is really absent is written', () async {
       final (id, mine) = await editedPage();
-      File(pathOf(id)).deleteSync();
+      await userDelete(File(pathOf(id)));
       await nb.checkFile(pathOf(id));
       await nb.flush();
       expect(nb.readOnlyReason, isNull);
@@ -567,7 +568,7 @@ void main() {
       File(pathOf(id)).writeAsStringSync('{ not json');
       await nb.flush();
       expect(nb.readOnlyReason, isNotNull);
-      File(pathOf(id)).deleteSync();
+      await userDelete(File(pathOf(id)));
       await nb.checkFile(pathOf(id));
       expect(nb.readOnlyReason, isNull);
       await nb.flush();
@@ -656,7 +657,7 @@ void main() {
       final mine = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
       final theirs = noteBox('theirs');
       final newer = writePage(onDisk(id).insertNode(theirs));
-      File(path).deleteSync();
+      await userDelete(File(path));
       await nb.checkFile(path);
       final gate = Completer<void>();
       var reached = false;
@@ -787,7 +788,7 @@ void main() {
       await nb.open(id);
       final path = pathOf(id);
       final original = onDisk(id);
-      File(path).deleteSync();
+      await userDelete(File(path));
       await nb.checkFile(path); // the known text is dropped
       nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
       final gate = Completer<void>();
@@ -1946,7 +1947,7 @@ void main() {
       await start();
       await withCopy();
       await nb.checkFile(copy);
-      File(pathOf(id)).deleteSync();
+      await userDelete(File(pathOf(id)));
       await nb.checkFile(pathOf(id));
       await nb.checkFolders();
       var fired = false;
@@ -2400,7 +2401,7 @@ void main() {
         await userMove(aside, pathOf(id));
         await nb.adoptUnlistedPageFile(pathOf(id), id);
         expect(await entries(), hasLength(1));
-        File(pathOf(id)).deleteSync();
+        await userDelete(File(pathOf(id)));
         await nb.checkFile(pathOf(id)); // seen missing once
         if (back) revert();
         await nb.checkFolders(); // the confirming check
@@ -2556,7 +2557,7 @@ void main() {
       final files = [for (final f in rec.listSync().whereType<File>()) if (f.path.endsWith('.entry')) f];
       final dup = files.firstWhere((f) => f.path.contains('_dup'));
       for (final f in files) {
-        if (!samePath(f.path, dup.path)) f.deleteSync(); // slot 1's entry is retired
+        if (!samePath(f.path, dup.path)) await userDelete(f); // slot 1's entry is retired
       }
       // The user deleted the copy's box; the mark write that records it crashed
       // after its tmp was flushed.
@@ -3519,7 +3520,7 @@ void main() {
           nb.syncHook = (p, path) async {
             await hook?.call(p, path);
             if (p != 'copy-recheck' || back != null) return;
-            back = evict(path, stub: stub);
+            await whenFree(() => back = evict(path, stub: stub), from: path, to: path, what: 'the eviction');
             storedReadObserver = pageReadsInto(reads);
           };
           await recheck();
@@ -3565,7 +3566,7 @@ void main() {
         // The eviction looks like a delete first: the app sees the file gone and
         // forgets the page; the stub shows up after.
         final text = File(pathOf(id)).readAsStringSync();
-        File(pathOf(id)).deleteSync();
+        await userDelete(File(pathOf(id)));
         await nb.checkFile(pathOf(id));
         expect(nb.pageTitleOf(id), isNull, reason: 'the page is listed nowhere');
         File('${dir.path}$sep.$id.canvas.icloud').writeAsStringSync('');
@@ -3588,7 +3589,8 @@ void main() {
         await nb.checkFile(copy);
         expect(await entries(), hasLength(1));
         nb.dispose();
-        final back = evict(pathOf(id), stub: true);
+        late void Function() back;
+        await whenFree(() => back = evict(pathOf(id), stub: true), from: pathOf(id), to: pathOf(id), what: 'the eviction');
         counting = CountingStore(dir);
         nb = makeNotebook();
         await nb.load();
@@ -3640,7 +3642,7 @@ void main() {
           nb.syncHook = (p, path) async {
             await hook?.call(p, path);
             if (p != 'copy-merged' || back != null) return;
-            back = evict(path, stub: stub);
+            await whenFree(() => back = evict(path, stub: stub), from: path, to: path, what: 'the eviction');
           };
           await nb.checkFile(copy);
           expect(back, isNotNull);
@@ -4402,7 +4404,8 @@ void main() {
     });
 
     Future<void> until(bool Function() done) async {
-      for (var i = 0; i < 100 && !done(); i++) {
+      final going = inRealTime();
+      while (!done() && going()) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
     }
