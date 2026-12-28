@@ -1703,8 +1703,8 @@ class CanvasController extends ChangeNotifier {
   Set<String> _outdated = const {};
 
   /// Whether the editors of box [id] commit now because [applyExternal] brings a
-  /// version of it that is newer than its codec reads (for the box's own module,
-  /// not the Box API). Text the box refuses then can go in a box of its own: its
+  /// version of it that is newer than its codec reads (for the box's own module;
+  /// Box API 0.37). Text the box refuses then can go in a box of its own: its
   /// editor closes and doesn't come back to it.
   bool isBeingOutdated(String id) => _outdated.contains(id);
 

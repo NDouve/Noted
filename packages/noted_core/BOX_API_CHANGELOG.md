@@ -13,6 +13,7 @@ Versions are listed newest first.
 - `BoxCodec.embedAttachment(data, hash, bytes)`, default null: the data with every reference to that hash embedded, everything else kept. Null when there is none, the bytes don't match, or a stored value would be lost.
 - The image, file, text file, Plan, Map, Model, Photo comparison and Visual boxes answer both; those that keep their data as JSON do it with the new `attachmentsIn` and `embedAttachmentIn`. A type whose module overrides `convertAttachments` must; `app/test/attachment_answers_source_test.dart` fails otherwise.
 - `commitBox(..., keepStored: true)`, default false: a write into part of a box's content keeps the stored bytes of every part that didn't change (`encodeKeepingStored`). The app's AI and steward writes use it.
+- `CanvasController.isBeingOutdated(String id)` in noted_canvas: whether the editors of a box commit now because a version of it arrives that is newer than its codec reads. The Flow box puts text it refuses then in a new box below (0331).
 - Additive: the members have defaults, so no other module has to change. Under 0.x `canHost` matches the exact version, so every 0.36 module must be rebuilt for 0.37. Decided by the PM under delegated authority.
 
 Host-only (not the Box API), lane data-safety, class 2: `convertPageAttachments` in noted_canvas takes an optional `sourceSaved(String id)`: whether a box's embedded copy is in the saved page. Asked beside `failedDestinations` when moving to the folder; a no leaves the box embedded, counted in `failed`. No version bump.
