@@ -1341,7 +1341,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0098 — Image and file boxes, and where their files are stored
 - **Date:** 2026-10-31
-- **Status:** Active (page format change approved by the maintainer; Box API 0.7 and the attachments package approved retroactively); amended by 0102 (Delete, alt text below the picture); landing kept files amended by 0124; verification and damaged copies amended by 0132; attachment names checked before use, 0133; conversion verified in the page folder and asking before opening runnable files, 0134; moving and deleting the assets folder amended by 0186; the size guard applied to one import's images together by 0191
+- **Status:** Active (page format change approved by the maintainer; Box API 0.7 and the attachments package approved retroactively); amended by 0102 (Delete, alt text below the picture); landing kept files amended by 0124; verification and damaged copies amended by 0132; attachment names checked before use, 0133; conversion verified in the page folder and asking before opening runnable files, 0134; moving and deleting the assets folder amended by 0186; the size guard applied to one import's images together by 0191; the text an AI reads of both boxes amended by 0336
 - **Decision:**
   - **Setting "Store images and files":** on pages and binders, either *In a folder beside the page* (the default) or *In the page file*.
     - It is stored as `"attachments":"folder"|"embedded"` in the page header's `noted` object or in the binder file. An absent value means the page follows its parent.
@@ -1411,7 +1411,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0101 — Read-only MCP server
 - **Date:** 2026-10-31
-- **Status:** Active (AI phase; implements reading for 0028 and invariant 4; amended by 0103 and 0106: writes go through the running app; amended by 0109 and 0110: Open/Privileged/Guarded and code-based reads)
+- **Status:** Active (AI phase; implements reading for 0028 and invariant 4; amended by 0103 and 0106: writes go through the running app; amended by 0109 and 0110: Open/Privileged/Guarded and code-based reads; amended by 0331, 0332 and 0336: what a read shows; amended by 0333 and 0337: search)
 - **Decision:**
   - **Program:** `packages/noted_mcp`, a separate pure-Dart executable (`noted_mcp.exe`) speaking MCP over stdio with the Dart team's `dart_mcp` (BSD-3-Clause, approved by the maintainer).
   - **Reads:** saved page and binder files only, from the folders the app lists in `%APPDATA%\Noted`:
@@ -2946,7 +2946,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0211 — The MCP server reads and writes only box data versions it supports
 - **Date:** 2026-12-02
-- **Status:** Active (the build team (PM), run 2026-12-01-02, task 5, C1 and C2); applies invariant 2
+- **Status:** Active (the build team (PM), run 2026-12-01-02, task 5, C1 and C2); applies invariant 2. Amended by 0331 and 0332 (a separate table of types that are only read)
 - **Decision:** the server keeps a table of box types and the data versions it renders (version 1 for every module today). A box outside it is never decoded: reads and search show the existing placeholder, a conflict with an unsupported version is listed as unavailable, and a closed-app write is refused before decoding, both before taking the write hold and again on the bytes it re-reads. A test fails when a module's data version and the table differ.
 - **Rationale:** reads, search and the closed write decoded future versions before checking them.
 - **Alternatives considered:** a shared gate in `noted_core` (the server can't import the box modules).
@@ -3516,7 +3516,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0264 — AI writes can name a revision and an entry
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer's PM chat: `entry_id` as a local log; the build team (the PM), runs 2026-12-13-01 and 2026-12-13-02: the rest; designs `2026-12-13-01-t7-revisions-entry-ids` and `2026-12-13-02-t1-entry-log`). Extends 0108, 0116 and 0225. Not in the app for `append`: an append ignores `expect_revision` (area data-integrity R-9); the fix is parked on the branch `run/t7b-append-revision`, not merged, with open review findings (run 2026-12-16-01).
+- **Status:** Active (the maintainer's PM chat: `entry_id` as a local log; the build team (the PM), runs 2026-12-13-01 and 2026-12-13-02: the rest; designs `2026-12-13-01-t7-revisions-entry-ids` and `2026-12-13-02-t1-entry-log`). Extends 0108, 0116 and 0225. Not in the app for `append`: an append ignores `expect_revision` (area data-integrity R-9); the fix is parked on the branch `run/t7b-append-revision`, not merged, with open review findings (run 2026-12-16-01). Amended by 0331 (a code block and a text file show no revision).
 - **Decision:**
   - Reads of a box give its content revision. `write_box` takes `expect_revision`: the write is refused as `stale` when the box's saved content has another one. It is judged on the file being replaced, on open and closed pages.
   - `write_box` with `append` takes `entry_id`. The same append sent again with the same id within 24 hours lands at most once. When Noted can't tell whether the first try landed, it says so and doesn't write again.
@@ -3635,7 +3635,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0275 — How the workspace modules are built
 - **Date:** 2026-12-14
-- **Status:** Active (the build team: the planning chat and the PM chat, 2026-12-13 and 2026-12-14). The maintainer can change the order. The first item, the code block and text file box, is built: 0282. Focus view, the Sheet box and the Plan box are built: 0321, 0323, 0326; the AI can't read the two boxes yet.
+- **Status:** Active (the build team: the planning chat and the PM chat, 2026-12-13 and 2026-12-14). The maintainer can change the order. The first item, the code block and text file box, is built: 0282. Focus view, the Sheet box and the Plan box are built: 0321, 0323, 0326; an AI reads the two boxes: 0332.
 - **Decision:**
   - **Order:** the File box and code block; Focus view, the pane workspace and the command registry; sidecar payloads and linked Office files; Sheet; Visual and Slicer; slide frames and Present mode; Plan; Map; then the data-source foundation with Collection, capture and windows onto data.
   - **Built together:** Sheet and Plan with Focus view and the command registry; Sheet with the pane workspace and sidecar payloads; slide frames with container boxes and box-to-box links.
@@ -3722,7 +3722,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0282 — The code block and the text file box
 - **Date:** 2026-12-16
-- **Status:** Active (the build team (PM), lane file-code, design `lane-file-code-design` revision 3; scope by 0269 and 0275; merged in run 2026-12-15-01). Refines 0269's "File box": the text file is a separate type, `noted.textfile`, not a capability of `noted.file`. The data layouts are confirmed by the maintainer (2026-12-16, 0098). `re_highlight` as a direct dependency: 0284. Amended by 0285 (checked writes, per-line breaks, `draftBy` as a per-install id)
+- **Status:** Active (the build team (PM), lane file-code, design `lane-file-code-design` revision 3; scope by 0269 and 0275; merged in run 2026-12-15-01). Refines 0269's "File box": the text file is a separate type, `noted.textfile`, not a capability of `noted.file`. The data layouts are confirmed by the maintainer (2026-12-16, 0098). `re_highlight` as a direct dependency: 0284. Amended by 0285 (checked writes, per-line breaks, `draftBy` as a per-install id). Amended by 0331 (the MCP server reads both types).
 - **Decision:**
   - Two box types in the package `packages/boxes/code`: the **code block** (`noted.code`) and the **text file** box (`noted.textfile`). `noted.file` is unchanged (0098, 0121).
   - **Code block:** data `{"language","text"}` (v1, unknown keys kept), fixed size, up to 256 KB of text, line numbers, Tab and Shift+Tab indent, Copy, export as text with the language's extension. Its snapshot is a fenced block, the fence one backtick longer than any run in the text.
@@ -4178,7 +4178,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0323 — The Sheet box: data, limits and what search sees
 - **Date:** 2026-12-27
-- **Status:** Active (the build team: the PM, from the Sheet lane). Builds the Sheet box of 0269 and 0275; amends 0269's starting libraries (`worksheet` isn't used).
+- **Status:** Active (the build team: the PM, from the Sheet lane). Builds the Sheet box of 0269 and 0275; amends 0269's starting libraries (`worksheet` isn't used). Amended by 0334 (the data and the engine are in `noted_core`). Amended by 0332 and 0333 (a search over MCP looks through the cells, within limits, not only the snapshot).
 - **Decision:** `noted.sheet`, data version 1, package `packages/boxes/sheet`.
   - Limits: 2 MiB encoded, 120,000 filled cells, 50 sheets, 32,767 characters a cell, 1,000 styles (`sheet_commands_test.dart`, "the real caps").
   - Unknown keys and values are kept (`sheet_codec_test.dart`, "unknown keys and values are kept at every level") until the cell is emptied (`sheet_commands_test.dart`, "every action that empties a cell takes its unknown keys, and undo brings them back").
@@ -4207,7 +4207,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0326 — The Plan box: one floor plan per box
 - **Date:** 2026-12-27
-- **Status:** Active (the build team: the PM, from the Plan lane). Builds the Plan box of 0275.
+- **Status:** Active (the build team: the PM, from the Plan lane). Builds the Plan box of 0275. Extended by 0335 (the rooms in the snapshot).
 - **Decision:** `noted.plan`, data version 1, package `packages/boxes/plan`. A box holds one plan, drawn in Focus view (`plan_view_test.dart`, "Edit plan enters Focus view") and shown whole on the page ("an outside change is shown whole").
   - **Units:** positions and lengths are in meters, saved to 0.000000001 m (`plan_precision_test.dart`, "is saved to 0.000000001 m, half away from zero"; confirmed by the maintainer). Feet and inches are labelled to 1/16 in (`plan_units_test.dart`, "in feet and inches goes to the nearest 1/16 in and carries"). A setting gives the units of new plans and changes no plan there is (`new_box_units_test.dart`, "it decides what Insert makes, and changes no plan there is").
   - **Unknown data:** unknown keys are kept at every level (`plan_codec_test.dart`, "an unknown key stays with its item and its level through every kind of edit"). An item this version can't use is kept, shown as a problem, and can only be deleted ("${list.name}: $name"; "can't be edited or selected by its id").
@@ -4251,6 +4251,70 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - Its size is read from the file's header first; over 100 megapixels it isn't decoded or shown (`plan_tracing_test.dart`, "of a huge picture ends at its header, before a pixel is decoded").
 - **Rationale:** the image is kept as an image box keeps its file, so undoing its removal finds the file.
 - **Alternatives considered:** the image as an item on a layer: it would take part in selecting and snapping.
+
+## 0331 — The MCP server reads code blocks and text files
+- **Date:** 2026-12-27
+- **Status:** Active (the maintainer: AI may read both types, 2026-12-16; the build team: the PM, from the mcp-code-read and ai-reads lanes: the rest). Amends 0282 ("the MCP server shows them as unsupported") and 0264 (these types show no revision).
+- **Decision:** an AI that may read a page gets the text of its code blocks and text file boxes. No AI or steward writes to them (`code_read_test.dart`, group "regression pin: closed writes refuse every read-only type and the sheet"; `steward_code_types_test.dart`).
+  - The two types, and those of 0332, are in a read table of their own, apart from the table that gates writes, revisions and merges, so no write path opens (`version_gate_test.dart`, "new behaviour: the code block, text file box, plan, map and sheet are rendered, and the two tables are disjoint").
+  - A code block is a fenced block with its language. A text file is its name, a line when it has unsaved changes, and the draft or else the preview, fenced (`code_read_test.dart`, "read_page, read_box and search show both types, with no revision").
+  - Only the version 1 layouts are read; anything else is `[unsupported box]` ("an unknown key reads as [unsupported box] under the type line").
+  - Embedded bytes, the hash, the assets file's name and `draftBy` are never shown ("base64, hash, assets file name and draftBy never leave, the text does").
+  - Page and binder AI access applies as for every box (`code_read_test.dart`, group "new behaviour: access"); a type the page disallows is still read (0111; "a type the page disallows is still read (0111)"). A box with a curator seal is read with `sealed: true` ("a curator seal reads as sealed: true, text shown"; the maintainer, 2026-12-17).
+  - A `noted:` address the caller can't follow is left out (0253; for the types of 0332 `plan_read_test.dart`, "to a page the AI can't see are left out of the text and of search").
+- **Rationale:** AI can read code and text files on pages it may read, without any write path.
+- **Alternatives considered:** listing the types in the write table (opens `set_box_label`, `move_box` and adoption); the stored snapshot (no mark for unsaved changes, no strict layout check); leaving them unreadable.
+
+## 0332 — The MCP server reads Sheet, Plan and Map boxes
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the ai-reads lane; the search limit: the maintainer's PM chat). Extends 0331. Follows 0275. The Map box isn't merged yet: the server's reader for it is.
+- **Decision:** none of the three can be written by an AI (`code_read_test.dart`, group "regression pin: closed writes refuse every read-only type and the sheet"; with Noted running, `steward_code_types_test.dart`).
+  - A plan and a map show their stored snapshot, fenced; their data is never decoded (`plan_read_test.dart`, "read_page, read_box and search show the stored snapshot, fenced, with no revision and no decode", and for a map "is shown as its stored snapshot, fenced, with no revision and no decode").
+  - A sheet is decoded and calculated by the app's own engine under an allowance of work. It shows its sheets with their used ranges, then values with formulas beside them (`sheet_text_test.dart`, "an answer: the sheets, a part and what is left"), in at most 16 KiB of cells ("16 KiB of cells and 40 columns") with the ranges left out named; a range of one cell gives up to 32 KiB of its value and of its formula ("long cells are cut, and one cell asked for is given up to 32 KiB"). `read_box` takes an optional `range` for the rest (`sheet_read_test.dart`, "what isn't shown is named, and its range gives it").
+  - A formula past the allowance shows `…` ("show … and are counted, and the rest go on"). A repeated header has an allowance of its own and takes nothing from the cells asked for ("when it is shown, however heavy its formulas are").
+  - A value kept from an imported file is marked, in reads ("a repeated header marks imported values and counts formulas without a result") and in search (`search_places_test.dart`, group "a value kept from the imported file is marked, as read_box marks it,").
+  - One search decodes at most 8 Mi UTF-16 units of sheets; the others are searched by their snapshot ("one search decodes 8 Mi units of sheets, four full ones; those it has no room for are searched by their snapshot").
+- **Rationale:** the workspace modules (0275) hold what an AI is asked about.
+- **Alternatives considered:** the sheet's snapshot only (cut or out-of-date values, no formulas); a new tool for ranges.
+
+## 0333 — A search over MCP names the place
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the ai-reads lane). Extends 0331 and 0332.
+- **Decision:** a hit in a code block, text file, sheet, plan or map names the box and, where it has one, its line, cell or heading (`plan_read_test.dart`, "is found under its headings, or without a place"); hits in other types are unchanged (`search_places_test.dart`, "each type in its form, beside a note as before"). A sheet that wasn't searched whole gets a line that says what wasn't, with a match or not ("results left out are told, with a match in the box or not").
+- **Rationale:** a miss in a sheet searched in part would read as "not there".
+- **Alternatives considered:** none recorded.
+
+## 0334 — The sheet's data model and engine are in noted_core
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the ai-reads lane). Amends 0323 (the package holds the editor only).
+- **Decision:** the Sheet box's version 1 data and formula engine are a second library of `noted_core`, `sheet.dart`. The sheet package keeps the editor and exports the names it did. The server still depends only on `dart_mcp` and `noted_core` (`invariant_test.dart`, "the package depends on dart_mcp and noted_core only").
+- **Rationale:** the server calculates sheets with the app's own engine (0332) and may depend on no box package.
+- **Alternatives considered:** a dependency of the server on the sheet package, which would loosen that guard.
+
+## 0335 — A plan's text says which rooms its doors, windows and symbols are in
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM, from the ai-reads lane). Extends 0326 (the snapshot).
+- **Decision:** a plan's snapshot names the rooms an opening joins (`plan_snapshot_test.dart`, "an opening joins") and the room a symbol is in ("a symbol is in, or on the wall of"). It says nothing where that isn't certain ("nothing, where that isn't certain or there is no room"). When it would take too much work or leave items out, the rooms are left out and a line says so ("unless that is too much work, or leaves items out"); a list of rooms with symbols without a label that is too long is left out whole, and a line says so ("and a list that is written whole or not at all is said to be left out").
+- **Rationale:** an AI couldn't tell which rooms a door joins.
+- **Alternatives considered:** none recorded.
+
+## 0336 — An AI reads what a flow link means, a picture's size and a file's size
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM). Amends 0098 (an image box and a file box as text for AI).
+- **Decision:** in `read_page` and `read_box`:
+  - A flow's link of a known kind is a sentence: `B depends on A`, `A leads to B`, `A reports to B`. A link with a label only, or of an unknown kind, keeps its arrow (`flow_read_test.dart`, "read_page and read_box say each link as a sentence; a label link and an unknown kind keep the arrow").
+  - A picture is `[image: description] (1200 × 800 px)`, or `[image, no description]`; a file is `[file: name] (2.4 MB)` (`tools_test.dart`, group "image and file boxes say what they hold", "the description or name, and the size"). A box that holds nothing says `empty` ("a box without a picture or a file is empty"), and a size that isn't known is left out ("a size that is missing, zero, negative or no number is left out").
+  - A description and a name are one line without control characters ("a description or name stays on one line, without control or bidirectional characters"), and an address the caller can't follow is left out (0253; "a link to a page the AI can't read never reaches it from a description or name").
+  - What is saved and exported of a flow keeps the arrows (`flow_data_test.dart`, "links are sentences for AI only: the snapshot, which is saved and exported, keeps its arrows"), and a search matches and shows the old text ("search matches and shows the old text, not the new words").
+- **Rationale:** a dependency was read backwards from its arrow, and `[image: ]` didn't say that the picture has no description.
+- **Alternatives considered:** none recorded.
+
+## 0337 — A search over MCP takes at most 32 words and phrases, and 1,000 characters
+- **Date:** 2026-12-27
+- **Status:** Active (the build team: the PM).
+- **Decision:** a longer search is refused with the limit and without its words, before a page is looked at (`tools_test.dart`, group "takes at most 32 words and phrases and 1,000 characters:"). A word given twice counts once. Locally the refusal comes before a grant, so nothing is logged for it (`closed_test.dart`, "a search that is refused for its query asks for no grant, so nothing is logged"). The connector refuses before the key, the storage and the library, and logs it as `invalid_arguments` (`remote_tools_test.dart`, "a search that is refused for its query is so before the key, the storage and the library").
+- **Rationale:** every box is looked through for each word, so a query without a limit has no limit on its work.
+- **Alternatives considered:** none recorded.
 
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
