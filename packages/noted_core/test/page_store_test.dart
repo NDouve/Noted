@@ -288,6 +288,16 @@ void main() {
       expect((store.pathFor('p1'), store.adoptionOf('p1')), (named, chosen));
     });
 
+    for (final sweep in [true, false]) {
+      test('and one placed before the scan got to read (sweep: $sweep): the new file counts', () async {
+        File(named).writeAsStringSync(text('One'));
+        final scan = store.scan(sweep: sweep, registered: {'p1': old});
+        store.place('p1', named);
+        await scan;
+        expect(store.pathFor('p1'), endsWith('Named.canvas'));
+      });
+    }
+
     test('and one placed before the scan began: the scan decides, as the caller has it registered', () async {
       File(named).writeAsStringSync(text('Another'));
       store.place('p1', named);

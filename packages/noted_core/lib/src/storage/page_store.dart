@@ -132,6 +132,8 @@ class PageStore {
     CoordinationCheck? expect,
     bool Function()? stillAllowed,
   }) async {
+    // Before the first await: what is put from here on is newer than [registered].
+    final since = _turn;
     // The caller's coordination (see [withCoordination]): the folder create and
     // the sweep ask it again, so a root released since the caller decided
     // sweeps and creates nothing.
@@ -157,7 +159,6 @@ class PageStore {
       );
     }
     _released = const {};
-    final since = _turn;
     final entries = <PageEntry>[];
     final read = <String, (String, NotedPage)>{}; // by file name
     final stamped = <String, FileStamp>{}; // by path
@@ -219,7 +220,7 @@ class PageStore {
     // [pathFor] still gives the file each page has (an open does not wait for a
     // scan), and never `<id>.canvas` in its place, which may be another file.
     _paths.clear();
-    // What was put while the folder was read is newer than [registered].
+    // What was put since this scan was asked for is newer than [registered].
     final put = {
       for (final p in _put.entries)
         if (p.value.turn > since) p.key: p.value.path,
