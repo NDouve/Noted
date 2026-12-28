@@ -131,6 +131,17 @@ void main() {
       end();
     });
 
+    test('of a copy in the cache that is not whole is made again from the original', () async {
+      final copy = displayCopyFile(cache, contentHash(bytes));
+      copy.parent.createSync(recursive: true);
+      copy.writeAsStringSync('x');
+      store.folder[fileNameOf(bytes)] = bytes;
+      loader.open(file(bytes), store);
+      await loader.until(PlanImageState.shown);
+      expect(copy.lengthSync(), greaterThan(1));
+      end();
+    });
+
     test('takes the first frame of a GIF', () async {
       loader.open(tracingOf(movingGif(), embedded: true), null);
       await loader.until(PlanImageState.shown);
@@ -413,7 +424,7 @@ void main() {
         () {
           final copy = displayCopyFile(cache, contentHash(bytes));
           copy.parent.createSync(recursive: true);
-          copy.writeAsStringSync('x');
+          copy.writeAsBytesSync(hugePng(10001, 10000));
         },
       ),
     ]) {
