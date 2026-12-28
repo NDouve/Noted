@@ -53,6 +53,10 @@ final class LocalFiling {
   ClosedWriter Function(Directory dataDir, List<String> folders) makeWriter = (dataDir, folders) =>
       ClosedWriter(dataDir: dataDir, folders: folders);
 
+  /// Test seam: how a line gets into the log that is held; false when it
+  /// couldn't.
+  bool Function(LogHold hold, String line) writeLine = (hold, line) => hold.append(line);
+
   /// Test hook: called with the number of each try, before it looks at the grants.
   Future<void> Function(int attempt)? beforeTry;
 
@@ -110,7 +114,8 @@ final class LocalFiling {
   }
 
   Future<InboxAnswer> _held(LogHold hold, Map<String, Object?> args, String entryId, String label, String? phrase) async {
-    bool log(String result, String binder) => hold.append(
+    bool log(String result, String binder) => writeLine(
+      hold,
       AiMcpLogEntry(
         time: _now(),
         code: localConnectionId,
@@ -156,7 +161,7 @@ final class LocalFiling {
     receipts
       ..request = request
       ..append = (row) {
-        if (!hold.append(row.encode())) return false;
+        if (!writeLine(hold, row.encode())) return false;
         afterReceipt?.call(row.state);
         return true;
       }

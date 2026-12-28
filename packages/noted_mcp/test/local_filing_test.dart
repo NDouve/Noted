@@ -366,6 +366,30 @@ void main() {
       expect(await f.file('one'), ('filed', null));
     });
 
+    test('a full disk at any of its lines: nothing is sent without its receipt', () async {
+      f.inbox.writeAsStringSync(before);
+      await b().connect();
+      final made = f.now = DateTime.utc(2026, 12, 27, 10);
+      for (var fails = 0; fails < 4; fails++) {
+        f.now = made.add(Duration(minutes: fails));
+        // The lines of one filing: before it, its receipt twice, its outcome.
+        final id = 'line$fails';
+        var line = 0;
+        f.filing.writeLine = (hold, text) => line++ != fails && hold.append(text);
+        final had = f.inbox.readAsStringSync();
+        final answer = await f.file(id);
+        f.filing.writeLine = (hold, text) => hold.append(text);
+        if (fails < 2) {
+          expect(answer, ('not_filed', LocalFiling.logFull), reason: 'line $fails');
+          expect(f.inbox.readAsStringSync(), had, reason: 'line $fails');
+        } else {
+          expect(answer, ('filed', null), reason: 'line $fails');
+        }
+        expect((await f.elsewhere(id)).$1, fails < 2 ? 'filed' : 'already_filed', reason: 'line $fails');
+        expect(RegExp('text of $id').allMatches(f.inbox.readAsStringSync()), hasLength(1), reason: 'line $fails');
+      }
+    });
+
     test('held by another process: not_filed for a new entry, and for one that may have landed unknown', () async {
       await f.crash('may', 'drop');
       await b().connect();
@@ -496,6 +520,8 @@ void main() {
           final everywhere = [f.inbox.readAsStringSync(), ...f.copies].join('\n');
           expect(everywhere, contains(theirBytes), reason: 'no byte of theirs lost');
           expect(everywhere, contains('kept'), reason: 'nor what was there');
+          // What was saved before the write is not written over: it stays in the inbox.
+          if (seam.key.startsWith('before the file')) expect(f.inbox.readAsStringSync(), contains(theirBytes));
           int times() => RegExp('^text of one\$', multiLine: true).allMatches(f.inbox.readAsStringSync()).length;
           if (status == 'filed') expect(times(), 1);
           if (status == 'not_filed') expect(times(), 0);
