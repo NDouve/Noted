@@ -15123,7 +15123,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             pageId,
             authorize,
             open: (c) {
-              if (!movable(c.page) || c.editingId == boxId) return AiLinkCode.busy;
+              // `busy` only for a box being edited, or one that isn't there.
+              if (c.editingId == boxId || c.page.node(boxId) is! BoxRecord) return AiLinkCode.busy;
+              if (!movable(c.page)) return AiLinkCode.notWritable;
               final denied = level(c.page);
               if (denied is AiLinkCode) return denied;
               if (denied is AiLinkResponse) {
