@@ -18,6 +18,13 @@ const String stewardExpectRevisionKey = 'expect_revision';
 const String stewardCorrectionNeedsRevisionText =
     'The box holds text this steward didn\'t write last. Read the box and send its revision as expect_revision to replace it.';
 
+/// The refusal of an `edit_box` with both a label and a revision: the label is
+/// its own write, so it can't depend on the revision.
+const String stewardLabelWithRevisionText = 'Send the label in its own edit_box call, without expect_revision. Nothing was changed.';
+
+/// The refusal of a `replace` without `content`; an empty string empties the box.
+const String stewardReplaceNeedsContentText = 'replace needs content (send "" to empty the box). Nothing was changed.';
+
 /// The closed server's answer to a correction.
 const String stewardCorrectionClosedText = 'Noted must be open for this: the box holds text this steward didn\'t write last. Nothing was changed.';
 

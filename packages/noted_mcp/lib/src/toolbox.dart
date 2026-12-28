@@ -519,6 +519,8 @@ final class NotedToolbox {
       if (expect != null && (expect is! String || replace && !RegExp(r'^[0-9a-f]{16}$').hasMatch(expect.trim()))) {
         return _error('expect_revision must be a revision from a read (16 hex characters).');
       }
+      if (expect != null && args['label'] != null) return _error(stewardLabelWithRevisionText);
+      if (replace && args['content'] is! String) return _error(stewardReplaceNeedsContentText);
     }
     return null;
   }

@@ -188,6 +188,122 @@ void main() {
     );
   });
 
+  // R-2: another steward wrote it, and this one has Write.
+  test("Noted closed: another steward's own text is not this one's", () async {
+    final document = simpleNote('typed by the user')['document']! as Map;
+    final mark = stewardDocumentHash(document.cast<String, Object?>());
+    void owned(Map<String, Object?> steward) {
+      put('usr', {...steward, 'text': mark});
+      final p = readPage(file().readAsStringSync());
+      final b = p.node('usr')! as BoxRecord;
+      final data = dataOf('usr');
+      final settings = {...data[boxSettingsKey]! as Map, 'owner': stewardOwnerOf('ffff0000ffff0000', 'gone')};
+      file().writeAsStringSync(
+        writePage(p.removeNode('usr').insertNode(box('usr', 'noted.note', {...data, boxSettingsKey: settings}, b.bounds))),
+      );
+    }
+
+    owned({
+      'access': {'stw': 'write'},
+    });
+    var before = file().readAsBytesSync();
+    for (final args in [
+      const <String, Object?>{},
+      {stewardExpectRevisionKey: boxContentRevision(dataOf('usr'))},
+    ]) {
+      final out = await edit(args);
+      expect(out.error, isTrue, reason: out.text);
+      expect(out.text, contains(stewardReplaceChangedText));
+    }
+    expect(file().readAsBytesSync(), before);
+
+    file().writeAsStringSync(writePage(readPage(file().readAsStringSync()).removeNode('usr')));
+    owned(allowed());
+    before = file().readAsBytesSync();
+    expect((await edit({})).text, contains(stewardCorrectionClosedText));
+    expect(file().readAsBytesSync(), before);
+  });
+
+  // R-9 and R-10, each with Noted running and closed.
+  for (final running in [true, false]) {
+    group(running ? 'refused before the app is asked' : 'refused before the file is read', () {
+      late List<String> Function() sent;
+      late List<int> before;
+      Future<void> start({List<String>? features}) async {
+        put('usr', {
+          'access': {'stw': 'organize'},
+          stewardReplaceOthersKey: {'stw': true},
+        }, level: 'organize');
+        sent = () => const [];
+        if (running) {
+          final f = await b.run((r) => const AiLinkStewardDone({'box': 'usr'}).encode(), features: features ?? aiLinkFeatures);
+          sent = () => [for (final r in f.requests) (r as AiLinkSteward).stewardOp];
+        }
+        before = file().readAsBytesSync();
+      }
+
+      void nothing(({String text, bool error}) out, String why) {
+        expect(out.error, isTrue, reason: out.text);
+        expect(out.text, contains(why));
+        expect(sent(), isEmpty);
+        expect(file().readAsBytesSync(), before);
+      }
+
+      test('a label together with a revision', () async {
+        await start();
+        for (final rev in [_old, boxContentRevision(dataOf('usr'))]) {
+          nothing(await edit({'label': 'digest', stewardExpectRevisionKey: rev}), stewardLabelWithRevisionText);
+        }
+        nothing(await edit({'label': 'digest', 'mode': 'append', stewardExpectRevisionKey: _old}), stewardLabelWithRevisionText);
+        final only = await b.call('edit_box', {
+          'page_id': _page,
+          'box_id': 'usr',
+          'label': 'digest',
+          stewardExpectRevisionKey: _old,
+          'code': token(idSteward),
+        });
+        nothing(only, stewardLabelWithRevisionText);
+      });
+
+      if (running) {
+        test('a label together with a revision, at an app without corrections', () async {
+          await start(features: [...aiLinkFeatures]..remove(aiLinkFeatureCorrect));
+          nothing(await edit({'label': 'digest', stewardExpectRevisionKey: _old}), stewardLabelWithRevisionText);
+        });
+      }
+
+      test('a replace without content', () async {
+        await start();
+        final rev = boxContentRevision(dataOf('usr'));
+        for (final more in [
+          const <String, Object?>{},
+          {stewardExpectRevisionKey: rev},
+          const {'label': 'digest'},
+        ]) {
+          final out = await b.call('edit_box', {
+            'page_id': _page,
+            'box_id': 'usr',
+            'mode': 'replace',
+            'code': token(idSteward),
+            ...more,
+          });
+          nothing(out, stewardReplaceNeedsContentText);
+        }
+      });
+
+      test('an empty content is one', () async {
+        await start();
+        final out = await edit({'content': '', stewardExpectRevisionKey: boxContentRevision(dataOf('usr'))});
+        if (running) {
+          expect(out.error, isFalse, reason: out.text);
+          expect(sent(), ['edit_box']);
+        } else {
+          expect(out.text, contains(stewardCorrectionClosedText));
+        }
+      });
+    });
+  }
+
   group('Noted running', () {
     test(
       'expect_revision goes with a note\'s replace, and with nothing else',
