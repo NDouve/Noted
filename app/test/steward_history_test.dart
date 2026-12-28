@@ -68,7 +68,7 @@ void main() {
     ('the write fails', 'written', (f) => throw const FileSystemException('full')),
     ('cut short', 'written', (f) => f.writeAsBytesSync(f.readAsBytesSync().sublist(0, 30))),
     ('the temporary file is gone', 'written', (f) => f.deleteSync()),
-    ('reads back different', 'published', (f) => f.writeAsStringSync('{}')),
+    ('the record is cut short', 'published', (f) => f.writeAsBytesSync(f.readAsBytesSync().sublist(0, 30))),
     ('reads back gone', 'published', (f) => f.deleteSync()),
   ]) {
     test('not kept: $name', () async {
@@ -81,6 +81,27 @@ void main() {
       expect(await h.listFor('p', 'b'), isEmpty);
       expect(names(), isEmpty);
       expect(await open().listFor('p', 'b'), isEmpty);
+    });
+  }
+
+  for (final (name, step, fails) in [
+    ('the temporary file', 'written', false),
+    ('the record', 'published', false),
+    ('the temporary file, and the step fails', 'written', true),
+    ('the record, and the step fails', 'published', true),
+  ]) {
+    test('another program put its own bytes in place of $name: not kept, and they stay (R-17)', () async {
+      File? theirs;
+      final h = open(
+        hook: (s, f) async {
+          if (s != step) return;
+          (theirs = f).writeAsStringSync('theirs');
+          if (fails) throw const FileSystemException('full');
+        },
+      );
+      expect(await keep(h), isNull);
+      expect(theirs!.existsSync() ? theirs!.readAsStringSync() : null, 'theirs');
+      expect(await h.listFor('p', 'b'), isEmpty);
     });
   }
 

@@ -173,16 +173,18 @@ class StewardHistoryFiles implements StewardHistory {
     return _index = out;
   }
 
-  // Deletes [f] if it still holds what was just read from it.
-  Future<bool> _drop(File f) async {
+  // Deletes [f] if it still holds what was just read from it; with [written],
+  // only when that is what this call wrote there, whole or cut short. Anything
+  // else is another program's, and stays.
+  Future<void> _drop(File f, {List<int>? written}) async {
     try {
-      final r = await deleteFileIfMatches(f.path, bytes: await f.readAsBytes());
-      return r.outcome == DeleteOutcome.deleted || r.outcome == DeleteOutcome.absent;
+      final bytes = await f.readAsBytes();
+      if (written != null && (bytes.length > written.length || !listEquals(bytes, written.sublist(0, bytes.length)))) return;
+      await deleteFileIfMatches(f.path, bytes: bytes);
     } on PathNotFoundException {
-      return true;
+      return;
     } on Object catch (e) {
       debugPrint('Deleting a history record failed: ${e.runtimeType}');
-      return false;
     }
   }
 
@@ -219,9 +221,10 @@ class StewardHistoryFiles implements StewardHistory {
     final id = newId();
     final target = _file(id);
     final tmp = File('${target.path}.tmp');
+    List<int>? bytes;
     try {
       final index = await _load();
-      final bytes = utf8.encode(
+      bytes = utf8.encode(
         jsonEncode({
           'format': stewardHistoryFormat,
           'binderId': binderId,
@@ -238,21 +241,23 @@ class StewardHistoryFiles implements StewardHistory {
       await tmp.writeAsBytes(bytes, flush: true);
       await hook?.call('written', tmp);
       if (!listEquals(await tmp.readAsBytes(), bytes) || !await publishExclusive(tmp, target.path)) {
-        await _drop(tmp);
+        await _drop(tmp, written: bytes);
         return null;
       }
       await hook?.call('published', target);
       final kept = _parse(id, bytes);
       if (kept == null || !listEquals(await target.readAsBytes(), bytes)) {
-        await _drop(target);
+        await _drop(target, written: bytes);
         return null;
       }
       index[id] = kept.entry;
       return id;
     } on Object catch (e) {
       debugPrint('Keeping a history record failed: ${e.runtimeType}');
-      await _drop(tmp);
-      await _drop(target);
+      if (bytes != null) {
+        await _drop(tmp, written: bytes);
+        await _drop(target, written: bytes);
+      }
       return null;
     }
   });
