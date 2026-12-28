@@ -179,6 +179,7 @@ void main() {
       for (final (key, value) in [('code', token(idTrips)), ('code_alias', b().trips), ('alias', 'x')]) {
         final r = await b().call('file_to_inbox', {'binder': 'Trips', 'entry_id': 'one', 'text': 'x', key: value});
         expect((jsonDecode(r.text) as Map)['status'], 'invalid_arguments', reason: key);
+        expect(r.text, contains('takes no code and no alias'), reason: key);
         expect(r.text, isNot(contains(value.length < 5 ? '#' : value)));
       }
       expect(f.names, isEmpty);
@@ -349,6 +350,10 @@ void main() {
           ('file_to_inbox', 'filed', 'local', b().idOf('Trips')),
         ],
       );
+      // A refusal is logged as sparely.
+      b().choose([b().grant('Trips')]);
+      expect(await f.file('two', text: 'zanzibar', title: 'Quokka'), ('read_only', null));
+      expect((b().log.last.result, b().log.last.target.id), ('read_only', b().idOf('Trips')));
       final raw = b().rawLog;
       for (final hidden in ['zanzibar', 'Quokka', phrase, b().trips, 'Trips', b().root.path.split(RegExp(r'[\\/]')).last]) {
         expect(raw, isNot(contains(hidden)), reason: hidden);
